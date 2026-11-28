@@ -110,8 +110,8 @@ export const DELIVER_EACH_LINE = "This issue lists several things to deliver. De
 export const proveByRunningBlock = (provider: string, source: unknown, env: NodeJS.ProcessEnv = process.env, cardLine: string | null = null): string =>
   issueRunBrief(provider, source, env) ? [source === "text" ? PROVE_BY_RUNNING_BLOCK : `${PROVE_BY_RUNNING_BLOCK} ${OLD_RECORD_PROOF_LINE}`, PROOF_SCRIPT_LINE, ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), ...[TAKE_THE_TIME_LINE, DELIVER_EACH_LINE].map((l) => (source === "text" ? taskWording(l) : l)), ...(cardLine ? [cardLine] : [])].join("\n\n") : "";
 /** THIN-WRAP (#712, LOKI_E10_THIN_WRAP, default on; 0/off/false/no restores the 11.185.0 issue route byte for byte): an issue with its own acceptance list, on
- *  claude, not Haiku, with no plan, runs as a thin wrap. The first session gets the issue, the prove-by-running paragraph, the environment card line and the
- *  finish line; a separate session that did not write the change writes the proof Loki runs (engine10/stages/prove.ts runProofAuthor). FireLater#14 run bb59:
+ *  claude, not Haiku, with no plan, runs as a thin wrap. The first session gets the issue, a run-your-own-tests line (THIN_AUTHOR_TESTS_LINE; LOKI_E10_THIN_AUTHOR_PROVES=1 restores the
+ *  prove-by-running paragraph of 11.192.0), the environment card line and the finish line; a separate session that did not write the change writes the proof Loki runs (engine10/stages/prove.ts runProofAuthor). FireLater#14 run bb59:
  *  the first prompt was 28,796 characters and the proof was written by the session that wrote the change. */
 export const thinWrapOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_THIN_WRAP"] ?? "").trim());
 /** The thin route's scope, pure: the implement stage adds what only it knows (no router, no patch call, a scratch directory, the proof re-run on). */
@@ -120,7 +120,11 @@ export const thinRoute = (provider: string, source: unknown, lines: number, plan
 /** The thin route's first brief: the task block exactly as buildImplementBrief quotes it, the prove-by-running paragraph, the environment card line when one was
  *  made, and the finish line. No stage prefix, no rules, no proof-script line, no old-record line, no repository card, no lessons and no plan lead. This session
  *  shares no prefix with any other stage's session, so the cache-stable prefix rule has nothing to keep stable here. */
-export const thinImplementBrief = (quotedTask: string, cardLine: string | null, contract = ""): string => [quotedTask, contract, PROVE_BY_RUNNING_BLOCK, cardLine, ISSUE_FINISH_LINE].filter(Boolean).join("\n\n");
+export const thinAuthorProvesOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_THIN_AUTHOR_PROVES"] ?? "").trim());
+export const THIN_AUTHOR_TESTS_LINE = "Before you finish, run this repository's own tests for the code you changed, together with any test you added, and fix what fails. If you start a service, a database or another dependency yourself, start a throwaway one in a temporary directory, never use a fixed port number (pick a port you have just checked is free and bind it to 127.0.0.1), call only the processes you started, and never connect to a database or cache that is already running on this machine.";
+export const THIN_AUTHOR_EVIDENCE_LINE = "Before the finish line, list each requested item with the test or command that covers it and what it returned.";
+export const thinImplementBrief = (quotedTask: string, cardLine: string | null, contract = "", env: NodeJS.ProcessEnv = process.env): string =>
+  (thinAuthorProvesOn(env) ? [quotedTask, contract, PROVE_BY_RUNNING_BLOCK, cardLine, ISSUE_FINISH_LINE] : [quotedTask, contract, THIN_AUTHOR_TESTS_LINE, ...(contract ? [] : [THIN_AUTHOR_EVIDENCE_LINE]), cardLine, ISSUE_FINISH_LINE]).filter(Boolean).join("\n\n");
 /** E10 FROZEN CONTRACT (LOKI_E10_CONTRACT, default on; 0/off/false/no opts out): the issue's own acceptance lines, numbered as acceptance.txt numbers them, given to the first
  *  implement session as what the change is judged on (FireLater#79: the reviewer found an unmet line only at the end). The lead is a constant; the lines are per-task quoted
  *  issue text, so the block sits after the task block, never in the cache-stable prefix. No lines or the opt-out: "" and the brief is byte for byte what it was. */
