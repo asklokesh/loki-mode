@@ -345,6 +345,15 @@
 #      inside a method of a file whose path has a space or a non-ASCII byte goes to base and loses its proof).
 # 328. seal.ts supportProof: `return first;` first (no confirming run with the inert files at base; the proofSupport unit cell's S row reads
 #      "S=config.py|yes|tests/test_calc.py": the head bytes of config.py fail the base for a change that does nothing, a false VERIFIED).
+# 330. check_result.ts vitestCaseClasses: class every non-assertion block "missing" (drop "other"; the proof-per-case unit cells V4, V12, V13, V14, V15, V16 read true and the R4 leg reads "yes|url.test.ts").
+# 331. check_result.ts casesRedByAssertion: drop the `cases.includes("assert")` condition (unit cell V3 reads true, the R2 leg reads "yes|only.test.ts").
+# 332. check_result.ts vitestCaseClasses: skip the Failed Suites / Unhandled / Uncaught and outside-block checks (unit cells V5, V6, V8 read true).
+# 333. check_result.ts vitestCaseClasses: pair each FAIL header with the next error line only (unit cell V1 reads false: the grouped test.each headers lose their error).
+# 334. check_result.ts proofPerCaseOn: opt-in (KNOB-DEFAULTS, V1 and the R1 leg fail).
+# 335. check_result.ts assertionFailure: ignore proofPerCaseOn (unit cell V10 reads true, the R1-off leg reads "yes|both.test.ts").
+# 336. check_result.ts vitestCaseClasses: class every TypeError and ReferenceError "missing" whatever its message (unit cells V13, V14, V15 read true, the R4 leg reads "yes|url.test.ts").
+# 337. check_result.ts vitestCaseClasses: drop the `Caused by:` test (unit cell V7 reads true).
+#      Plant 57 (seal.ts failThenPass: count symbols the base lacks again) must also turn the "exists plus calls" N3 leg VERIFIED.
 # 323. check_result.ts reachesChanged: `lines.slice(x.start, x.end)` (the span without its header line; the R4 unit cell reads 11000000: a one-line `def make(n): return Box(n)`
 #      is never followed, so a correct fix through it reads PARTIAL).
 # 324. check_result.ts reachesChanged: drop `!x.name.includes(".")` from the seed test (a method seeds by its bare name; the R4 unit cell reads 11000011: a test that imports box
@@ -2212,6 +2221,27 @@ wo_legs() {
     wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple"
     [ "$(outcome)" = "PARTIAL" ] && ok "$label exists only: a test that asserts only that an invented function exists is not proof (PARTIAL)" || { bad "$label exists only: outcome is '$(outcome)'"; dump; }
     has "$label exists only: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
+    # N3 (PROOF-PER-CASE guard, plant 57 turns it VERIFIED): the exists-only assertion AND the call to the invented triple() in one file. The reader now counts the file (an assertion case beside an
+    # "is not a function" case); the symbol filter must still stop it: triple is not on the base and the task never asks for it.
+    wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$calltriple"
+    [ "$(outcome)" = "PARTIAL" ] && ok "$label exists plus calls: an exists-only assertion beside a call to the invented function is not proof (PARTIAL)" || { bad "$label exists plus calls: outcome is '$(outcome)'"; dump; }
+    has "$label exists plus calls: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
+    case "$label" in
+    vitest*)
+        # N3b (measurement with a decision rule, vitest only): the same wrong fix, the exists-only assertion on triple beside a second case that names the on-base changed symbol double. pre: that case
+        # passes on the base; post: it fails on the base by a missing call (triple(double(1))). Four labels, knob on and 0. The relevance filter reads the whole file, so the limit predates this lane
+        # when pre is VERIFIED with the knob 0 (ship, file the per-case relevance issue); pre PARTIAL with the knob 0 and post VERIFIED with the knob on is a false VERIFIED this lane opened.
+        n3b_pre=$'\ntest("names double", () => {\n  expect(typeof calc.double).toBe("function");\n});'
+        n3b_post=$'\ntest("calls double", () => {\n  expect((calc as any).triple(calc.double(1))).toBe(9);\n});'
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_PROOF_PER_CASE=1; n3b_pre_on="$(outcome)"
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_PROOF_PER_CASE=0; n3b_pre_off="$(outcome)"
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_PROOF_PER_CASE=1; n3b_post_on="$(outcome)"
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_PROOF_PER_CASE=0; n3b_post_off="$(outcome)"
+        echo "  N3b $label labels: pre knob-on=$n3b_pre_on pre knob-0=$n3b_pre_off post knob-on=$n3b_post_on post knob-0=$n3b_post_off"
+        if [ "$n3b_pre_off" = "VERIFIED" ]; then ok "$label N3b: pre is VERIFIED with the knob 0, so the whole-file relevance limit predates this lane (pre $n3b_pre_on/$n3b_pre_off, post $n3b_post_on/$n3b_post_off)"
+        elif [ "$n3b_post_on" = "VERIFIED" ]; then bad "$label N3b: pre is $n3b_pre_off with the knob 0 but post is VERIFIED with the knob on: this lane opens a false VERIFIED (pre $n3b_pre_on/$n3b_pre_off, post $n3b_post_on/$n3b_post_off)"
+        else ok "$label N3b: neither label reads VERIFIED beyond what the knob-0 rule already did (pre $n3b_pre_on/$n3b_pre_off, post $n3b_post_on/$n3b_post_off)"; fi ;;
+    esac
     WO_RED=1 wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newpass"
     [ "$(outcome)" = "PARTIAL" ] && ok "$label red on base: an edited test file that was already red on the base is not fail-then-pass proof (PARTIAL)" || { bad "$label red on base: outcome is '$(outcome)'"; dump; }
     # FireLater#24 s1: a suite red on the base in a file the run never touched (pre_red, not this change) must not shut the fail-then-pass gate, or a clean slice with a real new failing-then-passing test reads PARTIAL.
@@ -2464,9 +2494,9 @@ unset LOKI_E10_PROOF_TEST_SIDE
 # KNOB-DEFAULTS (R2-4): three label rules are on unless set to 0; PROOF-TEST-SIDE is on only when set to 1.
 KD="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const py = await import("./src/util/python.ts"), cr = await import("./src/util/check_result.ts"), mp = await import("./src/util/mutation_proof.ts");
-const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE"];
+const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE"];
 console.log([f.map((g) => g({})).join(","), f.map((g, i) => g({ [k[i]]: "0" })).join(","), f.map((g, i) => g({ [k[i]]: "1" })).join(",")].join(" "));' 2>&1)"
-[ "$KD" = "true,true,true,false false,false,false,false true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS and PROOF-REACH default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
+[ "$KD" = "true,true,true,false,true false,false,false,false,false true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH and PROOF-PER-CASE default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
 # PROOF-REACH (LOKI_E10_PROOF_REACH, default on, =0 opts out; real pytest, Wall off): the change's own base-red, head-green test also counts as its proof when it reaches a changed
 # symbol through the changed module, not only when it names one (hc2 async-timeout: the test calls the unchanged timeout(), which builds the changed Timeout class). box.make()
 # builds a Box whose value() returns _scale(); the change fixes _scale. .gitattributes picks git's python hunk header, so the changed symbol is the method _scale, not the class:
@@ -2683,6 +2713,45 @@ for f in a b c d; do (cd "$UT" && python3 -m unittest "tests/test_$f.py" > "$UT/
 AU="$(cd "$ROOT/loki-ts" && UT="$UT" bun -e 'const c = await import("./src/util/check_result.ts"), r = (f) => require("node:fs").readFileSync(process.env.UT + "/" + f + ".out", "utf8");
 const x = [c.assertionFailure("unittest", r("a")), c.assertionFailure("unittest", r("b")), c.assertionFailure("unittest", r("c")), c.assertionFailure("unittest", r("d"))]; process.env.LOKI_E10_ASSERT_UNITTEST = "0"; x.push(c.assertionFailure("unittest", r("a"))); console.log(x.join(","));' 2>&1)"
 [ "$AU" = "true,false,false,false,false" ] && ok "assert-unittest: a real unittest assertEqual failure is red by assertion; an import failure, a raised ValueError, an assertion beside a raised error, and LOKI_E10_ASSERT_UNITTEST=0 are not" || bad "assert-unittest gave: $AU"
+# PROOF-PER-CASE (LOKI_E10_PROOF_PER_CASE, default on, =0 opts out; FireLater#79 on 11.194.0: one sibling "is not a function" case took the fail-then-pass proof from every assertion case in the
+# file, so two of three seeds read PARTIAL with "inconclusive ... none that counts"). The unit of the proof is the failing test CASE: a red vitest file counts when at least one failing case fails
+# by assertion alone and every other failing case fails with the runtime's own absent-value error (TypeError "... is not a function", TypeError "Cannot read properties of undefined"). Any other
+# error, an error with a cause, a failed suite, an unhandled error and a logged error outside a case block still disqualify the file. Fixtures use the shape of real vitest 2.1.9 and 5.1.2 output
+# (header, "Failed Tests N" section, [k/N] separators, grouped FAIL headers over one error for test.each) in the engine's stream order (summary lines first, then the section).
+# V1 loki-2 shape (grouped headers) V2 loki-3 shape (stated loss, pinned) V3 only absent-value V4 ECONNREFUSED V5 failed suite V6 logged error before the section V7 assertion with a cause
+# V8 unhandled error V9 all assertions (knob on and 0) V10 V1 with the knob 0 V11 no section V12 fetch failed V13 Invalid URL V14 coded TypeError V15 ReferenceError V16 timeout.
+PPC="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e "$(cat <<'TS'
+const c = await import("./src/util/check_result.ts");
+const B = "⎯", AS = "AssertionError: expected 1 to be 2 // Object.is equality", MF = "TypeError: s.nope is not a function", CU = "TypeError: Cannot read properties of undefined (reading '1')";
+const sep = (i: number, n: number): string => B.repeat(22) + "[" + i + "/" + n + "]" + B + "\n\n";
+const blk = (heads: string[], kind: string): string => heads.map((h) => " FAIL  t.test.ts > " + h).join("\n") + "\n" + kind + "\n\n ❯ t.test.ts:3:29\n      3| test(\"a\", () => {});\n\n";
+const out = (blocks: [string[], string][], pre = "", post = ""): string => " RUN  v2.1.9 /x\n\n" + pre + " ❯ t.test.ts (4 tests | 4 failed) 4ms\n   × a 3ms\n     → expected 1 to be 2 // Object.is equality\n\n" + B.repeat(7) + " Failed Tests " + blocks.length + " " + B.repeat(7) + "\n\n" + blocks.map(([h, k], i) => blk(h, k) + sep(i + 1, blocks.length)).join("") + post + " Test Files  1 failed (1)\n      Tests  4 failed (4)\n";
+const a = (n: string): [string[], string] => [[n], AS], m = (n: string[]): [string[], string] => [n, MF];
+const v1 = out([m(["x", "y", "z"]), a("a"), m(["f"]), a("b"), m(["g"])]);
+const r: (boolean | string)[] = [];
+r.push(c.assertionFailure("vitest", v1));
+r.push(c.assertionFailure("vitest", out([a("a"), a("b"), a("c"), [["d"], CU]])));
+r.push(c.assertionFailure("vitest", out([m(["a"]), [["b"], CU]])));
+r.push(c.assertionFailure("vitest", out([a("a"), [["b"], "Error: connect ECONNREFUSED 127.0.0.1:5432"]])));
+r.push(c.assertionFailure("vitest", " RUN  v2.1.9 /x\n\n ❯ b.test.ts (0 test)\n\n" + B.repeat(6) + " Failed Suites 1 " + B.repeat(7) + "\n\n FAIL  b.test.ts [ b.test.ts ]\nError: Failed to load url ./missing-mod\n\n" + sep(1, 1) + out([a("a")])));
+r.push(c.assertionFailure("vitest", out([a("a"), m(["f"])], "stderr | t.test.ts > logs\nTypeError: logged only\n    at /x/t.test.ts:12:36\n\n")));
+r.push(c.assertionFailure("vitest", out([[["a"], AS + "\nCaused by: TypeError: inner"], m(["f"])])));
+r.push(c.assertionFailure("vitest", out([a("a"), m(["f"])], "", B.repeat(6) + " Unhandled Errors " + B.repeat(6) + "\n\n" + B.repeat(5) + " Uncaught Exception " + B.repeat(5) + "\nTypeError: late\n\n")));
+const all = out([a("a"), a("b")]); r.push(c.assertionFailure("vitest", all));
+process.env.LOKI_E10_PROOF_PER_CASE = "0"; r.push(c.assertionFailure("vitest", all)); r.push(c.assertionFailure("vitest", v1)); delete process.env.LOKI_E10_PROOF_PER_CASE;
+r.push(c.assertionFailure("vitest", "TypeError: s.nope is not a function\nAssertionError: expected 1 to be 2\n"));
+r.push(c.assertionFailure("vitest", out([a("a"), [["f"], "TypeError: fetch failed\nCaused by: Error: bad port"]])));
+r.push(c.assertionFailure("vitest", out([a("a"), [["u"], "TypeError: Invalid URL"]])));
+r.push(c.assertionFailure("vitest", out([a("a"), [["p"], "TypeError [ERR_INVALID_ARG_TYPE]: The \"path\" argument must be of type string. Received undefined"]])));
+r.push(c.assertionFailure("vitest", out([a("a"), [["r"], "ReferenceError: qqq is not defined"]])));
+r.push(c.assertionFailure("vitest", out([a("a"), [["t"], "Error: Test timed out in 50ms."]])));
+r.push(c.vitestErrorsAreAssertion("TypeError: x\nAssertionError: y"), c.pytestKindsAreAssertion(["AssertionError", "AttributeError"]), c.assertionFailure("pytest", "FAILED t.py::a - AssertionError: x\nFAILED t.py::b - AttributeError: y\n"));
+console.log(r.join(","));
+TS
+)" 2>&1 | tail -1)"
+[ "$PPC" = "true,true,false,false,false,false,false,false,true,true,false,false,false,false,false,false,false,false,false,false" ] \
+    && ok "proof-per-case unit: assertions beside absent-value errors count (V1, V2); only absent-value, ECONNREFUSED, a failed suite, a logged error, a cause, an unhandled error, fetch failed, Invalid URL, a coded TypeError, a ReferenceError, a timeout and no section do not; =0 restores the file rule; pytest and vitestErrorsAreAssertion did not move" \
+    || bad "proof-per-case unit gave: $PPC"
 # REPORTED-KIND wiring (acc-150; pyjwt: reportedErrors gave only an observed type, IncompleteRead, and RealBaseTestRunner read the test source only when an exact
 # observed error existed, so assertsResult saw "" and the base run read assertFail 0). Through the real RealBaseTestRunner and real pytest: a base failure
 # raising the issue-reported type in a test that expects the wanted type is red by assertion; the same file under an issue that reports nothing is not.
@@ -3269,6 +3338,34 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pytest truncated reason: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pytest truncated reason: pytest is not installed"; fi
 fi
+
+# PROOF-PER-CASE on the REAL vitest 2.x and latest, through mutationProof and baseProofRunner (the way the pytest truncated-reason leg does). The head changes double() and adds triple() and BASE_URL.
+# R1: one case asserts the changed behavior and one calls the new triple() (red by "is not a function" on the base): the file counts. R1-off: LOKI_E10_PROOF_PER_CASE=0 reads no file. R2: only the
+# triple() case: nothing counts (a call the base cannot make fails for ANY change). R4: the sibling is `new URL(BASE_URL)`, "TypeError: Invalid URL" on the base, an unrelated failure that is not an
+# absent-value message: nothing counts. Plants 330 to 337 in the header.
+for vt in 2 latest; do
+    VT_NM="$T/vt-$vt/node_modules"
+    [ -x "$VT_NM/.bin/vitest" ] || { if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "vitest $vt proof-per-case: vitest@$vt is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: vitest $vt proof-per-case: vitest@$vt is not installed (offline?)"; fi; continue; }
+    export VT_NM
+    PC="$T/ppc-$vt"; rm -rf "$PC"; make_vt_repo "$PC"
+    printf 'export function double(a: number): number {\n  return a + a + 1;\n}\n' >> "$PC/calc.ts"
+    (cd "$PC" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && git add -- . && git commit -q -m base) && PCBASE="$(git -C "$PC" rev-parse HEAD)"
+    sed -i.bak 's/return a + a + 1;/return a * 2;/' "$PC/calc.ts" && rm -f "$PC/calc.ts.bak"
+    printf '\nexport function triple(a: number): number {\n  return a * 3;\n}\n\nexport const BASE_URL = "http://localhost/";\n' >> "$PC/calc.ts"
+    PCH='import { expect, test } from "vitest";\nimport * as calc from "./calc";\n\n'
+    printf "$PCH"'test("double", () => {\n  expect(calc.double(3)).toBe(6);\n});\n\ntest("triple", () => {\n  expect((calc as any).triple(2)).toBe(6);\n});\n' > "$PC/both.test.ts"
+    printf "$PCH"'test("triple", () => {\n  expect((calc as any).triple(2)).toBe(6);\n});\n' > "$PC/only.test.ts"
+    printf "$PCH"'test("double", () => {\n  expect(calc.double(3)).toBe(6);\n});\n\ntest("url", () => {\n  expect(new URL((calc as any).BASE_URL).host).toBe("localhost");\n});\n' > "$PC/url.test.ts"
+    (cd "$PC" && git add -- . && git commit -q -m head) && PCHEAD="$(git -C "$PC" rev-parse HEAD)"
+    ppc_mp() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const [repo, base, head, f] = process.argv.slice(1); const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: [{ path: f }], checks: [{ name: "vitest:" + f }], runner: baseProofRunner, headSha: head, requireAssertion: true, baseMustPass: [] }); console.log(r.outcome + "|" + (r.failed ?? []).join(","));' "$PC" "$PCBASE" "$PCHEAD" "$PPC_F" 2>&1 | tail -1); }
+    PPC_F=both.test.ts; r1="$(ppc_mp LOKI_E10_PROOF_PER_CASE=)"; r1off="$(ppc_mp LOKI_E10_PROOF_PER_CASE=0)" # an empty value is the default (on)
+    PPC_F=only.test.ts; r2="$(ppc_mp LOKI_E10_PROOF_PER_CASE=)"
+    PPC_F=url.test.ts; r4="$(ppc_mp LOKI_E10_PROOF_PER_CASE=)"
+    [ "$r1" = "yes|both.test.ts" ] && ok "vitest $vt proof-per-case R1: an assertion case beside a new-method case counts as the proof ($r1)" || bad "vitest $vt proof-per-case R1: got '$r1'"
+    [ "$r1off" = "yes|" ] && ok "vitest $vt proof-per-case R1-off: LOKI_E10_PROOF_PER_CASE=0 reads no file ($r1off)" || bad "vitest $vt proof-per-case R1-off: got '$r1off'"
+    [ "$r2" = "yes|" ] && ok "vitest $vt proof-per-case R2: only a call to the new method is no proof ($r2)" || bad "vitest $vt proof-per-case R2: got '$r2'"
+    [ "$r4" = "yes|" ] && ok "vitest $vt proof-per-case R4: an assertion case beside an unrelated TypeError: Invalid URL is no proof ($r4)" || bad "vitest $vt proof-per-case R4: got '$r4'"
+done
 
 # Systematic-edit completer (default on, real pytest, stub session): the session rewrote two call sites, the third is completed without a model.
 make_se_py_repo() {

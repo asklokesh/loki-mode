@@ -2050,7 +2050,7 @@ export function assertsResult(src: string, output: string, rep: ReportedErrors):
   });
 }
 const MISSING_API = /^(?:Import|ModuleNotFound|Attribute|Name|UnboundLocal|Syntax|Indentation)Error\b|^TypeError: .*(?:unexpected keyword argument|positional argument|required (?:positional|keyword-only) argument|is not callable|takes no arguments)/; // a call the base cannot make, even when the issue quotes it
-/** True only when a red test file failed on assertions: every reported failure is an assertion, and none is an import, collection, attribute, type or reference error (a test that calls code the base lacks fails that way for ANY change, so it proves nothing about the fix). Only pytest and vitest output is read; every other runner is false (fail-closed: the run reads PARTIAL).
+/** True only when a red test file failed on assertions: every reported failure is an assertion (vitest also counts a file whose failing cases are assertions beside absent-value errors, see PROOF-PER-CASE), and none is an import, collection, attribute, type or reference error (a test that calls code the base lacks fails that way for ANY change, so it proves nothing about the fix). Only pytest and vitest output is read; every other runner is false (fail-closed: the run reads PARTIAL).
  *  `reported` (pytest; reportedErrors of the issue) and `src` (the test file): a failure that is not an assertion still counts when its exception type and message are exactly an error the issue shows as observed, the failed test asserts a result (assertsResult) (more-itertools#1277: the issue quotes "RuntimeError: input already opened" and the base raises exactly that), every other failure is an assertion or a reported error, and none is a missing-API error. An exception the issue does not report stays not-proof. */
 export function assertionFailure(runner: string, output: string, reported: ReportedErrors = { observed: [], wanted: [] }, src = ""): boolean {
   const out = stripAnsi(output);
@@ -2069,7 +2069,7 @@ export function assertionFailure(runner: string, output: string, reported: Repor
     const types = [...out.matchAll(/^E\s+((?:[A-Za-z_]\w*\.)*([A-Z]\w*))(?::|\s*$)/gm)].map((m) => m[2]!), ot = new Set(oTypes); // REPORTED-KIND: by type alone, the qualified name's last segment
     return types.some((t) => ot.has(t)) && types.every((t) => ot.has(t) || t === "AssertionError") && !types.some((t) => MISSING_API.test(`${t}: `)) && !kinds.some((k) => MISSING_API.test(k) || MISSING_API.test(k.replace(/^(?:[a-z_]\w*\.)+/, "")));
   }
-  if (runner === "vitest") return vitestErrorsAreAssertion(out);
+  if (runner === "vitest") return vitestErrorsAreAssertion(out) || (proofPerCaseOn() && vitestCasesRedByAssertion(out));
   if (runner === "go") return goAssertionFailure(out) || (reportedKindOn() && goReportedPanic(out, reported.panics ?? []));
   if ((runner === "node" || runner === "jest" || runner === "mocha") && assertJsOn()) return jsAssertionFailure(out);
   if (runner === "unittest" && assertUnittestOn()) return unittestAssertionFailure(out);
@@ -2108,6 +2108,32 @@ export function jsAssertionFailure(out: string): boolean { const t = stripAnsi(o
 export const pytestKindsAreAssertion = (kinds: string[]): boolean => kinds.some((k) => /^(?:assert\b|AssertionError\b)/.test(k)) && !kinds.some((k) => /^(?:Import|ModuleNotFound|Attribute|Name|UnboundLocal|Type|Syntax|Indentation)Error\b/.test(k));
 /** The one vitest red-by-assertion rule (assertionFailure per file, features/exec_spec.ts per case): every reported error is an AssertionError. */
 export const vitestErrorsAreAssertion = (text: string): boolean => { const e = [...stripAnsi(text).matchAll(/^\s*((?:[A-Za-z]*Error))(?:\s*\[[^\]]*\])?:/gm)].map((m) => m[1]!); return e.length > 0 && e.every((k) => k === "AssertionError"); };
+/** PROOF-PER-CASE (LOKI_E10_PROOF_PER_CASE, default on, =0 opts out): the unit of a fail-then-pass proof is the failing test CASE, not the file. A red file counts as red by
+ *  assertion when at least one failing case fails by assertion alone and every other failing case fails with the runtime's own absent-value error (a call or read of
+ *  something the base lacks). Any other kind of error, an error with a cause, and any failure outside a case (suite load, unhandled error, logged error) still
+ *  disqualifies the file. FireLater#79: one sibling "is not a function" case took the proof from every assertion case in the file. */
+export const proofPerCaseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_PER_CASE"] ?? "").trim());
+export type CaseClass = "assert" | "missing" | "other";
+/** Runner-agnostic: at least one case fails by assertion and no case fails for any other reason than an absent value. */
+export const casesRedByAssertion = (cases: readonly CaseClass[]): boolean => cases.length > 0 && !cases.includes("other") && cases.includes("assert");
+const VT_KIND = /^\s*((?:[A-Za-z]*Error))(?:\s*\[[^\]]*\])?:.*$/gm;
+const VT_ABSENT = /^\s*TypeError: .*(?:\bis not a function\b|\bCannot read properties of undefined\b)/; // the two shapes measured on FireLater#79 (loki-2, loki-3); every other TypeError ("fetch failed", "Invalid URL") stays "other"
+/** vitest's default reporter, engine stream order (stdout then stderr): one class per failure block of the "Failed Tests" section, or null when the output is not that shape. */
+export function vitestCaseClasses(text: string): CaseClass[] | null {
+  const lines = stripAnsi(text).split("\n"), at = lines.findIndex((l) => /^\s*\u23af+\s*Failed Tests \d+\s*\u23af+\s*$/.test(l));
+  if (at < 0) return null;
+  if (lines.some((l) => /^\s*\u23af+\s*(?:Failed Suites|Unhandled (?:Errors?|Rejections?)|Uncaught Exception)\b/.test(l))) return null;
+  if (lines.slice(0, at).join("\n").match(VT_KIND)) return null;
+  const blocks: string[][] = [[]];
+  for (const l of lines.slice(at + 1)) { if (/^\s*\u23af+\[\d+\/\d+\]\u23af+\s*$/.test(l)) blocks.push([]); else blocks[blocks.length - 1]!.push(l); }
+  const tail = blocks.pop()!; if (tail.join("\n").match(VT_KIND)) return null;
+  return blocks.map((b) => {
+    const first = b.find((l) => l.trim() !== "") ?? "", k = b.join("\n").match(VT_KIND) ?? [];
+    if (!/^\s*FAIL\s/.test(first) || k.length === 0 || b.some((l) => /^\s*Caused by:/.test(l))) return "other";
+    return k.every((l) => /^\s*AssertionError:/.test(l)) ? "assert" : k.every((l) => VT_ABSENT.test(l)) ? "missing" : "other";
+  });
+}
+export const vitestCasesRedByAssertion = (text: string): boolean => { const c = vitestCaseClasses(text); return c !== null && casesRedByAssertion(c); };
 /** TEN-SPEED-18: LOKI_E10_VERIFY_JOBS, an integer 1..8; unset, invalid or below 1 means 1. */
 export const verifyJobs = (): number => { const n = Number.parseInt(process.env["LOKI_E10_VERIFY_JOBS"] ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; };
 /** TEN-SPEED-19: map items through an async fn with at most `jobs` in flight; results keep input order. */
