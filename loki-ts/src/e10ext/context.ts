@@ -117,7 +117,7 @@ export const thinWrapOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^
 /** The thin route's scope, pure: the implement stage adds what only it knows (no router, no patch call, a scratch directory, the proof re-run on). */
 export const thinRoute = (provider: string, source: unknown, lines: number, plan: string | null, model: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean =>
   provider === "claude" && source === "issue" && lines > 0 && plan === null && !/haiku/i.test(model ?? "") && issueRunBrief(provider, source, env) && thinWrapOn(env);
-/** The thin route's first brief: the task block exactly as buildImplementBrief quotes it, the prove-by-running paragraph, the environment card line when one was
+/** The thin route's first brief: the task block exactly as buildImplementBrief quotes it, the run-your-own-tests line (the prove-by-running paragraph under LOKI_E10_THIN_AUTHOR_PROVES=1), the environment card line when one was
  *  made, and the finish line. No stage prefix, no rules, no proof-script line, no old-record line, no repository card, no lessons and no plan lead. This session
  *  shares no prefix with any other stage's session, so the cache-stable prefix rule has nothing to keep stable here. */
 export const thinAuthorProvesOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_THIN_AUTHOR_PROVES"] ?? "").trim());

@@ -128,9 +128,9 @@ export const handBackReasons = (xr: CrossReview | null | undefined, env: NodeJS.
   for (const r of all) { if (total + r.length > HAND_BACK_TOTAL) break; kept.push(r); total += r.length; }
   return kept.length < all.length ? [...kept, `(${all.length - kept.length} more reviewer findings are in the receipt)`] : kept;
 };
-/** The finding count the label rule reads (closure.ts holds on follow && findings > 0 && still_open null): handed-back plus soft, never the filtered length. */
 /** The finished disclosure lines review_state.disclosed carries for the reasons a flag left out of the hand-back (cleaned like seal's reviewFindings). */
 export const disclosureLines = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): string[] => softReasons(xr, env).map((r) => `reviewer note, not handed back and not a hold: ${cleanQuoted(r, 300)} (disclosed, does not cap: ${reviewKindOf(r)})`);
+/** The finding count the label rule reads (closure.ts holds on follow && findings > 0 && still_open null): handed-back plus soft, never the filtered length. */
 export const rawFindings = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): number => handBackReasons(xr, env).length + softReasons(xr, env).length;
 /** Rule 6 (h2h 2026-11-01, 115 Loki runs): the unconfigured same-vendor review changed no verdict and was 74% of Loki-on-Haiku spend. It stays on by default for the high tier (auth, crypto, payments, migrations, CI, public API: no ready PR there without a review) and is opt-in for medium (LOKI_REVIEW_DEFAULT=1). A configured reviewer (loki.yaml review:, LOKI_REVIEW_PROVIDER, a reviewer agent) always runs. */
 export const reviewDefaultOn = (tier: string, env: NodeJS.ProcessEnv = process.env): boolean => tier === "high" || (tier === "medium" && env["LOKI_REVIEW_DEFAULT"] === "1");
