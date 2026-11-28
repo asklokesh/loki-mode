@@ -1123,6 +1123,29 @@ console.log([j(h(undefined)), j(h(null)), j(h("x")), j(h({})), j(h({ ...b, level
 ' 2>&1)"
 [ "$RH7" = '[] | [] | [] | [] | [] | [] | 1 | true | 2 | reviewer finding still open after the fix: alpha | 1 | true | 1y,1y,1y' ] \
     && ok "REVIEW-HOLDS unit 7: reviewHolds gives nothing for no state, a pass, or a flag the session rebutted; one line for a block, for a follow-up that did not say, and for an unread change; one line per finding still open" || bad "REVIEW-HOLDS unit 7 gave: $RH7"
+# HANDBACK-KINDS (11.193.0 lane B): a flag review hands only DEFECT, UNMET and untagged findings to the fix turn; LIMIT and INFO are disclosed; the count the label rule reads stays raw.
+# Plant HB-1: remove the kind filter in handBackReasons (the soft reasons stay in the list): the first cell reads 7, not 2, and goes red.
+HB1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/stages/xreview.ts");
+const body = ["- DEFECT: the delete leaves the avatar file behind", "- LIMIT: could not run the browser flow", "- LIMIT: no coverage of the upload path", "- INFO: the log line is noisy", "- INFO: an unrelated test is red", "- INFO: naming differs from the module", "- UNMET: Acceptance: the delete cleanup is not delivered"];
+const mk = (v, lines) => x.parseReview("claude", JSON.stringify({ result: [`VERDICT: ${v}`, ...lines].join("\n") }));
+const f = mk("FLAG", body), b = mk("BLOCK", body), u = mk("FLAG", ["- first untagged finding", "- second untagged finding", "- WEIRD: an unknown kind"]);
+const all = { LOKI_E10_HANDBACK_ALL: "1" }, off = { LOKI_E10_REVIEW_KINDS: "0" };
+const fo = x.handBackReasons(f).filter((r) => !r.startsWith("(")).length;
+console.log([x.handBackReasons(f).length, fo, x.softReasons(f).length, x.rawFindings(f), x.handBackReasons(f, all).length, x.softReasons(f, all).length, x.handBackReasons(f, off).length, x.softReasons(f, off).length, x.handBackReasons(b).length, x.softReasons(b).length, x.rawFindings(b), x.handBackReasons(u).length, x.softReasons(u).length, x.disclosureLines(f).length, x.disclosureLines(f)[0]].join(" | "));
+' 2>&1)"
+[ "$HB1" = '2 | 2 | 5 | 7 | 7 | 0 | 7 | 0 | 7 | 0 | 7 | 3 | 0 | 5 | reviewer note, not handed back and not a hold: LIMIT: could not run the browser flow (disclosed, does not cap: LIMIT)' ] \
+    && ok "HANDBACK-KINDS unit 1: a flag of 1 DEFECT, 2 LIMIT, 3 INFO, 1 UNMET hands back 2, discloses 5, reads raw 7; HANDBACK_ALL and REVIEW_KINDS=0 hand back 7; a block hands back all 7; untagged and unknown-kind reasons are all handed back" || bad "HANDBACK-KINDS unit 1 gave: $HB1"
+# Plant HB-2: build the state's findings from the handed-back length (handBackReasons(xr).length): the cell gives hold count 0, not 1, and goes red (a false VERIFIED path).
+HB2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/stages/xreview.ts"), c = await import("./src/engine10/closure.ts");
+const r = x.parseReview("claude", JSON.stringify({ result: ["VERDICT: FLAG", "- INFO: one note", "- INFO: another note"].join("\n") }));
+const raw = x.rawFindings(r), holds = c.reviewHolds({ level: "flag", findings: raw, follow: true, still_open: null, changed_unread: false });
+const none = c.reviewHolds({ level: "flag", findings: 2, follow: true, still_open: [], changed_unread: false, disclosed: x.disclosureLines(r) });
+console.log([x.handBackReasons(r).length, raw, holds.length, holds[0].includes("did not say which earlier findings are closed"), none.length].join(" | "));
+' 2>&1)"
+[ "$HB2" = '0 | 2 | 1 | true | 0' ] \
+    && ok "HANDBACK-KINDS unit 2: a flag follow-up of two INFO reasons with no STILL OPEN line hands back 0, reads raw 2 and still gives the one did-not-say hold; still_open [] with disclosed entries gives no hold" || bad "HANDBACK-KINDS unit 2 gave: $HB2"
 RH8="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const c = await import("./src/engine10/closure.ts"), p = await import("./src/engine10/stages/pr.ts");
 const holds = c.reviewHolds({ level: "block", findings: 11, follow: true, still_open: null, changed_unread: true });
