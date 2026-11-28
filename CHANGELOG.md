@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Changed
-
-- Independent prover (entry path): on an issue run with an author session, the prover's first brief now tells it to find, in the repository's own client or caller code, the existing page, screen or command through which a user reaches the new behavior, and to send those requests as checks described `entry path:` next to the issue line's own checks. A server error on that path fails the proof even when the issue never names it, and the failing check reaches the author in the one fix turn that already exists. Any other failure of such a check is corrected or removed by the prover, and a path that needs an outside service gets a `# ENTRY none:` line. FireLater#79 on 11.193.0: 3 seeds VERIFIED, one with `GET /v1/kb/:id` returning 500 that none of its 98 checks loaded. proof.rerun events gain `entry`, `entry_failed` and `entry_none`. Not sent on `--seal-existing` (no author turn) or the non-thin route. Opt out with `LOKI_E10_PROOF_ENTRY_PATH=0`.
-
 ## v11.193.0 (2026-11-28)
 
 ### Changed
