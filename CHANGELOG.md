@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.194.0 (2026-11-28)
+
+### Changed
+
+- Independent prover (entry path): on an issue run with an author session, the prover's first brief now tells it to find, in the repository's own client or caller code, the existing page, screen or command through which a user reaches the new behavior, and to send those requests as checks described `entry path:` next to the issue line's own checks. A server error on that path fails the proof even when the issue never names it, and the failing check reaches the author in the one fix turn that already exists. Any other failure of such a check is corrected or removed by the prover, and a path that needs an outside service gets a `# ENTRY none:` line. FireLater#79 on 11.193.0: 3 seeds VERIFIED, one with `GET /v1/kb/:id` returning 500 on the base commit that none of its 98 checks loaded. proof.rerun events gain `entry`, `entry_failed` and `entry_none`. Not sent on `--seal-existing` (no author turn) or the non-thin route. Opt-out: `LOKI_E10_PROOF_ENTRY_PATH=0`.
+
+### Release checks
+
+- Released first and measured after, at the founder's request: the FireLater#79 rerun (3 Loki seeds, blind review) runs after this release, not before. Before release, on 9e27e7cfa with a built bundle: fast CI 5 of 5; engine10-e2e-stub 445 passed, 0 failed; context-pack 238 passed, 0 failed; decompose-and-intake 175 passed, 0 failed; the full gate was not run. None of the six calibration files changed since v11.193.0 and calibration cannot reach this route, so no hc2 run was made.
+
 ## v11.193.0 (2026-11-28)
 
 ### Changed
