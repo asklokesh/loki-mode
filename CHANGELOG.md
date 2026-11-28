@@ -7,19 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-## v11.193.0 (2026-11-28)
-
-### Changed
-
-- Thin route author (lane A): the first session on an issue run now runs its own tests and no longer gets the prove-by-running block, because the separate prover session starts the product and calls it anyway. On FireLater#79 about half of each author session (263 to 340 of 497 to 670 seconds) was the same start-and-call work the prover then repeated, and all three prover scripts passed at round 1. A short line tells the author to run its own tests and, with no contract block, to list each requested item with the test or command that covers it. The safety clauses (throwaway dependency, no fixed port, never an already running database) stay as one sentence. Opt-out: `LOKI_E10_THIN_AUTHOR_PROVES=1` restores the 11.192.0 brief.
-- Issue preflight (lane A): a pull request by an OWNER, MEMBER or COLLABORATOR no longer tells the session it "may narrow your work". On FireLater#79 that sentence made one run deliver only the slice an open draft pull request did not cover, so it left contract lines unmet and needed a resume. The session is now told to deliver the whole issue and use such pull requests as prior art. Opt-out: `LOKI_PREFLIGHT_NARROW=1`.
-- Reviewer hand-back (lane B): a flag review now hands only DEFECT, UNMET and untagged findings to the fix turn. LIMIT and INFO findings stay in the receipt as disclosed notes (`review_state.disclosed`, capped at 10) and are printed at seal. A block still hands back every finding. On FireLater#79 the fix turn received 7 findings of which 5 were LIMIT or INFO, acted on one (cleaning code that predated the diff) and the reviewers then held the label on four of them. Opt-outs: `LOKI_E10_HANDBACK_ALL=1` or `LOKI_E10_REVIEW_KINDS=0`.
-- Seal (lane C): the without-change proof copies for the per-row basis now run only when they decide something, that is when no fail-then-pass test already proved the change. The seal took 117 to 147 seconds on that step in the measured runs and nothing read the result; the verdict never used it. Opt-out: `LOKI_E10_OWN_PROOF_ROWS=1`.
-
-### Release checks
-
-- Written at the founder's request to release first and test after: the full gate and the real-issue measurement (FireLater#79, 3 Loki and 2 plain arms) run after this release, not before. Before release: typecheck clean and the unit cells of each lane pass; the bundle-bound legs (loki-ts/dist) were not run and the W3PIN brief hash in tests/min/decompose-and-intake.sh was recomputed on a built bundle (11add118b8b9fcf8 to 9f6429b6d1b154e6; the LOKI_ISSUE_PREFLIGHT=0 leg still gives b8fb76be34ea8c2d). release.sh --check-calibration exits 4 (SHIP_NO_CALIBRATION) because loki-ts/src/engine10/stages/seal.ts changed; the seal change moves no label rule (the verdict never read the step it skips) and no calibration run was made.
-
 ## v11.192.0 (2026-11-27)
 
 ### Added
