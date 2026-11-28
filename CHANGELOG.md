@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Release checks
 
-- Written at the founder's request to release first and test after: the full gate and the real-issue measurement (FireLater#79, 3 Loki and 2 plain arms) run after this release, not before. Before release: typecheck clean and the unit cells of each lane pass; the bundle-bound legs (loki-ts/dist) were not run and the W3PIN brief hash in tests/min/decompose-and-intake.sh was not recomputed.
+- Written at the founder's request to release first and test after: the full gate and the real-issue measurement (FireLater#79, 3 Loki and 2 plain arms) run after this release, not before. Before release: typecheck clean and the unit cells of each lane pass; the bundle-bound legs (loki-ts/dist) were not run and the W3PIN brief hash in tests/min/decompose-and-intake.sh was recomputed on a built bundle (11add118b8b9fcf8 to 9f6429b6d1b154e6; the LOKI_ISSUE_PREFLIGHT=0 leg still gives b8fb76be34ea8c2d). release.sh --check-calibration exits 4 (SHIP_NO_CALIBRATION) because loki-ts/src/engine10/stages/seal.ts changed; the seal change moves no label rule (the verdict never read the step it skips) and no calibration run was made.
 
 ### Changed
 
