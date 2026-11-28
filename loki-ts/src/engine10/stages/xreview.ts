@@ -13,6 +13,7 @@ import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { c
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { capToSessionPin } from "../../runner/model_rank.ts";
 import { isClaudeModel, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel } from "../../util/claude_model.ts";
+import { cleanQuoted } from "../../util/redact.ts";
 import { backstopS, type RunContext, type Verdict } from "../types.ts";
 export type ReviewLevel = "pass" | "flag" | "block" | "not_run";
 /** E10 label trust (#717): the kind a reviewer gives each reason. Only DEFECT and UNMET hold the label; LIMIT (a coverage limit, something it could not check) and INFO (an observation that states no defect) are recorded as notes. A reason with no kind, or one this build does not know, holds (fail-safe). */
@@ -115,13 +116,22 @@ export function parseReview(p: ReviewProvider, out: string): CrossReview {
   return { provider: p, level, notes, ...(kinds.some((k) => k !== null) ? { kinds } : {}), ...(reasonsAll.length ? { reasons: reasonsAll } : {}) };
 }
 export const HAND_BACK_CLIP = 900, HAND_BACK_TOTAL = 12_000; // the early review's own bound: whole findings up to a total of characters, never a count and never a fragment of one
-/** What the early review round hands back to the session: the reviewer's whole findings (a finding keeps its sub-bullets), specific findings first, then its UNMET items, each clipped to HAND_BACK_CLIP, taken whole until HAND_BACK_TOTAL characters; what is left is counted in a last entry. The receipt side (notes, held_by, the label) keeps MAX_NOTES and the UNMET-first order. */
-export const handBackReasons = (xr: CrossReview | null | undefined): string[] => {
-  const all = (xr && (xr.level === "block" || xr.level === "flag") ? (xr.reasons ?? xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) || isUnmetNote(n)).map((n) => n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""))) : []).map((r) => capWhole(r, HAND_BACK_CLIP));
+const handBackList = (xr: CrossReview | null | undefined): string[] => (xr && (xr.level === "block" || xr.level === "flag") ? (xr.reasons ?? xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) || isUnmetNote(n)).map((n) => n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""))) : []).map((r) => capWhole(r, HAND_BACK_CLIP));
+const handBackAllOn = (env: NodeJS.ProcessEnv): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_HANDBACK_ALL"] ?? "").trim()) || !reviewKindsOn(env); // opt-out: hand every finding back as 11.192.0
+const isSoftReason = (r: string): boolean => { const k = reviewKindOf(r); return k === "LIMIT" || k === "INFO"; }; // no kind or an unknown kind is never soft (fail-safe)
+/** The LIMIT and INFO reasons a flag review left out of the hand-back (disclosed in review_state instead); [] for any other level or with the opt-outs. */
+export const softReasons = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): string[] => xr?.level === "flag" && !handBackAllOn(env) ? handBackList(xr).filter(isSoftReason) : [];
+/** What the early review round hands back to the session: the reviewer's whole findings (a finding keeps its sub-bullets), specific findings first, then its UNMET items, each clipped to HAND_BACK_CLIP, taken whole until HAND_BACK_TOTAL characters; what is left is counted in a last entry. The receipt side (notes, held_by, the label) keeps MAX_NOTES and the UNMET-first order. A flag hands back DEFECT, UNMET and untagged findings only (LIMIT and INFO are disclosed, see softReasons); a block hands back everything. */
+export const handBackReasons = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): string[] => {
+  const all = handBackList(xr).filter((r) => !(xr?.level === "flag" && !handBackAllOn(env) && isSoftReason(r)));
   const kept: string[] = []; let total = 0;
   for (const r of all) { if (total + r.length > HAND_BACK_TOTAL) break; kept.push(r); total += r.length; }
   return kept.length < all.length ? [...kept, `(${all.length - kept.length} more reviewer findings are in the receipt)`] : kept;
 };
+/** The finding count the label rule reads (closure.ts holds on follow && findings > 0 && still_open null): handed-back plus soft, never the filtered length. */
+/** The finished disclosure lines review_state.disclosed carries for the reasons a flag left out of the hand-back (cleaned like seal's reviewFindings). */
+export const disclosureLines = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): string[] => softReasons(xr, env).map((r) => `reviewer note, not handed back and not a hold: ${cleanQuoted(r, 300)} (disclosed, does not cap: ${reviewKindOf(r)})`);
+export const rawFindings = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): number => handBackReasons(xr, env).length + softReasons(xr, env).length;
 /** Rule 6 (h2h 2026-11-01, 115 Loki runs): the unconfigured same-vendor review changed no verdict and was 74% of Loki-on-Haiku spend. It stays on by default for the high tier (auth, crypto, payments, migrations, CI, public API: no ready PR there without a review) and is opt-in for medium (LOKI_REVIEW_DEFAULT=1). A configured reviewer (loki.yaml review:, LOKI_REVIEW_PROVIDER, a reviewer agent) always runs. */
 export const reviewDefaultOn = (tier: string, env: NodeJS.ProcessEnv = process.env): boolean => tier === "high" || (tier === "medium" && env["LOKI_REVIEW_DEFAULT"] === "1");
 // Review time box: 300s (real claude reviews often exceed 60s); LOKI_E10_REVIEW_BOX_S overrides (tests). Seal's limit grows by it when a review is planned.
