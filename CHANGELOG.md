@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.193.0 (2026-11-28)
+
 ### Changed
 
 - Thin route author (lane A): the first session on an issue run now runs its own tests and no longer gets the prove-by-running block, because the separate prover session starts the product and calls it anyway. On FireLater#79 about half of each author session (263 to 340 of 497 to 670 seconds) was the same start-and-call work the prover then repeated, and all three prover scripts passed at round 1. A short line tells the author to run its own tests and, with no contract block, to list each requested item with the test or command that covers it. The safety clauses (throwaway dependency, no fixed port, never an already running database) stay as one sentence. Opt-out: `LOKI_E10_THIN_AUTHOR_PROVES=1` restores the 11.192.0 brief.
