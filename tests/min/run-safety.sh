@@ -673,6 +673,13 @@ out.push([seal.targetedBreak(ctx(checks), run(1, 0, seen)), seal.targetedBreak(c
 console.log(out.join(" | "));
 ' 2>&1)"
 [ "$SDR" = "testdata/api_components__load | testdata/api_components__load | - | false,true,true,false | vitest:test/a.test.ts" ] && ok "SD drop: a new file only a check run wrote leaves the diff even when a plain task word (components) is in it, a file the task names by path stays, on by default, =0 drops nothing; targetedBreak runs only the passing targeted test, reads a fail as breaks, reads nothing-ran as breaks (fail safe) and no targeted test as no break" || bad "SD drop/targetedBreak: $SDR"
+# OWN-ROWS (LOKI_E10_OWN_PROOF_ROWS): the without-change copies are started for the per-row split only when they already ran or fail-then-pass did not prove the change.
+AOR="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const { ownForRows: f } = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/seal.ts");
+console.log([f(false, true, {}), f(true, true, {}), f(false, false, {}), f(false, null, {}), f(false, true, { LOKI_E10_OWN_PROOF_ROWS: "1" })].join(" "));
+' 2>&1)"
+[ "$AOR" = "false true true true true" ] && ok "unit, ownForRows: the without-change copies are skipped for the per-row split when fail-then-pass proved the change; run when already run, when it did not prove, or with LOKI_E10_OWN_PROOF_ROWS=1" \
+    || bad "ownForRows gave: $AOR (want: false true true true true)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # HARNESS-RESTORE (util/safe_git.ts withTrackedRestored): a command Loki runs in the checkout leaves tracked files as it found them (content, deletion,
 # exec bit); a file it creates stays; an untracked file it changes stays changed; LOKI_E10_REGEN_DROP=0 restores nothing.
