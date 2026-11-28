@@ -47,6 +47,12 @@ export function thinFailingText(checks: ProofCheck[]): string {
   const bad = checks.filter((c) => !c.ok); if (!bad.length) return "";
   return [`Loki ran the independent proof script by itself, in a new empty directory, and ${bad.length} check${bad.length === 1 ? "" : "s"} failed:`, "", ...bad.slice(0, 12).map((c) => `- item ${c.item}: ${c.what}${(c.printed ?? c.out) ? `\n  output: ${(c.printed ?? c.out ?? "").slice(-600).replace(/\n/g, "\n  ")}` : ""}`), "", "End with the same finish line as before."].join("\n");
 }
+/** The independent prover's entry-path checks (context.ts ENTRY_PATH_PROOF_LINE), counted for the proof.rerun event: how many Loki's run held and how many failed.
+ *  A check's `what` is lower case with digits replaced by `#`, and keeps the item tag proofLines accepts ("item #: entry path: ..."), so the tag is allowed. Pure. */
+export function entryChecks(checks: ProofCheck[]): { n: number; failed: number } {
+  const mine = checks.filter((c) => /^(?:(?:item|line|acceptance(?: line| item)?|ask|criterion|ac|#)\s*[#\d]{0,3}\s*[:.)-]\s*)?entry path:/i.test(c.what.trim()));
+  return { n: mine.length, failed: mine.filter((c) => !c.ok).length };
+}
 /** THIN-WRAP T6 (#712): the checks that passed in `before` and fail in `after`, keyed by acceptance item and description (proof_rerun.ts checkKey has already
  *  taken run-specific values out of `what`). A check absent from `after`, one failing in both, and one new in `after` are not listed. Pure. */
 export function regressedChecks(before: ProofCheck[] | undefined, after: ProofCheck[] | undefined): string[] {
@@ -217,14 +223,18 @@ export const thinNotRun = (reason: string): ThinProofResult => ({ proof_author: 
 export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinProofDeps): Promise<ThinProofResult> {
   const sd = d.scratch, o = ctx.outputs();
   for (const f of [join(sd.dir, PROOF_SCRIPT), join(ctx.runDir, PROOF_SCRIPT)]) rmSync(f, { force: true }); // the proof Loki counts is the prover's: a script the author left never counts here
+  const entryMark = (pr: ProofRerun): Record<string, unknown> => { // fire marker only: entry checks held, failing, and a declined line in the kept script
+    const e = entryChecks(pr.checks ?? []); let none = false; try { none = /^\s*# ENTRY none:/m.test(readFileSync(join(ctx.runDir, PROOF_SCRIPT), "utf8")); } catch { /* no kept script */ }
+    return { entry: e.n, entry_failed: e.failed, ...(none ? { entry_none: true } : {}) };
+  };
   const measure = async (): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> => { // one run of Loki's own copy, with the same events and round record as the proof loop
     const round = d.proofRounds.length, pr = await rerunProof(ctx.repoDir, ctx.runDir, signal); if (!pr) return { pr: null, pb: null };
     const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ctx.baseSha, pr, signal) : null;
     if (pb) ctx.emit("proof.base", "implement", { round: round + 1, available: pb.available, ...(pb.why ? { why: pb.why } : {}), seconds: pb.seconds, ...(pb.cached ? { cached: true } : {}), base_checks: pb.base_checks, base_proved: pb.base_proved, passing: pb.head_proved, also_pass_on_base: pb.same_total });
-    d.proofRounds.push({ exit: pr.exit, failed: pr.failed, seconds: pr.seconds, ...(pb && !pb.cached ? { base_seconds: pb.seconds } : {}) }); { const la0 = labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir); ctx.emit("proof.rerun", "implement", { round: round + 1, exit: pr.exit, proved: pr.proved, failed: pr.failed, seconds: pr.seconds, ...(pr.restored?.length ? { restored: pr.restored } : {}), source: la0.source, statuses: ruleStatus(la0.asks, pr, proofBaseCapOn() ? pb : null).map((s, i) => ({ line: s.line, status: s.status, checks: pr.lines[String(i + 1)]?.proved ?? 0, ...(s.reason ? { reason: s.reason } : {}) })) }); }
+    d.proofRounds.push({ exit: pr.exit, failed: pr.failed, seconds: pr.seconds, ...(pb && !pb.cached ? { base_seconds: pb.seconds } : {}) }); { const la0 = labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir); ctx.emit("proof.rerun", "implement", { round: round + 1, exit: pr.exit, proved: pr.proved, failed: pr.failed, seconds: pr.seconds, ...(pr.restored?.length ? { restored: pr.restored } : {}), ...entryMark(pr), source: la0.source, statuses: ruleStatus(la0.asks, pr, proofBaseCapOn() ? pb : null).map((s, i) => ({ line: s.line, status: s.status, checks: pr.lines[String(i + 1)]?.proved ?? 0, ...(s.reason ? { reason: s.reason } : {}) })) }); }
     return { pr, pb };
   };
-  const base = { issue: d.issue, cardLine: d.cardLine, knownText: d.knownText, scratch: sd, ...(d.model ? { model: d.model } : {}), ...(d.pathAppend?.length ? { pathAppend: d.pathAppend } : {}), limitS: d.limitS, signal };
+  const base = { issue: d.issue, cardLine: d.cardLine, knownText: d.knownText, hasAuthor: d.author !== null, scratch: sd, ...(d.model ? { model: d.model } : {}), ...(d.pathAppend?.length ? { pathAppend: d.pathAppend } : {}), limitS: d.limitS, signal };
   const ids: string[] = [], restored: string[] = [], created: string[] = [], note = (r: ProofAuthorRun): void => { ids.push(r.iterationId); restored.push(...r.restored); created.push(...r.created); };
   // T1: a fresh prover session; it never sees the author's reply and anything it changes in the repository is put back
   const pa1 = await runProofAuthor(ctx, { ...base, extra: "" }); note(pa1); let rounds = 1;

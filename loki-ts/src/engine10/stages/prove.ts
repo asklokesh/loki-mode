@@ -21,7 +21,7 @@ import { missingServices, readEnvCardFile } from "../../util/stack_tools.ts";
 import { checkAsks, listBrief } from "./prove_list.ts";
 import { resumeForProve } from "../../util/conflict_resume.ts";
 import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
-import { OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
+import { ENTRY_PATH_PROOF_LINE, entryPathProofOn, OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
 import { repoCardOn, SETUP_FIRST_LINE } from "../../e10ext/repomemory.ts";
 import { PROOF_SCRIPT, PROVES_NOTHING_FIX } from "../proof_rerun.ts";
 
@@ -417,13 +417,14 @@ export const PROOF_AUTHOR_CHANGE_RULE = "Change a check only when it is wrong ag
 export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. What changed since, and what it found:";
 /** The prover's brief. The first round quotes the issue exactly as the implement brief quotes it; a later round (a resume of the same session) carries what
  *  changed since (`extra`) and the rule for changing a check. Never the author's reply: the caller passes none. */
-export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env): string {
+export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true): string {
   if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, PROOF_AUTHOR_CHANGE_RULE, PROOF_AUTHOR_RULES].filter(Boolean).join("\n\n");
-  return [PROOF_AUTHOR_ROLE, taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, PROVES_NOTHING_FIX, cardLine ?? "", knownText ?? "", PROOF_AUTHOR_RULES, extra].filter(Boolean).join("\n\n");
+  return [PROOF_AUTHOR_ROLE, taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, cardLine ?? "", knownText ?? "", PROOF_AUTHOR_RULES, extra].filter(Boolean).join("\n\n");
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
   scratch: SessionScratch; model?: string; pathAppend?: string[]; limitS: number; signal: AbortSignal;
+  hasAuthor?: boolean; // an author session exists to repair what the proof finds; false on --seal-existing, which keeps the 11.193.0 brief
   prior?: { opts: SessionRunOptions; session: SessionResult }; // a later round: one resume of this same prover session, never a new one
 }
 export interface ProofAuthorRun { iterationId: string; ran: boolean; script: boolean; restored: string[]; created: string[]; seconds: number; opts: SessionRunOptions; session: SessionResult }
@@ -438,7 +439,7 @@ const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(di
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the author's scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
-  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, o.extra);
+  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, o.extra, process.env, o.hasAuthor !== false);
   let opts: SessionRunOptions, session: SessionResult, iterationId: string, ran = true;
   if (o.prior) {
     opts = o.prior.opts;

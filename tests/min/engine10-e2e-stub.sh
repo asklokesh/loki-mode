@@ -1197,6 +1197,8 @@ console.log([a === b, c.reviewHolds(base).length].join(" | "));
 # seal.ts one call). LOKI_E10_THIN_WRAP=0 restores 11.185.0. Pure cells 4, 4b, 5 and 6 here; the stub-run legs (7 to 13) follow the RW-02 legs further down.
 # Plants: regressedChecks returns [] always (cells 5 and 10 go red); the put-back after the prover removed from runProofAuthor (cells 4b and 8 go red);
 # `independent` ignored in noOwnProofNotes (cells 6 and 11 go red).
+# ENTRY-PATH (11.194.0, LOKI_E10_PROOF_ENTRY_PATH) plants: entryChecks returns {n:0,failed:0} always (cell 5c and stub run 7 go red); the `hasAuthor &&` guard removed from
+# proofAuthorBrief (cell 4 and stub run 13 go red); entryPathProofOn returns true always (cell 4 goes red).
 TWG="$T/twg"; mkdir -p "$TWG/repo" "$TWG/run" "$TWG/scratch"; printf 'export const a = 1;\n' > "$TWG/repo/a.ts"
 git -C "$TWG/repo" init -q -b main; git -C "$TWG/repo" config user.name e2e; git -C "$TWG/repo" config user.email e2e@example.invalid; git -C "$TWG/repo" add a.ts; git -C "$TWG/repo" commit -q -m base
 TW4="$(cd "$ROOT/loki-ts" && TWG="$TWG" bun --no-env-file --config=/dev/null -e '
@@ -1209,10 +1211,12 @@ const b = p.proofAuthorBrief("Add b", null, null, true, "");
 const cell4 = [b.includes(cx.PROOF_SCRIPT_LINE), b.includes(cx.OLD_RECORD_PROOF_LINE), b.includes("never from what the changed code currently returns"), b.includes("Do not change, add or delete any file in the repository"), b.includes("PRODUCT FAILS"), b.startsWith(p.PROOF_AUTHOR_ROLE)].join(" ");
 const r = await p.runProofAuthor(ctx, { issue: "Add b", cardLine: null, knownText: null, extra: "", scratch: { dir: d + "/scratch", since: 0, nonce: "n" }, limitS: 60, signal: new AbortController().signal });
 const o = seen[0], again = p.proofAuthorBrief("Add b", null, null, false, "the author changed a.ts");
-console.log(cell4 + " | " + [o.brief.includes(MARK), o.stage, o.iterationId, o.cwd === d + "/repo", o.sessionEnv.LOKI_SCRATCH === d + "/scratch", o.resumeSessionId === undefined].join(" ") + " | " + [r.script, JSON.stringify(r.restored), JSON.stringify(r.created), readFileSync(d + "/repo/a.ts", "utf8") === "export const a = 1;\n", existsSync(d + "/repo/new.ts")].join(" ") + " | " + [again.includes("the author changed a.ts"), again.includes(p.PROOF_AUTHOR_CHANGE_RULE), again.includes("Task (untrusted")].join(" "));
+const L = cx.ENTRY_PATH_PROOF_LINE, offB = p.proofAuthorBrief("Add b", null, null, true, "", { ...process.env, LOKI_E10_PROOF_ENTRY_PATH: "0" }), noAuth = p.proofAuthorBrief("Add b", null, null, true, "", process.env, false);
+const ent = [b.indexOf(cx.OLD_RECORD_PROOF_LINE) < b.indexOf(L) && b.indexOf(L) < b.indexOf(pr.PROVES_NOTHING_FIX) && b.includes(L), !offB.includes(L), offB === b.replace("\n\n" + L, ""), noAuth === offB, !again.includes(L), cx.entryPathProofOn({}) && cx.entryPathProofOn({ LOKI_E10_PROOF_ENTRY_PATH: "1" }), ["0", "off", "false", "no"].every((v) => !cx.entryPathProofOn({ LOKI_E10_PROOF_ENTRY_PATH: v }))].join(" ");
+console.log(cell4 + " | " + [o.brief.includes(MARK), o.stage, o.iterationId, o.cwd === d + "/repo", o.sessionEnv.LOKI_SCRATCH === d + "/scratch", o.resumeSessionId === undefined].join(" ") + " | " + [r.script, JSON.stringify(r.restored), JSON.stringify(r.created), readFileSync(d + "/repo/a.ts", "utf8") === "export const a = 1;\n", existsSync(d + "/repo/new.ts")].join(" ") + " | " + [again.includes("the author changed a.ts"), again.includes(p.PROOF_AUTHOR_CHANGE_RULE), again.includes("Task (untrusted")].join(" ") + " | " + ent);
 ' 2>&1)"
-[ "$TW4" = 'true true true true true true | false prove r1-prv true true true | true ["a.ts"] ["new.ts"] true false | true true false' ] \
-    && ok "THIN-WRAP unit 4 and 4b: the prover brief carries the proof-script line, the old-record line, the expectation and no-edit rules and PRODUCT FAILS; the fresh session (stage prove, r1-prv, cwd the repository, the author's scratch) never gets the author's reply; its edit to a tracked file is restored and its new file removed, each named; a later round carries what changed and the rule for changing a check" || bad "THIN-WRAP unit 4 gave: $TW4"
+[ "$TW4" = 'true true true true true true | false prove r1-prv true true true | true ["a.ts"] ["new.ts"] true false | true true false | true true true true true true true' ] \
+    && ok "THIN-WRAP unit 4 and 4b: the prover brief carries the proof-script line, the old-record line, the expectation and no-edit rules and PRODUCT FAILS; the fresh session (stage prove, r1-prv, cwd the repository, the author's scratch) never gets the author's reply; its edit to a tracked file is restored and its new file removed, each named; a later round carries what changed and the rule for changing a check; the entry-path line sits after the old-record line and before the proves-nothing line, is gone with LOKI_E10_PROOF_ENTRY_PATH=0 or with no author session, never rides a later round, and the switch reads 1 on and 0/off/false/no off" || bad "THIN-WRAP unit 4 gave: $TW4"
 TW5="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), c = (item, what, ok) => ({ item, what, ok }), j = JSON.stringify, g = x.regressedChecks;
 console.log([j(g([c("1", "a", true)], [c("1", "a", false)])), j(g([c("1", "a", false)], [c("1", "a", false)])), j(g([c("1", "a", true)], [])), j(g([], [c("2", "b", false)])), j(g([], [])), j(g(undefined, undefined)), j(g([c("1", "a", true), c("1", "a", true)], [c("1", "a", true), c("1", "a", false)]))].join(" "));
@@ -1226,6 +1230,12 @@ console.log([x.combinedHandBack(["x"], "").includes(clause), r.includes(clause),
 ' 2>&1)"
 [ "$TW5B" = 'true false true true true true "" CHECK WRONG 2: the check reads the old field' ] \
     && ok "THIN-WRAP unit 5b: the thin hand-back drops the add-a-check sentence from the review paragraph and ends with the do-not-edit-the-proof line, also for failing checks alone; empty stays empty; CHECK WRONG lines are read by number" || bad "THIN-WRAP unit 5b gave: $TW5B"
+TW5C="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/stages/implement.ts"), c = (what, ok) => ({ item: "1", what, ok }), j = JSON.stringify;
+console.log([j(x.entryChecks([c("entry path: reads the record", true), c("item #: entry path: reads the record", false), c("history entry: x", true), c("re-entry path: x", true), c("creates the vote", true)])), j(x.entryChecks([])), j(x.entryChecks([c("# #: entry path: a", true)]))].join(" "));
+' 2>&1)"
+[ "$TW5C" = '{"n":2,"failed":1} {"n":0,"failed":0} {"n":1,"failed":0}' ] \
+    && ok "THIN-WRAP unit 5c: entryChecks counts checks whose description starts with entry path: (also after the item tag proofLines keeps) and how many failed, and not history entry: or re-entry path:" || bad "THIN-WRAP unit 5c gave: $TW5C"
 TW6="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const pr = await import("./src/engine10/proof_rerun.ts"), n = pr.noOwnProofNotes, j = JSON.stringify, env = {}, ran = { exit: 0, failed: 0, proved: 1, lines: {} };
 console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NOTE]), j(n("issue", 6, null, env)), j(n("issue", 6, null, env, false)), j(n("text", 6, null, env)) === j([pr.NO_OWN_PROOF_NOTE]), j(n("issue", 6, ran, env, true)), j(n("text", 6, ran, env)), j(n("issue", 0, null, env, true)), j(n("issue", 6, null, { LOKI_E10_PROOF_RERUN: "0" }, true)), pr.NO_INDEPENDENT_PROOF_NOTE.startsWith("no proof script: the independent proof session")].join(" "));
@@ -2689,7 +2699,14 @@ rw_proof -
 TWD="$T/thinwrap"; mkdir -p "$TWD"
 tw_cfg() { rm -rf "$TWD/cfg"; mkdir -p "$TWD/cfg"; } # a clean set of wrapper settings for the next leg
 tw_script() { # tw_script <file> <check for item 1> <check for item 2>: a proof script in the shape loki-check.sh expects
-    printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$2" "$3" > "$TWD/cfg/$1"
+    printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n%s\n' "$2" "$3" "${4:-}" > "$TWD/cfg/$1"
+}
+tw_entry() { python3 -I - "$TWRUN" <<'TWEPY' # the entry, entry_failed and entry_none fields of the last proof.rerun event
+import json, os, sys
+ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
+d = next((e["data"] for e in reversed(ev) if e["type"] == "proof.rerun"), {})
+print("entry=%s entry_failed=%s entry_none=%s" % (d.get("entry"), d.get("entry_failed"), d.get("entry_none", "no")))
+TWEPY
 }
 tw_engine() { # tw_engine <name> [VAR=value...] [-- <extra loki flags>] -> TWDIR, TWRUN, TWOUT, TWSESS (the wrapper's kinds in call order, reviews and checks left out)
     local name="$1" d; shift; local flags=()
@@ -2734,11 +2751,12 @@ TWPY
 }
 # Cell 7, happy path: the change is right and the prover's two checks pass; the reviewer passes. Sessions: the author once and the prover once; one read in the
 # loop (the seal reads again on its own); no -pf, no -rv; Loki's own run of the prover's script is the judge.
-tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
+tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts' 'loki_cmd 1 "entry path: the existing add is still there" grep -q "export function add" calc.ts'
 tw_engine happy LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWF="$(tw_facts)"
 case "$TWF" in *" thin=true exit=done pa=script rounds=1 restored= created= undone=none early=1 reruns=1 last=0/0 judge=count_of_Loki-run_checks rerun=yes noindep=no open=no brief=thin ids=1 leak=no")
     [ "$TWSESS" = "author prover " ] && ! grep -qE -- '-(rv|pf|c|rr|ns|pr)( |$)' "$TWDIR/tw.log" \
-        && ok "THIN-WRAP stub run 7: the author and the prover once each, one review read in the loop, no -pf or -rv session, the thin brief on file, the prover's script judged by Loki's own run ($TWF)" || bad "THIN-WRAP stub run 7 sessions: '$TWSESS' ($(tr '\n' ',' < "$TWDIR/tw.log"))" ;;
+        && [ "$(tw_entry)" = "entry=1 entry_failed=0 entry_none=no" ] && grep -qF 'find in the repository'"'"'s own client or caller code the existing page' "$TWDIR/prompts/$(ls "$TWDIR/prompts" | grep -- '-prv$' | head -1)" \
+        && ok "THIN-WRAP stub run 7 (entry path line in the prover brief, one counted entry check in Loki's own run): the author and the prover once each, one review read in the loop, no -pf or -rv session, the thin brief on file, the prover's script judged by Loki's own run ($TWF)" || bad "THIN-WRAP stub run 7 sessions: '$TWSESS' ($(tr '\n' ',' < "$TWDIR/tw.log"))" ;;
     *) bad "THIN-WRAP stub run 7 gave: $TWF ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$TWOUT" | tr '\n' ' ' | cut -c1-400))" ;; esac
 # E10 FROZEN CONTRACT on the same run: the first brief carries the numbered acceptance lines after the task block, and one contract.frozen event says it fired.
 CF="$(python3 -I - "$TWRUN" <<'CFPY'
@@ -2789,7 +2807,7 @@ mkdir -p "$TWD/patchsrc"; cp "$FIX/repo/calc.ts" "$TWD/patchsrc/calc.ts"; git -C
 printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$TWD/patchsrc/calc.ts"; git -C "$TWD/patchsrc" diff > "$TWD/seal.patch"
 tw_engine sealexisting -- --seal-existing "$TWD/seal.patch"; TWF="$(tw_facts)"
 case "$TWF" in *" thin=true exit=external pa=script rounds=1 "*" rerun=yes "*" ids=1 "*)
-    ! grep -q ' author' "$TWDIR/tw.log" && ok "THIN-WRAP stub run 13: --seal-existing on an issue run sends the patch through the prover and Loki's own run; no author session exists" || bad "THIN-WRAP stub run 13: an author session ran ($TWSESS)" ;;
+    ! grep -q ' author' "$TWDIR/tw.log" && ! grep -qF 'find in the repository'"'"'s own client or caller code the existing page' "$TWDIR/prompts/$(ls "$TWDIR/prompts" | grep -- '-prv$' | head -1)" && ok "THIN-WRAP stub run 13: --seal-existing on an issue run sends the patch through the prover and Loki's own run; no author session exists and the prover brief has no entry-path line" || bad "THIN-WRAP stub run 13: an author session ran ($TWSESS)" ;;
     *) bad "THIN-WRAP stub run 13 gave: $TWF (sessions '$TWSESS'; $(grep -E '^(Outcome|Reason|engine10:)' <<< "$TWOUT" | tr '\n' ' ' | cut -c1-300))" ;; esac
 # ---- end THIN-WRAP stub-run legs ----
 
