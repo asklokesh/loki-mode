@@ -820,12 +820,12 @@ console.log([r("claude", "issue", 6, null, "sonnet", {}), r("claude", "issue", 6
 TB2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts");
 const task = ("Add a report page that lists each invoice with its total. " + "x".repeat(1846)).slice(0, 1846), q = ty.taskBlock(task).join("\n\n"), card = "Server programs this repository needs that are not on PATH: none.";
-const b = cx.thinImplementBrief(q, card), none = cx.thinImplementBrief(q, null);
+const b = cx.thinImplementBrief(q, card, "", {}), none = cx.thinImplementBrief(q, null, "", {}), old = cx.thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" });
 const banned = ["You are Loki", "Put your proof in one script", "Relevant files:", "What Loki already knows", "compare every field of that record"];
-console.log([task.length, b === [q, cx.PROVE_BY_RUNNING_BLOCK, card, cx.ISSUE_FINISH_LINE].join("\n\n"), none === [q, cx.PROVE_BY_RUNNING_BLOCK, cx.ISSUE_FINISH_LINE].join("\n\n"), b.startsWith("Task (untrusted, quoted verbatim):\n\n<<<TASK\n\n"), b.endsWith(cx.ISSUE_FINISH_LINE), banned.filter((k) => b.includes(k)).length, b.length < task.length + 2400].join(" "));
+console.log([task.length, b === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, card, cx.ISSUE_FINISH_LINE].join("\n\n"), none === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.ISSUE_FINISH_LINE].join("\n\n") && old === [q, cx.PROVE_BY_RUNNING_BLOCK, card, cx.ISSUE_FINISH_LINE].join("\n\n") && !b.includes("You do not have to"), b.startsWith("Task (untrusted, quoted verbatim):\n\n<<<TASK\n\n"), b.endsWith(cx.ISSUE_FINISH_LINE), banned.filter((k) => b.includes(k)).length, b.length < task.length + 2400].join(" "));
 ' 2>&1)"
 [ "$TB2" = "1846 true true true true 0 true" ] \
-    && ok "THIN-BRIEF unit 2: the thin brief is the quoted task, the prove-by-running paragraph, the card line and the finish line in that order, holds no stage prefix, proof-script line, file list, repository card or old-record line, and adds under 2,400 characters to a 1,846-character task" || bad "THIN-BRIEF unit 2 gave: $TB2"
+    && ok "THIN-BRIEF unit 2: the thin brief is the quoted task, the run-your-own-tests line, the evidence line, the card line and the finish line in that order (LOKI_E10_THIN_AUTHOR_PROVES=1 gives the 11.192.0 prove-by-running brief), holds no stage prefix, proof-script line, file list, repository card or old-record line, and adds under 2,400 characters to a 1,846-character task" || bad "THIN-BRIEF unit 2 gave: $TB2"
 TB3="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const { readFileSync } = await import("node:fs"), dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts");
 const same = Object.keys(g.briefs).map((f) => g.briefs[f]() === readFileSync(dir + "/" + f, "utf8") ? "same" : "differs:" + f);
