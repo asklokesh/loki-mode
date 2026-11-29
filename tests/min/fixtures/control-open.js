@@ -10,7 +10,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 
 const ROOT = process.argv[2], only = process.argv.slice(3);
-const control = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+const cp = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+// The legs below judge instance.json, the record a normal install uses. A checkout under the OS temp dir (a run-owned clone, CI) is a throwaway
+// install, which reads instance.throwaway.json while instance.json names a live process of another install, so pin throwaway: false here; the
+// throwaway leg runs the real CLI with LOKI_CONTROL_THROWAWAY_INSTALL=1 and is not affected.
+const control = { ...cp, liveControlPlane: (e, o = {}) => cp.liveControlPlane(e, { throwaway: false, ...o }), ensureControlPlane: (e, o = {}) => cp.ensureControlPlane(e, { throwaway: false, ...o }) };
 const HOME = process.env.HOME;
 if (!HOME || !/loki-min\./.test(HOME)) { process.stdout.write("FAIL setup: HOME is not the test's throwaway home\n"); process.exit(1); }
 const env = () => ({ HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_PORT: "0" });
