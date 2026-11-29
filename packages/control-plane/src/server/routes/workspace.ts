@@ -67,8 +67,24 @@ export const unassigned = (ws: Workspace, withRuns: string[]): string[] => { con
 
 /** The local directory of a registered repository (by display name), or null. Only directories Loki itself discovered are ever read or written. */
 export function repoDirsOf(db: Db, name: string): string[] {
-  const rows = db.select({ name: localRepos.name, realpath: localRepos.realpath }).from(localRepos).all().filter((r) => r.name === name);
+  // Runs name a repository "owner/repo" while discovery stores the folder name, so "owner/repo" also matches a
+  // discovered folder named "repo" whose origin remote is that owner/repo (never a same-named folder of another owner).
+  const slash = name.indexOf("/"), short = slash > 0 ? name.slice(slash + 1) : name;
+  const all = db.select({ name: localRepos.name, realpath: localRepos.realpath }).from(localRepos).all();
+  const rows = all.filter((r) => r.name === name || (slash > 0 && r.name === short && originSlug(r.realpath) === name.toLowerCase()));
   return [...new Set(rows.map((r) => r.realpath))].filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; /* moved or deleted */ } });
+}
+/** "owner/repo" of a checkout's origin remote, lower case, read from its git config file (no git process), or null. */
+export function originSlug(dir: string): string | null {
+  let cfg = "";
+  try {
+    let gitDir = join(dir, ".git");
+    if (statSync(gitDir).isFile()) { const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8")); if (!m) return null; gitDir = resolve(dir, m[1].trim()); const common = join(gitDir, "commondir"); if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, "utf8").trim()); }
+    cfg = readFileSync(join(gitDir, "config"), "utf8");
+  } catch { return null; }
+  const sec = /\[remote "origin"\]([^[]*)/.exec(cfg), url = sec && /^\s*url\s*=\s*(\S+)/m.exec(sec[1]);
+  const m = url && /[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url[1]);
+  return m ? m[1].toLowerCase() : null;
 }
 export const repoDirOf = (db: Db, name: string): string | null => repoDirsOf(db, name)[0] ?? null;
 const INSTRUCTION_FILES = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md"] as const;

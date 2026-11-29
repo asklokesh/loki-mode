@@ -237,6 +237,26 @@ await leg("missing: a run not found and an unknown repository carry a code and n
   eq([kn.status, ((await kn.clone().json()) as { code?: string; repo?: string }).code], [404, "repo_unknown"], "knowledge 404 code");
   eq(await said(kn), "Loki has no record of asklokesh/FireLater on this machine yet: run `loki start` on it once.", "repo sentence");
 });
+// The Defaults page asks for "owner/repo" (the run's name) while discovery stores the folder name: the folder whose
+// origin is that owner/repo is found, and a same-named folder with another owner is not.
+await leg("knowledge: owner/repo finds the discovered folder by its origin remote, never another owner's", async () => {
+  const { localRepos: lrT } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const base = mkdtempSync(join(tmpdir(), "kn-")), mine = join(base, "a", "FireLater"), other = join(base, "b", "FireLater");
+  try {
+    for (const [d, url] of [[mine, "git@github.com:asklokesh/FireLater.git"], [other, "https://github.com/someone/FireLater"]] as const) {
+      mkdirSync(join(d, ".git"), { recursive: true }); writeFileSync(join(d, ".git/config"), `[remote "origin"]\n\turl = ${url}\n`); writeFileSync(join(d, "CLAUDE.md"), `notes for ${url}`);
+    }
+    const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true });
+    t.db.insert(lrT).values({ sourceId: "o", realpath: other, name: "FireLater", discoveredAt: "2026-11-29T00:00:00Z" }).run();
+    t.db.insert(lrT).values({ sourceId: "m", realpath: mine, name: "FireLater", discoveredAt: "2026-11-29T00:00:00Z" }).run();
+    const at = (path: string) => t.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer);
+    const kn = await at("/v1/repo/knowledge?repo=asklokesh%2FFireLater"), j = (await kn.json()) as { instructions?: { text: string }[] };
+    eq([kn.status, j.instructions?.[0]?.text], [200, "notes for git@github.com:asklokesh/FireLater.git"], "owner/repo reads its own checkout");
+    eq((await at("/v1/repo/knowledge?repo=nobody%2FFireLater")).status, 404, "another owner's name is not matched");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
 await leg("missing: an uncoded 404 says out of date only when /health shows a different running version", async () => {
   const api = await import(join(ui, "api.ts"));
   const real = globalThis.fetch;
