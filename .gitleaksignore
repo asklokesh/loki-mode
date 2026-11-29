@@ -211,3 +211,7 @@ loki-ts/tests/engine10/session_router.test.ts:generic-api-key:40
 # Reviewed false positive: synthetic token fixture in the redact test ("abc123"), not a real key.
 ea0ae22afa02927b879634ce0927308bbb3033e4:loki-ts/tests/util/redact.test.ts:generic-api-key:222
 e086611894ff60dfc93b5b74ab6b2f0081ec6169:loki-ts/tests/util/redact.test.ts:generic-api-key:222
+
+# Reviewed false positive (11.197.0): the CHANGELOG Unreleased entry for #682 quoted the start of a JWT header
+# ({"alg":"HS256"} base64, no payload or signature) from the FireLater#74 example; the entry was emptied in 3895e2edb.
+d04fd96fbebba805a617bea1e2f31c3673a4c2d2:CHANGELOG.md:generic-api-key:12
