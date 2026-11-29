@@ -66,7 +66,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);
-    return d ? c.json(d) : c.json({ error: "run not found" }, 404);
+    return d ? c.json(d) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
   };
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
   // BLOCKED answer: only for a run blocked on a question; JSON content type required (blocks cross-site form posts).
@@ -78,7 +78,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     let body: { answer?: unknown } | null;
     try { body = JSON.parse(text) as { answer?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
     const d = runDetail(db, source, run);
-    if (!d) return c.json({ error: "run not found" }, 404);
+    if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
     const r = writeAnswer(answerDir, source, run, body?.answer);
     return c.json(r.body, r.status);
@@ -110,7 +110,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     }
     const source = c.req.param("source"), run = c.req.param("run");
     const r = removeRun(sqlite, source, run);
-    if (!r) return c.json({ error: "run not found" }, 404);
+    if (!r) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const left = (sqlite.query("select count(*) n from runs").get() as { n: number }).n;
     return c.json({ ok: true, removed: r, remaining_runs: left });
   });

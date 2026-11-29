@@ -37,7 +37,7 @@ help_core_screen() {
     echo ""
     help_core_commands
     echo ""
-    echo "Default spend cap per run: $(loki_budget_default_usd 2>/dev/null) USD (--max-cost USD). Exit codes: docs/exit-codes.md"
+    echo "Default spend cap per run: none, the run stops when done or making no progress (--max-cost USD sets one). Exit codes: docs/exit-codes.md"
     echo "loki <command> --help   |   loki help all   |   loki help <topic> (${LOKI_HELP_TOPICS// /, })"
     echo "docs: https://www.autonomi.dev/docs"
 }

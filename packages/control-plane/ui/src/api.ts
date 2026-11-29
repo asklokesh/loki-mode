@@ -101,8 +101,17 @@ export class HttpError extends Error {
 
 const RESTART = "Run `loki control serve` to restart it, then reload this page.";
 
-/** The sentence for a failed call. A 404 or 405 with no server message means this control service does not know the route: usually an older process still running, so /health decides which sentence. */
-export async function explainHttp(status: number, serverMessage?: string): Promise<string> {
+/** A 404 the server marks with a code is a known route with a missing record: name what is missing, never blame an old process. */
+export function missingSentence(code: string | undefined, repo?: string): string | null {
+  if (code === "repo_unknown") return `Loki has no record of ${repo || "this repository"} on this machine yet: run \`loki start\` on it once.`;
+  if (code === "run_not_found") return "No run with this id on this machine.";
+  return null;
+}
+
+/** The sentence for a failed call. A coded 404 names what is missing. Any other 404 or 405 asks /health, and only a running version that differs from the installed one is called out of date. */
+export async function explainHttp(status: number, serverMessage?: string, code?: string, repo?: string): Promise<string> {
+  const missing = status === 404 ? missingSentence(code, repo) : null;
+  if (missing) return missing;
   if (serverMessage && status !== 404) return serverMessage;
   if (status === 404 || status === 405) {
     try {
@@ -111,7 +120,7 @@ export async function explainHttp(status: number, serverMessage?: string): Promi
         return `This control service is out of date (running ${h.version}, installed ${h.installed_version}) and does not know this action. ${RESTART}`;
       }
     } catch { /* health unreachable: fall through to the generic sentence */ }
-    return `The control service did not recognise this request${serverMessage ? ` (${serverMessage})` : ""}. It is probably an older version still running. ${RESTART}`;
+    return `The control service could not find this request${serverMessage ? ` (${serverMessage})` : ""}. Reload this page and try again; if it keeps happening, restart it with \`loki control serve\`.`;
   }
   if (status === 401) return "The control service needs a sign-in token. Open the link printed by `loki control serve`.";
   if (status === 403) return "The control service refused this request. Open it from the machine that runs the service.";
@@ -119,11 +128,12 @@ export async function explainHttp(status: number, serverMessage?: string): Promi
   return "The control service could not complete this request. Reload this page and try again.";
 }
 
-/** Throws HttpError for a non-ok response, reading an {error} body when there is one. */
+/** Throws HttpError for a non-ok response, reading an {error, code, repo} body when there is one. */
 export async function failIfNotOk(res: Response): Promise<void> {
   if (res.ok) return;
-  const j = (await res.clone().json().catch(() => ({}))) as { error?: unknown };
-  throw new HttpError(res.status, await explainHttp(res.status, typeof j.error === "string" ? j.error : undefined));
+  const j = (await res.clone().json().catch(() => ({}))) as { error?: unknown; code?: unknown; repo?: unknown };
+  const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+  throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)));
 }
 
 async function get<T>(path: string): Promise<T> {

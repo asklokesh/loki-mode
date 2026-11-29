@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- Help, docs and the dashboard no longer say things the code does not do (#744). `loki --help`, `loki start --help`, `loki help all` and `loki run --help` said the default spend cap is 100 USD; the Loki 10 engine sets none (`resolveCap` in `loki-ts/src/e10ext/budget_cap.ts`), so the help now says none and that `--max-cost` sets one, and names the 100 USD only as the `--engine legacy` default. README, QUICKSTART, INSTALLATION, CLI-CORE-VERBS, overview.html, COMPARE-OPENCODE, the v10 guide and cost-controls.md say the same, and the control plane's cost summary no longer reports a 100 USD API-key default (`api_key_default_cap_usd` is null). The `--haiku` help, `loki factory --help`, the README command table and COMPARE-OPENCODE said a run keeps the provider model; a Claude run uses Sonnet unless a model is named (`DEFAULT_SESSION_MODEL` in `loki-ts/src/util/claude_model.ts`). `docs/dev/project-structure.md` dropped the retracted agent count, and the hygiene claim check now refuses any number of agent types, roles, definitions or personas. `docs/merge-queue.md` no longer names `LOKI_PR_REPAIR_CMD`, removed in 11.180.0. In the dashboard, a run not found and a repository Loki has not seen answer 404 with a code (`run_not_found`, `repo_unknown`), and the page says "No run with this id on this machine." or "Loki has no record of owner/repo on this machine yet: run `loki start` on it once." instead of blaming an older version; any other 404 says the service is out of date only when `/health` reports a running version different from the installed one. Not changed: the other run-not-found 404s (artifacts, verify, stream, control) still carry no code.
+
 ## v11.197.0 (2026-11-29)
 
 ### Security

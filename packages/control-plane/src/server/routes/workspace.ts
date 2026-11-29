@@ -110,14 +110,14 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/repo/knowledge", (c) => {
     if (!probeAllowed(ctx, c)) return c.json(deny, 403);
     const name = c.req.query("repo") ?? "", dir = name ? repoDirOf(db, name) : null;
-    if (!dir) return c.json({ error: "not a repository Loki has seen on this machine" }, 404);
+    if (!dir) return c.json({ error: "not a repository Loki has seen on this machine", code: "repo_unknown", repo: name }, 404);
     return c.json({ repo: name, ...repoKnowledge(dir) });
   });
   act.put("/v1/repo/instructions", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
     const name = text((b.json as { repo?: unknown } | null)?.repo, 200), content = (b.json as { content?: unknown } | null)?.content;
     if (!name || typeof content !== "string" || content.length > MAX_BYTES) return c.json({ error: `repo and content (at most ${MAX_BYTES} characters) are required` }, 400);
-    const dirs = repoDirsOf(db, name), dir = dirs[0]; if (!dir) return c.json({ error: "not a repository Loki has seen on this machine" }, 404);
+    const dirs = repoDirsOf(db, name), dir = dirs[0]; if (!dir) return c.json({ error: "not a repository Loki has seen on this machine", code: "repo_unknown", repo: name }, 404);
     if (dirs.length > 1) { audit(db, { kind: "repo.instructions", target: name, result: "refused", detail: `${dirs.length} checkouts share this name` }); return c.json({ error: `${dirs.length} checkouts on this machine are named ${name}; edit CLAUDE.md in the one you mean` }, 409); } // a write must never land in a checkout the person did not mean
     try { writeInstructions(dir, content); } catch (e) { audit(db, { kind: "repo.instructions", target: name, result: "error", detail: (e as Error).message }); return c.json({ error: `could not write CLAUDE.md: ${(e as Error).message}` }, 500); }
     audit(db, { kind: "repo.instructions", target: name, result: "saved", detail: `${content.length} characters` });

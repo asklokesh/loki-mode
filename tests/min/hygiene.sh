@@ -25,7 +25,7 @@
 # Sixth check: claims Loki no longer makes never come back in shipped text (CHANGELOG.md keeps
 # history verbatim; .gitignore names a generated directory): "tamper-evident" (the receipt is
 # signed and `loki verify` re-checks it offline; the audit logs are hash-chained) and "HumanEval"
-# (no benchmark figure) or the "41 agent types" count in any tracked text; and no compliance claim ("SOC 2", "SOC2", "GDPR", any
+# (no benchmark figure) or a fixed agent count ("41 agent types", "41 specialized agent definitions", any number) in any tracked text; and no compliance claim ("SOC 2", "SOC2", "GDPR", any
 # case) in user-facing text: every markdown file, agents/*.json, and the echo/printf lines of the
 # bash CLI. No file is allowed. Code identifiers (the soc2/iso27001/gdpr report ids in src/audit,
 # dashboard/server.py and swarm/) are not user-facing and are not scanned, and neither is a markdown
@@ -33,7 +33,8 @@
 # report output itself names no framework: the three src/audit/compliance.js generators run on a
 # small fixture and the JSON of each must not match SOC 2, GDPR, ISO 27001 or Type II. The
 # always-HIGH regex in skills/model-selection.md must still match GDPR, HIPAA, SOC2 and PCI task
-# text. Planted defects: add "tamper-evident" to README.md, then "SOC2" to agents/types.json, then
+# text. Planted defects: add "tamper-evident" to README.md, then "41 specialized agent definitions" to
+# docs/dev/project-structure.md, then "SOC2" to agents/types.json, then
 # echo "GDPR ready" to autonomy/loki; each must be reported by file and line. Set reportType back
 # to 'SOC2_TYPE_II' in src/audit/compliance.js; drop hipaa from the model-selection regex.
 #
@@ -243,7 +244,7 @@ esac
 
 claims_out="$(python3 -I - <<'PY'
 import re, subprocess
-CLAIMS = [(re.compile(r"tamper-evident", re.I), ()), (re.compile(r"HumanEval"), (".gitignore",)), (re.compile(r"\b41 (specialized )?agent (types|roles)\b", re.I), ())]
+CLAIMS = [(re.compile(r"tamper-evident", re.I), ()), (re.compile(r"HumanEval"), (".gitignore",)), (re.compile(r"\b\d+ (specialized |specialist )?agent (types?|roles?|definitions?|personas?)\b", re.I), ())]
 COMPLIANCE = re.compile(r"SOC ?2|GDPR", re.I)
 TASK_REGEX = re.compile(r'\s*r"[^"]*",?\s*$')
 def user_facing(f, line):

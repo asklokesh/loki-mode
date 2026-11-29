@@ -19,7 +19,7 @@ Loki can also drive opencode as a provider (`loki start --provider opencode`).
 | Provider flexibility | Claude default (CLI or Agent SDK); opencode; OpenRouter and local routes | Very wide provider catalog, first-class | opencode |
 | Local models | `loki models --local`, `LOKI_MODEL_ROUTE=ollama/...`, lmstudio, llamacpp, vllm, custom URL | Local providers via config | Even |
 | Multi-agent | Role agents, council review, custom agents in `.loki/agents/*.md`, the run view names the active stage | Configurable agents and subagents | Loki when you want the receipt to name who ran |
-| Cost control | Same provider model as a raw session. Tool logs are trimmed before the next turn so a long run does not resend them. `--max-cost` and `budgets.per_run` are hard caps. `--haiku` or `--cost lean` (LOKI_ROUTER=auto) runs implement and fix on haiku; a failed check climbs to sonnet. `--cost-first` (or `LOKI_COST_FIRST=1`, also set by `--haiku`) keeps a haiku route only when the advisor marks the risk low; a history floor, no advisor, or an explicit model override still raise it | User watches the TUI | Loki when the result has to be a check the model did not grade |
+| Cost control | A Claude run uses Sonnet unless a model is named (`--session-model`; `LOKI_DEFAULT_SESSION_MODEL=provider` keeps the Claude CLI default). Tool logs are trimmed before the next turn so a long run does not resend them. `--max-cost` and `budgets.per_run` are hard caps. `--haiku` or `--cost lean` (LOKI_ROUTER=auto) runs implement and fix on haiku; a failed check climbs to sonnet. `--cost-first` (or `LOKI_COST_FIRST=1`, also set by `--haiku`) keeps a haiku route only when the advisor marks the risk low; a history floor, no advisor, or an explicit model override still raise it | User watches the TUI | Loki when the result has to be a check the model did not grade |
 | Proof | Signed receipt, `loki verify`, NOT PROVEN list, and a PR comment. A change to code is not verified when its own tests also pass on the old code (`LOKI_MUTATION_STRICT=0` opts out) | The diff in the TUI | Loki |
 | Docs consistency | One routing story, one cap rule, generated CLI table | Single product surface | Even |
 | Predictability | Order-independent routing, documented exit-code contract, spend cap, STALLED is never a verified receipt | Interactive, user-driven | Loki for unattended use |
@@ -72,8 +72,8 @@ as markdown with frontmatter (model, provider, tools, deny, permission) in
 `.loki/agents/`, manage them with `loki agents list|new|show|export --claude`,
 and council reviewers use a matching agent automatically.
 
-**Docs consistency.** The prerequisites, the spend cap ($100 with an API key,
-none on a subscription), routing and the provider table are stated once and
+**Docs consistency.** The prerequisites, the spend cap (none by default, with an
+API key or on a subscription), routing and the provider table are stated once and
 match the code on this branch.
 
 **Predictability.** One execution path for every input form, a documented

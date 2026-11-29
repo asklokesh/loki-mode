@@ -224,5 +224,33 @@ await leg("pr-state: a failing gh stores nothing, so the page reads unknown not 
   eq(model.prKind(row({ pr_url: "https://github.com/o/r/pull/9" }), { states: r.states as never, checking: r.checking }), "unknown", "the view says unknown");
 });
 
+// #744: a missing run or an unknown repository is named, and "out of date" appears only when /health shows a version mismatch.
+await leg("missing: a run not found and an unknown repository carry a code and name what is missing", async () => {
+  const api = await import(join(ui, "api.ts"));
+  const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true });
+  const at = (path: string) => t.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer);
+  const said = async (r: Response) => { try { await api.failIfNotOk(r); return "ok"; } catch (e) { return (e as Error).message; } };
+  const run = await at("/v1/runs/s/no-such-run");
+  eq([run.status, ((await run.clone().json()) as { code?: string }).code], [404, "run_not_found"], "run 404 code");
+  eq(await said(run), "No run with this id on this machine.", "run sentence");
+  const kn = await at("/v1/repo/knowledge?repo=asklokesh%2FFireLater");
+  eq([kn.status, ((await kn.clone().json()) as { code?: string; repo?: string }).code], [404, "repo_unknown"], "knowledge 404 code");
+  eq(await said(kn), "Loki has no record of asklokesh/FireLater on this machine yet: run `loki start` on it once.", "repo sentence");
+});
+await leg("missing: an uncoded 404 says out of date only when /health shows a different running version", async () => {
+  const api = await import(join(ui, "api.ts"));
+  const real = globalThis.fetch;
+  const health = (h: Record<string, string>) => { globalThis.fetch = (async () => new Response(JSON.stringify(h))) as never; };
+  try {
+    health({ version: "11.197.0", installed_version: "11.197.0" });
+    const same = await api.explainHttp(404, "not found");
+    if (/older version|out of date/i.test(same)) throw new Error(`same version blamed an old process: ${same}`);
+    health({ version: "11.190.0", installed_version: "11.197.0" });
+    const old = await api.explainHttp(404, "not found");
+    if (!/out of date \(running 11\.190\.0, installed 11\.197\.0\)/.test(old)) throw new Error(`mismatch not named: ${old}`);
+    eq(await api.explainHttp(404, "run not found", "run_not_found"), "No run with this id on this machine.", "a coded 404 never asks /health");
+  } finally { globalThis.fetch = real; }
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

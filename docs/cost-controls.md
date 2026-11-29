@@ -19,7 +19,7 @@ They bound different things, and a run that stalls needs all three.
 
 | Cap | Bounds | Default |
 |---|---|---|
-| `LOKI_BUDGET_LIMIT` | Total spend, in USD | `100.00` (breaching pauses the run) |
+| `LOKI_BUDGET_LIMIT` | Total spend, in USD | none on the Loki 10 engine; `100.00` on the previous loop (breaching pauses the run) |
 | `LOKI_MAX_ITERATIONS` | Number of iterations | 1000 |
 | `LOKI_MAX_DURATION` | Wall-clock time | unset (no cap) |
 
@@ -71,22 +71,24 @@ unusable value fails closed.
 **Previous loop (`autonomy/run.sh`): 100 USD per run.**
 
 The number lives in one file, `loki-ts/data/model-pricing.json`
-(`default_max_cost_usd`). Both routes read it:
+(`default_max_cost_usd`). Only the previous loop applies it:
 
-- TypeScript: `loki-ts/src/e10ext/budget_cap.ts` (`DEFAULT_MAX_COST_USD`).
-- Bash: `autonomy/run.sh` (`BUDGET_LIMIT`) and the help text through
-  `loki_budget_default_usd` in `autonomy/loki`.
+- Bash: `autonomy/run.sh` (`BUDGET_LIMIT`) and the `--engine legacy` part of the
+  help text through `loki_budget_default_usd` in `autonomy/loki`.
+- TypeScript: `loki-ts/src/e10ext/budget_cap.ts` reads it into
+  `DEFAULT_MAX_COST_USD`; `resolveCap` returns no cap when none is set, and
+  `runnerBudget` uses the number only as the fail-closed fallback for a limit
+  that is set but unusable.
 
-This document, the JSON
-file, the TypeScript constant, the bash default and the CLI help all state the same
-number. Change the JSON file and the document together.
+This document, the JSON file, the bash default and the legacy half of the CLI
+help all state the same number. Change the JSON file and the document together.
 
 Where the default applies:
 
 | Route | Default applies | What the cap does |
 | --- | --- | --- |
 | engine10 (`loki "<task>"`, the Loki 10 engine) | Never: no default dollar cap, with or without an API key. A cap you set stops starting stages and seals what exists. | Stops starting stages and seals what exists (see "What you keep at the cap"). |
-| Bash loop (`loki start`, `autonomy/run.sh`) | Always, key or not. | Pauses the run (writes `.loki/PAUSE` and `.loki/signals/BUDGET_EXCEEDED`); remove both to resume. |
+| Bash loop (`loki start --engine legacy`, `autonomy/run.sh`) | Always, key or not. | Pauses the run (writes `.loki/PAUSE` and `.loki/signals/BUDGET_EXCEEDED`); remove both to resume. |
 
 The README and the engine guide have shown different figures in the past (100 and
 20). The figure above is the code's, and the two guides follow it.

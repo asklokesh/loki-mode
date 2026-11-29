@@ -9,8 +9,8 @@ import { costPerVerified } from "./stats.ts";
 export const COST_DIMS = ["day", "model", "repo", "provider"] as const;
 type CostDim = (typeof COST_DIMS)[number];
 
-/** D82: API-key runs default to a $100 per-run cap; subscription runs have no dollar cap. loki.yaml budgets.per_run and --max-cost override. */
-export const DEFAULT_API_KEY_CAP_USD = 100;
+/** NO-DEFAULT-BUDGET: no run has a default dollar cap, API key or subscription (loki-ts/src/e10ext/budget_cap.ts resolveCap); --max-cost, LOKI_BUDGET_LIMIT and loki.yaml budgets.per_run set one. */
+export const DEFAULT_API_KEY_CAP_USD: number | null = null;
 
 const NONE = "unknown";
 type Run = typeof runs.$inferSelect;

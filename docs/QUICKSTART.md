@@ -49,8 +49,8 @@ gh confirms you can push; a failed check skips them rather than guessing.
 `LOKI_PR_FORK=0` turns the fork fallback off.
 Preview the route first with `loki route start prd.md`.
 
-The spend cap defaults to $100 when `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is
-set, and to no dollar cap on a subscription login. Change it with
+There is no default spend cap, with an API key or on a subscription login: a
+run stops when it is done or makes no progress. Set one with
 `--max-cost <usd>`.
 
 ## 4. Read the summary

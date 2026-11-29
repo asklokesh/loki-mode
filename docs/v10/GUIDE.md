@@ -184,12 +184,12 @@ Flags, from the engine's own `--help`:
   provider table below.
 - `--max-cost <usd>`: per-run cost cap in dollars (`--budget` and
   `--budget-limit` are aliases). Order of precedence: the flag, then
-  `budgets.per_run` in the repo's `loki.yaml` (for example `budgets:` then
-  `  per_run: 5`), then the default. The default is $100.00 when
-  `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, and no dollar cap on a
-  subscription login (usage then counts against your plan limits). Source:
+  `LOKI_BUDGET_LIMIT`, then `budgets.per_run` in the repo's `loki.yaml` (for
+  example `budgets:` then `  per_run: 5`). There is no default cap, with an
+  API key or on a subscription login (usage then counts against your plan
+  limits): the run stops when it is done or makes no progress. Source:
   `loki-ts/src/e10ext/budget_cap.ts`. The start line shows the cap in force,
-  for example `cap $100.00 (default)` or `no dollar cap (subscription)`, then
+  for example `cap $5.00 (--max-cost)`, `no cost limit is set: the run stops when it is done or makes no progress (--max-cost <usd> sets one)` or `no dollar cap (subscription)`, then
   the cost and time quote, for example `estimate: about $0.19 (range
   $0.12-$0.39), about 1 min (range 1-5 min), first run in this repo (benchmark
   prior, loki-default)`. Once priced cost reaches the cap no later stage

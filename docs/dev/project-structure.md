@@ -40,7 +40,7 @@ references/                 # Detailed documentation (21 files)
   tool-orchestration.md     # ToolOrchestra-inspired efficiency & rewards
   memory-system.md          # Episodic/semantic memory architecture
   quality-control.md        # Code review, anti-sycophancy, guardrails
-  agent-types.md            # 41 specialized agent definitions
+  agent-types.md            # Specialized agent role definitions by domain
   sdlc-phases.md            # Full SDLC workflow
   task-queue.md             # Queue system, circuit breakers
   core-workflow.md          # RARV cycle, autonomy rules

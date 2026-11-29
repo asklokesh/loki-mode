@@ -27,6 +27,8 @@
 #   12. bin/loki: move the removed-command arm below the bun lookup (PATH without bun): the no-engine exit-2 checks fail.
 #   13. registry.ts: flip one FOLD entry to REMOVED without a table row in bin/loki: the table check fails.
 #   14. bin/loki: re-add `outcomes` to the removed table (and registry REMOVED): the outcomes live-command checks fail.
+#   15. help-core.sh: print "Default spend cap per run: 100 USD" again: the no-default-cap help check fails (#744).
+#   16. autonomy/loki start help: say "Default is the provider model" for --haiku again: the Sonnet-default help check fails (#744).
 #   9. bin/loki: make `plan` exit 2 (hidden command removed early): the hidden-commands-still-run check fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -51,6 +53,19 @@ has "node bin/loki-mode.js --version" "$(run node bin/loki-mode.js --version)" "
 help_out="$(run bin/loki --help)"
 has "loki --help prints the versioned title" "$help_out" "$want"
 has "loki --help lists start" "$help_out" "start"
+# #744: the help states the engine's real defaults (budget_cap.ts resolveCap: no cap; claude_model.ts DEFAULT_SESSION_MODEL: sonnet).
+has "loki --help says there is no default spend cap" "$help_out" "Default spend cap per run: none"
+start_help="$(run bash autonomy/loki start --help)$(run bash autonomy/loki help all)$(run bash autonomy/loki run --help)$(run bash autonomy/loki factory --help)"
+case "$help_out$start_help" in
+    *"cap per run: 1"[0-9]*|*"(default 100"*|*"Cost cap in USD (default 100"*) bad "a help screen still states a 100 USD default cap for the default engine" ;;
+    *"--engine legacy defaults to"*) ok "start, help all and run help name no default cap and give 100 USD only for --engine legacy" ;;
+    *) bad "start/help all/run help lost the --engine legacy default" ;;
+esac
+case "$start_help" in
+    *"Default is the provider model"*|*"keeps the provider model"*) bad "--haiku help still says the default is the provider model" ;;
+    *"Without it a Claude run uses Sonnet"*"runs Claude on Sonnet by default"*) ok "--haiku and factory help say a Claude run defaults to Sonnet" ;;
+    *) bad "--haiku or factory help does not name the Sonnet default" ;;
+esac
 
 doc_out="$(run bin/loki doctor --json)"
 doc_ver="$(printf '%s' "$doc_out" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["loki_mode_version"])' 2>/dev/null)"
