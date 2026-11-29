@@ -202,7 +202,7 @@ smoke_fixture() { # smoke_fixture <dir> [no-readme]
     git -C "$1" apply "$ROOT/tests/min/fixtures/fn-steps-smoke/change.patch"
 }
 own_fixture "$T/own-o15" src/pay.ts 'const stripe = 1;'
-own_fixture "$T/own-o16" tests/pay.test.ts 'export function stripe() { return 1; }'
+own_fixture "$T/own-o16" tests/pay.test.ts 'export function stripe() { return 1; }'; printf 'export const unrelated = 1;\n' > "$T/own-o16/src.ts"; git -C "$T/own-o16" add src.ts # a product file changes too, so the symbols are read
 own_fixture "$T/own-o19" src/pay.ts 'export function stripe(amount) { return amount; }'
 smoke_fixture "$T/own-smoke"; smoke_fixture "$T/own-smoke-nr" no-readme
 OB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
@@ -218,7 +218,7 @@ echo "    $OB"
 OBC() { python3 -I -c 'import json, sys
 o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OB" "$1" "$2" 2>/dev/null; }
 OBC o15 '"unmet"' && ok "O15 git fixture, the O6 shape in backticks: Use \`stripe\` for payments, const stripe = 1 in src, no manifest line: unmet" || bad "O15: $OB"
-OBC o16 '"unmet"' && ok "O16 git fixture: the list calls \`stripe()\` and only a test file declares it: unmet" || bad "O16: $OB"
+OBC o16 '"unmet"' && ok "O16 git fixture: the list calls \`stripe()\`, only a test file declares it and a product file changes too: unmet" || bad "O16: $OB"
 OBC o17 '["met", "met", "met", "met"]' && OBC o17off '["unmet", "unmet", "unmet", "unmet"]' && ok "O17 the stored smoke run of #714: the four lines read met; with LOKI_E10_OWN_CODE_NAMES=0 all four read unmet, as on 11.197.0" || bad "O17: $OB"
 OBC o18 '["met", "met", "met", "unmet"]' && OBC o18why 'true' && ok "O18 known over-hold (R-A1, kept): with no tracked file naming npm, line 4 of the smoke run is still held on \`npm test\`; rule A does not cover a command word" || bad "O18: $OB"
 OBC o19 '"met"' && ok "O19 the release rule A accepts: the list writes \`stripe(amount)\` as a call and a product file declares stripe with no manifest line: met" || bad "O19: $OB"
