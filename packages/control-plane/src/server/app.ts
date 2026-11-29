@@ -75,12 +75,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
     const text = await c.req.text();
     if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
-    let body: { answer?: unknown } | null;
-    try { body = JSON.parse(text) as { answer?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    let body: { answer?: unknown; decide?: unknown } | null;
+    try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
-    const r = writeAnswer(answerDir, source, run, body?.answer);
+    const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
+    if (decide && d.question?.decidable === false) return c.json({ error: "Loki will not decide this one by itself; please answer it" }, 409);
+    const r = writeAnswer(answerDir, source, run, body?.answer, decide);
     return c.json(r.body, r.status);
   });
   // Machine-touching actions exist ONLY on a loopback-bound server (otherwise they are never registered: 404).

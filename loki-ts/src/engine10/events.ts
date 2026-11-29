@@ -3,6 +3,8 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname } from "node:path";
 import { costUsdOf, runCost } from "../util/child_ledger.ts";
 import type { EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
+import { redactSecrets } from "../util/redact.ts";
+import { clipWords, firstSentence } from "../util/term_width.ts";
 
 const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
@@ -179,3 +181,34 @@ export function tail(path: string, onEvent: (e: EventEnvelope) => void, opts: { 
   return () => clearInterval(timer);
 }
 export const conflictReasonOf = (events: readonly EventEnvelope[]): string | undefined => { const of = (s: string) => events.findLast((e) => e.type === "stage.completed" && e.stage === s && typeof e.data["spec_conflict_reason"] === "string" && e.data["spec_conflict_reason"] !== "")?.data["spec_conflict_reason"] as string | undefined; return of("fix") ?? of("implement") ?? of("plan"); }; // FC-FIX-CONFLICT-STALLED: the one reader of a run's spec-conflict reason (last confirming fix round, else implement); raw, callers sanitize
+
+/** #746: the question a BLOCKED run asks, in plain words. `summary` is one or two plain sentences, `choices` 0 to 4 short answers, `details` the full
+ *  reason. source: "model" (the raise-time card call, util/conflict_resume.ts questionCard), "harness" (a question Loki itself wrote, decide not offered),
+ *  "fallback" (an old run, or a card call that gave nothing: the first sentence, cleanly cut). The raw spec_conflict_reason is never replaced: every
+ *  harness reader keeps reading it. decidable: Let Loki decide is offered (false for a harness question and after one decide on this run). */
+export interface QuestionCard { summary: string; choices: string[]; details: string; source: "model" | "harness" | "fallback"; decidable: boolean }
+export const QUESTION_SUMMARY_MAX = 240, QUESTION_CHOICE_MAX = 80, QUESTION_DETAILS_MAX = 4000;
+/** One display line: control characters (C0, C1, bidi, zero-width) to spaces, secrets redacted, backticks to quotes (output.ts plainLine, redact.ts sanitizeReason). */
+export const cardText = (v: unknown): string => redactSecrets(String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u061c\u180e\ufeff]+/g, " ")).replace(/`/g, "'").replace(/ {2,}/g, " ").trim();
+/** A stored card part, or null when it is missing, empty or over its cap (that field then falls back). */
+export function cleanCard(x: unknown): { summary: string | null; choices: string[] } {
+  const o = isObj(x) ? x : {}, s = cardText(o["summary"]);
+  const choices = (Array.isArray(o["choices"]) ? o["choices"] : []).map(cardText).filter((c) => c !== "" && c.length <= QUESTION_CHOICE_MAX).slice(0, 4);
+  return { summary: s !== "" && s.length <= QUESTION_SUMMARY_MAX ? s : null, choices };
+}
+export const OUT_OF_REPO_CARD = { summary: "This task needs a change outside this repository, so Loki stopped. Do you want only the part inside this repository done?", choices: ["Do only the part in this repository", "Stop here"] } as const;
+export const DECIDE_FAILED = "Loki could not choose safely.";
+/** #746 Let Loki decide: the one answer text every surface records (its sha256 keeps isAnsweredResume valid). The run.resumed flag decide:true, never this text, selects the decide behavior: a person who types it gets an ordinary typed answer. */
+export const DECIDE_ANSWER = "Decide for me: pick the safest reading from the issue, the project and this run, and say what you chose.";
+/** The card for the conflict conflictReasonOf reads (same event, same order), or null when there is none. Display only: no harness decision reads it. */
+export function questionOf(events: readonly EventEnvelope[]): QuestionCard | null {
+  const of = (s: string) => events.findLast((e) => e.type === "stage.completed" && e.stage === s && typeof e.data["spec_conflict_reason"] === "string" && e.data["spec_conflict_reason"] !== "");
+  const ev = of("fix") ?? of("implement") ?? of("plan");
+  if (!ev) return null;
+  const raw = ev.data["spec_conflict_reason"] as string, details = clipWords(cardText(raw), QUESTION_DETAILS_MAX);
+  const lastDone = events.findLastIndex((e) => e.type === "run.completed"), decided = events.some((e, i) => e.type === "run.resumed" && e.data["decide"] === true && (lastDone < 0 || i < lastDone));
+  const lead = (s: string): string => (decided ? `${DECIDE_FAILED} ${s}` : s);
+  if (ev.stage === "plan" && ev.data["out_of_repo"] === true) return { summary: lead(OUT_OF_REPO_CARD.summary), choices: [...OUT_OF_REPO_CARD.choices], details, source: "harness", decidable: false };
+  const c = cleanCard(ev.data["spec_conflict_question"]);
+  return { summary: lead(c.summary ?? firstSentence(details, 200)), choices: c.choices, details, source: c.summary ? "model" : "fallback", decidable: !decided };
+}

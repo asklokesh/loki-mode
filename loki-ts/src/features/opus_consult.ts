@@ -106,12 +106,13 @@ export const neverStopBrief = (reason: string, advice: string | null): string =>
 export const assumptionOf = (text: string | undefined): string | null => /^\W*ASSUMPTION:\s*(.+)$/m.exec(text ?? "")?.[1]?.trim().slice(0, 300) ?? null;
 
 /** A conflict the run settled itself (implement or fix), recorded on outputs.implement.never_stop and read by seal. */
-export interface NeverStopRecord { stage: string; conflict: string; assumption: string | null; consulted: boolean }
+export interface NeverStopRecord { stage: string; conflict: string; assumption: string | null; consulted: boolean; decided?: boolean; out_of_scope?: string[]; removed?: string[] } // #746 decided: Let Loki decide (a person asked it to settle the question); out_of_scope and removed are measured from git
 const one = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300);
 /** Seal: one NOT PROVEN line per settled conflict. Always caps VERIFIED at PARTIAL, whatever LOKI_E10_OPEN_DECISION_CAP says: a stop the run overrode is never proven intent. */
 export function neverStopNotes(implement: Record<string, unknown> | undefined): string[] {
   const xs = Array.isArray(implement?.never_stop) ? (implement!.never_stop as NeverStopRecord[]) : [];
-  return xs.filter((x) => x && typeof x.conflict === "string").map((x) => `spec conflict the run settled itself instead of stopping (${x.stage}): ${one(x.conflict)} -> implemented the most likely intent: ${x.assumption ? one(x.assumption) : "the session named no ASSUMPTION line"}${x.consulted ? " (after one Opus consult)" : ""}`);
+  const files = (k: string, v: unknown): string => (Array.isArray(v) && v.length ? `; ${k}: ${one(v.slice(0, 10).join(", "))}${v.length > 10 ? ` and ${v.length - 10} more` : ""}` : "");
+  return xs.filter((x) => x && typeof x.conflict === "string").map((x) => x.decided === true ? `open choice Loki settled because you asked it to decide (${x.stage}): ${one(x.conflict)} -> chose: ${x.assumption ? one(x.assumption) : "the session named no ASSUMPTION line"}${files("changed outside the plan scope", x.out_of_scope)}${files("removed", x.removed)}` : `spec conflict the run settled itself instead of stopping (${x.stage}): ${one(x.conflict)} -> implemented the most likely intent: ${x.assumption ? one(x.assumption) : "the session named no ASSUMPTION line"}${x.consulted ? " (after one Opus consult)" : ""}`);
 }
 /** Seal: a disclosure per consult (never a cap): trigger, model, dollars. */
 export function consultNotes(runDir: string): string[] {

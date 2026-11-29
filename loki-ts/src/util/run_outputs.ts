@@ -6,7 +6,7 @@
 //   plan.plan / plan.relevant_files <- plan stage.completed, else plan-output.txt
 //   verify.changed_files / checks   <- verify stage.completed (the diff and the evidence)
 //   wall.files / wall.base_run      <- wall stage.completed
-import { stderrIsTty } from "./term_width.ts";
+import { clipWords, stderrIsTty } from "./term_width.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
@@ -15,7 +15,7 @@ import { basename, join, resolve } from "node:path";
 import { conflictReasonOf, fold, partialCost, readEvents, type Folded } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { renderProofCard } from "./receipt_surface.ts";
-import { answerMark, answeredTask, blockedCompletion, effectiveEvents } from "./conflict_resume.ts";
+import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
 import { runOwnerAlive } from "./run_pid.ts";
 import { safeGit } from "./safe_git.ts";
@@ -159,7 +159,7 @@ export function workItemState(events: readonly EventEnvelope[], nowMs?: number):
 export function workItemBlockers(events: readonly EventEnvelope[]): string[] {
   if (events.findLast((e) => e.type === "run.completed")?.data["verdict"] !== "SPEC_CONFLICT") return [];
   const why = conflictReasonOf(events);
-  return [`spec_conflict: ${typeof why === "string" && why ? why.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500) : "unspecified"}`];
+  return [`spec_conflict: ${typeof why === "string" && why ? clipWords(why.replace(/[\x00-\x1f\x7f]+/g, " "), 500) : "unspecified"}`];
 }
 
 /** One work item spans runs: keyed by the issue ref on run.started; null for a text task. */
@@ -331,6 +331,7 @@ export function resumeMachineOpts<F extends string>(ctx: Parameters<typeof seedR
   const implDone = events.findLastIndex((x) => x.type === "stage.completed" && x.stage === "implement");
   if (restored["intake"] && hit && hit.data["already_satisfied"] === true && Array.isArray(ev) && ev.length > 0 && ev.every((x) => typeof x === "string" && x !== "") && (implDone < 0 || hitIdx < implDone) && !events.slice(hitIdx + 1).some((x) => x.type === "intent.revised")) restored["intake"] = { ...restored["intake"], already_satisfied: true, evidence: ev };
   if (restored["intake"] && typeof restored["intake"]["task"] === "string") restored["intake"] = { ...restored["intake"], task: answeredTask(restored["intake"]["task"], all) }; // the answer joins the locked task text every later stage reads
+  { const pd = pendingDecide(all); if (restored["intake"] && pd) restored["intake"] = { ...restored["intake"], decide: pd }; } // #746 Let Loki decide: implement records what it chose (never_stop decided) and measures what it changed
   const kept = flow.map((st) => typeof st === "string" ? (done.has(st) ? [] : st) : st.filter((n) => !done.has(n))).filter((st) => st.length > 0);
   return { ok: true, flow: kept as (F | readonly F[])[], restored };
 }
@@ -349,7 +350,7 @@ function findBlocked(repoDir: string, runId?: string): Interrupted | null {
 /** Exit 4: a measured property of the run says it cannot be resumed. Never a timer. The work stays on its branch; the user starts a new run. */
 const cannotResume = (out: (s: string) => void, id: string, reason: string): number => { out(`resume: run ${plainLine(id, 80)} cannot be resumed (${plainLine(reason, 400)}); its work is on branch loki/${plainLine(id, 80)}. Start a new run: loki start <task>\n`); return 4; };
 
-export async function resumeFlag(runId: string | undefined, noPr = false, deps: ResumeDeps = {}, answer?: string): Promise<number> {
+export async function resumeFlag(runId: string | undefined, noPr = false, deps: ResumeDeps = {}, answer?: string, ao: { decide?: boolean; card?: import("../engine10/events.ts").QuestionCard | null } = {}): Promise<number> { // #746 ao: Let Loki decide and the card the person saw
   const out = deps.out ?? ((s: string) => { process.stderr.write(s); });
   let repoDir: string;
   try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { out("engine10: --resume: not inside a git repository\n"); return 2; }
@@ -399,7 +400,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
-  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 500) } : {}) }, pr });
+  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}) } : {}) }, pr });
   out(`engine10: resumed run ${it.runId}: ${res.outcome}\n`);
   return exitCodeOf(res.outcome);
 }

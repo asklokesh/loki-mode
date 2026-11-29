@@ -3,7 +3,8 @@ import { conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/eng
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
-import { blockedQuestion } from "./answer.ts";
+import { blockedCard } from "./answer.ts";
+import { plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
@@ -204,7 +205,9 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const f = fold(evs);
   const done = f.run.completed?.data;
   const sealed = evs.find((e) => e.type === "receipt.sealed")?.data;
-  const stop = stopReason(evs, r.verdict);
+  const stop = stopReason(evs, r.verdict), card = blockedCard(evs, r.verdict);
+  const notProven = Array.isArray(done?.not_proven) ? (done.not_proven as string[]).filter((x): x is string => typeof x === "string") : [];
+  const heldByKinds = (Array.isArray(sealed?.held_by) ? (sealed!.held_by as unknown[]) : Array.isArray((done as Record<string, unknown> | undefined)?.held_by) ? ((done as Record<string, unknown>).held_by as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
   // The acceptance lines and their state, newest first: the seal's final table, else the last proof run Loki did itself, else the lines as intake read them (all waiting).
   const sealAcc = evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")?.data as Record<string, unknown> | undefined;
   const proofEv = evs.findLast((e) => e.type === "proof.rerun")?.data as Record<string, unknown> | undefined;
@@ -214,13 +217,13 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const proof = proofEv ? { round: Number(proofEv.round ?? 1), exit: typeof proofEv.exit === "number" ? proofEv.exit : null, proved: Number(proofEv.proved ?? 0), failed: Number(proofEv.failed ?? 0), seconds: Number(proofEv.seconds ?? 0) } : null;
   return {
     ...withLive(db, r),
-    blocked_question: blockedQuestion(evs, r.verdict),
+    blocked_question: card?.summary ?? null, question: card, // #746: blocked_question (the plain summary) stays for an older UI bundle
     stop_reason: stop.reason,
     own_rules_block: stop.ownRules,
     stages,
     stages_completed: f.completed,
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
-    not_proven: Array.isArray(done?.not_proven) ? (done.not_proven as string[]) : [],
+    not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
   };
 }

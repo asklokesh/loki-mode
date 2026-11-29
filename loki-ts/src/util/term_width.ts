@@ -42,6 +42,20 @@ export function clipWords(s: string, max: number): string {
   const cut = s.slice(0, max - 3), sp = cut.lastIndexOf(" ");
   return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, "")}...`;
 }
+/** #746: the first sentence of a model-written or harness line, for a plain summary with the rest under Details. A sentence ends at . ? or ! followed by
+ *  whitespace and then a capital letter, an opening quote or bracket, or the end; never inside calc.test.ts:7, v1.2, a path or after e.g. / i.e. / etc.
+ *  No end within max: clipWords (cut at a word, never mid-word). Whitespace runs collapse to one space. */
+const SENTENCE_END = /[.?!](?=\s+[A-Z"'(\[]|\s*$)/g, ABBREV = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|incl|Mr|Mrs|Ms|Dr|St|No)\.$/i;
+export function firstSentence(s: string, max = 200): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  for (const m of t.matchAll(SENTENCE_END)) {
+    const end = m.index + 1;
+    if (end > max) break;
+    if (m[0] === "." && ABBREV.test(t.slice(0, end))) continue;
+    return t.slice(0, end);
+  }
+  return clipWords(t, max);
+}
 /** FC-OUTCOME-FLOOD: per-item NOT PROVEN lists (pre-red tests, not run, flaky, ...) collapse to one count line past a cap on every display surface (terminal, PR body, receipt.md, handoff); receipt.json keeps the full list. Display only, idempotent. */
 const FLOOD_PREFIXES = ["not run: ", "flaky test: ", "skipped by the repo on base and head: ", "changed, untested after limit: ", "reverted test edit: ", "wall test discarded: ", "Wall test not executed: ", "weakened test: "];
 const FLOOD_CAP = 8, PRE_RED_CAP = 3, PRE_RED = "pre red: ", COLLAPSED_PRE_RED = /^pre red: \d+ tests already failing on base/;

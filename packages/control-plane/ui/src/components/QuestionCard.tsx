@@ -1,0 +1,94 @@
+// #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
+// Details. Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
+import { useEffect, useRef, useState } from "react";
+import { postAnswer, resumeRun, type PlainHold, type QuestionCard as Card } from "../api";
+
+/** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
+export function firstSentence(s: string, max = 200): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  for (const m of t.matchAll(/[.?!](?=\s+[A-Z"'([]|\s*$)/g)) {
+    const end = (m.index ?? 0) + 1;
+    if (end > max) break;
+    if (m[0] === "." && /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|incl|Mr|Mrs|Ms|Dr|St|No)\.$/i.test(t.slice(0, end))) continue;
+    return t.slice(0, end);
+  }
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 3), sp = cut.lastIndexOf(" ");
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, "")}...`;
+}
+/** The card to show: the server's, else one built from an older server's blocked_question. */
+export function cardOf(question: Card | null | undefined, blocked: string | null | undefined): Card | null {
+  if (question) return question;
+  if (!blocked) return null;
+  return { summary: firstSentence(blocked), choices: [], details: blocked, source: "fallback", decidable: false };
+}
+/** Whether Details adds anything beyond the summary. */
+export const hasMore = (c: Card): boolean => c.details.replace(/\s+/g, " ").trim() !== c.summary.replace(/\s+/g, " ").trim();
+
+/** The status line after a send, keyed on what the resume route answered (never a success line without a parsed ok). */
+export function sentLine(r: { ok: boolean; status: number }, runId: string, decide: boolean): { t: string; bad: boolean } {
+  if (r.ok) return { t: decide ? "Loki is deciding. The run is starting again." : "Answer sent. The run is starting again.", bad: false };
+  return { t: `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500 };
+}
+
+export function QuestionCard({ card, source, run }: { card: Card; source: string; run: string }) {
+  const [text, setText] = useState("");
+  const [own, setOwn] = useState(card.choices.length === 0);
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setMsg(null); }, [source, run, card.choices.length]);
+  useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
+  const send = async (answer: string | { decide: true }): Promise<void> => {
+    setBusy(true);
+    try {
+      await postAnswer(source, run, answer);
+      setSent(true); // the answer file is stored; a second send would leave a new one behind after the run read this one
+      setMsg(sentLine(await resumeRun(source, run), run, typeof answer !== "string"));
+    } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); }
+  };
+  const off = busy || sent;
+  return (
+    <div className="qcard">
+      <h3>Loki needs a decision</h3>
+      <p className="qsum">{card.summary}</p>
+      {card.choices.length > 0 || card.decidable ? (
+        <div className="qchoices">
+          {card.choices.map((c, i) => <button key={i} className="btn qbtn" disabled={off} onClick={() => void send(c)}>{c}</button>)}
+          {card.decidable ? <button className="btn qbtn qdecide" disabled={off} onClick={() => void send({ decide: true })}>Let Loki decide</button> : null}
+        </div>
+      ) : null}
+      {card.decidable ? <p className="qhelp">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
+      {own ? (
+        <>
+          <label className="sr" htmlFor="answer">Your answer</label>
+          <textarea id="answer" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Type your answer" />
+          <div className="acts"><button className="btn pri" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Answer</button></div>
+        </>
+      ) : <button className="linkish" disabled={off} onClick={() => setOwn(true)}>Write your own answer</button>}
+      {hasMore(card) ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{card.details}</div></details> : null}
+      {msg ? <p ref={status} tabIndex={-1} className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
+    </div>
+  );
+}
+
+const TAG = { yes: "Holds the label", no: "For your information", unknown: null } as const;
+/** One not-proven line: the plain sentence, its tag, and the raw line under Details. */
+export function HoldLine({ h }: { h: PlainHold }) {
+  const tag = TAG[h.holds];
+  return (
+    <div className="ln">
+      <span className="st idle" />
+      <span>{h.plain}{tag ? <span className={`qtag${h.holds === "yes" ? " hold" : ""}`}>{tag}</span> : null}
+        {h.raw.trim() !== h.plain.trim() ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{h.raw}</div></details> : null}
+      </span>
+      <span className="ev">NOT PROVEN</span>
+    </div>
+  );
+}
+/** An acceptance reason: its first sentence, with the whole reason under Details. */
+export function ReasonLine({ reason }: { reason: string }) {
+  const s = firstSentence(reason);
+  return <span className="why">{s}{s !== reason.replace(/\s+/g, " ").trim() ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{reason}</div></details> : null}</span>;
+}

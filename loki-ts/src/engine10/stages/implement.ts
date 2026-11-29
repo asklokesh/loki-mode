@@ -11,6 +11,7 @@ import { cascadeDowngrade, loadRepoMap, namedFiles, sizeTask } from "../sizing.t
 import { attemptModels, attemptsK, type ExtraAttemptsDeps } from "../../features/attempts.ts";
 import { selectRelevantFiles } from "./plan.ts"; import { changedFiles, checkExcerpt, commandFor, runCheck, type VerifyCheck } from "./verify.ts"; import { loadProjectApi } from "../../project_model/resolve.ts"; import { suiteCmdsOpt } from "../../project_model/package_suite.ts"; import { planStopChecks } from "../../runner/stop_checks.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts"; import { TASK_MEMORY_DIR_ENV, taskMemoryOn } from "../../runner/providers.ts"; import { CARD_BASE_ENV, CARD_RUN_DIR_ENV, compactCardOn, TASK_CARD_ENV, taskCardText } from "../../runner/compact_card.ts"; import { baseFacts, keepProofScript, labelAsks, taskMemoryText, writeTaskMemory, optionalAsk, ruleStatus, writeProofKit, PROOF_SCRIPT, PROVES_NOTHING_FIX, proofBaseCapOn, proofFacts, proofLoopMax, proofOnBase, proofRerunOn, provesNothing, provesNothingReason, rerunProof, unmetBrief, unusedNewFiles, worktreeTree, runSetupScript } from "../proof_rerun.ts"; import { crossReview, disclosureLines, handBackReasons, rawFindings, issueLineCheck, modelReviewRan, reviewFixOn, type CrossReview, type LineCheckRecord } from "./xreview.ts"; import { PROOF_SCRIPT_LINE } from "../../e10ext/context.ts"; import { writeExitCleanup, cleanupSessionScratch, createSessionScratch, scratchSessionEnv, type SessionScratch } from "../../runner/worker_proc.ts"; import { envCard } from "../../util/stack_tools.ts"; import { repoCardBrief, settleSetupCheck } from "../../e10ext/repomemory.ts"; import { capStopOf, classifyExitCause, resolveModel } from "../session.ts"; import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; // E-68 reuse: never re-classify exit codes here
+import { DECIDE_REFUSED, decideChanges, decideSnapshot, questionCard } from "../../util/conflict_resume.ts"; // #746
 import { NAMED_SITE_LINE, namedSites, namedSitesEnabled, type ContinueRecord, asUnfinishedConflict, compactionsOf, conflictNeedsTestOn, lacksFinishLine, resumeToFinish, type NamedSitesRecord, type RemedyRecord, resumeForNamedSites, resumeForPrecedence, resumeForRemedy, adjudicateWallConflict, coverageFoldLines, coverageMode, coverageResumeEnabled, reaskFoldedClaims, resumeAfterAlreadyDone, resumeForProofScript, resumeForSelfReview, resumeNeverStop, resumeAfterConflict, resumeAfterEmptyDone, resumeForCoverage, runVerifiedFinish } from "../../util/conflict_resume.ts";
 import { INTERRUPTED_BRIEF, interruptedSession, planChain, readSessionId } from "../../runner/session_resume.ts"; import { issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
 import { routeEscalate, routeStart } from "../../runner/router/implement_route.ts";
@@ -343,6 +344,7 @@ export const implementStage: Stage = {
     if (ctx.externalPatch) { const applied = applyExternalPatch(ctx, ctx.externalPatch); return applied.status === "completed" && applied.data?.exit === "external" ? sealExistingThin(ctx, signal, applied) : applied; } // THIN-WRAP part 4: an applied patch on the thin route gets the same prover and review
     const prior = ctx.outputs();
     const task = (prior.intake?.task as string | undefined) ?? "";
+    const decide = prior.intake?.decide as { summary: string; choices: string[] } | undefined, decideSnap = decide ? decideSnapshot(ctx.repoDir, ctx.baseSha) : null; // #746 Let Loki decide: the tree it starts from
     const plan = (prior.plan?.plan as string | undefined) ?? null;
     const impacted = impactedTests(ctx);
     const readOnly = (prior.wall?.readOnlyFiles as ReadOnlyFile[] | undefined) ?? [];
@@ -621,10 +623,17 @@ export const implementStage: Stage = {
       exit = "done";
     }
 
+    let conflictReason = session.markers.specConflict, decided: (NeverStopRecord & { decided: true; out_of_scope: string[]; removed: string[] }) | undefined;
+    if (decide && (exit === "done" || exit === "already_done" || exit === "incomplete")) { // #746: what the decide attempt chose, and what it changed measured from git
+      const assumption = assumptionOf(session.summary);
+      if (assumption && DECIDE_REFUSED.test(assumption)) { exit = "spec_conflict"; conflictReason = `Loki will not pick this by itself: ${assumption}`; }
+      else decided = { stage: "implement", conflict: decide.summary, assumption, consulted: false, decided: true, ...(decideSnap ? decideChanges(ctx.repoDir, ctx.runDir, ctx.baseSha, decideSnap) : { out_of_scope: [], removed: [] }) };
+    }
+    const qcard = exit === "spec_conflict" && conflictReason ? await questionCard(ctx, task, conflictReason, session.summary ?? "", signal) : null; // #746: the plain card, made where the question is raised
     const data: Record<string, unknown> = {
       exit,
       already_done_evidence: session.markers.alreadyDone,
-      spec_conflict_reason: session.markers.specConflict,
+      spec_conflict_reason: conflictReason, ...(qcard ? { spec_conflict_question: qcard } : {}),
       tests_reverted: testsReverted,
       impacted_tests: impacted, ...(known ? { repo_card: known.record } : {}), ...(plan && planHintsOn() ? { plan_hints: true } : {}), brief_files: bc.files, ...(kp ? { knowledge_pack: kp.record } : {}), ...(bc.pack ? { context_pack: bc.pack } : {}), // L022: the exact files the brief named; L021: pack paths and line ranges
       cascade,
@@ -640,7 +649,7 @@ export const implementStage: Stage = {
       ...(tournament ? { tournament } : {}),
       ...(thin ? { thin: true, proof_author: thinRec?.proof_author ?? thinNotRun("not reached").proof_author, ...(thinRec?.fix_turn ? { fix_turn: thinRec.fix_turn } : {}), ...(thinRec?.review_discarded ? { review_discarded: thinRec.review_discarded } : {}) } : {}), // THIN-WRAP (#712): seal reads proof_author (proof_rerun.ts noOwnProofNotes)
       ...(noRegression ? { no_regression: noRegression } : {}),
-      ...(neverStop ? { never_stop: [neverStop] } : {}),
+      ...(neverStop || decided ? { never_stop: [...(neverStop ? [neverStop] : []), ...(decided ? [decided] : [])] } : {}),
       ...(contract ? { contract: true } : {}), ...(issueAcceptanceCapOn() && (issueAcceptanceOf(prior.intake).length || issue) && session.summary ? { final_reply: (preReviewReply && preReviewReply !== session.summary ? `${preReviewReply.slice(-12000)}\n\n[then, after the review turn]\n${session.summary.slice(-4000)}` : session.summary.slice(-16000)) } : {}), // Q1 ISSUE-ACCEPTANCE: the final reply the seal's line check reads
       ...(selfReview ? { self_review: selfReview } : {}), ...(refsRemoved.length ? { changelog_refs_removed: refsRemoved } : {}),
       ...(fragmentWriterOn() && session.summary ? { summary_tail: session.summary.slice(-1500) } : {}), // the release-note writer reads the final message

@@ -10,6 +10,10 @@
 #   4. server/spawn.ts planStart(): drop `...roleArgs` from the flags, the roles and check legs must fail.
 #   5. server/app.ts detail(): drop `code: "run_not_found"`, the run-not-found leg must fail (#744).
 #   6. ui/src/api.ts explainHttp(): return the out-of-date sentence when versions match, the uncoded-404 leg must fail (#744).
+#   #746 (each fails its leg, run 2026-11-29): firstSentence splits on any period (C1); questionOf falls back to details.slice(0, 200) (C2);
+#   app.ts answer route ignores decide (C3); answer.ts keeps the decide marker on a typed write (C3); hold_labels.ts gives an unknown line a fixed
+#   sentence (C4); hold_labels.ts ignores the verdict in the tag (C4); QuestionCard renders details in the summary paragraph (C5); sentLine always
+#   returns the success line (C6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
