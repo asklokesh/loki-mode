@@ -2543,6 +2543,37 @@ rw_engine proved "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "PARTIAL road=work source=text lines=2 receipt=met,met own=2 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
 && [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck " ] \
     && ok "RW-02 proved: the same text task with a proof script that passes in Loki's own run is PARTIAL (the script only reads calc.ts), both lines met by Loki's own count; 5 model calls ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
+# E1 (#682, OUTBOUND-EVIDENCE-MASK): the proved leg again, but each passing step also prints a token set (a whole JWT, a JWT the helper's 300-character cut
+# ends early, a GitHub-shaped token, a Bearer value), assembled here at run time. The label equals the proved leg's; no outbound file of the run holds a
+# canary piece (receipt.json without its own signature, receipt.md, events.jsonl; --no-pr writes no PR body or comment); proof-rerun.json, the local cache
+# the label reads, still does; no .loki file is committed on the run branch. Shown red on the 11.196.1 tree (no masker on this path): receipt=4 md=0 events=0.
+E1_H="ey""JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"; E1_P="ey""JzdWIiOiJjYW5hcnkifQ"; E1_S="c2lnbmF0dXJl""Y2FuYXJ5c2lnbmF0dXJl"; E1_JWT="$E1_H.$E1_P.$E1_S"
+E1_GH="gh""p_$(printf 'A1b2C3d4E5%.0s' 1 2 3 4)"; E1_BV="$(printf 'Zx9%.0s' 1 2 3 4 5 6 7 8)"
+printf 'export function multiply token {"accessToken":"%s"} key %s Bearer %s\n' "$E1_JWT" "$E1_GH" "$E1_BV" > "$RWD/canary1.txt"
+printf 'export function multiply %s %s\n' "$(printf 'p%.0s' $(seq 1 200))" "$E1_JWT" > "$RWD/canary2.txt"
+rw_proof "grep -h \"export function multiply\" calc.ts $RWD/canary1.txt" "grep -h \"export function multiply\" calc.ts $RWD/canary2.txt"
+rw_engine canary "$RWD/list.md"; RWF_E1="$(rw_facts)"
+E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:20}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
+import json, os, subprocess, sys
+rd, repo, *can = sys.argv[1:]
+def hits(t): return sum(1 for c in can if c in t)
+out = []
+try: r = json.load(open(os.path.join(rd, "receipt.json"))); r.pop("verification", None); out.append("receipt=%d" % hits(json.dumps(r)))
+except Exception as e: out.append("receipt=error")
+for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
+    try: out.append("%s=%d" % (k, hits(open(os.path.join(rd, n)).read())))
+    except Exception: out.append(k + "=missing")
+pr = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(repo, ".loki")) for f in fs if f == "proof-rerun.json"]
+out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
+try:
+    br = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/"], capture_output=True, text=True).stdout.split()
+    out.append("committed=" + str(sum(1 for b in br for f in subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", b], capture_output=True, text=True).stdout.split("\n") if f.startswith(".loki/"))) + "/" + str(len(br)))
+except Exception: out.append("committed=error")
+print(" ".join(out))
+E1PY
+)"
+[ "$RWF_E1" = "$RWF" ] && ok "E1 canary (#682): the label and acceptance facts equal the proved leg's ($RWF_E1)" || bad "E1 canary (#682): facts '$RWF_E1', the proved leg gave '$RWF'"
+case "$E1C" in "receipt=0 md=0 events=0 cache="[1-9]*" committed=0/"[1-9]*) ok "E1 canary (#682): no canary piece in receipt.json, receipt.md or events.jsonl; the local proof cache holds them; no .loki file on the run branch ($E1C)" ;; *) bad "E1 canary (#682): got '$E1C'" ;; esac
 # REVIEW-FIRST stub-run leg (written, not run by its author; the lead runs it after the bundle is rebuilt on the merged tree): with a review that flags something, the independent review
 # finishes (review.early) before the first hand-back session (an iteration id ending in -pf) starts, and no -pf session ran before it.
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
