@@ -23,6 +23,7 @@
 #   P6 review_queue.ts judgePassport: trust the envelope's embedded key instead of --pubkey; PR 7 turns READY.
 #   P7 review_queue.ts assess: pass process.env to classifyRisk; PR 3 is no longer high (the test exports LOKI_RISK_TIER=low).
 #   P8 autonomy/loki _merge_pr_gated: replace the receipt head_sha filter with `true`; the stale-head leg merges.
+#   M1 (#682) receipt_surface.ts renderReceiptComment: pass the whole comment through maskOutbound (masking at the sink): the R1 canary leg fails on the passport.
 #   H1 seal.ts: leave the "check fails" kind out of held_by; the F0 held_by leg fails (fails [] vs [...]).
 #   V7a closure.ts ruleMode: read "observe" as enforce; S1 fails.
 #   V7b closure.ts verificationStamp: drop the "none" fallback; S2j (proof true, no branch) fails.
@@ -143,6 +144,12 @@ const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
 r.run_id = "e10-fr08-r1"; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
 if (process.env.MK_VERDICT) r.verdict = process.env.MK_VERDICT;
 if (process.env.MK_LEAK) r.evidence = [process.env.MK_LEAK];
+if (process.env.MK_CANARY) { // R1 (#682): the evidence fields seal masks (acceptance rows, the proof tail, the own proof) built by seal's own helpers from output that held a token
+  const sl = await import(`${root}/loki-ts/src/engine10/stages/seal.ts`), jwt = "ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.ey" + "JzdWIiOiJjYW5hcnkifQ." + "c2lnbmF0dXJlY2FuYXJ5", gh = "gh" + "p_" + "A1b2C3d4E5".repeat(4);
+  r.issue_acceptance = sl.maskRows([{ line: "login works", status: "met", evidence: `Loki's own run: 1 passing check; first: login | status 200 | {"accessToken":"${jwt}"}` }, { line: "push works", status: "met", evidence: `push | exit 0 | key ${gh.slice(0, 14)}` }]);
+  r.proof_rerun = { exit: 0, seconds: 1, proved: 2, failed: 0, stopped: 0, left: 0, script_chars: 10, tail: sl.receiptTail(`PROVED 1: login | status 200 | ${jwt}\nPROVED 2: push | exit 0 | key ${gh.slice(0, 14)}\n`) };
+  r.own_proof = sl.maskOwnProof({ ok: true, steps: ["login works"], cmds: [""], seconds: 1, checks_without: 1, checks_control: 1, before: [{ step: "login works", lines: [`status 401 ${jwt}`] }] });
+}
 r.receipt_sha256 = v.computeReceiptHash(r);
 const s = sg.signReceipt("e10-fr08-r1", r.receipt_sha256); r.verification = { jwt: s.jwt, kid: s.kid };
 writeFileSync(`${out}/.loki/runs/e10-fr08-r1/receipt.json`, JSON.stringify(r, null, 2));
@@ -204,6 +211,16 @@ r="$(pp "$PP/leak" "$PP/k.pem")"
 case "$r" in MISSING*"local paths"*) ok "passport: a receipt holding \$HOME is not published" ;; *) bad "leaked-path passport leg gave: $r" ;; esac
 r="$(pp "$PP/good" "$PP/k.pem" LOKI_PR_PASSPORT=0)"
 case "$r" in MISSING*"LOKI_PR_PASSPORT=0"*) ok "passport: LOKI_PR_PASSPORT=0 turns it off" ;; *) bad "disabled passport leg gave: $r" ;; esac
+# R1 (#682, OUTBOUND-EVIDENCE-MASK): a receipt whose evidence fields were built from proof output holding a JWT and a GitHub-shaped token. The fields are masked
+# (no canary in the receipt), the receipt still verifies (the passport is issued only for a receipt that verifies locally), receipt_sha256 recomputes, the
+# signature is still a JWT, and the passport in the rendered comment verifies offline and decodes to the same receipt. Plant M1 above.
+mkdir -p "$PP/canary"; mk "$PP/canary" "$PP/k.pem" MK_CANARY=1
+r="$(pp "$PP/canary" "$PP/k.pem")"
+case "$r" in "OK n=1 head=$HEAD_SHA") ok "R1 canary: the masked receipt verifies and its passport is built and parsed back ($r)" ;; *) bad "R1 canary passport gave: $r" ;; esac
+r="$(verdict --pubkey "$PP/canary/pubkey.jwk" "$PP/canary/receipt.dsse.json")"
+[ "$r" = "0 VERIFIED" ] && ok "R1 canary: the passport from the rendered comment verifies offline" || bad "R1 canary passport verify gave: $r"
+r="$(cd "$ROOT/loki-ts" && RC_DIR="$PP/canary" bun -e 'const { readFileSync } = await import("node:fs"); const v = await import("./src/engine10/verify_cmd.ts"); const d = process.env.RC_DIR!, text = readFileSync(d + "/.loki/runs/e10-fr08-r1/receipt.json", "utf8"), r = JSON.parse(text); const { verification, receipt_sha256, ...rest } = r; const env = JSON.parse(readFileSync(d + "/receipt.dsse.json", "utf8")), pl = JSON.parse(Buffer.from(env.payload, "base64").toString("utf8")); const can = ["JhbGciOiJIUzI1NiIs", "A1b2C3d4E5"]; console.log([can.filter((c) => JSON.stringify(rest).includes(c)).length, v.computeReceiptHash({ ...rest }) === receipt_sha256, String(verification.jwt).startsWith("eyJ"), JSON.stringify(pl.predicate) === JSON.stringify(r), r.issue_acceptance.length, r.own_proof.before[0].lines.length].join(","));' 2>&1 | tail -1)"
+[ "$r" = "0,true,true,true,2,1" ] && ok "R1 canary: no token in the receipt outside its signature, receipt_sha256 recomputes, verification.jwt is a JWT, the passport payload is the receipt ($r)" || bad "R1 canary receipt check gave: $r"
 
 # Review queue: a fake gh serves 7 loki/* PRs and 1 other PR; the real CLI (from source) judges them.
 cat > "$PP/bin/gh" <<'GH'

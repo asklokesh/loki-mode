@@ -376,6 +376,23 @@
 # 358. check_result.ts proofBareErrorOn: ignore the knob: V22 and the second half of RC12 fail.
 # 359. seal.ts failThenPass: invented = cs.all (changed symbols included): no cell may change (a relevant case is never shown irrelevant); run it to show the suite stays green, then revert.
 #      Plant 57 (seal.ts failThenPass: count symbols the base lacks again) must also turn the "exists plus calls" N3 leg VERIFIED.
+# 360. (#682) redact.ts maskOutbound: return redactSecrets(s) (no cut shapes): O1 and O8 fail (a cut JWT and a cut ghp_ reach the rows and the tail).
+# 361. (#682) proof_rerun.ts ruleStatus: drop the maskOutbound calls: O1, O2 and O6 fail.
+# 362. (#682) proof_rerun.ts ruleStatus: mask after the cut (`maskOutbound(\`...\`.slice(0, 300))` for the met evidence): O6 fails (the 6 characters the cut leaves, too short
+#      for any cut shape, stay; a longer piece is caught by the cut shapes either way).
+# 363. (#682) seal.ts: `tail: proofRun.tail.slice(-2000)` (the raw tail in the receipt): W fails.
+# 364. (#682) proof_rerun.ts tallyProof: mask at the source (`txt = maskOutbound(c.text.slice(0, 300))`): O4 fails (the label input is masked).
+# 365. (#682) seal.ts maskOwnProof: before[].step left raw while steps are masked: O7 fails (the proof card loses the step's lines).
+# 366. (#682) seal.ts maskRows: mask evidence only (reason and note raw, the model-written fields): O9 fails.
+# 367. (#682) redact.ts CUT_RULES: the end anchor read as end of text (drop the m flag): O8 fails on the cut token in the middle of the tail.
+# 368. (#736) check_result.ts proofRelevance: test `rel` on every block's case text again (no key): P25 and P26 fail.
+# 369. (#736) check_result.ts proofRelevance: one key for every block (`const key = ""`): P2, P22 and P25 fail (a real case reads irrelevant).
+# 370. (#736) check_result.ts caseSpans lineOf: off by one (`return lo + 2`): the relevance unit section fails (S4 throws: caseText finds no case for its frame line).
+# 371. (#736) check_result.ts fullText: reduce imports on the prepared mask with no case blanked (`blankSpans(p.masked, [])`): T17 fails (a declaration inside another case is
+#      read from the mask where the text holds spaces).
+# 372. (#737) mutation_proof.ts: restore the `break` after the first confirmed failure: J1 and J2 fail.
+# 373. (#737) mutation_proof.ts runOne: drop `frames[t.path] = fr`: J1 fails and the RC legs lose mode "case".
+# 374. (#737) mutation_proof.ts: the first concurrent failure keeps its concurrent result, never run alone (`&& k > 0` on the confirm): J2 fails (its list loses that file).
 # 323. check_result.ts reachesChanged: `lines.slice(x.start, x.end)` (the span without its header line; the R4 unit cell reads 11000000: a one-line `def make(n): return Box(n)`
 #      is never followed, so a correct fix through it reads PARTIAL).
 # 324. check_result.ts reachesChanged: drop `!x.name.includes(".")` from the seed test (a method seeds by its bare name; the R4 unit cell reads 11000011: a test that imports box
@@ -2894,11 +2911,97 @@ chk("P21", String(W(p1, [[ln(p1, EX)]], [])), "true/case/0of1");
 const z17 = T0 + '\ntest("resolves inline", async () => {\n  await expect((async () => { if (calc.double(3) !== 6) throw new Error("bad double"); return 3; })()).resolves.toBe(3);\n});' + exists; { const o = out([{ heads: ["resolves inline"], kind: AS + "\nCaused by: Error: bad double", frames: ["z.test.ts:" + ln(z17, "resolves.toBe(3)") + ":3"] }, ab("triple exists", "z.test.ts:" + ln(z17, EX) + ":3")]); chk("P22", String(R(z17, c.baseAssertFrames("vitest", o, PZ))), "true/case/1of2"); } // through baseAssertFrames: the .resolves block is class other (Caused by:) but asserted
 const z16 = T0 + '\ntest("exists in array", () => {\n  expect([1, typeof (calc as any).triple]).toEqual([1, "function"]);\n});' + pre; chk("P23", String(W(z16, [[ln(z16, "toEqual([1")]])), "false/case/1of1");
 const z18 = TQ + pre + '\ntest("quad and exists in one statement", () => {\n  expect([quadruple(1), typeof (calc as any).triple]).toEqual([4, "function"]);\n});'; chk("P24", String(R(z18, [[ln(z18, "toEqual([4")]])), "false/case/1of1");
+// #736 ONE PREPARATION PER FILE. T16: masking and blanking commute on whole cases (the file is masked once and the prepared mask is blanked like the text), on
+// the section's own sources and a tricky one (a case inside a template, strings and comments holding test( and brackets, nested template literals).
+const { maskCode } = await import("./src/util/context_pack.ts");
+const spansOf = (m: string): [number, number][] => { const o: [number, number][] = [], re = /(?<![\w$.])(?:it|test)\b(?:\s*\.\s*[A-Za-z]+)*\s*(?=\()/g; for (let x = re.exec(m); x; x = re.exec(m)) { const i = x.index + x[0].length; let d = 0, k = i; for (; k < m.length; k++) { const ch = m[k]!; if ("([{".includes(ch)) d++; else if (")]}".includes(ch)) { d--; if (d === 0) break; } } if (k >= m.length) continue; if (o.length && x.index < o[o.length - 1]![1]) continue; o.push([x.index, k + 1]); re.lastIndex = k + 1; } return o; };
+const blank1 = (t: string, a: number, b: number): string => t.slice(0, a) + t.slice(a, b).replace(/[^\n]/g, " ") + t.slice(b);
+const TRICKY = 'import { expect, test, it } from "vitest";\nconst tpl = `a ${test("in tpl", () => { expect(1).toBe(1); })} b`;\ntest("s \'q\' \\" ) ", () => { const x = "it(\\"no\\")"; /* test( */ expect(x).toBe(`t ${"}"} )`); });\n// test("commented", () => {})\nit.each([1, 2])("n %i", (n) => { expect(n).toBeGreaterThan(0); // ) }\n});\ntest("template with brace", () => { const s = `{ ${ `inner ${1 + 1} )` } `; expect(s).toBeTruthy(); });\ndescribe("d", () => { it("nested", async () => { const { double } = await import("./calc"); expect(double(1)).toBe(2); }); test.skipIf(true)("sk", () => {}); });\ntest("last \'unterminated in comment", () => { /* \' */ expect("a\'b").toBe("a\'b"); });\n';
+{ let cmp = 0, diff = 0; for (const src of [t1, t5, t6, t9, t11, p1, p2, p8, p9, z0, z3, z5, z7, z17, TRICKY]) { const m = maskCode(src, "ts"), sp = spansOf(m); for (let k = 0; k < sp.length; k++) { let a = src, b = m; for (let q = sp.length - 1; q >= 0; q--) if (q !== k) { a = blank1(a, sp[q]![0], sp[q]![1]); b = blank1(b, sp[q]![0], sp[q]![1]); } cmp++; if (maskCode(a, "ts") !== b) diff++; } } chk("T16", String(cmp > 30) + "/" + diff, "true/0"); }
+// T17: the mask the reduction reads has the same cases blanked as the text: a line-start dynamic import inside ANOTHER case is blanked in both (an unblanked mask
+// finds the declaration where the text holds only spaces).
+{ const t17 = 'import { expect, test } from "vitest";\ntest("other", async () => {\n  const { triple } = await import("./calc");\n  expect(triple(1)).toBe(3);\n});\ntest("own", () => {\n  expect(1).toBe(2);\n});\n';
+  let got = ""; try { const x = c.caseText(P, t17, [7])!; got = [x.full.includes("triple"), x.full.includes("./calc"), x.full.split("\n").length === t17.split("\n").length].join(","); } catch (e) { got = "threw " + String((e as Error).message).slice(0, 60); } chk("T17", got, "false,false,true"); }
+// P25 (deterministic count): `rel` runs once for the whole file and once per DISTINCT set of own cases. 200 blocks in one case of a 201-case file: 2 calls (11.196.1: 201).
+// 200 blocks in 200 cases: 201 calls and the same answer as before. P26 (growth): the shared-case shape at 100 and 400 blocks, best of 5, 5 ms floor, ratio under 10 (quadratic reads about 45).
+const shared = (k: number): { src: string; frames: number[][] } => { const L = ['import { expect, test } from "vitest";', 'import * as calc from "./calc";', 'test("many", () => {'], fr: number[][] = []; for (let i = 0; i < k; i++) { L.push('  expect(typeof (calc as any).triple).toBe("function"); // ' + i); fr.push([L.length]); } L.push("});"); for (let i = 0; i < k; i++) L.push('test("other ' + i + '", () => {', "  expect(calc.add(" + i + ", 1)).toBe(" + (i + 1) + ");", "});"); return { src: L.join("\n") + "\n", frames: fr }; };
+const spread = (k: number): { src: string; frames: number[][] } => { const L = ['import { expect, test, beforeAll } from "vitest";', 'import * as calc from "./calc";', "let shared = 0;", "beforeAll(() => { shared = 1; });"], fr: number[][] = []; for (let i = 0; i < k; i++) { L.push('test("case ' + i + '", () => {', "  const v = " + i + " + shared;", '  expect(typeof (calc as any).triple).toBe("function");', "});"); fr.push([L.length - 1]); } return { src: L.join("\n") + "\n", frames: fr }; };
+const counted = (g: { src: string; frames: number[][] }): string => { let calls = 0; const o = c.proofRelevance("x.test.ts", g.src, g.frames, (t) => (calls++ === 0 ? true : c.symbolGap(["double"], [t]).length === 0), ["triple"], {}); return calls + ":" + o.counts + "/" + o.mode + "/" + o.irrelevant + "of" + o.blocks; };
+chk("P25", counted(shared(200)) + "," + counted(spread(200)), "2:false/case/200of200,201:false/case/200of200");
+{ const t = (k: number): number => { const g = shared(k); let m = Infinity; for (let i = 0; i < 5; i++) { const t0 = performance.now(); c.proofRelevance("x.test.ts", g.src, g.frames, (x) => x.length > 0 && c.symbolGap(["double"], [x]).length === 0 || x === g.src, ["triple"], {}); m = Math.min(m, performance.now() - t0); } return m; }; const r = t(400) / Math.max(t(100), 5); chk("P26", String(r < 10), "true"); if (r >= 10) bad.push("P26 ratio " + r.toFixed(1)); }
 
 console.log(n === 0 ? "none" : bad.length === 0 ? "cells=" + n + " fail=0" : "cells=" + n + " fail=" + bad.length + ": " + bad.join(" ; "));
 TS
 )" 2>&1 | tail -1)"
-[ "$RPC" = "cells=52 fail=0" ] && ok "relevance-per-case unit: 52 cells (baseAssertFrames, caseText, the failing statement, proofRelevance) read as the plan states" || bad "relevance-per-case unit gave: $RPC"
+[ "$RPC" = "cells=56 fail=0" ] && ok "relevance-per-case unit: 56 cells (baseAssertFrames, caseText, the failing statement, proofRelevance, and #736: T16 mask and blank commute, T17 the mask blanked like the text, P25 one relevance test per distinct case, P26 linear in blocks) read as the plan states" || bad "relevance-per-case unit gave: $RPC"
+# OUTBOUND-MASK unit (#682, OUTBOUND-EVIDENCE-MASK): run output copied into the receipt, the pull request body or a comment goes through maskOutbound at the
+# interpolation point, before the cut; the stored proof records the label reads stay raw. O1 to O10 (O11, the backstop comment, is the wiring cell W).
+# Canaries are assembled at run time. Plants 360 to 367 in the header.
+OBM="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e "$(cat <<'TS'
+const pr = await import("./src/engine10/proof_rerun.ts"), pb = await import("./src/engine10/stages/pr.ts"), sl = await import("./src/engine10/stages/seal.ts"), rs = await import("./src/util/receipt_surface.ts");
+const ic = await import("./src/util/intent_card.ts"), ad = await import("./src/util/already_done_evidence.ts"), fs = await import("node:fs");
+const H = "ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", P = "ey" + "JzdWIiOiJjYW5hcnkifQ", SG = "c2lnbmF0dXJl" + "Y2FuYXJ5c2lnbmF0dXJl", JWT = H + "." + P + "." + SG;
+const GH = "gh" + "p_" + "A1b2C3d4E5".repeat(4), BV = "Zx9".repeat(8), BEARER = "Bearer " + BV, KEY = "abcdefghij" + "klmnop";
+const CAN = [JWT, H, JWT.slice(0, 40), GH, BV, KEY];
+const leaks = (t: string): string[] => CAN.filter((v) => t.includes(v));
+const piece = (t: string, tok: string, n = 12): boolean => { for (let k = 0; k + n <= tok.length; k++) if (t.includes(tok.slice(k, k + n))) return true; return false; };
+const bad: string[] = []; let n = 0; const chk = (name: string, got: string, want: string): void => { n++; if (got !== want) bad.push(name + " got " + got + " want " + want); };
+const tok = "tk1", mkOut = (a: string, b: string, c: string): string => [
+  "LOKI-PROOF " + tok + ' PROVED 1: fresh install logs in | status 200 | {"accessToken":"' + a + '","user":{"id":1}}',
+  "LOKI-PROOF " + tok + " PROVED 2: bare token echoed | exit 0 | cmd: node cli.js login| logged in " + b + " " + BEARER,
+  "LOKI-PROOF " + tok + " FAILED 3: push with key | exit 1 | cmd: node cli.js push| remote rejected " + c + " for user"].join("\n");
+const runOf = (out: string): never => ({ exit: 1, seconds: 1, proved: 2, failed: 1, tail: out, script_chars: 10, stopped: 0, left: 0, lines: pr.tallyProof(out, tok) }) as never;
+const asks = ["a fresh install can log in", "the cli logs in", "push works"], run = runOf(mkOut(JWT, JWT.slice(0, 60), GH)), rows = pr.ruleStatus(asks, run);
+chk("O1", leaks(JSON.stringify(rows)).length + "", "0");
+const head = pb.acceptanceHead("PARTIAL", { issue_acceptance: rows });
+chk("O2", [leaks(head).length, head.includes("fresh install logs in"), head.includes("status 200")].join(","), "0,true,true");
+const plain = pr.ruleStatus(asks, runOf(mkOut("x", "x", "x")));
+chk("O3", rows.map((r) => r.status).join(",") + "|" + plain.map((r) => r.status).join(","), "met,met,unmet|met,met,unmet");
+chk("O4", String((run as { lines: Record<string, { first_proved?: string }> }).lines["1"]!.first_proved!.includes(JWT)), "true");
+chk("O5", leaks(pr.provesNothingReason({ available: true, same: { "1": { on_base: 1, first: "login ok " + JWT + " " + GH } } } as never, 1)).length + "", "0");
+{ const pre = "Loki's own run: 1 passing check; first: ".length, pos = 300 - pre - 6, text = "cut step | exit 0 | cmd: x| " + ".".repeat(pos - 28) + JWT + " end"; const ev = pr.ruleStatus(["the cut line"], runOf("LOKI-PROOF " + tok + " PROVED 1: " + text))[0]!.evidence ?? "";
+  chk("O6", String(piece(ev, JWT, 6)) + "," + String(ev.startsWith("Loki's own run: 1 passing check; first: cut step")), "false,true"); }
+{ const step = "call api_" + "key=" + KEY + " step", p = { ok: true, steps: [step], cmds: [""], seconds: 1, checks_without: 1, checks_control: 1, without_checks: [{ item: "1", what: step, outcome: "failed without the change" }], before: [{ step, lines: ["status 401 " + JWT] }] } as never;
+  const m = sl.maskOwnProof(p), card = rs.proofCardOf({ own_proof: m } as never); chk("O7", leaks(JSON.stringify(m)).length + "," + (card.before[0]?.lines ?? []).length, "0,1"); }
+{ const fill = (k: number): string => Array.from({ length: k }, (_, i) => "line " + i + " | exit 0 | ok").join("\n"), mid = "PROVED 4: push | exit 0 | cmd: x| remote said " + GH.slice(0, 14);
+  const tailEnd = "\n" + fill(40) + "\n" + mid + "\n" + fill(40), t0 = fill(400), lead = t0.slice(0, 8000 - tailEnd.length - 2000), body = lead + " " + GH + " " + "z".repeat(2000 - tailEnd.length - GH.length + 8) + tailEnd, tail = body.slice(-8000), out = sl.receiptTail(tail);
+  chk("O8", [out.length <= 2000, piece(out, GH), out.includes(GH.slice(0, 14)), out.includes("line 39 | exit 0 | ok")].join(","), "true,false,false,true"); }
+{ const r0 = ic.issueAcceptanceStatus(asks, { met: [1, 2], unmet: [3] }, { "1": "saw " + JWT, "2": "printed " + BEARER }, { "3": "failed with " + GH }), r1 = r0.map((r, i) => (i === 0 ? { ...r, note: "reviewer note: token " + GH.slice(0, 18) } : r)), m = sl.maskRows(r1);
+  chk("O9", [leaks(JSON.stringify(m)).length, leaks(pb.acceptanceHead("PARTIAL", { issue_acceptance: m })).length, m.map((r) => r.status).join("/"), r1.map((r) => r.status).join("/"), leaks(JSON.stringify(r1)).length > 0].join(","), "0,0,met/met/unmet,met/met/unmet,true"); }
+{ const cm = ad.renderAlreadyDoneComment(["found " + GH + " in the log", "a plain line"]); chk("O10", leaks(cm).length + "," + cm.includes("- a plain line"), "0,true"); }
+const sealSrc = fs.readFileSync("./src/engine10/stages/seal.ts", "utf8"), supSrc = fs.readFileSync("./src/engine10/supervisor.ts", "utf8");
+chk("W", ["evidence: strs(o.intake?.evidence).map(maskOutbound)", "tail: receiptTail(proofRun.tail)", "{ issue_acceptance: maskRows(issueRows as object[])", "asks: maskRows(issueRows as object[])", "when it ran: ${maskOutbound(d)} (", "reason: maskOutbound(s.reason)", "own_proof: ((m) =>", "(maskOwnProof(ownP))"].map((x) => Number(sealSrc.includes(x))).join("") + Number(supSrc.includes("Reason\"}: ${maskOutbound(reason)}")), "111111111");
+console.log(n === 0 ? "none" : bad.length === 0 ? "cells=" + n + " fail=0" : "cells=" + n + " fail=" + bad.length + ": " + bad.join(" ; "));
+TS
+)" 2>&1 | tail -1)"
+[ "$OBM" = "cells=11 fail=0" ] && ok "outbound-mask unit: 11 cells (ruleStatus rows, the PR acceptance table, statuses and stored lines unchanged, provesNothingReason, a token split by the cut, the own proof card, the receipt tail, model-written rows, the already-done comment, the seal and backstop wiring) hold no canary" || bad "outbound-mask unit gave: $OBM"
+# MUTATION-PROOF-JOBS (#737) J2, fake runner (no vitest, runs everywhere): with LOKI_MUTATION_PROOF_JOBS=2 every concurrent failure is confirmed alone, so the
+# proof list equals the serial one. J2a: the three shapes give equal lists for JOBS 1 and 2 (11.196.1 kept only the first: fail b,c gave [b]). J2b: a file that
+# fails in the concurrent run and passes alone is not listed. J2c: a deadline that passes after the first confirmation keeps that one file ("yes"). J2d: one
+# Wall file never takes the concurrent path. Plants 368 and 369 in the header.
+J2R="$T/j2-jobs"; rm -rf "$J2R"; mkdir -p "$J2R"
+(cd "$J2R" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && printf 'x\n' > README && git add README && git commit -q -m base && for f in a b c; do printf 'test("%s", () => {});\n' "$f" > "$f.test.ts"; done && git add -- . && git commit -q -m head) >/dev/null 2>&1
+J2="$(cd "$ROOT/loki-ts" && J2R="$J2R" bun --no-env-file --config=/dev/null -e "$(cat <<'TS'
+const { mutationProof } = await import("./src/util/mutation_proof.ts");
+const { execFileSync } = await import("node:child_process");
+const repo = process.env.J2R!, git = (a: string[]): string => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim(), head = git(["rev-parse", "HEAD"]), base = git(["rev-parse", "HEAD~1"]);
+const go = async (jobs: string, bad: string[], opts: { eachBad?: string[]; files?: string[]; slowFirst?: number; timeoutS?: number } = {}): Promise<string> => {
+  const log: string[] = [], files = opts.files ?? ["a.test.ts", "b.test.ts", "c.test.ts"], t0 = Date.now(); let each = false;
+  const mk = () => { const r: Record<string, unknown> = { lastFailLines: {}, lastAssertFrames: {} as Record<string, number[][]>,
+    run(_d: string, fs: { path: string }[]) { r.lastAssertFrames = {}; let pass = 0, fail = 0, assertFail = 0; for (const f of fs) { log.push("run:" + f.path); if (each && opts.slowFirst && f.path === bad[0]) { while (Date.now() < t0 + opts.slowFirst) { /* the deadline passes */ } } if (bad.includes(f.path)) { fail++; assertFail++; (r.lastAssertFrames as Record<string, number[][]>)[f.path] = [[files.indexOf(f.path) + 3]]; } else pass++; } return { pass, fail, assertFail }; },
+    async runEach(_d: string, fs: { path: string }[], j: number) { each = true; log.push("runEach:" + j); const eb = opts.eachBad ?? bad; return fs.map((f) => (eb.includes(f.path) ? { pass: 0, fail: 1 } : { pass: 1, fail: 0 })); } }; return r; };
+  const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "vitest:" + f })), runner: (() => mk()) as never, headSha: head, requireAssertion: true, baseMustPass: [], ...(opts.timeoutS ? { timeoutS: opts.timeoutS } : {}), env: { ...process.env, LOKI_MUTATION_PROOF_JOBS: jobs } });
+  return r.outcome + "|" + (r.failed ?? []).join(",") + "|" + JSON.stringify(r.cases ?? null) + "|" + (log.some((l) => l.startsWith("runEach")) ? "each" : "serial");
+};
+const out: string[] = [];
+for (const bad of [["a.test.ts"], ["b.test.ts", "c.test.ts"], ["a.test.ts", "b.test.ts", "c.test.ts"]]) { const one = await go("1", bad), two = await go("2", bad); out.push(one.replace(/\|serial$/, "") === two.replace(/\|each$/, "") && one.endsWith("|serial") && two.endsWith("|each") ? "same" : "differ(" + one + " vs " + two + ")"); }
+out.push((await go("2", ["a.test.ts"], { eachBad: ["a.test.ts", "b.test.ts"] })).split("|").slice(0, 2).join("|"));
+out.push((await go("2", ["a.test.ts", "b.test.ts", "c.test.ts"], { slowFirst: 3500, timeoutS: 3 })).split("|").slice(0, 2).join("|"));
+out.push((await go("2", ["a.test.ts"], { files: ["a.test.ts"] })).split("|").slice(1).join("|"));
+console.log(out.join(" ; "));
+TS
+)" 2>&1 | tail -1)"
+[ "$J2" = 'same ; same ; same ; yes|a.test.ts ; yes|a.test.ts ; a.test.ts|{"a.test.ts":[[3]]}|serial' ] && ok "mutation-proof jobs J2 (#737): JOBS=2 lists every base-red file as the serial run does, a file that passes alone is not listed, a deadline after the first confirmation keeps it, one Wall file stays serial ($J2)" || bad "mutation-proof jobs J2 (#737): got '$J2'"
 # REPORTED-KIND wiring (acc-150; pyjwt: reportedErrors gave only an observed type, IncompleteRead, and RealBaseTestRunner read the test source only when an exact
 # observed error existed, so assertsResult saw "" and the base run read assertFail 0). Through the real RealBaseTestRunner and real pytest: a base failure
 # raising the issue-reported type in a test that expects the wanted type is red by assertion; the same file under an issue that reports nothing is not.
@@ -4018,6 +4121,12 @@ RCEOF
     rc_leg "RC24" PC rc24.test.ts "yes|rc24.test.ts|1|true/case/1of2" "z17: a .resolves case calling double beside an exists-only case counts"
     rc_leg "RC25" PC rc25.test.ts "yes|rc25.test.ts|1|false/case/1of1" "z18: one statement through an unchanged caller that also names triple is held (residual R1)"
     rc_leg "RC12 knob 0" PC rc12.test.ts "yes|rc12.test.ts|1|true/case/0of1" "LOKI_E10_PROOF_BARE_ERROR=0 restores the 11.195.0 reader, which names the file" LOKI_E10_PROOF_BARE_ERROR=0
+    # J1 (#737): three base-red files through the real mutationProof and baseProofRunner, serial and with LOKI_MUTATION_PROOF_JOBS=2 (runEach counted: a leg
+    # that silently ran serial proves nothing). The exists-only rc1 comes first; rc3 and rc13 assert on double. Both runs list the three files with their
+    # frames, and relevance leaves rc3 and rc13 (11.196.1 with JOBS=2: failed [rc1] only, 0 proof files left, a false hold). Plant 368 in the header.
+    j1() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const cr = await import("./src/util/check_result.ts"); const { execFileSync } = await import("node:child_process"); const [repo, base, head] = process.argv.slice(1); const files = ["rc1.test.ts", "rc3.test.ts", "rc13.test.ts"]; let each = 0; const runner = (ms: number) => { const r = baseProofRunner(ms) as any; const oe = r.runEach.bind(r); r.runEach = (...a: any[]) => { each++; return oe(...a); }; return r; }; const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "vitest:" + f })), runner: runner as never, headSha: head, requireAssertion: true, baseMustPass: [] }); const show = (p: string): string => execFileSync("git", ["-C", repo, "show", head + ":" + p], { encoding: "utf8" }); const calc = show("calc.ts"); const rel = (t: string): boolean => cr.symbolGap(["double"], [t]).length === 0 || cr.reachesChanged(["double"], t, [{ path: "calc.ts", src: calc }], new Set(["add", "double"])); const kept = (r.failed ?? []).filter((f) => cr.proofRelevance(f, show(f), r.cases?.[f], rel, ["triple"]).counts); console.log(each + "|" + r.outcome + "|" + (r.failed ?? []).join(",") + "|" + JSON.stringify(r.cases ?? null) + "|" + kept.join(","));' "$PC" "$PCBASE" "$PCHEAD" 2>&1 | tail -1); }
+    j1s="$(j1 LOKI_MUTATION_PROOF_JOBS=1)"; j1p="$(j1 LOKI_MUTATION_PROOF_JOBS=2)"
+    case "$j1s" in "0|yes|rc1.test.ts,rc3.test.ts,rc13.test.ts|"*"|rc3.test.ts,rc13.test.ts") [ "1|${j1s#0|}" = "$j1p" ] && ok "vitest $vt J1 (#737): with LOKI_MUTATION_PROOF_JOBS=2 (one concurrent run) the proof list, the frames and the files relevance keeps equal the serial run ($j1p)" || bad "vitest $vt J1 (#737): serial '$j1s', jobs=2 '$j1p'" ;; *) bad "vitest $vt J1 (#737): the serial run gave '$j1s'" ;; esac
 done
 
 # Systematic-edit completer (default on, real pytest, stub session): the session rewrote two call sites, the third is completed without a model.

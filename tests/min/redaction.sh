@@ -15,6 +15,14 @@
 #   2. loki-ts/src/util/redact.ts: delete the GitHub token rule (the `gh[pousr]_` line):
 #      the GitHub case fails. (Deleting only the Anthropic rule does not fail: the
 #      generic sk- rule still catches that key.)
+#   3. (#682) redact.ts maskOutbound: return redactSecrets(s) (no cut shapes): M3 to M7 fail.
+#   4. (#682) redact.ts CUT_RULES: drop the end-of-line anchor of the prefix rules: M8 fails (a key prefix in the middle of a sentence is eaten).
+#
+# maskOutbound (OUTBOUND-EVIDENCE-MASK, #682): the log masker plus the shapes a cut leaves, for run output copied into a receipt, a pull request or a
+# comment. M1 to M7 are token shapes (a whole JWT, the issue's own cut shape, a bare JWT cut in its header or payload, "jwt" with a cut value, a cut
+# Bearer value, a cut ghp_, sk-ant- and github_pat_ at the end of a line); M8 benign text stays byte for byte; M8b pins a decision: an identifier
+# that ends a line and starts with a key prefix (npm_config) is masked (display only); M9 with no cut shape it equals redactSecrets; M10 it is
+# idempotent; M11 it stays linear (the same growth harness).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -23,7 +31,7 @@ cd "$ROOT" || exit 2
 echo "TEST: secret redaction is complete and linear"
 
 cat > "$T/redact-check.ts" <<TS
-import { redactSecrets } from "$ROOT/loki-ts/src/util/redact.ts";
+import { maskOutbound, redactSecrets } from "$ROOT/loki-ts/src/util/redact.ts";
 
 const gh = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
 const anthropic = "sk-ant-" + "api03-" + "Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2Rr1Qq0Pp9Oo8Nn7Mm6Ll5Kk4Jj3Ii2Hh1Gg0Ff9Ee8Dd7Cc6Bb5Aa4Zz3Yy2Xx1";
@@ -42,9 +50,9 @@ const builders: ((n: number) => string)[] = [
   (n) => "key-".repeat(n / 4), (n) => "dapi".repeat(n / 4), (n) => "dckr_pat_".repeat(Math.floor(n / 9)),
   (n) => "SK".repeat(n / 2), (n) => "pypi-AgEI".repeat(Math.floor(n / 9)),
 ];
-const best = (input: string): number => {
+const best = (input: string, f: (s: string) => string = redactSecrets): number => {
   let m = Infinity;
-  for (let i = 0; i < 5; i++) { const t0 = performance.now(); redactSecrets(input); m = Math.min(m, performance.now() - t0); }
+  for (let i = 0; i < 5; i++) { const t0 = performance.now(); f(input); m = Math.min(m, performance.now() - t0); }
   return m;
 };
 let worst = 0, slow = 0;
@@ -57,6 +65,33 @@ for (const build of builders) {
 }
 res("growth 50k to 400k stays under 32x (worst " + worst.toFixed(1) + "x)", worst < 32);
 res("no single 400k call takes 4s", slow === 0);
+
+// maskOutbound (#682). Every token is assembled at run time.
+const H = "ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", P = "ey" + "JzdWIiOiJjYW5hcnkifQ", SG = "c2lnbmF0dXJl" + "Y2FuYXJ5c2lnbmF0dXJl", JWT = H + "." + P + "." + SG;
+const shapes: [string, string, string[]][] = [
+  ["M1 a whole JWT in JSON", 'fresh install | status 200 | {"accessToken":"' + JWT + '","user":{"id":1}}', [H, P, SG]],
+  ["M2 the issue's shape (cut in the header, key name present)", 'fresh install | status 200 | {"accessToken":"' + H.slice(0, 20), [H.slice(0, 12)]],
+  ["M3 a bare JWT cut in its header", "login ok " + H.slice(0, 22), [H.slice(0, 12)]],
+  ["M4 a bare JWT cut in its payload", "login ok " + H + "." + P.slice(0, 12), [H.slice(0, 12), P.slice(0, 12)]],
+  ["M5 jwt with a cut value", '{"jwt":"' + H + "." + P.slice(0, 12), [H.slice(0, 12)]],
+  ["M6 a Bearer value cut at the end", "Authorization header was Bearer " + "Ab12Cd34Ef56", ["Ab12Cd34Ef56"]],
+  ["M7 a cut ghp_, sk-ant- and github_pat_ at the end of a line", "push | exit 1 | remote rejected " + "gh" + "p_A1b2C3d4E5\nkey " + "sk-" + "ant-api03-abcd\n" + "github" + "_pat_11AB22CD", ["A1b2C3d4E5", "api03-abcd", "11AB22CD"]],
+];
+for (const [name, text, parts] of shapes) { const m = maskOutbound(text); res(name + " (" + m.replace(/\n/g, " / ") + ")", parts.every((x) => !m.includes(x)) && m.includes("[REDACTED")); }
+const benign = ["exit 0 | cmd: npm test | Tests 12 passed (12) token_count: 5 max_tokens=10", "Digest: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  'expect(body).toHaveProperty("accessToken") | exit 0', "a UUID 123e4567-e89b-12d3-a456-426614174000", "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "status 200", "task-force",
+  "the " + "gh" + "p_abcdefg prefix is mid sentence", "uses a key-value store", "fresh install logs in | status 200 | ok "];
+res("M8 benign text is unchanged byte for byte (" + benign.filter((b) => maskOutbound(b) !== b).join(" ; ") + ")", benign.every((b) => maskOutbound(b) === b));
+res("M8b decision: an identifier that ends a line and starts with a key prefix is masked (npm_config -> " + maskOutbound("set npm_config") + ")", maskOutbound("set npm_config") === "set [REDACTED:NPM_TOKEN]");
+const plainRows = [shapes[0]![1], shapes[1]![1], ...benign, "gh=" + gh + " ok=plain"];
+res("M9 with no cut shape maskOutbound equals redactSecrets", plainRows.every((x) => maskOutbound(x) === redactSecrets(x)));
+const allRows = [...shapes.map((x) => x[1]), ...benign, "set npm_config"];
+res("M10 maskOutbound is idempotent", allRows.every((x) => maskOutbound(maskOutbound(x)) === maskOutbound(x)));
+const mb: ((n: number) => string)[] = [(n) => "ey" + "J".repeat(1) + "a".repeat(n), (n) => ("ey" + "Jabc.").repeat(Math.floor(n / 6)), (n) => ("gh" + "p_").repeat(n / 4), (n) => ("gh" + "p_ab\n").repeat(Math.floor(n / 7)),
+  (n) => "Bearer ".repeat(Math.floor(n / 7)), (n) => "Bearer abcd \n".repeat(Math.floor(n / 13)), (n) => "sk-".repeat(Math.floor(n / 3)), (n) => "SG.".repeat(Math.floor(n / 3)), (n) => "a".repeat(n) + "\n", (n) => ("gh" + "p_") + "a".repeat(n) + " "];
+let mw = 0, ms = 0;
+for (const build of mb) { const small = best(build(50000), maskOutbound), big = best(build(400000), maskOutbound); mw = Math.max(mw, big / Math.max(small, 5)); if (big >= 4000) ms++; }
+res("M11 maskOutbound growth 50k to 400k stays under 32x (worst " + mw.toFixed(1) + "x) and no 400k call takes 4s", mw < 32 && ms === 0);
 TS
 
 out="$(bun run "$T/redact-check.ts" 2>&1)"
