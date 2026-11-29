@@ -8,7 +8,7 @@ import { environmentShaped, type FailureGroup } from "../failures.ts";
 import { hooks } from "../hooks.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts";
 import { buildFixResumeBrief, currentDiff, holdoutNote, runFixSession } from "../../runner/session_resume.ts";
-import { capStopOf } from "../session.ts"; import { adjudicateWallConflict, siteHints } from "../../util/conflict_resume.ts"; import { briefCtx, type ReadOnlyFile, restoreReadOnly } from "./implement.ts";
+import { capStopOf } from "../session.ts"; import { adjudicateWallConflict, questionCard, siteHints } from "../../util/conflict_resume.ts"; import { briefCtx, type ReadOnlyFile, restoreReadOnly } from "./implement.ts";
 import { adviceBlock, neverStopActive, neverStopBrief, runConsult } from "../../features/opus_consult.ts";
 import { installOwned } from "../../project_model/install.ts"; import { relative, resolve } from "node:path"; import { suiteCmdsOpt } from "../../project_model/package_suite.ts";
 
@@ -113,11 +113,12 @@ export const fixStage: Stage = {
       ...(repeated && (!devPin || escPin) ? { escalation_reason: reason, escalation_model: actualModel } : {}),
     });
 
+    const card = conflict && !neverStopActive() ? await questionCard(ctx, task, conflict, r.session.summary ?? "", signal) : null; // #746: the plain card, made where the question is raised
     const capStop = capStopOf(r.session.summary), capNote = capStop ? `fix round ${round} stopped by the harness (${capStop}): the failures it was fed are NOT PROVEN fixed` : null; // E5: a runaway or no-edit fix session is a harness stop, never a believed fix
     return {
       status: "completed",
       // Every round's session id, since each round replaces this stage's output.
-      data: { round, signatures, diagnosis: r.session.summary ?? null, groups_fed: groups.length, diff_stat: diffStat, tree_before: treeBefore, tree_after: treeAfter, ...(conflict ? { exit: "spec_conflict", spec_conflict_reason: conflict } : {}), killed: r.session.killed, tests_reverted: testsReverted, cascade: repeated, model: actualModel,
+      data: { round, signatures, diagnosis: r.session.summary ?? null, groups_fed: groups.length, diff_stat: diffStat, tree_before: treeBefore, tree_after: treeAfter, ...(conflict ? { exit: "spec_conflict", spec_conflict_reason: conflict, ...(card ? { spec_conflict_question: card } : {}) } : {}), killed: r.session.killed, tests_reverted: testsReverted, cascade: repeated, model: actualModel,
         ...(stallEsc ? { stall_escalated: true } : {}), ...(climbed ? { route_escalation: climbed } : {}), ...(capStop ? { session_cap: capStop } : {}), session_caps: [...((prior.fix?.session_caps as string[] | undefined) ?? []), ...(capStop ? [`fix round ${round}: ${capStop}`] : [])], not_proven: [...((prior.fix?.not_proven as string[] | undefined) ?? []), ...(capNote ? [capNote] : [])], iteration_ids: r.ids, session_id: r.sessionId, fix_resume: r.mode, ...(r.why ? { fix_resume_why: r.why } : {}),
         ...(replanOn() ? { diagnoses: [...carried, String(r.session.summary ?? "").slice(0, 600)].filter(Boolean).slice(-6) } : {}), // VERIFY-PLAN V6: the earlier rounds' own summaries, for a replan brief
         ...(replan ? { replan: true } : {}),

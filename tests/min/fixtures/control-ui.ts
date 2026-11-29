@@ -272,5 +272,84 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   } finally { globalThis.fetch = real; }
 });
 
+// #746: the question in plain words, Let Loki decide, and plain not-proven lines. The runs go in through the real ingest route, so a card the
+// engine stored is what the detail route serves (a trimmed field would read as source "fallback").
+{
+  const { mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { createHash } = await import("node:crypto");
+  const qc = await import(join(ui, "components/QuestionCard.tsx"));
+  const { readAnswerFile } = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
+  const { DECIDE_ANSWER } = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
+  const adir = mkdtempSync(join(tmpdir(), "q746-"));
+  const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, answerDir: adir });
+  const ts = (i: number) => `2026-11-29T10:00:0${i}Z`;
+  const env = (run: string, i: number, type: string, stage: string | null, data: Record<string, unknown>) => ({ v: 1, seq: i, ts: ts(i), run, type, stage, data });
+  const seed = async (run: string, implement: Record<string, unknown>, done: Record<string, unknown>) => {
+    const evs = [env(run, 0, "run.started", null, { provider: "claude", model: "haiku" }), env(run, 1, "stage.completed", "intake", { task: "add multiply", base_sha: "a".repeat(40) }), env(run, 2, "stage.completed", "implement", implement), env(run, 3, "run.completed", null, done)];
+    const r = await t.app.request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: JSON.stringify({ source: "q", run_id: run, events: evs }) }, peer);
+    if (r.status !== 200) throw new Error(`ingest ${run}: ${r.status} ${await r.text()}`);
+  };
+  const detail = async (run: string) => (await (await t.app.request(`http://127.0.0.1/v1/runs/q/${run}`, { headers: { host: "127.0.0.1" } }, peer)).json()) as Record<string, any>;
+  const answer = (run: string, body: unknown) => t.app.request(`http://127.0.0.1/v1/runs/q/${run}/answer`, { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: JSON.stringify(body) }, peer);
+  const CALC = "calc.test.ts:7 expects multiply(3, 4) to be 12 in v1.2 of the API. The task asks for 13.";
+  const LONG = Array.from({ length: 160 }, (_, i) => `word${i}`).join(" ").slice(0, 900);
+  try {
+    await seed("e10-q746model", { exit: "spec_conflict", spec_conflict_reason: CALC, spec_conflict_question: { summary: "The task and an existing test disagree on what multiply(3, 4) returns. Which one should win?", choices: ["Follow the task (13)", "Keep the test (12)", "Stop here"] } }, { verdict: "SPEC_CONFLICT" });
+    await seed("e10-q746old", { exit: "spec_conflict", spec_conflict_reason: CALC }, { verdict: "SPEC_CONFLICT" });
+    await seed("e10-q746long", { exit: "spec_conflict", spec_conflict_reason: LONG }, { verdict: "SPEC_CONFLICT" });
+    const NP = ["one reviewer", "no passing check references a changed symbol in this change: alpha, beta, gamma", "pre red: 2 tests already failing on base", "a thing no rule knows about. It has a second sentence."];
+    await seed("e10-q746partial", { exit: "done" }, { verdict: "PARTIAL", not_proven: NP });
+    await seed("e10-q746verified", { exit: "done" }, { verdict: "VERIFIED", not_proven: ["one reviewer", "full suite", "security scan", "a thing no rule knows about."] });
+
+    await leg("question card (#746 C1): a stored model card is served through ingest; an old run gets its first sentence whole, never cut at calc.test.ts:7 or v1.2", async () => {
+      const m = await detail("e10-q746model"), o = await detail("e10-q746old");
+      eq([m.question?.source, m.question?.choices?.length, m.question?.decidable, m.blocked_question], ["model", 3, true, "The task and an existing test disagree on what multiply(3, 4) returns. Which one should win?"], "model card");
+      eq([o.question?.source, o.question?.summary, o.question?.details], ["fallback", "calc.test.ts:7 expects multiply(3, 4) to be 12 in v1.2 of the API.", CALC], "fallback card");
+    });
+    await leg("question card (#746 C2): a 900-character reason with no sentence end is cut at a whole word, and Details holds all of it", async () => {
+      const l = await detail("e10-q746long"), s = String(l.question?.summary ?? "");
+      const words = new Set(LONG.split(" ")), last = s.replace(/\.\.\.$/, "").split(" ").pop() ?? "";
+      if (!s.endsWith("...") || !words.has(last) || s.length > 200) throw new Error(`summary not cut at a word: ${JSON.stringify(s.slice(-30))} (${s.length})`);
+      eq(l.question?.details, LONG, "details");
+    });
+    await leg("Let Loki decide (#746 C3): decide writes the answer and a marker holding its sha; a typed answer writes none and removes one; both at once is refused; a foreign marker is a typed answer", async () => {
+      const both = await answer("e10-q746model", { answer: "x", decide: true });
+      eq(both.status, 400, "both refused");
+      const d = await answer("e10-q746model", { decide: true });
+      const dir = join(adir, "q"), file = join(dir, "e10-q746model.answer.txt"), mark = join(dir, "e10-q746model.decide");
+      eq([d.status, readFileSync(file, "utf8"), readFileSync(mark, "utf8")], [200, `${DECIDE_ANSWER}\n`, createHash("sha256").update(`${DECIDE_ANSWER}\n`).digest("hex")], "decide write");
+      eq(readAnswerFile(adir, "e10-q746model")?.decide, true, "decide read");
+      const typed = await answer("e10-q746model", { answer: "Follow the task (13)" });
+      eq([typed.status, existsSync(mark), readAnswerFile(adir, "e10-q746model")?.decide, readAnswerFile(adir, "e10-q746model")?.text], [200, false, false, "Follow the task (13)"], "typed after decide");
+      writeFileSync(mark, createHash("sha256").update("another answer\n").digest("hex"));
+      eq(readAnswerFile(adir, "e10-q746model")?.decide, false, "foreign marker");
+    });
+    await leg("plain not-proven lines (#746 C4): each line keeps its raw text; a hold is tagged, a disclosure is information, an unknown line keeps its own first sentence; on VERIFIED nothing holds", async () => {
+      const p = (await detail("e10-q746partial")).not_proven_plain as { plain: string; holds: string; raw: string }[];
+      eq(p.map((x) => [x.plain, x.holds]), [["No second reviewer looked at this change.", "no"], ["None of the checks that passed touch the code this change edited.", "yes"], ["pre red: 2 tests already failing on base", "no"], ["a thing no rule knows about.", "unknown"]], "partial");
+      eq(p.map((x) => x.raw), NP, "raw kept");
+      const v = (await detail("e10-q746verified")).not_proven_plain as { holds: string }[];
+      eq(v.map((x) => x.holds), ["no", "no", "no", "no"], "verified");
+    });
+    await leg("question card markup (#746 C5): the summary shows, the raw text is only inside Details, Let Loki decide shows only when decidable", async () => {
+      const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+      const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+      const card = (await detail("e10-q746old")).question;
+      const html: string = renderToStaticMarkup(createElement(qc.QuestionCard, { card, source: "q", run: "e10-q746old" }));
+      const outside = html.replace(/<details[\s\S]*?<\/details>/g, "");
+      if (!html.includes("calc.test.ts:7 expects multiply(3, 4) to be 12 in v1.2 of the API.")) throw new Error("summary missing");
+      if (outside.includes("The task asks for 13.") || !/<details[^>]*>[\s\S]*The task asks for 13\.[\s\S]*<\/details>/.test(html)) throw new Error("raw text outside Details");
+      if (!html.includes("Let Loki decide")) throw new Error("decide button missing when decidable");
+      const no: string = renderToStaticMarkup(createElement(qc.QuestionCard, { card: { ...card, decidable: false }, source: "q", run: "e10-q746old" }));
+      if (no.includes("Let Loki decide")) throw new Error("decide button shown when not decidable");
+    });
+    await leg("status line (#746 C6): a started resume and a refused one say different things, and the refusal names the command with the real run id", () => {
+      eq(qc.sentLine({ ok: true, status: 200 }, "e10-x", false).t, "Answer sent. The run is starting again.", "started");
+      eq(qc.sentLine({ ok: false, status: 409 }, "e10-x", false).t, "Answer saved. To continue, run: loki answer e10-x", "refused");
+    });
+  } finally { rmSync(adir, { recursive: true, force: true }); }
+}
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

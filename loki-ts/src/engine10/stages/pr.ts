@@ -20,7 +20,7 @@ import { postReceiptComment, renderReceiptComment } from "../../util/receipt_sur
 import { buildPassport } from "../../util/receipt_bundle.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { idempotencyKey, runOnce } from "../../util/outbox.ts";
 import { failedCheckNames } from "../../util/failure_memory.ts";
-import { conflictReasonOf, readEvents } from "../events.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
+import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
 /** B7: who opens the PR. LOKI_PR_AUTHOR beats loki.yaml pr.author; anything but "bot" is "me". */
 export function resolvePrAuthor(repoDir: string, environ: NodeJS.ProcessEnv = process.env): "me" | "bot" {
   let v: string | null = (environ.LOKI_PR_AUTHOR ?? "").trim() || null;
@@ -138,17 +138,33 @@ export const lokiLabelFor = (verdict: string): (typeof LOKI_LABELS)["safe" | "ne
 /** DELIVER-WHAT-EXISTS: the honest state a draft leads with when the run did not finish. A blocked run: the one question and the command that answers it,
  *  then what is done and what is open. A run with no sealed receipt: that it stopped, why, that nothing is proven, and the command to go on. "" for every other
  *  run (a sealed FAILED or PARTIAL run keeps its own head; stopSection adds why it stopped). */
-export interface RunState { verdict: Verdict; sealed: boolean; runId: string; question: string | null; reason: string; next: string; done: string[]; open: string[] }
+export interface RunState { verdict: Verdict; sealed: boolean; runId: string; question: string | null; reason: string; next: string; done: string[]; open: string[]; card?: QuestionCard | null } // #746 card: the plain question
 export function stateHead(s: RunState): string {
   const clip = (r: string, n = 160): string => { const t = r.replace(/[\r\n]+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
   const list = (xs: string[], none: string): string[] => (xs.filter((x) => x.trim() !== "").length ? [...xs.filter((x) => x.trim() !== "").slice(0, 10).map((x) => `- ${clip(x)}`), ...(xs.length > 10 ? [`- (+${xs.length - 10} more)`] : [])] : [`- ${none}`]);
-  if (s.verdict === "SPEC_CONFLICT") return ["## Loki needs one answer", clip(s.question ?? (s.reason || "see the receipt"), 600), "", "Answer it with:", "", `loki answer ${s.runId} --text "<your decision>"`, "",
+  const c = s.card, raw = clip(s.question ?? (s.reason || "see the receipt"), 600);
+  if (s.verdict === "SPEC_CONFLICT" && c) return ["## Loki needs one answer", c.summary, ...(c.choices.length ? ["", ...c.choices.map((x, i) => `${i + 1}. ${x}`)] : []), "", "Answer it with one of:", "",
+    ...(c.choices.length ? [`loki answer ${s.runId} --choice <number>`] : []), ...(c.decidable ? [`loki answer ${s.runId} --decide`, "(Loki picks the safest option from the issue and the project and says what it chose; the run is then labelled PARTIAL until you confirm it.)"] : []), `loki answer ${s.runId} --text "<your decision>"`, "",
+    "<details><summary>Details</summary>", "", raw, "", "</details>", "",
+    "The run then continues on this branch from where it stopped. Opened as a draft so the work that exists is visible; it is not ready to merge.", "",
+    "## What is done", ...list(s.done, "nothing is recorded"), "", "## What is open", "- the question above", ...list(s.open, "nothing else is recorded").filter((l) => l !== "- nothing else is recorded"), ""].join("\n") + "\n";
+  if (s.verdict === "SPEC_CONFLICT") return ["## Loki needs one answer", raw, "", "Answer it with:", "", `loki answer ${s.runId} --text "<your decision>"`, "",
     "The run then continues on this branch from where it stopped. Opened as a draft so the work that exists is visible; it is not ready to merge.", "",
     "## What is done", ...list(s.done, "nothing is recorded"), "", "## What is open", "- the question above", ...list(s.open, "nothing else is recorded").filter((l) => l !== "- nothing else is recorded"), ""].join("\n") + "\n";
   if (s.verdict === "FAILED" && !s.sealed) return ["## This run stopped before it finished", `Why it stopped: ${clip(s.reason || "the engine ended before sealing a receipt", 400)}.`,
     "No receipt was sealed, so nothing in this change is proven. Opened as a draft so the work that exists is not lost; it is not ready to merge.", "", "To continue, run the task again (a stopped run without a receipt cannot be resumed; this branch keeps what it had written):", "", s.next, "",
     "## What is done", ...list(s.done, "nothing is recorded"), "", "## What is open", ...list(s.open, "everything: no check result was sealed"), ""].join("\n") + "\n";
   return "";
+}
+/** #746: a run the person asked Loki to decide: what it was asked, what it chose and why, and what it changed outside the plan or removed (measured
+ *  from git). "" when the run decided nothing. The run is PARTIAL (seal's open-note rule): this pull request is where the person confirms the choice. */
+export function decidedSection(implement: Record<string, unknown> | undefined): string {
+  const xs = (Array.isArray(implement?.["never_stop"]) ? (implement!["never_stop"] as Record<string, unknown>[]) : []).filter((x) => x && x["decided"] === true);
+  if (!xs.length) return "";
+  const one = (v: unknown): string => String(v ?? "").replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim().slice(0, 400);
+  const files = (k: string, v: unknown): string[] => (Array.isArray(v) && v.length ? [`- ${k}: ${v.slice(0, 20).map((f) => `\`${one(f)}\``).join(", ")}${v.length > 20 ? ` and ${v.length - 20} more` : ""}`] : []);
+  return ["## Loki decided this for you", ...xs.flatMap((x) => [`- The question: ${one(x["conflict"])}`, x["assumption"] ? `- Loki chose: ${one(x["assumption"])}` : "- Loki did not say what it chose. Read the diff before merging.", ...files("Changed outside the plan scope", x["out_of_scope"]), ...files("Removed or put back to base", x["removed"])]),
+    "", "If this is not what you want, close this pull request and run `loki start` again with the choice written in the task.", ""].join("\n") + "\n";
 }
 /** Why a sealed run that is not VERIFIED stopped at the cost or time cap, and how to go on; "" when no cap was hit. Placed after the run's own head. */
 export function stopSection(verdict: Verdict, sealed: boolean, capHit: boolean, next: string): string {
@@ -253,12 +269,12 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const vchecks = (Array.isArray(vo?.checks) ? (vo.checks as { result?: unknown }[]) : []), vpass = vchecks.filter((c) => c.result === "pass").length, vfail = vchecks.filter((c) => c.result === "fail").length;
   const issueRef = ((): string | null => { try { const i = JSON.parse(readFileSync(join(ctx.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; return typeof i.repo === "string" && Number.isInteger(i.number) ? `${i.repo}#${i.number as number}` : null; } catch { return null; } })();
   const rerun = issueRef ? `loki start ${issueRef}` : 'loki start "<the same task>"';
-  const lead = stateHead({ verdict, sealed: sealedOk, runId: ctx.runId, question: conflictReasonOf(runEvents) ?? null,
+  const lead = stateHead({ verdict, sealed: sealedOk, runId: ctx.runId, question: conflictReasonOf(runEvents) ?? null, card: questionOf(runEvents),
     reason: sealedOk ? "" : notProven.find((n) => /backstop|killed|no receipt|not sealed/i.test(n)) ?? "the engine ended before sealing a receipt", next: rerun,
     done: [stat ? `${stat}, committed on ${ctx.branch}` : `the change is committed on ${ctx.branch}`, vchecks.length ? `checks Loki ran${sealedOk ? "" : " before the stop"}: ${vpass} passed, ${vfail} failed` : "no check result is recorded"],
     open: [...(sealedOk ? [] : failedCheckNames(vo?.checks, Array.isArray(vo?.pre_red_checks) ? (vo.pre_red_checks as unknown[]).map(String) : []).map((c) => `failing when the run stopped: ${c}`)), ...notProven] });
   const stopNote = stopSection(verdict, sealedOk, capHit, `if the cost cap was hit, loki start --max-cost <higher>, then ${rerun}; if the time cap, ${rerun} with more time`);
-  const reviewerBody = lead + acceptanceHead(verdict, sealedReceipt) + partialHead(verdict, notProven, sealedReceipt?.["prove"]) + (lead ? "" : failedHead(verdict, failing, notProven)) + reviewFindingsSection(sealedReceipt) + driftSection(sealedReceipt) + stopNote + renderReviewerBody({ verdict, draftReason: draftReason(verdict, capHit), notProven, receiptPath: seal.receipt_path ?? null, receiptSha256: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, runId: ctx.runId, outputs: ctx.outputs(), sealAccuracy: sealAccuracyOfFile(seal.receipt_path ?? null), receipt: sealedReceipt }); // AWE-3: proof, conventions and cost sections read the sealed receipt
+  const reviewerBody = lead + decidedSection(ctx.outputs().implement as Record<string, unknown> | undefined) + acceptanceHead(verdict, sealedReceipt) + partialHead(verdict, notProven, sealedReceipt?.["prove"]) + (lead ? "" : failedHead(verdict, failing, notProven)) + reviewFindingsSection(sealedReceipt) + driftSection(sealedReceipt) + stopNote + renderReviewerBody({ verdict, draftReason: draftReason(verdict, capHit), notProven, receiptPath: seal.receipt_path ?? null, receiptSha256: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, runId: ctx.runId, outputs: ctx.outputs(), sealAccuracy: sealAccuracyOfFile(seal.receipt_path ?? null), receipt: sealedReceipt }); // AWE-3: proof, conventions and cost sections read the sealed receipt
   const tpl = readPrTemplate(ctx.repoDir), shaped = tpl === null ? reviewerBody : applyPrTemplate(reviewerBody, tpl, receiptProof(verdict, ctx.outputs(), seal.receipt_sha256 ?? null)); // no template: today's body, byte-identical
   writeFileSync(bodyFile, withAiMarker(withSealRoute(shaped, process.env, seal), aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model })) + intentSection(ctx.outputs().plan) + specPrLine(process.env) + triagePrLine(ctx.outputs().intake) + preflightPrSection(ctx.outputs().intake) + scopeGate.line +evidenceSection(seal.receipt_path) + briefSection(ctx) + beforeAfter + (seal.mutation_line ? `\n${seal.mutation_line}\n` : "") + link + stackSection(process.env, base, link !== "", ctx.repoDir) + (ctx.handoffMd ?? ""), "utf8");
   const title = prTitle(verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label

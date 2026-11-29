@@ -1,9 +1,10 @@
 // The detail pane: what a run promised, what it proved, why it carries its label, what it changed and cost, and the actions that apply to it.
 import { useEffect, useState } from "react";
-import { deleteRun, getRunDetail, postAnswer, stopRun, type RunDetail, type RunRow } from "../api";
+import { deleteRun, getRunDetail, stopRun, type RunDetail, type RunRow } from "../api";
 import { ago, duration, isRunning, money, repoName, runKey, runTitle, STAGES, stageNow, tone, verdictOf, type Bucket } from "../lib/model";
 import { Chip, Dot } from "./WorkList";
 import { Icon } from "./Icon";
+import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
 const LINE_TONE = { met: "ok", unmet: "warn", waiting: "idle" } as const;
 const LINE_WORD = { met: "PROVEN", unmet: "UNMET", waiting: "PENDING" } as const;
@@ -63,12 +64,10 @@ export function WorkDetail({ row, source, run, tick, bucket, onDismiss, onGone, 
                 <div className="ln" key={i}>
                   <span className={`st ${LINE_TONE[a.status]}`}>{a.status === "met" ? <Icon id="done" /> : a.status === "unmet" ? <Icon id="pause" /> : null}</span>
                   <span>{a.line}</span><span className="ev">{lineWord(a.status, running)}</span>
-                  {a.reason ? <span className="why">{a.reason}</span> : null}
+                  {a.reason ? <ReasonLine reason={a.reason} /> : null}
                 </div>
               ))}
-              {notProven.map((n, i) => (
-                <div className="ln" key={`np${i}`}><span className="st idle" /><span>{n}</span><span className="ev">NOT PROVEN</span></div>
-              ))}
+              {notProven.map((n, i) => <HoldLine key={`np${i}`} h={d?.not_proven_plain?.find((p) => p.raw === n) ?? { kind: "other", plain: n, holds: "unknown", raw: n }} />)}
             </div>
           </div>
         ) : null}
@@ -103,28 +102,20 @@ export function WorkDetail({ row, source, run, tick, bucket, onDismiss, onGone, 
 }
 
 function Actions({ r, d, running, bucket, reason, onDismiss, onGone }: { reason: string | null; r: RunRow; d: RunDetail | null; running: boolean; bucket: Bucket | null; onDismiss: (k: string) => void; onGone: () => void }) {
-  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [confirm, setConfirm] = useState<"delete" | "stop" | null>(null);
-  useEffect(() => { setText(""); setMsg(null); setConfirm(null); }, [r.source_id, r.run_id]);
+  useEffect(() => { setMsg(null); setConfirm(null); }, [r.source_id, r.run_id]);
   const key = runKey(r);
   const act = async (f: () => Promise<unknown>, ok: string): Promise<void> => {
     setBusy(true);
     try { await f(); setMsg({ t: ok, bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setConfirm(null); }
   };
-  const q = d?.blocked_question;
+  const card = cardOf(d?.question, d?.blocked_question), q = card !== null;
   return (
     <div className={`ask${tone(r) === "warn" || q ? " warn" : ""}`}>
-      {q ? (
-        <>
-          <h3>Loki has a question</h3><p className="pre-wrap">{q}</p>
-          <label className="sr" htmlFor="answer">Your answer</label>
-          <textarea id="answer" value={text} onChange={(e) => setText(e.target.value)} placeholder="Type your answer" />
-        </>
-      ) : <><h3>{running ? "In progress" : bucket === "needs" ? "Waiting on you" : "Actions"}</h3>{reason ? <p>{reason}</p> : null}</>}
+      {card ? <QuestionCard card={card} source={r.source_id} run={r.run_id} /> : <><h3>{running ? "In progress" : bucket === "needs" ? "Waiting on you" : "Actions"}</h3>{reason ? <p>{reason}</p> : null}</>}
       <div className="acts">
-        {q ? <button className="btn pri" disabled={busy || !text.trim()} onClick={() => void act(async () => { await postAnswer(r.source_id, r.run_id, text.trim()); setText(""); }, "Answer sent. The run resumes when it reads it.")}>Answer</button> : null}
         {running ? (confirm === "stop"
           ? <><button className="btn bad" disabled={busy} onClick={() => void act(() => stopRun(r.source_id, r.run_id), "Stop requested.")}>Stop this run</button><button className="btn" onClick={() => setConfirm(null)}>Keep running</button></>
           : <button className="btn" onClick={() => setConfirm("stop")}><Icon id="pause" />Stop</button>) : null}

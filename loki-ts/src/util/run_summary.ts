@@ -104,7 +104,7 @@ export function nextOf(result: RunResult, filesChanged: number | null, reason?: 
   if (result === "done-unverified") return "loki verify";
   const r = withoutOwnLead(reason ?? ""), undo = filesChanged ? "; loki undo to revert" : ""; // RW-03: the lead names whose fault it is; the next step is picked from the cause
   if (result === "stopped" && r === "cost/time cap reached") return `if the cost cap was hit, loki start --max-cost <higher>${runId ? ` (stopped run ${runId})` : ""}, then rerun the same task; if the time cap, rerun with more time`;
-  if (result === "stopped") return r.startsWith("spec conflict") ? 'loki answer --text "<your decision>"' : r.startsWith("stalled") ? "loki chat --attach" : "loki status";
+  if (result === "stopped") return r.startsWith("spec conflict") ? `loki answer${runId ? ` ${runId}` : ""} --choice <n>, --decide (Loki picks), or --text "<your decision>"` : r.startsWith("stalled") ? "loki chat --attach" : "loki status";
   if (r === "provider authentication failed" || r.startsWith("provider authentication failed: ")) {
     if (provider !== "claude") return `re-authenticate ${provider}, then loki doctor`;
     return /api key/i.test(r) ? "replace or unset ANTHROPIC_API_KEY, or run claude auth login" : "claude auth login"; // an env key outranks the login, so claude auth login alone would not clear a rejected key

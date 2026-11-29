@@ -157,8 +157,8 @@ export function getRun(source: string, run: string): Promise<RunDetailResponse> 
 }
 
 /** POST the answer to a BLOCKED run; resolves with the file it was written to. */
-export async function postAnswer(source: string, run: string, answer: string): Promise<{ path: string; resume: string }> {
-  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ answer }) });
+export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string }> { // #746: { decide: true } is Let Loki decide
+  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : { decide: true }) });
   await failIfNotOk(res);
   const j = (await res.json()) as { path?: string; resume?: string };
   return { path: j.path ?? "", resume: j.resume ?? "" };
@@ -250,3 +250,16 @@ export const getPrState = (): Promise<PrStates> => get<PrStates>("/v1/pr-state")
 
 /** Stop a run: signals only the pid the run recorded (loopback POST route). */
 export const stopRun = (source: string, run: string): Promise<{ ok?: boolean }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/stop`, {});
+
+/** #746: a BLOCKED run's question in plain words (loki-ts/src/engine10/events.ts QuestionCard), and each not-proven line with its plain sentence. */
+export interface QuestionCard { summary: string; choices: string[]; details: string; source: "model" | "harness" | "fallback"; decidable: boolean }
+export interface PlainHold { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
+export interface RunDetail { question?: QuestionCard | null; not_proven_plain?: PlainHold[] }
+/** #746: start the BLOCKED run again after its answer is saved (loopback route, runs `loki answer <run>`). Never throws: the caller words the outcome from status. */
+export async function resumeRun(source: string, run: string): Promise<{ ok: boolean; status: number; error: string | null }> {
+  try {
+    const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/resume`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: "{}" });
+    const j = (await res.json().catch(() => ({}))) as { ok?: unknown; error?: unknown };
+    return { ok: res.ok && j.ok === true, status: res.status, error: typeof j.error === "string" ? j.error : null };
+  } catch (e) { return { ok: false, status: 0, error: (e as Error).message }; }
+}

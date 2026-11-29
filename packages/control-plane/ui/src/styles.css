@@ -191,4 +191,17 @@ a.repo[aria-current="true"]{background:var(--panel);color:var(--fg);box-shadow:v
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .pre-wrap{white-space:pre-wrap;overflow-wrap:anywhere}
 .checkout{margin:8px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);font-size:12px}
+/* #746 the question card and plain not-proven rows */
+.qcard h3{margin:0 0 4px;font-size:14.5px;font-weight:600}
+.qsum{margin:0;color:var(--fg);max-width:65ch;font-size:14px}
+.qchoices{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.qbtn{white-space:normal;text-align:left;min-height:36px}
+.qdecide{border-style:dashed}
+.qhelp{margin:8px 0 0;color:var(--fg3);font-size:12.5px;max-width:65ch}
+.linkish{background:none;border:0;padding:0;margin-top:12px;color:var(--fg2);text-decoration:underline;font-size:13px;cursor:pointer}
+.qdetails{margin-top:6px;font-size:12.5px;color:var(--fg3)}
+.qdetails summary{cursor:pointer;width:max-content}
+.qtag{display:inline-block;margin-left:8px;padding:0 6px;border:1px solid var(--line2);border-radius:6px;font-size:11.5px;color:var(--fg3);vertical-align:1px}
+.qtag.hold{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
+@media (max-width:600px){.qchoices{flex-direction:column}.qbtn{width:100%;justify-content:center;min-height:44px}.linkish{min-height:44px}}
 

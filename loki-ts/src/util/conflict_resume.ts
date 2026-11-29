@@ -54,11 +54,80 @@ export function effectiveEvents(events: readonly EventEnvelope[], assumeNext = f
   return events.filter((e, i) => i >= mark || !((e.stage !== null && drop.has(e.stage)) || e.type === "run.completed" || e.type === "log.sealed"));
 }
 
-/** The intake task with every recorded answer appended, in order. Answers live in supervisor-only run.resumed events, never in worker output. */
+/** The intake task with every recorded answer appended, in order. Answers live in supervisor-only run.resumed events, never in worker output.
+ *  #746: an answer recorded with decide:true (Let Loki decide) appends the decide block instead of a clarification. */
 export function answeredTask(task: string, events: readonly EventEnvelope[]): string {
   let t = task;
-  for (const e of events) if (e.type === "run.resumed" && e.data["answered"] === true && typeof e.data["answer"] === "string" && e.data["answer"] !== "") t += `\n\nClarification answering "${String(e.data["question"] ?? "the blocked question")}": ${e.data["answer"]}`;
+  for (const e of events) if (e.type === "run.resumed" && e.data["answered"] === true && typeof e.data["answer"] === "string" && e.data["answer"] !== "") t += e.data["decide"] === true ? `\n\n${decideBlock(e.data)}` : `\n\nClarification answering "${String(e.data["question"] ?? "the blocked question")}": ${e.data["answer"]}`;
   return t;
+}
+
+// #746 Let Loki decide. The person asked Loki to settle the question itself. The block reuses the never-stop wording (features/opus_consult.ts
+// neverStopBrief) and names the two outcomes allowed when a repository test contradicts the task. No wording here is a limit: the limits are measured
+// (decideRecord lists out-of-scope and removed files from git, the weakened-test holds judge test edits, a skip-shaped choice is refused) and a decided
+// run is held at PARTIAL by seal's open-note rule (neverStopNotes), so a person confirms the choice in the pull request.
+/** A choice or ASSUMPTION Loki never takes by itself: it skips or weakens a check, or deletes a test. */
+export const DECIDE_REFUSED = /\bskip|\bdisable|\bxfail|--no-verify|\b(delete|remove|drop)s? (the |a |this )?(failing )?tests?\b|\bweaken/i;
+export function decideBlock(d: Record<string, unknown>): string {
+  const choices = (Array.isArray(d["question_choices"]) ? (d["question_choices"] as unknown[]) : []).filter((c): c is string => typeof c === "string" && c.trim() !== "" && !DECIDE_REFUSED.test(c));
+  const q = String(d["question_summary"] ?? "").trim(), raw = String(d["question"] ?? "the blocked question");
+  return [`Decide for the person: they asked Loki to settle this question itself. The question: ${q ? `${q} (in full: ${raw})` : raw}`,
+    ...(choices.length ? [`The answers they were offered:\n${choices.map((c, i) => `${i + 1}. ${c}`).join("\n")}\nPick one of these when one fits.`] : []),
+    "Infer the reading the task's author most likely wants and implement it now. Keep every existing test and documented behavior true where it does not contradict that reading.",
+    "Never pick a reading that adds work the task does not ask for, removes or reverts work already done, deletes or weakens a test, or skips a check. If only such readings exist, finish with LOKI_SPEC_CONFLICT again.",
+    "When a repository test contradicts the task, exactly two outcomes are allowed. (a) Follow the task: change only the one expected value the task contradicts, keep every other assertion, and before the last line write `UPDATED TEST <path>:<line>: <old expectation> -> <new expectation>; issue: \"<the task sentence that asks for it>\"`. (b) Keep the test as it is and do everything the task asks that the test does not contradict, and name what you left out.",
+    "Before the last line, write one line `ASSUMPTION: <the choice you made and why>`."].join("\n\n");
+}
+/** The pending answer of a resumed run when it is a decide (the latest answered run.resumed with no run.completed after it), else null. */
+export function pendingDecide(events: readonly EventEnvelope[]): { summary: string; choices: string[] } | null {
+  const m = answerMark(events), e = m >= 0 ? events[m] : undefined;
+  if (!e || e.data["decide"] !== true) return null;
+  return { summary: String(e.data["question_summary"] ?? e.data["question"] ?? ""), choices: (Array.isArray(e.data["question_choices"]) ? (e.data["question_choices"] as unknown[]) : []).filter((c): c is string => typeof c === "string") };
+}
+/** The tree a decide attempt starts from: the run branch HEAD, and the files the blocked attempt had changed from base. */
+export function decideSnapshot(repoDir: string, baseSha: string): { head: string; blockedFiles: string[] } | null {
+  try {
+    const head = safeGitSpawn(repoDir, ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    const blockedFiles = (safeGitSpawn(repoDir, ["diff", "--name-only", baseSha, "--", ".", ":(exclude).loki"], { encoding: "utf8" }).stdout ?? "").split("\n").filter(Boolean);
+    return head ? { head, blockedFiles } : null;
+  } catch { return null; }
+}
+/** What a decide attempt changed, measured from git (never from what the session says): files outside the plan scope, files deleted, and files of the
+ *  blocked attempt now back at base. Listed on the decided record, the receipt note and the pull request; not refused. */
+export function decideChanges(repoDir: string, runDir: string, baseSha: string, snap: { head: string; blockedFiles: string[] }): { out_of_scope: string[]; removed: string[] } {
+  const g = (a: string[]): string[] => (safeGitSpawn(repoDir, a, { encoding: "utf8" }).stdout ?? "").split("\n").filter(Boolean);
+  const rows = g(["diff", "--name-status", "--no-renames", snap.head, "--", ".", ":(exclude).loki"]).map((l) => l.split("\t")), untracked = g(["ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).loki"]);
+  const changed = [...new Set([...rows.map((r) => r[1]!).filter(Boolean), ...untracked])], scope = readPlanScope(runDir);
+  const deleted = rows.filter((r) => r[0] === "D").map((r) => r[1]!), reverted = snap.blockedFiles.filter((f) => !deleted.includes(f) && safeGitSpawn(repoDir, ["diff", "--quiet", baseSha, "--", f]).status === 0);
+  return { out_of_scope: scope.length ? changed.filter((f) => !scope.includes(f)) : [], removed: [...deleted, ...reverted.map((f) => `${f} (back to base)`)] };
+}
+
+// #746 the question card, written where the question is raised: one tool-less call after the conflict already stands (the FC-19 correction ran and
+// the session repeated it), so it cannot change how often a run stops or what the reason says. Display only: no harness decision reads it.
+export const QUESTION_HEAD = "Loki question card.";
+const QUESTION_SYSTEM = "You turn a coding agent's blocking question into plain English for a busy person who did not read the code. You have no tools. Reply with exactly these lines and nothing else: " +
+  "one line `SUMMARY: <one or two short plain sentences: what needs deciding and why>`, then up to four lines `CHOICE: <a short answer the person could pick>`. " +
+  "No file paths, line numbers, test ids, commit ids, code or backticks. Under 240 characters for SUMMARY and 80 for each CHOICE.";
+type QuestionCall = (system: string, prompt: string) => Promise<{ text: string | null }>;
+let questionCallOverride: QuestionCall | null = null;
+/** TEST SEAM: replace the question card call. Production code must never call this. */
+export function __setQuestionCallForTests(c: QuestionCall | null): void { questionCallOverride = c; }
+/** SUMMARY and CHOICE lines of a reply; null when there is no SUMMARY (the card then falls back to the first sentence of the reason). */
+export function parseQuestionCard(text: string | null): { summary: string; choices: string[] } | null {
+  if (!text) return null;
+  const summary = /^\W*SUMMARY:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? "", choices = [...text.matchAll(/^\W*CHOICE:\s*(.+)$/gm)].map((m) => m[1]!.trim()).filter(Boolean).slice(0, 4);
+  return summary ? { summary, choices } : null;
+}
+/** The card for a conflict that stands, or null (call refused, failed, timed out, unparseable, a provider other than claude, or the run aborted). Never throws, waits at most 30 s. */
+export async function questionCard(ctx: RunContext, task: string, reason: string, reply: string, signal?: AbortSignal): Promise<{ summary: string; choices: string[] } | null> {
+  if (signal?.aborted || process.env["LOKI_E10_QUESTION_CARD"] === "0") return null;
+  if (!questionCallOverride && ctx.provider !== "claude") return null; // opencode on any model: the first-sentence fallback (this call runs on the Claude route only)
+  try {
+    const call = questionCallOverride ?? ((sys: string, p: string) => consultCallFor(process.env["LOKI_E10_QUESTION_MODEL"] || roleModel("helper") || "claude-haiku-5-5", join(ctx.repoDir, ".loki"), process.env, 30_000, { maxTokens: 400, thinking: "off", role: "helper" })(sys, p, "question-card"));
+    const prompt = [QUESTION_HEAD, `The task:\n${task.slice(0, 3000)}`, `The agent stopped and asked:\n${reason.slice(0, 2000)}`, `The end of its last message:\n${reply.slice(-1500)}`].join("\n\n");
+    const r = await Promise.race([call(QUESTION_SYSTEM, prompt), new Promise<{ text: null }>((res) => setTimeout(() => res({ text: null }), 30_000).unref?.())]);
+    return parseQuestionCard(r.text);
+  } catch { return null; }
 }
 
 export const CONFLICT_CORRECTION =
