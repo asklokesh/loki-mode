@@ -1,0 +1,4 @@
+`median(xs)` is exported from `src/stats.js` and returns the middle value of an odd-length array and the average of the two middle values of an even-length array, without changing the order of the caller's array
+`median([])` and a non-array argument throw a `TypeError`, like `mean`
+`node src/cli.js median 3 1 2` prints `2` and exits 0
+Tests for `median` are added and `npm test` passes

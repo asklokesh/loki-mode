@@ -163,6 +163,65 @@ fs.writeFileSync(process.env.OF + "/package.json", JSON.stringify({ name: "fx", 
 const b = m.ruleStatus([L], rr)[0].status;
 console.log(a + " " + b);' 2>&1)"
 [ "$O6" = "unmet met" ] && ok "O6 git fixture: a source file naming the product and no manifest line is unmet; a manifest line naming it is met" || bad "O6 fixture: $O6"
+# ---- Own code names (#714, LOKI_E10_OWN_CODE_NAMES, default on): a name that comes only from inside backticks is the change's own code, not an outside product, when
+# the change declares a symbol with exactly that name in a non-test code file AND the acceptance list writes it as a call inside backticks (`name(`). O1 to O6 above
+# are unchanged. O7 to O14 are pure (proof_rerun.ts outsideNames less ownCodeNames, the plants of plan-11.198.0 section 6); O15 to O19 build git fixtures.
+# Plants (each shown red, then restored): calledInBackticks reads every backticked identifier, not only calls (O15 reads met); ownCodeNames ignores the symbols
+# (O16 reads met); a test file's symbols count (O16 reads met); the comparison is in lower case (O11 reads []); the capitalized branch is released too (O12 reads
+# []); outsideFacts back to its 11.197.0 body (O17 reads 4 unmet).
+echo "TEST: own code names in backticks (#714)"
+OA="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts");
+const A = (lines, i, sy) => m.outsideNames(lines[i]).filter((n) => !m.ownCodeNames(lines[i], lines, sy).includes(n));
+console.log(JSON.stringify({
+  o7: A(["`median(xs)` is exported from `src/stats.js`", "Tests for `median` are added and `npm test` passes"], 1, ["median"]),
+  o8: A(["Use `stripe` for payments"], 0, ["stripe"]), o9: A(["`stripe()` charges the card"], 0, []), o10: A(["`median(xs)` works"], 0, []),
+  o11: A(["`Median(xs)` works and `median` is documented"], 0, ["median"]), o12: A(["Integrate Sentry so that `Sentry()` reports errors"], 0, ["Sentry"]),
+  o13: A(["Integrate error tracking (Sentry/similar)"], 0, ["initErrorTracking"]), o14: A(["writes a `kb_article_history` entry and `article(1)` is called"], 0, ["article"]) }));' 2>&1)"
+echo "    $OA"
+OAC() { python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OA" "$1" "$2" 2>/dev/null; }
+OAC o7 '["npm", "test"]' && ok "O7 smoke line 4: the change declares median and the list calls median( in backticks, so median is not read; npm and test are read as before" || bad "O7: $OA"
+OAC o8 '["stripe"]' && ok "O8 Use \`stripe\` for payments with a product file that declares stripe: stripe stays (the list never writes it as a call)" || bad "O8: $OA"
+OAC o9 '["stripe"]' && ok "O9 \`stripe()\` written as a call that the change does not declare: stripe stays" || bad "O9: $OA"
+OAC o10 '["median", "xs"]' && ok "O10 median declared only in a test file (no symbol of non-test code): median stays" || bad "O10: $OA"
+OAC o11 '["median", "xs"]' && ok "O11 exact case: the list calls \`Median(\` and the change declares median: median stays" || bad "O11: $OA"
+OAC o12 '["sentry"]' && ok "O12 a capitalized name outside backticks is never released, even when the change declares Sentry and the list calls \`Sentry()\`" || bad "O12: $OA"
+OAC o13 '["sentry"]' && ok "O13 the FireLater#21 line still names sentry" || bad "O13: $OA"
+python3 -I -c 'import json, sys; sys.exit(0 if "history" in json.loads(sys.argv[1])["o14"] else 1)' "$OA" && ok "O14 a fragment of a longer identifier (\`kb_article_history\`, the change declares article) is not released" || bad "O14: $OA"
+# O15, O16, O19: one git fixture each, the base without the name. O17, O18: the stored smoke run of #714 (tests/min/fixtures/fn-steps-smoke: the base files, whose
+# blobs equal the stored diff's index lines, and the stored diff uncommitted, as at seal); O18 is the same without README.md, so no tracked file names npm.
+own_fixture() { # own_fixture <dir> <path> <text>: base README.md and package.json, then <path> with <text> added after the base commit (uncommitted)
+    mkdir -p "$1"; git -C "$1" init -q; printf 'charge an amount\n' > "$1/README.md"; printf '{"name":"fx","dependencies":{}}\n' > "$1/package.json"
+    git -C "$1" add README.md package.json; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    mkdir -p "$(dirname "$1/$2")"; printf '%s\n' "$3" > "$1/$2"; git -C "$1" add "$2"
+}
+smoke_fixture() { # smoke_fixture <dir> [no-readme]
+    cp -R "$ROOT/tests/min/fixtures/fn-steps-smoke/base" "$1"; [ "${2:-}" = no-readme ] && rm -f "$1/README.md"
+    git -C "$1" init -q; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    git -C "$1" apply "$ROOT/tests/min/fixtures/fn-steps-smoke/change.patch"
+}
+own_fixture "$T/own-o15" src/pay.ts 'const stripe = 1;'
+own_fixture "$T/own-o16" tests/pay.test.ts 'export function stripe() { return 1; }'
+own_fixture "$T/own-o19" src/pay.ts 'export function stripe(amount) { return amount; }'
+smoke_fixture "$T/own-smoke"; smoke_fixture "$T/own-smoke-nr" no-readme
+OB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), cp = await import("node:child_process"), fs = await import("node:fs");
+const head = (d) => cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const st = (dir, asks) => { const lines = Object.fromEntries(asks.map((_, i) => [String(i + 1), { proved: 1, failed: 0, http: 0 }])); return m.ruleStatus(asks, { exit: 0, seconds: 1, proved: asks.length, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines, facts: { repo: dir, base: head(dir) } }); };
+const T = process.env.T, smoke = fs.readFileSync(process.env.ROOT + "/tests/min/fixtures/fn-steps-smoke/acceptance.txt", "utf8").trim().split("\n");
+const r = { o15: st(T + "/own-o15", ["Use `stripe` for payments"])[0].status, o16: st(T + "/own-o16", ["`stripe()` charges the card"])[0].status, o19: st(T + "/own-o19", ["`stripe(amount)` charges the card"])[0].status };
+r.o17 = st(T + "/own-smoke", smoke).map((x) => x.status); process.env.LOKI_E10_OWN_CODE_NAMES = "0"; r.o17off = st(T + "/own-smoke", smoke).map((x) => x.status); delete process.env.LOKI_E10_OWN_CODE_NAMES;
+const nr = st(T + "/own-smoke-nr", smoke); r.o18 = nr.map((x) => x.status); r.o18why = /the line names npm, which/.test(nr[3].reason ?? "");
+console.log(JSON.stringify(r));' 2>&1)"
+echo "    $OB"
+OBC() { python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OB" "$1" "$2" 2>/dev/null; }
+OBC o15 '"unmet"' && ok "O15 git fixture, the O6 shape in backticks: Use \`stripe\` for payments, const stripe = 1 in src, no manifest line: unmet" || bad "O15: $OB"
+OBC o16 '"unmet"' && ok "O16 git fixture: the list calls \`stripe()\` and only a test file declares it: unmet" || bad "O16: $OB"
+OBC o17 '["met", "met", "met", "met"]' && OBC o17off '["unmet", "unmet", "unmet", "unmet"]' && ok "O17 the stored smoke run of #714: the four lines read met; with LOKI_E10_OWN_CODE_NAMES=0 all four read unmet, as on 11.197.0" || bad "O17: $OB"
+OBC o18 '["met", "met", "met", "unmet"]' && OBC o18why 'true' && ok "O18 known over-hold (R-A1, kept): with no tracked file naming npm, line 4 of the smoke run is still held on \`npm test\`; rule A does not cover a command word" || bad "O18: $OB"
+OBC o19 '"met"' && ok "O19 the release rule A accepts: the list writes \`stripe(amount)\` as a call and a product file declares stripe with no manifest line: met" || bad "O19: $OB"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----
 # L1: a script run through util/shell.ts run wrapped in withScratchMarker (the marker on descriptor 3) makes a directory directly under /tmp and starts a python
 # listener that double-forks, setsids and runs under env -i, then exits. After cleanupSessionScratch it is stopped (why: the marker), its directory is gone, and

@@ -2553,7 +2553,13 @@ E1_H="ey""JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"; E1_P="ey""JzdWIiOiJjYW5hcnkifQ"; 
 E1_GH="gh""p_$(printf 'A1b2C3d4E5%.0s' 1 2 3 4)"; E1_BV="$(printf 'Zx9%.0s' 1 2 3 4 5 6 7 8)"
 printf 'export function multiply token {"accessToken":"%s"} key %s Bearer %s\n' "$E1_JWT" "$E1_GH" "$E1_BV" > "$RWD/canary1.txt"
 printf 'export function multiply %s %s\n' "$(printf 'p%.0s' $(seq 1 140))" "$E1_JWT" > "$RWD/canary2.txt"
-rw_proof "grep -h \"export function multiply\" calc.ts $RWD/canary1.txt" "grep -h \"export function multiply\" calc.ts $RWD/canary2.txt"
+# HIDDEN-START (#742) on the same leg: item 2's second check runs bun on a script outside the repository. It passes on the change; without the change it prints a
+# JWT (assembled at run time, read from a file so it is never in the command), then ten more lines, the last of them a start failure, so the helper's three-line
+# cut does not hold the JWT and the 40-line MORE line in the result file does. That text is kept in memory for the seal only: none of receipt.json, receipt.md,
+# events.jsonl or proof-rerun.json holds a piece of it (--no-pr writes no pull request body or comment), and the receipt's own proof records the step as a start failure.
+E1_P2="ey""JzdWIiOiJoaWRkZW4ifQ"; E1_S2="aGlkZGVu""c2lnbmF0dXJlaGlkZGVuc2ln"; printf '%s.%s.%s\n' "$E1_H" "$E1_P2" "$E1_S2" > "$RWD/e1tok.txt"
+printf 'import { readFileSync } from "node:fs";\nif (/export function multiply/.test(readFileSync("calc.ts", "utf8"))) { console.log("multiply is there"); process.exit(0); }\nconsole.log("session token " + readFileSync("%s", "utf8").trim());\nfor (let i = 1; i <= 10; i++) console.log("detail " + i);\nconsole.log("ReferenceError: multiply is not defined");\nprocess.exit(1);\n' "$RWD/e1tok.txt" > "$RWD/e1fail.ts"
+rw_proof "grep -h \"export function multiply\" calc.ts $RWD/canary1.txt" "grep -h \"export function multiply\" calc.ts $RWD/canary2.txt" "bun $RWD/e1fail.ts"
 rw_engine canary "$RWD/list.md"; RWF_E1="$(rw_facts)"
 E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:12}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
 import json, os, subprocess, sys
@@ -2576,6 +2582,39 @@ E1PY
 )"
 [ "$RWF_E1" = "$RWF" ] && ok "E1 canary (#682): the label and acceptance facts equal the proved leg's ($RWF_E1)" || bad "E1 canary (#682): facts '$RWF_E1', the proved leg gave '$RWF'"
 case "$E1C" in "receipt=0 md=0 events=0 cache="[1-9]*" committed=0/"[1-9]*) ok "E1 canary (#682): no canary piece in receipt.json, receipt.md or events.jsonl; the local proof cache holds them; no .loki file on the run branch ($E1C)" ;; *) bad "E1 canary (#682): got '$E1C'" ;; esac
+E1H="$(python3 -I - "$RWRUN" "$RWDIR/repo" "$E1_P2" "${E1_S2:0:16}" <<'E1HPY'
+import json, os, sys
+rd, repo, *can = sys.argv[1:]
+def hits(t): return sum(1 for c in can if c in t)
+out = []
+try: r = json.load(open(os.path.join(rd, "receipt.json"))); r.pop("verification", None); out.append("receipt=%d" % hits(json.dumps(r)))
+except Exception: r = {}; out.append("receipt=error")
+for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
+    try: out.append("%s=%d" % (k, hits(open(os.path.join(rd, n)).read())))
+    except Exception: out.append(k + "=missing")
+pr = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(repo, ".loki")) for f in fs if f == "proof-rerun.json"]
+out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
+w = [x.get("outcome") for x in ((r.get("own_proof") or {}).get("without_checks") or []) if x.get("what") == "item two, second check"]
+out.append("without=" + (",".join(w) if w else "none"))
+print(" ".join(out))
+E1HPY
+)"
+case "$E1H" in "receipt=0 md=0 events=0 cache=0 without=start failure") ok "E1 hidden start (#742): a JWT 11 lines above the end of a step that fails without the change is in none of receipt.json, receipt.md, events.jsonl or proof-rerun.json, and the own proof saw that step fail there ($E1H)" ;; *) bad "E1 hidden start (#742): got '$E1H'" ;; esac
+# FN-STEPS (#714) on the stub run: the same two bun checks once written as direct loki_cmd steps and once moved into functions of the proof script. Both runs have an
+# own proof on the receipt, with the same label, acceptance facts and own-proof outcomes: a wrapped step counts exactly as the direct one. (With
+# LOKI_E10_FN_STEPS=0 the wrapped run has no counted step, so no own proof: that is the 11.197.0 reading the leg guards against.)
+FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
+fn_own() { python3 -I -c 'import json, os, sys
+try: r = json.load(open(os.path.join(sys.argv[1], "receipt.json")))
+except Exception: print("no receipt"); sys.exit(0)
+o = r.get("own_proof")
+print("own=none" if not o else "own=%s steps=%d without=%s" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or []))))' "$RWRUN"; }
+printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
+rw_engine fndirect "$RWD/list.md"; FN_D="$(rw_facts) $(fn_own)"
+printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nm1() { %s; }\nm2() { %s; }\nloki_cmd 1 "item one" m1\nloki_cmd 2 "item two" m2\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
+rw_engine fnwrapped "$RWD/list.md"; FN_W="$(rw_facts) $(fn_own)"
+rm -f "$RWD/cfg/proof.sh"
+case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
 # REVIEW-FIRST stub-run leg (written, not run by its author; the lead runs it after the bundle is rebuilt on the merged tree): with a review that flags something, the independent review
 # finishes (review.early) before the first hand-back session (an iteration id ending in -pf) starts, and no -pf session ran before it.
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'

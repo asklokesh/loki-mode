@@ -18,6 +18,8 @@ import { maskOutbound } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { MANIFEST } from "../e10ext/commit_filter.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
+import { changedSymbols, CODE_FILE_EXT } from "../util/check_result.ts";
+import { isTestFile } from "../util/test_file_text.ts";
 
 /** RW-02 TITLE STAND-IN (LOKI_E10_TITLE_ACCEPTANCE, default on; 0/off/false/no opts out): the lines of a run on the proof road whose task has no acceptance
  *  list of its own. The plan's intent-card "Acceptance:" lines when a plan session ran for its own reasons (a large or hard task, consent); otherwise the
@@ -165,9 +167,11 @@ loki_cmd() {
   fi
   snip="$(printf '%s' "$out" | tail -n 3 | tr '\\n' ' ' | cut -c1-300)"
   _lstep "end $n $rc $(( $(date +%s) - t0 ))"
-  if [ -n "$late" ]; then _lp FAILED "$n" "$what | no result after $lim s | cmd: $cmdline| $snip"; return 1; fi
-  if [ "$rc" = 0 ]; then _lp PROVED "$n" "$what | exit 0 | cmd: $cmdline| $snip"; else _lp FAILED "$n" "$what | exit $rc | cmd: $cmdline| $snip"; return 1; fi
+  if [ -n "$late" ]; then _lp FAILED "$n" "$what | no result after $lim s | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
+  if [ "$rc" = 0 ]; then _lp PROVED "$n" "$what | exit 0 | cmd: $cmdline| $snip"; else _lp FAILED "$n" "$what | exit $rc | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
 }
+# _lmore <item number> <output>: after a failed loki_cmd step, appends the last 40 lines it printed (at most 4000 characters) to LOKI_PROOF_LOG only. Never printed, never fails.
+_lmore() { if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf 'LOKI-PROOF %s MORE %s: %s\\n' "\${LOKI_PROOF_TOKEN:-session}" "$1" "$(printf '%s' "$2" | tail -n 40 | tr '\\n' ' ' | cut -c1-4000)" >> "$LOKI_PROOF_LOG" 2>/dev/null; fi; return 0; }
 
 # ---- Throwaway services. Use these; never use or expect a database or cache already running on this machine. ----
 # loki_free_port: prints a TCP port that is free on 127.0.0.1 right now.
@@ -242,7 +246,8 @@ export function writeProofKit(dir: string, asks: string[] | null): void {
   try { writeFileSync(join(dir, PROOF_HELPER), PROOF_HELPER_SH, { mode: 0o600 }); if (asks?.length) writeFileSync(join(dir, ACCEPTANCE_FILE), asks.map((a, i) => `${i + 1}. ${a}`).join("\n") + "\n", { mode: 0o600 }); } catch { /* the proof then has no helper; the re-run reports it */ }
 }
 /** One check line of a run: the acceptance item it names, what it says it proves (run-specific values removed, see checkKey) and whether it passed. */
-export interface ProofCheck { item: string; what: string; ok: boolean; real?: true /* OWN-PROOF: a passing step that ran repository code (realStep) */; cmd?: string /* that step's command, kept in memory only */; exit?: number; out?: string /* a failed step: its exit code, and its command with the last lines it printed */; printed?: string /* a failed step: the last lines it printed, alone */; kind?: StepKind /* a passing step: what it ran (stepKind) */ }
+export interface ProofCheck { item: string; what: string; ok: boolean; real?: true /* OWN-PROOF: a passing step that ran repository code (realStep) */; cmd?: string /* that step's command, kept in memory only */; exit?: number; out?: string /* a failed step: its exit code, and its command with the last lines it printed */; printed?: string /* a failed step: the last lines it printed, alone */; kind?: StepKind /* a passing step: what it ran (stepKind) */
+  more?: string /* HIDDEN-START (#742): a failed step of the run without the change: the last 40 lines it printed, from the result file; in memory only, never saved or sent */ }
 /** A check's description as a key that is the same in two runs of one script: the text before the helper's own result part, lower case, with ids, hashes
  *  and every number replaced (a port, a row id or a duration differs between two runs of the same check). Two checks of one item that then read the same
  *  are paired by count, never merged. */
@@ -260,11 +265,11 @@ function proofLines(out: string, token: string): { item: string; ok: boolean; te
   return found;
 }
 /** The tally of helper lines carrying this run's token: per acceptance line number, how many checks passed and failed, and the first text of each. */
-export function tallyProof(out: string, token: string, repoDir?: string): Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }> {
+export function tallyProof(out: string, token: string, repoDir?: string, fns?: ScriptFunctions): Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }> {
   const t: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }> = {};
   for (const c of proofLines(out, token)) {
     const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }), txt = c.text.slice(0, 300);
-    if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else e.first_counted ??= txt; } else { e.failed++; e.first_failed ??= txt; }
+    if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir, fns)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir, fns) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else e.first_counted ??= txt; } else { e.failed++; e.first_failed ??= txt; }
   }
   return t;
 }
@@ -282,16 +287,101 @@ export type StepKind = "http" | "runner" | "path" | "reader" | "inert" | "other"
 const INERT_ALWAYS = /^(true|:|echo|printf)$/, INERT_TEST = /^(test|\[|\[\[)$/, FILE_TEST = /^-(?:[bcdefghkLprsSuwxGNO]|nt|ot|ef)$/;
 /** A `test` or `[` reads nothing only when it has no file operator and no path-like word: `test -s "$WORK/export.csv"` reads the filesystem and is not inert. */
 const inertWords = (head: string, args: string[]): boolean => INERT_ALWAYS.test(head) || (INERT_TEST.test(head) && !args.some((a) => FILE_TEST.test(a) || a.includes("/")));
+/** VAR=value, the skip list, and timeout/gtimeout with their options and duration: the words stepKind skips before the word it classifies. */
+const leadWords = (w: string[]): string[] => {
+  for (;;) {
+    if (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!) || SKIP.test(w[0]!))) { w = w.slice(1); continue; }
+    if (w.length && /^g?timeout$/.test(w[0]!)) { w = w.slice(1); while (w.length && w[0]!.startsWith("-")) w = /^(-k|-s|--kill-after|--signal)$/.test(w[0]!) ? w.slice(2) : w.slice(1); if (w.length && /^\d+(\.\d+)?[smhd]?$/.test(w[0]!)) w = w.slice(1); continue; }
+    return w;
+  }
+};
+// ---- FN-STEPS (#714): a loki_cmd step whose command is a function of the kept proof script is judged by the commands in the function's body ----
+/** LOKI_E10_FN_STEPS: on by default; 0 restores the 11.197.0 reading (a step that runs a function of the script is "other", never counted). */
+export const fnStepsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FN_STEPS"] ?? "").trim());
+/** The functions a kept proof script defines: name -> the command texts of its body, or null when Loki does not open it. */
+export type ScriptFunctions = Map<string, string[] | null>;
+/** Reads shell source from `i`, respecting quotes, comments, here-documents and ${...}. Returns command texts in which quoted text cannot read as a command: a
+ *  '...' string becomes the word Q (its text is read as commands only as the program of `bash|sh|zsh -c`), a "..." string with white space becomes Q and each
+ *  $(...) inside it is returned as a command text of its own, a here-document body is dropped. With `untilBrace` it stops at the } that closes the block opened
+ *  before `i`. Null when the text cannot be read to its end (an open quote, a here-document with no end, no closing brace): the caller then opens nothing. */
+export function shellRead(src: string, i = 0, untilBrace = false): { texts: string[]; end: number } | null {
+  let out = "", depth = 0; const extra: string[] = [];
+  const prevWs = (): boolean => out === "" || /[\s;&|(){}]$/.test(out);
+  const dq = (j: number): { text: string; end: number } | null => { // after the opening "
+    let t = "";
+    for (; j < src.length; j++) {
+      const c = src[j]!;
+      if (c === "\\") { t += c + (src[j + 1] ?? ""); j++; continue; }
+      if (c === '"') return { text: t, end: j };
+      if (c === "$" && src[j + 1] === "(" && src[j + 2] !== "(") {
+        let d = 1, k = j + 2, inner = "";
+        for (; k < src.length && d > 0; k++) { const e = src[k]!; if (e === "'") { const q = src.indexOf("'", k + 1); if (q < 0) return null; inner += src.slice(k, q + 1); k = q; continue; } if (e === "(") d++; else if (e === ")") { d--; if (d === 0) break; } inner += e; }
+        if (d !== 0) return null; const r = shellRead(inner); if (!r) return null; extra.push(...r.texts); t += "$Q"; j = k; continue;
+      }
+      t += c;
+    }
+    return null;
+  };
+  for (; i < src.length; i++) {
+    const c = src[i]!;
+    if (c === "\\") { out += c + (src[i + 1] ?? ""); i++; continue; }
+    if (c === "#" && prevWs()) { const n = src.indexOf("\n", i); if (n < 0) { i = src.length; break; } i = n - 1; continue; }
+    if (c === "'") { const q = src.indexOf("'", i + 1); if (q < 0) return null; const inner = src.slice(i + 1, q); if (/(^|[\s;&|(])(bash|sh|zsh)\s+-c\s+$/.test(out)) { const r = shellRead(inner); if (!r) return null; extra.push(...r.texts); } out += "Q"; i = q; continue; }
+    if (c === '"') { const r = dq(i + 1); if (!r) return null; out += /\s/.test(r.text) || r.text === "" ? "Q" : r.text; i = r.end; continue; }
+    if (c === "$" && src[i + 1] === "{") { let d = 1, k = i + 2; for (; k < src.length && d > 0; k++) { if (src[k] === "{") d++; else if (src[k] === "}") d--; } if (d !== 0) return null; out += "$Q"; i = k - 1; continue; }
+    if (c === "<" && src[i + 1] === "<" && src[i + 2] !== "<") { const m = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(src.slice(i)); if (m) { const nl = src.indexOf("\n", i); if (nl < 0) return null; const e = new RegExp(`\\n\\t*${m[2]}[ \\t]*(\\n|$)`).exec(src.slice(nl)); if (!e) return null; out += src.slice(i + m[0].length, nl) + "\n"; i = nl + e.index + e[0].length - 1; continue; } }
+    if (c === "{" && prevWs() && /\s/.test(src[i + 1] ?? "\n")) { depth++; out += ";"; continue; }
+    if (c === "}" && prevWs()) { if (depth === 0) { if (untilBrace) return { texts: [out, ...extra], end: i }; return null; } depth--; out += ";"; continue; }
+    out += c;
+  }
+  return untilBrace || depth !== 0 ? null : { texts: [out, ...extra], end: i };
+}
+/** A script that can change what a name runs after Loki read it (eval, alias, unalias, unset -f, enable, shopt -s expand_aliases): nothing in it is opened. */
+const opaqueScript = (text: string): boolean => /(^|[\s;&|({])(eval|alias|unset\s+-f|unalias|enable|shopt\s+-s\s+expand_aliases)(\s|$)/m.test(text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n"));
+/** The functions the script defines with `name() {` or `function name {`, outside here-documents: name -> the command texts of its body (shellRead). Null for a
+ *  name defined more than once or whose body cannot be read to its closing brace, and for every name of an opaque script. The helper's own functions are never
+ *  listed (a script that redefines them is refused before it runs, proofScriptRefusal). */
+export function scriptFunctions(text: string): ScriptFunctions {
+  const out: ScriptFunctions = new Map(), re = /(?:^|\n)[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t\n]*\{|(?:^|\n)[ \t]*function[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t\n]*\{/g;
+  const here: [number, number][] = [], hr = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n/g; // a definition inside a here-document is text handed to another program
+  for (let h = hr.exec(text); h; h = hr.exec(text)) { const e = new RegExp(`\\n\\t*${h[2]}[ \\t]*(\\n|$)`).exec(text.slice(h.index + h[0].length - 1)); if (!e) { here.push([h.index, text.length]); break; } const end = h.index + h[0].length - 1 + e.index + e[0].length; here.push([h.index, end]); hr.lastIndex = end; }
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const at = m.index; if (here.some(([a, b]) => at >= a && at < b)) continue;
+    const name = (m[1] ?? m[2])!, r = shellRead(text, at + m[0].length, true);
+    if (!/^(loki_http|loki_cmd|_lp|_lmore)$/.test(name)) out.set(name, out.has(name) || !r ? null : r.texts);
+    if (r) re.lastIndex = r.end;
+  }
+  if (opaqueScript(text)) for (const k of out.keys()) out.set(k, null);
+  return out;
+}
+/** The function a printed step command runs: its first word after the words stepKind skips, when that is a function of the script; else null. */
+const stepFunction = (cmd: string, fns: ScriptFunctions): string | null => { const head = leadWords(cmd.replace(/%7C/g, "|").trim().split(/\s+/).map((x) => x.replace(/^["'`]+|["'`]+$/g, "")).filter(Boolean))[0]; return head && fns.has(head) ? head : null; };
+/** The kind of one function of the script: each command text of its body is split into segments as stepKind splits a command (and at line ends), and each segment
+ *  is classified by stepKind itself; a segment whose first word is another function of the script is opened the same way (4 levels, no cycle). "runner" or "path"
+ *  when a segment runs the repository's runner or a path of the repository; otherwise "other". Never "reader" (a function that only reads a file is not counted)
+ *  and never "inert" (rule B never turns a met line unmet). A function Loki does not open (null) is "other". */
+export function functionKind(name: string, fns: ScriptFunctions, repoDir?: string, depth = 0, seen: readonly string[] = []): StepKind {
+  const body = fns.get(name); if (!body || depth >= 4 || seen.includes(name)) return "other";
+  const kinds: StepKind[] = [];
+  for (const t of body) for (const seg of t.split(/;|&&|\|\||\||\(|\)|\n/)) {
+    const w = leadWords(seg.trim().split(/\s+/).map((x) => x.replace(/^["'`]+|["'`]+$/g, "")).filter(Boolean)), head = w[0]; if (!head || head.startsWith("#")) continue;
+    kinds.push(fns.has(head) ? functionKind(head, fns, repoDir, depth + 1, [...seen, name]) : stepKind(`x | exit 0 | cmd: ${w.join(" ")} | `, repoDir));
+  }
+  return kinds.includes("runner") ? "runner" : kinds.includes("path") ? "path" : "other";
+}
+/** The command texts of a function and of the functions it runs (same limits as functionKind): what a counted function step's recorded command carries. */
+const functionTexts = (name: string, fns: ScriptFunctions, depth = 0, seen: readonly string[] = []): string[] => { const body = fns.get(name); if (!body || depth >= 4 || seen.includes(name)) return []; return [...body, ...[...fns.keys()].filter((n) => n !== name && body.some((t) => new RegExp(`(^|[\\s;&|(])${n}(\\s|$)`).test(t))).flatMap((n) => functionTexts(n, fns, depth + 1, [...seen, name]))]; };
 /** ADS-REAL (Fable): a passing loki_cmd step ran something of the repository's when, in command position of one of its segments (split at ; && || | ( )), it
  *  runs the repository's runner, or a path that exists in the repository, or a file reader (grep, test, cat, ...) on such a path. `bash|sh|zsh -c` hands the
  *  rest of its segment to the inner command; `bash <script>` runs the script path. Leading VAR=value, env, exec, command, time are skipped. A runner or path
  *  word anywhere else (`true npm`, `echo package.json`, a comment) does not count.
  *  `inert`: every command of the step is a shell builtin that reads nothing (`true`, `:`, `echo`, `printf`, or a `test` or `[` with no file operator and no path-like
  *  word): its inputs were fixed before the helper ran, so Loki did not witness what they stand for (a status code captured by an earlier curl prints as `test 201 = 201`). */
-export function stepKind(text: string, repoDir?: string): StepKind {
+export function stepKind(text: string, repoDir?: string, fns?: ScriptFunctions): StepKind {
   if (httpStep(text)) return "http";
   const rest = afterWhat(text); if (!rest.startsWith("exit 0 | cmd: ")) return "other";
   const cmd = rest.slice("exit 0 | cmd: ".length).split(" | ")[0]!;
+  const fn = fns ? stepFunction(cmd, fns) : null; if (fn) return functionKind(fn, fns!, repoDir); // FN-STEPS (#714): a step that runs a function of the kept script is judged by the function's body
   const real = (p: string): string | null => { try { return realpathSync(p); } catch { return null; } }, root = repoDir ? real(repoDir) : null;
   const inRepo = (w: string): boolean => { // both sides resolved, so /tmp and /private/tmp (or a symlinked home) name the same tree
     if (!repoDir || !root || w.startsWith("-") || w === "." || w === ".." || !/[/.]/.test(w)) return false;
@@ -300,13 +390,7 @@ export function stepKind(text: string, repoDir?: string): StepKind {
   const segs = cmd.replace(/%7C/g, "|").split(/;|&&|\|\||\||\(|\)/);
   const kinds = segs.map((seg): StepKind | null => {
     let w = seg.trim().split(/\s+/).map((x) => x.replace(/^["'`]+|["'`]+$/g, "")).filter(Boolean);
-    const lead = (): void => { // VAR=value, the skip list, and timeout/gtimeout with their options and duration
-      for (;;) {
-        if (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!) || SKIP.test(w[0]!))) { w = w.slice(1); continue; }
-        if (w.length && /^g?timeout$/.test(w[0]!)) { w = w.slice(1); while (w.length && w[0]!.startsWith("-")) w = /^(-k|-s|--kill-after|--signal)$/.test(w[0]!) ? w.slice(2) : w.slice(1); if (w.length && /^\d+(\.\d+)?[smhd]?$/.test(w[0]!)) w = w.slice(1); continue; }
-        break;
-      }
-    };
+    const lead = (): void => { w = leadWords(w); };
     lead();
     if (w.length && SHELLS.test(w[0]!)) w = w[1] === "-c" ? w.slice(2) : w.slice(1);
     lead();
@@ -319,9 +403,23 @@ export function stepKind(text: string, repoDir?: string): StepKind {
   for (const k of ["runner", "path", "reader"] as const) if (kinds.includes(k)) return k;
   return kinds.length > 0 && kinds.every((k) => k === "inert") ? "inert" : "other";
 }
-export const realStep = (text: string, repoDir?: string): boolean => { const k = stepKind(text, repoDir); return k === "http" || k === "runner" || k === "path" || k === "reader"; };
+export const realStep = (text: string, repoDir?: string, fns?: ScriptFunctions): boolean => { const k = stepKind(text, repoDir, fns); return k === "http" || k === "runner" || k === "path" || k === "reader"; };
 /** The same lines as a list of checks, for the comparison with the base commit (proofOnBase). */
-export const proofChecks = (out: string, token: string, repoDir?: string): ProofCheck[] => proofLines(out, token).map((c) => ({ item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir && realStep(c.text, repoDir) ? { real: true as const, cmd: (c.text.split(" | cmd: ")[1] ?? "").split(" | ")[0]!.replace(/%7C/g, "|") } : {}), ...(c.ok && repoDir ? { kind: stepKind(c.text, repoDir) } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) }));
+/** The command a check records (kept in memory only): the printed command; for a step that runs a function of the script, followed by the function's command
+ *  texts (FN-STEPS), so a path the body names is seen by stepNamesFile and namesAddedPath. */
+const checkCmd = (text: string, fns?: ScriptFunctions): string => { const cmd = (text.split(" | cmd: ")[1] ?? "").split(" | ")[0]!.replace(/%7C/g, "|"), fn = fns ? stepFunction(cmd, fns) : null; return fn ? [cmd, ...functionTexts(fn, fns!)].join("\n") : cmd; };
+/** HIDDEN-START (#742): the MORE line the helper appends to the result file after a failed loki_cmd step (its last 40 lines), one entry per helper result line
+ *  of this run in proofLines order: the text when the line right after that FAILED result is its MORE line for the same item number, else undefined. */
+function moreLines(out: string, token: string): (string | undefined)[] {
+  const found: (string | undefined)[] = []; let lastItem = "", lastFailed = false;
+  for (const l of out.split("\n")) {
+    const m = /^LOKI-PROOF (\S+) (PROVED|FAILED|MORE) (\d{1,3}): (.*)$/.exec(l.trim()); if (!m || m[1] !== token) continue;
+    if (m[2] === "MORE") { if (lastFailed && found.length && m[3] === lastItem && found[found.length - 1] === undefined) found[found.length - 1] = m[4]!; lastFailed = false; continue; }
+    found.push(undefined); lastItem = m[3]!; lastFailed = m[2] === "FAILED";
+  }
+  return found;
+}
+export const proofChecks = (out: string, token: string, repoDir?: string, fns?: ScriptFunctions, opts: { more?: boolean } = {}): ProofCheck[] => { const more = opts.more ? moreLines(out, token) : []; return proofLines(out, token).map((c, i) => ({ item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir && realStep(c.text, repoDir, fns) ? { real: true as const, cmd: checkCmd(c.text, fns) } : {}), ...(c.ok && repoDir ? { kind: stepKind(c.text, repoDir, fns) } : {}), ...(!c.ok && more[i] !== undefined ? { more: more[i] } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) })); };
 const MAX_SCRIPT_BYTES = 200_000, TAIL_CHARS = 8000;
 /** Seconds Loki gives its own re-run (LOKI_E10_PROOF_RERUN_S overrides). */
 export const proofRerunS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number(env["LOKI_E10_PROOF_RERUN_S"]); return n > 0 ? n : defaultBudgetsOn(env) ? 600 : Infinity; }; // NO-DEFAULT-BUDGET: no limit unless set (shell.run's silence guard ends a silent proof)
@@ -398,13 +496,13 @@ async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | unde
 export async function rerunProof(repoDir: string, runDir: string, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<ProofRerun | null> {
   const script = join(runDir, PROOF_SCRIPT);
   if (!proofRerunOn(env) || !existsSync(script)) return null;
-  let scriptChars = 0, refusal: string | null = null; try { const t = readFileSync(script, "utf8"); scriptChars = t.length; refusal = proofScriptRefusal(t); } catch { return null; }
+  let scriptChars = 0, refusal: string | null = null, fns: ScriptFunctions | undefined; try { const t = readFileSync(script, "utf8"); scriptChars = t.length; refusal = proofScriptRefusal(t); if (fnStepsOn(env)) fns = scriptFunctions(t); } catch { return null; }
   if (refusal) return { refused: refusal, exit: null, seconds: 0, proved: 0, failed: 0, tail: `Loki did not run this proof script: ${refusal}.`, script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   writeProofKit(runDir, null); // also beside the kept script: one stored script in fourteen sourced the helper from its own directory
   let restored: string[] = []; const r = await withTrackedRestored(repoDir, () => runProofScript(env, signal, runDir, async () => ({ script, cwd: repoDir })), (p) => { restored = p; noteHarnessRestored(runDir, p); }, env);
   if (!r) return { exit: null, seconds: 0, proved: 0, failed: 0, tail: "Loki could not create a scratch directory for its own re-run", script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
-  const lines = tallyProof(r.results, r.token, repoDir), vals = Object.values(lines); // from the result file when it has lines, else from the output
-  const out: ProofRerun = { exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
+  const lines = tallyProof(r.results, r.token, repoDir, fns), vals = Object.values(lines); // from the result file when it has lines, else from the output
+  const out: ProofRerun = { exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
   saveRerun(repoDir, runDir, out); return out;
 }
 const RERUN_CACHE = "proof-rerun.json";
@@ -590,7 +688,8 @@ export const rowBasis = (s: { change: number; before: number } | undefined, coun
  *  passes there says nothing about the code before the change, whatever its command names (a helper outside the repository can import the added file). Only a
  *  change that adds no product file can read "before". The verdict never reads it. */
 export const issueRowBasis = (s: { change: number; before: number } | undefined, counted: number, head: readonly ProofCheck[] | undefined, item: string, added: readonly string[], isTest: (p: string) => boolean): "change" | "before" | undefined => rowBasis(s, counted, added.some((p) => !isTest(p)) || lineDependsOnAdded(head, item, added));
-export interface OwnProof { ok: boolean; steps: string[]; cmds: string[] /* the counted steps' commands: which changed test file a step ran (never written to the receipt) */; why?: string; seconds: number; built?: true; checks_without: number; checks_control: number; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[]; without_checks?: WithoutCheck[] }
+export interface OwnProof { ok: boolean; steps: string[]; cmds: string[] /* the counted steps' commands: which changed test file a step ran (never written to the receipt) */; why?: string; seconds: number; built?: true; checks_without: number; checks_control: number; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[]; without_checks?: WithoutCheck[]
+  hidden_start?: number /* HIDDEN-START (#742): counted steps that read as a start failure on the last 40 lines they printed without the change and not on the last three; observe only */ }
 /** What happened to one passing check of the change when the script ran without it (the own proof's record, so the receipt never says less than the counts). */
 export type WithoutOutcome = "passed without the change" | "failed without the change" | "start failure" | "silent failure" | "failed in the untouched copy" | "not reached" | "reads a file only";
 export interface WithoutCheck { item: string; what: string; outcome: WithoutOutcome }
@@ -614,7 +713,8 @@ export function withoutWhy(rows: readonly { outcome: WithoutOutcome }[]): string
 /** The own proof for one run without the change, built from the three runs' checks. Pure. */
 export function ownProofOf(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], built: boolean, total: number, readersCount: boolean): OwnProof {
   const steps = failsWithoutChange(head, control, without, readersCount), rows = withoutOutcomes(head, control, without, readersCount);
-  return { ok: steps.length > 0, steps, cmds: head.filter((c) => c.ok && c.real && steps.includes(c.what)).map((c) => c.cmd ?? ""), seconds: total, checks_without: without.length, checks_control: control.length, by_item: itemSplit(head, control, without, readersCount), without_checks: rows.slice(0, 80).map((r) => ({ item: r.c.item, what: r.c.what.slice(0, 120), outcome: r.outcome })), ...(steps.length ? { before: steps.slice(0, 5).map((st) => ({ step: st, lines: [(without.find((c) => !c.ok && c.what === st)?.printed ?? "").slice(0, 300)].filter(Boolean) })) } : {}), ...(built ? { built: true as const } : {}), ...(steps.length ? {} : { why: without.length === 0 ? "the proof script printed no check when run without the change" : !readersCount && failsWithoutChange(head, control, without, true).length > 0 ? "the only steps that fail without the change read a file, which does not show that a change to code works" : withoutWhy(rows) }) };
+  const hidden = steps.filter((st) => { const w = without.find((c) => !c.ok && c.what === st); return !!w?.more && STEP_START_RE.test(w.more) && !stepStartFailure(w); }).length; // HIDDEN-START (#742): observe only, never read by ok or the label
+  return { ok: steps.length > 0, ...(hidden > 0 ? { hidden_start: hidden } : {}), steps, cmds: head.filter((c) => c.ok && c.real && steps.includes(c.what)).map((c) => c.cmd ?? ""), seconds: total, checks_without: without.length, checks_control: control.length, by_item: itemSplit(head, control, without, readersCount), without_checks: rows.slice(0, 80).map((r) => ({ item: r.c.item, what: r.c.what.slice(0, 120), outcome: r.outcome })), ...(steps.length ? { before: steps.slice(0, 5).map((st) => ({ step: st, lines: [(without.find((c) => !c.ok && c.what === st)?.printed ?? "").slice(0, 300)].filter(Boolean) })) } : {}), ...(built ? { built: true as const } : {}), ...(steps.length ? {} : { why: without.length === 0 ? "the proof script printed no check when run without the change" : !readersCount && failsWithoutChange(head, control, without, true).length > 0 ? "the only steps that fail without the change read a file, which does not show that a change to code works" : withoutWhy(rows) }) };
 }
 /** Runs the kept proof script in a copy of the checkout without the change (see the block comment above). `revert`: the change's non-test files, each with
  *  whether the change added it. An added file STAYS in the copy: removing it would make any step that touches it fail, which shows that the file exists
@@ -655,7 +755,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     total += r.seconds;
     if (!r.ran) return prepWhy || "the run without the change could not be prepared";
     if (r.exit === null || r.timedOut) return mode === "control" ? "the proof script did not finish in a copy of the checkout" : "the run without the change did not finish";
-    return proofChecks(r.results, r.token);
+    return proofChecks(r.results, r.token, undefined, undefined, { more: mode !== "control" }); // HIDDEN-START: the wider text of a failed step, for ownProofOf only
   };
   try {
     const control = await once("control"); if (typeof control === "string") return no(control, total);
@@ -740,6 +840,32 @@ export function outsideNames(line: string): string[] {
   for (const span of line.matchAll(/`([^`]+)`/g)) for (const w of span[1]!.matchAll(/[A-Za-z0-9]+/g)) out.add(w[0].toLowerCase());
   return [...out];
 }
+// ---- OWN-CODE-NAMES (#714): a backticked name the change itself declares and the acceptance list writes as a call is the change's own code ----
+/** LOKI_E10_OWN_CODE_NAMES: on by default; 0 restores the 11.197.0 reading (every name inside backticks the base lacks can hold its line). */
+export const ownCodeNamesOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_OWN_CODE_NAMES"] ?? "").trim());
+/** The identifiers the acceptance list writes as a call inside backticks (`name(`), exact case, not after a dot (a method of something else). */
+export function calledInBackticks(lines: readonly string[]): Set<string> {
+  const s = new Set<string>();
+  for (const l of lines) for (const span of l.matchAll(/`([^`]+)`/g)) for (const m of span[1]!.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) s.add(m[1]!);
+  return s;
+}
+/** The names of a line (as outsideNames gives them, lower case) that come only from inside backticks, each with the whole identifiers (exact case) it was cut
+ *  from. A name the line also gives as a capitalized word outside backticks is not one: that branch is never released. */
+function backtickOnly(line: string): Map<string, Set<string>> {
+  const cap = new Set<string>(), out = new Map<string, Set<string>>();
+  [...line.matchAll(/[A-Za-z][A-Za-z0-9]*/g)].forEach((m, i) => { const w = m[0]; if (i > 0 && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) cap.add(w.toLowerCase()); });
+  for (const span of line.matchAll(/`([^`]+)`/g)) for (const tok of span[1]!.matchAll(/[A-Za-z_$][\w$]*/g)) for (const w of tok[0].matchAll(/[A-Za-z0-9]+/g)) { const n = w[0].toLowerCase(); if (!cap.has(n)) out.set(n, (out.get(n) ?? new Set()).add(tok[0])); }
+  return out;
+}
+/** The names of `line` that are the change's own code, not an outside product: each comes only from inside backticks, and every identifier it was cut from is
+ *  one the change declares in a non-test code file (`symbols`, exact case) AND one the acceptance list (`lines`) writes as a call inside backticks. A name the
+ *  list never writes as a call (`Use \`stripe\` for payments`) is never one, whatever the change declares. Pure. */
+export function ownCodeNames(line: string, lines: readonly string[], symbols: readonly string[]): string[] {
+  const sym = new Set(symbols), called = calledInBackticks(lines);
+  return [...backtickOnly(line)].filter(([, toks]) => [...toks].every((t) => sym.has(t) && called.has(t))).map(([n]) => n);
+}
+/** Whether any of `names` could be released by ownCodeNames for some set of symbols (it comes only from backticks and every identifier is written as a call). */
+const ownCodeCandidate = (line: string, lines: readonly string[], names: readonly string[]): boolean => { const called = calledInBackticks(lines), bt = backtickOnly(line); return names.some((n) => { const t = bt.get(n); return !!t && [...t].every((x) => called.has(x)); }); };
 /** OUTSIDE-LINE: the line allows another product or a stand-in (similar, equivalent, or other, or another, e.g., such as). */
 export const allowsAlternative = (line: string): boolean => /\b(similar|equivalent)\b|\bor (other|another)\b|\be\.g\.|\bsuch as\b/i.test(line);
 /** OUTSIDE-LINE: why a line that names an outside product is not met yet, or null. */
@@ -752,7 +878,7 @@ const ABSENT_MEMO = new Map<string, string[]>();
 const gitOut = (repo: string, args: string[]): string | null => { try { return execFileSync("git", args, { cwd: repo, encoding: "utf8", timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); } catch (e) { return (e as { status?: number }).status === 1 ? "" : null; } }; // git grep exits 1 for no match
 const wholeWord = (name: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "i");
 /** OUTSIDE-LINE: the git facts for a line, or null when any call fails (no hold). The base-tree part is kept per repository, base and line; the manifest part is read fresh, because the session may add the package between proof rounds. */
-function outsideFacts(repo: string, base: string, line: string): { absent: string[]; inManifest: string[]; manifestAdded: number } | null {
+function outsideFacts(repo: string, base: string, line: string, asks: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): { absent: string[]; inManifest: string[]; manifestAdded: number } | null {
   const names = outsideNames(line); if (!names.length) return null;
   const key = `${repo}\0${base}\0${line}`; let absent = ABSENT_MEMO.get(key);
   if (!absent) {
@@ -762,6 +888,12 @@ function outsideFacts(repo: string, base: string, line: string): { absent: strin
       if (!o.split("\n").some((l) => l && !LOCKFILE_RE.test(l.slice(base.length + 1)))) absent.push(n);
     }
     ABSENT_MEMO.set(key, absent);
+  }
+  // OWN-CODE-NAMES (#714): read fresh on every call, like the manifest part (the session adds code between proof rounds); a failed git call removes nothing.
+  if (absent.length && ownCodeNamesOn(env) && ownCodeCandidate(line, asks, absent)) {
+    const files = gitOut(repo, ["diff", "--name-only", "-z", "--no-renames", base, "--"]), code = files === null ? [] : files.split("\0").filter((f) => f && CODE_FILE_EXT.test(f) && !isTestFile(f));
+    const d = code.length ? gitOut(repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--", ...code]) : null;
+    if (d) { let own: string[] = []; try { own = ownCodeNames(line, asks, changedSymbols(d, (p) => readFileSync(join(repo, p), "utf8"))); } catch { own = []; } if (own.length) absent = absent.filter((n) => !own.includes(n)); } // a new array: the memo keeps the base-tree part
   }
   if (!absent.length) return { absent, inManifest: [], manifestAdded: 0 };
   const tracked = gitOut(repo, ["ls-files", "-z"]); if (tracked === null) return null;
@@ -781,7 +913,7 @@ export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBas
     const e = r?.lines[String(i + 1)], opt = optionalAsk(line) ? { optional: true as const } : {}, counted = e ? e.proved - (e.inert ?? 0) : 0;
     if (e && e.proved > 0 && e.failed === 0 && counted === 0) return { line, status: "unmet" as const, reason: `its only passing check${e.proved === 1 ? "" : "s"} read nothing of the product or the tree when ${e.proved === 1 ? "it" : "they"} ran (for example: ${maskOutbound(e.first_inert ?? "")}); make the request with loki_http or run the real command inside loki_cmd, so Loki sees it`.slice(0, 300), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && empty.has(i + 1)) return { line, status: "unmet" as const, reason: provesNothingReason(base!, i + 1), ...opt };
-    if (e && e.proved > 0 && e.failed === 0 && r?.facts) { const f = outsideFacts(r.facts.repo, r.facts.base, line), hold = f ? outsideHold({ line, ...f, http: e.http ?? 0 }) : null; if (hold) return { line, status: "unmet" as const, reason: hold.slice(0, 400), ...opt }; }
+    if (e && e.proved > 0 && e.failed === 0 && r?.facts) { const f = outsideFacts(r.facts.repo, r.facts.base, line, asks), hold = f ? outsideHold({ line, ...f, http: e.http ?? 0 }) : null; if (hold) return { line, status: "unmet" as const, reason: hold.slice(0, 400), ...opt }; }
     if (e && e.proved > 0 && e.failed === 0) return { line, status: "met" as const, evidence: `Loki's own run: ${counted} passing check${counted === 1 ? "" : "s"}; first: ${maskOutbound(e.first_counted ?? e.first_proved ?? "")}`.slice(0, 300), ...opt };
     return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 ? `a check failed in Loki's own run: ${maskOutbound(e.first_failed ?? "")}` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt };
   });

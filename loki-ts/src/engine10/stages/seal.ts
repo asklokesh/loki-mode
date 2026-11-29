@@ -768,6 +768,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal): Promi
     if (leanProved.length > 0) notProven.add(`${LEAN_PROVED_LEAD}${leanProved.join(", ")}`); // G3 (a): a disclosed note, never a hold
     for (const n of strs((o.implement?.review_state as { disclosed?: unknown } | undefined)?.disclosed)) notProven.add(n); // the reviewer notes the implement stage disclosed (a missing field adds nothing)
     const ownP = ownMemo ? await ownMemo : null; if (ownP && !ownP.ok && ownP.why && (!proof || proofCap)) notProven.add(`Loki ran the proof script without the change and it did not show the change: ${ownP.why} (disclosed, does not cap by itself: the missing proof holds the label)`);
+    if (ownP?.ok && ownP.hidden_start) notProven.add(`${ownP.hidden_start} of ${ownP.steps.length} steps of the own proof fail without the change only where something the change adds is missing (disclosed, does not cap)`); // HIDDEN-START (#742): observe only, the label never reads it
     if (pubGap.length > 0) notProven.add(`${UNEXERCISED_PUBLIC}: ${pubGap.join(", ")}`);
     if (specGap.length > 0) notProven.add(`${SPEC_SITE_UNCOVERED}: ${specGap.join(", ")}`);
     if (externalRun(o) && !(Array.isArray(o.wall?.files) && o.wall.files.length > 0)) notProven.add(EXTERNAL_NO_WALL); // FC-EXTERNAL-SEAL-WITHOUT-WALL-VERIFIED
@@ -809,7 +810,8 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal): Promi
     const body: Omit<Receipt, "receipt_sha256" | "verification"> = {
       schema: "loki.v10.receipt/1",
       ...(vLift.length > 0 ? { could_not_run: vLift } : {}),
-      ...(ownP ? { own_proof: ((m) => ({ ok: m.ok, steps: m.steps.slice(0, 20), seconds: ownP.seconds, checks_control: ownP.checks_control, checks_without: ownP.checks_without, ...(ownP.built ? { built: true as const } : {}), ...(m.why ? { why: m.why } : {}), ...(ownP.by_item ? { by_item: ownP.by_item } : {}), ...(m.without_checks?.length ? { without_checks: m.without_checks } : {}), ...(m.before?.length ? { before: m.before } : {}) }))(maskOwnProof(ownP)) } : {}), ...(sealSteps.some((s) => s.seconds >= 1 || s.reused) ? { seal_steps: sealSteps.filter((s) => s.seconds >= 1 || s.reused) } : {}), // OWN-PROOF: Loki's run of the proof script in a copy of the checkout without the change
+      ...(ownP ? { own_proof: ((m) => ({ ok: m.ok, steps: m.steps.slice(0, 20), seconds: ownP.seconds, checks_control: ownP.checks_control, checks_without: ownP.checks_without, ...(ownP.built ? { built: true as const } : {}), ...(m.why ? { why: m.why } : {}), ...(ownP.by_item ? { by_item: ownP.by_item } : {}), ...(m.without_checks?.length ? { without_checks: m.without_checks } : {}), ...(m.before?.length ? { before: m.before } : {}),
+        ...(ownP.hidden_start ? { hidden_start: ownP.hidden_start } : {}) /* HIDDEN-START (#742): a count only, observe; the step text it was read from is never on the receipt */ }))(maskOwnProof(ownP)) } : {}), ...(sealSteps.some((s) => s.seconds >= 1 || s.reused) ? { seal_steps: sealSteps.filter((s) => s.seconds >= 1 || s.reused) } : {}), // OWN-PROOF: Loki's run of the proof script in a copy of the checkout without the change
       run_id: ctx.runId,
       task: { source: source === "issue" ? "issue" : "text", sha256: str(o.intake?.task_sha256) ?? "" },
       repo: repo ?? "",

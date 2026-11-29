@@ -480,6 +480,17 @@
 # BS1. proof_rerun.ts issueRowBasis: drop the `added.some(non-test)` test (the BEFORE-STATUS cell reads before for line 4 and the helper leg); or rowBasis: drop the `!dependsOnAdded` test (the BEFORE-STATUS cell reads before for the file, directory and glob lines); or namesAddedPath: drop the directory or glob branch (lines 2 and 5 read before); or lineDependsOnAdded: ignore the item (the true before line reads plain).
 # BC1. seal.ts baseProofRunner: PROOF_RUN_ENV back to {} (the PROOF-NO-BYTECODE cell counts 1 or more .pyc files).
 # KD1. util/mutation_proof.ts proofTestSideOn: make it opt-out (the KNOB-DEFAULTS cell reads true in the fourth place).
+# FNP1. proof_rerun.ts stepKind: read the printed text after a function name as commands too (FN6 reads runner).
+# FNP2. proof_rerun.ts scriptFunctions: open a name defined twice (FN7 reads runner).
+# FNP3. proof_rerun.ts scriptFunctions: open the functions of a script that uses eval (FN8 reads runner).
+# FNP4. proof_rerun.ts functionKind: return "reader" for a body that only reads a file (FN2 reads reader).
+# FNP5. proof_rerun.ts shellRead: keep the text of a double-quoted string (FN5 reads runner).
+# FNP6. proof_rerun.ts stepKind: keep the first-word runner rule ahead of the function (FN4 reads runner).
+# FNP7. proof_rerun.ts scriptFunctions: read definitions inside here-documents (FN14 reads runner).
+# FNP8. proof_rerun.ts functionKind: drop the cycle guard and the depth limit (FN10 never returns: the bun cell fails).
+# FNP9. proof_rerun.ts scriptFunctions: open a body that cannot be read to its end (FN11 reads runner).
+# FNP10. proof_rerun.ts ownProofOf: let hidden_start change ok (`ok: steps.length > 0 && hidden === 0`; FN18 reads false first).
+# FNP11. proof_rerun.ts proofLines: count a MORE line as a result (FN19 reads 3 checks).
 
 ORIG_HOME="$HOME" # cargo's rustup proxy finds its toolchain under the real home; lib.sh swaps HOME for a throwaway one
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -1440,6 +1451,96 @@ const run = { exit: 0, seconds: 1, proved: 3, failed: 0, tail: "", script_chars:
 const st = ruleStatus(["fresh install works", "search works"], run);
 console.log([kinds.join(" "), st.map((s) => s.status[0]).join(""), String(st[0].reason).split(" (for example")[0], st[1].evidence].join(" | "));' 2>&1)"
 [ "$IKO" = "inert inert inert http runner other other reader reader other | um | its only passing check read nothing of the product or the tree when it ran | Loki's own run: 1 passing check; first: search | status 200 | {}" ] && ok "INERT-CHECK: builtins with fixed inputs are not counted; a line with nothing else reads unmet and says why" || bad "INERT-CHECK gave: $IKO"
+
+# FN-STEPS (#714, proof_rerun.ts scriptFunctions, functionKind, stepKind, proofChecks, ownProofOf; LOKI_E10_FN_STEPS, default on): a loki_cmd step whose command is a
+# function of the kept proof script is judged by the commands in the function's body, with the rules a direct step gets; the words after the function name are
+# arguments and never commands. FN1 to FN14 and FN21 are the plants of plan-11.198.0 section 6 (B1 to B15); FN15 reads the stored smoke script of #714
+# (tests/min/fixtures/fn-steps-smoke); FN16 is the INERT-CHECK reading of plan_uses_gin with a script that does not define it; FN17 and FN20 run that script for real
+# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18 and FN19 pin HIDDEN-START (#742): the own proof counts
+# hidden start failures without changing ok, and a MORE line never counts as a result.
+FNS="$T/fn-steps"; mkdir -p "$FNS"
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    cp -R "$ROOT/tests/min/fixtures/fn-steps-smoke/base" "$FNS/repo"; git -C "$FNS/repo" init -q; git -C "$FNS/repo" add -A
+    git -C "$FNS/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m base; git -C "$FNS/repo" apply "$ROOT/tests/min/fixtures/fn-steps-smoke/change.patch"
+    for d in run run-off; do mkdir -p "$FNS/$d"; cp "$ROOT/tests/min/fixtures/fn-steps-smoke/loki-proof.sh" "$FNS/$d/loki-proof.sh"; done
+fi
+cat > "$T/fn-steps.ts" <<'FNTS'
+const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), fs = await import("node:fs"), cp = await import("node:child_process");
+const r: Record<string, unknown> = {}, line = (cmd: string): string => "x | exit 0 | cmd: " + cmd.replace(/\|/g, "%7C") + " | ";
+const K = (script: string, cmd: string, repo?: string): string => m.stepKind(line(cmd), repo, m.scriptFunctions(script));
+r.fn1 = K('t() { npm test >"$WORK/l" 2>&1; }\n', "t");
+r.fn2 = K('c() { [ "$(grep -c median "$REPO/test/a.test.js")" -ge 2 ]; }\n', "c");
+r.fn3 = K('ok() { [ "$1" = 201 ]; }\n', "ok 201");
+r.fn4 = [K("npm() { true; }\n", "npm test"), m.stepKind(line("npm test"))];
+r.fn5 = K('say() { echo "then run npm test; node x.js"; psql -c \'select node from t; make it\'; }\n', "say");
+r.fn6 = K('show() { echo "$@"; }\n', "show ; npm test");
+r.fn7 = K("t() { npm test; }\nt() { true; }\n", "t");
+r.fn8 = K('t() { npm test; }\nboth() { eval "$1"; }\n', "t");
+r.fn9 = K('vt() { (cd "$1" && npx vitest run "$2"); }\npass() { vt "$REPO/backend" "$1"; }\n', "pass a.test.ts");
+r.fn10 = K("r() { r; }\n", "r");
+r.fn11 = K("t() { npm test; echo 'x\n", "t");
+r.fn12 = K("t() { npm test; }\n", "curl -s http://x");
+r.fn13 = K('o() { local out; out="$(node src/cli.js "$@")" || return 1; [ "$out" = 2 ]; }\n', "o");
+r.fn14 = K("cat > x.sh <<'EOS'\nt() { npm test; }\nEOS\n", "t");
+r.fn21 = K('j() { curl -s -o "$WORK/r.json" "$API/x"; python3 -I "$WORK/check.py" "$WORK/r.json"; }\n', "j");
+const smoke = fs.readFileSync(process.env.ROOT + "/tests/min/fixtures/fn-steps-smoke/loki-proof.sh", "utf8"), sf = m.scriptFunctions(smoke);
+r.fn15 = ["js_check  import assert from \"node:assert/strict\";", "js_check  import assert", "js_check  import assert", "cli_out 2 median 3 1 2", "cli_out 2.5 median 4 1 3 2", "run_tests", "tests_cover", "mutant_fails"].map((c) => m.stepKind(line(c), undefined, sf));
+r.fn15fns = [...sf.keys()].sort();
+r.fn16 = K("other() { npm test; }\n", "plan_uses_gin");
+r.fn22 = m.proofChecks("LOKI-PROOF tk PROVED 1: x | exit 0 | cmd: t a.test.js | ok\n", "tk", "/", m.scriptFunctions('t() { npx vitest run "tests/unit/a.test.ts"; }\n')).map((c) => [c.kind, c.real, /tests\/unit\/a\.test\.ts/.test(c.cmd ?? "")]);
+const ok = (what: string) => ({ item: "1", what, ok: true, real: true as const, cmd: "node x", kind: "runner" as const });
+const bad = (what: string, printed: string, more?: string) => ({ item: "1", what, ok: false, exit: 1, out: "node x | " + printed, printed, ...(more ? { more } : {}) });
+const h18 = [ok("a"), ok("b")], w18 = [bad("a", "at file:///x/[eval1]:4:14  Node.js v26.5.0", "file:///x/[eval1]:4 TypeError: median is not a function at file:///x/[eval1]:4:14  Node.js v26.5.0"), bad("b", "1 failing", "AssertionError: 1 != 2  1 failing")];
+const p18 = m.ownProofOf(h18, h18, w18, false, 1, true), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true);
+r.fn18 = [p18.ok, p18.steps.length, p18.hidden_start ?? 0, q18.ok, q18.steps.length, q18.hidden_start ?? 0];
+const L = ["LOKI-PROOF tk PROVED 1: a | exit 0 | cmd: node x | ok", "LOKI-PROOF tk FAILED 2: b | exit 1 | cmd: node y | boom"], withMore = [...L, "LOKI-PROOF tk MORE 2: TypeError: y is not a function boom", "LOKI-PROOF tk MORE 1: stray"].join("\n") + "\n";
+const n19 = (t: Record<string, { proved: number; failed: number }>) => JSON.stringify(Object.entries(t).map(([k, v]) => [k, v.proved, v.failed]));
+const c19 = m.proofChecks(withMore, "tk", undefined, undefined, { more: true });
+r.fn19 = [n19(m.tallyProof(withMore, "tk")) === n19(m.tallyProof(L.join("\n") + "\n", "tk")), m.proofChecks(withMore, "tk").length, c19.length, c19[0]!.more ?? "", c19[1]!.more ?? "", m.proofChecks(withMore, "tk")[1]!.more ?? ""];
+r.knob = [m.fnStepsOn({}), m.fnStepsOn({ LOKI_E10_FN_STEPS: "0" }), m.ownCodeNamesOn({}), m.ownCodeNamesOn({ LOKI_E10_OWN_CODE_NAMES: "0" })];
+const F = process.env.FNS!;
+if (fs.existsSync(F + "/repo")) {
+  const env = { ...process.env, LOKI_CONTROL: "0" }, base = cp.execFileSync("git", ["-C", F + "/repo", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const head = await m.rerunProof(F + "/repo", F + "/run", undefined, env), off = await m.rerunProof(F + "/repo", F + "/run-off", undefined, { ...env, LOKI_E10_FN_STEPS: "0" });
+  r.fn17 = off ? [off.proved, off.checks!.map((c) => c.kind).join(",")] : null;
+  r.fn20head = head ? [head.exit, head.proved, head.failed, head.checks!.filter((c) => c.real).length] : null;
+  const own = head ? await m.proofWithoutChange(F + "/repo", F + "/run", base, head, [{ path: "src/cli.js", added: false }, { path: "src/stats.js", added: false }], [], undefined, env, { readersCount: false }) : null;
+  r.fn20 = own ? [own.ok, own.steps.length, own.hidden_start ?? 0, (own.without_checks ?? []).map((w) => w.outcome).join(",")] : null;
+  r.fn20leak = fs.readFileSync(F + "/run/proof-rerun.json", "utf8").includes(" MORE ");
+}
+console.log(JSON.stringify(r));
+FNTS
+FNO="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" FNS="$FNS" bun --no-env-file --config=/dev/null "$T/fn-steps.ts" 2>&1)"
+echo "    $FNO"
+FNC() { python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1]); sys.exit(0 if o.get(sys.argv[2]) == json.loads(sys.argv[3]) else 1)' "$FNO" "$1" "$2" 2>/dev/null; }
+FNC fn1 '"runner"' && ok "FN1 a function that runs the repository's runner is counted (runner)" || bad "FN1: $FNO"
+FNC fn2 '"other"' && ok "FN2 a function that only greps a file is not counted (other, never reader)" || bad "FN2: $FNO"
+FNC fn3 '"other"' && ok "FN3 a function that only tests fixed values is not counted" || bad "FN3: $FNO"
+FNC fn4 '["other", "runner"]' && ok "FN4 a function named like a runner whose body runs nothing is not counted (npm() { true; }); the direct npm test still reads runner" || bad "FN4: $FNO"
+FNC fn5 '"other"' && ok "FN5 a runner word only inside quoted text of the body is not read as a command" || bad "FN5: $FNO"
+FNC fn6 '"other"' && ok "FN6 the words after the function name are arguments, never commands (show ; npm test)" || bad "FN6: $FNO"
+FNC fn7 '"other"' && ok "FN7 a name defined twice is not opened" || bad "FN7: $FNO"
+FNC fn8 '"other"' && ok "FN8 nothing is opened in a script that uses eval" || bad "FN8: $FNO"
+FNC fn9 '"runner"' && ok "FN9 a function that runs a second function of the script that runs the runner is counted" || bad "FN9: $FNO"
+FNC fn10 '"other"' && ok "FN10 a function that calls itself ends (no cycle) and is not counted" || bad "FN10: $FNO"
+FNC fn11 '"other"' && ok "FN11 a body Loki cannot read to its end (an open quote) is not opened" || bad "FN11: $FNO"
+FNC fn12 '"other"' && ok "FN12 a first word that is no function of the script keeps today's reading" || bad "FN12: $FNO"
+FNC fn13 '"runner"' && ok "FN13 a runner inside a command substitution in a double-quoted string is a command of the body" || bad "FN13: $FNO"
+FNC fn14 '"other"' && ok "FN14 a definition inside a here-document handed to another program is not a function of the script" || bad "FN14: $FNO"
+FNC fn15 '["runner", "runner", "runner", "runner", "runner", "runner", "other", "runner"]' && FNC fn15fns '["cli_out", "js_check", "mutant_fails", "run_tests", "tests_cover"]' && ok "FN15 the stored smoke script of #714: its 5 functions are read and 7 of its 8 steps count; tests_cover (a grep) does not" || bad "FN15: $FNO"
+FNC fn16 '"other"' && ok "FN16 plan_uses_gin, not a function of the script, stays other as in INERT-CHECK" || bad "FN16: $FNO"
+FNC fn21 '"runner"' && ok "FN21 pinned, inherited from direct steps: a function whose only counted word is an interpreter running a script of the proof's own work directory reads runner" || bad "FN21: $FNO"
+FNC fn22 '[["runner", true, true]]' && ok "FN22 a counted function step records the function's body with its command, so a path only the body names is seen" || bad "FN22: $FNO"
+FNC fn18 '[true, 2, 1, true, 2, 0]' && ok "FN18 HIDDEN-START: a counted step whose wider output names a missing symbol is counted in hidden_start (1) and ok and the steps are unchanged" || bad "FN18: $FNO"
+FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked" || bad "FN19: $FNO"
+if [ -d "$FNS/repo" ]; then
+    FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
+    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, 2, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
+        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; hidden_start 2 (the js_check steps; run_tests prints only the last 8 lines of npm test, below its SyntaxError, so the 40-line text cannot see it); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
+else
+    echo "  SKIP: FN17 and FN20 (node or npm is not installed)"
+fi
 
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
@@ -2544,10 +2645,10 @@ unset LOKI_E10_PROOF_TEST_SIDE
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # KNOB-DEFAULTS (R2-4): three label rules are on unless set to 0; PROOF-TEST-SIDE is on only when set to 1.
 KD="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const py = await import("./src/util/python.ts"), cr = await import("./src/util/check_result.ts"), mp = await import("./src/util/mutation_proof.ts");
-const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn, cr.relevancePerCaseOn, cr.proofBareErrorOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE", "LOKI_E10_RELEVANCE_PER_CASE", "LOKI_E10_PROOF_BARE_ERROR"];
+const py = await import("./src/util/python.ts"), cr = await import("./src/util/check_result.ts"), mp = await import("./src/util/mutation_proof.ts"), prr = await import("./src/engine10/proof_rerun.ts");
+const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn, cr.relevancePerCaseOn, cr.proofBareErrorOn, prr.fnStepsOn, prr.ownCodeNamesOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE", "LOKI_E10_RELEVANCE_PER_CASE", "LOKI_E10_PROOF_BARE_ERROR", "LOKI_E10_FN_STEPS", "LOKI_E10_OWN_CODE_NAMES"];
 console.log([f.map((g) => g({})).join(","), f.map((g, i) => g({ [k[i]]: "0" })).join(","), f.map((g, i) => g({ [k[i]]: "1" })).join(",")].join(" "));' 2>&1)"
-[ "$KD" = "true,true,true,false,true,true,true false,false,false,false,false,false,false true,true,true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH, PROOF-PER-CASE, RELEVANCE-PER-CASE and PROOF-BARE-ERROR default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
+[ "$KD" = "true,true,true,false,true,true,true,true,true false,false,false,false,false,false,false,false,false true,true,true,true,true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH, PROOF-PER-CASE, RELEVANCE-PER-CASE, PROOF-BARE-ERROR, FN-STEPS and OWN-CODE-NAMES default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
 # PROOF-REACH (LOKI_E10_PROOF_REACH, default on, =0 opts out; real pytest, Wall off): the change's own base-red, head-green test also counts as its proof when it reaches a changed
 # symbol through the changed module, not only when it names one (hc2 async-timeout: the test calls the unchanged timeout(), which builds the changed Timeout class). box.make()
 # builds a Box whose value() returns _scale(); the change fixes _scale. .gitattributes picks git's python hunk header, so the changed symbol is the method _scale, not the class:
