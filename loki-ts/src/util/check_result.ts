@@ -2155,13 +2155,14 @@ export function baseAssertFrames(runner: string, output: string, relPath: string
 }
 const CASE_CHAIN = new Set(["only", "skip", "todo", "each", "for", "concurrent", "sequential", "fails", "runIf", "skipIf"]); // test.extend is NOT a case: it returns a test function
 interface CaseSpan { start: number; end: number; l0: number; l1: number }
-const lineAt = (src: string, off: number): number => { let l = 1; for (let k = 0; k < off; k++) if (src[k] === "\n") l++; return l; };
 const bracketsBalance = (m: string): boolean => { let d = 0; for (const ch of m) { if (ch === "(" || ch === "[" || ch === "{") d++; else if (ch === ")" || ch === "]" || ch === "}") { d--; if (d < 0) return false; } } return d === 0; };
-/** The recognized test cases of a JS/TS source (outermost it/test calls, member chain from CASE_CHAIN only), on the offset-preserving masked source; null when the source does not split cleanly. */
-function caseSpans(path: string, src: string): CaseSpan[] | null {
-  if (langOf(path) !== "ts") return null;
-  const m = maskCode(src, "ts"), spans: CaseSpan[] = [], re = /(?<![\w$.])(?:it|test)\b((?:\s*\.\s*[A-Za-z]+)*)\s*(?=[(`])/g;
+/** The recognized test cases of a JS/TS source (outermost it/test calls, member chain from CASE_CHAIN only), on the offset-preserving masked source `m`; null when the source does not split cleanly.
+ *  #736: line numbers come from one index of the source's newline offsets (a binary search per case), not a rescan of the source from offset 0 per case. */
+function caseSpans(src: string, m: string): CaseSpan[] | null {
+  const spans: CaseSpan[] = [], re = /(?<![\w$.])(?:it|test)\b((?:\s*\.\s*[A-Za-z]+)*)\s*(?=[(`])/g;
   if (!bracketsBalance(m)) return null; // the masker does not know regex literals, so one holding a quote or a bracket lands here
+  const nl: number[] = []; for (let k = src.indexOf("\n"); k >= 0; k = src.indexOf("\n", k + 1)) nl.push(k);
+  const lineOf = (off: number): number => { let lo = 0, hi = nl.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (nl[mid]! < off) lo = mid + 1; else hi = mid; } return lo + 1; };
   for (let x = re.exec(m); x; x = re.exec(m)) {
     if (!(x[1] ?? "").split(".").map((s) => s.trim()).filter(Boolean).every((c) => CASE_CHAIN.has(c))) continue;
     let i = x.index + x[0].length, calls = 0;
@@ -2173,16 +2174,35 @@ function caseSpans(path: string, src: string): CaseSpan[] | null {
       if (j >= m.length) return null; i = j + 1; calls++;
     }
     if (calls === 0 || (spans.length > 0 && x.index < spans[spans.length - 1]!.end)) continue;
-    spans.push({ start: x.index, end: i, l0: lineAt(src, x.index), l1: lineAt(src, i - 1) }); re.lastIndex = i;
+    spans.push({ start: x.index, end: i, l0: lineOf(x.index), l1: lineOf(i - 1) }); re.lastIndex = i;
   }
   return spans;
 }
+/** #736 ONE PREPARATION PER FILE: the masked source, its lines, the source lines and the recognized cases, computed once per file and read by every failing block (before, each block masked and split the
+ *  whole file again: about 7x per doubling, 10 s at 400 failing cases). null: not JS/TS, or the source does not split cleanly. */
+interface CasePrep { src: string; masked: string; maskedLines: string[]; srcLines: string[]; spans: CaseSpan[] }
+function casePrep(path: string, src: string): CasePrep | null {
+  if (langOf(path) !== "ts") return null;
+  const masked = maskCode(src, "ts"), spans = caseSpans(src, masked); if (!spans) return null;
+  return { src, masked, maskedLines: masked.split("\n"), srcLines: src.split("\n"), spans };
+}
+/** The first span whose last line is at or after `l` (spans are in source order and do not overlap, so l0 and l1 both only grow); the spans holding `l` start there. */
+const firstFrom = (spans: readonly CaseSpan[], l: number): number => { let lo = 0, hi = spans.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid]!.l1 < l) lo = mid + 1; else hi = mid; } return lo; };
+/** The indexes (ascending) of the recognized cases that hold one of `lines`. */
+function ownCases(p: CasePrep, lines: readonly number[]): number[] {
+  const own = new Set<number>();
+  for (const l of lines) for (let k = firstFrom(p.spans, l); k < p.spans.length && p.spans[k]!.l0 <= l; k++) own.add(k);
+  return [...own].sort((a, b) => a - b);
+}
+/** Each span's text with every character but a newline blanked, in one pass over the spans (in source order). */
+const blankSpans = (s: string, spans: readonly CaseSpan[]): string => { const parts: string[] = []; let k = 0; for (const x of spans) { parts.push(s.slice(k, x.start), s.slice(x.start, x.end).replace(/[^\n]/g, " ")); k = x.end; } parts.push(s.slice(k)); return parts.join(""); };
 const QSTR = `(?:"[^"\\n]*"|'[^'\\n]*')`;
 const IMPORT_DECL = new RegExp(`^[ \\t]*import\\b(?:\\s+type\\b)?\\s*(?:[\\w$*{},\\s]+?\\bfrom\\s*)?${QSTR}[ \\t]*;?`, "gm");
 const REQUIRE_DECL = new RegExp(`^[ \\t]*(?:export\\s+)?(?:const|let|var)\\s+(?:\\{[^}=]*\\}|[\\w$]+)\\s*=\\s*(?:await\\s+)?(?:require|import)\\s*\\(\\s*${QSTR}\\s*\\)[ \\t]*;?`, "gm");
-/** Every import declaration (and every `const x = require("m")` / `await import("m")` declaration) reduced to its module string, so a binding name is not a mention; an aliased binding contributes its original name when the rest of the text uses the alias. */
-function reduceImports(src: string): string {
-  const m = maskCode(src, "ts"), cuts: [number, number][] = [], alias: [string, string][] = [];
+/** Every import declaration (and every `const x = require("m")` / `await import("m")` declaration) reduced to its module string, so a binding name is not a mention; an aliased binding contributes its original name when the rest of the text uses the alias.
+ *  `m` is the masked text of `src`: the caller passes the file's one mask with the same cases blanked (masking and blanking commute on whole cases; unit cell T16), so the file is masked once. */
+function reduceImports(src: string, m: string): string {
+  const cuts: [number, number][] = [], alias: [string, string][] = [];
   for (const re of [IMPORT_DECL, REQUIRE_DECL]) {
     re.lastIndex = 0;
     for (let x = re.exec(m); x; x = re.exec(m)) {
@@ -2205,28 +2225,36 @@ function statementRange(masked: string[], line: number, lo: number, hi: number):
   }
   return "";
 }
+/** The case text for a set of own cases: the file with every OTHER recognized case blanked and its imports reduced. */
+function fullText(p: CasePrep, own: readonly number[]): string {
+  const ownSet = new Set(own), others = p.spans.filter((_, k) => !ownSet.has(k));
+  return reduceImports(blankSpans(p.src, others), blankSpans(p.masked, others));
+}
+/** The failing statements: the smallest balanced whole-line run around each frame line inside the first own case that holds it. */
+function stmtText(p: CasePrep, lines: readonly number[]): string {
+  return lines.flatMap((l) => { const k = firstFrom(p.spans, l), o = p.spans[k]; if (!o || o.l0 > l) return []; const r = statementRange(p.maskedLines, l, o.l0, o.l1); if (r === "") return []; const [a, b] = r.split("-").map(Number) as [number, number]; return [p.srcLines.slice(a - 1, b).join("\n")]; }).join("\n");
+}
 /** The text a failing case runs against: the file with every OTHER recognized case blanked and every import reduced to its module string (hooks, helpers and module-level code stay), and the failing statements (full = text, stmt = the smallest balanced whole-line run around each frame line inside its own case). null: not JS/TS, the source does not split cleanly, or no recognized case holds one of `lines`. */
 export function caseText(path: string, src: string, lines: readonly number[]): { full: string; stmt: string } | null {
-  const spans = caseSpans(path, src); if (!spans) return null;
-  const own = spans.filter((s) => lines.some((l) => l >= s.l0 && l <= s.l1)); if (own.length === 0) return null;
-  const ml = maskCode(src, "ts").split("\n"), sl = src.split("\n");
-  const stmt = lines.flatMap((l) => { const o = own.find((s) => l >= s.l0 && l <= s.l1); if (!o) return []; const r = statementRange(ml, l, o.l0, o.l1); if (r === "") return []; const [a, b] = r.split("-").map(Number) as [number, number]; return [sl.slice(a - 1, b).join("\n")]; }).join("\n");
-  let kept = src; for (const s of spans.filter((x) => !own.includes(x)).sort((p, q) => q.start - p.start)) kept = kept.slice(0, s.start) + kept.slice(s.start, s.end).replace(/[^\n]/g, " ") + kept.slice(s.end);
-  return { full: reduceImports(kept), stmt };
+  const p = casePrep(path, src); if (!p) return null;
+  const own = ownCases(p, lines); if (own.length === 0) return null;
+  return { full: fullText(p, own), stmt: stmtText(p, lines) };
 }
 export type RelevanceMode = "off" | "file" | "case";
 /** Whether a base-red, head-green test file still counts as the fail-then-pass proof (pure; seal.ts failThenPass, the unit cells). `rel` is today's whole-file test (symbolGap or reach) and runs first, so this can only remove a
  *  file. `frames` (baseAssertFrames, via the base runner) places each base assertion failure in a case; `invented` is the changed symbols the base lacks and the task does not name. A file is removed only when every such case is
- *  irrelevant: its case text fails `rel` and its failing statement names an invented symbol. Anything unreadable keeps the file (mode "file"). */
+ *  irrelevant: its case text fails `rel` and its failing statement names an invented symbol. Anything unreadable keeps the file (mode "file").
+ *  #736: the file is prepared once, and the case text and `rel` run once per distinct set of own cases (blocks in one case share both); per block only its failing statement is read. Same answers. */
 export function proofRelevance(path: string, src: string, frames: number[][] | null | undefined, rel: (t: string) => boolean, invented: readonly string[], env: NodeJS.ProcessEnv = process.env): { counts: boolean; whole: boolean; mode: RelevanceMode; blocks: number; irrelevant: number } {
   const whole = rel(src);
   if (!whole) return { counts: false, whole, mode: "file", blocks: 0, irrelevant: 0 };
   if (!relevancePerCaseOn(env)) return { counts: true, whole, mode: "off", blocks: 0, irrelevant: 0 };
   if (!frames || frames.length === 0) return { counts: true, whole, mode: "file", blocks: 0, irrelevant: 0 };
-  const texts = frames.map((l) => caseText(path, src, l));
-  if (texts.some((x) => x === null)) return { counts: true, whole, mode: "file", blocks: 0, irrelevant: 0 };
-  const irrelevant = texts.filter((x) => { if (rel(x!.full)) return false; const ids = identifierSet(x!.stmt); return invented.some((s) => ids.has(s)); }).length;
-  return { counts: irrelevant < texts.length, whole, mode: "case", blocks: texts.length, irrelevant };
+  const p = casePrep(path, src), owns = p ? frames.map((l) => ownCases(p, l)) : [];
+  if (!p || owns.some((o) => o.length === 0)) return { counts: true, whole, mode: "file", blocks: 0, irrelevant: 0 };
+  const relOf = new Map<string, boolean>();
+  const irrelevant = frames.filter((l, k) => { const key = owns[k]!.join(","); let r = relOf.get(key); if (r === undefined) { r = rel(fullText(p, owns[k]!)); relOf.set(key, r); } if (r) return false; const ids = identifierSet(stmtText(p, l)); return invented.some((s) => ids.has(s)); }).length;
+  return { counts: irrelevant < frames.length, whole, mode: "case", blocks: frames.length, irrelevant };
 }
 export const relevantProof = (...a: Parameters<typeof proofRelevance>): boolean => proofRelevance(...a).counts;
 export const vitestCasesRedByAssertion = (text: string): boolean => { const c = vitestCaseClasses(text); return c !== null && casesRedByAssertion(c); };
