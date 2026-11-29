@@ -2878,20 +2878,20 @@ idx = lambda t: next((i for i, e in enumerate(ev) if e["type"] == t), -1)
 re1 = next((e["data"] for e in ev if e["type"] == "review.early"), {})
 t = [l.split() for l in open(tl)] if os.path.exists(tl) else []
 first = lambda who, what: next((int(x[2]) for x in t if x[0] == who and x[1] == what), None)
-rs, pe = first("reviewer", "start"), first("prover", "end")
+rs, pe, re_, ps = first("reviewer", "start"), first("prover", "end"), first("reviewer", "end"), first("prover", "start")
 ids = [str(i) for i in impl.get("iteration_ids") or []]
 vs = [e["data"] for e in ev if e["type"] == "verify.steps"]
 vsum = round(sum(s["seconds"] for s in vs[0]["steps"]), 1) if vs else None
 vdur = next((e["data"].get("duration_s") for e in ev if e["type"] == "stage.completed" and e.get("stage") == "verify"), None)
 rv = {k: v for k, v in r.items() if "review" in k and k not in ("cost", "cost_preview")} # cost_preview holds the wall time
 print(" ".join([str(r.get("verdict")), "beside=" + str(re1.get("beside", "none")).lower(), "order=" + ("rerun-first" if -1 < idx("proof.rerun") < idx("review.early") else "review-first"),
-    "overlap=" + ("none" if rs is None or pe is None else "beside" if rs < pe else "after"), "nrev=" + str(sum(1 for x in t if x[0] == "reviewer" and x[1] == "start")),
+    "overlap=" + ("none" if None in (rs, pe, re_, ps) else "beside" if rs < pe and re_ > ps else "after" if rs >= pe else "before"), "nrev=" + str(sum(1 for x in t if x[0] == "reviewer" and x[1] == "start")),
     "discarded=" + str(impl.get("review_discarded", 0)), "early_ids=" + ",".join(sorted(i.split("-xreview-")[1] for i in ids if "-xreview-" in i)),
     "vsteps=" + str(len(vs)), "vsum=" + ("none" if vsum is None or vdur is None else "ok" if abs(vsum - vdur) <= 2 else "off:%s/%s" % (vsum, vdur)),
     "vdata=" + ("yes" if ver.get("verify_steps") else "no"), "review_block=" + hashlib.sha256(json.dumps(rv, sort_keys=True).encode()).hexdigest()[:10]]))
 TWSPY
 }
-# Leg 14, default: the reviewer starts before the prover ends, one early read, review.early after proof.rerun round 1 with beside true, one cost id; the label and
+# Leg 14, default: the first reviewer call overlaps the prover (it starts before the prover ends and ends after the prover starts), one early read, review.early after proof.rerun round 1 with beside true, one cost id; the label and
 # the receipt's review fields equal the knob-off run's (leg 15). Leg 18 rides on it: one verify.steps event whose laps sum to verify's duration_s.
 tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$TWD/cfg/timing"
 tw_engine beside LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWS14="$(tw_speed)"; TWF14="$(tw_facts)"
