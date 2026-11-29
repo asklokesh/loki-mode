@@ -253,8 +253,9 @@ function mergeText(m: HandoffInput["merge"]): string {
   return `waiting at: ${clip(m.outcome.startsWith("blocked:") ? m.outcome.slice(8) : m.gate || "human review", 40)}${c}`;
 }
 /** The exact accept and reject commands for the surface this run produced. */
-export function decisionCommands(i: Pick<HandoffInput, "prUrl" | "branch" | "baseSha" | "outcome">): { accept: string; reject: string } {
-  if (i.prUrl) return { accept: `gh pr ready ${i.prUrl} && gh pr merge ${i.prUrl} --squash`, reject: `gh pr close ${i.prUrl}` };
+export function decisionCommands(i: Pick<HandoffInput, "prUrl" | "branch" | "baseSha" | "outcome">): { accept: string; reject: string; follow?: string } {
+  const gh = i.prUrl ? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)\/?$/.exec(i.prUrl) : null; // FOLLOW: the one-PR watch, for a github.com pull request only
+  if (i.prUrl) return { accept: `gh pr ready ${i.prUrl} && gh pr merge ${i.prUrl} --squash`, reject: `gh pr close ${i.prUrl}`, ...(gh ? { follow: `loki address ${gh[1]}#${gh[2]} --watch --post` } : {}) };
   if (i.branch) return { accept: `git merge --no-ff ${i.branch}`, reject: `git branch -D ${i.branch}` };
   return { accept: "loki diff (review), then commit what you keep", reject: "loki undo" };
 }
@@ -291,7 +292,7 @@ export function renderHandoff(i: HandoffInput): string {
     L.push("Only a run stopped after its receipt was sealed (publish phase) resumes, with loki resume or loki start --resume: it reuses that receipt and reruns only the PR step.");
   }
   if (i.filesChanged === 0 && !i.prUrl) L.push("", "## Decide", "Nothing to accept: the run committed no change.", ...(i.branch ? [`Cleanup: git branch -D ${i.branch}`] : [])); // FC-EMPTY-RUN-BRANCH-LEFT-CHECKED-OUT: the branch line shows only while the empty branch still exists
-  else L.push("", "## Decide", `Accept: ${d.accept}`, `Reject: ${d.reject}`);
+  else L.push("", "## Decide", `Accept: ${d.accept}`, `Reject: ${d.reject}`, ...(d.follow ? [`Follow up (fixes red checks, review comments and conflicts until merged): ${d.follow}`] : []));
   if (i.prUrl) L.push(`Merge: ${mergeText(i.merge)}`);
   return `${L.join("\n")}\n`;
 }
