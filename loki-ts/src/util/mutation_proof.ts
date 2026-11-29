@@ -14,7 +14,7 @@ export interface MutationProof { outcome: MutationOutcome; line: string; failed?
 export interface ProofBefore { file: string; lines: string[]; } // failed: the files whose run failed on the base (serially confirmed), for a caller that must know WHICH test discriminates
 export interface MutationTest { runner: string; path: string; }
 export interface MutationRunner { lastFailLines?: Record<string, string[]>; lastAssertFrames?: Record<string, number[][] | null>; run(dir: string, files: MutationTest[]): { pass: number; fail: number; not_run?: number; assertFail?: number }; withEnv?(env: Record<string, string>): MutationRunner; /* BASE-SEES-HEAD: the same runner with extra env (editableBaseEnv) */ runEach?(dir: string, files: MutationTest[], jobs: number, corroborate: boolean, remaining?: () => number): Promise<({ pass: number; fail: number; not_run?: number } | undefined)[]>; } // runEach: same per-file result, a few files at once
-const envJobs = (raw: string | undefined): number => { const n = Number.parseInt(raw ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; }; // LOKI_MUTATION_PROOF_JOBS: default 1 = serial (as LOKI_E10_BASE_JOBS / LOKI_E10_VERIFY_JOBS). Opt-in >1 is faster but can give a false "yes" on a Wall test with side effects outside the worktree.
+const envJobs = (raw: string | undefined): number => { const n = Number.parseInt(raw ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; }; // LOKI_MUTATION_PROOF_JOBS: default 1 = serial (as LOKI_E10_BASE_JOBS / LOKI_E10_VERIFY_JOBS). Opt-in >1 is faster but can give a false "yes" on a Wall test with side effects outside the worktree. Above 1 the files run at once and every file that failed there is run again alone (#737), so the proof list matches the serial run's.
 export interface MutationInput {
   repoDir: string; baseSha: string; runDir: string;
   wallFiles: { path: string }[]; // sealed Wall files as recorded by wall.ts (absolute or repo-relative)
@@ -172,9 +172,12 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
     const rs = par ? await first.runEach!(wt, active, jobs, false, remaining) : active.map((t) => (remaining() <= 0 ? null : runOne(t)));
     if (rs.some((r) => !r)) return np("timeout");
     if (par && remaining() <= 0) return np("timeout"); // concurrent path: a passed deadline is a timeout before any verdict
-    // A concurrent fail is not authoritative (children share the temp worktree): it counts only if it reproduces serially.
-    let sure = rs.length; // results at index >= sure are concurrent and not confirmed
-    if (par) for (let k = 0; k < rs.length; k++) if (rs[k]!.fail > 0) { if (remaining() <= 0) return np("timeout"); if (!reset()) return np("could not reset the base worktree"); rs[k] = runOne(active[k]!); if (rs[k]!.fail > 0) { sure = k + 1; break; } }
+    // A concurrent fail is not authoritative (children share the temp worktree): it counts only if it reproduces serially. #737: EVERY concurrent failure is
+    // confirmed, so the proof list (failed, before, cases) is the serial path's list whatever LOKI_MUTATION_PROOF_JOBS is; stopping at the first confirmed
+    // file left one file where the serial path left three, and seal.ts's relevance filter could then drop that one (a false hold behind the opt-in knob).
+    // When the deadline passes or the reset fails after at least one failure is confirmed, confirming stops there and what is confirmed is kept.
+    let sure = rs.length, confirmed = 0; // results at index >= sure are concurrent and not confirmed
+    if (par) for (let k = 0; k < rs.length; k++) if (rs[k]!.fail > 0) { if (remaining() <= 0) { if (confirmed > 0) { sure = k; break; } return np("timeout"); } if (!reset()) { if (confirmed > 0) { sure = k; break; } return np("could not reset the base worktree"); } rs[k] = runOne(active[k]!); if (rs[k]!.fail > 0) confirmed++; }
     for (const r of rs) { pass += r!.pass; fail += r!.fail; notRun += r!.not_run ?? 0; }
     if (remaining() <= 0 && fail === 0) return np("timeout");
     const failed = active.filter((_, k) => k < sure && rs[k]!.fail > 0 && (!i.requireAssertion || ((rs[k] as { assertFail?: number }).assertFail ?? 0) > 0)).map((t) => t.path);

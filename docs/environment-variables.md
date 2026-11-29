@@ -243,6 +243,7 @@ with no gain in pass rate. Set each to `1` to turn it on.
 | `LOKI_PR_LESSONS_APPROVAL` | on | A lesson learned from a merged PR is proposed and runs do not read it until it is approved: `loki lessons approve <id>`, or the base commit's AGENTS.md (or another guide) carrying its `loki-lesson:<id>` marker or `.loki-checklist.json` carrying its id. `loki lessons apply <id>` writes the proposed edit for you to commit; Loki never commits or posts it. Lessons stored before are read as before. `0` turns approval off. |
 | `LOKI_WORKED_EXAMPLE` | off | Adds an earlier VERIFIED run as a short worked example to the implement brief, only when the new task is a near-duplicate of it. |
 | `LOKI_E10_ALREADY_DONE_CHECK` | off | Runs the separate already-done confirmation on a direct task too. Issue tasks always get it; on a direct task the implement session reports already-done itself. |
+| `LOKI_MUTATION_PROOF_JOBS` | `1` (serial) | How many test files the fail-then-pass proof runs at once on the base commit (1 to 8). Above 1 the files run together and every file that failed there is run again alone, so the list of files that prove the change is the same as in a serial run; the cost is one extra run per failing file. |
 
 ### Verification depth (risk tier)
 
