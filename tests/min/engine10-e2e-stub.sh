@@ -1217,6 +1217,23 @@ console.log(cell4 + " | " + [o.brief.includes(MARK), o.stage, o.iterationId, o.c
 ' 2>&1)"
 [ "$TW4" = 'true true true true true true | false prove r1-prv true true true | true ["a.ts"] ["new.ts"] true false | true true false | true true true true true true true' ] \
     && ok "THIN-WRAP unit 4 and 4b: the prover brief carries the proof-script line, the old-record line, the expectation and no-edit rules and PRODUCT FAILS; the fresh session (stage prove, r1-prv, cwd the repository, the author's scratch) never gets the author's reply; its edit to a tracked file is restored and its new file removed, each named; a later round carries what changed and the rule for changing a check; the entry-path line sits after the old-record line and before the proves-nothing line, is gone with LOKI_E10_PROOF_ENTRY_PATH=0 or with no author session, never rides a later round, and the switch reads 1 on and 0/off/false/no off" || bad "THIN-WRAP unit 4 gave: $TW4"
+# PROOF-WRITE (speed, LOKI_E10_PROOF_WRITE_LINE) cell 4c: the first-round prover brief carries the write-with-Write line right after the proof-script line, and
+# never a later round; with the knob at 0 the brief is the 11.197 text. Plant: the line removed from proofAuthorBrief (this cell goes red).
+# REVIEW-BESIDE-PROOF and VERIFY-STEPS pure cells: earlyReadUsable keeps the early read only for the same tree with nothing put back; stepClock's laps are
+# consecutive and sum to its total. Plant: the tree-equality term dropped from earlyReadUsable (this cell and stub leg 16 go red).
+TW4C="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const p = await import("./src/engine10/stages/prove.ts"), cx = await import("./src/e10ext/context.ts"), im = await import("./src/engine10/stages/implement.ts"), v = await import("./src/engine10/stages/verify.ts");
+const W = p.PROOF_WRITE_LINE, b = p.proofAuthorBrief("Add b", null, null, true, ""), off = p.proofAuthorBrief("Add b", null, null, true, "", { ...process.env, LOKI_E10_PROOF_WRITE_LINE: "0" });
+const again = p.proofAuthorBrief("Add b", null, null, false, "x"), noAuth = p.proofAuthorBrief("Add b", null, null, true, "", process.env, false);
+const s1 = [b.includes(cx.PROOF_SCRIPT_LINE + "\n\n" + W), !off.includes(W), off === b.replace("\n\n" + W, ""), !again.includes(W), noAuth.includes(W), /Write tool/.test(W) && /cp is fine/.test(W), p.proofWriteLineOn({}), ["0", "off", "false", "no"].every((x) => !p.proofWriteLineOn({ LOKI_E10_PROOF_WRITE_LINE: x }))].join(" ");
+const u = (o) => im.earlyReadUsable({ tree0: "t", tree: "t", restored: [], created: [], runRestored: [], ...o });
+const s2 = [u({}), u({ tree: "u" }), u({ tree: null }), u({ tree0: null, tree: null }), u({ restored: ["a.ts"] }), u({ created: ["n.txt"] }), u({ runRestored: ["a.ts"] }), im.reviewBesideProofOn({}), im.reviewBesideProofOn({ LOKI_E10_REVIEW_BESIDE_PROOF: "0" })].join(" ");
+let t = 1000; const c = v.stepClock(() => t); t = 1500; c.lap("a"); t = 4000; c.lap("b"); t = 4000; c.lap("c");
+const s4 = [JSON.stringify(c.steps), c.total(), v.verifyStepsOn({}), v.verifyStepsOn({ LOKI_E10_VERIFY_STEPS: "0" })].join(" ");
+console.log(s1 + " | " + s2 + " | " + s4);
+' 2>&1)"
+[ "$TW4C" = 'true true true true true true true true | true false false false false false false true false | [{"step":"a","at_s":0,"seconds":0.5},{"step":"b","at_s":0.5,"seconds":2.5},{"step":"c","at_s":3,"seconds":0}] 3 true false' ] \
+    && ok "THIN-WRAP unit 4c (speed): the first-round prover brief carries the PROOF-WRITE line right after the proof-script line, a later round never does, LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief; the early review is usable only for the same tree with nothing put back by the prover or Loki's run; verify's laps are consecutive and sum to the total" || bad "THIN-WRAP unit 4c gave: $TW4C"
 TW5="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), c = (item, what, ok) => ({ item, what, ok }), j = JSON.stringify, g = x.regressedChecks;
 console.log([j(g([c("1", "a", true)], [c("1", "a", false)])), j(g([c("1", "a", false)], [c("1", "a", false)])), j(g([c("1", "a", true)], [])), j(g([], [c("2", "b", false)])), j(g([], [])), j(g(undefined, undefined)), j(g([c("1", "a", true), c("1", "a", true)], [c("1", "a", true), c("1", "a", false)]))].join(" "));
@@ -2842,6 +2859,87 @@ tw_engine sealexisting -- --seal-existing "$TWD/seal.patch"; TWF="$(tw_facts)"
 case "$TWF" in *" thin=true exit=external pa=script rounds=1 "*" rerun=yes "*" ids=1 "*)
     ! grep -q ' author' "$TWDIR/tw.log" && ! grep -qF 'find in the repository'"'"'s own client or caller code the existing page' "$TWDIR/prompts/$(ls "$TWDIR/prompts" | grep -- '-prv$' | head -1)" && ok "THIN-WRAP stub run 13: --seal-existing on an issue run sends the patch through the prover and Loki's own run; no author session exists and the prover brief has no entry-path line" || bad "THIN-WRAP stub run 13: an author session ran ($TWSESS)" ;;
     *) bad "THIN-WRAP stub run 13 gave: $TWF (sessions '$TWSESS'; $(grep -E '^(Outcome|Reason|engine10:)' <<< "$TWOUT" | tr '\n' ' ' | cut -c1-300))" ;; esac
+# ---- REVIEW-BESIDE-PROOF and VERIFY-STEPS legs (speed; LOKI_E10_REVIEW_BESIDE_PROOF, LOKI_E10_VERIFY_STEPS) -------------------------------------------------
+# The first review's model call starts when the author ends and runs beside the prover (the stub prover sleeps 4 s, the stub reviewer 2 s, both log start and
+# end in ms to $TW_LOG.t). It is recorded at T3 (review.early after proof.rerun round 1, beside true) only when the tree is the one it read and neither the
+# prover nor Loki's own run put anything back; otherwise it is discarded (its cost kept) and read again in the 11.197 order under its own cost id.
+# Plants: the tree-equality term dropped from earlyReadUsable (cell 4c and leg 16 red); the early read awaited before the prover starts (leg 14 red);
+# review.early emitted when the read starts (leg 14 red on order); the reread given the same cost id (leg 16 red); the runRestored term dropped (leg 16b red).
+tw_speed() { python3 -I - "$TWRUN" "$TWDIR/tw.log.t" <<'TWSPY'
+import hashlib, json, os, sys
+rd, tl = sys.argv[1], sys.argv[2]
+try: ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl"))]
+except Exception: print("no events"); sys.exit(0)
+try: r = json.load(open(os.path.join(rd, "receipt.json")))
+except Exception: r = {}
+impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "implement"), {})
+ver = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "verify"), {})
+idx = lambda t: next((i for i, e in enumerate(ev) if e["type"] == t), -1)
+re1 = next((e["data"] for e in ev if e["type"] == "review.early"), {})
+t = [l.split() for l in open(tl)] if os.path.exists(tl) else []
+first = lambda who, what: next((int(x[2]) for x in t if x[0] == who and x[1] == what), None)
+rs, pe = first("reviewer", "start"), first("prover", "end")
+ids = [str(i) for i in impl.get("iteration_ids") or []]
+vs = [e["data"] for e in ev if e["type"] == "verify.steps"]
+vsum = round(sum(s["seconds"] for s in vs[0]["steps"]), 1) if vs else None
+vdur = next((e["data"].get("duration_s") for e in ev if e["type"] == "stage.completed" and e.get("stage") == "verify"), None)
+rv = {k: v for k, v in r.items() if "review" in k and k not in ("cost", "cost_preview")} # cost_preview holds the wall time
+print(" ".join([str(r.get("verdict")), "beside=" + str(re1.get("beside", "none")).lower(), "order=" + ("rerun-first" if -1 < idx("proof.rerun") < idx("review.early") else "review-first"),
+    "overlap=" + ("none" if rs is None or pe is None else "beside" if rs < pe else "after"), "nrev=" + str(sum(1 for x in t if x[0] == "reviewer" and x[1] == "start")),
+    "discarded=" + str(impl.get("review_discarded", 0)), "early_ids=" + ",".join(sorted(i.split("-xreview-")[1] for i in ids if "-xreview-" in i)),
+    "vsteps=" + str(len(vs)), "vsum=" + ("none" if vsum is None or vdur is None else "ok" if abs(vsum - vdur) <= 2 else "off:%s/%s" % (vsum, vdur)),
+    "vdata=" + ("yes" if ver.get("verify_steps") else "no"), "review_block=" + hashlib.sha256(json.dumps(rv, sort_keys=True).encode()).hexdigest()[:10]]))
+TWSPY
+}
+# Leg 14, default: the reviewer starts before the prover ends, one early read, review.early after proof.rerun round 1 with beside true, one cost id; the label and
+# the receipt's review fields equal the knob-off run's (leg 15). Leg 18 rides on it: one verify.steps event whose laps sum to verify's duration_s.
+tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$TWD/cfg/timing"
+tw_engine beside LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWS14="$(tw_speed)"; TWF14="$(tw_facts)"
+tw_engine beside-off LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS LOKI_E10_REVIEW_BESIDE_PROOF=0; TWS15="$(tw_speed)"; TWF15="$(tw_facts)"
+case "$TWS14" in *" beside=true order=rerun-first overlap=beside "*" discarded=0 early_ids=claude-early vsteps=1 vsum=ok vdata=yes "*)
+    [ "${TWS14%% *}" = "${TWS15%% *}" ] && [ "${TWS14##* }" = "${TWS15##* }" ] && [ "$TWF14" = "$TWF15" ] && [ "$(sed 's/.* nrev=\([0-9]*\).*/\1/' <<< "$TWS14")" = "$(sed 's/.* nrev=\([0-9]*\).*/\1/' <<< "$TWS15")" ] \
+        && ok "REVIEW-BESIDE-PROOF stub run 14 and VERIFY-STEPS 18: the first review starts before the prover ends, is recorded once after proof.rerun round 1 with beside true under one cost id, and the label, the receipt's review fields, the route facts and the reviewer count equal the knob-off run; verify emits one verify.steps whose laps sum to its duration_s ($TWS14)" \
+        || bad "REVIEW-BESIDE-PROOF stub run 14 differs from the knob-off run: on '$TWS14' [$TWF14] off '$TWS15' [$TWF15]" ;;
+    *) bad "REVIEW-BESIDE-PROOF stub run 14 gave: $TWS14 ($(grep -E '^(Outcome|Reason|engine10:)' <<< "$TWOUT" | tr '\n' ' ' | cut -c1-300))" ;; esac
+# Leg 15: LOKI_E10_REVIEW_BESIDE_PROOF=0 is the 11.197 order: the reviewer starts after the prover ends and the event has no beside field.
+case "$TWS15" in *" beside=none order=rerun-first overlap=after "*" discarded=0 early_ids=claude-early "*) ok "REVIEW-BESIDE-PROOF stub run 15: LOKI_E10_REVIEW_BESIDE_PROOF=0 reads after the prover ends and records no beside field ($TWS15)" ;;
+    *) bad "REVIEW-BESIDE-PROOF stub run 15 gave: $TWS15" ;; esac
+# Leg 16: the prover edits calc.ts and creates a file (put back): the early read is discarded and read again; both cost ids reach the stage's cost list.
+tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$TWD/cfg/timing"; : > "$TWD/cfg/prover_edit"
+tw_engine beside-edit LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWS="$(tw_speed)"; TWF="$(tw_facts)"
+case "$TWS" in *" beside=none order=rerun-first overlap=beside "*" discarded=1 early_ids=claude-early,claude-early-2 "*)
+    case "$TWF" in *" restored=calc.ts created=prover-made.txt "*" early=1 "*) ok "REVIEW-BESIDE-PROOF stub run 16: a prover that touched the repository discards the early read; the review runs again in today's order, one review.early event, and both reads' cost ids are kept ($TWS)" ;;
+        *) bad "REVIEW-BESIDE-PROOF stub run 16 route: $TWF" ;; esac ;;
+    *) bad "REVIEW-BESIDE-PROOF stub run 16 gave: $TWS" ;; esac
+# Leg 16b: the prover leaves the tree alone but its script edits calc.ts when Loki runs it; Loki's run puts it back, so the early read is discarded.
+tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts' 'printf "// the script was here\n" >> calc.ts'; : > "$TWD/cfg/timing"
+tw_engine beside-runedit LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWS="$(tw_speed)"
+RUNREST="$(python3 -I -c 'import json,sys; ev=[json.loads(l) for l in open(sys.argv[1])]; print(",".join(next((e["data"].get("restored") or [] for e in ev if e["type"]=="proof.rerun"), [])))' "$TWRUN/events.jsonl" 2>/dev/null)"
+case "$TWS" in *" beside=none "*" discarded=1 early_ids=claude-early,claude-early-2 "*) [ "$RUNREST" = calc.ts ] && ok "REVIEW-BESIDE-PROOF stub run 16b: an edit Loki's own run put back (calc.ts) discards the early read too ($TWS)" || bad "REVIEW-BESIDE-PROOF stub run 16b: Loki's run restored '$RUNREST', not calc.ts" ;;
+    *) bad "REVIEW-BESIDE-PROOF stub run 16b gave: $TWS (run restored '$RUNREST')" ;; esac
+# Leg 17: SIGTERM while the prover works and the early reviewer is still reading (it sleeps 20 s): the run ends, no unhandled rejection is printed, and the
+# reviewer process the stub recorded is gone. Only the PIDs this leg started or the stub wrote are signalled or checked.
+tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$TWD/cfg/timing"; echo 20 > "$TWD/cfg/review_sleep"
+TW17="$(mktemp -d "$T/tw.abort.XXXXXX")"; cp -R "$FIX/repo" "$TW17/repo"
+git -C "$TW17/repo" init -q -b main; git -C "$TW17/repo" config user.name e2e; git -C "$TW17/repo" config user.email e2e@example.invalid; git -C "$TW17/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$TW17/repo" commit -q -m base
+(cd "$TW17/repo" && exec env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/thin-wrap/claude" PATH="$FIX/bin:$PATH" \
+    E2E_STUB_MODE=done E2E_STUB_LOG="$TW17/stub.log" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$TW17/k.pem" LOKI_E10_ISSUE_JSON="$RWD/issue.json" \
+    TW_CFG="$TWD/cfg" TW_LOG="$TW17/tw.log" TW_PROMPTS="$TW17/prompts" bash "$ROOT/bin/loki" start "$RWD/prose.md" --no-pr </dev/null >"$TW17/out" 2>&1) &
+TW17PID=$!
+for i in $(seq 1 600); do grep -q '^prover start' "$TW17/tw.log.t" 2>/dev/null && grep -q '^reviewer start' "$TW17/tw.log.t" 2>/dev/null && break; sleep 0.1; done
+TW17RPID="$(cat "$TW17/tw.log.rpid" 2>/dev/null)"; kill -TERM "$TW17PID" 2>/dev/null
+for i in $(seq 1 300); do kill -0 "$TW17PID" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$TW17PID" 2>/dev/null && { kill -KILL "$TW17PID" 2>/dev/null; bad "REVIEW-BESIDE-PROOF stub run 17: the run did not exit within 30 s of SIGTERM"; }
+wait "$TW17PID" 2>/dev/null
+for i in $(seq 1 50); do [ -n "$TW17RPID" ] && kill -0 "$TW17RPID" 2>/dev/null || break; sleep 0.1; done
+if [ -z "$TW17RPID" ]; then bad "REVIEW-BESIDE-PROOF stub run 17: the early reviewer never started ($(tr '\n' ',' < "$TW17/tw.log.t" 2>/dev/null))"
+elif kill -0 "$TW17RPID" 2>/dev/null; then bad "REVIEW-BESIDE-PROOF stub run 17: the reviewer (pid $TW17RPID) is still running after the run ended"; kill -TERM "$TW17RPID" 2>/dev/null
+elif grep -qiE 'unhandled|UnhandledPromiseRejection' "$TW17/out"; then bad "REVIEW-BESIDE-PROOF stub run 17: an unhandled rejection was printed: $(grep -iE 'unhandled' "$TW17/out" | head -2)"
+else ok "REVIEW-BESIDE-PROOF stub run 17: SIGTERM while the prover works and the early read runs ends the run, prints no unhandled rejection and leaves no reviewer process ($(grep -E '^Outcome:' "$TW17/out" | head -1))"; fi
+# Leg 18b: LOKI_E10_VERIFY_STEPS=0 emits no verify.steps event and no verify_steps record.
+tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
+tw_engine steps-off LOKI_E10_VERIFY_STEPS=0; TWS="$(tw_speed)"
+case "$TWS" in *" vsteps=0 vsum=none vdata=no "*) ok "VERIFY-STEPS stub run 18b: LOKI_E10_VERIFY_STEPS=0 records no verify.steps event and no verify_steps field" ;; *) bad "VERIFY-STEPS stub run 18b gave: $TWS" ;; esac
 # ---- end THIN-WRAP stub-run legs ----
 
 # ---------------------------------------------------------------- NO-DEFAULT-BUDGET (founder 2026-11-18): Loki sets no time, round, turn, test-count or dollar budget

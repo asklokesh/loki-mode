@@ -221,7 +221,11 @@ export function stillOpen(text: string, earlier: number): number[] | null {
   return [...new Set((last.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= earlier))].sort((a, b) => a - b);
 }
 /** follow (loki-mode#692): a follow-up review of from..head instead of base..head; n numbers its cost file (default 1). An empty diff returns null with no call. */
-export async function crossReview(ctx: RunContext, verdict: Verdict, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number }): Promise<CrossReview | null> {
+/** REVIEW-BESIDE-PROOF: the reviewer calls running now, so a worker cancel (SIGINT/SIGTERM, worker.ts) stops their process groups before it exits. The
+ *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
+const LIVE_REVIEWS = new Set<AbortController>();
+export function cancelReviews(): void { for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
+export async function crossReview(ctx: RunContext, verdict: Verdict, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number }, costTag = ""): Promise<CrossReview | null> {
   // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own CLI; `head` is a tree of the uncommitted change
   const agent = configuredReviewer(ctx.repoDir), picked = pickReviewer(ctx, agent), earlyP = early && !picked.p && ctx.provider === "claude" && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) ? (ctx.provider as ReviewProvider) : null;
   const p = picked.p ?? earlyP, dflt = picked.p ? picked.dflt : earlyP !== null; if (!p) return null; // a configured reviewer/council agent turns the default review on
@@ -247,8 +251,10 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
   try {
     if (p === "claude") await ensureClaudeHelpCache();
     if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
-    const r = await withChildLedger(run, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(p, prompt, process.env, p === "claude" ? agent?.model || pin : undefined), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal });
-    const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? "-early" : ""}`; // the reviewer's own result-cost file, so seal's cost read includes it
+    const live = new AbortController(), relay = (): void => live.abort(); if (signal?.aborted) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
+    const r = await withChildLedger(run, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(p, prompt, process.env, p === "claude" ? agent?.model || pin : undefined), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal })
+      .finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
+    const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
     writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: r.stdout, stderr: r.stderr });
     if (r.exitCode !== 0) return { ...tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}`] }), cost_iteration: costId };
     return { ...tag(parseReview(p, r.stdout)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) };

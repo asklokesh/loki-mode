@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- The independent proof writer is told to write its script with the Write tool, not inside a shell command (`LOKI_E10_PROOF_WRITE_LINE`, on by default). On 3 of 3 FireLater#79 seeds it put the whole script in a heredoc, the host guard refused the call, and it wrote the script again: 70, 89 and 91 s lost per run. The guard is unchanged.
+- The first review runs beside the independent proof writer (`LOKI_E10_REVIEW_BESIDE_PROOF`, on by default). Its prompt holds nothing from the proof, so it starts when the author ends; it is used only when the proof writer and Loki's own run left the tree as it read it, otherwise it is discarded (its cost kept) and read again in the old order. Measured cost of the serial read on FireLater#79: 66, 76 and 58 s. A cancelled run now also stops a reviewer that is still running.
+
+### Added
+
+- `verify.steps`: one event per verify with consecutive timed steps that sum to the stage's time (`LOKI_E10_VERIFY_STEPS`, on by default; measurement only). On FireLater#79 verify took about 90 s while its checks summed to about 30 s, and no event said where the rest went.
+
 ## v11.197.1 (2026-11-29)
 
 ### Fixed

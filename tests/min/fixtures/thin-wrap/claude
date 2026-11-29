@@ -8,6 +8,8 @@
 #   proof2.sh    the prover's resume leaves this instead (absent: the script is left as it is)
 #   prover_edit  the prover edits calc.ts and creates prover-made.txt in the repository (cell 8: both are put back)
 #   fix          the author's one fix turn: fixit (multiply returns a * b), break (renames multiply, adds the docs line), none (default: changes nothing)
+#   timing       REVIEW-BESIDE-PROOF legs 14 to 17: the prover sleeps 4 s and the reviewer 2 s (or the seconds in review_sleep), and each writes
+#                "<who> start|end <epoch ms>" lines to $TW_LOG.t; the reviewer writes its own PID to $TW_LOG.rpid (leg 17 checks that PID only)
 # TW_LOG gets "<LOKI_ITERATION> <kind>" for every -p call this wrapper answers or passes on; TW_PROMPTS gets each prompt as <dir>/<LOKI_ITERATION>.
 real="$(cd "$(dirname "${BASH_SOURCE[0]}")/../e2e/bin" && pwd -P)/claude"
 case " $* " in *" -p "*) ;; *) exec "$real" "$@" ;; esac
@@ -15,12 +17,18 @@ prompt=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && prompt="$a"; prev="$
 it="${LOKI_ITERATION:-none}"; st="${LOKI_E10_STAGE:-none}"; cfg="${TW_CFG:-/nonexistent}"
 [ -n "${TW_PROMPTS:-}" ] && { mkdir -p "$TW_PROMPTS"; printf '%s\n' "$prompt" > "$TW_PROMPTS/$it"; }
 logit() { [ -n "${TW_LOG:-}" ] && echo "$it $1" >> "$TW_LOG"; return 0; }
+ms() { python3 -I -c 'import time; print(int(time.time() * 1000))'; }
+tlog() { [ -f "$cfg/timing" ] && [ -n "${TW_LOG:-}" ] && echo "$1 $2 $(ms)" >> "$TW_LOG.t"; return 0; }
+case "$prompt" in "You are an independent code reviewer."*)
+  if [ -f "$cfg/timing" ]; then echo "$$" > "$TW_LOG.rpid"; tlog reviewer start; sleep "$(cat "$cfg/review_sleep" 2>/dev/null || echo 2)"; "$real" "$@"; rc=$?; tlog reviewer end; exit "$rc"; fi ;;
+esac
 mult() { printf '\nexport function multiply(a: number, b: number): number {\n  return a %s b;\n}\n' "$1" >> calc.ts; }
 if [ "$st" = prove ]; then
   case "$it" in
-    *-prv) logit prover
+    *-prv) logit prover; tlog prover start; [ -f "$cfg/timing" ] && sleep 4
       [ -f "$cfg/proof.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/proof.sh" "$LOKI_SCRATCH/loki-proof.sh"
-      if [ -f "$cfg/prover_edit" ]; then printf '// prover was here\n' >> calc.ts; printf 'made by the prover\n' > prover-made.txt; fi ;;
+      if [ -f "$cfg/prover_edit" ]; then printf '// prover was here\n' >> calc.ts; printf 'made by the prover\n' > prover-made.txt; fi
+      tlog prover end ;;
     *-prv-r) logit prover-resume
       [ -f "$cfg/proof2.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/proof2.sh" "$LOKI_SCRATCH/loki-proof.sh" ;;
     *) logit prove-other; exec "$real" "$@" ;;
