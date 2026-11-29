@@ -71,6 +71,35 @@ export const redactSecrets = (s: string): string => {
   }
   return cur;
 };
+/** OUTBOUND-EVIDENCE-MASK (#682): the cut shapes. Run output reaches a receipt, a pull request body or a comment after a cut (the proof helper's
+ *  300-character snippet, a 300 or 2000 character copy), and a cut token is shorter than its rule asks, so redactSecrets leaves it (measured on
+ *  11.196.1: a JWT cut in its header or payload with no key name, `"jwt":"<cut>`, `Bearer <12 chars>`, a cut `ghp_`). Two shapes: a JWT a cut ended
+ *  early (eyJ plus 10 or more base64url characters, with up to two more dot-separated runs), anywhere; and, at the END OF A LINE only (where a cut
+ *  ends it), a key prefix from RULES followed by 4 or more of that rule's own characters, or `Bearer ` and 4 or more value characters. The prefixes
+ *  and their characters are read from the RULES sources, so the two cannot drift; a prefix of fewer than 3 characters (SK) is left out. */
+const CUT_PREFIX = /^(?:\\b|\(\?<!\[A-Za-z0-9\]\))?((?:[A-Za-z0-9_-]|\\\.|\[[a-z]+\]|\(\?:[A-Za-z0-9|]+\))+?)(\[[^\]]+\])(?:\{\d|\+)/;
+const prefixLen = (p: string): number => p.replace(/\(\?:([^|)]+)[^)]*\)/g, "$1").replace(/\[[a-z]+\]/g, "x").replace(/\\\./g, ".").length;
+const CUT_RULES: [RegExp, string][] = [
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*){0,2}/g, "[REDACTED:JWT]"],
+  ...RULES.flatMap(([re, to]): [RegExp, string][] => {
+    const m = CUT_PREFIX.exec(re.source);
+    return m && typeof to === "string" && to.startsWith("[REDACTED") && prefixLen(m[1]!) >= 3 ? [[new RegExp(`(?<![A-Za-z0-9_-])${m[1]}${m[2]}{4,}(?=\\r?$)`, "gm"), to]] : [];
+  }),
+  [/(\b[Bb]earer\s+)[A-Za-z0-9._~+/=-]{4,}(?=\r?$)/gm, "$1[REDACTED]"],
+];
+/** Text a run's own commands printed, on its way into a receipt, a pull request body or a comment: redactSecrets plus the cut shapes, to a fixpoint
+ *  (idempotent). Only for copies of run output: the records a label is computed from stay raw, and a signature, digest or passport is never passed
+ *  through it (a base64url signature or a DSSE payload starts with or holds a token shape by chance). With no cut shape in the text it equals
+ *  redactSecrets byte for byte; redactSecrets and RULES are unchanged, so every layer that hashes events still agrees on bytes. */
+export const maskOutbound = (s: string): string => {
+  let cur = s;
+  for (let i = 0; i < MAX_PASSES; i++) {
+    const next = CUT_RULES.reduce((a, [re, to]) => a.replace(re, to), redactSecrets(cur));
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return cur;
+};
 /** Redacts every string value and object key (arrays and objects recursed); non-strings pass through. Idempotent (redactSecrets is a fixpoint), so redacting at source and again at ship or ingest is a no-op. */
 export const redactDeep = (x: unknown): unknown =>
   typeof x === "string" ? redactSecrets(x)

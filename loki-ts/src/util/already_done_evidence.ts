@@ -8,6 +8,7 @@ import { linkedHits } from "../e10ext/compound_match.ts";
 import { pushArgv, taskBlock } from "../engine10/types.ts";
 import type { TestMap } from "../engine10/types.ts";
 import { escapeRegex } from "./regex_escape.ts";
+import { maskOutbound } from "./redact.ts";
 
 export interface EvidenceHit {
   source: "code" | "test" | "changelog";
@@ -156,8 +157,9 @@ export function citesRealHit(text: string, hit: EvidenceHit, repoDir: string): b
   return (citesToken(text, hit.path) || citesToken(text, basename(hit.path))) && existsSync(join(repoDir, hit.path));
 }
 
+/** OUTBOUND-EVIDENCE-MASK (#682): the comment is posted on the issue, so each evidence line goes through maskOutbound. */
 export function renderAlreadyDoneComment(evidence: string[]): string {
-  return ["Loki 10: no change needed. This already appears to be implemented.", "", "Evidence:", ...evidence.map((e) => `- ${e}`), ""].join("\n");
+  return ["Loki 10: no change needed. This already appears to be implemented.", "", "Evidence:", ...evidence.map((e) => `- ${maskOutbound(e)}`), ""].join("\n");
 }
 
 /** Issue-comment argv, built but not yet wired to a spawn: engine10-push.sh's "comment" subcommand

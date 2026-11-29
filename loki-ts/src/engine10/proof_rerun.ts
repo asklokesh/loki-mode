@@ -14,6 +14,7 @@ import { noteHarnessRestored, safeGit, treeSnapshot, withTrackedRestored } from 
 import { CONNECTION_ENV } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, optionalAsk } from "../util/intent_card.ts";
 import { neededServices } from "../util/stack_tools.ts";
+import { maskOutbound } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { MANIFEST } from "../e10ext/commit_filter.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
@@ -466,7 +467,7 @@ export function provesNothing(asks: string[], r: ProofRerun | null, base: ProofB
   if (!r || !base?.available) return [];
   return asks.flatMap((line, i) => { const e = r.lines[String(i + 1)], s = base.same[String(i + 1)]; return line !== FRESH_INSTALL_ASK && !keepsWorkingAsk(line) && e && e.proved > 0 && e.failed === 0 && s && s.on_base >= e.proved ? [i + 1] : []; });
 }
-export const provesNothingReason = (base: ProofBase, n: number): string => `every passing check for this line also passes on the base commit, before the change, so none of them proves the change (for example: ${base.same[String(n)]?.first ?? ""})`.slice(0, 300);
+export const provesNothingReason = (base: ProofBase, n: number): string => `every passing check for this line also passes on the base commit, before the change, so none of them proves the change (for example: ${maskOutbound(base.same[String(n)]?.first ?? "")})`.slice(0, 300); // OUTBOUND-EVIDENCE-MASK (#682): run text, masked before the cut
 /** The same finding as facts for the acceptance reviewer, so its reading of a line knows which passing checks do not show the change. */
 export const baseFacts = (asks: string[], r: ProofRerun | null, base: ProofBase | null | undefined): string[] => provesNothing(asks, r, base).map((n) => `Line ${n}: every passing check for it in Loki's own run also passes when the same script runs against the base commit, before the change. Those checks do not show that the change delivered this line.`);
 /** What the session is told about such a line (the hand-back during the run). */
@@ -772,15 +773,16 @@ function outsideFacts(repo: string, base: string, line: string): { absent: strin
 }
 /** The fixed rule: an acceptance line is met when Loki's own run has at least one passing check for its number and no failing one, and (when `base` is
  *  given and its comparison is available) at least one of those checks does not also pass on the base commit. No model is asked. A passing check that read nothing
- *  of the product or the tree (stepKind inert) is not counted. */
+ *  of the product or the tree (stepKind inert) is not counted. OUTBOUND-EVIDENCE-MASK (#682): the run text quoted in an evidence or reason goes through
+ *  maskOutbound before the cut (the rows reach the receipt and the pull request); the counts and the stored lines stay raw. */
 export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBase | null): { line: string; status: "met" | "unmet"; evidence?: string; reason?: string; optional?: true }[] {
   const empty = new Set(provesNothing(asks, r, base));
   return asks.map((line, i) => {
     const e = r?.lines[String(i + 1)], opt = optionalAsk(line) ? { optional: true as const } : {}, counted = e ? e.proved - (e.inert ?? 0) : 0;
-    if (e && e.proved > 0 && e.failed === 0 && counted === 0) return { line, status: "unmet" as const, reason: `its only passing check${e.proved === 1 ? "" : "s"} read nothing of the product or the tree when ${e.proved === 1 ? "it" : "they"} ran (for example: ${e.first_inert ?? ""}); make the request with loki_http or run the real command inside loki_cmd, so Loki sees it`.slice(0, 300), ...opt };
+    if (e && e.proved > 0 && e.failed === 0 && counted === 0) return { line, status: "unmet" as const, reason: `its only passing check${e.proved === 1 ? "" : "s"} read nothing of the product or the tree when ${e.proved === 1 ? "it" : "they"} ran (for example: ${maskOutbound(e.first_inert ?? "")}); make the request with loki_http or run the real command inside loki_cmd, so Loki sees it`.slice(0, 300), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && empty.has(i + 1)) return { line, status: "unmet" as const, reason: provesNothingReason(base!, i + 1), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && r?.facts) { const f = outsideFacts(r.facts.repo, r.facts.base, line), hold = f ? outsideHold({ line, ...f, http: e.http ?? 0 }) : null; if (hold) return { line, status: "unmet" as const, reason: hold.slice(0, 400), ...opt }; }
-    if (e && e.proved > 0 && e.failed === 0) return { line, status: "met" as const, evidence: `Loki's own run: ${counted} passing check${counted === 1 ? "" : "s"}; first: ${e.first_counted ?? e.first_proved ?? ""}`.slice(0, 300), ...opt };
-    return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 ? `a check failed in Loki's own run: ${e.first_failed ?? ""}` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt };
+    if (e && e.proved > 0 && e.failed === 0) return { line, status: "met" as const, evidence: `Loki's own run: ${counted} passing check${counted === 1 ? "" : "s"}; first: ${maskOutbound(e.first_counted ?? e.first_proved ?? "")}`.slice(0, 300), ...opt };
+    return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 ? `a check failed in Loki's own run: ${maskOutbound(e.first_failed ?? "")}` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt };
   });
 }
