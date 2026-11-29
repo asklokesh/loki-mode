@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Changed
-
-- Fail-then-pass relevance per failing case (vitest, #734): the relevance filter in the seal read the whole test file, so a wrong fix read VERIFIED when an exists-only assertion on an invented function (`typeof triple === "function"`) sat beside any case, import line or dynamic import that named a changed symbol the base already has. A base-red, head-green file now leaves the proof only when every case that failed on the base by assertion is shown to be about something the change invented: its own text (the file with the other cases blanked and every import reduced to its module string) neither names nor reaches a changed symbol, and its failing statement names a symbol the change invented. Anything that cannot be read keeps the whole-file rule, so the rule only removes a file and cannot make a run VERIFIED that 11.195.0 does not. Pinned: N3b pre and post now read PARTIAL; a real assertion beside an exists-only case, a case asserting on a value another case stored, a case through an unchanged caller, and the six stored FireLater#79 seeds keep their proof. Stated limits: shared code that names the symbol, other runners, an invented name that is not on the failing statement, an aliased or extended test function, a case that names nothing of the change. Stated residual: one statement that checks a value through an unchanged caller and also names the added function, as the only base-assertion case, is now held (two statements count). `LOKI_E10_RELEVANCE_PER_CASE=0` restores the whole-file relevance. New `proof.relevance` event per failed file, observability only.
-- Failure blocks with no error name (vitest, #735): a thrown `DatabaseException`, `HTTP404Error` or bare string beside an assertion case no longer reads red by assertion, as a sibling named `DatabaseError` already did not. A lone assertion with a `Caused by:` line still counts. `LOKI_E10_PROOF_BARE_ERROR=0` restores the 11.195.0 reader.
-
 ## v11.195.0 (2026-11-28)
 
 ### Changed
