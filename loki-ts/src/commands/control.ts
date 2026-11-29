@@ -463,7 +463,9 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const rmInst = (): void => { try { if ((JSON.parse(readFileSync(inst, "utf8")) as { pid?: number }).pid === process.pid) rmSync(inst, { force: true }); } catch { /* none */ } };
   let stopping = false, current: ChildHandle | null = null, watcher: { stop: () => void } | null = null, bound: string | null = null;
   // Handlers once, for whichever child is current. A SIGTERM or SIGINT to the wrapper is a user stop (a hand `kill`, Ctrl-C), unless a stale
-  // replacement announced itself in the state file within 15 s, or a stop is already recorded (the first writer wins).
+  // replacement announced itself in the state file within 15 s, or a stop is already recorded (the first writer wins). This wrapper owns the stop
+  // signals, so cli.ts's blanket exit(143/130) stands down (as for the engine's worker) and the stop is recorded before the wrapper exits.
+  (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true;
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => {
     if (!stopping) {
       stopping = true;
@@ -532,8 +534,10 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   try { rec = JSON.parse(readFileSync(rf, "utf8")); } catch { /* none */ }
   const url = !env.LOKI_CONTROL_URL && (!env.LOKI_CONTROL_PORT || env.LOKI_CONTROL_PORT === "0") && typeof rec?.url === "string" && isLoopbackHttp(rec.url) ? rec.url.replace(/\/+$/, "") : baseUrl(env);
   const st = readService(rec ? stateFileOf(rec, rf) : serviceFile(env)), sum = serviceSummary(st);
+  const anyPort = /:0$/.test(url); // LOKI_CONTROL_PORT=0 with no record: there is no address to probe
   const extra = { stopped: st.stopped, failed: st.failed, restarts: sum.recent, last_restart: sum.last };
   try {
+    if (anyPort) throw new Error("no running dashboard is recorded");
     const h = (await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) })).json()) as { service?: string; pid?: number };
     if (h.service !== "loki-control") throw new Error("not a loki control plane");
     let runs: string;

@@ -28,6 +28,21 @@
 #   13. registry.ts: flip one FOLD entry to REMOVED without a table row in bin/loki: the table check fails.
 #   14. bin/loki: re-add `outcomes` to the removed table (and registry REMOVED): the outcomes live-command checks fail.
 #   9. bin/loki: make `plan` exit 2 (hidden command removed early): the hidden-commands-still-run check fails.
+#   #743 (loki-ts/src/commands/control.ts unless named; legs in fixtures/control-open.js unless named; dist rebuilt where the leg runs bin/loki):
+#   P1. superviseChild: never give up (`if (false)` for the cap): backoff-doubles-and-the-6th-crash-gives-up fails.
+#   P2. superviseChild: drop the halted() check after the backoff sleep: a-stop-during-the-backoff-prevents-the-respawn fails.
+#   P3. keeperMatches returns true: stop-and-replace-refuse-a-pid-the-server-does-not-name fails.
+#   P4. keepRefusal: drop the throwaway-install line: keep-refuses-tests-temp-and-throwaway fails.
+#   P5. keepControlPlane: a tick ignores `stopped`: start-clears-a-stop-and-a-tick-honours-it and the real "tick after the stop" leg fail.
+#   P6. keepControlPlane: a tick calls restartStaleControlPlane first: the another-install and this-install-stale legs fail.
+#   P7. routes/service.ts: drop originOk and the same-host rule: the real restart-guard leg and control-ui's guard leg fail.
+#   P9. serve.ts: no orphan check: the real "wrapper killed with SIGKILL" leg fails.
+#   P10. ensureControlPlane: no start lock (`locked = true`): two-concurrent-starts-start-one fails.
+#   P11. stopControlPlane: write the stop after the signal: control-stop-records-the-stop-before-the-signal fails.
+#   P12. serviceFile follows recordFile: a-throwaway-stop-never-touches-the-persons-stop-record fails.
+#   P13. keepRefusal: LOKI_CONTROL_ALLOW_TMP=1 lifts without a temp HOME: keep-refuses-tests-temp-and-throwaway fails.
+#   P14. the stop is cleared inside ensureControlPlane instead of keepControlPlane: a-stop-between-a-ticks-decision-and-its-spawn-wins fails.
+#   P15. serve: do not own the stop signals: the real "SIGTERM to the wrapper" leg fails (cli.ts exits 143 before the stop is recorded).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -140,7 +155,7 @@ for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-m
     stop-and-replace-refuse-a-pid-the-server-does-not-name a-stale-replacement-announces-itself a-wrapper-waiting-to-restart-is-not-doubled \
     keep-refuses-tests-temp-and-throwaway start-clears-a-stop-and-a-tick-honours-it a-stop-between-a-ticks-decision-and-its-spawn-wins \
     another-installs-dashboard-is-used-and-never-signalled this-installs-stale-one-is-replaced-on-start-only two-concurrent-starts-start-one \
-    a-dead-lock-holder-is-taken-over a-tick-starts-at-most-three-times; do
+    a-dead-lock-holder-is-taken-over a-tick-starts-at-most-three-times a-failed-automatic-start-is-one-line; do
     grep -qx "PASS $leg" <<< "$co" && ok "dashboard, $leg" || bad "dashboard, $leg: $(grep "^FAIL $leg" <<< "$co" | cut -c1-300)"
 done
 # The commands themselves, against a real server from this checkout on a free port (never 47821), in this test's HOME.
@@ -215,6 +230,14 @@ if [ -n "$k_url" ]; then
         for _ in $(seq 1 50); do kill -0 "$k_child" 2>/dev/null || break; sleep 0.2; done
         ! kill -0 "$k_child" 2>/dev/null && ok "a server whose wrapper was killed with SIGKILL exits by itself within 10 s" || { bad "orphaned server $k_child still runs"; kill "$k_child" 2>/dev/null; }
     else bad "orphan leg setup: wrapper '$k_wrap', child '$k_child'"; fi
+    # a SIGTERM to the wrapper (a hand kill) is a user stop: recorded before it exits, so nothing brings it back on its own
+    kdash control open >/dev/null; k_wrap="$(dash_pid)"; k_u="$(jget "$(cat "$rec" 2>/dev/null)" url)"
+    if [ -n "$k_wrap" ] && [ "$(hget "$k_u" keeper_pid)" = "$k_wrap" ]; then
+        kill -TERM "$k_wrap" 2>/dev/null
+        for _ in $(seq 1 30); do kill -0 "$k_wrap" 2>/dev/null || break; sleep 0.2; done
+        k_st="$(kdash control status --json)"
+        ! kill -0 "$k_wrap" 2>/dev/null && [ "$(jget "$k_st" stopped.by)" = "signal" ] && ok "a SIGTERM to the wrapper stops it and records the stop (by signal)" || bad "SIGTERM to the wrapper: $(kill -0 "$k_wrap" 2>/dev/null && echo alive || echo gone), status $k_st"
+    else bad "SIGTERM leg setup: wrapper '$k_wrap'"; fi
     rm -f "$rec"
 fi
 

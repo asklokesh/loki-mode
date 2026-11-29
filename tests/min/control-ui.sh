@@ -8,6 +8,8 @@
 #   2. ui/src/lib/model.ts money(): return "$0.00" for a null cost, the unpriced leg must fail.
 #   3. ui/src/components/Spend.tsx: add the text "Sample data", the no-sample-data leg must fail.
 #   4. server/spawn.ts planStart(): drop `...roleArgs` from the flags, the roles and check legs must fail.
+#   5. server/routes/service.ts: drop the not-supervised (409) check, the "each guard refuses in order" leg must fail.
+#   6. server/routes/service.ts: drop originOk and the same-host rule, the same leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun

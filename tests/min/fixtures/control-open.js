@@ -445,6 +445,13 @@ const legs = {
       return starts === 1 && r.started === true ? null : `${starts} starts, ${JSON.stringify(r)}`;
     } finally { s?.stop(); rmSync(join(HOME, ".loki/control/start.lock"), { recursive: true, force: true }); }
   },
+  "a-failed-automatic-start-is-one-line": async () => {
+    const lines = [];
+    const stop = cp.startKeeping(kenv(), HOME, { throwaway: false, current: "9.9.9", ownUi: true, waitMs: 300, startImpl: () => { throw new Error("spawn bun ENOENT"); }, write: (t) => lines.push(t) });
+    for (let i = 0; i < 40 && lines.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+    stop();
+    return lines.length === 1 && lines[0] === "loki: the dashboard did not start: it could not be started (spawn bun ENOENT) (log: ~/.loki/control/serve.log). The run continues. Start it: loki dashboard\n" ? null : `printed ${JSON.stringify(lines)}`;
+  },
   "a-tick-starts-at-most-three-times": async () => {
     let starts = 0;
     const r = await quiet(() => cp.keepControlPlane(kenv(), { repoDir: HOME, why: "tick", starts: 3, throwaway: false, current: "9.9.9", ownUi: true, waitMs: 300, startImpl: () => { starts++; return undefined; } }));
