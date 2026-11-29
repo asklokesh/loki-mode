@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Fixed
-
-- `loki start <owner/repo#N> --dry-run` now checks and prints the per-role models. The issue-reference preview printed only `model: sonnet (Loki default)` and accepted any role value with exit 0 (`--review-model bogus-model` read "dry-run: nothing was started"), while the task-string preview and the real start refuse it. Both previews now run the real start's checks (`roleSettings`, `roleValueError`, `roleConflictError`, one function `rolePreview` in `loki-ts/src/util/claude_model.ts`, reached from `autonomy/route.sh` through `loki internal role-preview` before any route line is printed): a bad value exits 2 with the start's message and nothing on stdout, and a valid call prints the `models:` line and one line per role (`review: haiku (claude-haiku-5-5)` when set, `<role>: auto (Loki picks per call)` when not). When the check cannot run (no Bun), a call that sets a role exits 2 and one that sets none says "role models were not checked". `loki route` and `--explain-route` are unchanged. No label rule changes.
-
 ## v11.196.0 (2026-11-29)
 
 ### Changed
