@@ -120,6 +120,27 @@ gh pr create \
   --head loki/session-20260215-143022-12345
 ```
 
+## After the pull request opens
+
+A Loki pull request keeps moving with one command, from any folder:
+
+    loki address owner/repo#N --watch --post
+
+Each pass reads the pull request and, when its head, comments, checks or mergeable state changed, runs
+`loki address` in a fresh clone at the pull request head, never in your checkout. A failing check, a review
+comment from someone with write access and a conflict with the base each get one Loki run, and a change lands
+only when that run's own receipt is VERIFIED. Without `--post` nothing is pushed or posted. It never merges and
+never force-pushes, stops a check after 2 verified fixes, and never changes a rule file or a secret-named file on
+its own (`LOKI_ADDRESS_RULE_FILES` in [environment-variables.md](environment-variables.md)). It ends when the pull
+request is merged or closed, or after 7 days. The hand-off (`.loki/review/HANDOFF.md`) prints this line for every
+GitHub pull request Loki opens. `loki issues watch owner/repo` does the same for every Loki pull request of a
+repository, as a service.
+
+Claude Code's `/ship` and `/steward` watch a pull request from an open terminal session; they do not start in a
+headless (`claude -p`) or bypass-permissions session, so Loki cannot start them for you. When a pull request
+carries PR Steward's label `claude-pr-steward-watching`, Loki steps aside there, so two agents never push to one
+branch.
+
 ## Agent Action Audit
 
 All Git operations performed by agents are logged to `.loki/logs/agent-audit.jsonl`:

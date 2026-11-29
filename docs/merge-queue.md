@@ -30,7 +30,9 @@ push after the gate cannot land unjudged.
 It waits for the pull request's checks and merges it through the same gate
 when they are green. It no longer repairs a failing check. A failing check on a Loki pull request is
 answered by `loki address <owner/repo#N> --post`, where each fix lands only with
-its own VERIFIED receipt; `loki issues watch` runs that by itself.
+its own VERIFIED receipt; `loki issues watch` runs that by itself for a whole repository, and
+`loki address <owner/repo#N> --watch --post` does it for one pull request from your laptop (fresh clones,
+never your checkout; it ends when the pull request is merged or closed, or after 7 days).
 `loki start --ship --engine legacy` calls this after it opens the PR; `/merge watch <pr>` runs it
 from `loki chat`.
 

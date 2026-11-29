@@ -305,12 +305,21 @@ const ADDRESS_USAGE = `Usage: loki address <owner/repo#N> [--post] [--seen FILE]
   --seen FILE  where comments judged to ask for nothing are remembered (default: .loki/address/<owner>-<repo>-<N>/seen.json).
   LOKI_PR_RESPOND_MAX bounds comments per call (default 5); LOKI_PR_RESPOND_CMD replaces the run command (it must print the --json result line).
   Same as: loki verify-pr respond <owner/repo#N> [--post]
+
+Usage: loki address <owner/repo#N> --watch [--post] [--interval SECONDS] [--once] [--dir DIR]
+  Keep following one pull request Loki opened, from any folder: each pass reads it and, when its head, comments, checks or mergeable state changed,
+  runs the same address in a fresh clone at its head (under DIR, default LOKI_WATCH_DIR or ~/.loki/watch), never in your checkout.
+  Without --post nothing is pushed or posted (the replies are kept under DIR); --post pushes verified fixes and replies. Never merges.
+  Ends when the pull request is merged or closed, after 7 days, on Ctrl-C, or after one pass with --once. --interval: 30 to 86400, default 300.
+  Spend is bounded by the address limits: a run starts only when the pull request changed, at most LOKI_PR_RESPOND_MAX items a pass, 2 verified
+  fixes per check, 2 failed tries per state. Steps aside while PR Steward's label (claude-pr-steward-watching) is on it.
 `;
 /** R1 `loki address <o/r#N> [--post]` (and `loki verify-pr respond`): util/pr_lessons.ts respondToReview with one Loki 10 run per item as the fixer.
  *  The run builds on the PR head (LOKI_PR_BASE keeps base_guard.ts stackedOnLokiRun from moving the base to the target tip), opens no PR and
  *  prints its --json result line; the child never sees a GitHub token. */
 export async function runAddress(args: readonly string[], out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s)): Promise<number> {
   if (args.includes("--help") || args.includes("-h")) return (out(ADDRESS_USAGE), 0);
+  if (args.includes("--watch")) { if (args.includes("--seen")) return (err(ADDRESS_USAGE), 2); return (await import("./issues_watch.ts")).runPrWatch(args); } // before the checkout tests: the watch runs from any folder, in fresh clones
   const si = args.indexOf("--seen"), seenFile = si >= 0 ? args[si + 1] : undefined;
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
   const post = args.includes("--post"), rest = args.filter((a, i) => a !== "--post" && i !== si && (si < 0 || i !== si + 1));

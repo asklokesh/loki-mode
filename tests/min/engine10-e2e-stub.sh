@@ -380,7 +380,7 @@ const mkrepo = (name: string): { dir: string; h0: string } => {
   g(dir, ["checkout", "-q", "-b", "loki/e10-orig"]); writeFileSync(`${dir}/b.ts`, "export const x = 2;\n"); g(dir, ["add", "b.ts"]); g(dir, ["commit", "-q", "-m", "run"]); g(dir, ["remote", "add", "origin", "https://github.com/acme/calc.git"]);
   return { dir, h0: g(dir, ["rev-parse", "HEAD"]) };
 };
-type Mode = "ok" | "wrongbase" | "partial" | "nullreview" | "otherrun" | "unsigned" | "outcome" | "sha" | "refused" | "offbranch" | "empty" | "dirty2" | "moved2";
+type Mode = "ok" | "wrongbase" | "partial" | "nullreview" | "otherrun" | "unsigned" | "outcome" | "sha" | "refused" | "offbranch" | "empty" | "dirty2" | "moved2" | "rulefile";
 type O = { ref?: string; receiptBy?: string | null; mode?: Mode; heldAt?: (h0: string) => string; prHead?: () => string; headMovesAfter?: boolean; failPost?: number; originFlip?: boolean };
 async function scenario(name: string, o: O, post: boolean, repo?: { dir: string; h0: string }) {
   const r = repo ?? mkrepo(name), calls: string[] = [], posts: string[] = [], pushes: string[] = []; let fixes = 0, reads = 0, nPost = 0, origins = 0;
@@ -403,6 +403,7 @@ async function scenario(name: string, o: O, post: boolean, repo?: { dir: string;
     const moved = o.mode === "moved2" && second, dirty = o.mode === "dirty2" && second; // moved2: commits on the PR branch itself; dirty2: leaves an untracked file on its run branch
     if (!moved) g(r.dir, ["checkout", "-q", "-b", o.mode === "offbranch" ? `loki/side${fixes}` : `loki/${id}`]);
     if (o.mode === "empty") g(r.dir, ["commit", "-q", "--allow-empty", "-m", `fix ${fixes}`]);
+    else if (o.mode === "rulefile") { mkdirSync(`${r.dir}/.github/workflows`, { recursive: true }); writeFileSync(`${r.dir}/.github/workflows/ci.yml`, `on: push # ${fixes}\n`); g(r.dir, ["add", ".github/workflows/ci.yml"]); g(r.dir, ["commit", "-q", "-m", `fix ${fixes}`]); } // RULE-FILE: the fix edits CI, which neither comment names
     else { writeFileSync(`${r.dir}/f${fixes}.ts`, `export const f${fixes} = ${fixes};\n`); g(r.dir, ["add", `f${fixes}.ts`]); g(r.dir, ["commit", "-q", "-m", `fix ${fixes}`]); }
     const head = g(r.dir, ["rev-parse", "HEAD"]);
     if (dirty) writeFileSync(`${r.dir}/junk.txt`, "left behind\n"); else if (!moved) g(r.dir, ["checkout", "-q", headRef]);
@@ -459,6 +460,39 @@ out.a19 = await held("a19", "empty", /^the run changed nothing against the branc
 { const a = await scenario("a25", { mode: "ok", failPost: 2 }, true), tip = String(a.state?.head ?? "");
   const b = await scenario("a25b", { mode: "ok", prHead: () => tip }, true, a.r);
   out.a25 = [/HTTP 502/.test(a.err), a.pushes.length, a.posts.length, b.err, b.fixes, b.pushes.length, b.posts.length, b.posts.every((x) => x.includes("repos/acme/calc/issues/5/comments")), b.state?.posted].join(","); }
+out.a26 = await held("a26", "rulefile", /^the fix changed \.github\/workflows\/ci\.yml, a rule file a follow-up never changes on its own/);
+{ // RULE-FILE matrix on acceptAddressRun itself: a real repository whose origin/main moved past the PR's base, one run branch per cell
+  const dir = `${root}/rf`; mkdirSync(`${dir}/.github/workflows`, { recursive: true }); g(dir, ["init", "-q", "-b", "main"]);
+  writeFileSync(`${dir}/a.ts`, "export const a = 1;\n"); writeFileSync(`${dir}/.github/workflows/ci.yml`, "on: push # v1\n"); g(dir, ["add", "."]); g(dir, ["commit", "-q", "-m", "base"]);
+  g(dir, ["checkout", "-q", "-b", "loki/e10-orig"]); writeFileSync(`${dir}/b.ts`, "export const b = 2;\n"); g(dir, ["add", "b.ts"]); g(dir, ["commit", "-q", "-m", "run"]); const pre = g(dir, ["rev-parse", "HEAD"]);
+  g(dir, ["checkout", "-q", "main"]); writeFileSync(`${dir}/.github/workflows/ci.yml`, "on: push # v2\n"); writeFileSync(`${dir}/.env.example`, "PORT=1\n"); g(dir, ["add", "."]); g(dir, ["commit", "-q", "-m", "base moves"]);
+  g(dir, ["update-ref", "refs/remotes/origin/main", g(dir, ["rev-parse", "HEAD"])]); g(dir, ["checkout", "-q", "loki/e10-orig"]);
+  let k = 0; const vcs = (a: string[]) => g(dir, a), verify = async (p: string) => ({ verdict: "VERIFIED", reasons: [], receiptSha256: (JSON.parse(readFileSync(p, "utf8")) as { receipt_sha256: string }).receipt_sha256 });
+  const cell = async (item: { kind: string; body: string; path: string; baseRef?: string }, change: () => void) => {
+    const id = `e10-rf${++k}`, rs = `${"c".repeat(62)}${String(k).padStart(2, "0")}`; g(dir, ["checkout", "-q", "-b", `loki/${id}`, pre]); change();
+    const head = g(dir, ["rev-parse", "HEAD"]); g(dir, ["checkout", "-q", "loki/e10-orig"]); mkdirSync(`${dir}/.loki/runs/${id}`, { recursive: true });
+    writeFileSync(`${dir}/.loki/runs/${id}/receipt.json`, JSON.stringify({ schema: "loki.v10.receipt/1", run_id: id, base_sha: pre, head_sha: head, receipt_sha256: rs, verdict: "VERIFIED" }));
+    const r = await m.acceptAddressRun(dir, { runId: id, outcome: "VERIFIED", receiptSha256: rs }, pre, vcs, verify, item);
+    return r.ok ? "ok" : /secret-named/.test(r.reason) ? "held:secret" : /rule file/.test(r.reason) ? "held:rule" : `held:${r.reason.slice(0, 40)}`;
+  };
+  const edit = (f: string, body: string) => () => { mkdirSync(`${dir}/${f}`.replace(/\/[^/]+$/, ""), { recursive: true }); writeFileSync(`${dir}/${f}`, body); g(dir, ["add", f]); g(dir, ["commit", "-q", "-m", `edit ${f}`]); };
+  const merge = () => g(dir, ["merge", "-q", "--no-edit", "refs/remotes/origin/main"]);
+  const check = { kind: "check", body: "ci failed", path: "" }, conflict = { kind: "conflict", body: "cannot be merged", path: "", baseRef: "main" };
+  out.rf = [
+    await cell(check, edit(".github/workflows/ci.yml", "on: push # v3\n")),
+    await cell(conflict, merge),
+    await cell(conflict, edit(".github/workflows/ci.yml", "on: push # v3\n")),
+    await cell({ kind: "comment", body: "please pin the node version in ci.yml", path: "" }, edit(".github/workflows/ci.yml", "on: push # v3\n")),
+    await cell({ kind: "thread", body: "pin it here", path: ".github/workflows/ci.yml" }, edit(".github/workflows/ci.yml", "on: push # v3\n")),
+    await cell(check, edit(".env.local", "KEY=x\n")),
+    await cell(check, edit("c.ts", "export const c = 3;\n")),
+    await (async () => { process.env.LOKI_ADDRESS_RULE_FILES = "0"; try { return await cell(check, edit(".github/workflows/ci.yml", "on: push # v3\n")); } finally { delete process.env.LOKI_ADDRESS_RULE_FILES; } })(),
+    await cell({ kind: "comment", body: "add a line to CLAUDE.md about the build", path: "" }, edit("CLAUDE.md", "build: make\n")),
+    await cell({ kind: "comment", body: "add a line about the build", path: "" }, edit("CLAUDE.md", "build: make\n")),
+    await cell({ kind: "thread", body: "add the key here", path: "deploy/key.pem" }, edit("deploy/key.pem", "x\n")),
+    await cell(check, edit(".claude/skills/verify/SKILL.md", "run make test\n")),
+  ].join(",");
+}
 console.log(JSON.stringify(out));
 TS
 AD="$(cd "$ROOT/loki-ts" && AD_SRC="$ROOT/loki-ts/src" bun "$T/address.ts" "$T/address" 2>&1 | tail -1)"
@@ -488,6 +522,9 @@ adv() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.ar
 [ "$(adv a23)" = ",1,2,thread:addressed+review:held,true,2,true" ] && ok "R1 address A23: a fix run that leaves the tree dirty holds its item and stops; the accepted item is saved and --post publishes it" || bad "R1 A23: got $(adv a23)"
 [ "$(adv a24)" = "true,0,0,thread:addressed+review:held,true" ] && ok "R1 address A24: a fix run that moves the PR branch is held, and --post refuses a tip no receipt accepted" || bad "R1 A24: got $(adv a24)"
 [ "$(adv a25)" = "true,1,1,,0,0,1,true,true" ] && ok "R1 address A25: after a reply POST fails past the push, the rerun posts only the missing reply, with no run and no push" || bad "R1 A25: got $(adv a25)"
+[ "$(adv a26)" = "0,2,true,true" ] && ok "R1 address A26 (rule-file hold, through respondToReview): a fix that edits .github/workflows/ci.yml for comments that never name it is held and the branch does not move" || bad "R1 A26: got $(adv a26)"
+RF_WANT="held:rule,ok,held:rule,ok,ok,held:secret,ok,ok,ok,held:rule,held:secret,held:rule"
+[ "$(adv rf)" = "$RF_WANT" ] && ok "R1 address rule-file matrix: a check fix that edits CI is held; a conflict merge that takes the base's CI file passes, its own CI edit is held; a comment naming ci.yml or a thread on it may edit it; .env.local and a .pem are held for every kind; an ordinary source fix passes; LOKI_ADDRESS_RULE_FILES=0 turns the hold off; CLAUDE.md only when the comment names it; .claude/ is a rule file" || bad "R1 rule-file matrix: got $(adv rf) want $RF_WANT"
 
 echo "TEST: engine10 end to end on the stub provider"
 

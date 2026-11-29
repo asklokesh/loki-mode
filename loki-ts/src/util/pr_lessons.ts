@@ -24,6 +24,7 @@ import { GUIDE_FILES } from "../project_model/guides.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import { E10_BRANCH_RE } from "./base_guard.ts";
 import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
+import { AGENT_RULE_FILES } from "../project_model/gather.ts";
 
 export interface GhResult { code: number; stdout: string; stderr: string }
 /** Injected in tests. A spawn failure (gh not installed) must resolve with code 127, never throw. */
@@ -1055,7 +1056,7 @@ export function parseFixRun(stdout: string): FixRun | null {
  *  branch tip before this fix), was not refused a push by its security scan, and names a head commit on the run's own branch, on top of
  *  `pre`, that changes something. The PR branch then moves to exactly that commit, never past it. run_outputs.ts signedReceiptFacts is not
  *  reused: its runStateProblem refuses any run the supervisor closed (it is the publish-resume check), so every finished fix run would hold. */
-export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>): Promise<{ ok: true; head: string } | { ok: false; reason: string }> {
+export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string } | { ok: false; reason: string }> {
   if (!run) return { ok: false, reason: "the fix run did not start or printed no result" };
   if (!/^e10-[A-Za-z0-9-]+$/.test(run.runId)) return { ok: false, reason: "the fix run printed no valid run id" };
   if (run.outcome !== "VERIFIED") return { ok: false, reason: `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}` };
@@ -1072,7 +1073,49 @@ export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre:
   if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, reason: "its receipt names no head commit" };
   try { vcs(["merge-base", "--is-ancestor", head, `refs/heads/loki/${run.runId}`]); vcs(["merge-base", "--is-ancestor", pre, head]); } catch { return { ok: false, reason: `commit ${head.slice(0, 12)} is not on loki/${run.runId} on top of the branch tip` }; }
   if (diffAgainstBase(repoDir, pre, head) !== true) return { ok: false, reason: "the run changed nothing against the branch tip" };
+  let changed: { path: string; sameAsBase: boolean }[];
+  try {
+    const blob = (rev: string, f: string): string => { try { return vcs(["rev-parse", "-q", "--verify", `${rev}:${f}`]).trim(); } catch { return ""; } }; // "" when the file is absent there
+    const baseRev = item.baseRef ? `refs/remotes/origin/${item.baseRef}` : "";
+    changed = vcs(["diff", "--name-only", "--no-renames", pre, head, "--", ".", ":(exclude).loki"]).split("\n").filter((f) => f !== "").map((f) => ({ path: f, sameAsBase: baseRev !== "" && blob(head, f) === blob(baseRev, f) }));
+  } catch { return { ok: false, reason: "the files the fix changed could not be listed" }; }
+  const hold = ruleFileHold(item, changed);
+  if (hold) return { ok: false, reason: hold };
   return { ok: true, head };
+}
+/** RULE-FILE HOLD: the files a follow-up run never changes on its own. A rule file steers CI, review or the agents (.github/, .claude/, CODEOWNERS,
+ *  REVIEW.md, AGENTS.md, CLAUDE.md and the other agent guides); a secret-named path is one the sandbox's own list names (autonomy/lib/secret-paths.json:
+ *  .env*, *.pem, anything under .aws/ or .ssh/). */
+export function isFollowUpRuleFile(p: string): boolean {
+  const base = p.split("/").pop() ?? p;
+  return p.startsWith(".github/") || p.startsWith(".claude/") || /^(docs\/)?CODEOWNERS$/.test(p) || p === "REVIEW.md" || /^\.cursor\/rules\/[^/]+$/.test(p)
+    || (AGENT_RULE_FILES as readonly string[]).includes(p) || ["AGENTS.md", "CLAUDE.md", "GEMINI.md"].includes(base);
+}
+type SecretRule = { kind: string; glob?: string; name?: string };
+let secretRules: SecretRule[] | null = null;
+export function isSecretNamedPath(p: string): boolean {
+  if (secretRules === null) {
+    try { const j = JSON.parse(readFileSync(join(REPO_ROOT, "autonomy", "lib", "secret-paths.json"), "utf-8")) as { rules?: unknown }; secretRules = Array.isArray(j.rules) ? (j.rules as SecretRule[]).filter((r) => (r?.kind === "file" && typeof r.glob === "string" && r.glob !== "") || (r?.kind === "dir" && typeof r.name === "string" && r.name !== "")) : null; if (secretRules?.length === 0) secretRules = null; } catch { secretRules = null; }
+    secretRules ??= [{ kind: "file", glob: ".env*" }, { kind: "dir", name: ".aws" }, { kind: "dir", name: ".ssh" }, { kind: "file", glob: "*.pem" }]; // the file unreadable or empty: the same four rules, so the hold never silently turns off
+  }
+  const parts = p.split("/"), base = parts[parts.length - 1] ?? "";
+  return secretRules!.some((r) => r.kind === "dir" ? parts.slice(0, -1).includes(String(r.name)) : r.kind === "file" && new RegExp(`^${String(r.glob).split("*").map(escapeRegex).join("[^/]*")}$`).test(base));
+}
+/** Which changed file holds a follow-up, or null. `changed` lists each file the run changed from the branch tip, with whether its new content is
+ *  exactly the base branch's (a conflict merge that takes the base's file adds nothing of the run's own). A check item never changes a rule file
+ *  (the task already forbids changing the check's configuration; this makes it a mechanism); a conflict item may only take the base's version; a
+ *  thread, review or comment may change a rule file only when the thread is on that file or the comment names it. A secret-named path holds every
+ *  kind unless it is exactly the base's. LOKI_ADDRESS_RULE_FILES=0 turns the hold off. */
+export function ruleFileHold(c: Pick<OpenComment, "kind" | "body" | "path">, changed: readonly { path: string; sameAsBase: boolean }[], env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env["LOKI_ADDRESS_RULE_FILES"] === "0") return null;
+  for (const f of changed) {
+    if (f.sameAsBase && c.kind === "conflict") continue;
+    if (isSecretNamedPath(f.path)) return `the fix changed ${f.path}, a secret-named file a follow-up never changes; a person makes that change`;
+    if (!isFollowUpRuleFile(f.path)) continue;
+    const named = c.path === f.path || (c.body ?? "").includes(f.path.split("/").pop() ?? f.path);
+    if (c.kind === "check" || c.kind === "conflict" || !named) return `the fix changed ${f.path}, a rule file a follow-up never changes on its own; a person makes that change`;
+  }
+  return null;
 }
 /** One reply. Addressed: what changed and the evidence (the run's receipt covers this item's change only). Held: why, and that nothing was pushed for it. */
 export function renderAddressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string }, r: { ok: true; head: string; runId: string; receiptSha256: string; pre: string; stat: string; files: string[] } | { ok: false; reason: string; runId: string | null; at: string }): string {
@@ -1201,7 +1244,7 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
           if (now !== pre) stop = `${headRef} moved during the fix run (from ${pre.slice(0, 12)} to ${now.slice(0, 12)}), so Loki stopped; --post pushes only a branch at its last accepted commit`;
         }
         if (!stop) {
-          const gate = await acceptAddressRun(repoDir, run, pre, vcs, verify);
+          const gate = await acceptAddressRun(repoDir, run, pre, vcs, verify, { kind: c.kind, body: c.body, path: c.path, ...(c.kind === "conflict" ? { baseRef: String(prJson.base?.ref ?? "") } : {}) });
           if (gate.ok) {
             vcs(["merge", "--ff-only", gate.head]);
             landed = gate.head;
