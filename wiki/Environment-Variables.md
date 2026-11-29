@@ -31,6 +31,18 @@ Complete reference for all Loki Mode environment variables.
 
 ---
 
+## Control Plane (the dashboard)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOKI_CONTROL` | on | `0` turns the Control Plane off everywhere |
+| `LOKI_CONTROL_PORT` | `47821` | Port for `loki control serve`; `0` means any free port |
+| `LOKI_CONTROL_AUTOSTART` | on | `0`: `loki start` neither starts nor revives the dashboard; `loki dashboard` still does |
+| `LOKI_CONTROL_RESTART_MAX` | `5` | Crashes allowed in 10 minutes before `loki control serve` stops restarting its server; `0` never restarts |
+| `LOKI_CONTROL_RESTART_BACKOFF_MS` | `1000` | First restart delay, doubled each time up to 30 seconds |
+
+`loki start` brings the dashboard up when none is running. A stop (`loki control stop`, `loki dashboard stop`, Stop in Settings) is kept until the next `loki start` or `loki dashboard`. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
+
 ## Resource Monitoring
 
 | Variable | Default | Description |
