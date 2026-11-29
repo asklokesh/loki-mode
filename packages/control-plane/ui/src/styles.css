@@ -27,7 +27,7 @@ svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:
 :focus-visible{outline:2px solid var(--ac);outline-offset:2px;border-radius:6px}
 
 /* shell */
-.app{display:grid;grid-template-columns:228px minmax(0,1fr);height:100%;padding-top:env(safe-area-inset-top,0px)}
+.app{display:grid;grid-template-columns:228px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;padding-top:env(safe-area-inset-top,0px)}
 .side{border-right:1px solid var(--line);display:flex;flex-direction:column;gap:2px;padding:14px 10px;overflow:auto;background:var(--bg)}
 .brand{display:flex;align-items:center;gap:9px;padding:4px 8px 14px;font-weight:600;letter-spacing:-.01em}
 .mark{width:22px;height:22px;border-radius:6px;background:var(--fg);color:var(--bg);display:grid;place-items:center;font:600 12px var(--mono)}
