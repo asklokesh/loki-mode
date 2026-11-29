@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- Run output copied into the receipt, the pull request and comments now passes the log masker plus the shapes a cut leaves (#682). A proof step's output reached the receipt's acceptance rows, the first table of the pull request, the receipt's proof tail and the own-proof card with no masking and after a 300-character cut, so `{"accessToken":"eyJhbGciOiJIUzI1NiIs` printed into FireLater#74. One function, `maskOutbound` in `loki-ts/src/util/redact.ts`, is `redactSecrets` plus two cut shapes (a JWT a cut ended early, anywhere; a key prefix from the shared table, or a Bearer value, cut at the end of a line), with the prefixes read from the same table so the two cannot drift. It is applied where run text is interpolated: `ruleStatus` and `provesNothingReason`, the receipt's `issue_acceptance` rows (whoever wrote them, the count rule or the model-written line check), the drift report's asks, `proof_rerun.tail` (the stored 8000 characters masked, then the last 2000 kept), `own_proof` (steps and their before lines through the same function, so the proof card still pairs them), the already-satisfied evidence, the not-counted-check notes, the seal event rows, the already-done comment and the backstop comment. `redactSecrets` and its rules are unchanged byte for byte (every layer that hashes events still agrees), the stored proof records the label is computed from stay raw, and no whole body is masked (the receipt's own signature and the passport start with `eyJ`). Stack-agnostic: no runner, framework or token vendor is named. No knob. Not masked yet: the repo card and next brief (`proofFacts`), the address-run reply, the modernize wave body and the reviewer brief (not read).
+
+### Changed
+
+- Per-case relevance prepares a test file once (#736). The fail-then-pass relevance check masked, split and line-indexed the whole test file again for every failing block, about 7x per doubling (400 failing cases: 10.2 s). It now prepares the file once, blanks in one pass, and computes the case text and the relevance test once per distinct set of own cases (blocks in one case share both); per block only the failing statement is read. Same answers: the 52 existing unit cells, the 28 real-vitest legs, the six stored FireLater#79 seeds and the 92 fixture rows read as before. Measured: 400 one-per-case blocks 0.79 s, 400 blocks in one case 4 ms with 2 relevance calls (was 401). No label rule changed.
+
+### Fixed
+
+- With `LOKI_MUTATION_PROOF_JOBS` above 1, every base-red test file is confirmed alone and listed, as in a serial run (#737). The confirm loop stopped at the first concurrent failure that reproduced, so the proof list held one file where the serial run held all of them, and when that one file was then dropped by the relevance filter the run read "no test shown to fail on the base" for a correct change (measured on real vitest 2: serial 2 proof files left, JOBS=2 0). The issue as filed (base assertion frames missing on the parallel path) was refuted: the frames arrive through the same serial confirm. A deadline or a reset failure after one confirmation keeps what was confirmed. Default (unset or 1) is unchanged; `docs/environment-variables.md` now documents the knob.
+
 ## v11.196.1 (2026-11-29)
 
 ### Fixed
