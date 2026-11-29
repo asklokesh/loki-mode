@@ -1,4 +1,4 @@
-// Hash routes: #needs #running #delivered #all #spend #setup and #run/<source>/<run>. #runs/<source>/<run> is the link the CLI prints (runPageUrl).
+// Hash routes: #needs #running #delivered #all #spend #setup (also #settings) and #run/<source>/<run>. #runs/<source>/<run> is the link the CLI prints (runPageUrl).
 import { useEffect, useState } from "react";
 import type { View } from "./model";
 
@@ -8,6 +8,7 @@ const VIEW_SET = new Set<string>(["needs", "running", "delivered", "all", "spend
 export function parse(hash: string): Route {
   const p = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   if ((p[0] === "run" || p[0] === "runs") && p[1] && p[2]) return { view: "all", run: { source: p[1], run: p[2] } };
+  if (p[0] === "settings") return { view: "setup", run: null }; // #743: #settings is the page's name since it became Settings
   return { view: VIEW_SET.has(p[0] ?? "") ? (p[0] as View) : "needs", run: null };
 }
 export const href = {

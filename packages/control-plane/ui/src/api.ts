@@ -99,7 +99,7 @@ export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-const RESTART = "Run `loki control serve` to restart it, then reload this page.";
+const RESTART = "Run `loki dashboard` to replace it, then reload this page.";
 
 /** The sentence for a failed call. A 404 or 405 with no server message means this control service does not know the route: usually an older process still running, so /health decides which sentence. */
 export async function explainHttp(status: number, serverMessage?: string): Promise<string> {
@@ -132,8 +132,17 @@ async function get<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export interface Health { service?: string; version?: string; installed_version?: string }
+export interface Health { service?: string; version?: string; installed_version?: string; pid?: number; keeper_pid?: number | null; supervised?: boolean }
 export const getHealth = (): Promise<Health> => get<Health>("/health");
+
+/** #743: the service itself, for Settings. restarts are the wrapper's recent restarts (requested ones flagged), newest last. */
+export interface ServiceRestart { at: string; exit: number | null; signal: string | null; requested?: boolean }
+export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null }
+export const getService = (): Promise<ServiceInfo> => get<ServiceInfo>("/v1/service");
+/** Ask the service to restart itself (its wrapper starts a new server on the same port; runs keep going). Resolves with the pid that is leaving. */
+export const restartService = (): Promise<{ ok: true; pid: number }> => postJson("/v1/service/restart", {});
+/** Stop the service; it stays down until the next `loki start` or `loki dashboard`. */
+export const stopService = (): Promise<{ ok: true; pid: number }> => postJson("/v1/service/stop", {});
 
 export function listRuns(f: RunFilters = {}): Promise<RunsResponse> {
   const q = new URLSearchParams();
@@ -160,15 +169,21 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   return (await res.json().catch(() => ({}))) as T;
 }
 
-/** Subscribe to the runs-list SSE stream (GET /v1/stream). Uses fetch so the bearer header can be sent; reconnects until stop() is called. */
-export function watchRuns(onChange: () => void, retryMs = 3000): () => void {
+/** Subscribe to the runs-list SSE stream (GET /v1/stream). Uses fetch so the bearer header can be sent; reconnects until stop() is called.
+ *  #743: onDown after two failed connections in a row (the service stopped answering), onUp once it answers again. No extra timer. */
+export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown?: () => void; onUp?: () => void } = {}): () => void {
   const ctl = new AbortController();
   const wait = (ms: number) => new Promise<void>((res) => { const t = setTimeout(res, ms); ctl.signal.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true }); });
+  let misses = 0, down = false;
+  const miss = (): void => { if (ctl.signal.aborted) return; misses++; if (misses >= 2 && !down) { down = true; health.onDown?.(); } };
   void (async () => {
     while (!ctl.signal.aborted) {
       try {
         const res = await fetch(`${base()}/v1/stream`, { headers: authHeaders({ accept: "text/event-stream" }), signal: ctl.signal });
+        if (!res.ok) miss();
         if (res.ok && res.body) {
+          misses = 0;
+          if (down) { down = false; health.onUp?.(); onChange(); }
           const reader = res.body.getReader();
           const dec = new TextDecoder();
           let buf = "";
@@ -181,7 +196,7 @@ export function watchRuns(onChange: () => void, retryMs = 3000): () => void {
             if (frames.some((f) => /^event: run$/m.test(f))) onChange();
           }
         }
-      } catch { /* dropped or aborted: retry below */ }
+      } catch { miss(); /* dropped or aborted: retry below */ }
       await wait(retryMs);
     }
   })();
