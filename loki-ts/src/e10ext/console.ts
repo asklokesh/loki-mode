@@ -132,7 +132,7 @@ export class LiveConsole {
     const env = this.o.env ?? process.env, d = this.o.dashboard ?? {}, repoDir = this.o.repoDir ?? process.cwd();
     try {
       this.dashFail = null; this.dashNote = "opening the dashboard..."; this.render();
-      const cp = await (d.ensure ?? (async (e, o) => (await import("../commands/control.ts")).ensureControlPlane(e, o)))(env, { cwd: repoDir, unref: true });
+      const cp = await (d.ensure ?? (async (e, o) => { const c = await import("../commands/control.ts"); c.clearStop(e); return c.ensureControlPlane(e, o); }))(env, { cwd: repoDir, unref: true }); // #743: the o key is an explicit start, so it ends a recorded stop
       const t = await (d.target ?? (async (b, r, id, o) => (await import("../util/run_summary.ts")).dashboardTarget(b, r, id, o)))(cp.url, repoDir, this.runId, { waitMs: cp.started ? 3000 : 0 });
       const opened = await (d.open ?? (async (u, e) => (await import("../commands/control.ts")).openBrowser(u, e)))(t.url, env);
       const where = t.what === "run" ? "this run" : `${t.what === "repository" ? "this repository's page" : "the dashboard's home page"} (the dashboard does not have this run yet)`;

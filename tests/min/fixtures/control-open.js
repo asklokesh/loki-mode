@@ -10,7 +10,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 
 const ROOT = process.argv[2], only = process.argv.slice(3);
-const control = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+const cp = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+// The legs below judge instance.json, the record a normal install uses. A checkout under the OS temp dir (a run-owned clone, CI) is a throwaway
+// install, which reads instance.throwaway.json while instance.json names a live process of another install, so pin throwaway: false here; the
+// throwaway leg runs the real CLI with LOKI_CONTROL_THROWAWAY_INSTALL=1 and is not affected.
+const control = { ...cp, liveControlPlane: (e, o = {}) => cp.liveControlPlane(e, { throwaway: false, ...o }), ensureControlPlane: (e, o = {}) => cp.ensureControlPlane(e, { throwaway: false, ...o }) };
 const HOME = process.env.HOME;
 if (!HOME || !/loki-min\./.test(HOME)) { process.stdout.write("FAIL setup: HOME is not the test's throwaway home\n"); process.exit(1); }
 const env = () => ({ HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_PORT: "0" });
@@ -31,6 +35,24 @@ function standIn(health, record = {}) {
 /** Runs fn with process.stderr captured; returns [result, stderr text]. */
 async function withStderr(fn) { const keep = process.stderr.write; let text = ""; process.stderr.write = (c) => { text += String(c); return true; }; try { return [await fn(), text]; } finally { process.stderr.write = keep; } }
 const gone = async (pid) => { for (let i = 0; i < 60 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50)); return !alive(pid); };
+// #743 helpers. svcMain/svcOwn: the person's and a throwaway install's service state in this HOME. kenv: a sandbox where an automatic start is
+// allowed (temp HOME plus LOKI_CONTROL_ALLOW_TMP=1). quiet: stderr and stdout swallowed. sup: superviseChild seams with a scripted list of exits.
+const disc = await import(join(ROOT, "packages/control-plane/src/shipper/discover.ts"));
+const svcMain = join(HOME, ".loki/control/service.json"), svcOwn = join(HOME, ".loki/control/service.throwaway.json");
+mkdirSync(join(HOME, ".loki/control"), { recursive: true });
+const kenv = () => ({ ...env(), LOKI_CONTROL_ALLOW_TMP: "1" });
+async function quiet(fn) { const e = process.stderr.write, o = process.stdout.write; process.stderr.write = () => true; process.stdout.write = () => true; try { return await fn(); } finally { process.stderr.write = e; process.stdout.write = o; } }
+function sup(exits, o = {}) {
+  const r = { spawns: 0, sleeps: [], state: { stopped: null, failed: null, restarts: [], pending: null } };
+  let t = Date.parse("2026-11-29T00:00:00Z");
+  r.deps = {
+    spawn: () => { const code = exits[r.spawns++] ?? 0; t += o.gapMs ?? 1000; return { exited: Promise.resolve({ code, signal: null }), kill: () => {} }; },
+    sleep: async (ms, cut) => { r.sleeps.push(ms); o.onSleep?.(r.state); t += ms; void cut; },
+    now: () => t, readState: () => r.state, writeState: (p) => { Object.assign(r.state, typeof p === "function" ? p(r.state) : p); },
+    stopping: o.stopping ?? (() => false), log: () => {}, ...(o.max !== undefined ? { max: o.max } : {}),
+  };
+  return r;
+}
 
 const legs = {
   // The founder's case: the install the server was started from was deleted; /health still answers, same version.
@@ -206,6 +228,228 @@ const legs = {
     if (control.openBrowser(url, { LOKI_NO_BROWSER: "1" }, { ...mac, spawnImpl: (a) => spawned.push(a) }) !== false || spawned.length !== 1) return "openBrowser spawned something under LOKI_NO_BROWSER=1";
     return control.openBrowser(url, {}, { ...mac, spawnImpl: () => { throw new Error("ENOENT"); } }) === false ? null : "an opener that cannot start was reported as opened";
   },
+
+  // ---- #743: the wrapper keeps its server up (superviseChild, with seams: no real time, no real process) ----
+  "keeper-respawns-a-crashed-child": async () => {
+    const r = sup([1, 0]);
+    const code = await cp.superviseChild(r.deps);
+    if (code !== 0 || r.spawns !== 2) return `exit ${code}, ${r.spawns} spawns (want 0 and 2: one crash, one respawn that ended cleanly)`;
+    return r.state.restarts.length === 1 && r.state.restarts[0].exit === 1 && r.state.failed === null ? null : `state ${JSON.stringify(r.state)}`;
+  },
+  "backoff-doubles-and-the-6th-crash-gives-up": async () => {
+    const r = sup([1, 1, 1, 1, 1, 1, 1, 1]);
+    const code = await cp.superviseChild(r.deps);
+    if (JSON.stringify(r.sleeps) !== "[1000,2000,4000,8000,16000]") return `backoff ${JSON.stringify(r.sleeps)}`;
+    if (code !== 1 || r.spawns !== 6) return `exit ${code} after ${r.spawns} spawns (want 1 after 6)`;
+    return r.state.failed && /stopped after 5 restarts in 10 minutes \(last exit 1\)/.test(r.state.failed.reason) && r.state.pending === null ? null : `failed ${JSON.stringify(r.state.failed)}`;
+  },
+  "a-day-allows-20-crashes": async () => {
+    const r = sup(Array(30).fill(1), { gapMs: 11 * 60_000 }); // spaced so the 10-minute cap never trips
+    const code = await cp.superviseChild(r.deps);
+    return code === 1 && r.spawns === 21 && /stopped after 20 restarts in 24 hours/.test(r.state.failed?.reason ?? "") ? null : `exit ${code} after ${r.spawns} spawns, failed ${JSON.stringify(r.state.failed)}`;
+  },
+  "exit-0-and-exit-2-are-never-respawned": async () => {
+    const a = sup([0]), b = sup([2]);
+    const [ca, cb] = [await cp.superviseChild(a.deps), await cp.superviseChild(b.deps)];
+    if (ca !== 0 || a.spawns !== 1 || a.state.failed) return `exit 0: wrapper ${ca}, ${a.spawns} spawns`;
+    return cb === 2 && b.spawns === 1 && /refused its configuration/.test(b.state.failed?.reason ?? "") ? null : `exit 2: wrapper ${cb}, ${b.spawns} spawns, ${JSON.stringify(b.state.failed)}`;
+  },
+  "a-requested-restart-is-not-a-crash": async () => {
+    const r = sup([75, 75, 75, 75, 75, 75, 75, 0]);
+    const code = await cp.superviseChild(r.deps);
+    return code === 0 && r.spawns === 8 && r.state.failed === null && r.state.restarts.filter((x) => x.requested).length === 7 && r.sleeps.every((ms) => ms === 200) ? null : `exit ${code}, ${r.spawns} spawns, sleeps ${JSON.stringify(r.sleeps)}, ${JSON.stringify(r.state)}`;
+  },
+  "a-stop-during-the-backoff-prevents-the-respawn": async () => {
+    let stopping = false;
+    const r = sup([1, 1], { onSleep: () => { stopping = true; }, stopping: () => stopping });
+    const code = await cp.superviseChild(r.deps);
+    return code === 0 && r.spawns === 1 ? null : `exit ${code}, ${r.spawns} spawns after a stop during the wait`;
+  },
+  "a-stop-record-prevents-the-respawn": async () => {
+    const r = sup([1, 1], { onSleep: (st) => { st.stopped = { at: new Date().toISOString(), by: "cli" }; } });
+    const code = await cp.superviseChild(r.deps);
+    return code === 0 && r.spawns === 1 ? null : `exit ${code}, ${r.spawns} spawns after a stop record`;
+  },
+  "restarts-off-gives-up-at-the-first-crash": async () => {
+    const r = sup([1, 1], { max: 0 });
+    const code = await cp.superviseChild(r.deps);
+    return code === 1 && r.spawns === 1 && /restarts are off/.test(r.state.failed?.reason ?? "") ? null : `exit ${code}, ${r.spawns} spawns, ${JSON.stringify(r.state.failed)}`;
+  },
+
+  // ---- #743: a user stop is recorded first, kept, and never crosses from a test install to the person's ----
+  "control-stop-records-the-stop-before-the-signal": async () => {
+    rmSync(svcMain, { force: true });
+    const none = await quiet(() => cp.stopControlPlane(env(), { throwaway: false }));
+    if (none !== 0 || disc.readService(svcMain).stopped?.by !== "cli") return `with nothing running: exit ${none}, ${JSON.stringify(disc.readService(svcMain).stopped)}`;
+    rmSync(svcMain, { force: true });
+    const dir = install(), s = standIn({ version: "9.9.9", install_path: dir, ui: true }, { version: "9.9.9", install_path: dir });
+    try {
+      let seen = "unset";
+      const code = await quiet(() => cp.stopControlPlane(env(), { throwaway: false, waitMs: 3000, kill: (pid, sig) => { seen = disc.readService(svcMain).stopped?.by ?? "none"; process.kill(pid, sig); } }));
+      if (code !== 0 || !(await gone(s.pid))) return `exit ${code}, stand-in ${alive(s.pid) ? "still runs" : "stopped"}`;
+      return seen === "cli" ? null : `when the signal was sent the stop record read: ${seen}`;
+    } finally { s.stop(); rmSync(svcMain, { force: true }); }
+  },
+  "a-second-stop-writer-keeps-the-first": async () => {
+    rmSync(svcMain, { force: true });
+    await quiet(() => cp.stopControlPlane(env(), { throwaway: false }));
+    await quiet(() => cp.stopControlPlane(env(), { throwaway: false, by: "signal" }));
+    const by = disc.readService(svcMain).stopped?.by; rmSync(svcMain, { force: true });
+    return by === "cli" ? null : `stopped.by is ${by}, want cli`;
+  },
+  "a-throwaway-stop-never-touches-the-persons-stop-record": async () => {
+    const tenv = { ...env(), LOKI_CONTROL_THROWAWAY_INSTALL: "1" }, before = `${JSON.stringify({ stopped: null, failed: null, restarts: [] })}\n`;
+    const dir = install(), s = standIn({ version: "0.0.1", install_path: dir, ui: true }, { version: "0.0.1", install_path: dir });
+    try {
+      for (const live of [true, false]) {
+        if (!live) s.stop(); // no live record at all: recordFile falls back to instance.json, the state file must not
+        writeFileSync(svcMain, before); rmSync(svcOwn, { force: true });
+        await quiet(() => cp.stopControlPlane(tenv, { waitMs: 500 }));
+        if (readFileSync(svcMain, "utf8") !== before) return `${live ? "with" : "without"} a live record: service.json changed: ${readFileSync(svcMain, "utf8")}`;
+        if (disc.readService(svcOwn).stopped?.by !== "cli") return `${live ? "with" : "without"} a live record: service.throwaway.json has no stop`;
+        if (live && !alive(s.pid)) return "the other install's dashboard was stopped";
+      }
+      writeFileSync(svcMain, `${JSON.stringify({ stopped: { at: "2026-11-29T00:00:00Z", by: "cli" }, failed: null, restarts: [] })}\n`);
+      cp.clearStop(tenv); // what a throwaway `control open` or `loki start` does first
+      return disc.readService(svcMain).stopped?.by === "cli" ? null : "a throwaway start cleared the person's stop";
+    } finally { s.stop(); rmSync(svcMain, { force: true }); rmSync(svcOwn, { force: true }); }
+  },
+  "stop-and-replace-refuse-a-pid-the-server-does-not-name": async () => {
+    const dir = install();
+    const s = standIn({ version: "1.0.0", install_path: dir, ui: true, keeper_pid: 999_999 }, { version: "1.0.0", install_path: dir });
+    try {
+      let signals = 0;
+      const kill = () => { signals++; };
+      const stop = await quiet(() => cp.stopControlPlane(env(), { throwaway: false, waitMs: 300, kill }));
+      const repl = await quiet(() => cp.restartStaleControlPlane(env(), "9.9.9", { throwaway: false, ownUi: true, waitMs: 300, kill }));
+      if (stop !== 1 || repl !== null || signals !== 0) return `stop exit ${stop}, replace ${repl}, ${signals} signals`;
+      return alive(s.pid) ? null : "the stand-in's process was stopped";
+    } finally { s.stop(); rmSync(svcMain, { force: true }); }
+  },
+  "a-stale-replacement-announces-itself": async () => {
+    rmSync(svcMain, { force: true });
+    const dir = install(), s = standIn({ version: "1.0.0", install_path: dir, ui: true, keeper_pid: null }, { version: "1.0.0", install_path: dir, supervised: true, state_file: svcMain });
+    try {
+      const repl = await quiet(() => cp.restartStaleControlPlane(env(), "9.9.9", { throwaway: false, ownUi: true, waitMs: 3000 }));
+      const st = disc.readService(svcMain);
+      if (repl !== s.pid || !(await gone(s.pid))) return `replace returned ${repl}`;
+      return st.replacing && Date.now() - Date.parse(st.replacing) < 15_000 && st.stopped === null ? null : `state ${JSON.stringify(st)}`;
+    } finally { s.stop(); rmSync(svcMain, { force: true }); }
+  },
+  "a-wrapper-waiting-to-restart-is-not-doubled": async () => {
+    rmSync(svcMain, { force: true });
+    const w = spawn("sleep", ["300"], { stdio: "ignore" }); mine.push(w.pid);
+    writeFileSync(join(HOME, ".loki/control/instance.json"), `${JSON.stringify({ pid: w.pid, port: 9, url: "http://127.0.0.1:9", install_path: ROOT, supervised: true, state_file: svcMain })}\n`);
+    disc.writeService(svcMain, { pending: { at: new Date(Date.now() + 2000).toISOString(), pid: w.pid } });
+    let starts = 0;
+    const startImpl = () => { starts++; return undefined; };
+    try {
+      const k = await cp.keepControlPlane(kenv(), { repoDir: HOME, why: "tick", throwaway: false, startImpl });
+      let why = "";
+      try { await quiet(() => control.ensureControlPlane(env(), { current: "9.9.9", ownUi: true, waitMs: 400, startImpl })); } catch (e) { why = e.message; }
+      if (k.action !== "restarting" || starts !== 0 || !/restarting after a crash/.test(why)) return `tick ${JSON.stringify(k)}, ensure "${why}", ${starts} starts`;
+      let signals = 0;
+      setTimeout(() => process.kill(w.pid, "SIGKILL"), 300); // the wrapper reads the stop after its wait and exits by itself
+      const code = await quiet(() => cp.stopControlPlane(env(), { throwaway: false, waitMs: 3000, kill: () => { signals++; } }));
+      return code === 0 && signals === 0 ? null : `stop during the wait: exit ${code}, ${signals} signals`;
+    } finally { if (alive(w.pid)) process.kill(w.pid, "SIGKILL"); rmSync(join(HOME, ".loki/control/instance.json"), { force: true }); rmSync(svcMain, { force: true }); }
+  },
+
+  // ---- #743: what one `loki start` does (keepControlPlane): refused for tests, never replaces another install's, a tick replaces none ----
+  "keep-refuses-tests-temp-and-throwaway": async () => {
+    let starts = 0;
+    const startImpl = () => { starts++; return undefined; };
+    const real = "/nonexistent-home-743", repo = "/nonexistent-home-743/projects/app";
+    const rows = [
+      ["LOKI_CONTROL=0", { ...env(), LOKI_CONTROL: "0" }, {}], ["LOKI_CONTROL_AUTOSTART=0", { ...env(), LOKI_CONTROL_AUTOSTART: "0" }, {}], ["LOKI_CONTROL_URL", { ...env(), LOKI_CONTROL_URL: "http://127.0.0.1:9" }, {}],
+      ["throwaway install", env(), { throwaway: true, repoDir: repo, origin: null }], ["temp repo", env(), { throwaway: false, repoDir: HOME, origin: null }],
+      ["fixture origin", env(), { throwaway: false, repoDir: repo, origin: "git@github.com:acme/widget.git" }], ["CI", { ...env(), CI: "true" }, { throwaway: false, repoDir: repo, origin: null }],
+      ["ALLOW_TMP, real HOME, throwaway install", { ...env(), HOME: real, LOKI_CONTROL_ALLOW_TMP: "1" }, { throwaway: true, repoDir: repo, origin: null }],
+      ["ALLOW_TMP, real HOME, temp repo", { ...env(), HOME: real, LOKI_CONTROL_ALLOW_TMP: "1" }, { throwaway: false, repoDir: HOME, origin: null }],
+      ["ALLOW_TMP, real HOME, fixture origin", { ...env(), HOME: real, LOKI_CONTROL_ALLOW_TMP: "1" }, { throwaway: false, repoDir: repo, origin: "https://github.com/acme/widget" }],
+      ["ALLOW_TMP, real HOME, CI", { ...env(), HOME: real, LOKI_CONTROL_ALLOW_TMP: "1", CI: "true" }, { throwaway: false, repoDir: repo, origin: null }],
+    ];
+    for (const [name, e, o] of rows) for (const why of ["start", "tick"]) {
+      const r = await quiet(() => cp.keepControlPlane(e, { repoDir: HOME, why, startImpl, current: "9.9.9", ownUi: true, waitMs: 300, ...o }));
+      if (r.action !== "refused") return `${name} (${why}): ${JSON.stringify(r)}`;
+    }
+    if (starts !== 0) return `${starts} starts`;
+    let s = null; // and the same machinery does start one in a sandbox (temp HOME, ALLOW_TMP=1), so the table above is not vacuous
+    try {
+      const r = await quiet(() => cp.keepControlPlane(kenv(), { repoDir: HOME, why: "start", throwaway: false, current: "9.9.9", ownUi: true, waitMs: 3000, startImpl: () => { starts++; s = standIn({ version: "9.9.9", install_path: ROOT, ui: true }, { version: "9.9.9", install_path: ROOT }); return s.pid; } }));
+      return r.action === "started" && starts === 1 ? null : `sandbox start: ${JSON.stringify(r)}, ${starts} starts`;
+    } finally { s?.stop(); }
+  },
+  "start-clears-a-stop-and-a-tick-honours-it": async () => {
+    let starts = 0, s = null;
+    const startImpl = () => { starts++; s = standIn({ version: "9.9.9", install_path: ROOT, ui: true }, { version: "9.9.9", install_path: ROOT }); return s.pid; };
+    const o = { repoDir: HOME, throwaway: false, current: "9.9.9", ownUi: true, waitMs: 3000, startImpl };
+    try {
+      disc.writeService(svcMain, { stopped: { at: new Date().toISOString(), by: "cli" } });
+      const t = await quiet(() => cp.keepControlPlane(kenv(), { ...o, why: "tick" }));
+      if (t.action !== "refused" || starts !== 0) return `tick under a stop: ${JSON.stringify(t)}, ${starts} starts`;
+      disc.writeService(svcMain, { stopped: null, failed: { at: new Date().toISOString(), reason: "stopped after 5 restarts in 10 minutes (last exit 1)" } });
+      const f = await quiet(() => cp.keepControlPlane(kenv(), { ...o, why: "tick" }));
+      if (f.action !== "refused" || starts !== 0) return `tick after a give-up: ${JSON.stringify(f)}, ${starts} starts`;
+      disc.writeService(svcMain, { stopped: { at: new Date().toISOString(), by: "cli" } });
+      const st = await quiet(() => cp.keepControlPlane(kenv(), { ...o, why: "start" }));
+      const after = disc.readService(svcMain);
+      return st.action === "started" && starts === 1 && after.stopped === null && after.failed === null ? null : `start: ${JSON.stringify(st)}, ${starts} starts, ${JSON.stringify(after)}`;
+    } finally { s?.stop(); rmSync(svcMain, { force: true }); }
+  },
+  "a-stop-between-a-ticks-decision-and-its-spawn-wins": async () => {
+    rmSync(svcMain, { force: true });
+    let starts = 0;
+    const r = await quiet(() => cp.keepControlPlane(kenv(), { repoDir: HOME, why: "tick", throwaway: false, current: "9.9.9", ownUi: true, waitMs: 500, startImpl: () => { starts++; return undefined; }, afterDecide: () => { disc.writeService(svcMain, { stopped: { at: new Date().toISOString(), by: "cli" } }); } }));
+    const st = disc.readService(svcMain); rmSync(svcMain, { force: true });
+    return starts === 0 && st.stopped?.by === "cli" ? null : `${starts} starts, ${JSON.stringify(r)}, stop ${JSON.stringify(st.stopped)}`;
+  },
+  "another-installs-dashboard-is-used-and-never-signalled": async () => {
+    const dir = install(), s = standIn({ version: "1.0.0", install_path: join(dir, "packages/control-plane/src/server"), ui: true }, { version: "1.0.0", install_path: dir });
+    let starts = 0, signals = 0;
+    try {
+      for (const why of ["start", "tick"]) {
+        const r = await quiet(() => cp.keepControlPlane(kenv(), { repoDir: HOME, why, throwaway: false, current: "9.9.9", ownUi: true, waitMs: 500, startImpl: () => { starts++; return undefined; }, kill: () => { signals++; } }));
+        if (r.action !== "reused" || r.url !== s.url) return `${why}: ${JSON.stringify(r)}`;
+      }
+      return starts === 0 && signals === 0 && alive(s.pid) ? null : `${starts} starts, ${signals} signals, alive ${alive(s.pid)}`;
+    } finally { s.stop(); rmSync(svcMain, { force: true }); }
+  },
+  "this-installs-stale-one-is-replaced-on-start-only": async () => {
+    const old = standIn({ version: "1.0.0", install_path: join(ROOT, "packages/control-plane/src/server"), ui: true }, { version: "1.0.0", install_path: ROOT });
+    let starts = 0, fresh = null;
+    const o = { repoDir: HOME, throwaway: false, current: "9.9.9", ownUi: true, waitMs: 3000, startImpl: () => { starts++; fresh = standIn({ version: "9.9.9", install_path: ROOT, ui: true }, { version: "9.9.9", install_path: ROOT }); return fresh.pid; } };
+    try {
+      const t = await quiet(() => cp.keepControlPlane(kenv(), { ...o, why: "tick" }));
+      if (t.action !== "reused" || !alive(old.pid) || starts !== 0) return `tick: ${JSON.stringify(t)}, old alive ${alive(old.pid)}, ${starts} starts`;
+      const st = await quiet(() => cp.keepControlPlane(kenv(), { ...o, why: "start" }));
+      if (!(await gone(old.pid))) return "start left this install's stale dashboard running";
+      return st.action === "started" && starts === 1 ? null : `start: ${JSON.stringify(st)}, ${starts} starts`;
+    } finally { old.stop(); fresh?.stop(); rmSync(svcMain, { force: true }); }
+  },
+  "two-concurrent-starts-start-one": async () => {
+    let starts = 0, s = null;
+    const startImpl = () => { starts++; s = standIn({ version: "9.9.9", install_path: ROOT, ui: true }, { version: "9.9.9", install_path: ROOT }); return s.pid; };
+    try {
+      const [a, b] = await quiet(() => Promise.all([0, 1].map(() => control.ensureControlPlane(env(), { current: "9.9.9", ownUi: true, waitMs: 3000, startImpl }))));
+      return starts === 1 && a.url === s.url && b.url === s.url && !existsSync(join(HOME, ".loki/control/start.lock")) ? null : `${starts} starts, ${a.url} ${b.url}`;
+    } finally { s?.stop(); }
+  },
+  "a-dead-lock-holder-is-taken-over": async () => {
+    const dead = spawn("true", [], { stdio: "ignore" }); await new Promise((r) => dead.on("exit", r));
+    mkdirSync(join(HOME, ".loki/control/start.lock"), { recursive: true });
+    writeFileSync(join(HOME, ".loki/control/start.lock/holder"), `${dead.pid} ${Date.now() - 5000}\n`);
+    let starts = 0, s = null;
+    try {
+      const r = await quiet(() => control.ensureControlPlane(env(), { current: "9.9.9", ownUi: true, waitMs: 3000, startImpl: () => { starts++; s = standIn({ version: "9.9.9", install_path: ROOT, ui: true }, { version: "9.9.9", install_path: ROOT }); return s.pid; } }));
+      return starts === 1 && r.started === true ? null : `${starts} starts, ${JSON.stringify(r)}`;
+    } finally { s?.stop(); rmSync(join(HOME, ".loki/control/start.lock"), { recursive: true, force: true }); }
+  },
+  "a-tick-starts-at-most-three-times": async () => {
+    let starts = 0;
+    const r = await quiet(() => cp.keepControlPlane(kenv(), { repoDir: HOME, why: "tick", starts: 3, throwaway: false, current: "9.9.9", ownUi: true, waitMs: 300, startImpl: () => { starts++; return undefined; } }));
+    return r.action === "refused" && starts === 0 ? null : `${JSON.stringify(r)}, ${starts} starts`;
+  },
 };
 const out = [];
 for (const [name, fn] of Object.entries(legs)) {
@@ -214,6 +458,6 @@ for (const [name, fn] of Object.entries(legs)) {
   out.push(bad ? `FAIL ${name}: ${bad}` : `PASS ${name}`);
 }
 for (const pid of mine) if (alive(pid)) process.kill(pid, "SIGKILL");
-for (const f of ["serve.pid", "serve.log", "instance.json"]) rmSync(join(HOME, ".loki/control", f), { force: true }); // what the legs above wrote
+for (const f of ["serve.pid", "serve.log", "instance.json", "service.json", "service.throwaway.json"]) rmSync(join(HOME, ".loki/control", f), { force: true }); // what the legs above wrote
 process.stdout.write(`${out.join("\n")}\n`);
 process.exit(0);

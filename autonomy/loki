@@ -8095,6 +8095,14 @@ cmd_dashboard() {
             cmd_dashboard_start "$@"
             ;;
         stop)
+            # #743: the Control Plane first (its stop is recorded, so nothing automatic brings it back until the next
+            # loki start), then the classic server when its PID file exists. LOKI_CONTROL=0 skips the Control Plane.
+            if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+                local _cp_cli="$SKILL_DIR/loki-ts/dist/loki.js"
+                [ -f "$_cp_cli" ] || _cp_cli="$SKILL_DIR/loki-ts/src/cli.ts"
+                bun --no-env-file --config=/dev/null "$_cp_cli" control stop </dev/null || true
+                [ -f "$DASHBOARD_PID_FILE" ] || return 0
+            fi
             cmd_dashboard_stop
             ;;
         status)
@@ -8130,7 +8138,7 @@ cmd_dashboard_help() {
     echo ""
     echo "Commands:"
     echo "  start    Open the Control Plane (or start the classic API server with the flags below)"
-    echo "  stop     Stop the dashboard server"
+    echo "  stop     Stop the Control Plane (it stays down until the next loki start) and the classic server"
     echo "  status   Show server status and URL"
     echo "  url      Get the dashboard URL"
     echo "  open     Open dashboard in browser"
@@ -35799,8 +35807,11 @@ cmd_control() {
             echo "  backfill [DIR]                 Ship DIR/.loki/runs to the control plane"
             echo "  prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]"
             echo "                                 Delete matching runs, their events and orphaned sources"
-            echo "  stop                           Stop the running control plane"
-            echo "  status [--json]                Show whether the control plane is reachable (--json: one JSON object)"
+            echo "  stop                           Stop the running control plane; it stays down until the next loki start or loki dashboard"
+            echo "  status [--json]                Show whether the control plane is reachable, a stop or a give-up, and recent restarts (--json: one JSON object)"
+            echo ""
+            echo "loki start brings the dashboard up when none is running and restarts it after a crash (5 tries in 10 minutes)."
+            echo "LOKI_CONTROL_AUTOSTART=0 leaves it alone; LOKI_CONTROL_RESTART_MAX=0 never restarts it."
             return 0
             ;;
     esac

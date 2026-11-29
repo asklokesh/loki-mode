@@ -2,13 +2,53 @@
 // ~/.loki/control/instance.json; returns its url only when the pid is alive and /health answers service=loki-control
 // within 300 ms. Never starts a server, never throws. LOKI_CONTROL=0 disables discovery.
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sourceId } from "./ship.ts";
 import { registryRepos } from "./watch.ts";
 
 export const instancePath = (env: NodeJS.ProcessEnv): string => join(env.HOME || homedir(), ".loki", "control", "instance.json");
+
+/** #743: the dashboard service's own state beside a record: instance.json -> service.json, instance.throwaway.json -> service.throwaway.json. */
+export const servicePath = (recordPath: string): string => join(dirname(recordPath), basename(recordPath).replace(/^instance(\.throwaway)?\.json$/, "service$1.json"));
+
+/** A user stop (kept until the next real start), a give-up after too many crashes, the recent restarts, a respawn the wrapper is waiting on, and a
+ *  replacement that announced itself (so its SIGTERM is not read as a user stop). Every field is optional on disk; readService fills the gaps. */
+export interface ServiceState {
+  stopped: { at: string; by: string } | null;
+  failed: { at: string; reason: string } | null;
+  restarts: { at: string; exit: number | null; signal: string | null; requested?: boolean }[];
+  pending?: { at: string; pid: number } | null;
+  replacing?: string | null;
+}
+
+export function readService(file: string): ServiceState {
+  let r: Partial<ServiceState> = {};
+  try { const j = JSON.parse(readFileSync(file, "utf8")) as unknown; if (j && typeof j === "object" && !Array.isArray(j)) r = j as Partial<ServiceState>; } catch { /* none yet, or unreadable: the empty state */ }
+  const obj = (v: unknown): boolean => !!v && typeof v === "object" && !Array.isArray(v);
+  return {
+    stopped: obj(r.stopped) ? r.stopped! : null,
+    failed: obj(r.failed) ? r.failed! : null,
+    restarts: Array.isArray(r.restarts) ? r.restarts.filter(obj).slice(-20) : [],
+    pending: obj(r.pending) ? r.pending! : null,
+    replacing: typeof r.replacing === "string" ? r.replacing : null,
+  };
+}
+
+/** Merges `patch` into the file's state and writes it atomically (temp file, rename), mode 0600. Never throws; false when it could not write. */
+export function writeService(file: string, patch: Partial<ServiceState> | ((s: ServiceState) => Partial<ServiceState>)): boolean {
+  try {
+    const cur = readService(file), next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
+    next.restarts = (next.restarts ?? []).slice(-20);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next)}\n`, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+    return true;
+  } catch { return false; }
+}
 
 export interface DiscoverOpts { fetchImpl?: typeof fetch | undefined; alive?: ((pid: number) => boolean) | undefined }
 
