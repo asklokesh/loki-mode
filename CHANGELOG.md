@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Changed
-
-- Fail-then-pass proof per test case (vitest): a test file that fails on the base now counts as the change's proof when at least one failing case fails by assertion and every other failing case fails with the runtime's own absent-value error (`TypeError: ... is not a function`, `TypeError: Cannot read properties of undefined`). Before, one such sibling case made every error in the file need to be an AssertionError, so the whole file lost its proof. FireLater#79 on 11.194.0 (3 seeds, 3 of 3 merge-ready on blind review): loki-2 and loki-3 read PARTIAL with one hold each, "inconclusive (a test fails on the base code, but none that counts as this change's proof)", because of that rule (replayed on a fresh clone with the released code: AssertionError 2 beside TypeError 5, and AssertionError 9 beside TypeError 1). With the rule both files read as counted in a replay of the released proof composition (loki-1 unchanged); the full seal was not replayed end to end. Any other error (a plain `Error`, `TypeError: fetch failed`, `TypeError: Invalid URL`, a ReferenceError), a `Caused by:` line, a failed suite, an unhandled error and an error logged outside a case block still disqualify the file; a file whose failing cases are all absent-value errors still counts nothing. Reads vitest's default reporter only; pytest and the other runners are unchanged. `LOKI_E10_PROOF_PER_CASE=0` restores the whole-file rule. Stated loss: a sibling case failing with `Cannot read properties of undefined` no longer vetoes the file. The symbol relevance filter still reads the whole test file.
-
 ## v11.194.0 (2026-11-28)
 
 ### Changed
