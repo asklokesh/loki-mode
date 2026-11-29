@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.199.0 (2026-11-29)
+
+Shipped without the usual test runs, on the founder's call: merged lane work plus a typecheck only. Measurement follows the release.
+
+### Added
+
+- Questions in plain words (#746). A blocked run's question now leads with a short plain summary, up to four answer buttons, and the full technical text under Details. Let Loki decide (`loki answer --decide`, or the dashboard button) lets Loki choose from the issue and the project; the run stays PARTIAL until a person confirms, and the pull request names the choice and any out-of-scope or removed files. Each not-proven line gets one plain sentence, with the raw line under Details. The dashboard answer now restarts the run.
+- `loki address owner/repo#N --watch` follows one open pull request from fresh clones until it is merged or closed (7 days at most), answering red checks, review comments and conflicts with one verified run each; it posts only with `--post`.
+- The dashboard starts with the first `loki start` and keeps itself up (#743). `loki control serve` now starts its server again when it exits on its own, on the same port, after 1, 2, 4, 8 and 16 seconds; after 5 crashes in 10 minutes (or 20 in a day) it stays down, records why, and `loki control status` prints it (`down: stopped after 5 restarts in 10 minutes (last exit 1)`). `loki start` (a single run, the `--attempts` parent and the many-issue parent) brings the dashboard up when none is running and checks it once a minute while the run lives; it reuses a dashboard another install started and never stops it, and a once-a-minute check replaces none. A stop is kept: `loki control stop`, `loki dashboard stop`, Stop in Settings, or a SIGTERM or Ctrl-C to `loki control serve` is written to `~/.loki/control/service.json` before anything is signalled, and nothing brings the dashboard back until the next `loki start`, `loki dashboard`, `loki control open` or the console's `o` key. The automatic start is refused under `LOKI_CONTROL=0` or `LOKI_CONTROL_AUTOSTART=0`, from a throwaway (temp) install, in a temp or fixture repository, and under CI or a test runner; `LOKI_CONTROL_ALLOW_TMP=1` lifts that only when HOME is itself a temp directory. A failed automatic start is one line on stderr and never stops the run. `LOKI_CONTROL_RESTART_MAX` (default 5, `0` never restarts) and `LOKI_CONTROL_RESTART_BACKOFF_MS` (default 1000) tune the restarts. The benchmark harness runs its contestants with `LOKI_CONTROL=0`. Not covered: after a reboot, or when `loki control serve` itself is killed with SIGKILL while no run is alive, the dashboard stays down until the next `loki start` or `loki dashboard` (no launchd or systemd unit is installed).
+- Settings in the dashboard (the gear; `#settings` also opens it; it was "Defaults") shows the service's version, PID, start time and recent restarts, with Restart and Stop (#743). Restart starts a new server on the same address while runs keep going; the page waits up to 30 seconds for it. `POST /v1/service/restart` and `/v1/service/stop` send no signal: the server exits (75 asks its wrapper for a new one, 0 stays down). They have the guards of `/v1/start` (loopback peer and Host, JSON content type, a loopback Origin) plus an Origin equal to the Host, answer 409 on a server loki did not start and 429 on one up for under 10 seconds, and each outcome is an audit row. When the service stops answering, the page shows one line saying it restarts by itself and how to start it by hand.
+
+### Changed
+
+- The independent proof writer is told to write its script with the Write tool, not inside a shell command (`LOKI_E10_PROOF_WRITE_LINE`, on by default). On 3 of 3 FireLater#79 seeds it put the whole script in a heredoc, the host guard refused the call, and it wrote the script again: 70, 89 and 91 s lost per run. The guard is unchanged.
+- The first review runs beside the independent proof writer (`LOKI_E10_REVIEW_BESIDE_PROOF`, on by default). Its prompt holds nothing from the proof, so it starts when the author ends; it is used only when the proof writer and Loki's own run left the tree as it read it, otherwise it is discarded (its cost kept) and read again in the old order. Measured cost of the serial read on FireLater#79: 66, 76 and 58 s. A cancelled run now also stops a reviewer that is still running.
+
+### Fixed
+
+- An address follow-up never changes rule files (`.github/`, `.claude/`, CLAUDE.md, AGENTS.md, REVIEW.md, CODEOWNERS) or secret-named files on its own; such a fix is held, not pushed (`LOKI_ADDRESS_RULE_FILES`).
+- `loki dashboard stop` now stops the Control Plane (#743). The bash route only knew the classic server's PID file, and the Bun route refused `stop` as an argument.
+- A stop or a stale replacement can no longer signal a PID that is not the dashboard's wrapper (#743). `/health` now reports `keeper_pid`, the `loki control serve` process that owns the server, and `loki control stop` and the stale replacement refuse when it differs from the recorded PID. A server whose wrapper was killed with SIGKILL now exits by itself within a few seconds, so no record names a dead PID while something still answers. Servers from before 11.199.0 report no `keeper_pid` and are judged as before.
+- `verify.steps`: one event per verify with consecutive timed steps that sum to the stage's time (`LOKI_E10_VERIFY_STEPS`, on by default; measurement only). On FireLater#79 verify took about 90 s while its checks summed to about 30 s, and no event said where the rest went.
+
 ## v11.198.0 (2026-11-29)
 
 ### Changed
