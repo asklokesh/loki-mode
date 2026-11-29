@@ -511,6 +511,15 @@ _loki_bun() {
     done
     return 0
 }
+# ROLE-MODELS: the hook autonomy/route.sh calls for an engine10 dry-run (_route_role_preview). Args: the provider, then the KEY=VALUE role
+# settings of this call. Prints the per-role lines (rc 0), or the refusal on stderr (rc 2); rc 3 when there is no Bun or no TS entry.
+_loki_role_preview() {
+    local p="$1" b
+    shift
+    b="$(_loki_bun)"
+    if [ -z "$b" ] || [ -z "${BUN_CLI:-}" ] || [ ! -f "$BUN_CLI" ]; then return 3; fi
+    env "$@" "$b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal role-preview --provider "$p"
+}
 # FR02: --detach/-d on a Loki 10 run. Re-launches the same engine10 argv in its own session, so closing the terminal
 # sends it no SIGHUP (a foreground run stops on SIGHUP by design, runner/worker_proc.ts). stdin /dev/null, output to a log.
 # Same launcher ladder as autonomy/loki _loki_new_session_exec and run.sh (legacy copies bin/loki cannot source).

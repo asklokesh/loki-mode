@@ -284,6 +284,26 @@ export function roleStartLine(e: NodeJS.ProcessEnv = process.env, provider: stri
   if (!Object.keys(s).length) return "";
   return `models: ${ROLES.map((r) => `${r} ${s[r] ? s[r] : r === "escalate" ? (s.dev ? "none" : "auto") : "auto"}`).join(", ")}${provider === "opencode" ? " (passed to opencode as given; opencode checks the ids)" : ""}`;
 }
+/** The dry-run's per-role lines, one per role in ROLES order: "<role>: <value> (<resolved id>)" for a set role (an opencode id or a catalog id is
+ *  printed as given), "<role>: auto (Loki picks per call)" for an unset one (calls under one role can resolve to different models), and for an unset
+ *  escalate role under a set dev role "escalate: none (a set dev role is not climbed)", as roleStartLine says "escalate none". */
+export function roleResolvedLine(e: NodeJS.ProcessEnv = process.env, provider: string = providerOf(e)): string[] {
+  const s = safeSettings(e);
+  return ROLES.map((r) => {
+    const v = s[r];
+    if (!v) return r === "escalate" && s.dev ? `${r}: none (a set dev role is not climbed)` : `${r}: auto (Loki picks per call)`;
+    const id = provider === "opencode" ? v : resolveClaudeModel(v);
+    return id === v ? `${r}: ${v}` : `${r}: ${v} (${id})`;
+  });
+}
+/** The role part of every `loki start --dry-run` (the Bun preview and `loki internal role-preview`, which autonomy/route.sh calls for an issue
+ *  reference): the same refusals the real start makes (roleSettings, roleValueError, roleConflictError), else the start line and the per-role lines. */
+export function rolePreview(e: NodeJS.ProcessEnv = process.env, provider: string = providerOf(e)): { error: string } | { lines: string[] } {
+  try { roleSettings(e); } catch (err) { return { error: (err as Error).message }; }
+  const ce = roleValueError(e, provider) ?? roleConflictError(e, provider);
+  if (ce) return { error: ce };
+  return { lines: [roleStartLine(e, provider), ...roleResolvedLine(e, provider)].filter(Boolean) };
+}
 /** ROLE-MODELS receipt: the model each role really started, in this process, in call order (deduplicated). Read by the seal into models_by_role. */
 const roleUsed = new Map<Role, string[]>();
 export function noteRoleModel(role: Role, model: string | undefined | null): void { if (!model) return; const l = roleUsed.get(role) ?? []; if (!l.includes(model)) l.push(model); roleUsed.set(role, l); }

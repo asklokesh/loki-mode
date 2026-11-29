@@ -128,6 +128,11 @@ role or the route) exits 2 before any session, naming the role. On opencode, a c
 non-Claude model, and the receipt's `tool_calls_skipped` names each skipped call with the reason (as it does for `LOKI_E10_PATCH`, which runs on
 claude only). The legacy engine refuses the role flags.
 
+`loki start ... --dry-run` runs the same checks for every input form (a task, a spec file, an issue reference) and exits 2 on a bad value with
+nothing else printed. A valid call prints the `models:` line (when a role is set) and one line per role: `review: haiku (claude-haiku-5-5)` for a role
+you set (with the id it resolves to), `plan: auto (Loki picks per call)` for a role you did not set, since the calls under one role can run on
+different models. `loki route` and `--explain-route` print the route only and do not check the roles.
+
 Fable (`fable`, `claude-fable-5-2`) runs as Fable on `loki start`, through `--model fable`, `--session-model fable` or a role; earlier releases ran
 Opus for a `fable` pin, and the legacy bash engine still does. Fable answers on the Claude CLI and the Agent SDK sessions. With `ANTHROPIC_API_KEY` set,
 the tool-less calls go to `/v1/messages`, where Fable is not yet verified: the start line and the receipt (`fable_raw_api`) say so, and a refused or

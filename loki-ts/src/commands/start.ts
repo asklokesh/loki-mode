@@ -15,7 +15,7 @@ import type { ProviderName, SessionTier } from "../runner/types.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { tokenFreeEnv, safeGitRun } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
-import { GENERIC_TIERS, ROLE_FLAG_ENV, roleConflictError, roleSettings, roleStartLine, roleValueError, VALID_TIERS } from "../util/claude_model.ts";
+import { GENERIC_TIERS, ROLE_FLAG_ENV, rolePreview, roleSettings, VALID_TIERS } from "../util/claude_model.ts";
 import { applyCostProfile, COST_PROFILES, routerKeptNote } from "../util/cost_profile.ts";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { suggestWord } from "../cli/registry.ts";
@@ -662,7 +662,11 @@ export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: Node
     out("preflight: this folder is not a git repository; loki start would set one up if the folder is empty\n");
   }
   out(`dry-run: provider ${provider}, model ${o.sessionModel ?? "default tier routing"}, ${capNote(cap.usd, cap.source).replace("(--max-cost)", "(--budget-limit)")}, spec ${JSON.stringify(o.prdPath || o.specPath || "")}\n`);
-  { const ce = roleValueError(env as NodeJS.ProcessEnv, provider) ?? roleConflictError(env as NodeJS.ProcessEnv, provider); if (ce) { err(`start: ${ce}\n`); return 2; } const rl = roleStartLine(env as NodeJS.ProcessEnv, provider); if (rl) out(`${rl}\n`); } // ROLE-MODELS: refused as the real start refuses (the provider is resolved here, the saved choice included); the same per-role line // ROLE-MODELS: the same per-role line the real start prints
+  // ROLE-MODELS: refused as the real start refuses (the provider is resolved here, the saved choice included), then the real start's models line and
+  // one line per role; rolePreview is also what `loki internal role-preview` prints for an issue reference (autonomy/route.sh), so both forms agree.
+  const rp2 = rolePreview(env as NodeJS.ProcessEnv, provider);
+  if ("error" in rp2) { err(`start: ${rp2.error}\n`); return 2; }
+  for (const l of rp2.lines) out(`${l}\n`);
   out("dry-run: flags valid, preflight passed, nothing was run and no tokens were spent\n");
   return 0;
 }

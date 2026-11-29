@@ -149,13 +149,14 @@ _route_classify() {
 # loki_route_resolve VERB ARGS...   VERB = start | quick | bare
 # Sets: R_DECIDED R_E10 R_HARD R_ENGINE R_REASON R_INPUT_TYPE R_INPUT R_PROVIDER
 #       R_MODEL R_NOTICE R_ERR R_EXPLAIN R_JSON R_E10_ARGS[] R_CLEAN[] R_SESSION_MODEL R_VERB R_ROLE_ENV[] (KEY=VALUE per-role model settings)
+#       R_ROLE_LINES[] (the dry-run's per-role lines, set by _route_role_preview)
 # R_* are the result interface read by the sourcing caller.
 # shellcheck disable=SC2034
 loki_route_resolve() {
     local verb="$1"; shift
     R_DECIDED=0; R_E10=0; R_HARD=0; R_ENGINE=""; R_REASON=""; R_INPUT_TYPE=""; R_INPUT=""
     R_PROVIDER=""; R_MODEL=""; R_NOTICE=""; R_ERR=""; R_EXPLAIN=0; R_JSON=0; R_SESSION_MODEL=""; R_VERB=""
-    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=()
+    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=()
     if [ "$verb" = "start" ] && _route_pr_mode "$@"; then return 0; fi
 
     local a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" provider_flag="" max_duration="" max_time="" cap_err="" input_flag=""
@@ -473,6 +474,38 @@ _route_adapter_and_diffs() {
 }
 
 # Print the route (human or --json). Returns 0.
+# ROLE-MODELS: an engine10 dry-run checks and prints the per-role models with the real start's validators (loki-ts/src/util/claude_model.ts
+# rolePreview, reached through bin/loki's _loki_role_preview hook, which runs `loki internal role-preview`). Runs before anything is printed.
+# Sets R_ROLE_LINES[]; returns 8 after a refusal (the message is on stderr, nothing on stdout). Without the hook (route.sh sourced on its own)
+# or without Bun, a call that sets a role is refused, since a role setting is never left unchecked; a call that sets none says it was not checked.
+_route_role_preview() {
+    local out="" rc=0 l k r set=0
+    if [ "${#R_ROLE_ENV[@]}" -gt 0 ] || [ -n "${LOKI_MODELS:-}" ]; then set=1; fi
+    for r in PLAN DEV TEST REVIEW ADVISOR HELPER ESCALATE; do
+        k="LOKI_ROLE_$r"
+        if [ -n "${!k:-}" ]; then set=1; fi
+    done
+    R_ROLE_LINES=()
+    if declare -F _loki_role_preview >/dev/null 2>&1; then
+        out="$(_loki_role_preview "$R_PROVIDER" ${R_ROLE_ENV[@]+"${R_ROLE_ENV[@]}"})" || rc=$?
+    else
+        rc=3
+    fi
+    if [ "$rc" = "0" ]; then
+        while IFS= read -r l; do if [ -n "$l" ]; then R_ROLE_LINES+=("$l"); fi; done <<< "$out"
+        return 0
+    fi
+    if [ "$rc" = "2" ]; then return 8; fi
+    local why="the check could not run (exit $rc)"
+    if [ "$rc" = "3" ]; then why="no Bun runtime or Loki TS entry for the check"; fi
+    if [ "$set" = "1" ]; then
+        echo "loki: role models were not checked: $why; a role setting is never left unchecked, so the dry-run stops" >&2
+        return 8
+    fi
+    R_ROLE_LINES=("role models were not checked: $why")
+    return 0
+}
+
 loki_route_print() {
     local shown="$R_INPUT"
     if [ "${#shown}" -gt 72 ]; then shown="$(printf '%s' "$shown" | cut -c1-69)..."; fi
@@ -485,9 +518,10 @@ loki_route_print() {
             "$(_route_json_str "$R_ENGINE")" "$(_route_json_str "$R_ADAPTER")" "$(_route_json_str "$R_PROVIDER")" "$(_route_json_str "$R_MODEL")" \
             "$(_route_json_str "$R_INPUT_TYPE")" "$(_route_json_str "$shown")" "$(_route_json_str "$R_REASON")" "$diffs" "${R_E10_CAP_S:-null}"
     else
-        printf 'engine:   %s\nadapter:  %s\nprovider: %s\nmodel:    %s\ninput:    %s (%s)\nreason:   %s\n' \
-            "$R_ENGINE" "$R_ADAPTER" "$R_PROVIDER" "$R_MODEL" "$R_INPUT_TYPE" "$shown" "$R_REASON"
+        printf 'engine:   %s\nadapter:  %s\nprovider: %s\nmodel:    %s\n' "$R_ENGINE" "$R_ADAPTER" "$R_PROVIDER" "$R_MODEL"
         local d
+        for d in ${R_ROLE_LINES[@]+"${R_ROLE_LINES[@]}"}; do printf '%s\n' "$d"; done
+        printf 'input:    %s (%s)\nreason:   %s\n' "$R_INPUT_TYPE" "$shown" "$R_REASON"
         for d in ${R_CAPDIFF[@]+"${R_CAPDIFF[@]}"}; do printf 'differs:  %s\n' "$d"; done
     fi
     return 0
@@ -535,6 +569,7 @@ loki_route_dispatch() {
     if [ -n "$R_ERR" ]; then echo "$R_ERR" >&2; return 8; fi
     if [ "$R_EXPLAIN" = "1" ]; then loki_route_print; return 7; fi
     if [ "$R_DRY" = "1" ]; then
+        if [ "$R_E10" = "1" ]; then _route_role_preview || return 8; fi
         loki_route_print
         printf 'max-cost: %s\nrun-cap: %s\ndry-run: nothing was started\n' "${R_MAXCOST:-none (engine10 resolves loki.yaml and LOKI_BUDGET_LIMIT)}" "$(if [ -n "$R_E10_CAP_S" ]; then printf '%ss' "$R_E10_CAP_S"; elif [ -n "$R_DEADLINE_S" ]; then printf '%ss (--max-time)' "$R_DEADLINE_S"; else printf 'none (the run stops when it is done or makes no progress)'; fi)"
         return 7

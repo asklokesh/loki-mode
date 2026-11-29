@@ -319,6 +319,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  or human with a one-line reason. Driven by loki backlog.",
           "  tracker-list    List the open items of a Jira project or Linear team",
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
+          "  role-preview    Check the per-role models and print one line per role",
+          "                  (exit 2 on a bad value). Driven by the issue dry-run.",
           "",
           "Phase 1 (RARV-C closure) env vars:",
           "  LOKI_INJECT_FINDINGS=1   Persist structured reviewer findings to",
@@ -363,6 +365,17 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         // Prints raw text; same fail-closed contract (non-zero + no stdout).
         const { runInternalSdkText } = await import("./commands/internal_sdk_judge.ts");
         return runInternalSdkText(rest.slice(1));
+      }
+      if (subcmd === "role-preview") {
+        // ROLE-MODELS: the role part of `loki start <owner/repo#N> --dry-run`. autonomy/route.sh calls it before it prints the route, with the
+        // run's provider (--provider P, as route.sh resolved it) and the role settings in env. Exit 0 with the lines on stdout, or 2 with the
+        // refusal on stderr and nothing on stdout (the same refusal the real start makes).
+        const { rolePreview } = await import("./util/claude_model.ts");
+        const pi = rest.indexOf("--provider"), provider = (pi >= 0 ? rest[pi + 1] ?? "" : "").trim().toLowerCase() || undefined;
+        const r = rolePreview(process.env, provider);
+        if ("error" in r) { process.stderr.write(`start: ${r.error}\n`); return 2; }
+        process.stdout.write(r.lines.map((l) => `${l}\n`).join(""));
+        return 0;
       }
       if (subcmd === "reviewer-git-env") {
         // FC-REVIEWER-GIT-CONFIG-EXEC: the bash reviewer dispatch (run.sh) spawns claude with the shared git allowlist; this prints the

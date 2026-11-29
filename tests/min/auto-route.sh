@@ -77,6 +77,7 @@
 #      (cli=false). 38. opus_consult.ts or patch_protocol.ts: drop the --settings pair (calls=false).
 #  39. providers.ts buildSdkLoopOptions: settingSources back to ["project"] under engine10 (#665 leg: first field). 40. projectGuidance: read a symlink (fifth field true).
 #      41. sdkQueryProvider: drop the projectGuidance prefix (eighth field false). 42. doctor.ts defaultRoundTrip: drop the home-folder cwd (tenth field false).
+#  43. route.sh loki_route_dispatch: drop the `_route_role_preview || return 8` call (issue dry-run legs: rc 0, "nothing was started").
 #   Equivalent, not killable here: childEnv sending a role pin through routerSessionPin (it differs only with the router on and the advisor
 #   unavailable, which the stub does not produce); the run() cap guard (childEnv pins opts.roleModel either way).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -274,6 +275,51 @@ DV=""; for v in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-fable-
 o="$(dry --plan-model opus --dev-model haiku)"; has "dry-run: prints the same models line as the real start" "$o" "models: plan opus, dev haiku, test auto, review auto, advisor auto, helper auto, escalate none"
 o="$(dry --dev-model openrouter/a/b)"; has "role ids: a route id on the claude provider exits 2 (a route covers the whole run)" "$o" "'openrouter/a/b' is a route"
 o="$(dry --provider opencode --dev-model openrouter/deepseek/deepseek-v3.2)"; case "$o" in *"models: plan auto, dev openrouter/deepseek/deepseek-v3.2"*"opencode checks the ids"*rc=0) ok "role ids on opencode: passed through as given, and the models line says opencode checks them" ;; *) bad "role ids on opencode gave: $(printf '%s' "$o" | tail -4 | tr '\n' '|')" ;; esac
+# ROLE-MODELS dry-run on an issue reference (autonomy/route.sh _route_role_preview -> bin/loki _loki_role_preview -> `loki internal role-preview`,
+# util/claude_model.ts rolePreview): refused as the task-string preview and the real start refuse, before any route line is printed, and the same
+# models line and per-role lines. gh and curl shims record any call, so the preview is shown to make no network call.
+mkdir -p "$T/nonet"; for c in gh curl; do printf '#!/bin/sh\necho "%s $*" >> "%s/nonet.log"\nexit 1\n' "$c" "$T" > "$T/nonet/$c"; chmod +x "$T/nonet/$c"; done
+idry() { (cd "$T/dry" && env -u LOKI_PROVIDER -u LOKI_MODELS -u LOKI_ROLE_DEV -u LOKI_ROLE_PLAN -u LOKI_ROLE_REVIEW -u LOKI_MODEL_ROUTE -u LOKI_MAX_TIER -u LOKI_ENGINE PATH="$T/nonet:$PATH" ${IDRY_ENV[@]+"${IDRY_ENV[@]}"} bash "$ROOT/bin/loki" "$@" 2>"$T/idry.err"); printf 'rc=%s' "$?"; }
+IR=""; IDRY_ENV=()
+for c in "bogus:--review-model bogus-model:role review: unknown model 'bogus-model'" "typo:--models review=sonet:role review: unknown model 'sonet'" \
+    "route:--review-model openrouter/a/b:'openrouter/a/b' is a route" "shape:--models review:bad LOKI_MODELS entry 'review'"; do
+    k="${c%%:*}"; r="${c#*:}"; fl="${r%%:*}"; want="${r#*:}"
+    # shellcheck disable=SC2086 # fl is two words on purpose
+    o="$(idry start owner/repo#12 $fl --dry-run)"; e="$(cat "$T/idry.err")"
+    case "$o:$e" in "rc=2:"*"$want"*) IR="$IR $k:2" ;; *) IR="$IR $k:[$o|${e:0:80}]" ;; esac
+done
+[ "$IR" = " bogus:2 typo:2 route:2 shape:2" ] && ok "issue dry-run: a bad role value (unknown, typo, route id, malformed --models) exits 2 with the start's message and NOTHING on stdout (no engine: line, no 'nothing was started')" || bad "issue dry-run refusals gave:$IR"
+case "$(cat "$T/idry.err")" in *"nearest: "*) bad "issue dry-run: the malformed --models refusal named a nearest id" ;; *) ;; esac
+o="$(idry start owner/repo#12 --review-model bogus-model --dry-run)"; has "issue dry-run: the unknown value names the nearest id" "$(cat "$T/idry.err")" "nearest: opus"
+IDRY_ENV=(LOKI_ROLE_REVIEW=bogus-model); o="$(idry start owner/repo#12 --dry-run)"; IDRY_ENV=()
+[ "$o" = "rc=2" ] && ok "issue dry-run: a bad role set in the environment (LOKI_ROLE_REVIEW) exits 2 too" || bad "issue dry-run env role gave: $o"
+o="$(idry start owner/repo#12 --review-model haiku --dry-run)"
+case "$o" in *"model:    sonnet (Loki default)
+models: plan auto, dev auto, test auto, review haiku, advisor auto, helper auto, escalate auto
+plan: auto (Loki picks per call)"*"review: haiku (claude-haiku-5-5)
+advisor: auto (Loki picks per call)"*"input:    issue (owner/repo#12)"*"dry-run: nothing was started"*rc=0) ok "issue dry-run: --review-model haiku exits 0 with the models line and the per-role lines after model:, review resolved to its id" ;;
+    *) bad "issue dry-run haiku gave: $(printf '%s' "$o" | tr '\n' '|')" ;; esac
+o="$(idry start owner/repo#12 --dry-run)"; n="$(printf '%s\n' "$o" | grep -c ': auto (Loki picks per call)$')"
+case "$n:$o" in "7:"*rc=0) case "$o" in *"models: "*) bad "issue dry-run: no role set printed a models line" ;; *) ok "issue dry-run: no role set exits 0 with seven '<role>: auto (Loki picks per call)' lines and no models line" ;; esac ;; *) bad "issue dry-run no role gave $n auto lines: $(printf '%s' "$o" | tr '\n' '|')" ;; esac
+rp() { printf '%s\n' "$1" | grep -E '^(models|plan|dev|test|review|advisor|helper|escalate): '; }
+for fl in "--plan-model opus --dev-model haiku" "--review-model claude-sonnet-5-5" ""; do
+    # shellcheck disable=SC2086
+    a="$(rp "$(idry start owner/repo#12 $fl --dry-run)")"; b="$(rp "$(dry $fl)")"
+    if [ -n "$a" ] && [ "$a" = "$b" ]; then ok "issue dry-run: the role part equals the task-string dry-run's for '${fl:-no role}'"; else bad "issue dry-run role part for '${fl:-no role}': issue [$(printf '%s' "$a" | tr '\n' '|')] task [$(printf '%s' "$b" | tr '\n' '|')]"; fi
+done
+has "issue dry-run: an unset escalate under a set dev role says none, as the models line does" "$(idry start owner/repo#12 --dev-model haiku --dry-run)" "escalate: none (a set dev role is not climbed)"
+o="$(idry start owner/repo#12 --provider opencode --dev-model openrouter/deepseek/deepseek-v3.2 --dry-run)"
+case "$o" in *"opencode checks the ids"*"dev: openrouter/deepseek/deepseek-v3.2
+"*rc=0) ok "issue dry-run on opencode: the role id is printed as given and opencode checks it" ;; *) bad "issue dry-run opencode gave: $(printf '%s' "$o" | tr '\n' '|')" ;; esac
+o="$(idry start owner/repo#12 --review-model bogus-model --dry-run --json)"; [ "$o" = "rc=2" ] && ok "issue dry-run --json: a bad role value exits 2 with nothing on stdout" || bad "issue dry-run --json gave: $o"
+# `loki route` (and --explain-route) print the route decision only; they make no role check and print no role lines (pinned as it is).
+o="$(idry route owner/repo#12 --review-model bogus-model)"
+case "$o" in *"engine:   engine10"*rc=0) case "$o" in *"review: "*|*"models: "*) bad "loki route: printed role lines" ;; *) ok "loki route: prints the route only (rc 0, no role lines, no role check); the start dry-run is the check" ;; esac ;; *) bad "loki route gave: $(printf '%s' "$o" | tr '\n' '|')" ;; esac
+[ ! -e "$T/nonet.log" ] && ok "issue dry-run: no gh or curl call was made" || bad "issue dry-run called the network: $(cat "$T/nonet.log")"
+# route.sh sourced without bin/loki (no _loki_role_preview hook): a role setting is refused, never left unchecked; no role says it was not checked.
+RN="$(cd "$T/dry" && env -u LOKI_ENGINE -u LOKI_MODELS -u LOKI_ROLE_REVIEW bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_dispatch start owner/repo#12 --review-model haiku --dry-run >"$2/rn.out" 2>"$2/rn.err"; a=$?; loki_route_dispatch start owner/repo#12 --dry-run >"$2/rn2.out" 2>/dev/null; printf "%s,%s" "$a" "$?"' _ "$ROOT" "$T" 2>&1)"
+case "$RN:$(cat "$T/rn.out")|$(cat "$T/rn.err")|$(cat "$T/rn2.out")" in "8,7:|loki: role models were not checked: no Bun runtime or Loki TS entry for the check"*"|"*"model:    "*"role models were not checked: "*"input:    issue"*) ok "route.sh alone: with a role set the dry-run is refused (rc 8, nothing on stdout); with none it prints 'role models were not checked' (rc 7)" ;;
+    *) bad "route.sh alone gave: $RN $(cat "$T/rn.out" "$T/rn.err" | tr '\n' '|')" ;; esac
 RF="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY bun -e '
 import { toolLessCall, __setSdkClientForTests, __setTokenCounterForTests } from "./src/runner/sdk_invoker.ts";
 __setTokenCounterForTests(async () => 10); const seen = [];
