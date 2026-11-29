@@ -37,6 +37,8 @@ loki dashboard open
 
 Default URL: `http://localhost:57374`
 
+The Control Plane (`loki dashboard` with no flags, port 47821) also comes up with `loki start`, restarts itself after a crash, and stays down after `loki dashboard stop` until the next `loki start`. Its Settings page has Restart and Stop. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
+
 ---
 
 ## Design

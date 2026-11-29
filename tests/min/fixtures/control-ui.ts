@@ -349,6 +349,93 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       eq(qc.sentLine({ ok: false, status: 409 }, "e10-x", false).t, "Answer saved. To continue, run: loki answer e10-x", "refused");
     });
   } finally { rmSync(adir, { recursive: true, force: true }); }
+// #743: the service's own routes. createApp gets an exit recorder, so no test process ever exits; nothing is signalled.
+{
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const sdir = mkdtempSync(join(tmpdir(), "loki-ui-service.")), stateFile = join(sdir, "service.json");
+  const mk = (o: { keeperPid?: number | null; age?: number; loopbackOnly?: boolean } = {}) => {
+    const exits: { code: number; at: number }[] = [];
+    const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: o.loopbackOnly ?? true, service: { keeperPid: o.keeperPid === undefined ? 4242 : o.keeperPid, stateFile, startedAt: Date.now() - (o.age ?? 60_000), exit: (code: number) => { exits.push({ code, at: Date.now() }); } } });
+    const post = (path: string, headers: Record<string, string> = {}, body = "{}") => t.app.request(`http://127.0.0.1:47999${path}`, { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1:47999", ...headers }, body }, peer);
+    return { t, exits, post };
+  };
+  const rows = (t: { db: unknown }) => {
+    const sq = (t as { db: { $client?: { query: (q: string) => { all: () => { kind: string; result: string }[] } } } }).db.$client;
+    return sq ? sq.query("select kind, result from actions where kind like 'service.%'").all() : null;
+  };
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  await leg("service: restart answers 200 and asks for exit 75 only after the reply", async () => {
+    const s = mk(), r = await s.post("/v1/service/restart");
+    eq(r.status, 200, "status");
+    eq(s.exits.length, 0, "no exit before the reply has gone");
+    await wait(400);
+    eq(s.exits.map((e) => e.code), [75], "exit code");
+    const again = await s.post("/v1/service/restart");
+    eq(again.status, 429, "a second restart while leaving");
+  });
+  await leg("service: each guard refuses in order and nothing exits", async () => {
+    const s = mk();
+    eq((await s.t.app.request("http://127.0.0.1:47999/v1/service/restart", { method: "POST", headers: { host: "127.0.0.1:47999" }, body: "{}" }, peer)).status, 403, "no JSON content type");
+    eq((await s.post("/v1/service/restart", { origin: "http://evil.example" })).status, 403, "a foreign origin");
+    eq((await s.post("/v1/service/restart", { origin: "http://127.0.0.1:5173" })).status, 403, "a page on another loopback port");
+    eq((await s.post("/v1/service/restart", { host: "evil.example" })).status, 403, "a foreign Host");
+    eq((await s.t.app.request("http://127.0.0.1:47999/v1/service/restart", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1:47999" }, body: "{}" }, { requestIP: () => ({ address: "10.0.0.5" }) })).status, 403, "a non-loopback peer");
+    eq((await s.post("/v1/service/restart", {}, "x".repeat(1001))).status, 413, "a body over 1000 characters");
+    eq((await s.post("/v1/service/restart", {}, "{not json")).status, 400, "invalid JSON");
+    eq((await mk({ keeperPid: null }).post("/v1/service/restart")).status, 409, "a server loki did not start");
+    eq((await mk({ age: 1000 }).post("/v1/service/restart")).status, 429, "a server up for under 10 s");
+    eq((await s.post("/v1/service/restart", { origin: "http://127.0.0.1:47999" })).status, 200, "its own origin");
+    await wait(400);
+    eq(s.exits.map((e) => e.code), [75], "only the accepted request exits");
+    const a = rows(s.t);
+    // the foreign Host never reaches the route (hostGuard answers it first), so six refusals and the accepted request are audited here
+    if (!a) throw new Error("no audit table reachable");
+    eq(a.filter((x) => x.kind === "service.restart").map((x) => x.result), ["refused", "refused", "refused", "refused", "refused", "refused", "accepted"], "an audit row per outcome on this server");
+  });
+  await leg("service: stop writes the stop record before it exits 0", async () => {
+    rmSync(stateFile, { force: true });
+    const s = mk(), r = await s.post("/v1/service/stop");
+    eq(r.status, 200, "status");
+    const st = JSON.parse(readFileSync(stateFile, "utf8")) as { stopped?: { by?: string } };
+    eq([st.stopped?.by, s.exits.length], ["ui", 0], "recorded before any exit");
+    await wait(400);
+    eq(s.exits.map((e) => e.code), [0], "exit 0");
+  });
+  await leg("service: the POST routes do not exist on a non-loopback bind", async () => {
+    const s = mk({ loopbackOnly: false });
+    eq((await s.post("/v1/service/restart")).status, 404, "restart");
+    eq((await s.post("/v1/service/stop")).status, 404, "stop");
+    eq(s.exits.length, 0, "no exit");
+  });
+  await leg("service: GET /v1/service and /health name the wrapper", async () => {
+    const s = mk();
+    const j = await (await s.t.app.request("http://127.0.0.1:47999/v1/service", { headers: { host: "127.0.0.1:47999" } }, peer)).json() as Record<string, unknown>;
+    eq(Object.keys(j).sort(), ["failed", "installed_version", "keeper_pid", "pid", "restarts", "started_at", "stopped", "supervised", "version"], "fields");
+    eq([j.keeper_pid, j.supervised, j.pid], [4242, true, process.pid], "values");
+    const h = await (await s.t.app.request("http://127.0.0.1:47999/health", { headers: { host: "127.0.0.1:47999" } }, peer)).json() as Record<string, unknown>;
+    eq([h.keeper_pid, h.supervised], [4242, true], "health");
+    const u = await (await createApp({ dbPath: ":memory:", repoDir: ROOT }).app.request("http://127.0.0.1/health")).json() as Record<string, unknown>;
+    eq([u.keeper_pid, u.supervised], [null, false], "a server with no wrapper");
+  });
+  await leg("service: the Settings sentences", () => {
+    eq(model.TITLES.setup, "Settings", "title");
+    eq(model.serviceText("idle"), "", "idle");
+    eq(model.serviceText("restarting"), "Restarting...", "restarting");
+    if (!/^Restarted\. Running 11\.0\.0 since /.test(model.serviceText("back", { version: "11.0.0", since: "2026-11-29T10:00:00Z" }))) throw new Error(`back: ${model.serviceText("back", { version: "11.0.0", since: "2026-11-29T10:00:00Z" })}`);
+    eq(model.serviceText("timeout"), "It did not come back at this address within 30 seconds. Run `loki dashboard` in a terminal.", "timed out");
+    eq(model.serviceText("unsupervised"), "This dashboard was not started by loki, so it cannot restart itself. Run `loki dashboard` in a terminal.", "unsupervised");
+    eq(model.serviceText("stopped"), "Stopped. It stays down until the next `loki start` or `loki dashboard`.", "stopped");
+    const now = Date.parse("2026-11-29T10:10:00Z");
+    eq(model.restartsLine([{ at: "2026-11-29T09:00:00Z", exit: 1, signal: null }], now), "", "an old restart is not shown");
+    if (!/^Restarted 2 times in the last 10 minutes, last at .+ \(signal SIGKILL\)\.$/.test(model.restartsLine([{ at: "2026-11-29T10:05:00Z", exit: 1, signal: null }, { at: "2026-11-29T10:06:00Z", exit: null, signal: "SIGKILL" }], now))) throw new Error("two recent restarts");
+  });
+  await leg("service: #settings opens the Settings page", async () => {
+    const router = await import(join(ui, "lib/router.ts"));
+    eq(router.parse("#settings").view, "setup", "#settings");
+    eq(router.parse("#setup").view, "setup", "#setup");
+  });
+  rmSync(sdir, { recursive: true, force: true });
 }
 
 console.log(out.join("\n"));

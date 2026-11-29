@@ -312,6 +312,8 @@ def contestant_env(home, shared=None):
         "LOKI_NO_UPDATE_CHECK": "1",
         "LOKI_NO_BROWSER": "1",
         "LOKI_DASHBOARD": "false",
+        # #743: loki start brings the dashboard up on its own; a benchmark contestant never does (the caller may turn it on explicitly)
+        "LOKI_CONTROL": os.environ.get("LOKI_CONTROL", "0"),
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     return env

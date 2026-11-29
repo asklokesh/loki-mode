@@ -30,6 +30,21 @@
 #   15. help-core.sh: print "Default spend cap per run: 100 USD" again: the no-default-cap help check fails (#744).
 #   16. autonomy/loki start help: say "Default is the provider model" for --haiku again: the Sonnet-default help check fails (#744).
 #   9. bin/loki: make `plan` exit 2 (hidden command removed early): the hidden-commands-still-run check fails.
+#   #743 (loki-ts/src/commands/control.ts unless named; legs in fixtures/control-open.js unless named; dist rebuilt where the leg runs bin/loki):
+#   P1. superviseChild: never give up (`if (false)` for the cap): backoff-doubles-and-the-6th-crash-gives-up fails.
+#   P2. superviseChild: drop the halted() check after the backoff sleep: a-stop-during-the-backoff-prevents-the-respawn fails.
+#   P3. keeperMatches returns true: stop-and-replace-refuse-a-pid-the-server-does-not-name fails.
+#   P4. keepRefusal: drop the throwaway-install line: keep-refuses-tests-temp-and-throwaway fails.
+#   P5. keepControlPlane: a tick ignores `stopped`: start-clears-a-stop-and-a-tick-honours-it and the real "tick after the stop" leg fail.
+#   P6. keepControlPlane: a tick calls restartStaleControlPlane first: the another-install and this-install-stale legs fail.
+#   P7. routes/service.ts: drop originOk and the same-host rule: the real restart-guard leg and control-ui's guard leg fail.
+#   P9. serve.ts: no orphan check: the real "wrapper killed with SIGKILL" leg fails.
+#   P10. ensureControlPlane: no start lock (`locked = true`): two-concurrent-starts-start-one fails.
+#   P11. stopControlPlane: write the stop after the signal: control-stop-records-the-stop-before-the-signal fails.
+#   P12. serviceFile follows recordFile: a-throwaway-stop-never-touches-the-persons-stop-record fails.
+#   P13. keepRefusal: LOKI_CONTROL_ALLOW_TMP=1 lifts without a temp HOME: keep-refuses-tests-temp-and-throwaway fails.
+#   P14. the stop is cleared inside ensureControlPlane instead of keepControlPlane: a-stop-between-a-ticks-decision-and-its-spawn-wins fails.
+#   P15. serve: do not own the stop signals: the real "SIGTERM to the wrapper" leg fails (cli.ts exits 143 before the stop is recorded).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -148,7 +163,14 @@ db_hint="$(grep -c 'Control Plane UI: ${CYAN}loki dashboard${NC}' "$ROOT/autonom
 # Which running Control Plane may be reused, and what replaces a stale one (driver: tests/min/fixtures/control-open.js, stand-in
 # servers on free ports under this test's HOME, LOKI_CONTROL_PORT=0 so the default port 47821 is never probed, nothing real started):
 co="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/control-open.js" "$ROOT" 2>&1)"
-for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-matching-is-reused missing-page-is-replaced explicit-url-and-off-switch-stop-nothing no-record-is-never-signalled throwaway-install-leaves-the-real-dashboard-alone server-answers-a-missing-install-in-plain-words none-running-so-one-is-started stale-one-is-stopped-and-a-new-one-started cannot-start-gives-one-short-reason browser-rules; do
+for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-matching-is-reused missing-page-is-replaced explicit-url-and-off-switch-stop-nothing no-record-is-never-signalled throwaway-install-leaves-the-real-dashboard-alone server-answers-a-missing-install-in-plain-words none-running-so-one-is-started stale-one-is-stopped-and-a-new-one-started cannot-start-gives-one-short-reason browser-rules \
+    keeper-respawns-a-crashed-child backoff-doubles-and-the-6th-crash-gives-up a-day-allows-20-crashes exit-0-and-exit-2-are-never-respawned \
+    a-requested-restart-is-not-a-crash a-stop-during-the-backoff-prevents-the-respawn a-stop-record-prevents-the-respawn restarts-off-gives-up-at-the-first-crash \
+    control-stop-records-the-stop-before-the-signal a-second-stop-writer-keeps-the-first a-throwaway-stop-never-touches-the-persons-stop-record \
+    stop-and-replace-refuse-a-pid-the-server-does-not-name a-stale-replacement-announces-itself a-wrapper-waiting-to-restart-is-not-doubled \
+    keep-refuses-tests-temp-and-throwaway start-clears-a-stop-and-a-tick-honours-it a-stop-between-a-ticks-decision-and-its-spawn-wins \
+    another-installs-dashboard-is-used-and-never-signalled this-installs-stale-one-is-replaced-on-start-only two-concurrent-starts-start-one \
+    a-dead-lock-holder-is-taken-over a-tick-starts-at-most-three-times a-failed-automatic-start-is-one-line; do
     grep -qx "PASS $leg" <<< "$co" && ok "dashboard, $leg" || bad "dashboard, $leg: $(grep "^FAIL $leg" <<< "$co" | cut -c1-300)"
 done
 # The commands themselves, against a real server from this checkout on a free port (never 47821), in this test's HOME.
@@ -169,6 +191,70 @@ db1="$(dash dashboard)"
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done
 [ "$cs_rc" = 0 ] && [ -n "$co_pid" ] && ! kill -0 "$co_pid" 2>/dev/null && ok "loki control stop stops it" || { bad "loki control stop: rc $cs_rc, pid $co_pid still running"; [ -n "$co_pid" ] && kill "$co_pid" 2>/dev/null; }
+
+# ---- #743: the dashboard keeps itself up, honours a stop, and restarts from Settings (real processes, this HOME, a free port) ----
+# Every PID signalled here is one this block started: a child PID read from its own /health, or the wrapper PID its own record names after
+# /health reported that same PID as its keeper. LOKI_CONTROL_RESTART_BACKOFF_MS=100 keeps the backoff short.
+kdash() { (cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_AUTOINGEST=0 LOKI_CONTROL_START_WAIT_MS=30000 LOKI_CONTROL_RESTART_BACKOFF_MS=100 LOKI_CONTROL_ORPHAN_CHECK_MS=500 run bash "$ROOT/bin/loki" "$@" </dev/null); }
+jget() { python3 -I -c 'import json,sys
+try: d=json.loads(sys.argv[1])
+except Exception: sys.exit(0)
+for k in sys.argv[2].split("."): d=d.get(k) if isinstance(d,dict) else None
+print("" if d is None else d)' "$1" "$2"; }
+hget() { jget "$(curl -s --max-time 3 "$1/health" 2>/dev/null)" "$2"; }
+rec="$HOME/.loki/control/instance.json"
+k_open="$(kdash control open)"; k_url="$(sed -n 1p <<< "$k_open")"; k_url="${k_url%/}"
+case "$k_url" in http://127.0.0.1:47821*|"") bad "#743 setup: no dashboard on a free port ($k_url)"; k_url="" ;; http://127.0.0.1:*) ok "#743 setup: a dashboard on a free port" ;; *) bad "#743 setup printed: $(head -c 300 <<< "$k_open")"; k_url="" ;; esac
+if [ -n "$k_url" ]; then
+    k_wrap="$(dash_pid)"; k_child="$(hget "$k_url" pid)"; k_keeper="$(hget "$k_url" keeper_pid)"
+    [ -n "$k_child" ] && [ "$k_keeper" = "$k_wrap" ] && ok "/health names the recorded wrapper as its keeper" || bad "/health keeper '$k_keeper', record pid '$k_wrap'"
+    [ -n "$k_child" ] && [ "$k_child" != "$k_wrap" ] && kill -9 "$k_child" 2>/dev/null
+    k_new=""; for _ in $(seq 1 50); do k_new="$(hget "$k_url" pid)"; [ -n "$k_new" ] && [ "$k_new" != "$k_child" ] && break; sleep 0.2; done
+    [ -n "$k_new" ] && [ "$k_new" != "$k_child" ] && [ "$(hget "$k_url" keeper_pid)" = "$k_wrap" ] && [ "$(dash_pid)" = "$k_wrap" ] && ok "a server killed with SIGKILL is started again on the same port by the same wrapper (child $k_child -> $k_new)" || bad "after SIGKILL of the child: health pid '$k_new' (was $k_child), wrapper $(dash_pid) (was $k_wrap)"
+    k_st="$(kdash control status --json)"
+    [ "$(jget "$k_st" restarts)" = "1" ] && [ "$(jget "$k_st" last_restart.signal)" = "SIGKILL" ] && ok "control status --json reads one restart (signal SIGKILL)" || bad "status after the crash: $k_st"
+    kpost() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$@" "$k_url/v1/service/restart"; }
+    k_codes="$(kpost -d '{}') $(kpost -H 'content-type: application/json' -H 'Origin: http://evil.example' -d '{}') $(kpost -H 'content-type: application/json' -H 'Origin: http://127.0.0.1:1' -d '{}') $(kpost -H 'content-type: application/json' -H 'Host: evil.example' -d '{}')"
+    [ "$k_codes" = "403 403 403 403" ] && [ "$(hget "$k_url" pid)" = "$k_new" ] && ok "restart without JSON, from a foreign origin, from another loopback port or with a foreign Host is 403 and restarts nothing" || bad "restart guard codes: '$k_codes' (want 403 x4), pid $(hget "$k_url" pid)"
+    sleep 10 # the route refuses a server up for under 10 s
+    k_code="$(kpost -H 'content-type: application/json' -d '{}')"; k_r=""
+    for _ in $(seq 1 50); do k_r="$(hget "$k_url" pid)"; [ -n "$k_r" ] && [ "$k_r" != "$k_new" ] && break; sleep 0.2; done
+    [ "$k_code" = 200 ] && [ -n "$k_r" ] && [ "$k_r" != "$k_new" ] && [ "$(dash_pid)" = "$k_wrap" ] && ok "POST /v1/service/restart answers 200 and a new server answers on the same address" || bad "restart: HTTP $k_code, pid '$k_r' (was $k_new)"
+    kdash control stop >/dev/null
+    for _ in $(seq 1 30); do kill -0 "$k_wrap" 2>/dev/null || break; sleep 0.2; done
+    k_st="$(kdash control status --json)"
+    ! kill -0 "$k_wrap" 2>/dev/null && [ "$(jget "$k_st" stopped.by)" = "cli" ] && ok "control stop stops it and records the stop (by cli)" || bad "control stop: wrapper $k_wrap $(kill -0 "$k_wrap" 2>/dev/null && echo alive || echo gone), status $k_st"
+    k_tick="$(cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_ALLOW_TMP=1 LOKI_CONTROL_AUTOINGEST=0 bun --no-env-file --config=/dev/null -e 'const c = await import(process.argv[1]); console.log(JSON.stringify(await c.keepControlPlane(process.env, { repoDir: process.cwd(), why: "tick", waitMs: 3000 })));' "$ROOT/loki-ts/src/commands/control.ts" 2>&1)"
+    [ "$(jget "$k_tick" action)" = "refused" ] && [ ! -e "$rec" ] && ok "a keep-alive tick after the stop starts nothing ($(jget "$k_tick" reason))" || bad "tick after the stop: $k_tick; record $(cat "$rec" 2>/dev/null)"
+    k_text="$(kdash control status)"
+    grep -q 'stopped by you (cli)' <<< "$k_text" && ok "control status says it was stopped by you" || bad "control status after the stop: $k_text"
+    # loki dashboard stop (the bash route) stops the Control Plane too
+    kdash control open >/dev/null; k_wrap="$(dash_pid)"
+    k_ds="$(kdash dashboard stop)"
+    for _ in $(seq 1 30); do kill -0 "$k_wrap" 2>/dev/null || break; sleep 0.2; done
+    [ -n "$k_wrap" ] && ! kill -0 "$k_wrap" 2>/dev/null && ok "loki dashboard stop stops the Control Plane" || { bad "loki dashboard stop left pid $k_wrap: $k_ds"; }
+    # a server that crashes as it starts: 5 restarts, then the wrapper gives up with a stated reason
+    mkdir -p "$T/db-is-a-dir"
+    (cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_AUTOINGEST=0 LOKI_CONTROL_RESTART_BACKOFF_MS=100 LOKI_CONTROL_DB="$T/db-is-a-dir" timeout 90 bash "$ROOT/bin/loki" control serve </dev/null >"$T/crash.log" 2>&1); k_rc=$?
+    k_lines="$(grep -c 'restarting it in' "$T/crash.log")"; k_st="$(kdash control status --json)"; k_text="$(kdash control status)"
+    [ "$k_rc" = 1 ] && [ "$k_lines" = 5 ] && grep -q 'stopped after 5 restarts in 10 minutes' <<< "$(jget "$k_st" failed.reason)" && grep -q 'down: stopped after 5 restarts' <<< "$k_text" && ok "a server that crashes at start is restarted 5 times, then the wrapper exits 1 and status says why" || bad "crash loop: rc $k_rc, $k_lines restart lines, status $k_st / $k_text: $(tail -3 "$T/crash.log")"
+    # the wrapper killed with SIGKILL: its server notices and exits by itself
+    kdash control open >/dev/null; k_wrap="$(dash_pid)"; k_u="$(jget "$(cat "$rec" 2>/dev/null)" url)"; k_child="$(hget "$k_u" pid)"
+    if [ -n "$k_child" ] && [ "$(hget "$k_u" keeper_pid)" = "$k_wrap" ]; then
+        kill -9 "$k_wrap" 2>/dev/null
+        for _ in $(seq 1 50); do kill -0 "$k_child" 2>/dev/null || break; sleep 0.2; done
+        ! kill -0 "$k_child" 2>/dev/null && ok "a server whose wrapper was killed with SIGKILL exits by itself within 10 s" || { bad "orphaned server $k_child still runs"; kill "$k_child" 2>/dev/null; }
+    else bad "orphan leg setup: wrapper '$k_wrap', child '$k_child'"; fi
+    # a SIGTERM to the wrapper (a hand kill) is a user stop: recorded before it exits, so nothing brings it back on its own
+    kdash control open >/dev/null; k_wrap="$(dash_pid)"; k_u="$(jget "$(cat "$rec" 2>/dev/null)" url)"
+    if [ -n "$k_wrap" ] && [ "$(hget "$k_u" keeper_pid)" = "$k_wrap" ]; then
+        kill -TERM "$k_wrap" 2>/dev/null
+        for _ in $(seq 1 30); do kill -0 "$k_wrap" 2>/dev/null || break; sleep 0.2; done
+        k_st="$(kdash control status --json)"
+        ! kill -0 "$k_wrap" 2>/dev/null && [ "$(jget "$k_st" stopped.by)" = "signal" ] && ok "a SIGTERM to the wrapper stops it and records the stop (by signal)" || bad "SIGTERM to the wrapper: $(kill -0 "$k_wrap" 2>/dev/null && echo alive || echo gone), status $k_st"
+    else bad "SIGTERM leg setup: wrapper '$k_wrap'"; fi
+    rm -f "$rec"
+fi
 
 check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
 

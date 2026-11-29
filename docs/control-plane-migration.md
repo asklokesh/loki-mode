@@ -25,7 +25,12 @@ Notes:
 
 - Bun is required (https://bun.sh). Without it `loki dashboard` says so and does not start a server.
 - The default port falls back to any free port when 47821 is taken. An explicit `--port` or `LOKI_CONTROL_PORT` never falls back.
-- While `loki control serve` runs, runs on this machine ship to it automatically through `~/.loki/control/instance.json`. A run never starts the server.
+- While `loki control serve` runs, runs on this machine ship to it automatically through `~/.loki/control/instance.json`.
+- `loki start` brings the dashboard up when none is running and checks it once a minute while the run lasts. It reuses a dashboard another install started and never stops it. It does nothing under `LOKI_CONTROL=0` or `LOKI_CONTROL_AUTOSTART=0`, from a throwaway (temp) install, in a temp or fixture repository, or under CI or a test runner.
+- `loki control serve` keeps its server up: a server that exits on its own is started again on the same port after 1, 2, 4, 8 and 16 seconds. After 5 crashes in 10 minutes (or 20 in a day) it stays down, and `loki control status` prints the reason, for example `down: stopped after 5 restarts in 10 minutes (last exit 1)`. Each restart is a line in `~/.loki/control/serve.log`.
+- A stop is kept. `loki control stop`, `loki dashboard stop`, Stop in Settings, or a SIGTERM or Ctrl-C to `loki control serve` writes the stop to `~/.loki/control/service.json` first. Nothing brings the dashboard back until the next `loki start`, `loki dashboard` or `loki control open`. `loki control status` then says `stopped by you (cli) at <time>`.
+- Settings (the gear, `#settings`) shows the version, PID and restarts, with Restart and Stop. Restart starts a new server on the same address and runs keep going. A server not started by `loki control serve` (for example, the container image) cannot restart itself, so Restart is disabled there.
+- Still open: after a reboot, or when `loki control serve` itself is killed with SIGKILL and no run is alive, the dashboard stays down until the next `loki start` or `loki dashboard`.
 - Import runs that finished before the server existed: `loki control backfill [DIR]`.
 - Remove runs: `loki control prune --repo OWNER/NAME` or `--before ISO_DATE`, with `--dry-run` to preview.
 - `LOKI_HEADLESS=1`, `LOKI_NO_BROWSER=1` or `--no-open` print the URL instead of opening a browser.
@@ -42,6 +47,9 @@ Environment variables:
 | `LOKI_CONTROL_TOKEN` | bearer token for `/v1/*`; required for any non-loopback bind, otherwise the server exits 2 |
 | `LOKI_CONTROL_ALLOW_INSECURE_BIND` | `1` accepts a tokenless non-loopback bind (not recommended) |
 | `LOKI_CONTROL_ANSWER_DIR` | where BLOCKED-run answers are written |
+| `LOKI_CONTROL_AUTOSTART` | `0`: `loki start` neither starts nor revives the dashboard (`loki dashboard` still does) |
+| `LOKI_CONTROL_RESTART_MAX` | crashes allowed in 10 minutes before `loki control serve` gives up (default 5; `0` never restarts) |
+| `LOKI_CONTROL_RESTART_BACKOFF_MS` | first restart delay, doubled each time up to 30 s (default 1000) |
 
 With a token set, send `Authorization: Bearer <token>` on every `/v1/*` call. Actions that touch the machine (start, stop, import, delete, config) exist only on a loopback-bound server and need a JSON content type.
 

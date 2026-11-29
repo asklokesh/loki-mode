@@ -794,9 +794,12 @@ export async function startMany(o: { repoDir: string; slug: string; numbers: num
   const tty = consoleOn(env), status = new ManyStatus({ write: (s) => void process.stdout.write(s), tty });
   // on a terminal every other line (a notice, a queue position) goes through the status view, so nothing lands inside the redrawn rows
   const d = issuesDeps(o.repoDir, env["LOKI_DIR"] ?? resolve(o.repoDir, ".loki"), userEnv, { out: (s) => status.print(s), ...(tty ? { err: (s: string) => status.print(s) } : {}), status, ...o.inject });
+  // #743: each issue runs in a temp worktree, where the automatic dashboard start is refused, so this parent (in the person's repository) keeps it up
+  const stopKeeping = o.inject?.runner ? () => {} : (await import("./control.ts")).startKeeping(env, o.repoDir, { write: (s) => d.err(s) });
   try {
     return await issuesRun({ slug: o.slug, label: o.label, milestone: null, limit: DEFAULT_LIMIT, parallel: startParallel(env), draft: false, dryRun: false, yes: false, comment: false, split: false, triage: false, json: false, fromStart: true, noPr: o.noPr, ...(o.numbers ? { numbers: o.numbers } : {}) }, d);
   } finally {
+    stopKeeping();
     status.stop();
     if (!o.inject?.runner) d.err((await import("../util/base_guard.ts")).sweepRunBranches(o.repoDir, userEnv));
   }

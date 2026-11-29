@@ -1,14 +1,14 @@
 // The frame: sidebar (navigation, repositories, theme), the top bar under 860px, and the drawer scrim. Children are the main pane.
 import type { ReactNode } from "react";
 import { href } from "../lib/router";
-import { TITLES, type View } from "../lib/model";
+import { SERVICE_DOWN, TITLES, type View } from "../lib/model";
 import type { Theme } from "../lib/data";
 import { Icon, Sprite, type IconId } from "./Icon";
 
 const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "done"], ["all", "all"]];
 
-export function Shell({ view, counts, repos, repo, onRepo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, children }: {
-  view: View; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
+export function Shell({ view, down = false, counts, repos, repo, onRepo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, children }: {
+  view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
   navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme; children: ReactNode;
 }) {
   const link = (v: View, icon: IconId, hot = false) => (
@@ -41,6 +41,7 @@ export function Shell({ view, counts, repos, repo, onRepo, open, navOpen, setNav
           <span className="mark">L</span><b style={{ fontWeight: 600 }}>{TITLES[view]}</b>
           <button className="iconbtn" style={{ marginLeft: "auto" }} aria-label="New work" onClick={onNew}><Icon id="plus" /></button>
         </div>
+        {down ? <div className="err" role="status">{SERVICE_DOWN}</div> : null}
         {children}
       </div>
     </div>

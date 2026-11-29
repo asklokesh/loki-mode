@@ -3187,4 +3187,41 @@ NBM="$(cd "$NBD" && bash -c '. "$1/autonomy/route.sh" 2>/dev/null; loki_route_re
 [ "$NBM" = "10800|" ] && ok "NO-DEFAULT-BUDGET --max-duration 3h stays 10800 s with no clamp notice" || bad "NO-DEFAULT-BUDGET --max-duration 3h resolved to '$NBM'"
 # ---- end NO-DEFAULT-BUDGET ----
 
+# ---- #743: loki start brings the dashboard up (a scratch HOME, a free port, LOKI_CONTROL_ALLOW_TMP=1 with this temp HOME) ----
+# Every run above used the suite's LOKI_CONTROL=0: none of them may have created a dashboard. The legs below turn it on for themselves only and
+# stop what they started by the PID its own record names (also from the EXIT trap). Plants (each reverted): supervisor.ts no longer calls
+# startKeeping (rebuild dist; the first leg reads no record); keepRefusal drops LOKI_CONTROL_AUTOSTART (the AUTOSTART=0 leg reads a record).
+[ ! -e "$HOME/.loki/control" ] && ok "#743 the suite's default runs (LOKI_CONTROL=0) started no dashboard" || bad "#743 a default run created $HOME/.loki/control: $(ls "$HOME/.loki/control" 2>&1 | head -3)"
+CPREC="$HOME/.loki/control/instance.json"
+cp_pid() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$CPREC" 2>/dev/null; }
+cp_url() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$CPREC" 2>/dev/null; }
+cp_stop() { (cd "$T" && LOKI_CONTROL=1 bash "$ROOT/bin/loki" control stop >/dev/null 2>&1 </dev/null); local p; p="$(cp_pid)"; [ -z "$p" ] || { for _ in $(seq 1 30); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done; }; }
+cp_wait() { for _ in $(seq 1 75); do [ -n "$(cp_pid)" ] && curl -s --max-time 2 "$(cp_url)/health" 2>/dev/null | grep -q loki-control && return 0; sleep 0.2; done; return 1; }
+_cp_trap_prev="$(trap -p EXIT | sed "s/^trap -- '\(.*\)' EXIT$/\1/")"
+trap 'p="$(cp_pid)"; [ -n "$p" ] && kill "$p" 2>/dev/null; '"${_cp_trap_prev:-:}" EXIT
+cp_on() { export LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_ALLOW_TMP=1 LOKI_CONTROL_AUTOINGEST=0 LOKI_CONTROL_START_WAIT_MS=30000; }
+cp_off() { export LOKI_CONTROL=0; unset LOKI_CONTROL_PORT LOKI_CONTROL_ALLOW_TMP LOKI_CONTROL_AUTOINGEST LOKI_CONTROL_START_WAIT_MS LOKI_CONTROL_AUTOSTART; }
+cp_on; run_engine done; cp_off
+cp_wait; CPU="$(cp_url)"; CPP="$(cp_pid)"
+case "$CPU" in *:47821*) bad "#743 loki start used the default port in a test" ;; http://127.0.0.1:*) [ "$RC" = 0 ] && kill -0 "$CPP" 2>/dev/null && [ "$(curl -s --max-time 2 "$CPU/health" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("keeper_pid"))')" = "$CPP" ] && ok "#743 loki start leaves a live dashboard on a free port, recorded and kept by its wrapper" || bad "#743 after loki start: rc $RC, pid '$CPP', url '$CPU'" ;; *) bad "#743 loki start left no dashboard record (rc $RC): $(ls "$HOME/.loki/control" 2>&1 | head -3)"; printf '%s\n' "$OUT" | grep -i dashboard | sed 's/^/    | /' ;; esac
+cp_stop
+[ -n "$CPP" ] && ! kill -0 "$CPP" 2>/dev/null && [ ! -e "$CPREC" ] && ok "#743 control stop stops the dashboard loki start brought up" || bad "#743 control stop left pid '$CPP' or its record"
+cp_on; run_engine done; cp_off
+cp_wait; CPP2="$(cp_pid)"
+[ -n "$CPP2" ] && [ "$CPP2" != "$CPP" ] && kill -0 "$CPP2" 2>/dev/null && ok "#743 after a stop, the next loki start brings the dashboard back" || bad "#743 the next start after a stop: pid '$CPP2'"
+cp_stop
+cp_on; export LOKI_CONTROL_AUTOSTART=0; run_engine done; cp_off; sleep 2
+[ ! -e "$CPREC" ] && [ "$RC" = 0 ] && ok "#743 LOKI_CONTROL_AUTOSTART=0: loki start leaves the dashboard alone" || { bad "#743 LOKI_CONTROL_AUTOSTART=0 started one (rc $RC)"; cp_stop; }
+CPD="$(mktemp -d "$T/cpdry.XXXXXX")"; git -C "$CPD" init -q -b main; git -C "$CPD" commit -q --allow-empty -m base
+cp_on; (cd "$CPD" && ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "add a multiply function" --dry-run </dev/null >/dev/null 2>&1); cp_off; sleep 2
+[ ! -e "$CPREC" ] && ok "#743 loki start --dry-run starts no dashboard" || { bad "#743 --dry-run started one"; cp_stop; }
+rm -rf "$HOME/.loki/control/serve.pid"
+cp_on; E2E_ATT_OUT="$(d="$(mktemp -d "$T/cpatt.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"; cd "$d/repo" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && git add calc.ts calc.test.ts bunfig.toml && git commit -q -m base && \
+    env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" \
+    ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$TASK" --attempts 2 --no-pr </dev/null 2>&1)"; E2E_ATT_RC=$?; cp_off
+cp_wait; CPA="$(cp_pid)"; CPN="$(ls "$HOME/.loki/control" 2>/dev/null | grep -c '^instance')"
+[ -n "$CPA" ] && kill -0 "$CPA" 2>/dev/null && [ "$CPN" = 1 ] && [ "$(wc -l < "$HOME/.loki/control/serve.pid" 2>/dev/null | tr -d ' ')" = 1 ] && ok "#743 loki start --attempts 2 brings up exactly one dashboard (rc $E2E_ATT_RC)" || { bad "#743 --attempts 2: pid '$CPA', $CPN records, serve.pid '$(cat "$HOME/.loki/control/serve.pid" 2>/dev/null | tr '\n' ' ')' (rc $E2E_ATT_RC)"; printf '%s\n' "$E2E_ATT_OUT" | tail -5 | sed 's/^/    | /'; }
+cp_stop
+# ---- end #743 ----
+
 finish

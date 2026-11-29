@@ -19,7 +19,20 @@ const bindHost = process.env.LOKI_CONTROL_HOST || "127.0.0.1";
 let leaving = false;
 const installGone = (): void => { if (leaving) return; leaving = true; console.error(`loki-control: the install this dashboard was started from (${import.meta.dir}) no longer exists; stopping`); setTimeout(() => process.exit(0), 250); };
 setInterval(() => { if (!existsSync(import.meta.dir)) installGone(); }, Number(process.env.LOKI_CONTROL_INSTALL_CHECK_MS) || 30_000).unref();
-const { app } = createApp({ installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
+// #743: a server started by `loki control serve` knows its wrapper (LOKI_CONTROL_KEEPER_PID). It never outlives it: once its parent is no longer
+// that wrapper (the wrapper was killed with SIGKILL), it stops itself, so no record ever names a dead PID while something still answers.
+const keeper = /^\d+$/.test(process.env.LOKI_CONTROL_KEEPER_PID ?? "") ? Number(process.env.LOKI_CONTROL_KEEPER_PID) : null;
+if (keeper !== null) {
+  const parentAtStart = process.ppid; // the wrapper, or a launcher between it and this process: the parent changing is what counts
+  const keeperAlive = (): boolean => { try { process.kill(keeper, 0); return true; } catch { return false; } };
+  setInterval(() => {
+    if ((process.ppid === parentAtStart && keeperAlive()) || leaving) return;
+    leaving = true; console.error(`loki-control: the loki control serve process that started this server (pid ${keeper}) is gone; stopping`); process.exit(0);
+  }, Number(process.env.LOKI_CONTROL_ORPHAN_CHECK_MS) || 5000).unref();
+}
+// Restart and stop from the dashboard are exits: 75 asks the wrapper for a new server on the same port, 0 ends it. No signal is ever sent.
+const service = { keeperPid: keeper, stateFile: process.env.LOKI_CONTROL_STATE_FILE || undefined, startedAt: Date.now(), exit: (code: number): void => { if (leaving) return; leaving = true; setTimeout(() => process.exit(code), 250); }, leaving: () => leaving };
+const { app } = createApp({ service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {

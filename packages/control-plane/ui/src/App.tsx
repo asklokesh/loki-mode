@@ -5,7 +5,7 @@ import { WorkList } from "./components/WorkList";
 import { WorkDetail } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { Spend } from "./components/Spend";
-import { Defaults } from "./components/Defaults";
+import { Settings } from "./components/Settings";
 import { repoList, startableRepos, useData, usePrState, useSeen, useTheme } from "./lib/data";
 import { bucket, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
 import { href, useRoute } from "./lib/router";
@@ -53,7 +53,7 @@ export function App() {
   let main;
   if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
-  else if (view === "setup") main = <div className="body"><Defaults repos={repos} /></div>;
+  else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
   else main = (
     <div className="body" id="body">
       <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} filter={repo} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
@@ -66,7 +66,7 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage ? view : listView} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={!!route.run && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme}>
+    <Shell view={isPage ? view : listView} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={!!route.run && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme}>
       {main}
       <NewWork open={newOpen} onClose={() => setNewOpen(false)} repos={startable} defaultRepo={repo} onStarted={d.reload} />
     </Shell>

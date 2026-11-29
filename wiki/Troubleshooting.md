@@ -167,6 +167,21 @@ loki dashboard start
    lsof -i :57374 | awk 'NR>1 {print $2}' | xargs kill
    ```
 
+### The Dashboard (Control Plane) Is Down
+
+`loki start` brings the dashboard up and its server restarts itself after a crash, so a dashboard that stays down has a reason on record:
+
+```bash
+loki control status
+# loki control: stopped by you (cli) at <time>; the next `loki start` brings it back, or start it now: loki dashboard
+# loki control: down: stopped after 5 restarts in 10 minutes (last exit 1) at <time>; see ~/.loki/control/serve.log; start it: loki dashboard
+```
+
+1. **Stopped by you:** a stop is kept on purpose (`~/.loki/control/service.json`). Run `loki dashboard` to start it again.
+2. **Gave up after restarts:** read the last lines of `~/.loki/control/serve.log` for the server's own error, fix it, then run `loki dashboard`.
+3. **Nothing recorded:** after a reboot nothing starts it before the next `loki start` or `loki dashboard`.
+4. **Off on purpose:** `LOKI_CONTROL=0` turns it off; `LOKI_CONTROL_AUTOSTART=0` keeps `loki start` from starting it.
+
 ### Dashboard Not Loading
 
 **Symptom:** Browser shows blank page or connection refused.

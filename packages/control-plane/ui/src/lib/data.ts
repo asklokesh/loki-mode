@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getPrState, getRunDetail, getWorkspace, listAllRuns, watchRuns, type RunRow } from "../api";
 import { isRunning, runKey, repoName, type PrView } from "./model";
 
-export interface Data { runs: RunRow[]; repos: string[]; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void }
+export interface Data { runs: RunRow[]; repos: string[]; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
 
 export function useData(): Data {
   const [runs, setRuns] = useState<RunRow[]>([]);
@@ -12,6 +12,7 @@ export function useData(): Data {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
+  const [down, setDown] = useState(false);
   const busy = useRef(false), again = useRef(false);
   const reload = useCallback((): void => {
     if (busy.current) { again.current = true; return; }
@@ -27,8 +28,8 @@ export function useData(): Data {
       finally { busy.current = false; setLoading(false); if (again.current) { again.current = false; reload(); } }
     })();
   }, []);
-  useEffect(() => { reload(); return watchRuns(reload); }, [reload]);
-  return { runs, repos, blocked, error, loading, tick, reload };
+  useEffect(() => { reload(); return watchRuns(reload, 3000, { onDown: () => setDown(true), onUp: () => setDown(false) }); }, [reload]);
+  return { runs, repos, blocked, error, loading, tick, reload, down };
 }
 
 /** Pull request states for the runs, from GET /v1/pr-state. The first answer is the server's cache; while it is asking GitHub it is asked again every 3 s, at most 10 times.

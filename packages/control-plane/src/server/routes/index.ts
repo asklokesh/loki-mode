@@ -23,6 +23,7 @@ import { mount as mergeRisk } from "./merge_risk.ts";
 import { mount as notify } from "./notify.ts";
 import { mount as providers } from "./providers.ts";
 import { mount as start } from "./start.ts";
+import { mount as service } from "./service.ts";
 import { mount as stats } from "./stats.ts";
 import { mount as stream } from "./stream.ts";
 import { mount as verify } from "./verify.ts";
@@ -48,9 +49,17 @@ export interface RouteCtx {
   answerDir?: string;
   /** gh seam for GET /v1/repos/issues (tests stub it). */
   ghImpl?: GhRunner;
+  /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
+  service?: ServiceCtl;
+  /** the version this process started as and the one on disk now (the /health fields). */
+  versions?: () => { version: string; installed_version: string };
 }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace];
+/** #743: what the restart and stop routes need. keeperPid null: no wrapper, so a restart would leave a dead dashboard (409). exit(75) asks the
+ *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
+export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
+
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service];
 
 export function registerRoutes(ctx: RouteCtx): void {
   mountRepos(ctx.act, ctx.db, ctx.peerIsLoopback, ctx.repoDir, ctx.ghImpl);

@@ -2,11 +2,11 @@
 // serve runs the bundled service (packages/control-plane/dist/server.js, or the TypeScript source in a checkout) on
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { instancePath, isLoopbackHttp, isThrowawayPath } from "../../../packages/control-plane/src/shipper/discover.ts";
+import { basename, dirname, join, resolve } from "node:path";
+import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
 import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
@@ -27,11 +27,17 @@ Commands:
   backfill [DIR]                 Ship DIR/.loki/runs (default: current directory) to the control plane
   prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]
                                  Delete matching runs, their events and orphaned sources (works with the server up or down)
-  stop                           Stop the running control plane (PID from ~/.loki/control/instance.json, verified via /health)
-  status [--json]                Show whether the control plane is reachable and how many runs it holds (--json: one JSON object)
+  stop                           Stop the running control plane (PID from ~/.loki/control/instance.json, verified via /health); it stays
+                                 down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
+  status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
+                                 restarts (--json: one JSON object)
 
 The control plane URL comes from LOKI_CONTROL_URL, else http://127.0.0.1:\${LOKI_CONTROL_PORT:-${DEFAULT_PORT}}.
 Runs on this machine ship to a running control plane automatically (~/.loki/control/instance.json); LOKI_CONTROL_URL overrides.
+\`loki start\` brings the dashboard up when none is running and keeps it up while the run lasts; a server that crashes is started again
+(1, 2, 4, 8, 16 s apart; after 5 crashes in 10 minutes it stays down and \`loki control status\` says why). A stop is kept until the next
+\`loki start\` or \`loki dashboard\`. LOKI_CONTROL_AUTOSTART=0: loki start leaves the dashboard alone. LOKI_CONTROL_RESTART_MAX=N: crashes
+allowed per 10 minutes (0 = never restart).
 `;
 
 const baseUrl = (env: NodeJS.ProcessEnv): string => (env.LOKI_CONTROL_URL || `http://127.0.0.1:${env.LOKI_CONTROL_PORT || DEFAULT_PORT}`).replace(/\/+$/, "");
@@ -56,6 +62,7 @@ function serverCmd(): string[] | null {
   return existsSync(src) ? ["bun", ...SAFE_BUN_FLAGS, "--install=fallback", "run", src] : null;
 }
 
+const sendSignal = (pid: number, sig: NodeJS.Signals): void => { process.kill(pid, sig); };
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const installedVersion = (): string => { try { return readFileSync(join(REPO_ROOT, "VERSION"), "utf8").trim() || "unknown"; } catch { return "unknown"; } };
@@ -66,20 +73,21 @@ const installedVersion = (): string => { try { return readFileSync(join(REPO_ROO
  *  wrapper, which stops its child) and waits for it to exit. Returns the stopped PID or null. */
 export async function restartStaleControlPlane(env: NodeJS.ProcessEnv, current: string = installedVersion(), opts: StaleOpts = {}): Promise<number | null> {
   const alive = opts.alive ?? pidAlive;
-  let inst: { pid?: unknown; url?: unknown; version?: unknown; install_path?: unknown };
+  let inst: { pid?: unknown; url?: unknown; version?: unknown; install_path?: unknown; state_file?: unknown };
   try { inst = JSON.parse(readFileSync(recordFile(env, opts), "utf8")); } catch { return null; }
   if (!Number.isInteger(inst.pid) || (inst.pid as number) <= 1 || (inst.pid as number) === process.pid || typeof inst.url !== "string") return null;
   const pid = inst.pid as number;
   if (!alive(pid)) return null;
   const h = await healthOf(inst.url, 3000, opts.fetchImpl);
   if (!h) return null; // nothing answers as loki-control there: the recorded pid now belongs to something else
+  if (!keeperMatches(h, pid)) { process.stderr.write(`loki control: not replacing pid ${pid}: the recorded PID is not this dashboard's (it reports ${h.keeper_pid})\n`); return null; }
   const why = staleReason(h, inst, current, opts);
   if (!why) return null;
-  return (await stopStale(pid, why, opts)) ? pid : null;
+  return (await stopStale(pid, why, opts, stateFileOf(inst, recordFile(env, opts)))) ? pid : null;
 }
 
-export interface Health { service?: string; pid?: number; version?: string; install_path?: string; ui?: boolean }
-export interface StaleOpts { alive?: (pid: number) => boolean; waitMs?: number; fetchImpl?: typeof fetch; /** does this path exist (tests) */ exists?: (p: string) => boolean; /** this install has a built dashboard page (tests) */ ownUi?: boolean; /** this install lives in a throwaway path (tests) */ throwaway?: boolean }
+export interface Health { service?: string; pid?: number; version?: string; install_path?: string; ui?: boolean; /** #743: the serve wrapper that owns this server (null: not started by loki) */ keeper_pid?: number | null; supervised?: boolean }
+export interface StaleOpts { alive?: (pid: number) => boolean; waitMs?: number; fetchImpl?: typeof fetch; /** does this path exist (tests) */ exists?: (p: string) => boolean; /** this install has a built dashboard page (tests) */ ownUi?: boolean; /** this install lives in a throwaway path (tests) */ throwaway?: boolean; /** false: never stop a stale server here (a keep-alive tick only starts one when none is alive) */ replace?: boolean; /** sends the one signal (tests record it) */ kill?: (pid: number, sig: NodeJS.Signals) => void }
 const UI_INDEX = "packages/control-plane/ui/dist/index.html";
 
 /** An install in a temp directory (a test or CI install, a fixture). LOKI_CONTROL_THROWAWAY_INSTALL=1 says so for any install (it only makes this one more careful). */
@@ -130,11 +138,34 @@ export function staleReason(h: Health, recorded: { install_path?: unknown; versi
   return running === current ? null : `it is out of date (running ${running}, installed ${current})`;
 }
 
-/** SIGTERMs one PID (the one recorded in instance.json, never a name or pattern) and waits for it to exit. */
-async function stopStale(pid: number, why: string, o: StaleOpts): Promise<boolean> {
+/** #743: a server from 11.199.0 on reports the serve wrapper that owns it. When it does, that PID must be the recorded one before anything is
+ *  signalled (a wrapper killed with SIGKILL could leave a record naming a reused PID). A server from before reports none and is judged as before. */
+const keeperMatches = (h: Health, pid: number): boolean => typeof h.keeper_pid !== "number" || h.keeper_pid === pid;
+
+/** The service state file a record's wrapper writes: the record names it (same directory, one of the two known names), else the one beside it. */
+export function stateFileOf(rec: { state_file?: unknown } | null, recPath: string): string {
+  const f = rec?.state_file;
+  return typeof f === "string" && dirname(f) === dirname(recPath) && ["service.json", "service.throwaway.json"].includes(basename(f)) ? f : servicePath(recPath);
+}
+
+/** This install's own service state (stop record, give-up, restarts): service.json, or service.throwaway.json for a throwaway install. Chosen by
+ *  the install alone, never by recordFile, which falls back to the main record whenever the real dashboard is down: a test install's stop or
+ *  start must never set or clear the person's own stop. */
+export const serviceFile = (env: NodeJS.ProcessEnv, o: { throwaway?: boolean } = {}): string => join(dirname(instancePath(env)), (o.throwaway ?? isThrowawayInstall(env)) ? "service.throwaway.json" : "service.json");
+
+/** Clears a user stop and a give-up (an explicit start: loki start, loki dashboard, control open or serve, the o key). Writes only when one is set. */
+export function clearStop(env: NodeJS.ProcessEnv, o: { throwaway?: boolean } = {}): void {
+  const f = serviceFile(env, o), s = readService(f);
+  if (s.stopped || s.failed) writeService(f, { stopped: null, failed: null });
+}
+
+/** SIGTERMs one PID (the one recorded in instance.json, never a name or pattern) and waits for it to exit. A replacement announces itself in the
+ *  wrapper's state file first, so the wrapper does not read this SIGTERM as a user stop. */
+async function stopStale(pid: number, why: string, o: StaleOpts, stateFile?: string): Promise<boolean> {
   const alive = o.alive ?? pidAlive;
   process.stderr.write(`loki control: replacing the running Control Plane: ${why}\n`);
-  try { process.kill(pid, "SIGTERM"); } catch { return false; }
+  if (stateFile) writeService(stateFile, { replacing: new Date().toISOString() });
+  try { (o.kill ?? sendSignal)(pid, "SIGTERM"); } catch { return false; }
   const until = Date.now() + (o.waitMs ?? 8000);
   while (alive(pid) && Date.now() < until) await sleep(50);
   return !alive(pid);
@@ -147,7 +178,7 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
   if (env.LOKI_CONTROL === "0") return null;
   if (env.LOKI_CONTROL_URL) { const u = env.LOKI_CONTROL_URL.replace(/\/+$/, ""); return (await healthOf(u, 1000, o.fetchImpl)) ? u : null; }
   const current = o.current ?? installedVersion();
-  await restartStaleControlPlane(env, current, o);
+  if (o.replace !== false) await restartStaleControlPlane(env, current, o);
   const found = await recordedUrl(recordFile(env, o), o);
   if (found) {
     let inst: { install_path?: unknown; version?: unknown } | null = null;
@@ -167,12 +198,15 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
   return staleReason(h, null, current, o) ? null : url;
 }
 
-/** `loki control stop`: SIGTERMs only the PID recorded in instance.json, and only after that instance's /health answers as loki-control.
- *  A dead or missing record is not an error (exit 0); a live PID whose /health does not match is refused (exit 1) and never signalled. */
-export async function stopControlPlane(env: NodeJS.ProcessEnv, opts: { alive?: (pid: number) => boolean; waitMs?: number } = {}): Promise<number> {
+/** `loki control stop`: SIGTERMs only the PID recorded in instance.json, and only after that instance's /health answers as loki-control and
+ *  (#743) names that PID as its wrapper. A dead or missing record is not an error (exit 0); a live PID whose /health does not match is refused
+ *  (exit 1) and never signalled. The stop is recorded first, before any check or signal and also when nothing runs, so nothing automatic
+ *  brings the dashboard back until the next real start. A wrapper waiting to restart its crashed server reads that record and exits by itself. */
+export async function stopControlPlane(env: NodeJS.ProcessEnv, opts: { alive?: (pid: number) => boolean; waitMs?: number; throwaway?: boolean; fetchImpl?: typeof fetch; kill?: (pid: number, sig: NodeJS.Signals) => void; by?: string } = {}): Promise<number> {
   const alive = opts.alive ?? pidAlive;
+  writeService(serviceFile(env, opts), (s) => (s.stopped ? {} : { stopped: { at: new Date().toISOString(), by: opts.by ?? "cli" } })); // the first writer wins
   const file = recordFile(env, opts);
-  let inst: { pid?: unknown; url?: unknown };
+  let inst: { pid?: unknown; url?: unknown; state_file?: unknown; supervised?: unknown };
   try { inst = JSON.parse(readFileSync(file, "utf8")); } catch { process.stdout.write("loki control: not running\n"); return 0; }
   const pid = inst.pid;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1 || pid === process.pid || typeof inst.url !== "string" || !alive(pid)) {
@@ -180,20 +214,32 @@ export async function stopControlPlane(env: NodeJS.ProcessEnv, opts: { alive?: (
     process.stdout.write("loki control: not running (removed stale instance record)\n");
     return 0;
   }
+  const waitGone = async (): Promise<boolean> => { const until = Date.now() + (opts.waitMs ?? 8000); while (alive(pid) && Date.now() < until) await sleep(50); return !alive(pid); };
+  let h: Health | null = null, why = "";
   try {
-    const h = (await (await fetch(`${inst.url}/health`, { signal: AbortSignal.timeout(3000) })).json()) as { service?: string };
+    h = (await (await (opts.fetchImpl ?? fetch)(`${inst.url}/health`, { signal: AbortSignal.timeout(3000) })).json()) as Health;
     if (h.service !== "loki-control") throw new Error("health identity is not loki-control");
-  } catch (e) {
-    process.stderr.write(`loki control: refusing to stop pid ${pid}: ${(e as Error).message}\n`);
+  } catch (e) { h = null; why = (e as Error).message; }
+  if (!h) {
+    // Nothing answers because the wrapper is waiting to restart a crashed server: it reads the stop record after its wait and exits. No signal.
+    if (wrapperPending(inst, pid, stateFileOf(inst, file)) && (await waitGone())) { rmSync(file, { force: true }); process.stdout.write(`loki control: stopped (pid ${pid}, it was waiting to restart its server)\n`); return 0; }
+    process.stderr.write(`loki control: refusing to stop pid ${pid}: ${why}\n`);
     return 1;
   }
-  try { process.kill(pid, "SIGTERM"); } catch (e) { process.stderr.write(`loki control: could not signal pid ${pid}: ${(e as Error).message}\n`); return 1; }
-  const until = Date.now() + (opts.waitMs ?? 8000);
-  while (alive(pid) && Date.now() < until) await sleep(50);
-  if (alive(pid)) { process.stderr.write(`loki control: pid ${pid} did not exit after SIGTERM\n`); return 1; }
+  if (!keeperMatches(h, pid)) { process.stderr.write(`loki control: refusing to stop pid ${pid}: the recorded PID is not this dashboard's (it reports ${h.keeper_pid})\n`); return 1; }
+  try { (opts.kill ?? sendSignal)(pid, "SIGTERM"); } catch (e) { process.stderr.write(`loki control: could not signal pid ${pid}: ${(e as Error).message}\n`); return 1; }
+  if (!(await waitGone())) { process.stderr.write(`loki control: pid ${pid} did not exit after SIGTERM\n`); return 1; }
   rmSync(file, { force: true });
-  process.stdout.write(`loki control: stopped (pid ${pid})\n`);
+  process.stdout.write(`loki control: stopped (pid ${pid}). It stays down until the next \`loki start\` or \`loki dashboard\`.\n`);
   return 0;
+}
+
+/** True while the recorded wrapper (alive, the PID its record names) waits to restart its crashed server: its state names it and a restart due
+ *  at most 15 s ago. Then /health is silent for a few seconds and nothing must start a second dashboard or read the silence as a stranger. */
+export function wrapperPending(rec: { supervised?: unknown } | null, pid: number, stateFile: string, now: number = Date.now()): boolean {
+  if (!rec || rec.supervised !== true) return false;
+  const p = readService(stateFile).pending;
+  return !!p && p.pid === pid && Number.isFinite(Date.parse(p.at)) && now < Date.parse(p.at) + 15_000;
 }
 
 export interface EnsureOpts extends StaleOpts {
@@ -205,6 +251,8 @@ export interface EnsureOpts extends StaleOpts {
   unref?: boolean;
   /** starts `loki control serve` detached and returns its pid (tests record the call instead) */
   startImpl?: (argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv; log: string }) => number | undefined;
+  /** #743: asked once more inside the start lock, just before the spawn; false starts nothing (a keep-alive tick re-reads the stop record here) */
+  mayStart?: () => boolean;
 }
 
 function startDetached(argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number | undefined {
@@ -217,9 +265,28 @@ function startDetached(argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv;
   } finally { closeSync(fd); }
 }
 
+/** #743: one start at a time on this machine (several `loki start --attempts` engines, a tick and a `loki dashboard`). The lock is a directory
+ *  holding its holder's PID; a holder that is dead, or older than the wait plus 10 s, is taken over. False: someone else is starting one. */
+function takeStartLock(lock: string, maxAgeMs: number, alive: (pid: number) => boolean): boolean {
+  for (let i = 0; i < 2; i++) {
+    try { mkdirSync(lock, { mode: 0o700 }); writeFileSync(join(lock, "holder"), `${process.pid} ${Date.now()}\n`, { mode: 0o600 }); return true; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return false;
+      let pid = 0, at = 0;
+      try { [pid, at] = readFileSync(join(lock, "holder"), "utf8").trim().split(/\s+/).map(Number) as [number, number]; } catch { /* half-written: judged by its age */ try { at = statSync(lock).mtimeMs; } catch { /* gone */ } }
+      const known = Number.isInteger(pid) && pid > 1, age = Date.now() - (at || 0);
+      const stale = known ? !alive(pid) || age > maxAgeMs : age > 1000; // no holder line yet: a start in flight, unless it is old
+      if (!stale) return false;
+      try { rmSync(lock, { recursive: true, force: true }); } catch { return false; }
+    }
+  }
+  return false;
+}
+
 /** A Control Plane this install may use: the running one (liveControlPlane, which replaces a stale one), else one started here the way
  *  `loki control serve` starts it, detached, with the user's own data directory, waited on for about 5 seconds. Throws an Error whose message is
- *  the short reason when there is none to be had; it never throws anything else and never waits longer than waitMs plus the probes' timeouts. */
+ *  the short reason when there is none to be had; it never throws anything else and never waits longer than waitMs plus the probes' timeouts.
+ *  #743: a wrapper that is restarting its crashed server is waited on, never doubled; starts are serialized by a lock under ~/.loki/control;
+ *  it never clears a stop record (only the explicit commands do), and the serve it spawns is marked so it honours one. */
 export async function ensureControlPlane(env: NodeJS.ProcessEnv, o: EnsureOpts = {}): Promise<{ url: string; started: boolean }> {
   const live = await liveControlPlane(env, o);
   if (live) return { url: live, started: false };
@@ -228,20 +295,36 @@ export async function ensureControlPlane(env: NodeJS.ProcessEnv, o: EnsureOpts =
   const entry = [join(REPO_ROOT, "loki-ts/dist/loki.js"), join(REPO_ROOT, "loki-ts/src/cli.ts")].find((p) => existsSync(p));
   if (!entry || !serverCmd()) throw new Error("this install has no Control Plane server");
   const dir = join(env.HOME || homedir(), ".loki", "control"), log = join(dir, "serve.log"), alive = o.alive ?? pidAlive, wait = o.waitMs ?? (Number(env.LOKI_CONTROL_START_WAIT_MS) || 5000); // the env knob is for slow machines and CI
-  let pid: number | undefined;
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    pid = (o.startImpl ?? startDetached)(["bun", ...SAFE_BUN_FLAGS, entry, "control", "serve"], { cwd: o.cwd ?? process.cwd(), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1" }, log });
-    if (pid) writeFileSync(join(dir, "serve.pid"), `${pid}\n`);
-  } catch (e) { throw new Error(`it could not be started (${(e as Error).message.split("\n")[0]!.slice(0, 80)})`); }
   const nap = (ms: number): Promise<void> => new Promise((r) => { const t = setTimeout(r, ms); if (o.unref) (t as { unref?: () => void }).unref?.(); });
-  for (const until = Date.now() + wait; ;) {
-    const url = await recordedUrl(recordFile(env, o), o);
-    if (url) return { url, started: true };
-    if (pid && !alive(pid)) throw new Error("it stopped as it started (see ~/.loki/control/serve.log)");
-    if (Date.now() >= until) throw new Error(`it did not answer within ${Math.round(wait / 1000)} s (see ~/.loki/control/serve.log)`);
-    await nap(100);
+  const waitFor = async (pid: number | undefined, pendingWrapper: boolean): Promise<{ url: string; started: boolean }> => {
+    for (const until = Date.now() + wait; ;) {
+      const url = await recordedUrl(recordFile(env, o), o);
+      if (url) return { url, started: !!pid };
+      if (pid && !alive(pid)) throw new Error("it stopped as it started (see ~/.loki/control/serve.log)");
+      if (Date.now() >= until) throw new Error(pendingWrapper ? `it is restarting after a crash and did not answer within ${Math.round(wait / 1000)} s (see ~/.loki/control/serve.log)` : `it did not answer within ${Math.round(wait / 1000)} s (see ~/.loki/control/serve.log)`);
+      await nap(100);
+    }
+  };
+  { // a wrapper that is waiting to restart its crashed server keeps its record: wait for it instead of starting a second dashboard
+    const rf = recordFile(env, o);
+    try { const r = JSON.parse(readFileSync(rf, "utf8")) as { pid?: unknown; supervised?: unknown; state_file?: unknown }; if (Number.isInteger(r.pid) && alive(r.pid as number) && wrapperPending(r, r.pid as number, stateFileOf(r, rf))) return await waitFor(undefined, true); } catch (e) { if ((e as Error).message.startsWith("it is restarting")) throw e; }
   }
+  let pid: number | undefined, locked = false;
+  const lock = join(dir, "start.lock");
+  try {
+    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (e) { throw new Error(`it could not be started (${(e as Error).message.split("\n")[0]!.slice(0, 80)})`); }
+    locked = takeStartLock(lock, wait + 10_000, alive);
+    if (locked) {
+      if (o.mayStart && !o.mayStart()) throw new Error("it was stopped by you (it stays down until the next loki start or loki dashboard)");
+      const already = await recordedUrl(recordFile(env, o), o); // a start that finished while this one waited for the lock
+      if (already) return { url: already, started: false };
+      try {
+        pid = (o.startImpl ?? startDetached)(["bun", ...SAFE_BUN_FLAGS, entry, "control", "serve"], { cwd: o.cwd ?? process.cwd(), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1", LOKI_CONTROL_SPAWNED_BY: "ensure" }, log });
+        if (pid) writeFileSync(join(dir, "serve.pid"), `${pid}\n`);
+      } catch (e) { throw new Error(`it could not be started (${(e as Error).message.split("\n")[0]!.slice(0, 80)})`); }
+    }
+    return await waitFor(pid, false); // the loser of the lock waits for the winner's record the same way
+  } finally { if (locked) try { rmSync(lock, { recursive: true, force: true }); } catch { /* best effort */ } }
 }
 
 /** The command that opens a URL in the person's browser, or null when none should be tried: an opt-out (LOKI_NO_BROWSER=1, and the two older
@@ -277,6 +360,7 @@ const OPEN_USAGE = "Usage: loki control open [--no-open]   (also: loki dashboard
 async function open(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const bad = args.find((a) => a !== "--no-open");
   if (bad !== undefined) { process.stderr.write(`loki control open: unexpected argument '${bad}'\n${OPEN_USAGE}`); return 2; }
+  clearStop(env); // an explicit start: a stop or a give-up recorded earlier ends here
   let cp: { url: string; started: boolean };
   try { cp = await ensureControlPlane(env, { cwd: process.cwd() }); } catch (e) {
     process.stderr.write(`loki control: could not start the dashboard: ${(e as Error).message}; run \`loki control serve\`\n`);
@@ -286,6 +370,78 @@ async function open(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
   return 0;
 }
+
+/** The server exits with this code when the dashboard asks for a restart (POST /v1/service/restart): the wrapper starts it again, not as a crash. */
+export const RESTART_EXIT = 75;
+
+export interface ChildHandle { exited: Promise<{ code: number | null; signal: string | null }>; kill: () => void }
+export interface SuperviseDeps {
+  /** starts one server child */
+  spawn: () => ChildHandle;
+  /** waits ms, returning early once cut() is true (a stop during the backoff) */
+  sleep: (ms: number, cut: () => boolean) => Promise<void>;
+  now: () => number;
+  readState: () => ServiceState;
+  writeState: (patch: Partial<ServiceState> | ((s: ServiceState) => Partial<ServiceState>)) => void;
+  /** the wrapper itself is stopping (it got SIGTERM or SIGINT) */
+  stopping: () => boolean;
+  log: (line: string) => void;
+  /** crashes allowed in 10 minutes (default 5; 0 = never restart), in 24 hours (default 20), and the backoff base (default 1000 ms) */
+  max?: number;
+  dayMax?: number;
+  baseMs?: number;
+  pid?: number;
+}
+
+/** #743 layer 1: the `loki control serve` wrapper keeps its server child up. Exit 0 (install gone, a stop from the dashboard) and a stopping
+ *  wrapper or a stop record end it with 0; exit 2 (a configuration refusal) ends it with 2 and a recorded give-up; exit 75 is a requested restart
+ *  (respawned after 200 ms, not counted). Anything else, a signal death included, is a crash: recorded, then respawned after 1, 2, 4, 8, 16 s
+ *  (base * 2^(n-1), at most 30 s; n = crashes in the last 10 minutes). More than `max` crashes in 10 minutes or `dayMax` in 24 hours is a
+ *  give-up: `failed` is recorded and it returns 1. The stop record and the stopping flag are read again after every wait, before any spawn. */
+export async function superviseChild(d: SuperviseDeps): Promise<number> {
+  const max = d.max ?? 5, dayMax = d.dayMax ?? 20, base = d.baseMs ?? 1000, crashes: number[] = [];
+  const halted = (): boolean => d.stopping() || d.readState().stopped !== null;
+  for (;;) {
+    const { code, signal } = await d.spawn().exited;
+    const t = d.now(), at = new Date(t).toISOString();
+    if (halted()) return 0;
+    if (signal === null && code === 0) return 0;
+    if (signal === null && code === 2) {
+      d.writeState({ failed: { at, reason: "the server refused its configuration (exit 2)" }, pending: null });
+      d.log("loki control: the dashboard server refused its configuration (exit 2); not restarting it");
+      return 2;
+    }
+    if (signal === null && code === RESTART_EXIT) {
+      d.writeState((s) => ({ restarts: [...s.restarts, { at, exit: code, signal: null, requested: true }] }));
+      d.log("loki control: restart requested from the dashboard; starting the server again");
+      await d.sleep(200, halted);
+      if (halted()) return 0;
+      continue;
+    }
+    crashes.push(t);
+    const in10 = crashes.filter((x) => t - x < 600_000).length, in24 = crashes.filter((x) => t - x < 86_400_000).length;
+    const how = signal ? `signal ${signal}` : `exit ${code}`;
+    d.writeState((s) => ({ restarts: [...s.restarts, { at, exit: code, signal }] }));
+    if (in10 > max || in24 > dayMax) {
+      const reason = max === 0 ? `stopped (${how}) and restarts are off (LOKI_CONTROL_RESTART_MAX=0)` : in10 > max ? `stopped after ${max} restarts in 10 minutes (last ${how})` : `stopped after ${dayMax} restarts in 24 hours (last ${how})`;
+      d.writeState({ failed: { at, reason }, pending: null });
+      d.log(`loki control: the dashboard server ${reason}; not restarting it. See ~/.loki/control/serve.log; start it again: loki dashboard`);
+      return 1;
+    }
+    const wait = Math.min(30_000, base * 2 ** (in10 - 1));
+    d.writeState({ pending: { at: new Date(t + wait).toISOString(), pid: d.pid ?? process.pid } });
+    d.log(`loki control: the dashboard server stopped (${how}); restarting it in ${wait / 1000} s (crash ${in10} of ${max} allowed in 10 minutes)`);
+    await d.sleep(wait, halted);
+    if (halted()) return 0;
+  }
+}
+
+const intEnv = (v: string | undefined, dflt: number): number => (v !== undefined && /^\d+$/.test(v.trim()) ? Number(v.trim()) : dflt);
+const cutSleep = (ms: number, cut: () => boolean): Promise<void> => new Promise((r) => {
+  const until = Date.now() + ms;
+  const step = (): void => { if (cut() || Date.now() >= until) r(); else setTimeout(step, Math.min(100, Math.max(1, until - Date.now()))); };
+  step();
+});
 
 async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   for (const f of ["--port", "--db"]) {
@@ -297,43 +453,91 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
   const cmd = serverCmd();
   if (!cmd) { process.stderr.write("loki control: server not found (packages/control-plane is missing from this install)\n"); return 1; }
+  // #743: a serve typed by hand is an explicit start and ends a recorded stop; one started by ensureControlPlane (loki start, a tick) honours it
+  const svc = serviceFile(env), byEnsure = env.LOKI_CONTROL_SPAWNED_BY === "ensure";
+  if (byEnsure && readService(svc).stopped) { process.stdout.write("loki control: the dashboard was stopped by you; not starting it (the next `loki start` or `loki dashboard` does)\n"); return 0; }
+  writeService(svc, byEnsure ? { failed: null, pending: null } : { stopped: null, failed: null, pending: null });
   mkdirSync(dirname(db), { recursive: true });
   await restartStaleControlPlane(env);
-  // the default port falls back to any free port when taken (the printed URL is the real one); an explicit port never does
-  const child = Bun.spawn(cmd, { env: { ...env, PORT: port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined ? "1" : "0" }, stdio: ["inherit", "pipe", "inherit"] });
-  // the service must not outlive this CLI: forward stop signals and also kill on any exit path
-  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => child.kill());
   const inst = recordFile(env); // a throwaway install never rewrites another install's live record
   const rmInst = (): void => { try { if ((JSON.parse(readFileSync(inst, "utf8")) as { pid?: number }).pid === process.pid) rmSync(inst, { force: true }); } catch { /* none */ } };
-  process.on("exit", () => { child.kill(); rmInst(); });
-  // tee the child's stdout; its "listening on" line publishes ~/.loki/control/instance.json for run discovery (C2)
-  const dec = new TextDecoder();
-  let buf = "";
-  for await (const chunk of child.stdout as unknown as AsyncIterable<Uint8Array>) {
-    process.stdout.write(chunk);
-    buf = (buf + dec.decode(chunk, { stream: true })).slice(-4096);
-    const m = /listening on (http:\/\/[^\s:]+:(\d+))/.exec(buf);
-    if (!m) continue;
-    let version = "unknown";
-    try { version = readFileSync(join(REPO_ROOT, "VERSION"), "utf8").trim(); } catch { /* keep */ }
-    mkdirSync(dirname(inst), { recursive: true, mode: 0o700 });
-    writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url: m[1], version, install_path: REPO_ROOT, db })}\n`, { mode: 0o600 });
-    chmodSync(inst, 0o600); // an existing file keeps its old mode through writeFileSync
-    buf = "";
-    // CP-INGEST: backfill this repo and every registered project, then tail .loki/runs so live runs appear with no setup
-    if (env.LOKI_CONTROL_AUTOINGEST !== "0") {
-      void ingestAndWatch({ repoDir: process.cwd(), url: m[1]!, env }).then((w) => { process.on("exit", () => w.stop()); }).catch(() => { /* ingest is best effort */ });
+  let stopping = false, current: ChildHandle | null = null, watcher: { stop: () => void } | null = null, bound: string | null = null;
+  // Handlers once, for whichever child is current. A SIGTERM or SIGINT to the wrapper is a user stop (a hand `kill`, Ctrl-C), unless a stale
+  // replacement announced itself in the state file within 15 s, or a stop is already recorded (the first writer wins). This wrapper owns the stop
+  // signals, so cli.ts's blanket exit(143/130) stands down (as for the engine's worker) and the stop is recorded before the wrapper exits.
+  (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true;
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => {
+    if (!stopping) {
+      stopping = true;
+      const st = readService(svc), replacing = !!st.replacing && Date.now() - Date.parse(st.replacing) < 15_000;
+      if (!replacing && !st.stopped) writeService(svc, { stopped: { at: new Date().toISOString(), by: "signal" } });
     }
-  }
-  const code = await child.exited;
+    current?.kill();
+  });
+  process.on("exit", () => { current?.kill(); watcher?.stop(); rmInst(); });
+  const serveLog = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const spawnOne = (): ChildHandle => {
+    // a respawn reuses the port the last child bound, so an open browser tab finds it again
+    const child = Bun.spawn(cmd, { env: { ...env, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined ? "1" : "0", LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc }, stdio: ["inherit", "pipe", "inherit"] });
+    // tee the child's stdout; its "listening on" line publishes ~/.loki/control/instance.json for run discovery (C2)
+    const tee = (async () => {
+      const dec = new TextDecoder();
+      let buf = "";
+      for await (const chunk of child.stdout as unknown as AsyncIterable<Uint8Array>) {
+        process.stdout.write(chunk);
+        buf = (buf + dec.decode(chunk, { stream: true })).slice(-4096);
+        const m = /listening on (http:\/\/[^\s:]+:(\d+))/.exec(buf);
+        if (!m) continue;
+        bound = m[2]!;
+        mkdirSync(dirname(inst), { recursive: true, mode: 0o700 });
+        writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url: m[1], version: installedVersion(), install_path: REPO_ROOT, db, supervised: true, state_file: svc })}\n`, { mode: 0o600 });
+        chmodSync(inst, 0o600); // an existing file keeps its old mode through writeFileSync
+        writeService(svc, { pending: null });
+        buf = "";
+        // CP-INGEST: backfill this repo and every registered project, then tail .loki/runs so live runs appear with no setup. One watcher at a time.
+        if (env.LOKI_CONTROL_AUTOINGEST !== "0") {
+          watcher?.stop(); watcher = null;
+          void ingestAndWatch({ repoDir: process.cwd(), url: m[1]!, env }).then((w) => { if (stopping) w.stop(); else watcher = w; }).catch(() => { /* ingest is best effort */ });
+        }
+      }
+    })().catch(() => { /* the exit below is what counts */ });
+    const h: ChildHandle = { exited: Promise.all([child.exited, tee]).then(([code]) => ({ code: child.signalCode ? null : code, signal: child.signalCode ?? null })), kill: () => { try { child.kill(); } catch { /* gone */ } } };
+    current = h;
+    return h;
+  };
+  const code = await superviseChild({
+    spawn: spawnOne, sleep: cutSleep, now: Date.now, stopping: () => stopping, log: serveLog,
+    readState: () => readService(svc), writeState: (p) => { writeService(svc, p); },
+    max: intEnv(env.LOKI_CONTROL_RESTART_MAX, 5), baseMs: intEnv(env.LOKI_CONTROL_RESTART_BACKOFF_MS, 1000), pid: process.pid,
+  });
+  (watcher as { stop: () => void } | null)?.stop(); watcher = null;
+  writeService(svc, { pending: null });
   rmInst();
   return code;
 }
 
+/** The service state lines `loki control status` adds: a stop, a give-up, the restarts of the last 10 minutes. */
+export function serviceSummary(st: ServiceState, now: number = Date.now()): { recent: number; last: ServiceState["restarts"][number] | null; down: string | null; up: string | null } {
+  const recent = st.restarts.filter((r) => now - Date.parse(r.at) < 600_000), last = st.restarts.at(-1) ?? null;
+  const how = (r: ServiceState["restarts"][number]): string => (r.requested ? "requested" : r.signal ? `signal ${r.signal}` : `exit ${r.exit}`);
+  const down = st.stopped ? `stopped by you (${st.stopped.by}) at ${st.stopped.at}; the next \`loki start\` brings it back, or start it now: loki dashboard`
+    : st.failed ? `down: ${st.failed.reason} at ${st.failed.at}; see ~/.loki/control/serve.log; start it: loki dashboard` : null;
+  const up = recent.length ? `restarted ${recent.length} time${recent.length === 1 ? "" : "s"} in the last 10 minutes, last at ${recent.at(-1)!.at} (${how(recent.at(-1)!)})` : null;
+  return { recent: recent.length, last, down, up };
+}
+
 async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const json = args.includes("--json");
-  const url = baseUrl(env);
+  // #743: the record's URL first (the dashboard may have taken another free port), unless a URL or a fixed port is set in env (0 means any port)
+  const rf = recordFile(env);
+  let rec: { url?: unknown; state_file?: unknown } | null = null;
+  try { rec = JSON.parse(readFileSync(rf, "utf8")); } catch { /* none */ }
+  const url = !env.LOKI_CONTROL_URL && (!env.LOKI_CONTROL_PORT || env.LOKI_CONTROL_PORT === "0") && typeof rec?.url === "string" && isLoopbackHttp(rec.url) ? rec.url.replace(/\/+$/, "") : baseUrl(env);
+  const st = readService(rec ? stateFileOf(rec, rf) : serviceFile(env)), sum = serviceSummary(st);
+  const anyPort = /:0$/.test(url); // LOKI_CONTROL_PORT=0 with no record: there is no address to probe
+  const extra = { stopped: st.stopped, failed: st.failed, restarts: sum.recent, last_restart: sum.last };
   try {
+    if (anyPort) throw new Error("no running dashboard is recorded");
     const h = (await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) })).json()) as { service?: string; pid?: number };
     if (h.service !== "loki-control") throw new Error("not a loki control plane");
     let runs: string;
@@ -350,19 +554,100 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     }
     if (json) {
       const port = Number(new URL(url).port) || null;
-      process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total })}\n`);
+      process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null })}\n`);
       return 0;
     }
-    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}\n`);
+    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${sum.up ? `; ${sum.up}` : ""}\n`);
     return 0;
   } catch (e) {
     if (json) {
-      process.stdout.write(`${JSON.stringify({ running: false, pid: null, port: null, url, runs: null, error: (e as Error).message })}\n`);
+      process.stdout.write(`${JSON.stringify({ running: false, pid: null, port: null, url, runs: null, error: (e as Error).message, ...extra })}\n`);
       return 1;
     }
-    process.stdout.write(`loki control: not reachable at ${url} (${(e as Error).message}). Start it with: loki control serve\n`);
+    process.stdout.write(sum.down ? `loki control: ${sum.down}\n` : `loki control: not reachable at ${url} (${(e as Error).message}). Start it with: loki dashboard\n`);
     return 1;
   }
+}
+
+/** #743: why `loki start` must not start or revive the dashboard on its own, or null when it may. Off switches first (LOKI_CONTROL=0,
+ *  LOKI_CONTROL_AUTOSTART=0, an operator's LOKI_CONTROL_URL); then a throwaway install, a temp or fixture repository (the shipper's own rules),
+ *  CI and test runners. Those last two are lifted only by LOKI_CONTROL_ALLOW_TMP=1 together with a HOME that is itself under the temp root,
+ *  so no knob can point an automatic start at a real HOME from a test. */
+export function keepRefusal(env: NodeJS.ProcessEnv, repoDir: string, o: { throwaway?: boolean; origin?: string | null; tmpRoots?: string[] } = {}): string | null {
+  if (env.LOKI_CONTROL === "0") return "the Control Plane is off (LOKI_CONTROL=0)";
+  if (env.LOKI_CONTROL_AUTOSTART === "0") return "LOKI_CONTROL_AUTOSTART=0";
+  if (env.LOKI_CONTROL_URL) return "LOKI_CONTROL_URL names the operator's own server";
+  if (env.LOKI_CONTROL_ALLOW_TMP === "1" && isThrowawayPath(env.HOME || homedir(), o.tmpRoots)) return null;
+  if (o.throwaway ?? isThrowawayInstall(env)) return "this install is a throwaway (temp or test) install";
+  const { LOKI_CONTROL_ALLOW_TMP: _lifted, ...strict } = env;
+  const repo = discoveryRefusal(repoDir, o.origin !== undefined ? o.origin : gitOrigin(repoDir, strict), strict, o.tmpRoots);
+  if (repo) return repo;
+  if (env.CI || env.LOKI_TEST || env.BATS_VERSION || env.BATS_TEST_FILENAME || env.PYTEST_CURRENT_TEST) return "a CI or test run";
+  return null;
+}
+
+export interface KeepOpts extends EnsureOpts {
+  repoDir: string;
+  /** "start": the run's first call (an explicit start: it clears a stop and a give-up); "tick": the once-a-minute check while the run lives */
+  why: "start" | "tick";
+  /** dashboards this process already started (a tick stops after 3) */
+  starts?: number;
+  origin?: string | null;
+  tmpRoots?: string[];
+  /** test seam: runs after the decision to start and before the start lock (a stop that lands here must still win) */
+  afterDecide?: () => void | Promise<void>;
+}
+export type KeepResult = { action: "refused" | "reused" | "started" | "restarting" | "failed"; reason?: string; url?: string };
+
+/** #743 layer 2: what one `loki start` does for the dashboard. It never replaces another install's live dashboard and a tick never replaces any;
+ *  only a "start" replaces this install's stale one (or one whose install is gone), exactly as `loki dashboard` does. Never throws. */
+export async function keepControlPlane(env: NodeJS.ProcessEnv, o: KeepOpts): Promise<KeepResult> {
+  try {
+    const refused = keepRefusal(env, o.repoDir, o);
+    if (refused) return { action: "refused", reason: refused };
+    const svc = serviceFile(env, o), alive = o.alive ?? pidAlive;
+    if (o.why === "tick") {
+      const st = readService(svc);
+      if (st.stopped) return { action: "refused", reason: "stopped by you" };
+      if (st.failed) return { action: "refused", reason: `it gave up: ${st.failed.reason}` };
+      if ((o.starts ?? 0) >= 3) return { action: "refused", reason: "this run already started it 3 times" };
+    } else clearStop(env, o);
+    const rf = recordFile(env, o);
+    let rec: { pid?: unknown; url?: unknown; install_path?: unknown; supervised?: unknown; state_file?: unknown } | null = null;
+    try { rec = JSON.parse(readFileSync(rf, "utf8")); } catch { /* none */ }
+    const pid = rec && Number.isInteger(rec.pid) && (rec.pid as number) > 1 ? (rec.pid as number) : null;
+    if (rec && pid && pid !== process.pid && alive(pid) && typeof rec.url === "string" && isLoopbackHttp(rec.url)) {
+      const url = rec.url.replace(/\/+$/, ""), h = await healthOf(url, 1000, o.fetchImpl);
+      if (h) {
+        if (!keeperMatches(h, pid)) return { action: "refused", reason: "the recorded PID is not this dashboard's" };
+        const other = typeof rec.install_path === "string" && rec.install_path !== REPO_ROOT && (o.exists ?? existsSync)(rec.install_path);
+        if (other || o.why === "tick") return { action: "reused", url };
+      } else if (wrapperPending(rec, pid, stateFileOf(rec, rf))) return { action: "restarting" };
+    }
+    await o.afterDecide?.();
+    const r = await ensureControlPlane(env, { ...o, cwd: o.repoDir, unref: true, ...(o.why === "tick" ? { replace: false, mayStart: () => readService(svc).stopped === null } : {}) });
+    return { action: r.started ? "started" : "reused", url: r.url };
+  } catch (e) { return { action: "failed", reason: (e as Error).message.split("\n")[0]!.slice(0, 200) }; }
+}
+
+/** #743: called (fire and forget) by every `loki start`: one "start" call, then a "tick" every 60 s (LOKI_CONTROL_KEEP_MS) on an unref'd timer,
+ *  one call at a time. It can never delay, fail or outlive the run. A failed first start prints one line, never fatal. Returns the stop. */
+export function startKeeping(env: NodeJS.ProcessEnv, repoDir: string, o: Partial<KeepOpts> & { write?: (s: string) => void } = {}): () => void {
+  if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) === "0") return () => {};
+  let starts = 0, busy = false, done = false;
+  const run = async (why: "start" | "tick"): Promise<void> => {
+    if (busy || done) return;
+    busy = true;
+    try {
+      const r = await keepControlPlane(env, { ...o, repoDir, why, starts });
+      if (r.action === "started") starts++;
+      if (r.action === "failed" && why === "start" && !done) (o.write ?? ((t: string) => void process.stderr.write(t)))(`loki: the dashboard did not start: ${r.reason} (log: ~/.loki/control/serve.log). The run continues. Start it: loki dashboard\n`);
+    } catch { /* never reaches the run */ } finally { busy = false; }
+  };
+  void run("start");
+  const t = setInterval(() => { void run("tick"); }, intEnv(env.LOKI_CONTROL_KEEP_MS, 60_000) || 60_000);
+  (t as { unref?: () => void }).unref?.();
+  return () => { done = true; clearInterval(t); };
 }
 
 // prune opens the SQLite file directly (WAL, 5 s busy timeout, one BEGIN IMMEDIATE transaction) instead of calling the server:

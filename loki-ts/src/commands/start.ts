@@ -802,6 +802,8 @@ export async function runStart(args: readonly string[]): Promise<number> {
   const share = "error" in total ? undefined : perAttemptCap(total.usd, attempts ?? 1);
   const attemptOpts = share !== undefined && (attempts ?? 1) > 1 ? { ...runnerOpts, budgetLimit: share } : runnerOpts;
   if (share !== undefined && "usd" in total && (attempts ?? 1) > 1) process.stdout.write(`${capNote(total.usd, total.source)} shared by ${attempts} attempts: $${share.toFixed(2)} each\n`);
+  // #743: the attempts run in temp worktrees, where the automatic dashboard start is refused, so this parent (in the person's repository) keeps it up
+  const stopKeeping = (attempts ?? 1) > 1 ? (await import("./control.ts")).startKeeping(process.env, process.cwd()) : () => {};
   const deps = productionDeps(
     process.cwd(),
     () => runEngine10(process.cwd(), runnerOpts, process.env, false),
@@ -815,5 +817,5 @@ export async function runStart(args: readonly string[]): Promise<number> {
     },
     { noPr: runnerOpts.noPr === true },
   );
-  return runAttempts(attempts ?? 1, deps);
+  try { return await runAttempts(attempts ?? 1, deps); } finally { stopKeeping(); }
 }
