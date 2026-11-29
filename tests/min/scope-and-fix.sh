@@ -353,6 +353,28 @@
 # 335. check_result.ts assertionFailure: ignore proofPerCaseOn (unit cell V10 reads true, the R1-off leg reads "yes|both.test.ts").
 # 336. check_result.ts vitestCaseClasses: class every TypeError and ReferenceError "missing" whatever its message (unit cells V13, V14, V15 read true, the R4 leg reads "yes|url.test.ts").
 # 337. check_result.ts vitestCaseClasses: drop the `Caused by:` test (unit cell V7 reads true).
+# 338. seal.ts failThenPass: pass no frames to proofRelevance (the whole file again): N3b pre and post read VERIFIED; N3c and N3d lose mode "case".
+# 339. check_result.ts caseText: blank no case: T1, P1, RC1 and RC2 fail.
+# 340. check_result.ts caseText: blank the shared code too (body only): T1, P9 and RC4 fail.
+# 341. check_result.ts caseText: keep import declarations whole: T2, P7 and RC9 fail.
+# 342. check_result.ts caseText: drop the alias rule (z15): T3, P8 and RC8 fail.
+# 343. check_result.ts proofRelevance: treat unreadable as not relevant (no frames or a null text give counts false): P3, P6 and P10 fail and the pytest fail-then-pass leg reads PARTIAL (the fallback guard).
+# 344. check_result.ts baseAssertFrames: only class "assert" blocks (z17): F8, P22 and RC24 fail.
+# 345. check_result.ts baseAssertFrames: drop the path test (any file's frames): F4 fails.
+# 346. check_result.ts relevancePerCaseOn: opt-in: KNOB-DEFAULTS and N3b pre/post fail.
+# 347. check_result.ts proofRelevance: ignore the knob: P4 and the N3b knob 0 leg fail.
+# 348. wall.ts: never set lastAssertFrames: N3b pre and post read VERIFIED, and N3c, N3d and every "(case)" RC leg fail on the mode (the channel is wired end to end).
+# 349. check_result.ts assertionFailure: drop the `bare` condition: V17, V18, V19 and RC12 fail.
+# 350. check_result.ts assertionFailure: let the classes decide whenever they parse: V21 and RC11 fail.
+# 351. check_result.ts case recognizer: accept any member chain (`test.extend` becomes a case): T10 fails.
+# 352. check_result.ts caseText: a block with no own case blanks every case instead of giving null: T4 fails.
+# 353. check_result.ts proofRelevance: drop test (ii), the first draft's rule (a case that is not relevant is irrelevant): P11 to P15, P20, RC13 to RC17 fail and N3d reads PARTIAL (the false-hold guard).
+# 354. check_result.ts proofRelevance: read the invented name on the whole case, not on the failing statement: P14, P15, RC16 and RC17 fail.
+# 355. check_result.ts caseText: the statement is the frame line alone: S2, P16 and RC19 fail.
+# 356. check_result.ts caseText: drop the require and dynamic-import reduction: T13, T14, P19 and RC18 fail.
+# 357. seal.ts failThenPass: pass an empty invented list: N3b pre and post read VERIFIED.
+# 358. check_result.ts proofBareErrorOn: ignore the knob: V22 and the second half of RC12 fail.
+# 359. seal.ts failThenPass: invented = cs.all (changed symbols included): no cell may change (a relevant case is never shown irrelevant); run it to show the suite stays green, then revert.
 #      Plant 57 (seal.ts failThenPass: count symbols the base lacks again) must also turn the "exists plus calls" N3 leg VERIFIED.
 # 323. check_result.ts reachesChanged: `lines.slice(x.start, x.end)` (the span without its header line; the R4 unit cell reads 11000000: a one-line `def make(n): return Box(n)`
 #      is never followed, so a correct fix through it reads PARTIAL).
@@ -2228,19 +2250,31 @@ wo_legs() {
     has "$label exists plus calls: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     case "$label" in
     vitest*)
-        # N3b (measurement with a decision rule, vitest only): the same wrong fix, the exists-only assertion on triple beside a second case that names the on-base changed symbol double. pre: that case
-        # passes on the base; post: it fails on the base by a missing call (triple(double(1))). Four labels, knob on and 0. The relevance filter reads the whole file, so the limit predates this lane
-        # when pre is VERIFIED with the knob 0 (ship, file the per-case relevance issue); pre PARTIAL with the knob 0 and post VERIFIED with the knob on is a false VERIFIED this lane opened.
+        # N3b (RELEVANCE-PER-CASE, vitest only; #734): the same wrong fix, the exists-only assertion on triple beside a second case that names the on-base changed symbol double. pre: that case passes on the base;
+        # post: it fails on the base by a missing call (triple(double(1))). Both fail on the base only for a reason that holds for any change, so neither is proof. Until 11.196.0 the relevance filter read the
+        # whole file and both read VERIFIED (pre predates 11.195.0, post was opened by it); LOKI_E10_RELEVANCE_PER_CASE=0 restores that.
         n3b_pre=$'\ntest("names double", () => {\n  expect(typeof calc.double).toBe("function");\n});'
         n3b_post=$'\ntest("calls double", () => {\n  expect((calc as any).triple(calc.double(1))).toBe(9);\n});'
-        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_PROOF_PER_CASE=1; n3b_pre_on="$(outcome)"
-        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_PROOF_PER_CASE=0; n3b_pre_off="$(outcome)"
-        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_PROOF_PER_CASE=1; n3b_post_on="$(outcome)"
-        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_PROOF_PER_CASE=0; n3b_post_off="$(outcome)"
-        echo "  N3b $label labels: pre knob-on=$n3b_pre_on pre knob-0=$n3b_pre_off post knob-on=$n3b_post_on post knob-0=$n3b_post_off"
-        if [ "$n3b_pre_off" = "VERIFIED" ]; then ok "$label N3b: pre is VERIFIED with the knob 0, so the whole-file relevance limit predates this lane (pre $n3b_pre_on/$n3b_pre_off, post $n3b_post_on/$n3b_post_off)"
-        elif [ "$n3b_post_on" = "VERIFIED" ]; then bad "$label N3b: pre is $n3b_pre_off with the knob 0 but post is VERIFIED with the knob on: this lane opens a false VERIFIED (pre $n3b_pre_on/$n3b_pre_off, post $n3b_post_on/$n3b_post_off)"
-        else ok "$label N3b: neither label reads VERIFIED beyond what the knob-0 rule already did (pre $n3b_pre_on/$n3b_pre_off, post $n3b_post_on/$n3b_post_off)"; fi ;;
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre"
+        [ "$(outcome)" = "PARTIAL" ] && ok "$label N3b pre: an exists-only assertion beside a passing case that names the changed symbol is not proof (PARTIAL)" || { bad "$label N3b pre: outcome is '$(outcome)'"; dump; }
+        has "$label N3b pre: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post"
+        [ "$(outcome)" = "PARTIAL" ] && ok "$label N3b post: an exists-only assertion beside a missing-call case that names the changed symbol is not proof (PARTIAL)" || { bad "$label N3b post: outcome is '$(outcome)'"; dump; }
+        has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_RELEVANCE_PER_CASE=0; n3b_pre_off="$(outcome)"
+        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_RELEVANCE_PER_CASE=0; n3b_post_off="$(outcome)"
+        [ "$n3b_pre_off" = "VERIFIED" ] && [ "$n3b_post_off" = "VERIFIED" ] && ok "$label N3b knob 0: LOKI_E10_RELEVANCE_PER_CASE=0 restores the 11.195.0 whole-file labels (pre $n3b_pre_off, post $n3b_post_off)" || bad "$label N3b knob 0: pre $n3b_pre_off, post $n3b_post_off (want VERIFIED, VERIFIED)"
+        # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change invents a symbol and the rule is active (the plain $good snippet adds none).
+        goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
+        [ "$(outcome)" = "VERIFIED" ] && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is VERIFIED" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
+        case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3c good plus exists: the proof line names $tf ($mp)" ;; *) bad "$label N3c good plus exists: no proof line naming $tf: '$mp'" ;; esac
+        [ "$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', 'case', True)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf in mode case, counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts')) for e in E if e['type']=='proof.relevance']")'"
+        n3d_state=$'\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});'
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state"
+        [ "$(outcome)" = "VERIFIED" ] && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is VERIFIED" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
+        case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3d state: the proof line names $tf ($mp)" ;; *) bad "$label N3d state: no proof line naming $tf: '$mp'" ;; esac
+        [ "$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts'), e['data'].get('irrelevant')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', 'case', True, 0)]" ] && ok "$label N3d state: one proof.relevance event for $tf in mode case, irrelevant 0" || bad "$label N3d state: proof.relevance events '$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts'), e['data'].get('irrelevant')) for e in E if e['type']=='proof.relevance']")'" ;;
     esac
     WO_RED=1 wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newpass"
     [ "$(outcome)" = "PARTIAL" ] && ok "$label red on base: an edited test file that was already red on the base is not fail-then-pass proof (PARTIAL)" || { bad "$label red on base: outcome is '$(outcome)'"; dump; }
@@ -2494,9 +2528,9 @@ unset LOKI_E10_PROOF_TEST_SIDE
 # KNOB-DEFAULTS (R2-4): three label rules are on unless set to 0; PROOF-TEST-SIDE is on only when set to 1.
 KD="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const py = await import("./src/util/python.ts"), cr = await import("./src/util/check_result.ts"), mp = await import("./src/util/mutation_proof.ts");
-const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE"];
+const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn, cr.relevancePerCaseOn, cr.proofBareErrorOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE", "LOKI_E10_RELEVANCE_PER_CASE", "LOKI_E10_PROOF_BARE_ERROR"];
 console.log([f.map((g) => g({})).join(","), f.map((g, i) => g({ [k[i]]: "0" })).join(","), f.map((g, i) => g({ [k[i]]: "1" })).join(",")].join(" "));' 2>&1)"
-[ "$KD" = "true,true,true,false,true false,false,false,false,false true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH and PROOF-PER-CASE default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
+[ "$KD" = "true,true,true,false,true,true,true false,false,false,false,false,false,false true,true,true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH, PROOF-PER-CASE, RELEVANCE-PER-CASE and PROOF-BARE-ERROR default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
 # PROOF-REACH (LOKI_E10_PROOF_REACH, default on, =0 opts out; real pytest, Wall off): the change's own base-red, head-green test also counts as its proof when it reaches a changed
 # symbol through the changed module, not only when it names one (hc2 async-timeout: the test calls the unchanged timeout(), which builds the changed Timeout class). box.make()
 # builds a Box whose value() returns _scale(); the change fixes _scale. .gitattributes picks git's python hunk header, so the changed symbol is the method _scale, not the class:
@@ -2746,12 +2780,125 @@ r.push(c.assertionFailure("vitest", out([a("a"), [["p"], "TypeError [ERR_INVALID
 r.push(c.assertionFailure("vitest", out([a("a"), [["r"], "ReferenceError: qqq is not defined"]])));
 r.push(c.assertionFailure("vitest", out([a("a"), [["t"], "Error: Test timed out in 50ms."]])));
 r.push(c.vitestErrorsAreAssertion("TypeError: x\nAssertionError: y"), c.pytestKindsAreAssertion(["AssertionError", "AttributeError"]), c.assertionFailure("pytest", "FAILED t.py::a - AssertionError: x\nFAILED t.py::b - AttributeError: y\n"));
+// PROOF-BARE-ERROR (#735): V17 DatabaseException V18 HTTP404Error V19 "Unknown Error: boom" V20 V17 with PROOF_PER_CASE=0 V21 a lone assertion with a cause V22 V17 with PROOF_BARE_ERROR=0
+const dbx = out([a("a"), [["d"], "DatabaseException: boom"]]);
+r.push(c.assertionFailure("vitest", dbx), c.assertionFailure("vitest", out([a("a"), [["d"], "HTTP404Error: not found"]])), c.assertionFailure("vitest", out([a("a"), [["d"], "Unknown Error: boom"]])));
+process.env.LOKI_E10_PROOF_PER_CASE = "0"; r.push(c.assertionFailure("vitest", dbx)); delete process.env.LOKI_E10_PROOF_PER_CASE;
+r.push(c.assertionFailure("vitest", out([[["a"], AS + "\nCaused by: Error: boom"]])));
+process.env.LOKI_E10_PROOF_BARE_ERROR = "0"; r.push(c.assertionFailure("vitest", dbx)); delete process.env.LOKI_E10_PROOF_BARE_ERROR;
 console.log(r.join(","));
 TS
 )" 2>&1 | tail -1)"
-[ "$PPC" = "true,true,false,false,false,false,false,false,true,true,false,false,false,false,false,false,false,false,false,false" ] \
-    && ok "proof-per-case unit: assertions beside absent-value errors count (V1, V2); only absent-value, ECONNREFUSED, a failed suite, a logged error, a cause, an unhandled error, fetch failed, Invalid URL, a coded TypeError, a ReferenceError, a timeout and no section do not; =0 restores the file rule; pytest and vitestErrorsAreAssertion did not move" \
+[ "$PPC" = "true,true,false,false,false,false,false,false,true,true,false,false,false,false,false,false,false,false,false,false,false,false,false,true,true,true" ] \
+    && ok "proof-per-case unit: assertions beside absent-value errors count (V1, V2); only absent-value, ECONNREFUSED, a failed suite, a logged error, a cause, an unhandled error, fetch failed, Invalid URL, a coded TypeError, a ReferenceError, a timeout and no section do not; =0 restores the file rule; pytest and vitestErrorsAreAssertion did not move; a DatabaseException, HTTP404Error or bare-string block beside an assertion no longer counts (V17 to V19), with PROOF_PER_CASE=0 and PROOF_BARE_ERROR=0 restoring the old reader (V20, V22) and a lone assertion with a cause still counting (V21)" \
     || bad "proof-per-case unit gave: $PPC"
+# RELEVANCE-PER-CASE (LOKI_E10_RELEVANCE_PER_CASE, default on, =0 opts out; #734) unit cells, no vitest needed. A base-red, head-green vitest file leaves the fail-then-pass proof only when EVERY case that failed on
+# the base by assertion is shown irrelevant: its case text (the file with the other recognized cases blanked and every import reduced to its module string) neither names nor reaches a changed symbol AND its
+# failing statement names a symbol the change invented. Anything unreadable keeps the whole-file rule. F1-F8 baseAssertFrames; T1-T15 caseText; S1-S5 the failing statement; P1-P24 proofRelevance (fixtures z0 to z18
+# of the critic replay: P11-P15 are correct fixes the first draft held, P16-P19 and P23 wrong-fix variants, P20 limit L3, P24 residual R1: a change to P24 is a decision, not a fix). Every "counts" value carries its mode.
+RPC="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e "$(cat <<'TS'
+const c = await import("./src/util/check_result.ts");
+const B = "⎯", AS = "AssertionError: expected 1 to be 2 // Object.is equality", MF = "TypeError: s.nope is not a function";
+const sep = (i: number, n: number): string => B.repeat(22) + "[" + i + "/" + n + "]" + B + "\n\n";
+type Blk = { heads: string[]; kind: string; frames: string[] };
+const out = (bs: Blk[]): string => " RUN  v2.1.9 /x\n\n ❯ t.test.ts (4 tests | 4 failed) 4ms\n\n" + B.repeat(7) + " Failed Tests " + bs.length + " " + B.repeat(7) + "\n\n" + bs.map((b, i) => b.heads.map((h) => " FAIL  t.test.ts > " + h).join("\n") + "\n" + b.kind + "\n\n" + b.frames.map((f) => " ❯ " + f).join("\n") + "\n      3| test(\"a\", () => {});\n\n" + sep(i + 1, bs.length)).join("") + " Test Files  1 failed (1)\n";
+const ab = (n: string, ...f: string[]): Blk => ({ heads: [n], kind: AS, frames: f });
+const bad: string[] = []; let n = 0; const chk = (name: string, got: string, want: string): void => { n++; if (got !== want) bad.push(name + " got " + got + " want " + want); };
+const j = (x: unknown): string => JSON.stringify(x);
+chk("F1", String(j(c.baseAssertFrames("vitest", out([ab("a", "t.test.ts:10:3"), { heads: ["m"], kind: MF, frames: ["t.test.ts:20:3"] }, { heads: ["x", "y"], kind: AS, frames: ["t.test.ts:30:3"] }]), "t.test.ts"))), "[[10],[30]]");
+chk("F2", String(j(c.baseAssertFrames("vitest", out([ab("a", "helper t.test.ts:12:5", "t.test.ts:3:29")]), "t.test.ts"))), "[[12,3]]");
+chk("F3", String(j(c.baseAssertFrames("vitest", out([ab("a", "tests/unit/x.test.ts:7:3")]), "backend/tests/unit/x.test.ts"))), "[[7]]");
+chk("F4", String(j(c.baseAssertFrames("vitest", out([ab("a", "/x/node_modules/lib.js:5:1", "t.test.ts:9:1")]), "t.test.ts"))), "[[9]]");
+chk("F5", String(j(c.baseAssertFrames("vitest", out([ab("a", "t.test.ts:9:1"), ab("b", "other.test.ts:4:1")]), "t.test.ts"))), "null");
+chk("F6", String(j(c.baseAssertFrames("vitest", " RUN  v2.1.9 /x\n AssertionError: x\n ❯ t.test.ts:3:1\n", "t.test.ts"))), "null");
+chk("F7", String(j(c.baseAssertFrames("pytest", out([ab("a", "t.test.ts:10:3")]), "t.test.ts"))), "null");
+chk("F8", String(j(c.baseAssertFrames("vitest", out([{ heads: ["a"], kind: AS + "\nCaused by: Error: inner", frames: ["t.test.ts:5:3", "t.test.ts:8:3"] }]), "t.test.ts"))), "[[5,8]]");
+const ln = (s: string, needle: string, nth = 1): number => { let k = 0; const L = s.split("\n"); for (let i = 0; i < L.length; i++) if (L[i]!.includes(needle) && ++k === nth) return i + 1; throw new Error("no line " + needle); };
+const ids = (x: string, keep = false): Set<string> => c.identifierSet(x, keep);
+const P = "t.test.ts";
+// T cells
+const t1 = 'import { expect, test } from "vitest";\nlet shared = 1;\ntest("one", () => {\n  expect(OTHER_ONE).toBe(1);\n});\ntest("two", () => {\n  expect(OWN_TWO).toBe(2);\n});\ntest("three", () => {\n  expect(OTHER_THREE).toBe(3);\n});\n';
+{ const x = c.caseText(P, t1, [ln(t1, "OWN_TWO")])!; chk("T1", String([x.full.includes("OWN_TWO"), !x.full.includes("OTHER_ONE"), !x.full.includes("OTHER_THREE"), x.full.includes("let shared"), x.full.split("\n").length === t1.split("\n").length].map(Number).join("")), "11111"); }
+const t2 = 'import { double } from "./calc";\ntest("own", () => {\n  expect(1).toBe(2);\n});\n';
+{ const x = c.caseText(P, t2, [3])!; chk("T2", String([ids(x.full).has("double"), ids(x.full, true).has("calc")].map(Number).join("")), "01"); }
+const t3 = (use: boolean): string => 'import { double as dbl } from "./calc";\ntest("own", () => {\n  expect(' + (use ? "dbl(1)" : "1") + ').toBe(2);\n});\n';
+chk("T3", String([true, false].map((u) => Number(ids(c.caseText(P, t3(u), [3])!.full).has("double"))).join("")), "10");
+chk("T4", String(j(c.caseText(P, 'const x = 1;\ntest("own", () => {\n  expect(1).toBe(2);\n});\n', [1]))), "null");
+const t5 = 'test.each([1, 2])("a %i", (n) => {\n  expect(EACH_BODY).toBe(n);\n});\ntest.each`\n  a | b\n  ${1} | ${2}\n`("tagged", ({ a }) => {\n  expect(TAG_BODY).toBe(a);\n});\n';
+{ const a = c.caseText(P, t5, [2])!, b = c.caseText(P, t5, [8])!; chk("T5", String([a.full.includes("EACH_BODY"), !a.full.includes("TAG_BODY"), b.full.includes("TAG_BODY"), !b.full.includes("EACH_BODY")].map(Number).join("")), "1111"); }
+const t6 = 'describe("d", () => {\n  const H = 1;\n  it("a", () => {\n    expect(IN_A).toBe(1);\n  });\n  it("b", () => {\n    expect(IN_B).toBe(1);\n  });\n});\n';
+{ const x = c.caseText(P, t6, [4])!; chk("T6", String([x.full.includes("IN_A"), !x.full.includes("IN_B"), x.full.includes('describe("d"'), x.full.includes("const H")].map(Number).join("")), "1111"); }
+chk("T7", String(j(c.caseText(P, 'test("own", () => {\n  expect(1).toBe(2);\n', [2]))), "null");
+chk("T8", String(j(c.caseText("t_test.py", 'test("own", () => {\n  expect(1).toBe(2);\n});\n', [2]))), "null");
+const t9 = 'const s = "test(\\"a\\", () => { MARK_STR })";\nobj.test("x", () => { MARK_OBJ });\n$test("x", () => { MARK_DOLLAR });\nlatest("x", () => { MARK_LATEST });\ntest("real", () => {\n  expect(1).toBe(2);\n});\n';
+{ const x = c.caseText(P, t9, [6])!; chk("T9", String(["MARK_STR", "MARK_OBJ", "MARK_DOLLAR", "MARK_LATEST"].map((m) => Number(x.full.includes(m))).join("")), "1111"); }
+const t10 = 'const t2 = test.extend({ svc: async ({}, use) => use(new Svc()) });\ntest("real", () => {\n  expect(1).toBe(1);\n});\nt2("x", ({ svc }) => {\n  expect(1).toBe(2);\n});\n';
+{ const x = c.caseText(P, t10, [3])!; chk("T10", String([x.full.includes("test.extend"), j(c.caseText(P, t10, [6]))].join(",")), "true,null"); }
+const t11 = 'const c = true;\ntest.skipIf(c)("a", () => {\n  expect(SKIPIF).toBe(1);\n});\nit.concurrent.each([1])("b %i", (n) => {\n  expect(CONC).toBe(n);\n});\ntest.for([1])("c %i", (n) => {\n  expect(FOR).toBe(n);\n});\n';
+{ const ms = ["SKIPIF", "CONC", "FOR"], ls = [3, 6, 9]; chk("T11", String(ls.map((l, k) => { const x = c.caseText(P, t11, [l])!; return ms.every((m, q) => x.full.includes(m) === (q === k)) ? 1 : 0; }).join("")), "111"); }
+chk("T12", String(j(c.caseText(P, 'const RE = /\\(x[)"]/;\ntest("own", () => {\n  expect(1).toBe(2);\n});\n', [4]))), "null");
+const t13 = 'const { double } = await import("./calc");\ntest("own", () => {\n  expect(1).toBe(2);\n});\n';
+{ const x = c.caseText(P, t13, [3])!; chk("T13", String([ids(x.full).has("double"), ids(x.full, true).has("calc")].map(Number).join("")), "01"); }
+const t14 = (use: boolean): string => 'const { double: dbl } = require("./calc");\ntest("own", () => {\n  expect(' + (use ? "dbl(1)" : "1") + ').toBe(2);\n});\n';
+chk("T14", String([true, false].map((u) => Number(ids(c.caseText(P, t14(u), [3])!.full).has("double"))).join("")), "10");
+{ const x = c.caseText(P, 'const cfg = load("./calc");\ntest("own", () => {\n  expect(1).toBe(2);\n});\n', [3])!; chk("T15", String(Number(ids(x.full).has("cfg") && ids(x.full).has("load"))), "1"); }
+// S cells
+{ const s = 'test("own", () => {\n  expect(1).toBe(2);\n});\n'; chk("S1", String(j(c.caseText(P, s, [2])!.stmt)), "\"  expect(1).toBe(2);\""); }
+{ const s = 'test("own", () => {\n  expect(\n    typeof x,\n  ).toBe("function");\n});\n'; chk("S2", String(j(c.caseText(P, s, [4])!.stmt)), "\"  expect(\\n    typeof x,\\n  ).toBe(\\\"function\\\");\""); }
+{ const s = 'test("own", () => {\n  const one = 1\n  expect(typeof x).toBe("function")\n  expect(one).toBe(1)\n})\n'; const x = c.caseText(P, s, [3])!.stmt; chk("S3", String(j(x) + "," + Number(x.includes("const one"))), "\"  expect(typeof x).toBe(\\\"function\\\")\",0"); }
+{ const s = 'test("t", () => {\n  expect(1).toBe(2);\n}), foo(\n);\n'; chk("S4", String(j(c.caseText(P, s, [1])!.stmt)), "\"\""); }
+{ const s = 'function helper() {\n  return 1;\n}\ntest("own", () => {\n  helper();\n  expect(1).toBe(2);\n});\n'; chk("S5", String(j(c.caseText(P, s, [2, 6])!.stmt)), "\"  expect(1).toBe(2);\""); }
+const ADD = 'export function add(a: number, b: number): number {\n  return a + b;\n}\n\n';
+const BASEC = ADD + 'export function double(a: number): number {\n  return a + a + 1;\n}\n';
+const TRIPLE = '\nexport function triple(a: number): number {\n  return a * 3;\n}\n';
+const WRONG = ADD + 'export function double(a: number): number {\n  return a * 3;\n}\n' + TRIPLE, RIGHT = ADD + 'export function double(a: number): number {\n  return a * 2;\n}\n' + TRIPLE;
+const SC = 'export function scale(a: number): number {\n  return a * K;\n}\n\n';
+const RIGHT2 = 'const K = 2;\n' + ADD + SC + 'export function double(a: number): number {\n  return a * 2;\n}\n' + TRIPLE;
+const T0 = 'import { expect, test } from "vitest";\nimport * as calc from "./calc";\n\ntest("add", () => {\n  expect(calc.add(2, 3)).toBe(5);\n});\n';
+const TQ = T0.replace('import * as calc from "./calc";', 'import * as calc from "./calc";\nimport { quadruple } from "./quad";');
+const exists = '\ntest("triple exists", () => {\n  expect(typeof (calc as any).triple).toBe("function");\n});';
+const pre = '\ntest("names double", () => {\n  expect(typeof calc.double).toBe("function");\n});';
+const PZ = "z.test.ts";
+const mk = (head: string, onBase: string[], symbols: string[]) => (src: string, frames: number[][] | null | undefined, invented: string[] = ["triple"], env: NodeJS.ProcessEnv = {}, path = PZ) => {
+  const base = new Set(onBase), heads = [{ path: "calc.ts", src: head }], rel = (x: string): boolean => c.symbolGap(symbols, [x]).length === 0 || c.reachesChanged(symbols, x, heads, base);
+  const o = c.proofRelevance(path, src, frames, rel, invented, env); return o.counts + "/" + o.mode + "/" + o.irrelevant + "of" + o.blocks;
+};
+const W = mk(WRONG, ["add", "double"], ["double"]), R = mk(RIGHT, ["add", "double"], ["double"]), R2 = mk(RIGHT2, ["K", "add", "scale", "double"], ["K", "double"]);
+const EX = 'expect(typeof (calc as any).triple).toBe("function")';
+const p1 = T0 + exists + pre;
+chk("P1", String(W(p1, [[ln(p1, EX)]])), "false/case/1of1");
+const p2 = T0 + '\ntest("double", () => {\n  expect(calc.double(3)).toBe(6);\n});' + exists;
+chk("P2", String(R(p2, [[ln(p2, "calc.double(3)")], [ln(p2, EX)]])), "true/case/1of2");
+chk("P3", String(W(p1, undefined)), "true/file/0of0");
+chk("P4", String(W(p1, [[ln(p1, EX)]], ["triple"], { LOKI_E10_RELEVANCE_PER_CASE: "0" })), "true/off/0of0");
+const p5 = T0 + exists; chk("P5", String(W(p5, [[ln(p5, EX)], [ln(p5, "calc.add")]]) + "," + W(p5, undefined)), "false/file/0of0,false/file/0of0");
+chk("P6", String(W(p1, [[ln(p1, EX)], [999]])), "true/file/0of0");
+const p7 = T0 + 'import { double } from "./calc";\n' + exists; chk("P7", String(W(p7, [[ln(p7, EX)]])), "false/case/1of1");
+const p8 = T0 + '\nimport { double as dbl } from "./calc";\ntest("alias and exists", () => {\n  expect([dbl(3), typeof (calc as any).triple]).toEqual([6, "function"]);\n});';
+chk("P8", String(R(p8, [[ln(p8, "dbl(3)")]])), "true/case/0of1");
+const p9 = T0 + '\nbeforeEach(() => {\n  void calc.double;\n});' + exists; chk("P9", String(W(p9, [[ln(p9, EX)]])), "true/case/0of1");
+const p10 = T0 + '\nconst spec = test;\nspec("triple exists", () => {\n  expect(typeof (calc as any).triple).toBe("function");\n});' + pre; chk("P10", String(W(p10, [[ln(p10, EX)]])), "true/file/0of0");
+const z0 = T0 + '\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});';
+chk("P11", String(R(z0, [[ln(z0, "expect(shared)")]])), "true/case/0of1");
+const z1 = TQ + pre + '\ntest("quad", () => {\n  expect(quadruple(1)).toBe(4);\n});'; chk("P12", String(R(z1, [[ln(z1, "quadruple(1)")]])), "true/case/0of1");
+const z2 = T0 + pre + '\ntest("scale", () => {\n  expect(calc.scale(3)).toBe(6);\n});'; chk("P13", String(R2(z2, [[ln(z2, "calc.scale")]])), "true/case/0of1");
+const z3 = T0 + pre + '\ntest("scale then triple", () => {\n  expect(calc.scale(3)).toBe(6);\n  expect((calc as any).triple(1)).toBe(3);\n});'; chk("P14", String(R2(z3, [[ln(z3, "calc.scale")]])), "true/case/0of1");
+const z13 = TQ + pre + '\ntest("quad and triple", () => {\n  expect(quadruple(1)).toBe(4);\n  expect(typeof (calc as any).triple).toBe("function");\n});'; chk("P15", String(R(z13, [[ln(z13, "quadruple(1)")]])), "true/case/0of1");
+const z5 = T0 + '\ntest("triple exists", () => {\n  expect(\n    typeof (calc as any).triple,\n  ).toBe("function");\n});' + pre; chk("P16", String(W(z5, [[ln(z5, ').toBe("function")')]])), "false/case/1of1");
+const z7 = T0.replace(/;/g, "") + '\ntest("triple exists", () => {\n  const one = 1\n  expect(typeof (calc as any).triple).toBe("function")\n  expect(one).toBe(1)\n})' + pre.replace(/;/g, ""); chk("P17", String(W(z7, [[ln(z7, EX)]])), "false/case/1of1");
+const z8 = T0 + '\ntest("triple defined", () => {\n  expect((calc as any).triple).toBeDefined();\n});' + pre, z9 = T0 + '\ntest("triple optional", () => {\n  expect((calc as any).triple?.(2)).toBe(6);\n});' + pre;
+chk("P18", String(W(z8, [[ln(z8, "toBeDefined")]]) + "," + W(z9, [[ln(z9, "triple?.(2)")]])), "false/case/1of1,false/case/1of1");
+const z4 = 'import { expect, test } from "vitest";\nimport * as calc from "./calc";\nconst { double } = await import("./calc");\n' + exists + '\ntest("names double", () => {\n  expect(typeof double).toBe("function");\n});'; chk("P19", String(W(z4, [[ln(z4, EX)]])), "false/case/1of1");
+const z6 = T0 + '\ntest("triple exists", () => {\n  const fn = (calc as any).triple;\n  expect(typeof fn).toBe("function");\n});' + pre; chk("P20", String(W(z6, [[ln(z6, "expect(typeof fn)")]])), "true/case/0of1");
+chk("P21", String(W(p1, [[ln(p1, EX)]], [])), "true/case/0of1");
+const z17 = T0 + '\ntest("resolves inline", async () => {\n  await expect((async () => { if (calc.double(3) !== 6) throw new Error("bad double"); return 3; })()).resolves.toBe(3);\n});' + exists; chk("P22", String(R(z17, [[ln(z17, "resolves.toBe(3)")], [ln(z17, EX)]])), "true/case/1of2");
+const z16 = T0 + '\ntest("exists in array", () => {\n  expect([1, typeof (calc as any).triple]).toEqual([1, "function"]);\n});' + pre; chk("P23", String(W(z16, [[ln(z16, "toEqual([1")]])), "false/case/1of1");
+const z18 = TQ + pre + '\ntest("quad and exists in one statement", () => {\n  expect([quadruple(1), typeof (calc as any).triple]).toEqual([4, "function"]);\n});'; chk("P24", String(R(z18, [[ln(z18, "toEqual([4")]])), "false/case/1of1");
+
+console.log(n === 0 ? "none" : bad.length === 0 ? "cells=" + n + " fail=0" : "cells=" + n + " fail=" + bad.length + ": " + bad.join(" ; "));
+TS
+)" 2>&1 | tail -1)"
+[ "$RPC" = "cells=52 fail=0" ] && ok "relevance-per-case unit: 52 cells (baseAssertFrames, caseText, the failing statement, proofRelevance) read as the plan states" || bad "relevance-per-case unit gave: $RPC"
 # REPORTED-KIND wiring (acc-150; pyjwt: reportedErrors gave only an observed type, IncompleteRead, and RealBaseTestRunner read the test source only when an exact
 # observed error existed, so assertsResult saw "" and the base run read assertFail 0). Through the real RealBaseTestRunner and real pytest: a base failure
 # raising the issue-reported type in a test that expects the wanted type is red by assertion; the same file under an issue that reports nothing is not.
@@ -3349,6 +3496,7 @@ for vt in 2 latest; do
     export VT_NM
     PC="$T/ppc-$vt"; rm -rf "$PC"; make_vt_repo "$PC"
     printf 'export function double(a: number): number {\n  return a + a + 1;\n}\n' >> "$PC/calc.ts"
+    printf 'import { double } from "./calc";\n\nexport function quadruple(a: number): number {\n  return double(double(a));\n}\n' > "$PC/quad.ts" # an unchanged caller of the changed double (RC14, RC17, RC25)
     (cd "$PC" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && git add -- . && git commit -q -m base) && PCBASE="$(git -C "$PC" rev-parse HEAD)"
     sed -i.bak 's/return a + a + 1;/return a * 2;/' "$PC/calc.ts" && rm -f "$PC/calc.ts.bak"
     printf '\nexport function triple(a: number): number {\n  return a * 3;\n}\n\nexport const BASE_URL = "http://localhost/";\n' >> "$PC/calc.ts"
@@ -3356,6 +3504,469 @@ for vt in 2 latest; do
     printf "$PCH"'test("double", () => {\n  expect(calc.double(3)).toBe(6);\n});\n\ntest("triple", () => {\n  expect((calc as any).triple(2)).toBe(6);\n});\n' > "$PC/both.test.ts"
     printf "$PCH"'test("triple", () => {\n  expect((calc as any).triple(2)).toBe(6);\n});\n' > "$PC/only.test.ts"
     printf "$PCH"'test("double", () => {\n  expect(calc.double(3)).toBe(6);\n});\n\ntest("url", () => {\n  expect(new URL((calc as any).BASE_URL).host).toBe("localhost");\n});\n' > "$PC/url.test.ts"
+    # RELEVANCE-PER-CASE legs (#734, #735): each file below is a head test that fails on the base, run through the real mutationProof (which records the base assertion frames) and then proofRelevance
+    # (symbols double, invented triple). The word after the first | is the file, the third field says the frames reached the proof, the fourth is counts/mode/irrelevant-of-blocks. Every "counts" leg
+    # asserts mode case (or file where the rule documents a fallback), so a cut channel cannot pass through the whole-file fallback.
+    cat > "${PC}/rc1.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc2.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+test("calls double", () => {
+  expect((calc as any).triple(calc.double(1))).toBe(9);
+});
+RCEOF
+    cat > "${PC}/rc3.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("double", () => {
+  expect(calc.double(3)).toBe(6);
+});
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc4.test.ts" <<'RCEOF'
+import { beforeEach, expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+let d: (a: number) => number;
+beforeEach(() => {
+  d = calc.double;
+});
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+test("uses d", () => {
+  expect(typeof d).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc5.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+for (const n of [3, 4]) {
+  test(`double ${n}`, () => {
+    expect(calc.double(n)).toBe(2 * n);
+  });
+}
+RCEOF
+    cat > "${PC}/rc6.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+test.each([[3, 6], [4, 8]])("double %i", (a, b) => {
+  expect(calc.double(a)).toBe(b);
+});
+RCEOF
+    cat > "${PC}/rc7.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+function isFn(v: unknown): void {
+  expect(typeof v).toBe("function");
+}
+test("triple exists via helper", () => {
+  isFn((calc as any).triple);
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc7b.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+function six(v: number): void {
+  expect(v).toBe(6);
+}
+test("double via helper", () => {
+  six(calc.double(3));
+});
+RCEOF
+    cat > "${PC}/rc8.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+import { double as dbl } from "./calc";
+test("alias and exists", () => {
+  expect([dbl(3), typeof (calc as any).triple]).toEqual([6, "function"]);
+});
+RCEOF
+    cat > "${PC}/rc9.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+import { double } from "./calc";
+
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+test("names double", () => {
+  expect(typeof double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc10.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+const spec = test;
+spec("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc10b.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+const spec = test;
+spec("double", () => {
+  expect(calc.double(3)).toBe(6);
+});
+RCEOF
+    cat > "${PC}/rc11.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+async function load(n: number): Promise<number> {
+  if (calc.double(n) !== 2 * n) throw new Error("bad double");
+  return n;
+}
+test("resolves", async () => {
+  await expect(load(3)).resolves.toBe(3);
+});
+RCEOF
+    cat > "${PC}/rc12.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("multiply", () => {
+  const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply;
+  expect(m === undefined || m(2, 5) === 10).toBe(true);
+});
+
+test("double", () => {
+  expect(calc.double(3)).toBe(6);
+});
+class DatabaseException extends Error {
+  constructor(m: string) { super(m); this.name = "DatabaseException"; }
+}
+test("db", () => {
+  throw new DatabaseException("connection refused");
+});
+RCEOF
+    cat > "${PC}/rc13.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+let shared: number;
+test("stores", () => {
+  shared = calc.double(3);
+  expect(typeof shared).toBe("number");
+});
+test("reads", () => {
+  expect(shared).toBe(6);
+});
+RCEOF
+    cat > "${PC}/rc14.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+import { quadruple } from "./quad";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+test("quad", () => {
+  expect(quadruple(1)).toBe(4);
+});
+RCEOF
+    cat > "${PC}/rc15.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+test("scale", () => {
+  expect(calc.scale(3)).toBe(6);
+});
+RCEOF
+    cat > "${PC}/rc16.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+test("scale then triple", () => {
+  expect(calc.scale(3)).toBe(6);
+  expect((calc as any).triple(1)).toBe(3);
+});
+RCEOF
+    cat > "${PC}/rc17.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+import { quadruple } from "./quad";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+test("quad and triple", () => {
+  expect(quadruple(1)).toBe(4);
+  expect(typeof (calc as any).triple).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc18.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+const { double } = await import("./calc");
+
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+test("names double", () => {
+  expect(typeof double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc19.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("triple exists", () => {
+  expect(
+    typeof (calc as any).triple,
+  ).toBe("function");
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc20.test.ts" <<'RCEOF'
+import { expect, test } from "vitest"
+import * as calc from "./calc"
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5)
+})
+
+test("triple exists", () => {
+  const one = 1
+  expect(typeof (calc as any).triple).toBe("function")
+  expect(one).toBe(1)
+})
+test("names double", () => {
+  expect(typeof calc.double).toBe("function")
+})
+RCEOF
+    cat > "${PC}/rc21.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("triple defined", () => {
+  expect((calc as any).triple).toBeDefined();
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc22.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("triple optional", () => {
+  expect((calc as any).triple?.(2)).toBe(6);
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc23.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("triple exists", () => {
+  const fn = (calc as any).triple;
+  expect(typeof fn).toBe("function");
+});
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc24.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("resolves inline", async () => {
+  await expect((async () => { if (calc.double(3) !== 6) throw new Error("bad double"); return 3; })()).resolves.toBe(3);
+});
+test("triple exists", () => {
+  expect(typeof (calc as any).triple).toBe("function");
+});
+RCEOF
+    cat > "${PC}/rc25.test.ts" <<'RCEOF'
+import { expect, test } from "vitest";
+import * as calc from "./calc";
+import { quadruple } from "./quad";
+
+test("add", () => {
+  expect(calc.add(2, 3)).toBe(5);
+});
+
+test("names double", () => {
+  expect(typeof calc.double).toBe("function");
+});
+test("quad and exists in one statement", () => {
+  expect([quadruple(1), typeof (calc as any).triple]).toEqual([4, "function"]);
+});
+RCEOF
     (cd "$PC" && git add -- . && git commit -q -m head) && PCHEAD="$(git -C "$PC" rev-parse HEAD)"
     ppc_mp() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const [repo, base, head, f] = process.argv.slice(1); const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: [{ path: f }], checks: [{ name: "vitest:" + f }], runner: baseProofRunner, headSha: head, requireAssertion: true, baseMustPass: [] }); console.log(r.outcome + "|" + (r.failed ?? []).join(","));' "$PC" "$PCBASE" "$PCHEAD" "$PPC_F" 2>&1 | tail -1); }
     PPC_F=both.test.ts; r1="$(ppc_mp LOKI_E10_PROOF_PER_CASE=)"; r1off="$(ppc_mp LOKI_E10_PROOF_PER_CASE=0)" # an empty value is the default (on)
@@ -3365,6 +3976,48 @@ for vt in 2 latest; do
     [ "$r1off" = "yes|" ] && ok "vitest $vt proof-per-case R1-off: LOKI_E10_PROOF_PER_CASE=0 reads no file ($r1off)" || bad "vitest $vt proof-per-case R1-off: got '$r1off'"
     [ "$r2" = "yes|" ] && ok "vitest $vt proof-per-case R2: only a call to the new method is no proof ($r2)" || bad "vitest $vt proof-per-case R2: got '$r2'"
     [ "$r4" = "yes|" ] && ok "vitest $vt proof-per-case R4: an assertion case beside an unrelated TypeError: Invalid URL is no proof ($r4)" || bad "vitest $vt proof-per-case R4: got '$r4'"
+    PK="$T/ppk-$vt"; rm -rf "$PK"; make_vt_repo "$PK" # z2 and z3: the change also edits a module constant K (not a symbol) that scale() reads
+    printf 'const K = 3;\n\nexport function scale(a: number): number {\n  return a * K;\n}\n\nexport function double(a: number): number {\n  return a + a + 1;\n}\n' >> "$PK/calc.ts"
+    (cd "$PK" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && git add -- . && git commit -q -m base) && PKBASE="$(git -C "$PK" rev-parse HEAD)"
+    sed -i.bak -e 's/const K = 3;/const K = 2;/' -e 's/return a + a + 1;/return a * 2;/' "$PK/calc.ts" && rm -f "$PK/calc.ts.bak"
+    printf '\nexport function triple(a: number): number {\n  return a * 3;\n}\n' >> "$PK/calc.ts"
+    cat > "$PK/rc15.test.ts" < "$PC/rc15.test.ts"; cat > "$PK/rc16.test.ts" < "$PC/rc16.test.ts"
+    (cd "$PK" && git add -- . && git commit -q -m head) && PKHEAD="$(git -C "$PK" rev-parse HEAD)"
+    rc_mp() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const cr = await import("./src/util/check_result.ts"); const { execFileSync } = await import("node:child_process"); const [repo, base, head, f, sym, onb] = process.argv.slice(1); const symbols: string[] = JSON.parse(sym), onBase = new Set<string>(JSON.parse(onb)); const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: [{ path: f }], checks: [{ name: "vitest:" + f }], runner: baseProofRunner, headSha: head, requireAssertion: true, baseMustPass: [] }); const show = (p: string): string => execFileSync("git", ["-C", repo, "show", head + ":" + p], { encoding: "utf8" }); const calc = show("calc.ts"); const rel = (t: string): boolean => cr.symbolGap(symbols, [t]).length === 0 || cr.reachesChanged(symbols, t, [{ path: "calc.ts", src: calc }], onBase); const pr = (r.failed ?? []).includes(f) ? cr.proofRelevance(f, show(f), r.cases?.[f], rel, ["triple"]) : null; console.log([r.outcome, (r.failed ?? []).join(","), r.cases?.[f] ? 1 : 0, pr ? pr.counts + "/" + pr.mode + "/" + pr.irrelevant + "of" + pr.blocks : "-"].join("|"));' "$RC_REPO" "$RC_BASE" "$RC_HEAD" "$RC_F" "$RC_SYM" "$RC_ONBASE" 2>&1 | tail -1); }
+    rc_leg() { # id repo(PC|PK) file want what [env...]
+        local id="$1" which="$2" f="$3" want="$4" what="$5" got; shift 5
+        if [ "$which" = PC ]; then RC_REPO="$PC"; RC_BASE="$PCBASE"; RC_HEAD="$PCHEAD"; RC_SYM='["double"]'; RC_ONBASE='["add","double"]'; else RC_REPO="$PK"; RC_BASE="$PKBASE"; RC_HEAD="$PKHEAD"; RC_SYM='["K","double"]'; RC_ONBASE='["K","add","scale","double"]'; fi
+        RC_F="$f"; got="$(rc_mp "$@")"
+        [ "$got" = "$want" ] && ok "vitest $vt relevance $id: $what ($got)" || bad "vitest $vt relevance $id: $what: got '$got', want '$want'"
+    }
+    rc_leg "RC1" PC rc1.test.ts "yes|rc1.test.ts|1|false/case/1of1" "an exists-only assertion beside a passing case that names double is no proof"
+    rc_leg "RC2" PC rc2.test.ts "yes|rc2.test.ts|1|false/case/1of1" "an exists-only assertion beside triple(double(1)) is no proof"
+    rc_leg "RC3" PC rc3.test.ts "yes|rc3.test.ts|1|true/case/1of2" "a real assertion on double beside an exists-only case counts"
+    rc_leg "RC4" PC rc4.test.ts "yes|rc4.test.ts|1|true/case/0of1" "an exists-only case in a file whose beforeEach names double counts (limit L1)"
+    rc_leg "RC5" PC rc5.test.ts "yes|rc5.test.ts|1|true/case/0of2" "a for-loop with a template title counts"
+    rc_leg "RC6" PC rc6.test.ts "yes|rc6.test.ts|1|true/case/0of2" "test.each counts"
+    rc_leg "RC7" PC rc7.test.ts "yes|rc7.test.ts|1|false/case/1of1" "an assertion in a file-level helper with an exists-only body is no proof"
+    rc_leg "RC7b" PC rc7b.test.ts "yes|rc7b.test.ts|1|true/case/0of1" "the same helper asserting a real value counts"
+    rc_leg "RC8" PC rc8.test.ts "yes|rc8.test.ts|1|true/case/0of1" "one statement naming triple and calling double through an import alias counts"
+    rc_leg "RC9" PC rc9.test.ts "yes|rc9.test.ts|1|false/case/1of1" "import { double } beside an exists-only case is no proof"
+    rc_leg "RC10" PC rc10.test.ts "yes|rc10.test.ts|1|true/file/0of0" "an aliased test function, exists-only beside a naming case, keeps the whole-file rule (limit L4)"
+    rc_leg "RC10b" PC rc10b.test.ts "yes|rc10b.test.ts|1|true/file/0of0" "an aliased test function with a real assertion counts"
+    rc_leg "RC11" PC rc11.test.ts "yes|rc11.test.ts|1|true/case/0of1" "a lone .resolves on a rejection counts"
+    rc_leg "RC12" PC rc12.test.ts "yes||0|-" "a real assertion beside a thrown DatabaseException (PROOF-BARE-ERROR)"
+    rc_leg "RC13" PC rc13.test.ts "yes|rc13.test.ts|1|true/case/0of1" "z0: a case asserting on a value another case stored counts"
+    rc_leg "RC14" PC rc14.test.ts "yes|rc14.test.ts|1|true/case/0of1" "z1: a failing case through an unchanged caller counts"
+    rc_leg "RC15" PK rc15.test.ts "yes|rc15.test.ts|1|true/case/0of1" "z2: a failing case on changed code that is not a symbol counts"
+    rc_leg "RC16" PK rc16.test.ts "yes|rc16.test.ts|1|true/case/0of1" "z3: z2, then the added function counts"
+    rc_leg "RC17" PC rc17.test.ts "yes|rc17.test.ts|1|true/case/0of1" "z13: a real assertion through an unchanged caller and an exists-only assertion in one case counts"
+    rc_leg "RC18" PC rc18.test.ts "yes|rc18.test.ts|1|false/case/1of1" "z4: double named through a destructured dynamic import is no proof"
+    rc_leg "RC19" PC rc19.test.ts "yes|rc19.test.ts|1|false/case/1of1" "z5: an exists-only assertion over three lines is no proof"
+    rc_leg "RC20" PC rc20.test.ts "yes|rc20.test.ts|1|false/case/1of1" "z7: an exists-only assertion without semicolons is no proof"
+    rc_leg "RC21" PC rc21.test.ts "yes|rc21.test.ts|1|false/case/1of1" "z8: toBeDefined on triple is no proof"
+    rc_leg "RC22" PC rc22.test.ts "yes|rc22.test.ts|1|false/case/1of1" "z9: an optional call of triple is no proof"
+    rc_leg "RC23" PC rc23.test.ts "yes|rc23.test.ts|1|true/case/0of1" "z6: exists-only through a local variable counts (limit L3)"
+    rc_leg "RC24" PC rc24.test.ts "yes|rc24.test.ts|1|true/case/1of2" "z17: a .resolves case calling double beside an exists-only case counts"
+    rc_leg "RC25" PC rc25.test.ts "yes|rc25.test.ts|1|false/case/1of1" "z18: one statement through an unchanged caller that also names triple is held (residual R1)"
+    rc_leg "RC12 knob 0" PC rc12.test.ts "yes|rc12.test.ts|1|true/case/0of1" "LOKI_E10_PROOF_BARE_ERROR=0 restores the 11.195.0 reader, which names the file" LOKI_E10_PROOF_BARE_ERROR=0
 done
 
 # Systematic-edit completer (default on, real pytest, stub session): the session rewrote two call sites, the third is completed without a model.

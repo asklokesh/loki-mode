@@ -30,7 +30,7 @@ export function langOf(path: string): Lang | null {
 export const estTokens = (s: string): number => Math.ceil(Buffer.byteLength(s) / 3);
 
 // ---- masking: string, char and comment contents become spaces (newlines kept), so braces and regexes see only code ----
-function mask(src: string, lang: Lang): string {
+export function maskCode(src: string, lang: Lang): string {
   const parts: string[] = [];
   let kept = 0;
   const blank = (a: number, b: number): void => { b = Math.min(b, src.length); if (b <= a) return; parts.push(src.slice(kept, a), src.slice(a, b).replace(/[^\n]/g, " ")); kept = b; };
@@ -142,7 +142,7 @@ function braceEnd(t: string, at: number, lineOf: (o: number) => number): number 
 }
 
 function braceSpans(src: string, lang: Lang): Span[] {
-  const t = mask(src, lang), lines = t.split("\n"), starts: number[] = [];
+  const t = maskCode(src, lang), lines = t.split("\n"), starts: number[] = [];
   for (let o = 0, k = 0; k < lines.length; k++) { starts.push(o); o += lines[k]!.length + 1; }
   const lineOf = (o: number): number => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid]! <= o) lo = mid; else hi = mid - 1; } return lo + 1; };
   const out: Span[] = [], stack: Span[] = [];
@@ -161,7 +161,7 @@ function braceSpans(src: string, lang: Lang): Span[] {
 }
 
 function pySpans(src: string): Span[] {
-  const lines = mask(src, "py").split("\n"), out: Span[] = [], stack: { indent: number; span: Span }[] = [];
+  const lines = maskCode(src, "py").split("\n"), out: Span[] = [], stack: { indent: number; span: Span }[] = [];
   const indentOf = (s: string): number => s.length - s.trimStart().length;
   for (let k = 0; k < lines.length; k++) {
     const m = /^(\s*)(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)/.exec(lines[k]!);
