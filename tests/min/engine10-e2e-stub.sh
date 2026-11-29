@@ -2602,19 +2602,23 @@ E1HPY
 case "$E1H" in "receipt=0 md=0 events=0 cache=0 without=start failure") ok "E1 hidden start (#742): a JWT 11 lines above the end of a step that fails without the change is in none of receipt.json, receipt.md, events.jsonl or proof-rerun.json, and the own proof saw that step fail there ($E1H)" ;; *) bad "E1 hidden start (#742): got '$E1H'" ;; esac
 # FN-STEPS (#714) on the stub run: the same two bun checks once written as direct loki_cmd steps and once moved into functions of the proof script. Both runs have an
 # own proof on the receipt, with the same label, acceptance facts and own-proof outcomes: a wrapped step counts exactly as the direct one. (With
-# LOKI_E10_FN_STEPS=0 the wrapped run has no counted step, so no own proof: that is the 11.197.0 reading the leg guards against.)
+# LOKI_E10_FN_STEPS=0 the wrapped run has no counted step, so no own proof: that is the 11.197.0 reading the leg guards against.) Without the change bun prints
+# "SyntaxError: Export named 'multiply' not found" above its last three lines, so both counted steps are hidden start failures (#742): the receipt carries
+# hidden_start 2 and its one NOT PROVEN line, and the label does not move for it.
 FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
 fn_own() { python3 -I -c 'import json, os, sys
 try: r = json.load(open(os.path.join(sys.argv[1], "receipt.json")))
 except Exception: print("no receipt"); sys.exit(0)
 o = r.get("own_proof")
-print("own=none" if not o else "own=%s steps=%d without=%s" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or []))))' "$RWRUN"; }
+hs = sum(1 for x in r.get("not_proven", []) if "steps of the own proof fail without the change only where something the change adds is missing (disclosed, does not cap)" in x)
+print("own=none" if not o else "own=%s steps=%d without=%s hidden_start=%s hidden_line=%d" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or [])), o.get("hidden_start", 0), hs))' "$RWRUN"; }
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fndirect "$RWD/list.md"; FN_D="$(rw_facts) $(fn_own)"
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nm1() { %s; }\nm2() { %s; }\nloki_cmd 1 "item one" m1\nloki_cmd 2 "item two" m2\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fnwrapped "$RWD/list.md"; FN_W="$(rw_facts) $(fn_own)"
 rm -f "$RWD/cfg/proof.sh"
-case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
+case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" hidden_start=2 hidden_line=1") ;; *) bad "HIDDEN-START stub run: the direct leg's receipt does not carry hidden_start 2 and its NOT PROVEN line ($FN_D)" ;; esac
+case "$FN_D" in *" own=none"*|"no "*) ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
 # REVIEW-FIRST stub-run leg (written, not run by its author; the lead runs it after the bundle is rebuilt on the merged tree): with a review that flags something, the independent review
 # finishes (review.early) before the first hand-back session (an iteration id ending in -pf) starts, and no -pf session ran before it.
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
