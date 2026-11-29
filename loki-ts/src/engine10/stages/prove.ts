@@ -413,13 +413,17 @@ export function proveTable(prove: unknown): string[] {
 // The prove stage above (LOKI_E10_PROVE) is a different session and stays off.
 export const PROOF_AUTHOR_ROLE = "You did not write this change. Write the checks that decide whether it does what the issue asks.";
 export const PROOF_AUTHOR_RULES = "Take what each check expects from the issue's line and from the code that calls the product, never from what the changed code currently returns. Do not change, add or delete any file in the repository: Loki restores every such change and reports it. Run your script until every failure left is a fault of the product, not of the script. End with one line per such failure: PRODUCT FAILS <item number>: <the command or request> | <what it returned> | <what the issue line requires>. Then finish with LOKI_DONE.";
+// PROOF-WRITE (speed): on 3 of 3 FireLater#79 seeds the prover put its whole script in a shell heredoc, the host guard refused it, and it wrote the script
+// again with Write (70 to 91 s each). The guard stays; the brief says which tools to use. LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief.
+export const PROOF_WRITE_LINE = "Write the script file with the Write tool and change it with the Edit tool. Do not put the script's text inside a shell command (a heredoc, a redirect, python or sed): such a command is refused and the text has to be written again. Copying a file with cp is fine.";
+export const proofWriteLineOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_WRITE_LINE"] ?? "").trim());
 export const PROOF_AUTHOR_CHANGE_RULE = "Change a check only when it is wrong against the issue's line or no longer reaches the product after this change; never to make it pass.";
 export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. What changed since, and what it found:";
 /** The prover's brief. The first round quotes the issue exactly as the implement brief quotes it; a later round (a resume of the same session) carries what
  *  changed since (`extra`) and the rule for changing a check. Never the author's reply: the caller passes none. */
 export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true): string {
   if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, PROOF_AUTHOR_CHANGE_RULE, PROOF_AUTHOR_RULES].filter(Boolean).join("\n\n");
-  return [PROOF_AUTHOR_ROLE, taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, cardLine ?? "", knownText ?? "", PROOF_AUTHOR_RULES, extra].filter(Boolean).join("\n\n");
+  return [PROOF_AUTHOR_ROLE, taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, cardLine ?? "", knownText ?? "", PROOF_AUTHOR_RULES, extra].filter(Boolean).join("\n\n");
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
