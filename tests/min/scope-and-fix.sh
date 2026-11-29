@@ -1469,12 +1469,13 @@ const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"
 const r: Record<string, unknown> = {}, line = (cmd: string): string => "x | exit 0 | cmd: " + cmd.replace(/\|/g, "%7C") + " | ";
 const K = (script: string, cmd: string, repo?: string): string => m.stepKind(line(cmd), repo, m.scriptFunctions(script));
 r.fn1 = K('t() { npm test >"$WORK/l" 2>&1; }\n', "t");
-r.fn2 = K('c() { [ "$(grep -c median "$REPO/test/a.test.js")" -ge 2 ]; }\n', "c");
+fs.mkdirSync(process.env.FNS + "/reader/test", { recursive: true }); fs.writeFileSync(process.env.FNS + "/reader/test/a.test.js", "median\n");
+r.fn2 = [K('c() { [ "$(grep -c median test/a.test.js)" -ge 1 ]; }\n', "c", process.env.FNS + "/reader"), m.stepKind(line("grep -c median test/a.test.js"), process.env.FNS + "/reader")];
 r.fn3 = K('ok() { [ "$1" = 201 ]; }\n', "ok 201");
 r.fn4 = [K("npm() { true; }\n", "npm test"), m.stepKind(line("npm test"))];
 r.fn5 = K('say() { echo "then run npm test; node x.js"; psql -c \'select node from t; make it\'; }\n', "say");
 r.fn6 = K('show() { echo "$@"; }\n', "show ; npm test");
-r.fn7 = K("t() { npm test; }\nt() { true; }\n", "t");
+r.fn7 = [K("t() { npm test; }\nt() { true; }\n", "t"), K("t() { true; }\nt() { npm test; }\n", "t")];
 r.fn8 = K('t() { npm test; }\nboth() { eval "$1"; }\n', "t");
 r.fn9 = K('vt() { (cd "$1" && npx vitest run "$2"); }\npass() { vt "$REPO/backend" "$1"; }\n', "pass a.test.ts");
 r.fn10 = K("r() { r; }\n", "r");
@@ -1515,12 +1516,12 @@ echo "    $FNO"
 FNC() { python3 -I -c 'import json, sys
 o = json.loads(sys.argv[1]); sys.exit(0 if o.get(sys.argv[2]) == json.loads(sys.argv[3]) else 1)' "$FNO" "$1" "$2" 2>/dev/null; }
 FNC fn1 '"runner"' && ok "FN1 a function that runs the repository's runner is counted (runner)" || bad "FN1: $FNO"
-FNC fn2 '"other"' && ok "FN2 a function that only greps a file is not counted (other, never reader)" || bad "FN2: $FNO"
+FNC fn2 '["other", "reader"]' && ok "FN2 a function that only greps a file of the repository is not counted (other, never reader); the same grep as a direct step reads reader" || bad "FN2: $FNO"
 FNC fn3 '"other"' && ok "FN3 a function that only tests fixed values is not counted" || bad "FN3: $FNO"
 FNC fn4 '["other", "runner"]' && ok "FN4 a function named like a runner whose body runs nothing is not counted (npm() { true; }); the direct npm test still reads runner" || bad "FN4: $FNO"
 FNC fn5 '"other"' && ok "FN5 a runner word only inside quoted text of the body is not read as a command" || bad "FN5: $FNO"
 FNC fn6 '"other"' && ok "FN6 the words after the function name are arguments, never commands (show ; npm test)" || bad "FN6: $FNO"
-FNC fn7 '"other"' && ok "FN7 a name defined twice is not opened" || bad "FN7: $FNO"
+FNC fn7 '["other", "other"]' && ok "FN7 a name defined twice is not opened, in either order" || bad "FN7: $FNO"
 FNC fn8 '"other"' && ok "FN8 nothing is opened in a script that uses eval" || bad "FN8: $FNO"
 FNC fn9 '"runner"' && ok "FN9 a function that runs a second function of the script that runs the runner is counted" || bad "FN9: $FNO"
 FNC fn10 '"other"' && ok "FN10 a function that calls itself ends (no cycle) and is not counted" || bad "FN10: $FNO"
