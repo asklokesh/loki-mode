@@ -2545,15 +2545,17 @@ rw_engine proved "$RWD/list.md"; RWF="$(rw_facts)"
     && ok "RW-02 proved: the same text task with a proof script that passes in Loki's own run is PARTIAL (the script only reads calc.ts), both lines met by Loki's own count; 5 model calls ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
 # E1 (#682, OUTBOUND-EVIDENCE-MASK): the proved leg again, but each passing step also prints a token set (a whole JWT, a JWT the helper's 300-character cut
 # ends early, a GitHub-shaped token, a Bearer value), assembled here at run time. The label equals the proved leg's; no outbound file of the run holds a
-# canary piece (receipt.json without its own signature, receipt.md, events.jsonl; --no-pr writes no PR body or comment); proof-rerun.json, the local cache
-# the label reads, still does; no .loki file is committed on the run branch. Shown red on the 11.196.1 tree (no masker on this path): receipt=4 md=0 events=0.
+# canary piece (receipt.json without its own signature, receipt.md, events.jsonl; --no-pr writes no PR body or comment). Here the canaries reach the receipt
+# through proof_rerun.tail (step 1 whole, step 2 cut by the helper's 300 characters about 20 characters into the JWT); the acceptance rows are cut before
+# the step output by the long command path and are covered by the OUTBOUND-MASK unit cells in scope-and-fix.sh; proof-rerun.json, the local cache
+# the label reads, still does; no .loki file is committed on the run branch. Shown red on the 11.196.1 tree (no masker on this path).
 E1_H="ey""JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"; E1_P="ey""JzdWIiOiJjYW5hcnkifQ"; E1_S="c2lnbmF0dXJl""Y2FuYXJ5c2lnbmF0dXJl"; E1_JWT="$E1_H.$E1_P.$E1_S"
 E1_GH="gh""p_$(printf 'A1b2C3d4E5%.0s' 1 2 3 4)"; E1_BV="$(printf 'Zx9%.0s' 1 2 3 4 5 6 7 8)"
 printf 'export function multiply token {"accessToken":"%s"} key %s Bearer %s\n' "$E1_JWT" "$E1_GH" "$E1_BV" > "$RWD/canary1.txt"
-printf 'export function multiply %s %s\n' "$(printf 'p%.0s' $(seq 1 200))" "$E1_JWT" > "$RWD/canary2.txt"
+printf 'export function multiply %s %s\n' "$(printf 'p%.0s' $(seq 1 140))" "$E1_JWT" > "$RWD/canary2.txt"
 rw_proof "grep -h \"export function multiply\" calc.ts $RWD/canary1.txt" "grep -h \"export function multiply\" calc.ts $RWD/canary2.txt"
 rw_engine canary "$RWD/list.md"; RWF_E1="$(rw_facts)"
-E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:20}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
+E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:12}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
 import json, os, subprocess, sys
 rd, repo, *can = sys.argv[1:]
 def hits(t): return sum(1 for c in can if c in t)
