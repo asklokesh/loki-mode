@@ -23,8 +23,10 @@ setInterval(() => { if (!existsSync(import.meta.dir)) installGone(); }, Number(p
 // that wrapper (the wrapper was killed with SIGKILL), it stops itself, so no record ever names a dead PID while something still answers.
 const keeper = /^\d+$/.test(process.env.LOKI_CONTROL_KEEPER_PID ?? "") ? Number(process.env.LOKI_CONTROL_KEEPER_PID) : null;
 if (keeper !== null) {
+  const parentAtStart = process.ppid; // the wrapper, or a launcher between it and this process: the parent changing is what counts
+  const keeperAlive = (): boolean => { try { process.kill(keeper, 0); return true; } catch { return false; } };
   setInterval(() => {
-    if (process.ppid === keeper || leaving) return;
+    if ((process.ppid === parentAtStart && keeperAlive()) || leaving) return;
     leaving = true; console.error(`loki-control: the loki control serve process that started this server (pid ${keeper}) is gone; stopping`); process.exit(0);
   }, Number(process.env.LOKI_CONTROL_ORPHAN_CHECK_MS) || 5000).unref();
 }

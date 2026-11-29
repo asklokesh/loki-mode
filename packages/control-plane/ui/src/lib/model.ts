@@ -135,7 +135,7 @@ export function mergeWeekly(rows: RunRow[], pr: PrView | null): Map<number, Merg
 /** #743: the Settings page's sentences for the dashboard service, in one place so they are tested without a browser. */
 export type ServicePhase = "idle" | "restarting" | "back" | "timeout" | "unsupervised" | "stopping" | "stopped" | "error";
 export const SERVICE_HINT = "Runs keep going; only this page's service restarts.";
-export const SERVICE_DOWN = "The dashboard service is not answering. It restarts by itself and this page reconnects. If this stays, run `loki dashboard` in a terminal.";
+export const SERVICE_DOWN = "The dashboard service is not answering. After a crash it restarts by itself and this page reconnects; if it was stopped, or this stays, run `loki dashboard` in a terminal.";
 export function serviceText(p: ServicePhase, o: { version?: string; since?: string | null; error?: string } = {}): string {
   switch (p) {
     case "idle": return "";
