@@ -74,4 +74,60 @@ python3 scripts/dep-inventory.py --self-test >"$T/di.out" 2>&1 && ok "scripts/de
 bash tests/test-server-json-current.sh >"$T/sj.out" 2>&1 && ok "tests/test-server-json-current.sh" || bad "tests/test-server-json-current.sh: $(tail -3 "$T/sj.out" | tr '\n' ' ')"
 bash tests/test-plugin-json-current.sh >"$T/pj.out" 2>&1 && ok "tests/test-plugin-json-current.sh" || bad "tests/test-plugin-json-current.sh: $(tail -3 "$T/pj.out" | tr '\n' ' ')"
 
+# RM8 begin
+# Agent SDK 0.3.336 (rm8-sdk-0336): Claude Code 2.1.334 moved the auto-compact window to near 400K on most 1M models (measured on SDK 0.3.336 and the
+# installed CLI 2.1.336), so Loki passes the 1M window it had on 2.1.330 for every non-Haiku catalog model. Plants: leave Sonnet with no window (the sonnet
+# cells fail); set one pin to 0.3.330 (the agreement cell fails).
+rm8_pins="$(python3 -c '
+import json,re,sys
+a=json.load(open("package.json"))["optionalDependencies"]["@anthropic-ai/claude-agent-sdk"]
+b=json.load(open("loki-ts/package.json"))["dependencies"]["@anthropic-ai/claude-agent-sdk"]
+c=json.load(open("package-lock.json"))["packages"]["node_modules/@anthropic-ai/claude-agent-sdk"]["version"]
+d=re.search(r"\"@anthropic-ai/claude-agent-sdk@([0-9.]+)\"", open("loki-ts/bun.lock").read()).group(1)
+print(a,b,c,d)')"
+rm8_floor="$(printf '%s\n%s\n' 0.3.336 "${rm8_pins%% *}" | sort -V | head -1)"
+set -- $rm8_pins
+[ "$#" = 4 ] && [ "$1" = "$2" ] && [ "$2" = "$3" ] && [ "$3" = "$4" ] && [ "$rm8_floor" = "0.3.336" ] && ok "RM8 both package.json pins and both lockfiles agree on claude-agent-sdk $1 (at least 0.3.336)" || bad "RM8 pins and lockfiles disagree or sit below 0.3.336: '$rm8_pins'"
+cat >"$T/rm8-catalog.json" <<'JSON'
+{"providers":{"claude":{"cli_aliases":{"small":"claude-test-small"},"models":[{"id":"claude-test-small","alias":"small","tier":"development","context_window":200000}]}}}
+JSON
+rm8_out="$(cd "$ROOT/loki-ts" && bun -e '
+import { compactWindowSettings as w } from "./src/runner/providers.ts";
+const off = { LOKI_E10_COMPACT_WINDOW: "0" } as NodeJS.ProcessEnv;
+const rows: Array<[string, unknown]> = [
+  ["sonnet-id", w("claude-sonnet-5-5")], ["sonnet-alias", w("sonnet")], ["opus-id", w("claude-opus-5-5")], ["fable-id", w("claude-fable-5-2")],
+  ["sonnet-routed", w("claude-sonnet-5-5", true)], ["haiku-id", w("claude-haiku-5-5")], ["haiku-routed", w("claude-haiku-5-5", true)],
+  ["unknown-routed", w("acme-model-1", true)], ["unknown-plain", w("acme-model-1")], ["sonnet-lookalike-routed", w("claude-sonnet-9", true)],
+  ["knob-sonnet", w("claude-sonnet-5-5", false, off)], ["knob-haiku", w("claude-haiku-5-5", false, off)],
+];
+process.env["LOKI_MODEL_CATALOG"] = process.argv[1];
+rows.push(["small-catalog", w("claude-test-small")], ["small-alias", w("small")]);
+for (const [k, v] of rows) console.log(k + "=" + JSON.stringify(v ?? null));
+' "$T/rm8-catalog.json" 2>&1)"
+rm8_cell() { # rm8_cell <row> <expected json>
+    local got
+    got="$(printf '%s\n' "$rm8_out" | sed -n "s/^$1=//p")"
+    [ "$got" = "$2" ] && ok "RM8 compactWindowSettings $1 -> $2" || bad "RM8 compactWindowSettings $1 is '$got', want '$2' (output: $(printf '%s' "$rm8_out" | head -c 300 | tr '\n' ' '))"
+}
+rm8_cell sonnet-id '{"autoCompactWindow":1000000}'
+rm8_cell sonnet-alias '{"autoCompactWindow":1000000}'
+rm8_cell opus-id '{"autoCompactWindow":1000000}'
+rm8_cell fable-id '{"autoCompactWindow":1000000}'
+rm8_cell sonnet-routed '{"autoCompactWindow":1000000}'
+rm8_cell haiku-id '{"autoCompactWindow":100000}'
+rm8_cell haiku-routed '{"autoCompactWindow":100000}'
+rm8_cell unknown-routed '{"autoCompactWindow":100000}'
+rm8_cell unknown-plain 'null'
+rm8_cell sonnet-lookalike-routed 'null'
+rm8_cell knob-sonnet 'null'
+rm8_cell knob-haiku 'null'
+rm8_cell small-catalog 'null'
+rm8_cell small-alias 'null'
+# Both routes read the one helper: the CLI route folds it into its --settings JSON, the SDK route into Options.settings.
+n="$(grep -cE '^      const window = compactWindowSettings\(model\);|const sessionSettings = routed\?\.settings \|\| window \|\| memory \? \{ \.\.\.window,' loki-ts/src/runner/providers.ts)"
+[ "$n" = 2 ] && ok "RM8 the CLI route builds its --settings JSON from compactWindowSettings" || bad "RM8 the CLI route no longer folds compactWindowSettings into --settings ($n of 2 lines)"
+n="$(grep -cE '^  const window = compactWindowSettings\(out\.model \?\? args\.model\);|^  if \(window\) out\.settings = \{ \.\.\.window, \.\.\.out\.settings \};' loki-ts/src/runner/providers.ts)"
+[ "$n" = 2 ] && ok "RM8 the SDK route builds Options.settings from compactWindowSettings" || bad "RM8 the SDK route no longer folds compactWindowSettings into Options.settings ($n of 2 lines)"
+# RM8 end
+
 finish
