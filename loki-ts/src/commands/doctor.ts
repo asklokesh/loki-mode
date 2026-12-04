@@ -1292,7 +1292,10 @@ export function providerAuthRows(env: Record<string, string | undefined> = proce
 // parseable output -> caller reports UNKNOWN (warn), never a false
 // fail). Kept byte-faithful with autonomy/loki's inline `claude auth status`
 // parse so the bash and Bun doctor routes render the identical login line.
-export function claudeAuthStatusLoggedIn(cli = "claude", env: NodeJS.ProcessEnv = process.env): "yes" | "no" | "" {
+export type ClaudeAuthAnswer = { loggedIn: "yes" | "no" | ""; method: string; expiresAt: string };
+// One read of the answer: the login plus the two fields the sign-in notice needs (never the email or organisation).
+export function claudeAuthStatusAnswer(cli = "claude", env: NodeJS.ProcessEnv = process.env): ClaudeAuthAnswer {
+  const none: ClaudeAuthAnswer = { loggedIn: "", method: "", expiresAt: "" };
   try {
     const r = spawnSync(cli, ["auth", "status"], {
       env: providerProbeEnv(env),
@@ -1300,14 +1303,36 @@ export function claudeAuthStatusLoggedIn(cli = "claude", env: NodeJS.ProcessEnv 
       timeout: 5000,
     });
     const out = (r.stdout || "").trim();
-    if (!out) return "";
+    if (!out) return none;
     const parsed = JSON.parse(out);
-    if (parsed?.loggedIn === true) return "yes";
-    if (parsed?.loggedIn === false) return "no";
-    return "";
+    const method = typeof parsed?.authMethod === "string" ? parsed.authMethod : "";
+    const expiresAt = typeof parsed?.loginExpiresAt === "string" ? parsed.loginExpiresAt : "";
+    if (parsed?.loggedIn === true) return { loggedIn: "yes", method, expiresAt };
+    if (parsed?.loggedIn === false) return { loggedIn: "no", method, expiresAt };
+    return none;
   } catch {
-    return "";
+    return none;
   }
+}
+export function claudeAuthStatusLoggedIn(cli = "claude", env: NodeJS.ProcessEnv = process.env): "yes" | "no" | "" {
+  return claudeAuthStatusAnswer(cli, env).loggedIn;
+}
+
+// RM6: one plain line when the stored claude.ai sign-in ends within 24 hours, so a long run is not stopped by it after
+// money is spent. Only the stored claude.ai login counts (an API key or token reported as the method prints nothing);
+// a missing, empty or unparsable time prints nothing; LOKI_SIGNIN_WARN=0 turns it off. Never blocks, never prints identity.
+export const SIGNIN_WARN_WINDOW_MS = 24 * 60 * 60 * 1000;
+export function claudeSignInNote(a: Pick<ClaudeAuthAnswer, "loggedIn" | "method" | "expiresAt">, env: NodeJS.ProcessEnv = process.env, now = Date.now()): string {
+  if (env["LOKI_SIGNIN_WARN"] === "0" || a.loggedIn !== "yes" || a.method !== "claude.ai" || !a.expiresAt) return "";
+  const at = Date.parse(a.expiresAt);
+  if (!Number.isFinite(at)) return "";
+  const left = at - now;
+  if (left > SIGNIN_WARN_WINDOW_MS) return "";
+  const tail = "this run may stop before it finishes (run: claude auth login)";
+  if (left <= 0) return `your Claude sign-in has ended; ${tail}`;
+  const hours = Math.floor(left / 3600000);
+  const span = hours < 1 ? "less than an hour" : `${hours} hour${hours === 1 ? "" : "s"}`;
+  return `your Claude sign-in ends in ${span}; ${tail}`;
 }
 
 // R100-001: one answer to "can the first `loki start` run with no setup?". A provider counts when its CLI is installed
@@ -1331,14 +1356,18 @@ export function providerAutodetected(checks: { command: string; found: boolean; 
 // corrupt file means probe.
 export const CLAUDE_LOGIN_TTL_MS = 10 * 60 * 1000;
 export function claudeLoginProbeCached(cli: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): "yes" | "no" | "" {
+  return claudeLoginProbeDetailed(cli, env, now).loggedIn;
+}
+// Same probe and 10-minute reuse; the cache also keeps the method and sign-in end time of the one answer (RM6), never an identity.
+export function claudeLoginProbeDetailed(cli: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): ClaudeAuthAnswer {
   const file = join(env.HOME || homedir(), ".loki", "claude-login-ok.json");
   try {
     const c = JSON.parse(readFileSync(file, "utf8"));
-    if (c?.cli === cli && typeof c.at === "number" && now - c.at >= 0 && now - c.at < CLAUDE_LOGIN_TTL_MS) return "yes";
+    if (c?.cli === cli && typeof c.at === "number" && now - c.at >= 0 && now - c.at < CLAUDE_LOGIN_TTL_MS) return { loggedIn: "yes", method: typeof c.method === "string" ? c.method : "", expiresAt: typeof c.expires === "string" ? c.expires : "" };
   } catch { /* no usable cache */ }
-  let li = claudeAuthStatusLoggedIn(cli, env); if (li === "") li = claudeAuthStatusLoggedIn(cli, env); // one retry, as doctor does
-  if (li === "yes") { try { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, JSON.stringify({ cli, at: now })); } catch { /* best effort */ } }
-  return li;
+  let a = claudeAuthStatusAnswer(cli, env); if (a.loggedIn === "") a = claudeAuthStatusAnswer(cli, env); // one retry, as doctor does
+  if (a.loggedIn === "yes") { try { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, JSON.stringify({ cli, at: now, method: a.method, expires: a.expiresAt })); } catch { /* best effort */ } }
+  return a;
 }
 
 // TEN-SPEED-08: same 10-minute reuse for the PR-run `gh auth status` probe.
@@ -1366,7 +1395,10 @@ export type ClaudeLoginResult = {
 // Pure mapping from the `claude auth status` answer to one counted row. An
 // inconclusive probe ("") is UNKNOWN and always a warning, so a probe that
 // times out can neither flip the failure count nor be hidden from it.
-export function evaluateClaudeLogin(loggedIn: "yes" | "no" | ""): ClaudeLoginResult {
+export function evaluateClaudeLogin(loggedIn: "yes" | "no" | "", signInNote = ""): ClaudeLoginResult {
+  if (loggedIn === "yes" && signInNote) {
+    return { status: "warn", line: `Claude CLI is logged in, but ${signInNote}`, fix: null, blocker: null };
+  }
   if (loggedIn === "yes") {
     return { status: "pass", line: "Claude CLI is logged in (subscription/OAuth login)", fix: null, blocker: null };
   }
@@ -1706,9 +1738,9 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     // UNKNOWN. The outcome depends only on what the probe said, never on the
     // clock (the old fallback failed whenever the cached access token happened
     // to be past expiry while the probe flaked).
-    let loggedIn = claudeAuthStatusLoggedIn();
-    if (loggedIn === "") loggedIn = claudeAuthStatusLoggedIn();
-    const login = evaluateClaudeLogin(loggedIn);
+    let ans = claudeAuthStatusAnswer();
+    if (ans.loggedIn === "") ans = claudeAuthStatusAnswer();
+    const login = evaluateClaudeLogin(ans.loggedIn, claudeSignInNote(ans, env));
     process.stdout.write(`  ${badge(login.status)}  ${login.line}\n`);
     if (login.fix) process.stdout.write(`         ${YELLOW}${login.fix}${NC}\n`);
     if (login.blocker) tally.blockers.push(login.blocker);
