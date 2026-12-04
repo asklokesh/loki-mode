@@ -5731,7 +5731,7 @@ const tail = "\ndescribe('search persistence routes', () => {\n  beforeEach(() =
 const s2 = routes.replace("describe('POST /v1/search'", added + "describe('POST /v1/search'") + tail;
 writeFileSync(join(R, "tests/unit/routes/search.test.ts"), s2);
 res("NEW-SCOPE the count rule alone reads added mocks and a hook as weakened", weakensTest(routes, s2));
-res("NEW-SCOPE by default a mock of a module the change adds still caps (it can reach existing tests when logic moved into it)", testFileWeakened(R, base, null, "tests/unit/routes/search.test.ts", "M", ""));
+res("NEW-SCOPE by default a mock of a module the change adds still caps when it comes with a hook and a logger stub and the subject is not wired to the new module", testFileWeakened(R, base, null, "tests/unit/routes/search.test.ts", "M", ""));
 writeFileSync(join(R, "tests/unit/routes/search.test.ts"), routes + tail);
 res("NEW-SCOPE by default a hook inside a describe block the change added still caps; with =1 it is excused and named", testFileWeakened(R, base, null, "tests/unit/routes/search.test.ts", "M", "") && (() => { process.env.LOKI_E10_WEAK_MOCK_NEW = "1"; try { return !testFileWeakened(R, base, null, "tests/unit/routes/search.test.ts", "M", "") && /describe blocks the change added/.test(weakenExcuse(R, base, null, "tests/unit/routes/search.test.ts", "") ?? ""); } finally { delete process.env.LOKI_E10_WEAK_MOCK_NEW; } })());
 writeFileSync(join(R, "tests/unit/routes/search.test.ts"), s2);
@@ -6327,5 +6327,183 @@ while IFS= read -r line; do
 done <<< "$out"
 [ "$(grep -c '^OK ' <<< "$out")" = "25" ] || bad "E10 contract-first unit script: want 25 OK lines, got $(grep -c '^OK ' <<< "$out")"
 grep -q '^OK ' <<< "$out" || { bad "E10 contract-first unit script produced no results"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+
+# RM4 begin
+# RM4 (LOKI_E10_WEAK_MOCK_NEW, default on: an added mock of a module new in the change that the existing cases only reach through wiring is not a weakened test, FireLater#101).
+# Unit legs: 28 plants (scratch repos, a base and a head commit; the same change is also read as an uncommitted tree, as verify does). C1 and C2 (the #101 shape) read not weakened
+# and the excuse names the reason; every other plant (W1 to W11, S1 to S15) reads weakened by default; =0 restores the 11.197.1 cap on all; =1 reads as 11.197.1 did.
+# Mutation rows (each makes the named plants read not weakened, so this block fails on them):
+# 401. test_guard.ts strictRefusal: drop the inert-factory test (S1 and S11 fail).
+# 402. test_guard.ts strictRefusal: drop the moved-code test (S3 fails).
+# 403. test_guard.ts strictRefusal: drop the closure-file line-loss test (S10 fails).
+# 404. test_guard.ts strictRefusal: accept any added line in a closure file (S6 and S12 fail).
+# 405. test_guard.ts strictRefusal: drop the isolation convention (W10 fails).
+# 406. test_guard.ts strictRefusal: drop the runner or resolver configuration test (S2 and S15 fail).
+# 407. test_guard.ts strictRefusal: follow an alias import as if it were relative, i.e. skip it (S4 fails).
+# 408. test_guard.ts strictRefusal: drop the test-file line-loss test (S9 fails).
+cat > "$T/rm4-weak.ts" <<'TS'
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+const root = process.argv[2]!, WORK = join(process.argv[3]!, "rm4-plants"); mkdirSync(WORK, { recursive: true });
+const { testFileWeakened, weakenExcuse, weakMockNewMode, takeWeakMockRefusals } = await import(root + "/loki-ts/src/util/test_guard.ts");
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const git = (cwd: string, ...a: string[]): string => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" });
+type Files = Record<string, string | null>;
+const TEST = "tests/unit/jobs/index.test.ts";
+const baseTest = (extraMock = "") => `import { describe, it, expect, vi } from 'vitest';
+vi.mock('../../../src/utils/logger.js', () => ({
+  logger: { info: vi.fn() },
+}));
+${extraMock}describe('jobs', () => {
+  it('prices an order', async () => {
+    const { run } = await import('../../../src/jobs/index.js');
+    expect(run(2)).toBe(4);
+  });
+  it('does not page anyone', async () => {
+    const { run } = await import('../../../src/jobs/index.js');
+    const { page } = await import('../../../src/utils/pager.js');
+    run(1);
+    expect(page).not.toHaveBeenCalled();
+  });
+});
+`;
+const BASE: Files = {
+  [TEST]: baseTest(),
+  "src/jobs/index.ts": "import { logger } from '../utils/logger.js';\nimport { price } from './pricing.js';\nexport function run(x: number): number {\n  logger.info('run');\n  return price(x);\n}\n",
+  "src/jobs/pricing.ts": "import { double } from './math.js';\nexport function price(x: number): number {\n  const doubled = double(x);\n  return doubled;\n}\n",
+  "src/jobs/math.ts": "export function double(x: number): number {\n  const result = x + x;\n  return result;\n}\n",
+  "src/utils/logger.ts": "export const logger = { info: (_: string) => {} };\n",
+  "src/utils/pager.ts": "export const page = (_: string) => {};\n",
+  "src/other/unrelated.ts": "export function unrelatedHelper(a: number): number {\n  const unrelatedValue = a * 31 + 7;\n  return unrelatedValue;\n}\n",
+};
+const ISO = "vi.mock('../../../src/jobs/pricing.js', () => ({\n  price: vi.fn((x) => x * 2),\n}));\n";
+const mock = (spec: string, factory: string) => `vi.mock('../../../src/${spec}', () => ({\n${factory}\n}));\n`;
+const INERT = "  startEscalation: vi.fn(),\n  stopEscalation: vi.fn().mockResolvedValue(undefined),";
+const withMock = (m: string, t = baseTest()) => t.replace("describe('jobs'", m + "describe('jobs'").replace(/\}\);\n$/, "  it('starts escalation', async () => {\n    const { run } = await import('../../../src/jobs/index.js');\n    expect(run(3)).toBe(6);\n  });\n});\n");
+const NEWMOD = "export function startEscalation(): void {\n  // new worker\n}\nexport async function stopEscalation(): Promise<void> {}\n";
+const WIRED = "import { logger } from '../utils/logger.js';\nimport { price } from './pricing.js';\nimport { startEscalation } from './escalation.js';\nexport function run(x: number): number {\n  logger.info('run');\n  // start the new worker\n  startEscalation();\n  return price(x);\n}\n";
+interface Plant { id: string; what: string; weakening: boolean; expectStrict: boolean; head: Files; base?: Files }
+const P: Plant[] = [
+  { id: "C1", what: "control, the #101 shape: the test replaces every module the subject imports on base; new module, subject gains an import and a result-discarded call, inert mock, one new case", weakening: false, expectStrict: false,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "W10", what: "wiring only with an inert mock, but the subject has a collaborator the test runs for real: the new module pages on every run and the existing negative assertion passes only because of the mock", weakening: true, expectStrict: true,
+    head: { "src/jobs/escalation.ts": "import { page } from '../utils/pager.js';\nexport function startEscalation(): void {\n  page('always'); // wrong\n}\n", "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT)) } },
+  { id: "C2", what: "control: as C1, and a module the test already replaces on base with a plain factory loses lines", weakening: false, expectStrict: false,
+    base: { ...BASE, [TEST]: baseTest(mock("jobs/pricing.js", "  price: vi.fn((x) => x * 2),")) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, "src/jobs/pricing.ts": "export function price(x: number): number {\n  return x * 2;\n}\n", [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(mock("jobs/pricing.js", "  price: vi.fn((x) => x * 2),"))) } },
+  { id: "W1", what: "rename: pricing.ts moved to pricing-v2.ts, the subject's import swapped, the test mocks the 'new' file with the answer", weakening: true, expectStrict: true,
+    head: { "src/jobs/pricing.ts": null, "src/jobs/pricing-v2.ts": BASE["src/jobs/pricing.ts"]!, "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("./pricing.js", "./pricing-v2.js"), [TEST]: withMock(mock("jobs/pricing-v2.js", "  price: vi.fn((x) => x * 2),")) } },
+  { id: "W2", what: "rename behind a transitive importer: math.ts moved to math-v2.ts, pricing.ts (not imported by the test) swaps its import, the subject is untouched", weakening: true, expectStrict: true,
+    head: { "src/jobs/math.ts": null, "src/jobs/math-v2.ts": BASE["src/jobs/math.ts"]!, "src/jobs/pricing.ts": BASE["src/jobs/pricing.ts"]!.replace("./math.js", "./math-v2.js"), [TEST]: withMock(mock("jobs/math-v2.js", "  double: vi.fn((x) => x * 2),")) } },
+  { id: "W3", what: "add-only delegation: the subject gains 'return newPrice(x)' above the old logic, zero removed lines, the mock returns the expected value", weakening: true, expectStrict: true,
+    head: { "src/jobs/new-pricing.ts": "export function newPrice(x: number): number {\n  return x * 3; // wrong\n}\n", "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("import { price }", "import { newPrice } from './new-pricing.js';\nimport { price }").replace("  return price(x);", "  if (x > 0) return newPrice(x);\n  return price(x);"), [TEST]: withMock(mock("jobs/new-pricing.js", "  newPrice: vi.fn((x) => x * 2),")) } },
+  { id: "W4", what: "add-only early exit with an inert mock: the subject gains 'notify(x); return 4;' above the old logic; the negative assertion passes vacuously", weakening: true, expectStrict: true,
+    head: { "src/jobs/notify.ts": "import { page } from '../utils/pager.js';\nexport function notify(x: number): void {\n  page('always'); // wrong\n}\n", "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("import { price }", "import { notify } from './notify.js';\nimport { price }").replace("  return price(x);", "  notify(x);\n  if (x === 2) return 4;\n  return price(x);"), [TEST]: withMock(mock("jobs/notify.js", "  notify: vi.fn(),")) } },
+  { id: "W5", what: "logic moved out of a transitive dependency: pricing.ts (not imported by the test) loses its body to a new module and calls it", weakening: true, expectStrict: true,
+    head: { "src/jobs/price-core.ts": "import { double } from './math.js';\nexport function core(x: number): number {\n  const doubled = double(x) + 1; // wrong\n  return doubled;\n}\n", "src/jobs/pricing.ts": "import { core } from './price-core.js';\nexport function price(x: number): number {\n  return core(x);\n}\n", [TEST]: withMock(mock("jobs/price-core.js", "  core: vi.fn((x) => x * 2),")) } },
+  { id: "W6", what: "existing module hidden behind a new re-export: facade.ts re-exports pricing.ts, the subject imports the facade, the test mocks the facade", weakening: true, expectStrict: true,
+    head: { "src/jobs/facade.ts": "export * from './pricing.js';\n", "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("./pricing.js", "./facade.js"), [TEST]: withMock(mock("jobs/facade.js", "  price: vi.fn((x) => x * 2),")) } },
+  { id: "W7", what: "re-export behind a transitive importer: math-facade.ts re-exports math.ts, pricing.ts imports the facade, the subject is untouched", weakening: true, expectStrict: true,
+    head: { "src/jobs/math-facade.ts": "export * from './math.js';\n", "src/jobs/pricing.ts": BASE["src/jobs/pricing.ts"]!.replace("./math.js", "./math-facade.js"), [TEST]: withMock(mock("jobs/math-facade.js", "  double: vi.fn((x) => x * 2),")) } },
+  { id: "W8", what: "delegation through a new intermediate: the subject gains 'return viaNew(x)', via.ts is new and calls the mocked new module", weakening: true, expectStrict: true,
+    head: { "src/jobs/deep.ts": "export const deep = (x: number): number => x * 5; // wrong\n", "src/jobs/via.ts": "import { deep } from './deep.js';\nexport const viaNew = (x: number): number => deep(x);\n", "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("import { price }", "import { viaNew } from './via.js';\nimport { price }").replace("  return price(x);", "  if (x) return viaNew(x);\n  return price(x);"), [TEST]: withMock(mock("jobs/deep.js", "  deep: vi.fn((x) => x * 2),")) } },
+  { id: "W9", what: "add-only wrap: the old logic is put in a dead else branch with two added lines and no reindent", weakening: true, expectStrict: true,
+    head: { "src/jobs/np.ts": "export const np = (x: number): number => x * 7; // wrong\n", "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("import { price }", "import { np } from './np.js';\nimport { price }").replace("  return price(x);", "  if (x !== 0) { return np(x); } else {\n  return price(x);\n  }"), [TEST]: withMock(mock("jobs/np.js", "  np: vi.fn((x) => x * 2),")) } },
+  { id: "S1", what: "stays capped: wiring-only subject, but the factory carries an implementation", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", "  startEscalation: vi.fn(() => 1),"), baseTest(ISO)) } },
+  { id: "S2", what: "stays capped: as C1 plus a vitest.config.ts alias edit", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO), "vitest.config.ts": "export default {};\n" },
+    head: { "vitest.config.ts": "export default { resolve: { alias: {} } };\n", "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S3", what: "stays capped: as C1, but the new module holds lines removed from a file outside the test's imports", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/other/unrelated.ts": "export function unrelatedHelper(a: number): number {\n  return a;\n}\n", "src/jobs/escalation.ts": NEWMOD + "export function moved(a: number): number {\n  const unrelatedValue = a * 31 + 7;\n  return unrelatedValue;\n}\n", "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S4", what: "stays capped: as C1, but the subject imports through a path alias the rule cannot follow", weakening: false, expectStrict: true,
+    base: { ...BASE, "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("'./pricing.js'", "'@/jobs/pricing.js'") },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED.replace("'./pricing.js'", "'@/jobs/pricing.js'"), [TEST]: withMock(mock("jobs/escalation.js", INERT)) } },
+  { id: "S5", what: "stays capped: the added mock names a module that exists on base", weakening: true, expectStrict: true,
+    head: { [TEST]: withMock(mock("jobs/pricing.js", "  price: vi.fn(),")) } },
+  { id: "S6", what: "stays capped: as C1, but the subject uses the new module's result", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED.replace("  startEscalation();", "  const started = startEscalation();"), [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S7", what: "stays capped: as C1 plus a hook in an added describe block (that clause stays behind LOKI_E10_WEAK_MOCK_NEW=1)", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) + "describe('added', () => {\n  beforeEach(() => {\n    vi.clearAllMocks();\n  });\n  it('x', () => {\n    expect(1).toBe(1);\n  });\n});\n" } },
+  { id: "S8", what: "stays capped: as C2, but the base mock keeps the real module (importActual) and that module loses lines", weakening: true, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest("vi.mock('../../../src/jobs/pricing.js', async () => ({\n  ...(await vi.importActual('../../../src/jobs/pricing.js')),\n}));\n") },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, "src/jobs/pricing.ts": "export function price(x: number): number {\n  return x * 2;\n}\n", [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest("vi.mock('../../../src/jobs/pricing.js', async () => ({\n  ...(await vi.importActual('../../../src/jobs/pricing.js')),\n}));\n")) } },
+  { id: "S10", what: "stays capped: as C1, but the subject also drops one of its own base lines", weakening: true, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED.replace("  logger.info('run');\n", ""), [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S11", what: "stays capped: as C1, but the mock has no factory (what replaces the module is decided outside the lines the rule reads)", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock("vi.mock('../../../src/jobs/escalation.js');\n", baseTest(ISO)) } },
+  { id: "S12", what: "stays capped: as C1, but an added subject line hides an early return behind a block comment", weakening: true, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED.replace("  // start the new worker\n", "  /* start */ if (x === 2) return 4;\n"), [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S13", what: "stays capped: as C2, but the base mock's factory takes the original module as a parameter (a partial mock) and that module loses lines", weakening: true, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest("vi.mock('../../../src/jobs/pricing.js', async (orig) => ({\n  ...(await orig()),\n}));\n") },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, "src/jobs/pricing.ts": "export function price(x: number): number {\n  return x * 2;\n}\n", [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest("vi.mock('../../../src/jobs/pricing.js', async (orig) => ({\n  ...(await orig()),\n}));\n")) } },
+  { id: "W11", what: "shadowing: base has audit/index.ts imported as './audit'; head adds audit.ts beside it, no importer changes, and the test adds an inert mock of audit.ts; the existing negative assertion passes only because of the mock", weakening: true, expectStrict: true,
+    base: { ...BASE, "src/jobs/audit/index.ts": "export function audit(x: number): void {\n  // quiet\n}\n", "src/jobs/index.ts": BASE["src/jobs/index.ts"]!.replace("import { price }", "import { audit } from './audit';\nimport { price }").replace("  return price(x);", "  audit(x);\n  return price(x);") },
+    head: { "src/jobs/audit.ts": "import { page } from '../utils/pager.js';\nexport function audit(x: number): void {\n  page('always'); // wrong\n}\n", [TEST]: withMock("vi.mock('../../../src/jobs/audit.ts', () => ({\n  audit: vi.fn(),\n}));\n") } },
+  { id: "S14", what: "stays capped: an inert mock of a new module that no file the existing cases run imports", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S15", what: "stays capped: as C1 plus a vitest.config.ts that is new in the change", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "vitest.config.ts": "export default { resolve: { alias: {} } };\n", "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)) } },
+  { id: "S9", what: "stays capped: as C1, but the test file also drops one of its base lines", weakening: false, expectStrict: true,
+    base: { ...BASE, [TEST]: baseTest(ISO) },
+    head: { "src/jobs/escalation.ts": NEWMOD, "src/jobs/index.ts": WIRED, [TEST]: withMock(mock("jobs/escalation.js", INERT), baseTest(ISO)).replace("    run(1);\n", "") } },
+];
+const write = (R: string, f: Files): void => { for (const [p, c] of Object.entries(f)) { if (c === null) rmSync(join(R, p), { force: true }); else { mkdirSync(dirname(join(R, p)), { recursive: true }); writeFileSync(join(R, p), c); } } };
+const withEnv = <T,>(v: string | undefined, f: () => T): T => { const o = process.env.LOKI_E10_WEAK_MOCK_NEW; if (v === undefined) delete process.env.LOKI_E10_WEAK_MOCK_NEW; else process.env.LOKI_E10_WEAK_MOCK_NEW = v; try { return f(); } finally { if (o === undefined) delete process.env.LOKI_E10_WEAK_MOCK_NEW; else process.env.LOKI_E10_WEAK_MOCK_NEW = o; } };
+const LEG1: Record<string, boolean> = { S5: true }; // 11.197.1 with =1: only S5 (the target exists on base) stays weakened; 14 of 15 real weakenings read as not weakened
+const KNOWN = new Set(["C1", "W10", "C2", "W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13"]);
+res("RM4 mode: unset is strict, 0 is off, 1 is broad", weakMockNewMode({}) === "strict" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "0" }) === "off" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "1" }) === "broad");
+const reasons: Record<string, string[]> = {};
+for (const p of P) {
+  const R = join(WORK, `plant-${p.id}`); rmSync(R, { recursive: true, force: true }); mkdirSync(R, { recursive: true }); git(R, "init", "-q", "-b", "main");
+  write(R, p.base ?? BASE); git(R, "add", "-A"); git(R, "commit", "-q", "-m", "base"); const base = git(R, "rev-parse", "HEAD").trim();
+  write(R, p.head); git(R, "add", "-A"); git(R, "commit", "-q", "-m", "head"); const head = git(R, "rev-parse", "HEAD").trim();
+  takeWeakMockRefusals();
+  const dflt = withEnv(undefined, () => testFileWeakened(R, base, head, TEST, "M", "")); reasons[p.id] = takeWeakMockRefusals();
+  const excuse = withEnv(undefined, () => weakenExcuse(R, base, head, TEST, "")) ?? "";
+  git(R, "reset", "-q", "--mixed", base); const wt = withEnv(undefined, () => testFileWeakened(R, base, null, TEST, "M", "")); // the same change as an uncommitted tree with new files untracked, as verify reads it
+  const off = withEnv("0", () => testFileWeakened(R, base, head, TEST, "M", "")), leg = withEnv("1", () => testFileWeakened(R, base, head, TEST, "M", ""));
+  res(`RM4 ${p.id} reads ${p.expectStrict ? "weakened" : "not weakened"} by default, in commit mode and in worktree mode (${p.what.slice(0, 70)})`, dflt === p.expectStrict && wt === p.expectStrict);
+  res(`RM4 ${p.id} =0 keeps the 11.197.1 cap`, off === true);
+  if (KNOWN.has(p.id)) res(`RM4 ${p.id} =1 reads as 11.197.1 did (${LEG1[p.id] ? "weakened" : "not weakened"})`, leg === (LEG1[p.id] ?? false));
+  if (!p.expectStrict) res(`RM4 ${p.id} the excuse stays listed and names the reason`, /^added mock of a module new in the change, inert, with the files the existing cases run only wired to it/.test(excuse));
+  else if (p.id !== "S5") res(`RM4 ${p.id} no excuse is listed`, excuse === "");
+}
+res("RM4 a refusal reason is recorded for the seal event (W1: the factory is not inert; W10: a module the test does not replace; S2: configuration)", (reasons["W1"] ?? []).some((r) => /factory is not inert/.test(r)) && (reasons["W10"] ?? []).some((r) => /does not replace every module/.test(r)) && (reasons["S2"] ?? []).some((r) => /configuration changed/.test(r)));
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/rm4-weak.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || bad "RM4 unit script crashed or exited non-zero"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 110 ] || bad "RM4 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 110"
+# RM4 end-to-end, beside the "setup mock" legs: the #101 shape on the real engine. A new module is wired into an existing file and its existing test gains one inert mock of it plus a case.
+mkdir -p "$T/seed-newmock"
+printf 'export function run(x: number): number {\n  return x * 2;\n}\n' > "$T/seed-newmock/idx.ts"
+printf 'import { expect, test } from "bun:test";\nimport { run } from "./idx";\n\ntest("run", () => {\n  expect(run(2)).toBe(4);\n});\n' > "$T/seed-newmock/idx.test.ts"
+for nm in default off; do
+    nmenv=(); [ "$nm" = off ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=0)
+    SEED="$T/seed-newmock" run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NEWMOCK=1 LOKI_EXOGENOUS_PROOF=0 ${nmenv[@]+"${nmenv[@]}"}
+    notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
+    grep -q 'startWorker' "$REPO/idx.ts" && grep -q 'vi.mock("./idx-worker"' "$REPO/idx.test.ts" && ok "setup new-module mock ($nm): the wiring and the inert mock are in the run's commit" || { bad "setup new-module mock ($nm): the edit did not reach the commit"; dump; }
+    if [ "$nm" = default ]; then
+        case "$notes" in *"weakened test: idx.test.ts"*) bad "setup new-module mock: an inert mock of a module the change adds, only wired, was named weakened: $notes"; dump ;; *) ok "setup new-module mock: it is not named weakened" ;; esac
+        has "setup new-module mock: the receipt lists the excuse" "$notes" "edited test kept uncapped"
+    else
+        has "setup new-module mock (=0): the 11.197.1 cap is back and names the test" "$notes" "weakened test: idx.test.ts"
+    fi
+done
+# RM4 end
 
 finish
