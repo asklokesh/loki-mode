@@ -43,10 +43,14 @@ export interface HeartbeatLine {
   elapsedS: number;
   etaS?: number | null;
   diff?: { files: number; insertions: number; deletions: number } | null;
+  /** RM5: the tool the session is waiting on (heartbeat event's `running`); replaces the provider name in the line. */
+  running?: { tool: string; elapsed_s: number; what?: string } | null;
 }
+/** RM5: "a command: npm test, 95 s" for a shell command, "the Task tool, 95 s" for any other tool. */
+export const runningWords = (r: { tool: string; elapsed_s: number; what?: string }): string => `${r.tool === "Bash" ? "a command" : `the ${r.tool} tool`}${r.what ? `: ${r.what}` : ""}, ${Math.round(r.elapsed_s)} s`;
 /** `[01:05] implement   waiting on claude session  1m00s  ETA 2m00s  (3 files, +41 -2)` */
 export function formatHeartbeatLine(h: HeartbeatLine): string {
-  const bits = [`waiting on ${h.waitingOn}`, formatDuration(h.elapsedS)];
+  const bits = [`waiting on ${h.running ? runningWords(h.running) : h.waitingOn}`, formatDuration(h.elapsedS)];
   const eta = h.etaS !== undefined ? h.etaS : etaOf().estimate?.(targetOf(h.stage), h.elapsedS);
   if (eta != null) bits.push(`ETA ${formatDuration(eta)}`);
   if (h.diff) bits.push(`(${h.diff.files} files, +${h.diff.insertions} -${h.diff.deletions})`);

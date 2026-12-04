@@ -2397,4 +2397,86 @@ has "retry watchdog: a limit, then output, then a different failure is not usage
 has "retry watchdog: a stream ending at the limit is still usage_limit" "$RM1_OUT" "at_limit=usage_limit"
 has "retry watchdog: a later different error marker is that failure, not a limit" "$RM1_OUT" "later_marker=auth"
 # RM1 end
+
+# RM5 begin
+# --- RM5 RUNNING LINE: the heartbeat names the tool the session is waiting on (SDK tool_progress), the session records its longest commands --------------
+# Planted defects: runningNow output moves the watchdog byte counter in session.ts (a running tool resets the stall clock; the stall cell fails); sdk_stream_parser.ts cleanWhat prints the
+# raw description (drop the redactSecrets call; the parser cell fails).
+RM5P="$(cd "$ROOT/loki-ts" && RD="$T/rm5p" bun -e '
+import { consumeSdkStream, readRunning, runningNow } from "./src/runner/sdk_stream_parser.ts";
+import { mkdirSync, existsSync } from "node:fs";
+import { formatHeartbeatLine } from "./src/engine10/output.ts";
+const out: string[] = [];
+const run = async (name: string, msgs: (look: () => unknown) => AsyncGenerator<Record<string, unknown>>, env: string | undefined) => {
+  const cwd = `${process.env.RD}-${name}`; mkdirSync(cwd, { recursive: true });
+  if (env === undefined) delete process.env["LOKI_E10_RUNNING_LINE"]; else process.env["LOKI_E10_RUNNING_LINE"] = env;
+  const look = () => { const st = readRunning(cwd, "i1"); const r = runningNow(st, Date.now()); return r ? `${r.tool}/${r.elapsed_s >= 30 && r.elapsed_s <= 32}/${r.what ?? "-"}` : "none"; };
+  let bytes = 0;
+  await consumeSdkStream(msgs(look) as never, { cwd, iteration: "i1", hookEventsEnabled: false, write: (x) => { bytes += x.length; } });
+  return { cwd, bytes };
+};
+const secret = "sk-ant-api03-" + "A".repeat(30);
+const seen: string[] = [];
+const a = await run("a", async function* (look) {
+  yield { type: "system", subtype: "task_started", tool_use_id: "t1", task_type: "local_bash", description: `npm test with ${secret} ` + "x".repeat(120) };
+  yield { type: "tool_progress", tool_use_id: "t1", tool_name: "Bash", elapsed_time_seconds: 30, heartbeat: true }; seen.push(look() as string);
+  yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1" }] } }; seen.push(look() as string);
+  yield { type: "system", subtype: "task_notification", tool_use_id: "t1", usage: { duration_ms: 95000 } };
+  yield { type: "system", subtype: "task_started", tool_use_id: "t2", task_type: "local_bash", description: "lint" };
+  yield { type: "system", subtype: "task_notification", tool_use_id: "t2", duration_ms: 4000 };
+  yield { type: "tool_progress", tool_use_id: "t3", tool_name: "Bash", elapsed_time_seconds: 60 }; seen.push(look() as string);
+  yield { type: "tool_progress", tool_use_id: "t4", tool_name: "Task", elapsed_time_seconds: 150 };
+  yield { type: "result", subtype: "success", is_error: false, result: "ok" };
+}, undefined);
+const cm = readRunning(a.cwd, "i1")!.commands;
+out.push(seen.join(" "), `${a.bytes}`, JSON.stringify(cm.map((c) => [c.tool, c.seconds, (c.what ?? "-").length <= 80, (c.what ?? "").includes(secret)])), (cm[1]?.what ?? "-").slice(0, 28));
+const b = await run("b", async function* () { yield { type: "result", subtype: "success", is_error: false, result: "ok" }; }, undefined);
+out.push(`${readRunning(b.cwd, "i1")}`);
+const c = await run("c", async function* () { yield { type: "tool_progress", tool_use_id: "t1", tool_name: "Bash", elapsed_time_seconds: 30 }; yield { type: "result", subtype: "success", is_error: false, result: "ok" }; }, "0");
+out.push(`${existsSync(`${c.cwd}/.loki/sessions/e10-running-i1.json`)}`);
+const h = (running: { tool: string; elapsed_s: number; what?: string } | null) => formatHeartbeatLine({ clockS: 65, stage: "implement", waitingOn: "claude session", elapsedS: 60, etaS: null, diff: { files: 3, insertions: 41, deletions: 2 }, running });
+out.push(h(null), h({ tool: "Bash", elapsed_s: 95, what: "npm test" }), h({ tool: "Task", elapsed_s: 95 }));
+console.log(out.join("|"));' 2>&1)"
+RM5S="$(cd "$ROOT/loki-ts" && RD="$T/rm5s" bun -e '
+import { createSessionRunner } from "./src/engine10/session.ts";
+import { mkdirSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
+const frames = `mkdir -p .loki/sessions; for i in $(seq 1 50); do printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[{\\"tool\\":\\"Bash\\",\\"seconds\\":120,\\"what\\":\\"npm test\\"}]}" $(date +%s) > .loki/sessions/e10-running-$LOKI_ITERATION.json; sleep 0.1; done`;
+const quiet = "sleep 5";
+const one = async (name: string, script: string, env: Record<string, string | undefined>) => {
+  const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
+  for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  const ev: { type: string; data: Record<string, unknown> }[] = [];
+  const rn = createSessionRunner({ provider: "stub", lokiRoot: join(d, ".loki"), heartbeatMs: 200, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
+  const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d });
+  return { ev, res };
+};
+const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_RUNNING_LINE: undefined };
+const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "heartbeat").map((e) => e.data);
+const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "session.stalled").map((e) => Math.floor(Number(e.data["idle_s"])));
+const out: string[] = [];
+const q = await one("q", quiet, base), f = await one("f", frames + "; sleep 5", base);
+const strip = (d: Record<string, unknown>) => { const { elapsed_s: _e, ...rest } = d; return JSON.stringify(rest); };
+out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
+out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
+out.push(`stall:${q.res.killed}/${f.res.killed}:${stall(q).join(",")}/${stall(f).join(",")}:${q.res.durationS < 3.5}/${f.res.durationS < 3.5}`);
+out.push(`cmds:${JSON.stringify(f.ev.filter((e) => e.type === "session.commands").map((e) => e.data["commands"]))}:${q.ev.some((e) => e.type === "session.commands")}`);
+const off = await one("o", frames + "; sleep 5", { ...base, LOKI_E10_RUNNING_LINE: "0" });
+out.push(`off:${hb(off).every((d) => !("running" in d))}:${off.ev.some((e) => e.type === "session.commands")}:${off.res.killed}`);
+console.log(out.join("|"));' 2>&1)"
+IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
+[ "${RM5A[0]}" = "Bash/true/npm test with [REDACTED:ANTHROPIC_KEY] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx none Bash/false/-" ] \
+    && ok "RM5: a tool_progress frame gives the running tool, its seconds and the task description (key-shaped text masked, 80 characters at most); the tool result clears it" \
+    || bad "RM5 running state gave: ${RM5A[0]}"
+[ "${RM5A[1]}" = 0 ] && ok "RM5: tool_progress and task frames write nothing to the session's output, so the byte counter the watchdog reads is unchanged" || bad "RM5: the parser wrote ${RM5A[1]:-?} bytes for frames"
+[ "${RM5A[2]}" = '[["Task",150,true,false],["Bash",95,true,false],["Bash",60,true,false],["Bash",4,true,false]]' ] && [ "${RM5A[3]}" = "npm test with [REDACTED:ANTH" ] \
+    && ok "RM5: the longest commands keep their seconds (duration_ms from usage or the frame, the longest wins), longest first, no secret in them" || bad "RM5 commands gave: ${RM5A[2]} ${RM5A[3]}"
+[ "${RM5A[4]}|${RM5A[5]}" = "null|false" ] && ok "RM5: no frame writes no file, and LOKI_E10_RUNNING_LINE=0 writes none either" || bad "RM5 absent/knob gave: ${RM5A[4]}|${RM5A[5]}"
+[ "${RM5A[6]}" = "[01:05] implement   waiting on claude session  1m00s  (3 files, +41 -2)" ] && [ "${RM5A[7]}" = "[01:05] implement   waiting on a command: npm test, 95 s  1m00s  (3 files, +41 -2)" ] && [ "${RM5A[8]}" = "[01:05] implement   waiting on the Task tool, 95 s  1m00s  (3 files, +41 -2)" ] \
+    && ok "RM5: the heartbeat line says what it waits on in plain words, and is the old line byte for byte when nothing runs" || bad "RM5 lines gave: ${RM5A[6]} / ${RM5A[7]} / ${RM5A[8]}"
+[ "${RM5B[0]}" = 'quiet:true:{"waiting_on":"implement","diff":{"files":0,"insertions":0,"deletions":0},"progress":"progressing"}' ] && [ "${RM5B[1]}" = "frames:true" ] \
+    && ok "RM5: a session with no frame emits today's heartbeat (no running key); one with a fresh frame emits running with tool and what" || bad "RM5 heartbeat gave: ${RM5B[0]} ${RM5B[1]}"
+[ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
+[ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:false' ] && ok "RM5: the session records its longest commands once at its end, and none when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
+[ "${RM5B[4]}" = "off:true:false:true" ] && ok "RM5: LOKI_E10_RUNNING_LINE=0 gives today's heartbeats and no commands event, and the stop rules are unchanged" || bad "RM5 knob gave: ${RM5B[4]}"
+# RM5 end
 finish
