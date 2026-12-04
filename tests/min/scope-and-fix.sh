@@ -6492,16 +6492,20 @@ done <<< "$out"
 mkdir -p "$T/seed-newmock"
 printf 'export function run(x: number): number {\n  return x * 2;\n}\n' > "$T/seed-newmock/idx.ts"
 printf 'import { expect, test } from "bun:test";\nimport { run } from "./idx";\n\ntest("run", () => {\n  expect(run(2)).toBe(4);\n});\n' > "$T/seed-newmock/idx.test.ts"
-for nm in default off; do
-    nmenv=(); [ "$nm" = off ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=0)
+for nm in default off impl; do
+    nmenv=(); [ "$nm" = off ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=0); [ "$nm" = impl ] && nmenv=(E2E_STUB_NEWMOCK_FACTORY=impl)
     SEED="$T/seed-newmock" run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NEWMOCK=1 LOKI_EXOGENOUS_PROOF=0 ${nmenv[@]+"${nmenv[@]}"}
     notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     grep -q 'startWorker' "$REPO/idx.ts" && grep -q 'vi.mock("./idx-worker"' "$REPO/idx.test.ts" && ok "setup new-module mock ($nm): the wiring and the inert mock are in the run's commit" || { bad "setup new-module mock ($nm): the edit did not reach the commit"; dump; }
     if [ "$nm" = default ]; then
         case "$notes" in *"weakened test: idx.test.ts"*) bad "setup new-module mock: an inert mock of a module the change adds, only wired, was named weakened: $notes"; dump ;; *) ok "setup new-module mock: it is not named weakened" ;; esac
         has "setup new-module mock: the receipt lists the excuse" "$notes" "edited test kept uncapped"
-    else
+    elif [ "$nm" = off ]; then
         has "setup new-module mock (=0): the 11.197.1 cap is back and names the test" "$notes" "weakened test: idx.test.ts"
+    else
+        has "setup new-module mock (factory with an implementation): it stays capped and names the test" "$notes" "weakened test: idx.test.ts"
+        refused="$(ev '[e["data"].get("new_mock_refused") for e in E if e["type"]=="test.weakening"]')"
+        case "$refused" in *"factory is not inert"*) ok "setup new-module mock: the refusal reason is on the test.weakening event" ;; *) bad "setup new-module mock: the test.weakening event does not carry the refusal: $refused" ;; esac
     fi
 done
 # RM4 end
