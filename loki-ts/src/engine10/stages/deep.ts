@@ -236,6 +236,7 @@ export async function deepWorker(args: string[], deps: { opts?: DeepOptions } = 
   try { outputs = outputsFromEvents(readEvents(join(repoDir, eventsRelPath(runId)))); } catch (err) { process.stderr.write(`engine10 deep-worker: cannot read run events: ${(err as Error).message}\n`); return 1; }
   const baseSha = outputs["intake"]?.["base_sha"];
   if (typeof baseSha !== "string" || !baseSha) { process.stderr.write("engine10 deep-worker: run has no recorded base sha\n"); return 1; }
+  (await import("../../util/run_pid.ts")).adoptFolder(repoDir, runId); // the supervisor is gone but this folder stays on the run branch until finishDeferredRun: the one-run-per-folder record is now this process's
   const resolved = model || (await import("../session.ts")).resolveModel(provider);
   const sessions: SessionRunner = { run: () => Promise.reject(new Error("deep verify starts no model session (L003)")) }; // its cost could never reach the sealed receipt
   // ctx.model is the run's own model passed through (a DeepContext field, not a session option object); built without a conditional spread so the never-below-raw guard does not read it as a session pin.

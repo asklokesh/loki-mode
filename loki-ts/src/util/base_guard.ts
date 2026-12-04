@@ -155,12 +155,22 @@ export function prBasePlan(repoDir: string, o: { baseCurrent: boolean; env?: Nod
   if (env.LOKI_PR_BASE) return keep(prTargetRef(repoDir, env.LOKI_PR_BASE, false)); // a stacked slice (loki issues run): the caller chose the target
   let t = resolveBase(repoDir, "", false); // "" and not LOKI_E10_BASE: the push opens the pull request into the default branch unless LOKI_PR_BASE names another
   if (!t || !t.ref.startsWith("origin/")) return keep(null); // no origin, or origin has no default branch: there is no pull request target to compare with, so nothing is recorded or measured
-  if (anc(t.ref)) return keep(t.ref); // the normal run: no fetch, nothing printed
-  t = resolveBase(repoDir, "") ?? t; // HEAD is not in the local view of the target: look at the real one, once
-  if (!t.ref.startsWith("origin/")) return keep(null);
-  if (anc(t.ref) || stackedOnLokiRun(repoDir, t)) return keep(t.ref); // intake already moves an all-Loki run branch to the target tip
+  // FRESH-BASE (#745, LOKI_FRESH_BASE=0 opts out): the keep decision looks at the fetched target, never at a stale local view of it. One bounded fetch; a folder left on an old commit of the target starts from the tip.
+  let fetched: "ok" | "failed" | "skipped" = "skipped";
+  if (!o.baseCurrent && env.LOKI_FRESH_BASE !== "0" && env.LOKI_E10_NO_FETCH !== "1" && git(repoDir, ["remote", "get-url", "origin"]) !== null) {
+    fetched = git(repoDir, ["fetch", "-q", "origin", t.ref.replace(/^origin\//, "")], 10000, { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }) === null ? "failed" : "ok";
+    if (fetched === "ok") t = resolveBase(repoDir, "", false) ?? t;
+  }
+  const failNote = fetched === "failed" ? `could not refresh ${t.ref}` : null;
+  const behind = fetched === "ok" && anc(t.ref) ? Number(git(repoDir, ["rev-list", "--count", `HEAD..${t.ref}`]) ?? "0") || 0 : 0;
+  if (behind === 0) {
+    if (anc(t.ref)) return keep(t.ref, failNote); // the normal run: nothing printed unless the target could not be refreshed
+    if (fetched === "skipped") t = resolveBase(repoDir, "") ?? t; // HEAD is not in the local view of the target: look at the real one, once
+    if (!t.ref.startsWith("origin/")) return keep(null);
+    if (anc(t.ref) || stackedOnLokiRun(repoDir, t)) return keep(t.ref, failNote); // intake already moves an all-Loki run branch to the target tip
+  }
   const branch = git(repoDir, ["symbolic-ref", "-q", "--short", "HEAD"]) || null, head = git(repoDir, ["rev-parse", "HEAD"]), tname = t.ref.replace(/^origin\//, "");
-  const n = Number(git(repoDir, ["rev-list", "--count", `${t.ref}..HEAD`]) ?? "0") || 0, commits = (k: number): string => `${k} other commit${k === 1 ? "" : "s"}`;
+  const n = behind > 0 ? 0 : Number(git(repoDir, ["rev-list", "--count", `${t.ref}..HEAD`]) ?? "0") || 0, commits = (k: number): string => `${k} other commit${k === 1 ? "" : "s"}`;
   const refuse = (why: string, cmds: [string, string]): PrBasePlan => ({ action: "refuse", target: t!.ref, start_sha: null, pr_base: null, header: null, line: `${why}. Nothing was run. Either: ${cmds[0]}; or: ${cmds[1]}` });
   const stackCmd = branch ? `git push -u origin ${branch}, then rerun with --base-current (pull request into ${branch})` : `git switch -c <branch>, git push -u origin <branch>, then rerun with --base-current`;
   const wtCmd = `git worktree add ../${basename(repoDir)}-${tname.replace(/[^A-Za-z0-9._-]+/g, "-")} ${t.ref}, then rerun there (pull request into ${tname})`;
@@ -173,17 +183,23 @@ export function prBasePlan(repoDir: string, o: { baseCurrent: boolean; env?: Nod
     return refuse(exists(repoDir, remote) ? `your branch ${branch} has ${un} commit${un === 1 ? "" : "s"} that origin/${branch} does not, so the pull request would carry ${commits(un)}` : `your branch ${branch} is not on origin, so the pull request would go into ${tname} and carry ${commits(n)}`,
       [stackCmd, `rerun without --base-current to start from ${t.ref} (pull request into ${tname}, this change only)`]);
   }
-  if (!branch) return keep(t.ref, `detached HEAD ${short(head)} is not in ${t.ref}: the pull request would carry ${commits(n)}, so the label is held at PARTIAL and the pull request opens as a draft (check out a branch, or pass --no-pr)`);
+  const where = behind > 0 ? `${branch ? `your branch ${branch}` : `your checkout (detached at ${short(head)})`} is ${behind} commit${behind === 1 ? "" : "s"} behind ${t.ref}` : `your branch ${branch} is not in ${t.ref}`;
+  if (!branch && behind === 0) return keep(t.ref, `detached HEAD ${short(head)} is not in ${t.ref}: the pull request would carry ${commits(n)}, so the label is held at PARTIAL and the pull request opens as a draft (check out a branch, or pass --no-pr)`);
   const dirt = trackedDirt(repoDir);
   if (dirt === null) return refuse(`cannot read the working tree state, so the run cannot safely start from ${t.ref} instead of your branch ${branch}`, [stackCmd, wtCmd]);
   if (dirt.length > 0) { // intake refuses a dirty tracked tree itself (unchanged); only a modified lockfile passes it, and that cannot be carried to another commit
     const { blocking } = splitDirty(repoDir, dirt);
-    return blocking.length > 0 ? keep(t.ref) : refuse(`your branch ${branch} is not in ${t.ref} and the working tree has uncommitted changes (${dirt.map((l) => l.slice(3)).slice(0, 3).join(", ")}), so the run cannot start from ${t.ref} without touching them`, [stackCmd, wtCmd]);
+    return blocking.length > 0 ? keep(t.ref) : refuse(`${where} and the working tree has uncommitted changes (${dirt.map((l) => l.slice(3)).slice(0, 3).join(", ")}), so the run cannot start from ${t.ref} without touching them`, [stackCmd, wtCmd]);
   }
   const hit = checkoutCollisions(repoDir, t.ref), sha = git(repoDir, ["rev-parse", "--verify", "-q", `${t.ref}^{commit}`]);
   if (hit === null || !sha || !/^[0-9a-f]{40}$/.test(sha)) return refuse(`${t.ref} cannot be read, so the run cannot start from it instead of your branch ${branch}`, [stackCmd, wtCmd]);
-  if (hit.length > 0) return refuse(`your branch ${branch} is not in ${t.ref}, and starting from ${t.ref} would overwrite ${hit.length} file${hit.length === 1 ? "" : "s"} in your working tree that ${branch} does not track (${hit.slice(0, 3).join(", ")}${hit.length > 3 ? `, +${hit.length - 3} more` : ""})`, [stackCmd, wtCmd]);
-  return { action: "target-tip", target: t.ref, start_sha: sha, pr_base: null, header: `PR target: ${t.ref}, base: ${t.ref}`, line: `starting from ${t.ref}, not from your branch ${branch}, so the pull request holds only this change (use --base-current to build on your branch)` };
+  if (hit.length > 0) return refuse(`${where}, and starting from ${t.ref} would overwrite ${hit.length} file${hit.length === 1 ? "" : "s"} in your working tree that ${branch} does not track (${hit.slice(0, 3).join(", ")}${hit.length > 3 ? `, +${hit.length - 3} more` : ""})`, [stackCmd, wtCmd]);
+  return { action: "target-tip", target: t.ref, start_sha: sha, pr_base: null, header: `PR target: ${t.ref}, base: ${t.ref}`, line: behind > 0 ? `starting from ${t.ref} (this folder was ${behind} commit${behind === 1 ? "" : "s"} behind)` : `starting from ${t.ref}, not from your branch ${branch}, so the pull request holds only this change (use --base-current to build on your branch)` };
+}
+/** The command that starts a run in its own folder from the target tip (named when this folder already has a run). */
+export function worktreeCommand(repoDir: string): string {
+  const ref = resolveBase(repoDir, "", false)?.ref ?? "origin/main";
+  return `git worktree add ../${basename(repoDir)}-${ref.replace(/^origin\//, "").replace(/[^A-Za-z0-9._-]+/g, "-")} ${ref}, then rerun there`;
 }
 /** The refusal intake gives when the checkout of the target tip fails after all (case c, before any session). */
 export const startFromRefusal = (target: string, branch: string | null, repoDir: string): string =>
