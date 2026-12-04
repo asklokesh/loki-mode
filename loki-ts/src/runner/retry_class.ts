@@ -123,11 +123,26 @@ export const QUOTA_WAIT_MAX_MS = 300_000;
 const USAGE_MARK = /^\[sdk-loop error: usage limit(?: \([a-z_ ]+\))?(?:: ([^\n]*))?\]$/gm;
 const USAGE_TEXT = /\b(?:you(?:'|’)ve hit your (?:[a-z0-9-]+ )?limit|(?:claude )?(?:ai )?usage limit reached)\b/i;
 const RESETS = /\bresets?\s+(?:at\s+)?(.{1,80}?)\s*$/i;
+const ERR_LINE = /^\[sdk-loop error: /, SDK_USAGE_LINE = /^\[sdk-loop error: usage limit(?: \([a-z_ ]+\))?(?:: [^\n]*)?\]$/, LIMIT_NOISE = /^\[(?:rate_limit|overloaded)\]$/;
+/** RETRY-WATCHDOG: true when an engine error marker that is not a usage-limit marker follows the last usage-limit marker in `t`. */
+function laterErrorMarker(t: string): boolean {
+  const lines = t.split("\n"), last = lines.findLastIndex((l) => SDK_USAGE_LINE.test(l.trim()));
+  return last >= 0 && lines.slice(last + 1).some((l) => ERR_LINE.test(l.trim()) && !SDK_USAGE_LINE.test(l.trim()));
+}
+export const CONTINUED_AFTER_LIMIT_MARKER = "[sdk-loop error: continued after usage limit]";
+/** RETRY-WATCHDOG: the tail a session hands the classifier: its engine error markers, plus CONTINUED_AFTER_LIMIT_MARKER when the session wrote more than the limit's own text after its last usage-limit marker
+ *  (it waited the limit out and went on). The marker is engine-written (agent text cannot forge `[sdk-loop error:`), so usageLimitOf then reads the session as the failure it ended in, not a limit. */
+export function limitMarkerTail(logText: string): string {
+  const markers = logText.match(/^\[sdk-loop error: .*\]$/gm) ?? [], lines = logText.split("\n"), last = lines.findLastIndex((l) => SDK_USAGE_LINE.test(l.trim()));
+  const more = last >= 0 && lines.slice(last + 1).some((l) => { const x = l.trim(); return x !== "" && !ERR_LINE.test(x) && !LIMIT_NOISE.test(x) && !USAGE_TEXT.test(x); });
+  return more ? [...markers, CONTINUED_AFTER_LIMIT_MARKER].join("\n") : markers.join("\n");
+}
 /** USAGE-LIMIT: the provider's limit line (redacted, at most 200 characters) and the reset it names ("Nov 18 at 12pm (America/New_York)", or null), for a failed session that hit a usage limit; null otherwise.
  *  The marker carrying the provider's own wording wins over the rate_limit_event marker, which only carries the reset time. */
 export function usageLimitOf(r: { exit: number | null; killed?: boolean; stderrTail?: string }): { line: string; resets: string | null } | null {
   if (r.exit === 0 || r.exit === null || r.killed) return null;
   const t = r.stderrTail ?? "", marks = [...t.matchAll(USAGE_MARK)].map((m) => (m[1] ?? "").trim());
+  if (marks.length && laterErrorMarker(t)) return null; // RETRY-WATCHDOG: a session that waited at a limit, went on and failed another way is that other failure, never a usage limit
   const raw = marks.length ? (marks.find((x) => USAGE_TEXT.test(x)) ?? marks.find((x) => x !== "") ?? "usage limit reached") : t.split("\n").find((l) => USAGE_TEXT.test(l));
   if (raw === undefined) return null;
   const clean = (s: string): string => redactSecrets(s.replace(/\s+/g, " ").trim()).slice(0, 200), line = clean(/^resets?\b/i.test(raw) ? `usage limit reached, ${raw}` : raw);

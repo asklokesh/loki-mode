@@ -2348,4 +2348,53 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
     && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs without --verified; a closure session is not cut by the fix-round limit; the undo is a revert" \
     || bad "closure rounds gave: $CR"
+# RM1 begin
+# RETRY-WATCHDOG: a claude session on a 2.1.336 or newer binary waits out a short 429/529 or usage limit inside the session. The five values are set only for claude, only on a
+# binary that answers 2.1.336+ to --version, never over a user's own value, never with LOKI_RETRY_WATCHDOG=0; W = min(600 s, stall threshold - 60 s, stage limit - 10 s), none under 30 s.
+# A usage-limit marker counts only when no later output or error follows it. Plants: (1) fix W at 1800000 (worker_proc.ts retryWatchdogEnv), the stall and stage-limit cells fail; (2) call retryWatchdogEnv
+# for opencode too (session.ts childEnv), the opencode cell fails; (3) drop the version test in retryWatchdogEnv, the 2.1.330 cells fail; (4) make laterErrorMarker return false and limitMarkerTail return only
+# the markers (retry_class.ts), the continued-then-failed cell fails.
+RM1="$T/rm1"; mkdir -p "$RM1"
+for v in 2.1.336 2.1.330; do mkdir -p "$RM1/sdk-$v/@anthropic-ai/claude-agent-sdk-stub"; printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$v" > "$RM1/sdk-$v/@anthropic-ai/claude-agent-sdk-stub/claude"; chmod +x "$RM1/sdk-$v/@anthropic-ai/claude-agent-sdk-stub/claude"; printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$v" > "$RM1/cli-$v"; chmod +x "$RM1/cli-$v"; done
+RM1_OUT="$(cd "$ROOT/loki-ts" && RM1="$RM1" bun -e '
+const { childEnv } = await import("./src/engine10/session.ts"), p = await import("./src/runner/sdk_stream_parser.ts"), rc = await import("./src/runner/retry_class.ts");
+const R = process.env.RM1, KEYS = ["CLAUDE_CODE_RETRY_WATCHDOG", "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS", "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS", "CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS", "CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS"];
+for (const k of [...KEYS, "LOKI_RETRY_WATCHDOG", "LOKI_E10_STALL_S", "LOKI_E10_INVOKER", "LOKI_CLAUDE_CLI"]) delete process.env[k];
+const show = (provider, limitS) => { const e = childEnv({ stage: "implement", brief: "b", tier: "development", iterationId: "rm1", limitS }, { provider }); return KEYS.map((k) => e[k] ?? "-").join("/"); };
+const sdk = (v) => { process.env.LOKI_SDK_NODE_MODULES = R + "/sdk-" + v; };
+sdk("2.1.336"); console.log("new=" + show("claude", 1800));
+sdk("2.1.330"); console.log("old=" + show("claude", 1800));
+sdk("2.1.336"); process.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = "5000"; console.log("user=" + show("claude", 1800).split("/")[1]); delete process.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS;
+console.log("opencode=" + show("opencode", 1800));
+process.env.LOKI_RETRY_WATCHDOG = "0"; console.log("off=" + show("claude", 1800)); delete process.env.LOKI_RETRY_WATCHDOG;
+process.env.LOKI_E10_STALL_S = "300"; console.log("stall300=" + show("claude", 1800).split("/")[1]); delete process.env.LOKI_E10_STALL_S;
+console.log("stage120=" + show("claude", 120).split("/")[1] + " stage30=" + show("claude", 30) + " nolimit=" + show("claude", Infinity).split("/")[1]);
+process.env.LOKI_E10_INVOKER = "cli"; process.env.LOKI_CLAUDE_CLI = R + "/cli-2.1.336"; console.log("cli336=" + show("claude", 1800).split("/")[0]);
+process.env.LOKI_CLAUDE_CLI = R + "/cli-2.1.330"; console.log("cli330=" + show("claude", 1800)); delete process.env.LOKI_E10_INVOKER; delete process.env.LOKI_CLAUDE_CLI;
+const LIMIT = "You" + String.fromCharCode(39) + "ve hit your 5-hour limit " + String.fromCharCode(183) + " resets 3pm (America/New_York)";
+const lim = { type: "assistant", error: "rate_limit", message: { id: "m1", content: [{ type: "text", text: LIMIT }] }, session_id: "s" };
+const work = { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Resumed after the wait, editing the file now." }] }, session_id: "s" };
+const res = (is_error, text) => ({ type: "result", subtype: "success", is_error, result: text, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 }, session_id: "s" });
+const { mkdirSync } = await import("node:fs"); const cwd = R + "/parser"; mkdirSync(cwd, { recursive: true });
+let n = 0; const tail = async (frames) => { const s = await p.consumeSdkStream(frames, { cwd, iteration: "rm1-" + n++, hookEventsEnabled: false, write: () => {} }); return { exit: s.exitCode, stderrTail: rc.limitMarkerTail(s.capturedText) }; };
+const ok0 = await tail([lim, work, res(false, "LOKI_DONE")]), other = await tail([lim, work, res(true, "tests failed")]), atLimit = await tail([lim, res(true, LIMIT)]);
+console.log("continued_ok=" + JSON.stringify([ok0.exit, rc.sessionKind(ok0), rc.usageLimitOf(ok0)]));
+console.log("continued_other=" + JSON.stringify([rc.sessionKind({ ...other, exit: 1 }), rc.usageLimitOf({ ...other, exit: 1 })]));
+console.log("at_limit=" + rc.sessionKind({ ...atLimit, exit: 1 }));
+console.log("later_marker=" + rc.sessionKind({ exit: 1, stderrTail: "[sdk-loop error: usage limit: " + LIMIT + "]\n[sdk-loop error: Failed to authenticate (authentication_failed)]" }));
+' 2>&1)"
+has "retry watchdog: a claude session on a 2.1.336 binary gets the five values, W 600000 at the default stall threshold" "$RM1_OUT" "new=1/600000/600000/60000/600000"
+has "retry watchdog: a 2.1.330 binary gets none" "$RM1_OUT" "old=-/-/-/-/-"
+has "retry watchdog: a value the user set wins" "$RM1_OUT" "user=5000"
+has "retry watchdog: opencode gets none" "$RM1_OUT" "opencode=-/-/-/-/-"
+has "retry watchdog: LOKI_RETRY_WATCHDOG=0 sets none" "$RM1_OUT" "off=-/-/-/-/-"
+has "retry watchdog: LOKI_E10_STALL_S=300 gives W 240000" "$RM1_OUT" "stall300=240000"
+has "retry watchdog: a 120 s stage gives W 110000, a 30 s stage sets none, no stage limit keeps 600000" "$RM1_OUT" "stage120=110000 stage30=-/-/-/-/- nolimit=600000"
+has "retry watchdog: the CLI route asks the claude CLI it spawns (2.1.336 sets, 2.1.330 sets none)" "$RM1_OUT" "cli336=1"
+has "retry watchdog: the CLI route on 2.1.330 sets none" "$RM1_OUT" "cli330=-/-/-/-/-"
+has "retry watchdog: a limit, normal output, then exit 0 is no usage-limit stop" "$RM1_OUT" 'continued_ok=[0,null,null]'
+has "retry watchdog: a limit, then output, then a different failure is not usage_limit" "$RM1_OUT" 'continued_other=["unrecognized",null]'
+has "retry watchdog: a stream ending at the limit is still usage_limit" "$RM1_OUT" "at_limit=usage_limit"
+has "retry watchdog: a later different error marker is that failure, not a limit" "$RM1_OUT" "later_marker=auth"
+# RM1 end
 finish
