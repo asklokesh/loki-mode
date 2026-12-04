@@ -31,7 +31,7 @@ import { modelOutcome } from "../util/run_identity.ts";
 import { partialUsagePath } from "./budget.ts";
 import { recordAdvisorError } from "./router/advisor_probe.ts";
 import { lokiDirFor } from "../util/paths.ts";
-import { neutralizeEngineMarkers } from "./retry_class.ts";
+import { CONTINUED_AFTER_LIMIT_MARKER, neutralizeEngineMarkers } from "./retry_class.ts";
 import { redactSecrets } from "../util/redact.ts";
 
 // A structural subset of the Agent SDK's SDKMessage union -- only the fields the
@@ -253,6 +253,7 @@ export async function consumeSdkStream(
   let refused = false;
   let refusedNoFallback = false;
   let rateLimit: { resetSeconds?: number } | undefined;
+  let limitOpen: "frame" | "event" | null = null; // RETRY-WATCHDOG: a limit was seen (the assistant limit frame, or only a limiting rate_limit event) and the session has not gone on since
   let sawResult = false;
   let maxTurns = false;
   // E-98e: per-message usage, keyed by message.id so a repeated streamed
@@ -357,7 +358,14 @@ export async function consumeSdkStream(
         if (err === "rate_limit") { // USAGE-LIMIT: the structural frame, never prose; retry_class usageLimitOf reads this exact line ("You've hit your weekly limit · resets ...")
           const said = neutralizeEngineMarkers((data.message?.content ?? []).map((c) => (c["type"] === "text" ? String(c["text"] ?? "") : "")).join(" ")).replace(/\s+/g, " ").trim().slice(0, 200);
           captured += `[sdk-loop error: usage limit${said ? `: ${said}` : ""}]\n`;
+          limitOpen = "frame";
         }
+      }
+      // RETRY-WATCHDOG: the session went on after the limit. Read from the frames, never from the limit's wording: a tool call always counts; plain text counts only after the limit frame itself
+      // (which carried the limit's text), since after a bare rate_limit event the provider's limit text can still arrive as an ordinary text frame.
+      if (limitOpen && !err && (data.message?.content ?? []).some((c) => c["type"] === "tool_use" || (limitOpen === "frame" && c["type"] === "text" && String(c["text"] ?? "").trim() !== ""))) {
+        captured += `\n${CONTINUED_AFTER_LIMIT_MARKER}\n`;
+        limitOpen = null;
       }
       if (err === "authentication_failed") { // FC-AUTH-CAUSE-ONLY-IN-IMPL-LOG: the structural frame, never prose; retry_class SDK_ERR classifies this exact wording
         const said = neutralizeEngineMarkers((data.message?.content ?? []).map((c) => (c["type"] === "text" ? String(c["text"] ?? "") : "")).join(" ")).replace(/\s+/g, " ").trim().slice(0, 200);
@@ -560,6 +568,7 @@ export async function consumeSdkStream(
       captured += "\n[rate_limit]\n";
       const resetIso = typeof resetsAt === "number" && resetsAt > 1_000_000 ? new Date(resetsAt * 1000).toISOString() : null; // USAGE-LIMIT: the window reset, when the event names one
       captured += `[sdk-loop error: usage limit (rate_limit_event)${resetIso ? `: resets ${resetIso}` : ""}]\n`;
+      limitOpen = limitOpen ?? "event";
       continue;
     }
 

@@ -2352,8 +2352,9 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
 # RETRY-WATCHDOG: a claude session on a 2.1.336 or newer binary waits out a short 429/529 or usage limit inside the session. The five values are set only for claude, only on a
 # binary that answers 2.1.336+ to --version, never over a user's own value, never with LOKI_RETRY_WATCHDOG=0; W = min(600 s, stall threshold - 60 s, stage limit - 10 s), none under 30 s.
 # A usage-limit marker counts only when no later output or error follows it. Plants: (1) fix W at 1800000 (worker_proc.ts retryWatchdogEnv), the stall and stage-limit cells fail; (2) call retryWatchdogEnv
-# for opencode too (session.ts childEnv), the opencode cell fails; (3) drop the version test in retryWatchdogEnv, the 2.1.330 cells fail; (4) make laterErrorMarker return false and limitMarkerTail return only
-# the markers (retry_class.ts), the continued-then-failed cell fails.
+# for opencode too (session.ts childEnv), the opencode cell fails; (3) drop the version test in retryWatchdogEnv, the 2.1.330 cells fail; (4) make laterErrorMarker return false (retry_class.ts) or never write
+# CONTINUED_AFTER_LIMIT_MARKER (sdk_stream_parser.ts), the continued-then-failed cell fails; (5) decide "continued" from the wording of the text after the limit marker instead of from a normal
+# assistant turn (limitMarkerTail as first built), the other-words cell fails: a session that ends at a limit is a usage limit whatever the provider's words are.
 RM1="$T/rm1"; mkdir -p "$RM1"
 for v in 2.1.336 2.1.330; do mkdir -p "$RM1/sdk-$v/@anthropic-ai/claude-agent-sdk-stub"; printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$v" > "$RM1/sdk-$v/@anthropic-ai/claude-agent-sdk-stub/claude"; chmod +x "$RM1/sdk-$v/@anthropic-ai/claude-agent-sdk-stub/claude"; printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$v" > "$RM1/cli-$v"; chmod +x "$RM1/cli-$v"; done
 RM1_OUT="$(cd "$ROOT/loki-ts" && RM1="$RM1" bun -e '
@@ -2381,6 +2382,14 @@ const ok0 = await tail([lim, work, res(false, "LOKI_DONE")]), other = await tail
 console.log("continued_ok=" + JSON.stringify([ok0.exit, rc.sessionKind(ok0), rc.usageLimitOf(ok0)]));
 console.log("continued_other=" + JSON.stringify([rc.sessionKind({ ...other, exit: 1 }), rc.usageLimitOf({ ...other, exit: 1 })]));
 console.log("at_limit=" + rc.sessionKind({ ...atLimit, exit: 1 }));
+const WORDS = ["spend limit reached " + String.fromCharCode(183) + " resets Aug 8", "5-hour limit reached " + String.fromCharCode(183) + " resets 3pm", "You have reached your weekly usage limit", "Out of usage credits"];
+const kinds = []; for (const w of WORDS) { const r = await tail([{ ...lim, message: { id: "m4", content: [{ type: "text", text: w }] } }, res(true, w)]); kinds.push(rc.sessionKind({ ...r, exit: 1 })); }
+console.log("at_limit_other_words=" + kinds.join(","));
+const viaTool = await tail([lim, { type: "assistant", message: { id: "m5", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] }, session_id: "s" }, res(true, "tests failed")]);
+console.log("continued_tool=" + rc.sessionKind({ ...viaTool, exit: 1 }));
+const ev = { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 }, session_id: "s" }, plain = { type: "assistant", message: { id: "m6", content: [{ type: "text", text: LIMIT }] }, session_id: "s" };
+const evText = await tail([ev, plain, res(true, LIMIT)]), evTool = await tail([ev, { type: "assistant", message: { id: "m7", content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "ls" } }] }, session_id: "s" }, res(true, "tests failed")]);
+console.log("event_text=" + rc.sessionKind({ ...evText, exit: 1 }) + " event_tool_is_limit=" + (rc.usageLimitOf({ ...evTool, exit: 1 }) !== null));
 console.log("later_marker=" + rc.sessionKind({ exit: 1, stderrTail: "[sdk-loop error: usage limit: " + LIMIT + "]\n[sdk-loop error: Failed to authenticate (authentication_failed)]" }));
 ' 2>&1)"
 has "retry watchdog: a claude session on a 2.1.336 binary gets the five values, W 600000 at the default stall threshold" "$RM1_OUT" "new=1/600000/600000/60000/600000"
@@ -2395,6 +2404,9 @@ has "retry watchdog: the CLI route on 2.1.330 sets none" "$RM1_OUT" "cli330=-/-/
 has "retry watchdog: a limit, normal output, then exit 0 is no usage-limit stop" "$RM1_OUT" 'continued_ok=[0,null,null]'
 has "retry watchdog: a limit, then output, then a different failure is not usage_limit" "$RM1_OUT" 'continued_other=["unrecognized",null]'
 has "retry watchdog: a stream ending at the limit is still usage_limit" "$RM1_OUT" "at_limit=usage_limit"
+has "retry watchdog: a stream ending at the limit is usage_limit in any wording (the frame decides, not the words)" "$RM1_OUT" "at_limit_other_words=usage_limit,usage_limit,usage_limit,usage_limit"
+has "retry watchdog: a limit, then a tool call, then a different failure is not usage_limit" "$RM1_OUT" "continued_tool=unrecognized"
+has "retry watchdog: a limiting rate_limit event, then the limit as ordinary text, is still usage_limit; the event, then a tool call, then another failure is not" "$RM1_OUT" "event_text=usage_limit event_tool_is_limit=false"
 has "retry watchdog: a later different error marker is that failure, not a limit" "$RM1_OUT" "later_marker=auth"
 # RM1 end
 
