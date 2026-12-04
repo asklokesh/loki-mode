@@ -2,7 +2,7 @@ import { accessSync, constants as fsc, mkdirSync, statfsSync, writeFileSync } fr
 import { join } from "node:path";
 import { truthy } from "../runner/providers.ts"; // E-36 first-run preflight (docs/v10/ENGINE.md); cases: tests/min/newcomer-path.sh. Terse: engine10's own budget test caps this dir at 5,000 lines.
 import { safeGitRun } from "../util/safe_git.ts"; import { canonicalSessionPin } from "../util/claude_model.ts";
-import { claudeLoginProbeCached, claudeSdkReady, ghAuthProbeCached, providerAuthPath, providerLoginIssue, requirementFix, sdkBinaryPresent } from "../commands/doctor.ts";
+import { claudeLoginProbeDetailed, claudeSignInNote, claudeSdkReady, ghAuthProbeCached, providerAuthPath, providerLoginIssue, requirementFix, sdkBinaryPresent } from "../commands/doctor.ts";
 import { initEmptyRepo, NOT_A_REPO } from "../util/first_run_repo.ts";
 import { probePublish, recordPublish } from "../util/engine_origin.ts";
 import { run, type ShellOpts, type ShellResult } from "../util/shell.ts"; import { noteRefusal, type PreflightBlocker } from "../util/funnel.ts";
@@ -41,9 +41,9 @@ export async function checkPreflight(o: PreflightOptions): Promise<PreflightResu
   const auth_path = providerAuthPath(o.provider, env); let probe: "ok" | "failed" | "skipped" = "skipped"; const keyed = !auth_path.startsWith("cli_login") && auth_path !== "none";
   if (env["LOKI_PREFLIGHT_PROBE"] !== "0" && !keyed && envVar && cliOk) { // a CLI that is not there has no login to probe (its own blocker says so)
     if (o.provider === "claude") { // TEN-UX-01: a logged-out CLI fails before any spend; unknown stays a warning
-      const li = claudeLoginProbeCached(cli, env); // TEN-UX-12 retry + TEN-SPEED-05 10-min cache of a successful probe live in doctor.ts
+      const ans = claudeLoginProbeDetailed(cli, env); const li = ans.loggedIn; // TEN-UX-12 retry + TEN-SPEED-05 10-min cache of a successful probe live in doctor.ts
       if (li === "no") { probe = "failed"; add(true, "not_logged_in", "claude is not logged in; run: claude auth login (or set ANTHROPIC_API_KEY)"); }
-      else if (li === "") warnings.push("could not confirm the Claude login (claude auth status gave no answer); continuing"); else probe = "ok";
+      else if (li === "") warnings.push("could not confirm the Claude login (claude auth status gave no answer); continuing"); else { probe = "ok"; const n = claudeSignInNote(ans, env); if (n) warnings.push(n); } // RM6: a warning only, never a blocker
     } else { const pl = providerLoginIssue(o.provider, cli, env, o.repoDir); if (pl?.fatal) { probe = "failed"; add(true, "not_logged_in", pl.fatal); } else if (pl?.warn) warnings.push(pl.warn); } // TEN-ADOPTION-34
   }
   if (o.runDir && hits.every(([b]) => b === "not_logged_in")) { try { mkdirSync(o.runDir, { recursive: true }); writeFileSync(join(o.runDir, "preflight.json"), JSON.stringify({ provider: o.provider, auth_path, probe }) + "\n"); } catch { /* the record is evidence, never a gate */ } }

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Loki now tells you before a run starts when your stored Claude sign-in ends within 24 hours, with the same line in loki doctor, so a long run does not stop on an expired login after money is spent. It never blocks the run, stays silent for API keys and tokens, and LOKI_SIGNIN_WARN=0 turns it off.
+
 ## v11.199.0 (2026-11-29)
 
 Shipped without the usual test runs, on the founder's call: merged lane work plus a typecheck only. Measurement follows the release.

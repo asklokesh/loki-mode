@@ -493,4 +493,66 @@ for c in edit quick setup models plan resume cost; do
 done
 [ -z "$old_bad" ] && ok "first screen: old front-page names still run (edit quick setup models plan resume cost)" || bad "old names that no longer run:$old_bad"
 
+# RM6 begin
+# The stored claude.ai sign-in ending soon: one plain line before any spend, never a block (a stub `claude auth status`).
+RM6B="$T/rm6-bin"; RM6J="$T/rm6.json"; mkdir -p "$RM6B"
+printf '#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then cat "%s"; exit 0; fi\nexit 1\n' "$RM6J" > "$RM6B/claude"; chmod +x "$RM6B/claude"
+rm6_at() { RM6H="$1" bun -e 'console.log(new Date(Date.now() + Number(process.env.RM6H) * 36e5).toISOString())'; }
+rm6_ans() { # rm6_ans <authMethod> <loginExpiresAt-json-value>: the stub answer, with an email and organisation that must never surface
+    printf '{"loggedIn":true,"authMethod":"%s","apiProvider":"firstParty","loginExpiresAt":%s,"email":"rm6.person@example.invalid","orgName":"Rm6 Secret Org","orgId":"rm6-org-id"}\n' "$1" "$2" > "$RM6J"
+}
+fixture_repo rm6
+rm6_pf() { # rm6_pf <provider> <env...> -> one line: warnings joined by " | ", then fatal; fresh HOME unless RM6_HOME is set
+    local prov="$1"; shift; local h="${RM6_HOME:-$(mktemp -d "$T/rm6-home.XXXXXX")}"
+    env -i HOME="$h" PATH="$RM6B:$BARE" "$@" bun -e '
+const { checkPreflight } = await import(process.argv[1]);
+const r = await checkPreflight({ repoDir: process.argv[2], provider: process.argv[3], pr: false, env: process.env });
+console.log(r.warnings.join(" | ") + " || fatal=" + r.fatal);' "$ROOT/loki-ts/src/engine10/preflight.ts" "$REPO" "$prov" 2>&1
+}
+RM6_TAIL="this run may stop before it finishes (run: claude auth login)"
+rm6_ans claude.ai "\"$(rm6_at 3.5)\""; r="$(rm6_pf claude)"
+has "RM6 3 hours left: the plain line" "$r" "your Claude sign-in ends in 3 hours; $RM6_TAIL"
+has "RM6 3 hours left: the run is not blocked" "$r" "fatal=null"
+rm6_ans claude.ai "\"$(rm6_at 720)\""; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 30 days left: nothing printed" || bad "RM6 30 days left printed: $r"
+printf '{"loggedIn":true,"authMethod":"claude.ai"}\n' > "$RM6J"; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 no loginExpiresAt field: nothing printed" || bad "RM6 no field printed: $r"
+rm6_ans claude.ai '""'; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 empty loginExpiresAt: nothing printed" || bad "RM6 empty field printed: $r"
+rm6_ans claude.ai '"soon-ish"'; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 unparsable time: nothing printed" || bad "RM6 unparsable time printed: $r"
+rm6_ans claude.ai '12345'; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 non-text time: nothing printed" || bad "RM6 non-text time printed: $r"
+rm6_ans claude.ai "\"$(rm6_at -2)\""; r="$(rm6_pf claude)"
+has "RM6 passed time: the 'ended' line" "$r" "your Claude sign-in has ended; $RM6_TAIL"
+has "RM6 passed time: the run goes on" "$r" "fatal=null"
+rm6_ans api_key "\"$(rm6_at 3.5)\""; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 API key method: nothing printed" || bad "RM6 API key method printed: $r"
+rm6_ans oauth_token "\"$(rm6_at 3.5)\""; r="$(rm6_pf claude)"
+[ "$r" = " || fatal=null" ] && ok "RM6 oauth token method: nothing printed" || bad "RM6 oauth token method printed: $r"
+rm6_ans claude.ai "\"$(rm6_at 3.5)\""; r="$(rm6_pf claude ANTHROPIC_API_KEY="$FAKEKEY")"
+[ "$r" = " || fatal=null" ] && ok "RM6 a key in the environment: nothing printed" || bad "RM6 key in the environment printed: $r"
+r="$(rm6_pf claude LOKI_SIGNIN_WARN=0)"
+[ "$r" = " || fatal=null" ] && ok "RM6 LOKI_SIGNIN_WARN=0: nothing printed" || bad "RM6 knob off printed: $r"
+r="$(rm6_pf opencode)"; case "$r" in *"Claude sign-in"*) bad "RM6 opencode printed the sign-in line: $r" ;; *) ok "RM6 opencode: nothing printed" ;; esac
+r="$(rm6_pf claude)"
+case "$r" in *rm6.person*|*"Rm6 Secret"*|*rm6-org-id*) bad "RM6 the email or organisation surfaced: $r" ;; *) ok "RM6 the email and organisation never appear in the output" ;; esac
+# the 10-minute reuse stays: a second run on the same HOME gets the line from the saved answer with no second probe
+RM6_HOME="$(mktemp -d "$T/rm6-home.XXXXXX")"; rm6_ans claude.ai "\"$(rm6_at 3.5)\""; rm6_pf claude >/dev/null
+printf '#!/bin/sh\nexit 9\n' > "$RM6B/claude"; r="$(RM6_HOME="$RM6_HOME" rm6_pf claude)"; unset RM6_HOME
+has "RM6 reuse: the second run gets the line with no new probe" "$r" "your Claude sign-in ends in 3 hours"
+# the doctor row: the same wording, one warning row
+printf '#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then cat "%s"; exit 0; fi\nexit 1\n' "$RM6J" > "$RM6B/claude"
+rm6_ans claude.ai "\"$(rm6_at 3.5)\""
+r="$(env -i HOME="$T" PATH="$RM6B:$BARE" bun -e '
+const d = await import(process.argv[1]); const a = d.claudeAuthStatusAnswer("claude", process.env);
+const l = d.evaluateClaudeLogin(a.loggedIn, d.claudeSignInNote(a, process.env)); console.log(l.status + " " + l.line);' "$ROOT/loki-ts/src/commands/doctor.ts" 2>&1)"
+has "RM6 doctor row: a warning with the same wording" "$r" "warn Claude CLI is logged in, but your Claude sign-in ends in 3 hours; $RM6_TAIL"
+rm6_ans claude.ai "\"$(rm6_at 720)\""
+r="$(env -i HOME="$T" PATH="$RM6B:$BARE" bun -e '
+const d = await import(process.argv[1]); const a = d.claudeAuthStatusAnswer("claude", process.env);
+const l = d.evaluateClaudeLogin(a.loggedIn, d.claudeSignInNote(a, process.env)); console.log(l.status + " " + l.line);' "$ROOT/loki-ts/src/commands/doctor.ts" 2>&1)"
+has "RM6 doctor row: 30 days left stays a plain pass" "$r" "pass Claude CLI is logged in (subscription/OAuth login)"
+# RM6 end
+
 finish
