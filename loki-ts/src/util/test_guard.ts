@@ -108,14 +108,24 @@ export function weakenExcuse(repoDir: string, baseSha: string, headSha: string |
  *  (1) TASK-CASE: fewer assertions only inside test cases the task names by their exact title (FireLater#24 s1: the issue asked to update
  *  'should search across title, issue_number, description' from three ILIKE assertions to two full-text ones). Every changed line must sit
  *  inside one such case on base and on head, the case keeps an assertion, and no case is dropped or skipped.
- *  (2) NEW-SCOPE SETUP, only with LOKI_E10_WEAK_MOCK_NEW=1 (off by default, lead ruling 2026-11-14): a setup hook inside a describe block the change
- *  added, a module mock whose target file is new in this change, or one whose factory only returns bare vi.fn()/jest.fn() stubs for a logging or
- *  metrics module (s2's beforeEach and its search-history, saved-filter, search-analytics and logger mocks).
+ *  (2) NEW-MOCK (LOKI_E10_WEAK_MOCK_NEW: unset is the tightened clause only, 0 the 11.197.1 behavior, 1 the tightened clause plus the two broad clauses below). The tightened
+ *  clause excuses an added mock of a module new in the change (FireLater#101: one vi.mock of a module the change itself adds) only when the files the test's existing cases run are
+ *  merely wired to that module. Every condition must hold per added mock call: the target is absent on base and present on head; every line of the mock call is added and the test
+ *  file loses no line; the written factory is inert (bare vi.fn()/jest.fn() members); no substantive line of the target was removed from a pre-existing non-test file (not moved code);
+ *  the pre-existing non-test files the test reaches by relative import (not past a module it already replaces) are followed, an alias or over 400 files keeps the cap; none of them
+ *  loses a line; each gains only blank lines, comments, imports of the target or discarded calls of its exports; the test already replaces every module such a file imports; and no
+ *  runner or resolver configuration changed. Anything the rule cannot read keeps the cap. The refusal reason goes on the test.weakening event (takeWeakMockRefusals).
+ *  The two broad clauses (only with =1): a setup hook inside a describe block the change added, a module mock whose target file is new in this change, or one whose factory only returns
+ *  bare vi.fn()/jest.fn() stubs for a logging or metrics module (s2's beforeEach and its search-history, saved-filter, search-analytics and logger mocks).
  *  The task must ask for the test itself to change near the title ("the test ... is updated", "update the test"): a title quoted only as failing, or with "update the code", excuses nothing.
- *  The NEW-SCOPE clauses are OFF by default (LOKI_E10_WEAK_MOCK_NEW=1 turns them on): a mock of a new module can still reach an existing test when the change
- *  moved logic into that module. Anything else keeps the cap. Fail-safe: an unreadable diff excuses nothing. */
+ *  The two broad clauses are OFF unless LOKI_E10_WEAK_MOCK_NEW=1: a mock of a new module can still reach an existing test when the change moved logic into that module. Anything else keeps the cap. Fail-safe: an unreadable diff excuses nothing. */
 export const weakenExcuseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_WEAK_EXCUSE"] ?? "").trim());
 export const weakMockNewOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_WEAK_MOCK_NEW"] ?? "").trim());
+/** LOKI_E10_WEAK_MOCK_NEW, three states: unset is "strict" (only the tightened new-module mock clause, default on), 0/off/false/no is "off" (the 11.197.1 behavior), 1/on/true/yes is "broad" (the tightened clause plus the two broad clauses). */
+export const weakMockNewMode = (env: NodeJS.ProcessEnv = process.env): "off" | "strict" | "broad" => weakMockNewOn(env) ? "broad" : /^(0|off|false|no)$/i.test((env["LOKI_E10_WEAK_MOCK_NEW"] ?? "").trim()) ? "off" : "strict";
+const refusals = new Set<string>();
+/** The reasons the tightened rule refused an added new-module mock since the last call, then cleared. Seal puts them on the test.weakening event so later runs show which condition real changes hit. */
+export function takeWeakMockRefusals(): string[] { const r = [...refusals].slice(0, 12); refusals.clear(); return r; }
 const UPDATE_ASK_RE = /\btests?\b(?:(?!\.\s)[^\n]){0,200}?\b(?:is|are|be|gets?|must be|should be)\s+(?:updated|changed|rewritten|replaced)\b|\b(?:update|change|rewrite|replace)\s+(?:the\s+|this\s+|that\s+|its\s+)?(?:existing\s+)?(?:test|assertion|expectation)s?\b/i;
 /** True when the task quotes `title` and asks, within the same stretch of text (200 characters either side), for that test to be updated. */
 function taskAsksUpdate(task: string, title: string): boolean {
@@ -166,8 +176,9 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
     const exists = (ref: string, p: string): boolean => { try { safeGit(repoDir, ["cat-file", "-e", `${ref}:${p}`], { stdio: "ignore" }); return true; } catch { return false; } };
     const onHead = (p: string): boolean => (headSha ? exists(headSha, p) : (() => { try { readFileSync(join(repoDir, p)); return true; } catch { return false; } })());
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
-    const candidates = (spec: string): string[] => {
-      const p = normalizeRel(dir ? `${dir}/${spec}` : spec); if (p === null) return [];
+    const candidates = (spec: string, from = rel): string[] => {
+      const d = from.includes("/") ? from.slice(0, from.lastIndexOf("/")) : "";
+      const p = normalizeRel(d ? `${d}/${spec}` : spec); if (p === null) return [];
       const stem = p.replace(/\.(?:js|mjs|cjs|jsx)$/, "");
       return [...new Set([p, ...["ts", "tsx", "js", "mjs", "cjs", "jsx", "mts", "cts"].map((x) => `${stem}.${x}`), ...["ts", "tsx", "js"].map((x) => `${stem}/index.${x}`)])];
     };
@@ -199,7 +210,79 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
       const q = escapeRegex(spec), imp = (kind: string): RegExp => new RegExp(`^${kind} .*(?:\\bfrom\\s*|\\brequire\\(\\s*|\\bimport\\s*\\(?\\s*)['"]${q}['"]`, "m");
       return imp("new").test(addedImports) && !imp("gone").test(addedImports); // an import that only moved (removed and added) is not new
     };
-    let excused = 0;
+    let excused = 0, strictUsed = false;
+    const IMPORT_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g;
+    interface FD { status: string; add: string[]; del: string[] }
+    let fdCache: Map<string, FD> | null = null;
+    const fileDiffs = (): Map<string, FD> => {
+      if (fdCache) return fdCache; const m = new Map<string, FD>(); let cur: FD | null = null, a = "", b = "";
+      for (const l of safeGit(repoDir, ["diff", "-U0", "--no-color", "--no-renames", baseSha, ...(headSha ? [headSha] : [])]).split("\n")) {
+        if (l.startsWith("diff --git ")) { cur = null; a = ""; b = ""; }
+        else if (l.startsWith("--- ")) a = l.slice(4);
+        else if (l.startsWith("+++ ")) { b = l.slice(4); const f = b === "/dev/null" ? a.slice(2) : b.slice(2); cur = { status: a === "/dev/null" ? "A" : b === "/dev/null" ? "D" : "M", add: [], del: [] }; m.set(f, cur); }
+        else if (cur && l.startsWith("+")) cur.add.push(l.slice(1)); else if (cur && l.startsWith("-")) cur.del.push(l.slice(1));
+      }
+      if (!headSha) { try { for (const f of safeGit(repoDir, ["ls-files", "--others", "--exclude-standard"]).split("\n")) if (f && !m.has(f)) m.set(f, { status: "A", add: [], del: [] }); } catch { /* a tree that cannot be listed adds nothing */ } } // verify reads the worktree: a new file is untracked and absent from git diff
+      return (fdCache = m);
+    };
+    const showBase = (p: string): string | null => { try { return safeGit(repoDir, ["show", `${baseSha}:${p}`]); } catch { return null; } };
+    const readHead = (p: string): string | null => { try { return headSha ? safeGit(repoDir, ["show", `${headSha}:${p}`]) : readFileSync(join(repoDir, p), "utf8"); } catch { return null; } };
+    const INERT_FN = /(?:vi|jest)\.fn\(\)(?:\.mock(?:Resolved|Return)Value\(\s*(?:undefined)?\s*\))?/g;
+    const CONFIG_RE = /(?:^|\/)(?:(?:vitest|jest|vite)\.(?:config|setup|workspace)\.[cm]?[jt]s|jest\.config\.json|tsconfig[^/]*\.json|babel\.config\.[cm]?js|\.babelrc)$|(?:^|\/)__mocks__\//;
+    // The tightened new-module mock rule (LOKI_E10_WEAK_MOCK_NEW unset or on): null when the mock is excused, else the first reason it is not
+    const strictRefusal = (spec: string, cs: string[], body: string): string | null => {
+      if (hunks.some((h) => h.bn > 0)) return "the test file loses a line";
+      const tgt = cs.find(onHead); if (!tgt) return "target not on head";
+      // (1) inert factory, written out: members that are only bare fn stubs returning nothing (a mock with no factory is refused: what replaces the module is then decided outside the diff the rule reads)
+      const flatBody = body.replace(/\n/g, " ").replace(INERT_FN, "F");
+      if (!/^\s*(?:vi|jest)\.(?:mock|doMock)\s*\(\s*['"][^'"]+['"]\s*,\s*(?:async\s*)?\(\)\s*=>\s*\(\s*\{[\w\s:,{}$]*\}\s*\)\s*,?\s*\)\s*;?\s*$/.test(flatBody)) return "factory is not inert";
+      // (1b) the target shadows nothing: no module on base answers to the same specifier without its extension (x.ts beside x/index.ts, or the reverse)
+      { const stemAll = tgt.replace(/\.(?:[cm]?[jt]sx?)$/, ""), exts = ["ts", "tsx", "js", "mjs", "cjs", "jsx", "mts", "cts"], par = stemAll.endsWith("/index") ? stemAll.slice(0, -6) : null;
+        const sib = [...exts.flatMap((x) => [`${stemAll}.${x}`, `${stemAll}/index.${x}`]), ...(par ? exts.map((x) => `${par}.${x}`) : [])];
+        if (sib.some((c) => exists(baseSha, c))) return "target shadows a module that exists on base"; }
+      const diffs = fileDiffs();
+      for (const f of diffs.keys()) if (CONFIG_RE.test(f)) return `test runner or resolver configuration changed: ${f}`;
+      // (2) the target is new code, not moved code: none of its substantive lines was removed from a pre-existing file in this change
+      const removed = new Set<string>(); for (const [f, d] of diffs) if (!isTestFile(f)) for (const l of d.del) { const t = l.trim(); if (t.length >= 16) removed.add(t); }
+      const tt = readHead(tgt); if (tt === null) return "target unreadable";
+      for (const l of tt.split("\n")) { const t = l.trim(); if (t.length >= 16 && !/^(?:import|export)\b.*\bfrom\b/.test(t) && removed.has(t)) return `target holds a line removed elsewhere in the change: ${t.slice(0, 60)}`; }
+      // (3) closure of the test's base imports, stopping at modules the test replaces on base with a factory that keeps none of the real module
+      const mockedOnBase = new Set<string>(); { const bl2 = base.split("\n"); for (let i = 0; i < bl2.length; i++) { const mm = MOCK_RE.exec(bl2[i]!); if (!mm || !mm[2]!.startsWith(".")) continue; let depth = 0, k = i, txt = ""; for (; k < bl2.length; k++) { txt += bl2[k]! + "\n"; for (const ch of bl2[k]!) { if (ch === "(") depth++; else if (ch === ")") depth--; } if (depth <= 0) break; } if (!/importActual|requireActual|importOriginal/.test(txt) && /^\s*['"]\s*,\s*(?:async\s*)?\(\s*\)\s*=>/.test(txt.slice(txt.indexOf(mm[2]!) + mm[2]!.length))) for (const c of candidates(mm[2]!)) mockedOnBase.add(c); } }
+      const ancestors = (file: string): string[] => { const parts = file.split("/").slice(0, -1), out = [""]; for (let i = 1; i <= parts.length; i++) out.push(parts.slice(0, i).join("/") + "/"); return out; };
+      const closure = new Set<string>(), queue: { file: string; text: string }[] = [{ file: rel, text: base }];
+      while (queue.length) {
+        const { file, text } = queue.shift()!;
+        for (const m of text.matchAll(IMPORT_RE)) {
+          const s = m[1]!;
+          if (!s.startsWith(".")) { if (/^(?:@\/|~\/?|#)/.test(s)) return `path alias import cannot be followed: ${s} in ${file}`; const seg = s.split("/")[0]!; if (s.includes("/") && !seg.startsWith("@") && ancestors(file).some((a) => exists(baseSha, `${a}${seg}`))) return `bare import may be a path alias: ${s} in ${file}`; continue; }
+          const hit = candidates(s, file).find((c) => exists(baseSha, c)); if (!hit) continue; // new on head or not a source file
+          if (mockedOnBase.has(hit)) continue; // replaced for every importer in this test file
+          if (closure.has(hit) || isTestFile(hit)) continue; closure.add(hit); if (closure.size > 400) return "import closure over 400 files";
+          const t = showBase(hit); if (t !== null && /\.(?:[cm]?[jt]sx?)$/.test(hit)) queue.push({ file: hit, text: t });
+        }
+      }
+      let wired = false;
+      // (4) every changed file in the closure is only wired to the target: no removed line; added lines are blank, comments, single-line imports/exports, or result-discarded calls of the target's exports
+      for (const f of closure) {
+        const d = diffs.get(f); if (!d) continue;
+        if ((d.status === "D" || d.del.length > 0)) return `a file the existing cases run loses a line: ${f}`;
+        // (5) isolation convention: the test already replaces every module this file imports on base, so its existing cases never observed a collaborator's effects
+        { const bt = showBase(f) ?? ""; for (const m of bt.matchAll(IMPORT_RE)) { const s2 = m[1]!; if (!s2.startsWith(".")) continue; const hit = candidates(s2, f).find((c) => exists(baseSha, c)); if (hit && !mockedOnBase.has(hit)) return `the test does not replace every module ${f} imports on base: ${s2}`; } }
+        const names = new Set<string>();
+        for (const l of d.add) { const im = /^\s*import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]\s*;?\s*$/.exec(l); if (im && im[2]!.startsWith(".") && candidates(im[2]!, f).includes(tgt)) for (const n of im[1]!.split(",")) { const nm = n.trim().split(/\s+as\s+/).pop()!.trim(); if (nm) names.add(nm); } }
+        for (const l of d.add) {
+          const t = l.trim();
+          if (t === "" || t.startsWith("//") || /^\/\*(?:(?!\*\/).)*\*\/$/.test(t)) continue; // a whole-line comment only: code after a closing block comment is code
+          const fromM = /^(?:import|export)\b[^;]*\bfrom\s*['"]([^'"]+)['"]\s*;?$/.exec(t);
+          if (fromM) { if (fromM[1]!.startsWith(".") && candidates(fromM[1]!, f).includes(tgt)) wired = true; continue; }
+          const call = /^(?:await\s+)?([\w$]+)\(\s*[\w$.,\s'"]*\)\s*;?$/.exec(t);
+          if (call && names.has(call[1]!)) continue;
+          return `a file the existing cases run gains more than wiring: ${f}: ${t.slice(0, 60)}`;
+        }
+      }
+      if (!wired) return "no file the existing cases run imports the target";
+      return null;
+    };
     for (const n of added) {
       const line = hl[n - 1] ?? ""; const hits = count(SETUP_RE, line); if (hits === 0) continue;
       const m = MOCK_RE.exec(line);
@@ -212,6 +295,11 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
         const fresh = cs.length > 0 && !cs.some((c) => exists(baseSha, c)) && cs.some(onHead);
         const stub = OBSERVABILITY_RE.test((spec.split("/").pop() ?? "").replace(/\.\w+$/, "")) && STUB_FACTORY_RE.test(body.replace(/\n/g, " "));
         if (weakMockNewOn() && allAdded && (fresh || stub)) { excused += hits; continue; }
+        if (weakMockNewMode() !== "off" && allAdded && fresh) {
+          const no = strictRefusal(spec, cs, body);
+          if (no === null) { excused += hits; strictUsed = true; continue; }
+          refusals.add(`${rel}: ${spec}: ${no}`);
+        }
         if (allAdded && newlyImported(spec)) { excused += hits; continue; }
         return null;
       }
@@ -224,7 +312,7 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
       return null;
     }
     if (count(SETUP_RE, head) - excused > count(SETUP_RE, base)) return null;
-    why.push("added setup only in describe blocks the change added, or mocks of modules new in the change or of a package the test's own subject starts importing");
+    why.push(strictUsed ? "added mock of a module new in the change, inert, with the files the existing cases run only wired to it and every module they import already replaced by the test" : "added setup only in describe blocks the change added, or mocks of modules new in the change or of a package the test's own subject starts importing");
   }
   return why.join("; ") || null;
 }

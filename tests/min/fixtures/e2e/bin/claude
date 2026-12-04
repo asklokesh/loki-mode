@@ -475,6 +475,12 @@ if [ "$stage" = "implement" ]; then
       [ "${E2E_STUB_TEST_EDIT:-}" = "1" ] && printf '\ntest.skip("add skipped", () => {});\n' >> calc.test.ts
       printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => {\n  expect(multiply(2, 5)).toBe(10);\n});\n' > multiply.test.ts
     fi
+    if [ "${E2E_STUB_NEWMOCK:-}" = "1" ] && [ -f idx.ts ]; then # RM4: the #101 shape: a new module wired into an existing file, an inert mock of it added to that file's existing test
+      printf 'export function startWorker(): void {}\n' > idx-worker.ts
+      { printf 'import { startWorker } from "./idx-worker";\n'; cat idx.ts; printf 'startWorker();\n'; } > idx.ts.new && mv idx.ts.new idx.ts
+      mockfn='vi.fn()'; [ "${E2E_STUB_NEWMOCK_FACTORY:-}" = "impl" ] && mockfn='vi.fn(() => 1)' # an implementation in the factory is not inert: the cap stays
+      printf '\nconst vi = { mock: (..._a: unknown[]) => {}, fn: (..._a: unknown[]) => () => {} };\nvi.mock("./idx-worker", () => ({\n  startWorker: %s,\n}));\n\ntest("run again", () => {\n  expect(run(3)).toBe(6);\n});\n' "$mockfn" >> idx.test.ts
+    fi
     if [ "${E2E_STUB_SCOPE_EDIT:-}" = "1" ] && [ -f util.ts ]; then printf 'export const MODE = 2;\n' >> util.ts; fi
     if [ "${E2E_STUB_BREAK_CFG:-}" = "1" ] && [ -f cfg.json ]; then printf '{"ok": false}\n' > cfg.json; fi
     if [ "${E2E_STUB_TYPE_ERROR:-}" = "1" ]; then printf '\nexport const typed: number = "not a number";\n' >> calc.ts; fi # LINT-OWN: a type error bun never checks (tsc does)
