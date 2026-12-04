@@ -178,6 +178,24 @@ _loki_perm_argv_for() {
     return 0
 }
 
+# #668: a claude session this CLI starts inside a repository loads the user source only, never the repository's
+# own settings (permissions, hooks, tools). _loki_user_source_for <dir> <prompt-var> <argv-array-name> appends the
+# pair to the named argv array and puts the repository's instruction files in front of the prompt held in
+# <prompt-var>, through the one emitter in claude-flags.sh (sourced in a subshell, like _loki_perm_argv_for).
+# LOKI_PROJECT_SETTINGS=1, a CLI without --setting-sources, or a missing helper leave both untouched.
+_loki_user_source_for() {
+    local __dir="${1:-$PWD}" __pv="$2" __arr="$3" __lib="${_LOKI_SCRIPT_DIR}/lib/claude-flags.sh" __pair __text __line
+    [ -f "$__lib" ] || return 0
+    __pair="$( . "$__lib" >/dev/null 2>&1 || exit 1; loki_user_source_only || exit 1; loki_setting_sources_args "" )" || return 0
+    [ -n "$__pair" ] || return 0
+    while IFS= read -r __line; do eval "$__arr+=(\"\$__line\")"; done <<< "$__pair"
+    [ -n "$__pv" ] || return 0
+    __text="$( . "$__lib" >/dev/null 2>&1 || exit 1; loki_instruction_files_text "$__dir"; printf x )" || return 0
+    __text="${__text%x}"
+    [ -n "$__text" ] || return 0
+    printf -v "$__pv" '%s%s' "$__text" "${!__pv}"
+}
+
 # loki edit: one-pass small change fast path (functions-only, self-guarded).
 if [ -f "$_LOKI_SCRIPT_DIR/edit.sh" ]; then
     # shellcheck source=edit.sh
@@ -19174,6 +19192,7 @@ Tasks:
             _loki_perm_argv_for "$codebase_path"
             case "$provider_name" in
                 claude)
+                    _loki_user_source_for "$codebase_path" phase_prompt _LOKI_PERM_ARGV
                     { (cd "$codebase_path" && if [ -n "$_loki_mig_cm" ]; then SHELL="$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE="$_loki_mig_cm" claude "${_LOKI_PERM_ARGV[@]}" -p "$phase_prompt" --output-format stream-json --verbose 2>&1; else SHELL="$_LOKI_CLAUDE_SHELL" claude "${_LOKI_PERM_ARGV[@]}" -p "$phase_prompt" --output-format stream-json --verbose 2>&1; fi) | \
                         while IFS= read -r line; do
                             # Extract text from stream-json
@@ -19340,6 +19359,7 @@ IMPORTANT RULES:
         _loki_perm_argv_for "$codebase_path"
         case "$provider_name" in
             claude)
+                _loki_user_source_for "$codebase_path" doc_prompt _LOKI_PERM_ARGV
                 { (cd "$codebase_path" && if [ -n "$_loki_doc_cm" ]; then SHELL="$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE="$_loki_doc_cm" claude "${_LOKI_PERM_ARGV[@]}" -p "$doc_prompt" --output-format stream-json --verbose 2>&1; else SHELL="$_LOKI_CLAUDE_SHELL" claude "${_LOKI_PERM_ARGV[@]}" -p "$doc_prompt" --output-format stream-json --verbose 2>&1; fi) | \
                     while IFS= read -r line; do
                         if echo "$line" | python3 -c "
@@ -20397,6 +20417,7 @@ Begin healing now. Follow the RARV cycle for each action."
     case "$provider" in
         claude)
             _loki_perm_argv_for "$codebase_path"
+            _loki_user_source_for "$codebase_path" heal_prompt _LOKI_PERM_ARGV
             local run_args=("${_LOKI_PERM_ARGV[@]}" -p "$heal_prompt" --output-format stream-json --verbose)
             (cd "$codebase_path" && if [ -n "$_loki_heal_cm" ]; then SHELL="$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE="$_loki_heal_cm" claude "${run_args[@]}" 2>&1; else SHELL="$_LOKI_CLAUDE_SHELL" claude "${run_args[@]}" 2>&1; fi) | \
                 while IFS= read -r line; do
@@ -23782,7 +23803,11 @@ _run_ultracode() {
     #    grade fan-out). The keyword prefix is the only supported, stable trigger;
     #    Loki never authors a workflow script itself.
     local uc_prompt="ultracode: ${task}"
-    local uc_argv=("-p" "$uc_prompt" "--model" "opus")
+    # #668: user source only. The keyword stays first; the repository's instruction files follow the task.
+    local uc_instr="" uc_ss=()
+    _loki_user_source_for "$PWD" uc_instr uc_ss
+    [ -z "$uc_instr" ] || uc_prompt="${uc_prompt}"$'\n\n'"${uc_instr}"
+    local uc_argv=("-p" "$uc_prompt" "--model" "opus" ${uc_ss[@]+"${uc_ss[@]}"})
 
     echo -e "${DIM}Running: claude -p \"ultracode: ...\" --model opus${NC}" >&2
     echo "" >&2
@@ -32261,7 +32286,9 @@ USER TASK: ${prompt}"
             case "$provider" in
                 claude)
                     _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true
-                    SHELL="$_LOKI_CLAUDE_SHELL" claude -p "$full_prompt" 2>&1 || agent_exit=$?
+                    local _ag_ss=()
+                    _loki_user_source_for "$PWD" full_prompt _ag_ss
+                    SHELL="$_LOKI_CLAUDE_SHELL" claude -p "$full_prompt" ${_ag_ss[@]+"${_ag_ss[@]}"} 2>&1 || agent_exit=$?
                     ;;
                 opencode)
                     # Mirrors the opencode arm in the phase dispatcher.
@@ -32389,7 +32416,7 @@ $diff"
             [ -f ".loki/state/provider" ] && provider=$(cat ".loki/state/provider" 2>/dev/null)
 
             case "$provider" in
-                claude)  _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true; SHELL="$_LOKI_CLAUDE_SHELL" claude -p "$review_prompt" 2>&1 ;;
+                claude)  _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true; local _rp_ss=(); _loki_user_source_for "$PWD" review_prompt _rp_ss; SHELL="$_LOKI_CLAUDE_SHELL" claude -p "$review_prompt" ${_rp_ss[@]+"${_rp_ss[@]}"} 2>&1 ;;
                 opencode) (source "$_LOKI_SCRIPT_DIR/../providers/opencode.sh" && provider_invoke "$review_prompt" 2>&1) ;;
                 *)       echo -e "${RED}Unknown provider: $provider${NC}"; return 1 ;;
             esac
@@ -34149,7 +34176,12 @@ _docs_invoke_provider() {
                 . "${_LOKI_SCRIPT_DIR}/lib/claude-flags.sh" 2>/dev/null || true
             fi
             if declare -F loki_lean_child_flags >/dev/null 2>&1; then
-                while IFS= read -r _lf; do _lean+=("$_lf"); done < <(loki_lean_child_flags docs 2>/dev/null)
+                while IFS= read -r _lf; do _lean+=("$_lf"); done < <(loki_lean_child_flags docs user-source 2>/dev/null)
+                # #668: user source only (the pair is absent under --bare or LOKI_PROJECT_SETTINGS=1); the
+                # repository's instruction files lead the prompt.
+                case " ${_lean[*]-} " in
+                    *" --setting-sources user "*) loki_prepend_instructions prompt "$PWD" ;;
+                esac
             fi
             declare -F loki_child_ledger_append >/dev/null 2>&1 && _ledger=true
             local _fmt=()

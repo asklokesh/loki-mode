@@ -299,13 +299,14 @@ _loki_build_claude_auto_flags() {
         _LOKI_CLAUDE_AUTO_FLAGS+=("--append-system-prompt" "$(_loki_autonomy_override_text)")
     fi
 
-    # --setting-sources (v7.8.0): pin the settings precedence so the invocation
-    # does not drift with Claude Code's implicit default. Behavior-neutral.
-    # Default-on; opt out with LOKI_SETTING_SOURCES=off.
-    if [ "${LOKI_SETTING_SOURCES:-on}" != "off" ] \
-       && loki_claude_flag_supported "--setting-sources"; then
-        _LOKI_CLAUDE_AUTO_FLAGS+=("--setting-sources" "user,project,local")
-    fi
+    # --setting-sources (v7.8.0, #668): the session loads the user source only, never the
+    # repository's own settings (permissions, hooks, tools); the prompt carries the repository's
+    # instruction files instead (loki_prepend_instructions, at each invoke below).
+    # LOKI_PROJECT_SETTINGS=1 restores "user,project,local"; LOKI_SETTING_SOURCES=off then drops the pair.
+    local _ss_line
+    while IFS= read -r _ss_line; do
+        _LOKI_CLAUDE_AUTO_FLAGS+=("$_ss_line")
+    done < <(loki_setting_sources_args "user,project,local")
 
     # --include-partial-messages (v7.8.0): stream incremental assistant deltas
     # for real-time dashboard/terminal output. The stream-json parser handles
@@ -394,6 +395,7 @@ provider_invoke() {
     # nothing when unset/empty and preserves spaced elements otherwise.
     loki_model_route_prefix
     _loki_claude_permission_argv
+    loki_prepend_instructions prompt "$PWD"
     SHELL="$(_loki_claude_shell_value)" "${_LOKI_ROUTE_EXEC[@]+"${_LOKI_ROUTE_EXEC[@]}"}" claude "${_LOKI_PERM_ARGV[@]}" "${_LOKI_CLAUDE_AUTO_FLAGS[@]+"${_LOKI_CLAUDE_AUTO_FLAGS[@]}"}" -p "$prompt" "$@" < /dev/null
 }
 
@@ -445,6 +447,7 @@ provider_invoke_argv() {
         "${_LOKI_CLAUDE_AUTO_FLAGS[@]+"${_LOKI_CLAUDE_AUTO_FLAGS[@]}"}"
     )
     [ -n "$model" ] && _LOKI_INVOKE_ARGV+=(--model "$model")
+    loki_prepend_instructions prompt "$PWD"
     _LOKI_INVOKE_ARGV+=(-p "$prompt")
 }
 
@@ -699,5 +702,6 @@ provider_invoke_with_tier() {
     # expands to nothing when empty and preserves spaced elements otherwise.
     loki_model_route_prefix
     _loki_claude_permission_argv
+    loki_prepend_instructions prompt "$PWD"
     SHELL="$(_loki_claude_shell_value)" "${_LOKI_ROUTE_EXEC[@]+"${_LOKI_ROUTE_EXEC[@]}"}" claude "${_LOKI_PERM_ARGV[@]}" --model "$model" "${_LOKI_CLAUDE_AUTO_FLAGS[@]+"${_LOKI_CLAUDE_AUTO_FLAGS[@]}"}" -p "$prompt" "$@" < /dev/null
 }

@@ -607,6 +607,7 @@ export function claudeProvider(): ProviderInvoker {
         sessionArgv = resumeArgv.length > 0 ? resumeArgv : sessionStampArgv();
       }
 
+      const legacyUserSource = !process.env["LOKI_E10_STAGE"] && process.env["LOKI_PROJECT_SETTINGS"] !== "1" && call.textOnly !== true && claudeFlagSupported("--setting-sources"); // #668
       const argv: string[] = [
         cli,
         // claude.sh:31 PROVIDER_AUTONOMOUS_FLAG (the compiled policy swaps it unless LOKI_PERMISSION_POLICY=legacy, C-C2)
@@ -617,6 +618,7 @@ export function claudeProvider(): ProviderInvoker {
         ...autoFlags,
         ...sessionArgv,
         ...(process.env["LOKI_E10_STAGE"] && claudeFlagSupported("--setting-sources") ? ["--setting-sources", "user"] : []), // #655: this route's own guard is a --settings hook, so hooks cannot be turned off alone; the repository's settings are not loaded at all
+        ...(legacyUserSource ? ["--setting-sources", "user"] : []), // #668: the legacy route loads the user source only too; its tool bundle comes through --settings and --mcp-config
         // The run-owned scratch directory is a working directory of the session: the write fence above blocks Write and Edit outside the working
         // directories, and a session that reaches for Write (not a shell heredoc) to leave its proof script there was refused and ended unfinished.
         ...(process.env["LOKI_SCRATCH"] && claudeFlagSupported("--add-dir") ? ["--add-dir", process.env["LOKI_SCRATCH"]] : []),
@@ -625,7 +627,7 @@ export function claudeProvider(): ProviderInvoker {
           : []),
         // claude.sh:32 PROVIDER_PROMPT_FLAG
         "-p",
-        call.prompt,
+        legacyUserSource && !sessionArgv.includes("--resume") ? projectGuidance(call.cwd) + call.prompt : call.prompt, // #668: the instruction files the dropped project source used to load (a resumed session already holds them)
       ];
 
       // caveman output-token compression. Mirrors the run.sh main-loop wiring.
@@ -865,9 +867,9 @@ export function buildSdkLoopOptions(args: {
   } catch {
     // MCP bundle unreadable -> omit (loop still runs, just without MCP tools).
   }
-  // settingSources: outside engine10, match the shell route (user, project and local settings resolved by the CLI). An engine10 session loads none (#665):
+  // settingSources: outside engine10, the user source only (#668; the shell route does the same). An engine10 session loads none (#665):
   // the repository's settings file, env block, helper commands, skills, commands and subagents never reach it; its instruction files ride in the prompt (projectGuidance).
-  out.settingSources = engine10 ? [] : ["user", "project", "local"];
+  out.settingSources = engine10 ? [] : process.env["LOKI_PROJECT_SETTINGS"] === "1" ? ["user", "project", "local"] : ["user"]; // #668: the repository's own settings are not loaded on this route either (its instruction files ride in the prompt); LOKI_PROJECT_SETTINGS=1 restores the three sources
   if (engine10) { // no settings source is loaded: carry only its auth and proxy parts (userAuthSettings), so a user whose login lives there still signs in
     const ua = userAuthSettings();
     if (Object.keys(ua.settings).length) out.settings = { ...ua.settings, ...out.settings };
@@ -984,7 +986,7 @@ export function sdkQueryProvider(): ProviderInvoker {
         // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): the SDK resolves its own.
         const sdkExe = process.env["LOKI_SDK_NODE_MODULES"] ? (await import("../commands/doctor.ts")).sdkBinaryPath(process.env) : null;
         const q = query({
-          prompt: process.env["LOKI_E10_STAGE"] && !resumeId ? projectGuidance(call.cwd) + call.prompt : call.prompt, // #665: the repository's instruction files, once, at the front of a fresh session's first prompt (a resumed session already holds them)
+          prompt: (process.env["LOKI_E10_STAGE"] || process.env["LOKI_PROJECT_SETTINGS"] !== "1") && !resumeId ? projectGuidance(call.cwd) + call.prompt : call.prompt, // #665, #668: the repository's instruction files, once, at the front of a fresh session's first prompt (a resumed session already holds them)
           options: {
             ...(sdkExe ? { pathToClaudeCodeExecutable: sdkExe } : {}),
             ...(resumeId ? { resume: resumeId } : {}),
