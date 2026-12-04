@@ -121,8 +121,8 @@ export function weakenExcuse(repoDir: string, baseSha: string, headSha: string |
  *  The two broad clauses are OFF unless LOKI_E10_WEAK_MOCK_NEW=1: a mock of a new module can still reach an existing test when the change moved logic into that module. Anything else keeps the cap. Fail-safe: an unreadable diff excuses nothing. */
 export const weakenExcuseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_WEAK_EXCUSE"] ?? "").trim());
 export const weakMockNewOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_WEAK_MOCK_NEW"] ?? "").trim());
-/** LOKI_E10_WEAK_MOCK_NEW, three states: unset is "strict" (only the tightened new-module mock clause, default on), 0/off/false/no is "off" (the 11.197.1 behavior), 1/on/true/yes is "broad" (the tightened clause plus the two broad clauses). */
-export const weakMockNewMode = (env: NodeJS.ProcessEnv = process.env): "off" | "strict" | "broad" => weakMockNewOn(env) ? "broad" : /^(0|off|false|no)$/i.test((env["LOKI_E10_WEAK_MOCK_NEW"] ?? "").trim()) ? "off" : "strict";
+/** LOKI_E10_WEAK_MOCK_NEW, three states: unset or 0/off is "off" (the 11.197.1 behavior, the default in 11.200.0: the 11.200.0 verifier showed the tightened clause excusing a mock that hides a failing existing assertion through a spy), "strict" is the tightened new-module mock clause only (opt-in), 1/on/true/yes is "broad" (the tightened clause plus the two broad clauses). */
+export const weakMockNewMode = (env: NodeJS.ProcessEnv = process.env): "off" | "strict" | "broad" => weakMockNewOn(env) ? "broad" : /^strict$/i.test((env["LOKI_E10_WEAK_MOCK_NEW"] ?? "").trim()) ? "strict" : "off";
 const refusals = new Set<string>();
 /** The reasons the tightened rule refused an added new-module mock since the last call, then cleared. Seal puts them on the test.weakening event so later runs show which condition real changes hit. */
 export function takeWeakMockRefusals(): string[] { const r = [...refusals].slice(0, 12); refusals.clear(); return r; }

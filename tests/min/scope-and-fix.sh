@@ -6463,16 +6463,16 @@ const write = (R: string, f: Files): void => { for (const [p, c] of Object.entri
 const withEnv = <T,>(v: string | undefined, f: () => T): T => { const o = process.env.LOKI_E10_WEAK_MOCK_NEW; if (v === undefined) delete process.env.LOKI_E10_WEAK_MOCK_NEW; else process.env.LOKI_E10_WEAK_MOCK_NEW = v; try { return f(); } finally { if (o === undefined) delete process.env.LOKI_E10_WEAK_MOCK_NEW; else process.env.LOKI_E10_WEAK_MOCK_NEW = o; } };
 const LEG1: Record<string, boolean> = { S5: true }; // 11.197.1 with =1: only S5 (the target exists on base) stays weakened; 14 of 15 real weakenings read as not weakened
 const KNOWN = new Set(["C1", "W10", "C2", "W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13"]);
-res("RM4 mode: unset is strict, 0 is off, 1 is broad", weakMockNewMode({}) === "strict" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "0" }) === "off" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "1" }) === "broad");
+res("RM4 mode: unset is off (11.200.0 default), strict is strict, 0 is off, 1 is broad", weakMockNewMode({}) === "off" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "strict" }) === "strict" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "0" }) === "off" && weakMockNewMode({ LOKI_E10_WEAK_MOCK_NEW: "1" }) === "broad");
 const reasons: Record<string, string[]> = {};
 for (const p of P) {
   const R = join(WORK, `plant-${p.id}`); rmSync(R, { recursive: true, force: true }); mkdirSync(R, { recursive: true }); git(R, "init", "-q", "-b", "main");
   write(R, p.base ?? BASE); git(R, "add", "-A"); git(R, "commit", "-q", "-m", "base"); const base = git(R, "rev-parse", "HEAD").trim();
   write(R, p.head); git(R, "add", "-A"); git(R, "commit", "-q", "-m", "head"); const head = git(R, "rev-parse", "HEAD").trim();
   takeWeakMockRefusals();
-  const dflt = withEnv(undefined, () => testFileWeakened(R, base, head, TEST, "M", "")); reasons[p.id] = takeWeakMockRefusals();
-  const excuse = withEnv(undefined, () => weakenExcuse(R, base, head, TEST, "")) ?? "";
-  git(R, "reset", "-q", "--mixed", base); const wt = withEnv(undefined, () => testFileWeakened(R, base, null, TEST, "M", "")); // the same change as an uncommitted tree with new files untracked, as verify reads it
+  const dflt = withEnv("strict", () => testFileWeakened(R, base, head, TEST, "M", "")); reasons[p.id] = takeWeakMockRefusals();
+  const excuse = withEnv("strict", () => weakenExcuse(R, base, head, TEST, "")) ?? "";
+  git(R, "reset", "-q", "--mixed", base); const wt = withEnv("strict", () => testFileWeakened(R, base, null, TEST, "M", "")); // the same change as an uncommitted tree with new files untracked, as verify reads it
   const off = withEnv("0", () => testFileWeakened(R, base, head, TEST, "M", "")), leg = withEnv("1", () => testFileWeakened(R, base, head, TEST, "M", ""));
   res(`RM4 ${p.id} reads ${p.expectStrict ? "weakened" : "not weakened"} by default, in commit mode and in worktree mode (${p.what.slice(0, 70)})`, dflt === p.expectStrict && wt === p.expectStrict);
   res(`RM4 ${p.id} =0 keeps the 11.197.1 cap`, off === true);
@@ -6493,7 +6493,7 @@ mkdir -p "$T/seed-newmock"
 printf 'export function run(x: number): number {\n  return x * 2;\n}\n' > "$T/seed-newmock/idx.ts"
 printf 'import { expect, test } from "bun:test";\nimport { run } from "./idx";\n\ntest("run", () => {\n  expect(run(2)).toBe(4);\n});\n' > "$T/seed-newmock/idx.test.ts"
 for nm in default off impl; do
-    nmenv=(); [ "$nm" = off ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=0); [ "$nm" = impl ] && nmenv=(E2E_STUB_NEWMOCK_FACTORY=impl)
+    nmenv=(LOKI_E10_WEAK_MOCK_NEW=strict); [ "$nm" = off ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=0); [ "$nm" = impl ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=strict E2E_STUB_NEWMOCK_FACTORY=impl)
     SEED="$T/seed-newmock" run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NEWMOCK=1 LOKI_EXOGENOUS_PROOF=0 ${nmenv[@]+"${nmenv[@]}"}
     notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     grep -q 'startWorker' "$REPO/idx.ts" && grep -q 'vi.mock("./idx-worker"' "$REPO/idx.test.ts" && ok "setup new-module mock ($nm): the wiring and the inert mock are in the run's commit" || { bad "setup new-module mock ($nm): the edit did not reach the commit"; dump; }
