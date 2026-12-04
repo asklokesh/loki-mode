@@ -62,6 +62,23 @@ export function claudeEffortLevels(model: string): string[] | null {
   }
 }
 
+/**
+ * Context window (tokens) the catalog records for a Claude model (providers.claude.models[].context_window), looked up by id or alias.
+ * Null when the model is unknown, the catalog is unreadable, or the entry records no window, so a caller never acts on a guess.
+ */
+export function claudeContextWindow(model: string): number | null {
+  try {
+    const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");
+    const models = JSON.parse(readFileSync(path, "utf8")).providers?.claude?.models as Array<{ id: string; alias?: string; context_window?: number }> | undefined;
+    if (!Array.isArray(models)) return null;
+    const id = resolveClaudeModel(model);
+    const w = models.find((m) => m.id === id || m.alias === model)?.context_window;
+    return typeof w === "number" && w > 0 ? w : null;
+  } catch {
+    return null;
+  }
+}
+
 interface ThinkingSpec { types?: string[]; max_effort?: Record<string, string>; substitute?: Record<string, string> }
 
 function claudeThinkingSpec(model: string): ThinkingSpec | null {

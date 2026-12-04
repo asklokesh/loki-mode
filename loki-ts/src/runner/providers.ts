@@ -54,7 +54,7 @@ import type {
   ProviderResult,
   SessionTier,
 } from "./types.ts";
-import { PROVIDER_DEFAULT_MODEL, canonicalSessionPin, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
+import { PROVIDER_DEFAULT_MODEL, canonicalSessionPin, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeProvider } from "./provider_opencode.ts";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
@@ -391,16 +391,22 @@ const ROUTER_AUTO_COMPACT_WINDOW = 100000;
 // Only Haiku 5.5 has the cliff. Sonnet/Opus 5.5 have a 1M window at flat price, so compacting them at 100K only
 // loses context. Unknown models fail safe to the ceiling on a routed session.
 const hasNoPriceCliff = (m: string): boolean => /sonnet|opus/i.test(m) && !/haiku/i.test(m);
-/** T036: the compact window a session carries. Every Haiku session gets it (router on or off, advisor or not); a routed
- *  session also gets it for an unknown model. Sonnet/Opus never do. The one definition both invokers and planRouterSession use. */
+/** The window a 1M model carries on every route. Claude Code 2.1.334 and the Agent SDK 0.3.334 started compacting near 400K on most 1M models (measured 2026-12-04: SDK 0.3.336 and the CLI 2.1.336 both report 400000); passing 1000000 keeps the context a session had on 2.1.330. */
+const FULL_COMPACT_WINDOW = 1000000;
+/** T036: the compact window a session carries. Every Haiku session gets 100K (router on or off, advisor or not). Any other model the catalog
+ *  records at a 1M window gets 1M, so Claude Code's newer 400K default never shrinks a Sonnet, Opus or Fable session; a catalog model with a
+ *  smaller window gets nothing. A routed session on a model the catalog does not know gets the 100K ceiling. One definition for both invokers and planRouterSession. */
 export function compactWindowSettings(model: string, routed = false, env: NodeJS.ProcessEnv = process.env): { autoCompactWindow: number } | undefined {
-  if (/^(0|off|false|no)$/i.test((env["LOKI_E10_COMPACT_WINDOW"] ?? "").trim())) return undefined; // Haiku arm measurement knob: no 100K window, the model's own default applies
-  return isHaikuModel(model) || (routed && !hasNoPriceCliff(model)) ? { autoCompactWindow: ROUTER_AUTO_COMPACT_WINDOW } : undefined;
+  if (/^(0|off|false|no)$/i.test((env["LOKI_E10_COMPACT_WINDOW"] ?? "").trim())) return undefined; // LOKI_E10_COMPACT_WINDOW=0: no window for any model (Haiku arm measurement knob); the model's own default applies
+  if (isHaikuModel(model)) return { autoCompactWindow: ROUTER_AUTO_COMPACT_WINDOW };
+  const catalog = claudeContextWindow(model);
+  if (catalog !== null) return catalog >= FULL_COMPACT_WINDOW ? { autoCompactWindow: FULL_COMPACT_WINDOW } : undefined;
+  return routed && !hasNoPriceCliff(model) ? { autoCompactWindow: ROUTER_AUTO_COMPACT_WINDOW } : undefined;
 }
 
 // Claude Code version bundled in the pinned Agent SDK. A test (providers.test.ts, "providers advisor" block) asserts this equals the
 // installed SDK's claudeCodeVersion, so an SDK bump that forgets it fails CI instead of silently mis-probing.
-export const SDK_BUNDLED_CLAUDE_CODE = "2.1.330";
+export const SDK_BUNDLED_CLAUDE_CODE = "2.1.336";
 function bundledClaudeCodeVersion(): string {
   return SDK_BUNDLED_CLAUDE_CODE;
 }
