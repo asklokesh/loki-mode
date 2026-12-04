@@ -857,12 +857,14 @@ loki_small_main_session_flags() {
     while IFS= read -r _line; do
         [ -n "$_line" ] || continue
         [ "$_line" != "--bare" ] || continue
+        # #668: "user-source" asks for the user source only; with LOKI_PROJECT_SETTINGS=1 the pair is the
+        # old "project", still widened to "project,local" so project-local settings apply.
         if [ "$_prev" = "--setting-sources" ] && [ "$_line" = "project" ]; then
             _line="project,local"
         fi
         _LOKI_SMALL_MAIN_ARGV+=("$_line")
         _prev="$_line"
-    done <<<"$(loki_lean_child_flags main)"
+    done <<<"$(loki_lean_child_flags main user-source)"
     [ "${#_LOKI_SMALL_MAIN_ARGV[@]}" -gt 0 ]
 }
 
@@ -6785,6 +6787,8 @@ _loki_build_worktree_claude_flags() {
             fi
         fi
     fi
+    # #668: the stream loads the user source only; spawn_worktree_session carries the instruction files.
+    ! type loki_append_user_source >/dev/null 2>&1 || loki_append_user_source _LOKI_WT_AUTO_FLAGS "" || true
     return 0
 }
 
@@ -6855,15 +6859,17 @@ spawn_worktree_session() {
                 # abort with "unbound variable" when no flags were collected.
                 _LOKI_PERM_ARGV=(--dangerously-skip-permissions)
                 ! type _loki_claude_permission_argv >/dev/null 2>&1 || _loki_claude_permission_argv
+                local _wt_prompt="Loki Mode: $task_prompt. Read .loki/CONTINUITY.md for context."
+                ! type loki_prepend_instructions >/dev/null 2>&1 || loki_prepend_instructions _wt_prompt "$PWD"
                 if [ -n "$_loki_wt_cm" ]; then
                     SHELL="$(_loki_claude_shell_value)" CAVEMAN_DEFAULT_MODE="$_loki_wt_cm" claude "${_LOKI_PERM_ARGV[@]}" \
                         "${_LOKI_WT_AUTO_FLAGS[@]+"${_LOKI_WT_AUTO_FLAGS[@]}"}" \
-                        -p "Loki Mode: $task_prompt. Read .loki/CONTINUITY.md for context." \
+                        -p "$_wt_prompt" \
                         >> "$log_file" 2>&1 || _wt_exit=$?
                 else
                     SHELL="$(_loki_claude_shell_value)" claude "${_LOKI_PERM_ARGV[@]}" \
                         "${_LOKI_WT_AUTO_FLAGS[@]+"${_LOKI_WT_AUTO_FLAGS[@]}"}" \
-                        -p "Loki Mode: $task_prompt. Read .loki/CONTINUITY.md for context." \
+                        -p "$_wt_prompt" \
                         >> "$log_file" 2>&1 || _wt_exit=$?
                 fi
                 ;;
@@ -7088,6 +7094,9 @@ Output ONLY the resolved file content with no conflict markers. No explanations.
                 local _cr_argv=("${_LOKI_PERM_ARGV[@]}")
                 if type loki_subcall_bare_enabled >/dev/null 2>&1 && loki_subcall_bare_enabled; then
                     _cr_argv+=("--bare")
+                elif type loki_append_user_source >/dev/null 2>&1 && loki_append_user_source _cr_argv ""; then
+                    # #668: user source only; the repository's instruction files lead the prompt
+                    loki_prepend_instructions conflict_prompt "$PWD"
                 fi
                 # caveman HARD-SUPPRESS (parsed output): the output is captured as
                 # the EXACT resolved file content (the shell writes it verbatim).
@@ -16476,7 +16485,7 @@ _dispatch_reviewer() {
             # honored; any other value is ignored with no --model.
             # Advisory reviewers with no measured signal default to haiku (see
             # _reviewer_model_pin); LOKI_REVIEW_ADVISORY=0 restores the default.
-            local _rv_model
+            local _rv_model _rv_prompt="$prompt_text"
             _rv_model="$(_reviewer_model_pin "$_review_reviewer_name")"
             if [ -n "$_rv_model" ]; then
                 _rv_argv+=("--model" "$_rv_model")
@@ -16511,6 +16520,10 @@ _dispatch_reviewer() {
                 fi
             elif type loki_subcall_bare_enabled >/dev/null 2>&1 && loki_subcall_bare_enabled; then
                 _rv_argv+=("--bare")
+            elif type loki_append_user_source >/dev/null 2>&1 && loki_append_user_source _rv_argv ""; then
+                # #668: user source only. The repository's instruction files lead the copy of the prompt the
+                # claude calls below receive; prompt_text itself (hashed and bound upstream) is untouched.
+                loki_prepend_instructions _rv_prompt "$PWD"
             fi
             if type loki_review_guard_enabled >/dev/null 2>&1 && loki_review_guard_enabled; then
                 _rv_argv+=("--disallowedTools" "$(loki_review_guard_denylist)")
@@ -16707,7 +16720,7 @@ _dispatch_reviewer() {
                             return 124
                         }
                 fi
-                _loki_with_deadline_stdin_text "$_cr_req_cap" "$prompt_text" \
+                _loki_with_deadline_stdin_text "$_cr_req_cap" "$_rv_prompt" \
                     "${_cr_provider_env[@]}" "SHELL=$(_loki_claude_shell_value)" CAVEMAN_DEFAULT_MODE=off \
                         claude "${_rv_argv[@]}" -p \
                         --output-format text > "$_cr_req_raw" \
@@ -16758,7 +16771,7 @@ _dispatch_reviewer() {
                     if [ "$_review_deadline_ms" -gt 0 ]; then
                         _cr_cap=$(_loki_review_deadline_remaining "$_review_deadline_ms") || return 124
                     fi
-                    _cr_json="$(_loki_with_deadline_stdin_text "$_cr_cap" "$prompt_text" \
+                    _cr_json="$(_loki_with_deadline_stdin_text "$_cr_cap" "$_rv_prompt" \
                         "${_cr_provider_env[@]}" "SHELL=$(_loki_claude_shell_value)" CAVEMAN_DEFAULT_MODE=off \
                             claude "${_rv_argv[@]}" -p \
                             --json-schema "$_cr_schema_content" \
@@ -16788,7 +16801,7 @@ _dispatch_reviewer() {
             if [ "$_review_deadline_ms" -gt 0 ]; then
                 _cr_text_cap=$(_loki_review_deadline_remaining "$_review_deadline_ms") || return 124
             fi
-            _loki_with_deadline_stdin_text "$_cr_text_cap" "$prompt_text" \
+            _loki_with_deadline_stdin_text "$_cr_text_cap" "$_rv_prompt" \
                 "${_cr_provider_env[@]}" "SHELL=$(_loki_claude_shell_value)" CAVEMAN_DEFAULT_MODE=off claude "${_rv_argv[@]}" -p \
                 --output-format text > "$review_output"
             ;;
@@ -21625,8 +21638,11 @@ ${_commits}"
     _LOKI_PERM_ARGV=(--dangerously-skip-permissions)
     ! type _loki_claude_permission_argv >/dev/null 2>&1 || _loki_claude_permission_argv
     local _ic_argv=("${_LOKI_PERM_ARGV[@]}")
+    local _ic_instr=0
     if type loki_subcall_bare_enabled >/dev/null 2>&1 && loki_subcall_bare_enabled; then
         _ic_argv+=("--bare")
+    elif type loki_append_user_source >/dev/null 2>&1 && loki_append_user_source _ic_argv ""; then
+        _ic_instr=1 # #668: user source only; the repository's instruction files lead the prompt
     fi
     _ic_argv+=("--model" "haiku")
     # caveman HARD-SUPPRESS (parsed output): the regen output is validated to be
@@ -21646,6 +21662,7 @@ ${_commits}"
     )" || _ic_shell=""
     [ -n "$_ic_shell" ] || _ic_shell="${SHELL-}"
     local _ic_out
+    [ "$_ic_instr" = "0" ] || loki_prepend_instructions _ic_prompt "$PWD"
     _ic_out=$(printf '%s' "$_ic_prompt" \
         | timeout 60 env "SHELL=$_ic_shell" CAVEMAN_DEFAULT_MODE=off claude "${_ic_argv[@]}" -p - 2>/dev/null \
         | head -200)
@@ -25849,10 +25866,14 @@ except Exception as exc:
         if loki_small_main_session_flags; then
             _loki_claude_argv+=("${_LOKI_SMALL_MAIN_ARGV[@]}")
         elif ! loki_is_supervised_simple_web \
-           && [ "${LOKI_SETTING_SOURCES:-on}" != "off" ] \
-           && type loki_claude_flag_supported >/dev/null 2>&1 \
-           && loki_claude_flag_supported "--setting-sources"; then
-            _loki_claude_argv+=("--setting-sources" "user,project,local")
+           && type loki_setting_sources_args >/dev/null 2>&1; then
+            # #668: user source only (LOKI_PROJECT_SETTINGS=1 restores "user,project,local"; the emitter
+            # honours LOKI_SETTING_SOURCES=off only under that knob). The prompt below carries the
+            # repository's instruction files.
+            local _loki_ss_line
+            while IFS= read -r _loki_ss_line; do
+                _loki_claude_argv+=("$_loki_ss_line")
+            done < <(loki_setting_sources_args "user,project,local")
         fi
         if [ "${LOKI_HOST_GUARD:-0}" = "1" ]; then
             if [ -z "${LOKI_HOST_GUARD_SETTINGS_JSON:-}" ]; then
@@ -26022,6 +26043,13 @@ except Exception as exc:
                 # user's global default (often "full"). So when activation is not
                 # warranted we must NOT set the var at all (the bare branch),
                 # keeping the invocation byte-identical to pre-caveman behavior.
+                # #668: the project source is not loaded, so the repository's instruction files lead the prompt
+                # (not on a resumed session, which already holds them).
+                local _loki_prompt_arg="$prompt"
+                if [ "$_loki_did_resume" = "0" ] && type loki_prepend_instructions >/dev/null 2>&1 \
+                   && ! loki_is_supervised_simple_web; then
+                    loki_prepend_instructions _loki_prompt_arg "$PWD"
+                fi
                 local -a _loki_provider_pipe_status=()
                 local _loki_provider_stage_rc=125
                 local _loki_tee_stage_rc=125
@@ -26031,13 +26059,13 @@ except Exception as exc:
                 LOKI_DEADLINE_IDLE_TIMEOUT="${LOKI_PROVIDER_IDLE_TIMEOUT:-0}" \
                 _loki_with_deadline "${LOKI_PROVIDER_CALL_TIMEOUT:-0}" \
                 env "SHELL=$(_loki_claude_shell_value)" \
-                claude "${_loki_claude_argv[@]}" -p "$prompt" \
+                claude "${_loki_claude_argv[@]}" -p "$_loki_prompt_arg" \
             --output-format stream-json --verbose < /dev/null 2>&1
                 else
                 LOKI_DEADLINE_IDLE_TIMEOUT="${LOKI_PROVIDER_IDLE_TIMEOUT:-0}" \
                 _loki_with_deadline "${LOKI_PROVIDER_CALL_TIMEOUT:-0}" \
                 env "SHELL=$(_loki_claude_shell_value)" \
-                claude "${_loki_claude_argv[@]}" -p "$prompt" \
+                claude "${_loki_claude_argv[@]}" -p "$_loki_prompt_arg" \
             --output-format stream-json --verbose < /dev/null 2>&1
                 fi | \
             tee -a "$log_file" "$agent_log" "$iter_output" | \

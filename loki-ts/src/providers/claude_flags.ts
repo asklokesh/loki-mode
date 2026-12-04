@@ -421,7 +421,7 @@ export function reviewerModelForTier(opts: {
 // disables every tool (init event shows "tools":[]), so an allowlist is moot.
 export function leanReviewerFlags(opts: {
   tools?: string;
-  settingSources?: string; // "" loads no source (not repo, not user: permissions.allow, hooks, CLAUDE.md)
+  settingSources?: string; // "" loads no source (not repo, not user: permissions.allow, hooks, CLAUDE.md). Unset: the user source only (#668; LOKI_PROJECT_SETTINGS=1 restores "project"), so a caller that leaves it unset carries the repository's instruction files itself (projectGuidance)
   env?: Record<string, string | undefined>;
   flagSupported?: (flag: string) => boolean;
 } = {}): string[] {
@@ -432,7 +432,7 @@ export function leanReviewerFlags(opts: {
   if (env["LOKI_BARE_SUBCALLS"] !== "0" && (env["ANTHROPIC_API_KEY"] ?? "").trim() !== "" && ok("--bare")) {
     out.push("--bare");
   } else {
-    if (ok("--setting-sources")) out.push("--setting-sources", opts.settingSources ?? "project");
+    if (ok("--setting-sources")) out.push("--setting-sources", opts.settingSources ?? (env["LOKI_PROJECT_SETTINGS"] === "1" ? "project" : "user"));
     if (ok("--strict-mcp-config")) out.push("--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}');
     if (ok("--disable-slash-commands")) out.push("--disable-slash-commands");
   }

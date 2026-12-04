@@ -238,6 +238,107 @@ _loki_apikey_helper_configured() {
     return 1
 }
 
+# ---------- #668: the repository's Claude Code settings stay out of Loki's sessions ----------
+# A repository's .claude/settings.json can allow commands, add hooks and change tools. Every Loki claude session
+# that runs inside a repository loads the user source only; the repository's instruction files (CLAUDE.md,
+# .claude/CLAUDE.md, .claude/rules/*.md) reach the session as text at the front of the prompt, the way
+# loki-ts projectGuidance() carries them for an engine session. LOKI_PROJECT_SETTINGS=1 restores the old loading
+# (off by default, because loading is the unsafe side).
+# loki_user_source_only: 0 when the session should load the user source only. That needs a CLI that lists
+# --setting-sources and python3 (which reads the instruction files); either missing keeps the old argv.
+loki_user_source_only() {
+    [ "${LOKI_PROJECT_SETTINGS:-0}" = "1" ] && return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    loki_claude_flag_supported "--setting-sources"
+}
+
+# loki_setting_sources_args <old-value>: the one emitter for the pair, ONE ARGUMENT PER LINE. <old-value> is what
+# the site passed before #668 (empty: the site passed no pair). Nothing when the CLI lacks the flag.
+loki_setting_sources_args() {
+    local old="${1-}"
+    loki_claude_flag_supported "--setting-sources" || return 0
+    if loki_user_source_only; then
+        printf '%s\n' "--setting-sources" "user"
+    elif [ -n "$old" ] && { [ "${LOKI_PROJECT_SETTINGS:-0}" = "1" ] || [ "${LOKI_SETTING_SOURCES:-on}" != "off" ]; }; then
+        printf '%s\n' "--setting-sources" "$old"
+    fi
+    return 0
+}
+
+# loki_append_user_source <array-name> [old-value]: appends the pair to the named argv array (the name is always a
+# literal of the caller). Returns 0 when the user source only was appended, so the caller prepends the instruction
+# files; 1 when the site keeps its old argv (knob on, old CLI, no python3), where nothing is prepended.
+loki_append_user_source() {
+    local __arr="$1" __line
+    loki_user_source_only || { while IFS= read -r __line; do eval "$__arr+=(\"\$__line\")"; done < <(loki_setting_sources_args "${2-}"); return 1; }
+    while IFS= read -r __line; do eval "$__arr+=(\"\$__line\")"; done < <(loki_setting_sources_args "${2-}")
+    return 0
+}
+
+# loki_instruction_files_text <dir>: the repository's instruction files as one text block, byte for byte what
+# projectGuidance() (loki-ts/src/runner/providers.ts) returns: root files only, a symlink never read, 20000
+# characters a file and 40000 in all (cut and said so), the closing tag escaped. Empty when there are none.
+loki_instruction_files_text() {
+    local dir="${1:-.}"
+    python3 -I - "$dir" <<'PYEOF' 2>/dev/null
+import os, re, stat, sys
+LEAD = "Repository instruction files (from the repository you are working in; they state its conventions and commands. Follow them where they do not conflict with the task, the rules below or the finish line):"
+FILE_CAP, TOTAL_CAP = 20000, 40000
+cwd = sys.argv[1]
+parts = []
+left = TOTAL_CAP
+def real_dir(rel):
+    try:
+        return stat.S_ISDIR(os.lstat(os.path.join(cwd, rel)).st_mode)
+    except OSError:
+        return False
+def add(rel):
+    global left
+    if left <= 0:
+        return
+    try:
+        p = os.path.join(cwd, rel)
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            return
+        with open(p, "rb") as fh:
+            raw = fh.read().decode("utf-8", "replace")
+        cap = min(FILE_CAP, left)
+        text = re.sub(r"</repository-instructions", "</repository-instructions_", raw[:cap], flags=re.I)
+        if text.strip() == "":
+            return
+        cut = "\n[cut at %d characters]" % cap if len(raw) > cap else ""
+        parts.append('<repository-instructions file="%s">\n%s%s\n</repository-instructions>' % (rel, text, cut))
+        left -= len(text)
+    except OSError:
+        pass
+add("CLAUDE.md")
+if real_dir(".claude"):
+    add(".claude/CLAUDE.md")
+    if real_dir(".claude/rules"):
+        try:
+            for n in sorted(os.listdir(os.path.join(cwd, ".claude", "rules"))):
+                if re.fullmatch(r"[A-Za-z0-9._-]+\.md", n):
+                    add(".claude/rules/" + n)
+        except OSError:
+            pass
+if parts:
+    sys.stdout.buffer.write((LEAD + "\n" + "\n".join(parts) + "\n\n").encode("utf-8"))
+PYEOF
+}
+
+# loki_prepend_instructions <variable-name> <dir>: puts the instruction files in front of the prompt held in the
+# named variable, exactly when loki_user_source_only holds (so the same condition that drops the project source
+# gives the files back, and an old CLI that still loads them never gets them twice). The caller skips a resumed
+# session, which already holds them. No command substitution on the prompt: its trailing newlines stay.
+loki_prepend_instructions() {
+    local __var="$1" __dir="${2:-.}" __text
+    loki_user_source_only || return 0
+    __text="$(loki_instruction_files_text "$__dir"; printf x)"
+    __text="${__text%x}"
+    [ -n "$__text" ] || return 0
+    printf -v "$__var" '%s%s' "$__text" "${!__var}"
+}
+
 # ---------- S2: lean child-session flags + cost ledger ----------
 # loki_lean_child_flags <role> prints the lean flag set for a NON-MAIN child
 # `claude -p` session, ONE ARGUMENT PER LINE (never an empty line).
@@ -252,9 +353,13 @@ _loki_apikey_helper_configured() {
 # its value are dropped. LOKI_LEAN_CHILDREN=0 drops the lean flags but the walled
 # check_author still gets "--tools=" (its isolation does not depend on the toggle).
 # Main-session flags are not touched by this helper.
+# Second argument "user-source" (#668): the caller prepends the repository's instruction files itself
+# (loki_prepend_instructions), so the session loads the user source only instead of "project".
 loki_lean_child_flags() {
-    local role="${1:-}"
+    local role="${1:-}" user_source="${2:-}"
     if [ "${LOKI_LEAN_CHILDREN:-1}" = "0" ]; then
+        # #668: an opted-in caller (the second argument "user-source") still drops the project source.
+        [ "$user_source" = "user-source" ] && loki_setting_sources_args ""
         if [ "$role" = "check_author" ] && loki_claude_flag_supported "--tools"; then
             printf '%s\n' "--tools="
         fi
@@ -263,7 +368,9 @@ loki_lean_child_flags() {
     if loki_subcall_bare_enabled; then
         printf '%s\n' "--bare"
     else
-        if loki_claude_flag_supported "--setting-sources"; then
+        if [ "$user_source" = "user-source" ]; then
+            loki_setting_sources_args "project"
+        elif loki_claude_flag_supported "--setting-sources"; then
             printf '%s\n' "--setting-sources" "project"
         fi
         if loki_claude_flag_supported "--strict-mcp-config"; then
