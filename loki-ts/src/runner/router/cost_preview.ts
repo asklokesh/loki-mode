@@ -1,6 +1,12 @@
 // 11.3.0 T1: cost preview. The estimate is read from the existing per-repo, per-shape run history
 // (runner/router/history_store.ts); nothing here estimates from the task text or the repo's file
 // names (Engine Law L0). No usable history prints "NOT AVAILABLE (<reason>)", never a number.
+// RM9: a median is quoted only from finished runs that ran the same steps (the pipeline). The key is the engine's
+// own decision, never the task text: the road supervisor.ts runRoad decided once at start (runRoad reads the task
+// only inside the engine, as it always did) plus the sessions the configuration starts (the author, and the proof
+// writer when implement.ts takes the thin route). A row records the key as observed at seal from the run's own
+// session.started events. Under three matching rows the line says so and gives a range, never a median.
+// LOKI_COST_PIPELINE_KEY=0 restores the shape-only estimate.
 // Off with LOKI_COST_PREVIEW=0: no start-line text, no receipt block, no history append.
 import { repoKey } from "../../engine10/cache.ts";
 import { resolveModel } from "../../engine10/session.ts";
@@ -8,7 +14,11 @@ import { appendRunOutcome, readRunHistory, shapeKeyForRepo, WALL_KIND, type RunO
 import { readOriginUrl } from "../../util/engine_origin.ts";
 import { resolveRunProvider } from "../state.ts";
 import { REMOVED_PROVIDERS, VALID_PROVIDERS, unsupportedProviderMessage } from "../types.ts";
-import { PROVIDER_DEFAULT_MODEL } from "../../util/claude_model.ts";
+import { PROVIDER_DEFAULT_MODEL, roleModel } from "../../util/claude_model.ts";
+import { thinRoute } from "../../e10ext/context.ts";
+import { patchEnabled } from "../../features/patch_protocol.ts";
+import { proofRerunOn } from "../../engine10/proof_rerun.ts";
+import { routerActive } from "./unit_model.ts";
 import { presetExecutor, routerPreset } from "./flag.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,14 +27,44 @@ export const MIN_RUNS = 3;
 const WINDOW = 20;
 export const NOT_RECORDED = "NOT RECORDED";
 
-export interface Estimate { shape: string; runs: number; usd: [number, number]; usd_mid?: number; wall_s: [number, number] | null; wall_mid_s?: number | null } // wall_s null = no prior run carries a reconciled total (old history is ignored for time)
+export interface Estimate { shape: string; runs: number; pipeline?: string; usd: [number, number]; usd_mid?: number; wall_s: [number, number] | null; wall_mid_s?: number | null } // wall_s null = no prior run carries a reconciled total (old history is ignored for time)
 export interface Prior { usd: [number, number]; usd_mid: number; wall_s: [number, number]; wall_mid_s: number; tier: string; size_class: string }
-export type EstimateResult = { ok: true; est: Estimate } | { ok: false; reason: string; prior?: Prior };
+/** RM9: what the finished runs of a shape cost when fewer than MIN_RUNS of them ran this pipeline. thin = rows of this pipeline (matched 1 or 2); other = rows of the shape that ran other steps (matched 0). Neither carries a median. */
+export interface PipelineBand { pipeline: string; matched: number; runs: number; shape: string; usd: [number, number]; wall_s: [number, number] | null }
+export type EstimateResult = { ok: true; est: Estimate } | { ok: false; reason: string; prior?: Prior; thin?: PipelineBand; other?: PipelineBand };
 export type Env = Record<string, string | undefined>;
 
 export const previewOn = (env: Env): boolean => env["LOKI_COST_PREVIEW"] !== "0";
 
-export interface PriorOpts { model?: string; env?: Env }
+export interface PriorOpts { model?: string; env?: Env; pipeline?: string }
+
+/** RM9: LOKI_COST_PIPELINE_KEY=0 restores the shape-only estimate. */
+export const pipelineKeyOn = (env: Env): boolean => env["LOKI_COST_PIPELINE_KEY"] !== "0";
+
+/**
+ * RM9: the key of the run about to start, pure over the road and the configuration. "<road>: author" plus " + proof writer" exactly when
+ * implement.ts (the `thin` gate) starts the prove session: thinRoute (claude, an issue, no plan, not Haiku, LOKI_E10_THIN_WRAP) and no router
+ * and no patch call and the proof re-run on. A dev role pin is the model thinRoute sees and lifts the router (implement.ts `routed`).
+ * tests/min/outcome-metrics.sh compares this to the gate text in implement.ts for every switch combination.
+ */
+export function pipelineKey(road: string, provider: string, model: string | undefined, env: Env): string {
+  const devPin = roleModel("dev", env as NodeJS.ProcessEnv, provider), routed = routerActive(env) && !devPin;
+  const proofWriter = thinRoute(provider, road === "issue" ? "issue" : road, 1, null, devPin ?? model, env as NodeJS.ProcessEnv) && !routed && !patchEnabled(env as NodeJS.ProcessEnv) && proofRerunOn(env as NodeJS.ProcessEnv);
+  return `${road}: author${proofWriter ? " + proof writer" : ""}`;
+}
+
+/** RM9: the key a finished run actually ran, from its own session.started events (stage implement = author, stage prove = proof writer). undefined when the events are unreadable or show no author session: such a row never counts. */
+export function observedPipeline(road: string | undefined, eventsPath: string): string | undefined {
+  if (!road) return undefined;
+  let author = false, prover = false;
+  try {
+    for (const line of readFileSync(eventsPath, "utf8").split("\n")) {
+      if (!line.includes('"session.started"')) continue;
+      try { const e = JSON.parse(line) as { type?: unknown; stage?: unknown }; if (e.type === "session.started") { if (e.stage === "implement") author = true; else if (e.stage === "prove") prover = true; } } catch { /* not a JSON line */ }
+    }
+  } catch { return undefined; }
+  return author ? `${road}: author${prover ? " + proof writer" : ""}` : undefined;
+}
 
 // First-run prior, used only when a shape has no usable history. Keyed by the h2h config the run most resembles; the
 // class is never read from task wording. Every number is the nearest-rank p10 / p50 / p90 (sorted[round(p*(n-1))]) of
@@ -60,7 +100,10 @@ export function priorFor(model: string | undefined, env: Env = {}): Prior | null
 }
 
 export function estimateFor(repoDir: string, cacheRoot?: string, opts?: PriorOpts): EstimateResult {
-  return estimateFromHistory(shapeKeyForRepo(repoDir), repoKey(readOriginUrl(repoDir), repoDir), cacheRoot, opts);
+  const key = repoKey(readOriginUrl(repoDir), repoDir);
+  // A caller that does not know the road (loki estimate, the issues epic) is quoted for the pipeline this repository ran last, and the line names it.
+  const pipeline = opts?.pipeline ?? [...readRunHistory(key, cacheRoot)].reverse().find((r) => r.pipeline !== undefined)?.pipeline;
+  return estimateFromHistory(shapeKeyForRepo(repoDir), key, cacheRoot, { ...opts, ...(pipeline !== undefined ? { pipeline } : {}) });
 }
 
 export function estimateFromHistory(shape: string | null, key: string, cacheRoot?: string, opts?: PriorOpts): EstimateResult {
@@ -69,10 +112,20 @@ export function estimateFromHistory(shape: string | null, key: string, cacheRoot
     return prior ? { ok: false, reason, prior } : { ok: false, reason };
   };
   if (shape === null) return withPrior("no project shape recorded for this repo");
-  const runs = readRunHistory(key, cacheRoot).filter((r) => r.shape === shape && (r.verdict === "pass" || r.verdict === "not_proven")).slice(-WINDOW); // every finished run of the shape, not only the ones that went well
-  if (runs.length < MIN_RUNS) return withPrior(`${runs.length} finished run${runs.length === 1 ? "" : "s"} for shape ${shape}, need ${MIN_RUNS}`);
+  const finished = readRunHistory(key, cacheRoot).filter((r) => r.shape === shape && (r.verdict === "pass" || r.verdict === "not_proven")); // every finished run of the shape, not only the ones that went well
+  const keyed = pipelineKeyOn(opts?.env ?? {}), pipeline = opts?.pipeline;
+  const runs = (keyed ? finished.filter((r) => pipeline !== undefined && r.pipeline === pipeline) : finished).slice(-WINDOW); // RM9: only rows that ran the same steps count; a row without the field never does
+  if (runs.length < MIN_RUNS) {
+    if (keyed && finished.length > 0) { // RM9: rows exist, but too few ran this pipeline: say what is known, never the benchmark prior
+      const band = (rs: RunOutcome[], matched: number): PipelineBand => { const w = rs.filter((r) => r.wallKind === WALL_KIND).map((r) => r.wallS), u = rs.map((r) => r.usd); return { pipeline: pipeline ?? "unknown", matched, runs: rs.length, shape, usd: [Math.min(...u), Math.max(...u)], wall_s: w.length > 0 ? [Math.min(...w), Math.max(...w)] : null }; };
+      return runs.length > 0
+        ? { ok: false, reason: `${runs.length} of ${MIN_RUNS} finished runs of this pipeline`, thin: band(runs, runs.length) }
+        : { ok: false, reason: `0 of ${MIN_RUNS} finished runs of this pipeline`, other: band(finished.slice(-WINDOW), 0) };
+    }
+    return withPrior(`${runs.length} finished run${runs.length === 1 ? "" : "s"} for shape ${shape}, need ${MIN_RUNS}`);
+  }
   const usd = runs.map((r) => r.usd), wall = runs.filter((r) => r.wallKind === WALL_KIND).map((r) => r.wallS);
-  return { ok: true, est: { shape, runs: runs.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length > 0 ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length > 0 ? median(wall) : null } };
+  return { ok: true, est: { shape, runs: runs.length, ...(keyed && pipeline !== undefined ? { pipeline } : {}), usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length > 0 ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length > 0 ? median(wall) : null } };
 }
 
 const median = (v: number[]): number => { const a = [...v].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };
@@ -81,21 +134,27 @@ const minOf = (s: number): number => Math.max(1, Math.round(s / 60));
 const timeClause = (mid: number, lo: number, hi: number): string => `about ${minOf(mid)} min (range ${minOf(lo)}-${minOf(hi)} min)`;
 
 export function startText(r: EstimateResult, capUsd = 0): string {
-  const base = startBase(r), high = r.ok ? r.est.usd[1] : r.prior?.usd[1];
+  const base = startBase(r), high = r.ok ? r.est.usd[1] : r.thin ? r.thin.usd[1] : r.other ? undefined : r.prior?.usd[1]; // RM9: a range warns only when it comes from matching rows
   return capUsd > 0 && high !== undefined && high > capUsd ? `${base}; WARNING estimate high $${high.toFixed(2)} exceeds cap $${capUsd.toFixed(2)}` : base;
 }
 
+const bandTime = (b: PipelineBand): string => (b.wall_s ? `${minOf(b.wall_s[0])}-${minOf(b.wall_s[1])} min` : "time NOT RECORDED");
+
 function startBase(r: EstimateResult): string {
+  if (!r.ok && r.thin) { const b = r.thin; return `estimate: no median yet, ${b.matched} of ${MIN_RUNS} finished runs of this pipeline (${b.pipeline}): ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
+  if (!r.ok && r.other) { const b = r.other; return `estimate: NOT AVAILABLE for this pipeline (${b.pipeline}): 0 of ${MIN_RUNS} finished runs; ${b.runs} earlier run${b.runs === 1 ? "" : "s"} of shape ${b.shape} ran other steps and cost ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
   if (!r.ok && r.prior) { const p = r.prior; return `estimate: about ${fmtUsd(p.usd_mid)} (range ${fmtUsd(p.usd[0])}-${fmtUsd(p.usd[1])}), ${timeClause(p.wall_mid_s, p.wall_s[0], p.wall_s[1])}, first run in this repo (benchmark prior, ${p.tier})`; }
   if (!r.ok) return `estimate: NOT AVAILABLE (${r.reason})`;
   const { est: e } = r, mid = e.usd_mid ?? (e.usd[0] + e.usd[1]) / 2;
   const time = e.wall_s ? timeClause(e.wall_mid_s ?? (e.wall_s[0] + e.wall_s[1]) / 2, e.wall_s[0], e.wall_s[1]) : "time NOT RECORDED";
-  return `estimate: about ${fmtUsd(mid)} (range ${fmtUsd(e.usd[0])}-${fmtUsd(e.usd[1])}), ${time}, from ${e.runs} finished runs of shape ${e.shape}`;
+  return `estimate: about ${fmtUsd(mid)} (range ${fmtUsd(e.usd[0])}-${fmtUsd(e.usd[1])}), ${time}, from ${e.runs} finished runs of ${e.pipeline !== undefined ? `this pipeline (${e.pipeline}) and ` : ""}shape ${e.shape}`;
 }
 
 /** The estimate as carried from the supervisor to the sealing worker, or null when the preview is off. */
-export function encodeEstimate(env: Env, repoDir: string, cacheRoot?: string, model?: string): string | null {
-  return previewOn(env) ? JSON.stringify(estimateFor(repoDir, cacheRoot, { model, env })) : null;
+export function encodeEstimate(env: Env, repoDir: string, cacheRoot?: string, model?: string, run?: { road: string; provider: string }): string | null {
+  if (!previewOn(env)) return null;
+  const pipeline = run ? pipelineKey(run.road, run.provider, model, env) : undefined; // RM9: the road travels with the estimate so seal can record the row's key
+  return JSON.stringify({ ...estimateFor(repoDir, cacheRoot, { model, env, ...(pipeline !== undefined ? { pipeline } : {}) }), ...(run ? { road: run.road } : {}) });
 }
 
 /** Receipt block: estimate (as printed at start) against actual. Missing actuals are NOT RECORDED, never 0. */
@@ -103,10 +162,11 @@ export function receiptBlock(env: Env, usd: number | null, unmetered: boolean, w
   if (!previewOn(env)) return {};
   let r: EstimateResult = { ok: false, reason: "no estimate carried from the run start" };
   try { const raw = env["LOKI_E10_COST_ESTIMATE"]; if (raw) r = JSON.parse(raw) as EstimateResult; } catch { /* keep the NOT AVAILABLE default */ }
-  const source = r.ok === true ? "history" : r.prior ? "rough_prior" : null;
+  const band = r.ok === true ? null : r.thin ?? r.other ?? null;
+  const source = r.ok === true ? "history" : r.thin ? "history_thin" : r.other ? "history_other_pipeline" : r.prior ? "rough_prior" : null;
   return { cost_preview: {
     ...(source ? { estimate_source: source } : {}),
-    estimate: !r.ok && r.prior ? { usd_low: r.prior.usd[0], usd_high: r.prior.usd[1], usd_mid: r.prior.usd_mid, wall_low_s: r.prior.wall_s[0], wall_high_s: r.prior.wall_s[1], wall_mid_s: r.prior.wall_mid_s, tier: r.prior.tier, size_class: r.prior.size_class } : r.ok === true ? { usd_low: r.est.usd[0], usd_high: r.est.usd[1], ...(r.est.usd_mid !== undefined ? { usd_mid: r.est.usd_mid } : {}), ...(r.est.wall_mid_s != null ? { wall_mid_s: r.est.wall_mid_s } : {}), wall_low_s: r.est.wall_s?.[0] ?? NOT_RECORDED, wall_high_s: r.est.wall_s?.[1] ?? NOT_RECORDED, prior_runs: r.est.runs, shape: r.est.shape } : `NOT AVAILABLE (${r.reason ?? "unreadable estimate"})`,
+    estimate: band ? { usd_low: band.usd[0], usd_high: band.usd[1], wall_low_s: band.wall_s?.[0] ?? NOT_RECORDED, wall_high_s: band.wall_s?.[1] ?? NOT_RECORDED, pipeline: band.pipeline, matched_runs: band.matched, shape: band.shape } : !r.ok && r.prior ? { usd_low: r.prior.usd[0], usd_high: r.prior.usd[1], usd_mid: r.prior.usd_mid, wall_low_s: r.prior.wall_s[0], wall_high_s: r.prior.wall_s[1], wall_mid_s: r.prior.wall_mid_s, tier: r.prior.tier, size_class: r.prior.size_class } : r.ok === true ? { usd_low: r.est.usd[0], usd_high: r.est.usd[1], ...(r.est.usd_mid !== undefined ? { usd_mid: r.est.usd_mid } : {}), ...(r.est.wall_mid_s != null ? { wall_mid_s: r.est.wall_mid_s } : {}), wall_low_s: r.est.wall_s?.[0] ?? NOT_RECORDED, wall_high_s: r.est.wall_s?.[1] ?? NOT_RECORDED, prior_runs: r.est.runs, shape: r.est.shape, ...(r.est.pipeline !== undefined ? { pipeline: r.est.pipeline } : {}) } : `NOT AVAILABLE (${r.reason ?? "unreadable estimate"})`,
     actual: { usd: usd === null || unmetered ? NOT_RECORDED : usd, wall_s: wallS === null || wallS <= 0 ? NOT_RECORDED : wallS },
   } };
 }
@@ -130,20 +190,30 @@ export function ranModel(implement: Record<string, unknown> | undefined, runMode
   return typeof m === "string" && m.length > 0 ? m : runModel;
 }
 
+/** RM9: the steps the run ran (the road carried from start in the estimate, the sessions seen in the run's own events) and its id, written onto the history row. No key is set when either is unknown. */
+export function stampRun(row: RunOutcome, env: Env, ident: { runDir: string; runId: string }): RunOutcome {
+  let road: unknown; try { road = (JSON.parse(env["LOKI_E10_COST_ESTIMATE"] ?? "null") as { road?: unknown } | null)?.road; } catch { /* no carried estimate: no key */ }
+  const pipeline = observedPipeline(typeof road === "string" ? road : undefined, join(ident.runDir, "events.jsonl"));
+  if (pipeline !== undefined) row.pipeline = pipeline;
+  row.run = ident.runId;
+  return row;
+}
+
 /** Feed the history this estimator and the router read: a VERIFIED pass or a FAILED code-owned loss, with measured cost only. */
-export function recordRun(env: Env, repoDir: string, model: string, verdict: string, usd: number | null, unmetered: boolean, wallS: number | null, cacheRoot?: string): boolean {
+export function recordRun(env: Env, repoDir: string, model: string, verdict: string, usd: number | null, unmetered: boolean, wallS: number | null, cacheRoot?: string, ident?: { runDir: string; runId: string }): boolean {
   if (!previewOn(env) || usd === null || unmetered || wallS === null || wallS <= 0) return false; // wallS null = the receipt time block did not reconcile: no history row
   const shape = shapeKeyForRepo(repoDir);
   if (shape === null) return false;
   const row = outcomeFor(shape, model, verdict, usd, wallS);
+  if (row !== null && ident) stampRun(row, env, ident);
   return row !== null && appendRunOutcome(repoKey(readOriginUrl(repoDir), repoDir), row, cacheRoot);
 }
 
-export interface QuoteAccuracy { n: number; within_range: number; median_abs_pct_error: number | null; by_source: { history: number; rough_prior: number } }
+export interface QuoteAccuracy { n: number; within_range: number; median_abs_pct_error: number | null; by_source: { history: number; rough_prior: number; history_thin: number; history_other_pipeline: number } }
 
 /** How accurate the start quote was over the newest `last` sealed runs (receipt.json cost_preview). Receipts with no numeric estimate or no metered actual are skipped, never counted as 0. Capped runs have no receipt and are not covered. */
 export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
-  const res: QuoteAccuracy = { n: 0, within_range: 0, median_abs_pct_error: null, by_source: { history: 0, rough_prior: 0 } };
+  const res: QuoteAccuracy = { n: 0, within_range: 0, median_abs_pct_error: null, by_source: { history: 0, rough_prior: 0, history_thin: 0, history_other_pipeline: 0 } };
   let ids: string[];
   try { ids = readdirSync(runsDir).sort().slice(-last); } catch { return res; }
   const errs: number[] = [];
@@ -156,8 +226,9 @@ export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
     if (typeof lo !== "number" || typeof hi !== "number" || typeof actual !== "number" || !(actual > 0)) continue;
     res.n++;
     if (lo <= actual && actual <= hi) res.within_range++;
-    errs.push(Math.abs(actual - (mid ?? (lo + hi) / 2)) / actual);
-    if (cp?.["estimate_source"] === "history") res.by_source.history++; else if (cp?.["estimate_source"] === "rough_prior") res.by_source.rough_prior++;
+    const src = cp?.["estimate_source"];
+    if (src !== "history_thin" && src !== "history_other_pipeline") errs.push(Math.abs(actual - (mid ?? (lo + hi) / 2)) / actual); // RM9: a range with no median has no median error
+    if (src === "history" || src === "rough_prior" || src === "history_thin" || src === "history_other_pipeline") res.by_source[src]++;
   }
   if (errs.length > 0) res.median_abs_pct_error = median(errs);
   return res;
@@ -214,7 +285,9 @@ Usage: loki estimate [--model M] [--provider P] [--json]
 
 Prints the same quote "loki start" prints before a run: "about $X (range $lo-$hi),
 about N min (range a-b min)" from this repo's finished runs (verified or not proven) of the same project
-shape. With fewer than ${MIN_RUNS} such runs it prints the benchmark prior for the model
+shape that ran the same steps (the pipeline, named in the line). With one or two such runs it prints "no median yet"
+and their range; when only runs of other steps exist it prints NOT AVAILABLE for this pipeline with what those cost.
+LOKI_COST_PIPELINE_KEY=0 goes back to counting every run of the shape. With no finished run of the shape it prints the benchmark prior for the model
 (measured p10 / p50 / p90 of citable runs in benchmarks/h2h/results, files listed in
 PRIOR_SOURCES in runner/router/cost_preview.ts), or NOT AVAILABLE (reason) when the
 model has no benchmark row (for example an opencode model). LOKI_ROUTER=auto and

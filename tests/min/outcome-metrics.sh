@@ -378,13 +378,13 @@ const hi = await import(`${SRC}/runner/router/history.ts`);
 const { LiveLine } = await import(`${SRC}/e10ext/liveline.ts`);
 const out: Record<string, unknown> = {};
 const shape = "ts-lib", W = cp.WALL_KIND;
-const row = (verdict: string, usd: number, executor = "sonnet", owner: string | null = null) => ({ shape, executor, verdict, owner, escalated: false, usd, wallS: 100, wallKind: W });
+const row = (verdict: string, usd: number, executor = "sonnet", owner: string | null = null) => ({ shape, executor, verdict, owner, escalated: false, usd, wallS: 100, wallKind: W, pipeline: "P" });
 const pass = [0.16, 0.25, 0.31, 0.40, 0.47, 0.55, 0.62, 0.70, 0.78, 0.86].map((u) => row("pass", u));
 const np = [row("not_proven", 4.65), row("not_proven", 5.42)];
 for (const r of pass) hi.appendRunOutcome("k-pass", r, cache);
 for (const r of [...pass, ...np]) hi.appendRunOutcome("k-all", r, cache);
-out.pass_only = cp.startText(cp.estimateFromHistory(shape, "k-pass", cache, { env: {} }));
-out.all = cp.startText(cp.estimateFromHistory(shape, "k-all", cache, { env: {} }));
+out.pass_only = cp.startText(cp.estimateFromHistory(shape, "k-pass", cache, { env: {}, pipeline: "P" }));
+out.all = cp.startText(cp.estimateFromHistory(shape, "k-all", cache, { env: {}, pipeline: "P" }));
 out.need = cp.startText(cp.estimateFromHistory(shape, "k-none", cache, { env: { LOKI_COST_PRIOR: "0" } }));
 const partial = cp.outcomeFor(shape, "claude-sonnet-4", "PARTIAL", 5.42, 1972);
 out.partial = partial === null ? null : { verdict: partial.verdict, owner: partial.owner, escalated: partial.escalated, usd: partial.usd, wallS: partial.wallS, wallKind: partial.wallKind };
@@ -419,8 +419,8 @@ console.log(JSON.stringify(out));
 TS
 rs="$(cd "$ROOT/loki-ts" && bun "$RSJS" "$ROOT/loki-ts/src" "$T/rs-cache" 2>&1)"
 rsj() { printf '%s' "$rs" | jq -r "$1" 2>/dev/null; }
-rsj .pass_only | grep -qF 'estimate: about $0.51 (range $0.16-$0.86), ' && rsj .pass_only | grep -qF ', from 10 finished runs of shape ts-lib'  && ok "quote with ten verified runs: numbers unchanged, now worded 'finished runs'" || bad "pass-only quote: $rs"
-rsj .all | grep -q 'from 12 finished runs of shape ts-lib' && [ "$(rsj .all | grep -c 'range \$0.16-\$5.42)')" = "1" ] && ok "two not_proven runs (\$4.65, \$5.42) are counted: 12 finished runs, upper bound \$5.42" || bad "quote with not_proven rows: $rs"
+rsj .pass_only | grep -qF 'estimate: about $0.51 (range $0.16-$0.86), ' && rsj .pass_only | grep -qF ', from 10 finished runs of this pipeline (P) and shape ts-lib'  && ok "quote with ten verified runs: numbers unchanged, now worded 'finished runs'" || bad "pass-only quote: $rs"
+rsj .all | grep -q 'from 12 finished runs of this pipeline (P) and shape ts-lib' && [ "$(rsj .all | grep -c 'range \$0.16-\$5.42)')" = "1" ] && ok "two not_proven runs (\$4.65, \$5.42) are counted: 12 finished runs, upper bound \$5.42" || bad "quote with not_proven rows: $rs"
 rsj .need | grep -q '0 finished runs for shape ts-lib, need 3' && ok "too-few-runs reason says finished runs" || bad "need wording: $rs"
 [ "$(rsj '.partial|[.verdict,.owner,.escalated,.usd,.wallS,.wallKind]|@json')" = '["not_proven",null,false,5.42,1972,"total-v1"]' ] && [ "$(rsj .spec_conflict)" = "null" ] && [ "$(rsj .already)" = "null" ] && ok "outcomeFor: PARTIAL is a not_proven row; SPEC_CONFLICT and ALREADY_SATISFIED write none" || bad "outcomeFor: $rs"
 [ "$(rsj .router_same)" = "true" ] && [ "$(rsj .loss_same)" = "true" ] && [ "$(rsj .floor)" = "sonnet,sonnet" ] && ok "not_proven rows leave routeScore, isCodeLoss and haikuFloorExecutor unchanged" || bad "router with not_proven rows: $rs"
@@ -458,8 +458,8 @@ let threw = false, skipRows: unknown[] = [];
 try { skipRows = cp.rowsFromReceipts(skipDir); } catch { threw = true; }
 out.skip_rows = skipRows.length; out.skip_threw = threw; out.missing_dir = cp.rowsFromReceipts(join(base, "nope")).length;
 const cache = join(base, "cache");
-for (const u of [0.16, 0.25, 0.31, 0.40, 0.47, 0.55, 0.62, 0.70, 0.78, 0.86]) hist.appendRunOutcome("k-ten", { shape: "ts-lib", executor: "sonnet", verdict: "pass", owner: null, escalated: false, usd: u, wallS: 100, wallKind: hist.WALL_KIND }, cache);
-out.start = cp.startText(cp.estimateFromHistory("ts-lib", "k-ten", cache, { env: {} }));
+for (const u of [0.16, 0.25, 0.31, 0.40, 0.47, 0.55, 0.62, 0.70, 0.78, 0.86]) hist.appendRunOutcome("k-ten", { shape: "ts-lib", executor: "sonnet", verdict: "pass", owner: null, escalated: false, usd: u, wallS: 100, wallKind: hist.WALL_KIND, pipeline: "P" }, cache);
+out.start = cp.startText(cp.estimateFromHistory("ts-lib", "k-ten", cache, { env: {}, pipeline: "P" }));
 const line = (env: Record<string, string>, json: boolean, printed: boolean, type: unknown, size: unknown) => cp.sizedQuoteLine(env, json, printed, type, size, runs);
 out.off = line({ LOKI_COST_PREVIEW: "0" }, false, false, "variant", "large");
 out.nosize = line({}, false, false, "variant", undefined);
@@ -475,7 +475,104 @@ qsj() { printf '%s' "$QS" | jq -r "$1" 2>/dev/null; }
 [ "$(qsj .small)" = 'sized small: no estimate yet (0 finished small runs here); the largest finished run in this repository cost $7.22 and took 42 min' ] && ok "sizedText: a size with no finished run says so and names the largest finished run" || bad "sizedText small: $QS"
 [ "$(qsj .none)" = "" ] && ok "sizedText: no finished run on record prints nothing" || bad "sizedText none: $QS"
 [ "$(qsj '[.skip_rows,.skip_threw,.missing_dir]|@json')" = "[0,false,0]" ] && ok "rowsFromReceipts: FAILED, no receipt, NOT RECORDED cost and zero time are skipped; a missing dir reads empty; no throw" || bad "rowsFromReceipts skips: $QS"
-[ "$(qsj .start)" = 'estimate: about $0.51 (range $0.16-$0.86), about 2 min (range 2-2 min), from 10 finished runs of shape ts-lib' ] && ok "start line on ten pass rows is byte-identical to the released text" || bad "start line: $QS"
+[ "$(qsj .start)" = 'estimate: about $0.51 (range $0.16-$0.86), about 2 min (range 2-2 min), from 10 finished runs of this pipeline (P) and shape ts-lib' ] && ok "start line on ten pass rows: the released numbers, now naming the pipeline" || bad "start line: $QS"
 [ "$(qsj '[.off,.nosize,.json,.again,.other]|@json')" = '["","","","",""]' ] && [ "$(qsj .on)" = "$(qsj .large)" ] && ok "sizedQuoteLine: nothing with the preview off, no size, --json, a repeat or another event; the sized line otherwise" || bad "sizedQuoteLine: $QS"
+
+# RM9 begin
+# The start estimate quotes a median only from finished runs that ran the same steps (the pipeline), so a run that ran fewer steps
+# cannot set the quote for one that runs more (FireLater#101: about $0.82, 6 min quoted, $10.41 and 60 min spent). Cells: (1) six rows
+# without the field plus a new run print the NOT AVAILABLE line with the range and never the prior; (2) one and two matching rows print
+# "no median yet" with the range of the matching rows only; (3) three print the median from matching rows only (a cheap row of another
+# pipeline does not move it); (4) the receipt block carries history_thin and history_other_pipeline, with no usd_mid; (5) quoteAccuracy
+# counts them for within-range and leaves them out of the median error; (6) pipelineKey equals the implement gate per switch combination
+# and the gate text in implement.ts is unchanged; (7) observedPipeline and stampRun read the run's own session.started events, and a row
+# that cannot be read gets no key; (8) LOKI_COST_PIPELINE_KEY=0 prints today's shape-only line; (9) a row with a bad pipeline is dropped.
+# Planted defects: (a) estimateFromHistory drops the pipeline filter; (b) the under-three case falls to the prior.
+RM9JS="$T/rm9.ts"
+cat > "$RM9JS" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const SRC = process.argv[2]!, base = process.argv[3]!;
+const cp = await import(`${SRC}/runner/router/cost_preview.ts`);
+const hi = await import(`${SRC}/runner/router/history.ts`);
+const { PROVIDER_DEFAULT_MODEL } = await import(`${SRC}/util/claude_model.ts`);
+const out: Record<string, unknown> = {}, cache = join(base, "cache"), W = hi.WALL_KIND, shape = "multi-root:vitest";
+const K = "issue: author + proof writer", OTHER = "issue: author";
+const row = (usd: number, wallS: number, pipeline?: string, verdict = "pass") => ({ shape, executor: "sonnet", verdict, owner: null, escalated: false, usd, wallS, wallKind: W, ...(pipeline ? { pipeline, run: "r" } : {}) });
+const put = (k: string, rows: unknown[]) => { for (const r of rows) hi.appendRunOutcome(k, r, cache); };
+const opts = { model: PROVIDER_DEFAULT_MODEL, env: {}, pipeline: K };
+const old6 = [0.24, 0.5, 0.82, 0.9, 1.2, 2.56].map((u, i) => row(u, i === 0 ? 180 : i === 5 ? 59940 : 400));
+put("k1", old6);
+out.na = cp.startText(cp.estimateFromHistory(shape, "k1", cache, opts));
+out.na_cap = cp.startText(cp.estimateFromHistory(shape, "k1", cache, opts), 1);
+put("k2", [...old6, row(10.41, 3584, K)]);
+out.one = cp.startText(cp.estimateFromHistory(shape, "k2", cache, opts));
+out.one_cap = cp.startText(cp.estimateFromHistory(shape, "k2", cache, opts), 5);
+put("k3", [...old6, row(10.41, 3584, K), row(8, 3000, K)]);
+out.two = cp.startText(cp.estimateFromHistory(shape, "k3", cache, opts));
+const three = [row(10.41, 3584, K), row(8, 3000, K), row(9, 3300, K)];
+put("k4", [...old6, ...three]); put("k5", [...old6, row(0.1, 30, OTHER), ...three]);
+out.three = cp.startText(cp.estimateFromHistory(shape, "k4", cache, opts));
+out.three_cheap_other = cp.startText(cp.estimateFromHistory(shape, "k5", cache, opts));
+put("k6", []);
+out.none = cp.startText(cp.estimateFromHistory(shape, "k6", cache, opts));
+out.knob_off = cp.startText(cp.estimateFromHistory(shape, "k1", cache, { ...opts, env: { LOKI_COST_PIPELINE_KEY: "0" } }));
+out.knob_off_ok = JSON.stringify(cp.estimateFromHistory(shape, "k1", cache, { ...opts, env: { LOKI_COST_PIPELINE_KEY: "0" } }).est?.runs);
+// receipt block
+const carried = (key: string) => JSON.stringify(cp.estimateFromHistory(shape, key, cache, opts));
+const blk = (key: string) => cp.receiptBlock({ LOKI_E10_COST_ESTIMATE: carried(key) }, 10.41, false, 3584).cost_preview;
+const b1 = blk("k1"), b2 = blk("k2"), b4 = blk("k4");
+out.rb = { other: [b1.estimate_source, b1.estimate.pipeline, b1.estimate.matched_runs, b1.estimate.usd_low, b1.estimate.usd_high, "usd_mid" in b1.estimate], thin: [b2.estimate_source, b2.estimate.pipeline, b2.estimate.matched_runs, b2.estimate.usd_low, b2.estimate.usd_high, "usd_mid" in b2.estimate], hist: [b4.estimate_source, b4.estimate.pipeline, b4.estimate.prior_runs, "usd_mid" in b4.estimate] };
+// quoteAccuracy
+const runs = join(base, "runs"); mkdirSync(runs, { recursive: true });
+const mk = (id: string, source: string, est: Record<string, unknown>, usd: number) => { const d = join(runs, id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "receipt.json"), JSON.stringify({ cost_preview: { estimate_source: source, estimate: est, actual: { usd, wall_s: 10 } } })); };
+mk("q1", "history_thin", { usd_low: 8, usd_high: 11, matched_runs: 1 }, 10);
+mk("q2", "history_other_pipeline", { usd_low: 0.24, usd_high: 2.56, matched_runs: 0 }, 10);
+mk("q3", "history", { usd_low: 1, usd_high: 3, usd_mid: 2 }, 4);
+const qa = cp.quoteAccuracy(runs);
+out.qa = [qa.n, qa.within_range, Math.round((qa.median_abs_pct_error ?? -1) * 1000), qa.by_source.history, qa.by_source.history_thin, qa.by_source.history_other_pipeline];
+// key function per switch combination (the implement gate: thinRoute && !routed && !patchOn && proofRerunOn; the router is not active in an empty env)
+const keyOf = (road: string, provider: string, model: string | undefined, env: Record<string, string>) => cp.pipelineKey(road, provider, model, env);
+const combos: [string, string, string | undefined, Record<string, string>][] = [
+  ["issue", "claude", "sonnet", {}], ["issue", "claude", "claude-opus-4", {}], ["issue", "claude", "haiku", {}], ["issue", "opencode", "x/y", {}], ["text", "claude", "sonnet", {}], ["work", "claude", "sonnet", {}],
+  ["issue", "claude", "sonnet", { LOKI_E10_THIN_WRAP: "0" }], ["issue", "claude", "sonnet", { LOKI_E10_PROOF_RERUN: "0" }], ["issue", "claude", "sonnet", { LOKI_E10_PATCH: "1" }], ["issue", "claude", "sonnet", { LOKI_ROUTER: "auto" }], ["issue", "claude", "sonnet", { LOKI_E10_PROVE_BY_RUNNING: "0" }],
+];
+out.keys = combos.map(([r, p, m, e]) => keyOf(r, p, m, e));
+// observed from events + stampRun
+const ev = (stages: string[]) => stages.map((s) => JSON.stringify({ v: 1, seq: 0, type: "session.started", stage: s, data: { session_id: `x-${s}` } })).join("\n") + "\n";
+const mkRun = (name: string, text: string | null) => { const d = join(base, name); mkdirSync(d, { recursive: true }); if (text !== null) writeFileSync(join(d, "events.jsonl"), text); return d; };
+const dFull = mkRun("full", ev(["intake", "implement", "prove", "implement"])), dAuth = mkRun("auth", ev(["implement", "implement"])), dNone = mkRun("none", null), dNoAuthor = mkRun("noauth", ev(["prove"]));
+const stamp = (dir: string, road: unknown) => cp.stampRun(row(1, 10), road === undefined ? {} : { LOKI_E10_COST_ESTIMATE: JSON.stringify({ ok: false, reason: "x", road }) }, { runDir: dir, runId: "run-9" });
+const sFull = stamp(dFull, "issue"), sAuth = stamp(dAuth, "issue"), sNone = stamp(dNone, "issue"), sNoRoad = stamp(dFull, undefined), sNoAuthor = stamp(dNoAuthor, "issue");
+out.stamp = [sFull.pipeline, sFull.run, sAuth.pipeline, sNone.pipeline ?? null, sNone.run, sNoRoad.pipeline ?? null, sNoAuthor.pipeline ?? null];
+// round trip: the field survives the store, a non-string pipeline drops the row
+hi.appendRunOutcome("k7", sFull, cache);
+hi.appendRunOutcome("k7", { ...row(1, 10), pipeline: 7 }, cache);
+const back = hi.readRunHistory("k7", cache);
+out.store = [back.length, back[0]?.pipeline, back[0]?.run];
+console.log(JSON.stringify(out));
+TS
+RM9="$(cd "$ROOT/loki-ts" && bun "$RM9JS" "$ROOT/loki-ts/src" "$T/rm9" 2>&1)"
+rm9j() { printf '%s' "$RM9" | jq -r "$1" 2>/dev/null; }
+KEY='issue: author + proof writer'
+[ "$(rm9j .na)" = "estimate: NOT AVAILABLE for this pipeline ($KEY): 0 of 3 finished runs; 6 earlier runs of shape multi-root:vitest ran other steps and cost \$0.24-\$2.56, 3-999 min" ] && ok "RM9: six old rows and a new run print NOT AVAILABLE for this pipeline with the range, not the benchmark prior" || bad "RM9 NOT AVAILABLE line: $RM9"
+rm9j .na | grep -q 'benchmark prior\|about \$' && bad "RM9: the NOT AVAILABLE line fell to a number or the prior: $RM9" || ok "RM9: the NOT AVAILABLE line carries no 'about \$' and no benchmark prior"
+[ "$(rm9j .na_cap | grep -c WARNING)" = "0" ] && ok "RM9: no cap warning from rows that ran other steps" || bad "RM9 cap on other rows: $RM9"
+[ "$(rm9j .one)" = "estimate: no median yet, 1 of 3 finished runs of this pipeline ($KEY): \$10.41-\$10.41, 60-60 min" ] && ok "RM9: one matching run prints 'no median yet, 1 of 3' with its own range" || bad "RM9 one matching: $RM9"
+[ "$(rm9j .two)" = "estimate: no median yet, 2 of 3 finished runs of this pipeline ($KEY): \$8.00-\$10.41, 50-60 min" ] && ok "RM9: two matching runs print 'no median yet, 2 of 3' from the matching rows only" || bad "RM9 two matching: $RM9"
+rm9j .one_cap | grep -q 'WARNING estimate high \$10.41 exceeds cap \$5.00' && ok "RM9: the cap warning uses the range of matching rows" || bad "RM9 cap on thin: $RM9"
+[ "$(rm9j .three)" = "estimate: about \$9.00 (range \$8.00-\$10.41), about 55 min (range 50-60 min), from 3 finished runs of this pipeline ($KEY) and shape multi-root:vitest" ] && ok "RM9: three matching runs print the median from matching rows, naming the pipeline" || bad "RM9 three matching: $RM9"
+[ "$(rm9j .three_cheap_other)" = "$(rm9j .three)" ] && ok "RM9: a cheap row of another pipeline does not move the median" || bad "RM9 cheap other row moved the quote: $RM9"
+rm9j .none | grep -q 'first run in this repo (benchmark prior, loki-default)$' && ok "RM9: no rows at all keeps the benchmark prior line" || bad "RM9 no rows: $RM9"
+rm9j .knob_off | grep -q '^estimate: about \$0.86 (range \$0.24-\$2.56), .*, from 6 finished runs of shape multi-root:vitest$' && ok "RM9: LOKI_COST_PIPELINE_KEY=0 prints today's shape-only line" || bad "RM9 knob off: $RM9"
+[ "$(rm9j '.rb.other|@json')" = '["history_other_pipeline","issue: author + proof writer",0,0.24,2.56,false]' ] && [ "$(rm9j '.rb.thin|@json')" = '["history_thin","issue: author + proof writer",1,10.41,10.41,false]' ] && [ "$(rm9j '.rb.hist|@json')" = '["history","issue: author + proof writer",3,true]' ] && ok "RM9: the receipt block carries history_thin and history_other_pipeline with pipeline, matched_runs, the range and no usd_mid" || bad "RM9 receipt block: $RM9"
+[ "$(rm9j '.qa|@json')" = '[3,1,500,1,1,1]' ] && ok "RM9: quoteAccuracy counts thin and other-pipeline quotes for within-range and keeps them out of the median error" || bad "RM9 quoteAccuracy: $RM9"
+EXPECT_KEYS='["issue: author + proof writer","issue: author + proof writer","issue: author","issue: author","text: author","work: author","issue: author","issue: author","issue: author","issue: author","issue: author"]'
+[ "$(rm9j '.keys|@json')" = "$EXPECT_KEYS" ] && ok "RM9: pipelineKey adds the proof writer exactly when the implement gate starts it (11 switch combinations)" || bad "RM9 pipelineKey per combination: $RM9"
+IMPL="$ROOT/loki-ts/src/engine10/stages/implement.ts"
+grep -qF 'const thin = thinRoute(ctx.provider, prior.intake?.source, issueAcceptanceOf(prior.intake).length, plan, implModel ?? ctx.model) && !routed && !patchOn && scratch !== null && proofRerunOn();' "$IMPL" && grep -qF 'const routed = routerActive() && !devPin;' "$IMPL" && grep -qF 'const patchOn = patchEnabled() && !plan && !routed && !resumeId && ctx.provider === "claude"' "$IMPL" && ok "RM9: implement.ts still gates the proof writer on thinRoute, no router, no patch call and the proof re-run (what pipelineKey mirrors)" || bad "RM9: the implement.ts thin gate changed; update pipelineKey"
+[ "$(rm9j '.stamp|@json')" = '["issue: author + proof writer","run-9","issue: author",null,"run-9",null,null]' ] && ok "RM9: stampRun records the key seen in the run's own events and the run id; unreadable events, no road or no author session give no key" || bad "RM9 stampRun: $RM9"
+[ "$(rm9j '.store|@json')" = '[1,"issue: author + proof writer","run-9"]' ] && ok "RM9: pipeline and run survive the history store; a non-string pipeline drops the row" || bad "RM9 store round trip: $RM9"
+# RM9 end
 
 finish
