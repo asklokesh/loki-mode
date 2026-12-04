@@ -146,6 +146,22 @@ export function sdkBinaryPath(env: Record<string, string | undefined>, root: str
   return null;
 }
 
+const sessionBinVersions = new Map<string, string | null>();
+/** RETRY-WATCHDOG: the version the claude binary that will run a session answers to `--version`, read once per process (synchronous, 5 s, same pattern as defaultVersion).
+ *  The SDK route asks the binary sdkBinaryPath names, the CLI route (LOKI_E10_INVOKER=cli) the claude CLI it spawns; null when there is no binary or no version token. Never inferred from a package number. */
+export function sessionBinaryVersion(env: Record<string, string | undefined> = process.env): string | null {
+  const cmd = env["LOKI_E10_INVOKER"] === "cli" ? (env["LOKI_CLAUDE_CLI"] || "claude") : sdkBinaryPath(env);
+  if (!cmd) return null;
+  if (sessionBinVersions.has(cmd)) return sessionBinVersions.get(cmd)!;
+  let v: string | null = null;
+  try {
+    const r = spawnSync(cmd, ["--version"], { timeout: 5000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    v = (r.stdout || r.stderr || "").match(/(\d+\.\d+(?:\.\d+)*)/)?.[1] ?? null;
+  } catch { v = null; }
+  sessionBinVersions.set(cmd, v);
+  return v;
+}
+
 export function sdkBinaryPresent(env: Record<string, string | undefined>, root: string = REPO_ROOT): boolean {
   return sdkBinaryPath(env, root) !== null;
 }

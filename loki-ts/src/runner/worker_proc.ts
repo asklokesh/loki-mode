@@ -9,6 +9,8 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { providerCause } from "./retry_class.ts";
 import { armTimer } from "../engine10/types.ts";
+import { cmpVersion } from "../commands/doctor.ts";
+import { stallThresholdS } from "./watchdog.ts";
 
 const CANCEL_GRACE_MS = Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) > 0 ? Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) : 10000; // SIGINT/SIGTERM: time the worker gets to stop sessions and record usage before SIGKILL
 const DRAIN_MS = 2000; // after the worker exits, how long P0 waits for stdout to drain before closing it
@@ -48,6 +50,19 @@ export function clampBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): voi
     const cur = Number(env[k]);
     env[k] = String(Math.min(Number.isFinite(cur) && cur > 0 ? cur : dflt, budget));
   }
+}
+const RETRY_WATCHDOG_MIN_VERSION = "2.1.336", RETRY_WATCHDOG_FLOOR_MS = 30_000, RETRY_WATCHDOG_MAX_MS = 600_000;
+/** RETRY-WATCHDOG: let Claude Code wait out a 429/529 burst or a short usage limit inside the session (it keeps its context and cache) instead of ending it. Only for a claude session whose binary
+ *  (`binVersion`, from its own --version) is 2.1.336 or later: before that a subagent at some usage limits sleeps until the reset. The wait W = min(10 min, stall threshold - 60 s, stage limit - 10 s) so a
+ *  waiting session is never flagged stalled, never stopped as silent and never outlives its stage; under 30 s sets nothing. A value the user already set wins; LOKI_RETRY_WATCHDOG=0 sets nothing.
+ *  When the cap is reached the request ends and the pause or quota path runs as before. Returns the wait in ms, or 0 when nothing was set. */
+export function retryWatchdogEnv(env: NodeJS.ProcessEnv, limitS: number, binVersion: string | null): number {
+  if (env["LOKI_RETRY_WATCHDOG"] === "0" || !binVersion || cmpVersion(binVersion, RETRY_WATCHDOG_MIN_VERSION, 3) < 0) return 0;
+  const w = Math.min(RETRY_WATCHDOG_MAX_MS, stallThresholdS(env["LOKI_E10_STALL_S"]) * 1000 - 60_000, Number.isFinite(limitS) ? limitS * 1000 - 10_000 : Infinity);
+  if (!(w >= RETRY_WATCHDOG_FLOOR_MS)) return 0;
+  const ms = String(Math.floor(w));
+  for (const [k, v] of [["CLAUDE_CODE_RETRY_WATCHDOG", "1"], ["CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS", ms], ["CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS", ms], ["CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS", "60000"], ["CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS", ms]] as const) if (env[k] === undefined || env[k] === "") env[k] = v;
+  return Math.floor(w);
 }
 const POSIX_BASH = "/bin/bash";
 const isExecutable = (p: string): boolean => { try { accessSync(p, fsConstants.X_OK); return true; } catch { return false; } };
