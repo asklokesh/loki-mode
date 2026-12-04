@@ -107,7 +107,7 @@ for (const [k, v] of rows) console.log(k + "=" + JSON.stringify(v ?? null));
 rm8_cell() { # rm8_cell <row> <expected json>
     local got
     got="$(printf '%s\n' "$rm8_out" | sed -n "s/^$1=//p")"
-    [ "$got" = "$2" ] && ok "RM8 compactWindowSettings $1 -> $2" || bad "RM8 compactWindowSettings $1 is '$got', want '$2' (output: $(printf '%s' "$rm8_out" | head -c 300 | tr '\n' ' '))"
+    [ "$got" = "$2" ] && ok "RM8 compactWindowSettings $1 -> $2" || bad "RM8 compactWindowSettings $1 is '$got', want '$2' (output: $(tr '\n' ' ' <<< "${rm8_out:0:300}"))"
 }
 rm8_cell sonnet-id '{"autoCompactWindow":1000000}'
 rm8_cell sonnet-alias '{"autoCompactWindow":1000000}'
