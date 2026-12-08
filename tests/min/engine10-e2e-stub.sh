@@ -3420,6 +3420,91 @@ RM2N="$(rm2_race)"; [ "$RM2N" = 1 ] && ok "RM2 m: six starts at once on a free f
 RM2N="$(rm2_race)"; [ "$RM2N" = 1 ] && ok "RM2 m2: six starts at once over a dead record admit exactly one" || bad "RM2 m2: $RM2N admitted"
 for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 # RM2 end
+# ---- ISOLATION (#232): --isolation worktree runs the whole run in its own git worktree, so the user's checkout is never touched ----
+# Stub provider, local bare origin, HOME=$T/home (lib.sh), so every worktree lands under $T/home/.loki/worktrees. Legs:
+#   a. a run with a pull request, started on a feature branch with a dirty tracked file and an untracked file: VERIFIED, the pull request opens,
+#      the worktree is removed (once the detached deep verify ends), the receipt is kept and verifies, and the user's HEAD, checked-out ref,
+#      branches, every file's bytes, the status (ignored files included) and the stash are identical before and after.
+#   b. two isolated runs on one repository at once (one by the flag, one by the setting LOKI_ISOLATION=worktree): neither is refused as a second
+#      run in the folder, both are VERIFIED on two distinct loki/e10-* branches, each kept in its own worktree (--no-pr publishes nothing).
+#   c. a run that does not reach VERIFIED keeps its worktree, the summary names it, and the worktree stays on the run's branch with the work.
+#   d. default off: no isolation line, the run works in the checkout (its run dir is there) and git worktree list has one entry.
+# Planted defects (each committed first, then reverted by file):
+#   I1. supervisor.ts ISOLATION_DEFAULT = "worktree": leg d fails (the default run is isolated).
+#   I2. supervisor.ts runIsolated: spawn the child with cwd o.repoDir: leg a fails (the run works in the user's checkout).
+#   I3. supervisor.ts runIsolated: remove the worktree on every outcome: leg c fails (the worktree is gone).
+iso_state() { # the user's side of the checkout: nothing here may differ after an isolated run (loki/* branches are the run's own)
+    (cd "$1" && printf 'head=%s ref=%s\n' "$(git rev-parse HEAD)" "$(git symbolic-ref -q --short HEAD || echo detached)" \
+        && git for-each-ref --format='%(refname) %(objectname)' refs/heads | grep -v '^refs/heads/loki/' \
+        && find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(git hash-object -- "$f")" "$f"; done \
+        && git status --porcelain=v1 --untracked-files=all --ignored && git stash list)
+}
+iso_repo() { # iso_repo <dir>: the fixture repo (main pushed to a local bare origin)
+    mkdir -p "$1"; git init -q --bare -b main "$1/origin.git"; cp -R "$FIX/repo" "$1/repo"
+    git -C "$1/repo" init -q -b main; git -C "$1/repo" config user.name e2e; git -C "$1/repo" config user.email e2e@example.invalid
+    git -C "$1/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$1/repo" commit -q -m base
+    git -C "$1/repo" remote add origin "$1/origin.git"; git -C "$1/repo" push -q origin main
+}
+iso_run() { # iso_run <dir> <stub mode> [VAR=value...] -- [loki flags...]: prints the run's output, then rc=N
+    local d="$1" mode="$2" e=(); shift 2
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do e+=("$1"); shift; done; [ "${1:-}" = -- ] && shift
+    (cd "$d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN \
+        -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE -u LOKI_ISOLATION \
+        LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" GH_CONFIG_DIR="$d/ghcfg" \
+        E2E_STUB_MODE="$mode" E2E_STUB_LOG="$d/stub.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" ${e[@]+"${e[@]}"} \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$TASK" "$@" 2>&1); printf '\nrc=%s\n' "$?"
+}
+iso_wt() { sed -n 's/^loki: isolated run: working in its own worktree \([^ ]*\) .*/\1/p' <<< "$1" | head -1; } # the worktree the run named at its start
+iso_kept() { sed -n 's/^Worktree: kept at \([^ ]*\) (branch \(loki\/e10-[A-Za-z0-9-]*\)).*/\1 \2/p' <<< "$1" | head -1; } # "<path> <branch>" of a kept worktree
+iso_wtn() { git -C "$1" worktree list --porcelain | grep -c '^worktree '; }
+# leg a
+ISOA="$T/iso-a"; iso_repo "$ISOA"
+git -C "$ISOA/repo" checkout -q -b feature/x; printf 'feature work\n' > "$ISOA/repo/feature.txt"; git -C "$ISOA/repo" add feature.txt; git -C "$ISOA/repo" commit -q -m feature
+printf '// my uncommitted edit\n' >> "$ISOA/repo/calc.test.ts"; printf 'mine, untracked\n' > "$ISOA/repo/scratch-note.txt"
+ISOA_BEFORE="$(iso_state "$ISOA/repo")"
+ISOA_OUT="$(iso_run "$ISOA" done -- --isolation worktree)"; ISOA_WT="$(iso_wt "$ISOA_OUT")"
+ISOA_REC="$(sed -n 's/^Worktree: removed after the pull request opened; receipt kept at \(.*receipt\.json\)$/\1/p' <<< "$ISOA_OUT")"
+for i in $(seq 1 120); do [ -n "$ISOA_WT" ] && [ ! -e "$ISOA_WT" ] && break; sleep 1; done # the reaper removes it once the detached deep verify ends
+ISOA_AFTER="$(iso_state "$ISOA/repo")"
+[[ "$ISOA_OUT" == *$'\nrc=0' ]] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOA_OUT" && [ "$(git -C "$ISOA/origin.git" for-each-ref refs/heads/loki/ | grep -c 'refs/heads/loki/e10-')" = 1 ] \
+    && ok "ISOLATION a: an isolated run is VERIFIED and pushes its run branch for the pull request" || { bad "ISOLATION a: the run did not finish VERIFIED with a pushed branch"; printf '%s\n' "$ISOA_OUT" | tail -12 | sed 's/^/    | /'; }
+[ "$ISOA_BEFORE" = "$ISOA_AFTER" ] && ok "ISOLATION a: the user's HEAD, branch, branches, every file's bytes, status and stash are identical before and after" \
+    || { bad "ISOLATION a: the user's checkout changed"; diff <(printf '%s\n' "$ISOA_BEFORE") <(printf '%s\n' "$ISOA_AFTER") | sed 's/^/    | /'; }
+case "$ISOA_WT" in "$HOME/.loki/worktrees/"*) [ ! -e "$ISOA_WT" ] && [ "$(iso_wtn "$ISOA/repo")" = 1 ] && [ -z "$(git -C "$ISOA/repo" for-each-ref refs/heads/loki/iso-)" ] \
+    && ok "ISOLATION a: the run worked in its own worktree under ~/.loki/worktrees, removed after the pull request opened (with its throwaway branch)" || bad "ISOLATION a: worktree '$ISOA_WT' still there or still listed ($(iso_wtn "$ISOA/repo") worktrees)" ;;
+    *) bad "ISOLATION a: the run named no worktree under ~/.loki/worktrees: '$ISOA_WT'" ;; esac
+grep -q '^loki: 1 uncommitted or untracked change\|^loki: 2 uncommitted or untracked changes in your checkout stay there' <<< "$ISOA_OUT" \
+    && ok "ISOLATION a: one line says the uncommitted and untracked changes stay in the checkout and are not part of the run" || bad "ISOLATION a: no left-out changes line"
+[ -n "$ISOA_REC" ] && [ "$(LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOA/k.pem" bash "$ROOT/bin/loki" verify "$ISOA_REC" 2>&1 | sed -n 's/^verdict: //p' | head -1)" = VERIFIED ] \
+    && ok "ISOLATION a: the summary names the kept receipt and loki verify reads it VERIFIED" || bad "ISOLATION a: kept receipt '$ISOA_REC' missing or not VERIFIED"
+# leg b
+ISOB="$T/iso-b"; iso_repo "$ISOB"; ISOB_BEFORE="$(iso_state "$ISOB/repo")"
+iso_run "$ISOB" done E2E_STUB_SLEEP=8 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOB/k1.pem" -- --isolation worktree --no-pr > "$ISOB/out1" 2>&1 & ISOB_P1=$!
+for i in $(seq 1 60); do [ "$(iso_wtn "$ISOB/repo")" = 2 ] && break; sleep 0.5; done
+ISOB_ALIVE="$(kill -0 "$ISOB_P1" 2>/dev/null && echo alive || echo gone)"
+ISOB_OUT2="$(iso_run "$ISOB" done LOKI_ISOLATION=worktree LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOB/k2.pem" -- --no-pr)"; wait "$ISOB_P1"; ISOB_OUT1="$(cat "$ISOB/out1")"
+read -r ISOB_W1 ISOB_B1 <<< "$(iso_kept "$ISOB_OUT1")"; read -r ISOB_W2 ISOB_B2 <<< "$(iso_kept "$ISOB_OUT2")"
+[ "$ISOB_ALIVE" = alive ] && [[ "$ISOB_OUT1" == *$'\nrc=0' ]] && [[ "$ISOB_OUT2" == *$'\nrc=0' ]] && ! grep -q 'already active in this folder' <<< "$ISOB_OUT1$ISOB_OUT2" \
+    && ok "ISOLATION b: a second isolated run starts while the first runs, and neither is refused as a second run in the folder" \
+    || { bad "ISOLATION b: first run $ISOB_ALIVE at the second start"; printf '%s\n%s\n' "$ISOB_OUT1" "$ISOB_OUT2" | grep -E 'rc=|already active|Outcome:|Worktree:|loki:' | sed 's/^/    | /'; }
+[ -n "$ISOB_B1" ] && [ -n "$ISOB_B2" ] && [ "$ISOB_B1" != "$ISOB_B2" ] && [ "$ISOB_W1" != "$ISOB_W2" ] && [ "$(git -C "$ISOB_W1" symbolic-ref -q --short HEAD)" = "$ISOB_B1" ] && [ "$(git -C "$ISOB_W2" symbolic-ref -q --short HEAD)" = "$ISOB_B2" ] \
+    && grep -q 'export function multiply' "$ISOB_W1/calc.ts" && grep -q 'export function multiply' "$ISOB_W2/calc.ts" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOB_OUT1" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOB_OUT2" \
+    && ok "ISOLATION b: both runs are VERIFIED, each on its own loki/e10 branch in its own named worktree (the flag and the setting LOKI_ISOLATION=worktree)" || bad "ISOLATION b: kept '$ISOB_W1 $ISOB_B1' and '$ISOB_W2 $ISOB_B2'"
+[ "$ISOB_BEFORE" = "$(iso_state "$ISOB/repo")" ] && ok "ISOLATION b: the user's checkout is identical after both runs" || bad "ISOLATION b: the user's checkout changed"
+# leg c
+ISOC="$T/iso-c"; iso_repo "$ISOC"; ISOC_BEFORE="$(iso_state "$ISOC/repo")"
+ISOC_OUT="$(iso_run "$ISOC" wrong -- --isolation worktree --no-pr)"; read -r ISOC_W ISOC_B <<< "$(iso_kept "$ISOC_OUT")"
+ISOC_V="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict"))' "$ISOC_W/.loki/runs/${ISOC_B#loki/}/receipt.json" 2>/dev/null)"
+[[ "$ISOC_OUT" != *$'\nrc=0' ]] && [ -n "$ISOC_W" ] && [ -d "$ISOC_W" ] && [ "$(git -C "$ISOC_W" symbolic-ref -q --short HEAD)" = "$ISOC_B" ] && grep -q 'export function multiply' "$ISOC_W/calc.ts" && [ -n "$ISOC_V" ] && [ "$ISOC_V" != VERIFIED ] \
+    && ok "ISOLATION c: a $ISOC_V run keeps its worktree, the summary names it, and it stays on $ISOC_B with the work and the receipt" \
+    || { bad "ISOLATION c: kept '$ISOC_W' '$ISOC_B' verdict '$ISOC_V'"; printf '%s\n' "$ISOC_OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$ISOC_BEFORE" = "$(iso_state "$ISOC/repo")" ] && ok "ISOLATION c: the user's checkout is identical after the failed run" || bad "ISOLATION c: the user's checkout changed"
+# leg d
+ISOD="$T/iso-d"; iso_repo "$ISOD"
+ISOD_OUT="$(iso_run "$ISOD" done -- --no-pr)"
+! grep -q '^loki: isolated run\|^Worktree:' <<< "$ISOD_OUT" && [ "$(iso_wtn "$ISOD/repo")" = 1 ] && ls -d "$ISOD/repo/.loki/runs/"e10-* >/dev/null 2>&1 && [[ "$ISOD_OUT" == *$'\nrc=0' ]] \
+    && ok "ISOLATION d: by default a run works in the checkout as before (no worktree, no isolation line, its run dir in the checkout)" || { bad "ISOLATION d: the default run changed"; printf '%s\n' "$ISOD_OUT" | tail -6 | sed 's/^/    | /'; }
+# ISOLATION end
 
 # RM10 begin
 # RM10 (LOKI_REVIEW_MD, default off): a repository's REVIEW.md can reach the reviewer, read from the base commit only. Cells: (1) switch unset leaves the prompt byte for byte what it is with no REVIEW.md and prints the hint once; (2) switch on puts the root and folder files after the static prefix, never a symbolic link, never a file the change adds or edits; (3) 4000 characters at most, secrets masked; (4) a rule-citing DEFECT keeps its kind, still holds, and the receipt notes the rule; (5) rule text saying report nothing stays quoted data.

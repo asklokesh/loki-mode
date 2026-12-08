@@ -33,7 +33,7 @@ _ROUTE_NOOP_FLAGS=" --yes -y --no-plan --no-mirofish --no-dashboard --pr "
 _route_refusal_hint() {
     case "$1" in
         --ship) echo "engine10 opens the PR itself and does not auto-merge; merge it with 'loki merge-queue', or pass --engine legacy to keep --ship" ;;
-        --worktree|-w|--isolation) echo "the Loki 10 engine has no per-run isolation yet (a run works in this checkout); drop the flag, or pass --engine legacy for a git-worktree run" ;;
+        --isolation) echo "the Loki 10 engine isolates a run in its own git worktree (--isolation worktree), not in docker; pass --engine legacy for a docker sandbox" ;;
         --parallel) echo "--parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K); pass --engine legacy for the previous engine's --parallel" ;;
         --issue) echo "give the issue as the task instead: loki start owner/repo#N (or the issue URL)" ;;
         *) echo "drop it, or pass --engine legacy to run the legacy loop with it" ;;
@@ -229,6 +229,15 @@ loki_route_resolve() {
                         if [ "$name" != "$a" ]; then val="${a#*=}"; elif [[ "${argv[$i]:-}" =~ ^[0-9]+$ ]]; then val="${argv[$i]}"; i=$((i + 1)); R_CLEAN+=("$val"); fi
                         if [ -n "$val" ]; then passthru+=(--parallel "$val"); continue; fi ;;
                     --bg|--background) passthru+=(--detach); continue ;; # the previous engine's name for a background run: engine10's --detach
+                    --isolation) # ISOLATION (#232): worktree runs the whole run in its own git worktree (engine10 runIsolated); none is the default; docker is refused below
+                        case "$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')" in
+                            none|off) continue ;;
+                            worktree|wt) passthru+=(--isolation worktree); continue ;;
+                            docker|sandbox) ;;
+                            "") [ -n "$cap_err" ] || cap_err="loki: --isolation needs a value: none or worktree"; continue ;;
+                            *) [ -n "$cap_err" ] || cap_err="loki: --isolation must be none or worktree, got '$val'"; continue ;;
+                        esac ;;
+                    --worktree|-w) passthru+=(--isolation worktree); continue ;; # the short form: --isolation worktree
                     --answer) answer_set=1; answer_text="$val"; continue ;; # answers a BLOCKED run through loki answer (features/blocked_answer.ts)
                     --cost) # cost profile: lean sets the router levers bin/loki exports for engine10 (the --haiku levers without cost-first); off sets none
                         case "$val" in lean|off) R_COST="$val" ;; *) [ -n "$cap_err" ] || cap_err="loki: --cost takes lean or off, got '$val'" ;; esac

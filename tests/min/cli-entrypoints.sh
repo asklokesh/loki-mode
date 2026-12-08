@@ -305,7 +305,8 @@ fi
 #   H2. proof.ts and autonomy/loki cmd_proof: drop the key arm: the receipt key target fails (Unknown subcommand).
 #   H3. autonomy/loki cmd_stop: drop the --graceful arm: the pause and cancel targets fail (Unknown option).
 #   H4. route.sh _route_classify: drop the bare-number arm: the `loki start 123` example is not an issue.
-#   H5. autonomy/loki start help: list --isolation again: the flag has no probe and is refused.
+#   H5. autonomy/loki start help: list --sandbox under Options: the flag has no probe and is refused.
+#   H7. route.sh: drop the --isolation arm: --isolation worktree is refused again (is not supported).
 #   H6. bin/loki: drop the R_ENGINE=answer arm: start --answer reaches no loki answer (nothing is BLOCKED is not printed).
 HT="$T/help-true"; mkdir -p "$HT/out"
 (cd "$HT" && git init -q repo && cd repo && git config user.name t && git config user.email t@example.com && git commit -q --allow-empty -m init && printf '# PRD\n\nAdd a hello function.\n' > prd.md)
@@ -365,6 +366,8 @@ ht_flag() { # FLAG PLACEHOLDER
         --label|--limit|--parallel) ht_probe "$1" '"$L" start owner/repo --label bug --limit 3 --parallel 2 --explain-route' "(owner/repo)" ;;
         --answer) ht_probe "$1" '"$L" start --answer "use Postgres" --explain-route' "engine:   answer" ;;
         --resume) ht_probe "$1" '"$L" start --resume --explain-route' "engine10" ;;
+        --isolation) ht_probe "$1" "\"\$L\" start --isolation worktree $G --explain-route" "engine10" ;; # ISOLATION (#232): handed to engine10, which runs it in its own worktree
+        --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
         --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
