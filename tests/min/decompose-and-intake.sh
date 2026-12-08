@@ -600,6 +600,46 @@ console.log(out.join("|"));
 [ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|skipped:BARE:false|planned|title|plan" ] \
     && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (whose lines are still shown) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
     || bad "BARE-SESSION T5 gave: $PLB"
+# --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
+# hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
+# with no finish line, so the session is resumed once on the same session (S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
+# bare; the start line is printed once; the plan stage is skipped with the bare reason; the sessions started with --tools=Bash and the bare system prompt are
+# exactly the implement session and its resumes (each also carries --resume), and the prover and every other session have neither; the brief holds the boundary
+# and none of the dropped text; the run seals a label. The same run with LOKI_SESSION unset: no session_mode, no Build line, no --tools=Bash. Plant:
+# engine10/session.ts childEnv: never set the marker (no --tools=Bash, red).
+bare_e2e() { # bare_e2e <name> <VAR=value...>: issue #24 on the SDK route; sets BE_D, BE_RUN, OUT, RC
+    local name="$1"; shift; BE_D="$T/be-$name"; make_repo "$BE_D" 0
+    OUT="$(cd "$BE_D" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_E10_INVOKER -u LOKI_SESSION \
+        ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_API_KEY=sk-ant-test-not-a-key LOKI_SDK_NODE_MODULES="$FIX/sdk" E2E_SDK_STUB_ARGV_LOG="$BE_D.argv" \
+        LOKI_E10_THIN_WRAP=1 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$BE_D.stub.log" E2E_STUB_MODE=done \
+        LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/search#24 --no-pr --max-cost 5 2>&1)"; RC=$?
+    BE_RUN="$(dirname "$(ls "$BE_D"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
+}
+be_facts() { # be_facts: one line of facts about the last bare_e2e run
+    ROOT="$ROOT" BE_RUN="$BE_RUN" BE_ARGV="$BE_D.argv" BE_OUT="$OUT" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, fs = await import("node:fs"), lp = await import(R + "/loki-ts/src/features/lean_prefix.ts"), cx = await import(R + "/loki-ts/src/e10ext/context.ts"), pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), sv = await import(R + "/loki-ts/src/engine10/supervisor.ts");
+const ev = fs.readFileSync(process.env.BE_RUN + "/events.jsonl", "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+const started = ev.find((e) => e.type === "run.started")?.data ?? {}, plan = ev.find((e) => e.stage === "plan" && e.type === "stage.skipped")?.data ?? {};
+const lines = fs.existsSync(process.env.BE_ARGV) ? fs.readFileSync(process.env.BE_ARGV, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+const byPid = new Map(); for (const l of lines) { const o = byPid.get(l.pid) ?? { it: l.iteration }; if (l.argv) o.argv = l.argv; if (l.init) o.init = l.init; byPid.set(l.pid, o); }
+const procs = [...byPid.values()], isBare = (p) => (p.argv ?? []).includes("--tools=Bash") && JSON.stringify(p.init?.systemPrompt ?? null) === JSON.stringify([lp.BARE_SYSTEM_PROMPT]);
+const rid = process.env.BE_RUN.split("/").pop(), bare = procs.filter(isBare).map((p) => p.it).sort(), other = procs.filter((p) => !isBare(p)), resumed = procs.filter((p) => isBare(p) && (p.argv ?? []).some((a) => a.startsWith("--resume")));
+const brief = fs.existsSync(process.env.BE_RUN + "/implement-brief.txt") ? fs.readFileSync(process.env.BE_RUN + "/implement-brief.txt", "utf8") : "";
+const dropped = [cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, "Code that reads untrusted input", cx.PROVE_BY_RUNNING_BLOCK, lp.STAGE_PREFIX].filter((d) => brief.includes(d)).length;
+const receipt = fs.existsSync(process.env.BE_RUN + "/receipt.json") ? JSON.parse(fs.readFileSync(process.env.BE_RUN + "/receipt.json", "utf8")) : {};
+const out = process.env.BE_OUT ?? "", impl = ev.find((e) => e.type === "stage.completed" && e.stage === "implement")?.data ?? {};
+console.log([started.session_mode ?? "absent", out.split("\n").filter((l) => l === sv.BARE_START_LINE).length, out.split("\n").some((l) => l.startsWith("Build session:")), plan.reason === pl.BARE_PLAN_REASON ? "BARE" : (plan.reason ?? "none"),
+  bare.length === 0 ? "none" : bare[0] === `${rid}-impl` && bare.every((i) => i.startsWith(`${rid}-impl`)) && bare.length >= 2 && resumed.length === bare.length - 1 ? `impl+${bare.length - 1}resumes` : `wrong:${bare.join(",")}:${resumed.length}`, other.some((p) => (p.argv ?? []).includes("--tools=Bash")), other.some((p) => /-prv/.test(p.it)), brief.includes(cx.BARE_BOUNDARY), dropped, impl.session_mode ?? "absent", receipt.verdict ?? "none"].join(" "));
+' 2>&1
+}
+bare_e2e bare LOKI_SESSION=bare; BE1="$(be_facts)"
+case "$BE1" in "bare 1 true BARE impl+"*"resumes false true true 0 bare VERIFIED"|"bare 1 true BARE impl+"*"resumes false true true 0 bare PARTIAL") BE1OK=1 ;; *) BE1OK=0 ;; esac
+[ "$BE1OK" = 1 ] \
+    && ok "BARE-SESSION T7: a bare issue run on the SDK route records session_mode bare, prints the bare start line once, skips the plan with the bare reason, starts only the implement session and its same-session resumes (each with --resume) with --tools=Bash and the bare prompt (the prover and every other session have neither), sends the boundary and none of the dropped text, and seals a label" \
+    || { bad "BARE-SESSION T7 bare run gave: $BE1 (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+bare_e2e unset; BE2="$(be_facts)"
+case "$BE2" in "absent 0 false "*" none false true false "*" absent "*) BE2OK=1 ;; *) BE2OK=0 ;; esac
+[ "$BE2OK" = 1 ] && ok "BARE-SESSION T7: the same run with LOKI_SESSION unset has no session_mode, no Build line and no --tools=Bash session" || bad "BARE-SESSION T7 default run gave: $BE2 (rc $RC)"
 # --- PLAIN-FIRST (#701): an issue with its own acceptance list is implemented without a plan session, at any size. Pure cell, no model, no run.
 # Plant: stages/plan.ts ownListSkipsPlan returns false always (reads "ynnnn").
 PFU="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
