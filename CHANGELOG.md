@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.203.0 (2026-12-08)
+
+### Security
+
+- `loki magic generate` and the MCP tool `loki_magic_generate` no longer run code hidden in a `--placement`, `--from-screenshot` or `--from-spec` value. Before this fix a value containing a quote was pasted into Python source and executed. These values now reach Python as plain data, and the MCP tool refuses a placement that is not a plain project-relative path. (#747)
+
+### Added
+
+- Running `loki start owner/repo#N` again on an issue that already has an open Loki draft pull request now continues that draft instead of stopping with exit 2. Loki reads the draft's open holds and gives them to the model as the work, builds on the draft's branch, and updates the same pull request, which stays a draft until a run proves it. `--fresh` starts the issue over from the base branch and names the pull request it replaces. A ready-for-review pull request, a draft with no readable holds and a draft waiting on an answer still stop the run, and the message names both ways forward. (#687)
+- Saying "Loki Mode" inside Claude Code now hands the task to the engine instead of running the old in-session loop: it starts the run with `loki start --detach` (or the MCP tool `loki_v10_run`), follows it with `loki status`, passes your reply to a blocked run with `loki answer`, and reports the outcome, the pull request link and the receipt in plain words. It checks the receipt with `loki verify` and reports an unchecked receipt as unchecked.
+
+### Changed
+
+- `--seal-existing` in a repository with a github.com origin now seals the given patch instead of splitting into group units. (#751)
+- A check where every test stops on the same start error on the base and on the change (for example a database that is not running) is reported as not run, with the error in plain words, instead of FAILED. (#752)
+- When the Project Model is unknown, intake still installs the root manifest's dependencies, and a `node_modules` linked in from elsewhere counts as installed. A sealed patch that edits a manifest or lockfile gets its package's install again after it is applied. (#716)
+- A `node:test` file runs through the launcher the repository's own test script declares (for example `tsx --test`).
+- Test runs on the change use the same `CI=1` as runs on the base, so the two compare like for like.
+- A teardown added together with a new test case is no longer called a weakened test.
+- A new observe-only rule (`LOKI_E10_SEAL_OWN_PROOF`) records when a sealed patch's own test fails without the change and passes with it. It does not change the verdict yet. (#753)
+
+### Checked, and not checked
+
+- Calibration on the held-out set equals 11.200.0: 32 runs, 29 labeled right, 0 false VERIFIED.
+- The fast checks pass, and of the seven suites this release touches, six pass. scope-and-fix has 5 red legs that are identical on the previous release (1282 passed against 1273 before).
+- Not run on this release: the full run-safety suite, the guard rows, any real model run, and a live MCP session for the security fix.
+- Known gaps: on a continued draft the pull request body names the new run's branch in one line; continuing a draft whose branch must be fetched, or whose base moved, has no hermetic test; a failed patch install is not yet its own hold; the Claude Code plugin's start command still uses a flag the router refuses.
+
 ## v11.202.0 (2026-12-08)
 
 ### Added
