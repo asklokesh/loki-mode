@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.205.0 (2026-12-08)
+
+### Added
+
+- `loki start "<goal>" --isolation worktree` (short form `-w` or `--worktree`, or `LOKI_ISOLATION=worktree`) puts the whole run in its own git worktree under `~/.loki/worktrees`. Your checkout, your current branch and your files, uncommitted and untracked ones included, are not touched, and the run says once at the start that your uncommitted changes are not part of it. Two isolated runs on the same repository can run at the same time, each on its own branch. When the run's pull request opens, the worktree is removed and the summary names where the receipt was kept. When the run does not publish (FAILED, PARTIAL or `--no-pr`), the worktree is kept and the summary names its path, its branch and the command to remove it. Isolation is off by default in this release; runs without the flag behave as before. (#232)
+
+### Changed
+
+- Loki now ships one dashboard and API server, the Control Plane. `loki dashboard`, `loki dashboard start/open`, `loki api start`, `loki serve` and `loki start --api` start or reuse it, and `loki dashboard status/url` and `loki api status` report it. `--port` sets its port. `loki metrics prometheus` reads its `/v1/metrics`. (#677)
+
+### Removed
+
+- The classic Python FastAPI server on port 57374 is removed, with its server-only modules, its Dockerfile, compose file and requirements, and `collab/`. The npm package and Docker images no longer install fastapi, uvicorn or sqlalchemy for the dashboard.
+- A non-loopback `--host`, `--tls-cert`, `--tls-key` and `LOKI_LEGACY_DASHBOARD=1` now exit with code 2 and name the replacement: `LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN` with `loki control serve`, or a TLS proxy in front of it.
+- `loki migrate start` no longer starts a server; use `loki migrate status`.
+
+### Checked, and not checked
+
+- The fast checks pass, with pack-contents and hygiene, and the suites these changes touch pass. No label rule changed, so no calibration run applies.
+- Not run: a Docker image build before release, a real legacy-engine run, the full suite, and any real model run. No real run has used isolation yet.
+- Known limits: container dashboards that publish port 57374 serve nothing now; the Control Plane has no TLS of its own; the SDKs still default to port 57374; with isolation, `--spec`, `--seal-existing`, `--base-current`, `--attempts` and `--isolation docker` are refused, a worktree copies the dependency folders your checkout ignores, and `loki status`, `stop` and `resume` for an isolated run work from its worktree folder.
+
 ## v11.204.0 (2026-12-08)
 
 ### Added
