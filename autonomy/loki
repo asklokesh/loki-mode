@@ -11554,6 +11554,197 @@ except: print(0)
             echo "loki/receipt is now a required check on ${_pr_slug}@${_pr_branch} (was: ${_pr_mode}). Undo with: loki github protect --off"
             ;;
 
+        setup)
+            # Label-to-PR in one command (#667): write the short caller workflow, create the label, set the
+            # model key secret and turn on the Actions setting that lets the workflow open pull requests.
+            # The key is typed into gh's own hidden prompt: Loki never reads, prints, logs or stores it.
+            # --dry-run makes no gh call and writes nothing; it prints each step and the command it would run.
+            local _su_dry=0 _su_label="loki" _su_repo="" _su_usage=0
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --dry-run) _su_dry=1; shift ;;
+                    --label) [ $# -ge 2 ] || { _su_usage=1; break; }; _su_label="$2"; shift 2 ;;
+                    --label=*) _su_label="${1#--label=}"; shift ;;
+                    --repo) [ $# -ge 2 ] || { _su_usage=1; break; }; _su_repo="$2"; shift 2 ;;
+                    --repo=*) _su_repo="${1#--repo=}"; shift ;;
+                    -h|--help)
+                        echo "Usage: loki github setup [--dry-run] [--repo owner/repo] [--label NAME]"
+                        echo "Sets up 'label an issue, get a pull request' on GitHub Actions for this checkout's repository:"
+                        echo "  1. writes .github/workflows/loki-issue-to-pr.yml (the short caller of the Loki workflow, pinned to this release)"
+                        echo "  2. creates the label (default: loki)"
+                        echo "  3. sets the ANTHROPIC_API_KEY secret: gh asks for it with a hidden prompt (needs a terminal)"
+                        echo "  4. turns on Settings > Actions > General > Workflow permissions >"
+                        echo "     \"Allow GitHub Actions to create and approve pull requests\""
+                        echo "Then commit and push the workflow file to the default branch, and label an issue."
+                        echo "--dry-run prints each step and the command it would run; it calls no gh command and writes nothing."
+                        exit 0 ;;
+                    *) _su_usage=1; break ;;
+                esac
+            done
+            if [ "$_su_usage" -ne 0 ]; then
+                echo "Usage: loki github setup [--dry-run] [--repo owner/repo] [--label NAME]" >&2
+                exit 2
+            fi
+            case "$_su_label" in
+                ''|*[!A-Za-z0-9._:-]*) echo -e "${RED}Error: the label may hold only letters, digits and . _ : - (got '${_su_label}').${NC}" >&2; exit 2 ;;
+            esac
+            local _su_root _su_url _su_ver
+            _su_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+            if [ -z "$_su_root" ]; then
+                echo -e "${RED}Error: run loki github setup inside a git checkout of the repository.${NC}" >&2
+                exit 1
+            fi
+            if [ -z "$_su_repo" ]; then
+                _su_url="$(git remote get-url origin 2>/dev/null || true)"
+                case "$_su_url" in
+                    *github.com[:/]*) _su_repo="$(printf '%s' "$_su_url" | sed -E 's|^.*github\.com[:/]||; s|\.git$||; s|/$||')" ;;
+                esac
+            fi
+            if ! [[ "$_su_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+                echo -e "${RED}Error: no GitHub repository: the origin remote is not on github.com. Pass --repo owner/repo.${NC}" >&2
+                exit 1
+            fi
+            _su_ver="$(get_version | tr -d '[:space:]')"
+            if ! [[ "$_su_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo -e "${RED}Error: this loki-mode has no release version (got '${_su_ver}'); the workflow must be pinned to one.${NC}" >&2
+                exit 1
+            fi
+            if [ "$_su_dry" -eq 0 ]; then
+                if ! command -v gh &>/dev/null; then
+                    echo -e "${RED}Error: gh CLI not found. Install with: brew install gh (nothing changed)${NC}" >&2
+                    exit 1
+                fi
+                if ! gh auth status &>/dev/null; then
+                    echo -e "${RED}Error: gh CLI not authenticated. Run: gh auth login (nothing changed)${NC}" >&2
+                    exit 1
+                fi
+            fi
+            local _su_rel=".github/workflows/loki-issue-to-pr.yml"
+            local _su_wf="${_su_root}/${_su_rel}"
+            local _su_new _su_left=() _su_failed=0 _su_out _su_rc
+            _su_new="$(printf '%s\n' \
+                "# Written by loki github setup (loki-mode ${_su_ver}). Label an issue \`${_su_label}\`, get a pull request." \
+                "# The work runs in the reusable workflow named below; docs/examples/loki-issue-to-pr.yml.example in" \
+                "# loki-mode adds the /loki comment trigger and the pull request commands." \
+                "name: Loki - Issue to PR" \
+                "on:" \
+                "  issues:" \
+                "    types: [labeled]" \
+                "permissions: {}" \
+                "jobs:" \
+                "  loki:" \
+                "    permissions:" \
+                "      contents: write" \
+                "      pull-requests: write" \
+                "      issues: write" \
+                "      statuses: write" \
+                "    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v${_su_ver}" \
+                "    with:" \
+                "      version: '${_su_ver}'" \
+                "      label: '${_su_label}'" \
+                "    secrets:" \
+                '      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}')"
+            [ "$_su_dry" -eq 1 ] && echo "Dry run for ${_su_repo}: nothing is written and no gh command runs."
+            echo "Setting up label-to-PR for ${_su_repo} (loki-mode ${_su_ver}, label '${_su_label}')"
+
+            # 1. The caller workflow. An existing file is never overwritten.
+            if [ -f "$_su_wf" ] && [ "$(cat "$_su_wf")" = "$_su_new" ]; then
+                echo "  [1/4] workflow: ${_su_rel} is already present and current"
+            elif [ -e "$_su_wf" ] || [ -L "$_su_wf" ]; then
+                echo "  [1/4] workflow: ${_su_rel} exists with other content; kept as it is (move it away and rerun to write the current one)"
+                _su_left+=("check ${_su_rel}: it must call loki-issue-to-pr.yml@v${_su_ver} and grant contents, pull-requests, issues and statuses write")
+            elif [ "$_su_dry" -eq 1 ]; then
+                echo "  [1/4] workflow: would write ${_su_rel}:"
+                printf '%s\n' "$_su_new" | sed 's/^/          | /'
+            else
+                mkdir -p "$(dirname "$_su_wf")" && printf '%s\n' "$_su_new" > "$_su_wf" \
+                    && echo "  [1/4] workflow: wrote ${_su_rel}" \
+                    || { echo "  [1/4] workflow: could not write ${_su_rel}"; _su_failed=1; _su_left+=("write ${_su_rel} (see: loki github setup --dry-run)"); }
+            fi
+
+            # 2. The label. An existing label is left as it is (no --force).
+            if [ "$_su_dry" -eq 1 ]; then
+                echo "  [2/4] label: would run: gh label create ${_su_label} --repo ${_su_repo} --color 5319e7 --description 'Loki Mode: open a pull request for this issue'"
+            else
+                _su_rc=0
+                _su_out="$(gh label create "$_su_label" --repo "$_su_repo" --color 5319e7 --description "Loki Mode: open a pull request for this issue" 2>&1)" || _su_rc=$?
+                if [ "$_su_rc" -eq 0 ]; then
+                    echo "  [2/4] label: created '${_su_label}'"
+                elif [[ "$_su_out" == *"already exists"* ]]; then
+                    echo "  [2/4] label: '${_su_label}' already exists"
+                else
+                    echo "  [2/4] label: could not create '${_su_label}' (gh exit ${_su_rc})"
+                    _su_failed=1; _su_left+=("create the label '${_su_label}' (Issues > Labels)")
+                fi
+            fi
+
+            # 3. The model key. gh reads it from its own hidden prompt; it never passes through Loki.
+            local _su_sec="gh secret set ANTHROPIC_API_KEY --repo ${_su_repo}"
+            if [ "$_su_dry" -eq 1 ]; then
+                echo "  [3/4] secret: would check whether ANTHROPIC_API_KEY is set (gh secret list --repo ${_su_repo}); if not, would run: ${_su_sec} (gh asks for the key; it is not shown)"
+            else
+                _su_rc=0
+                _su_out="$(gh secret list --repo "$_su_repo" --json name --jq '.[].name' 2>/dev/null)" || _su_rc=$?
+                if [ "$_su_rc" -eq 0 ] && [[ $'\n'"$_su_out"$'\n' == *$'\n'ANTHROPIC_API_KEY$'\n'* ]]; then
+                    echo "  [3/4] secret: ANTHROPIC_API_KEY is already set (to replace it: ${_su_sec})"
+                elif [ -t 0 ]; then
+                    echo "  [3/4] secret: gh now asks for the ANTHROPIC_API_KEY value; it is not shown, and Loki never sees it"
+                    if gh secret set ANTHROPIC_API_KEY --repo "$_su_repo"; then
+                        echo "  [3/4] secret: ANTHROPIC_API_KEY set"
+                    else
+                        echo "  [3/4] secret: not set (gh refused or the prompt was cancelled)"
+                        _su_failed=1; _su_left+=("set the model key: ${_su_sec}")
+                    fi
+                else
+                    echo "  [3/4] secret: not set: there is no terminal for gh to ask on"
+                    _su_failed=1; _su_left+=("set the model key in a terminal: ${_su_sec}")
+                fi
+            fi
+
+            # 4. Let the workflow token open pull requests. Read first and send the default token permission back unchanged.
+            local _su_api="repos/${_su_repo}/actions/permissions/workflow" _su_def="" _su_can=""
+            local _su_setting="Settings > Actions > General > Workflow permissions > \"Allow GitHub Actions to create and approve pull requests\""
+            if [ "$_su_dry" -eq 1 ]; then
+                echo "  [4/4] setting: would read ${_su_api} and, when it is off, run: gh api -X PUT ${_su_api} -f default_workflow_permissions=<as read> -F can_approve_pull_request_reviews=true"
+            else
+                _su_rc=0
+                _su_out="$(gh api "$_su_api" 2>/dev/null)" || _su_rc=$?
+                if [ "$_su_rc" -eq 0 ]; then
+                    _su_def="$(printf '%s' "$_su_out" | python3 -c 'import json,sys
+try: r = json.load(sys.stdin)
+except Exception: r = {}
+v = r.get("default_workflow_permissions") if isinstance(r, dict) else None
+print(v if v in ("read", "write") else "")' 2>/dev/null || true)"
+                    _su_can="$(printf '%s' "$_su_out" | python3 -c 'import json,sys
+try: r = json.load(sys.stdin)
+except Exception: r = {}
+v = r.get("can_approve_pull_request_reviews") if isinstance(r, dict) else None
+print("true" if v is True else "false" if v is False else "")' 2>/dev/null || true)"
+                fi
+                if [ "$_su_can" = "true" ]; then
+                    echo "  [4/4] setting: already on: ${_su_setting}"
+                elif [ -n "$_su_def" ] && [ "$_su_can" = "false" ] \
+                    && gh api -X PUT "$_su_api" -f "default_workflow_permissions=${_su_def}" -F "can_approve_pull_request_reviews=true" >/dev/null 2>&1; then
+                    echo "  [4/4] setting: turned on: ${_su_setting} (default token permission kept: ${_su_def})"
+                else
+                    echo "  [4/4] setting: could not change it (it needs repository admin, or an organization policy sets it)"
+                    _su_failed=1; _su_left+=("turn on ${_su_setting}")
+                fi
+            fi
+
+            echo ""
+            echo "Remaining steps:"
+            local _su_n=1 _su_item
+            for _su_item in ${_su_left[@]+"${_su_left[@]}"}; do
+                echo "  ${_su_n}. ${_su_item}"; _su_n=$((_su_n + 1))
+            done
+            echo "  ${_su_n}. commit and push the workflow to the default branch: git add ${_su_rel} && git commit -m 'Add Loki label-to-PR workflow' && git push"
+            _su_n=$((_su_n + 1))
+            echo "  ${_su_n}. label an issue '${_su_label}'"
+            [ "$_su_dry" -eq 1 ] && exit 0
+            exit "$_su_failed"
+            ;;
+
         help|*)
             echo -e "${BOLD}loki github${NC} - GitHub integration management"
             echo ""
@@ -11564,6 +11755,7 @@ except: print(0)
             echo "  pr [name]    Create pull request from completed work"
             echo "  publish [name] [--public]  Push to GitHub and set a loki/receipt commit status"
             echo "  protect [--dry-run] [--off]  Require loki/receipt on the default branch (--off restores)"
+            echo "  setup [--dry-run] [--repo o/r] [--label L]  Label an issue, get a pull request: write the workflow, create the label, set the key and the Actions setting"
             echo ""
             echo "Environment Variables:"
             echo "  LOKI_GITHUB_IMPORT=true    Import open issues as tasks on start"
@@ -11577,6 +11769,7 @@ except: print(0)
             echo ""
             echo "Examples:"
             echo "  loki github status"
+            echo "  loki github setup --dry-run"
             echo "  loki github sync"
             echo "  loki github export"
             echo "  loki github pr \"Add user authentication\""

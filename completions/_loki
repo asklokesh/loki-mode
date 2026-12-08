@@ -232,7 +232,7 @@ function _loki {
                     ;;
                 github)
                     _arguments \
-                        '1:subcommand:(status sync export pr publish protect)' \
+                        '1:subcommand:(status sync export pr publish protect setup)' \
                         '--dry-run[protect: show the branch-protection read, change nothing]' \
                         '--off[protect: restore the saved branch protection]' \
                         '--public[publish: create a public repository]' \

@@ -10,7 +10,7 @@
 # A large issue that Loki splits into slices gets no pull request from this workflow; the comment lists
 # the slices and their results.
 #
-# Setup, once per repository:
+# Setup, once per repository (`loki github setup` does steps 1 to 3 and writes the short caller; --dry-run shows each step):
 #   1. Settings > Secrets and variables > Actions: add ANTHROPIC_API_KEY.
 #   2. Settings > Actions > General > Workflow permissions: turn on
 #      "Allow GitHub Actions to create and approve pull requests" (off by default on a new repository).
@@ -22,7 +22,9 @@
 # in the reusable workflow asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml: an agent job
 # with a read-only token produces a patch, and a separate publish job that runs no agent opens the
 # pull request (Rule of Two: issue text is untrusted, so the agent never holds a write token). The
-# job must grant the three permissions below; a called workflow cannot raise them itself.
+# job must grant the four permissions below; a called workflow cannot raise them itself. The publish job
+# sets the commit status loki/receipt on the commit it pushes, only when that commit's tree is the tree
+# the receipt measured (statuses: write).
 # A patch that touches .github/workflows/ cannot be pushed with this token; the comment says so.
 # GitHub documents that events made with the workflow token (GITHUB_TOKEN) do not start other workflows,
 # so a pull request this workflow opens does not start your pull_request CI by itself.
@@ -70,6 +72,7 @@ jobs:
       contents: write        # push the branch
       pull-requests: write   # open the pull request
       issues: write          # comment the result on the issue
+      statuses: write        # loki/receipt on the pushed commit
     # A release tag, and the same loki-mode version: never main, never npm latest.
     uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v11.203.0
     with:

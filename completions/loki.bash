@@ -171,7 +171,7 @@ _loki_completion() {
                 COMPREPLY=( $(compgen -W "--dry-run --off --public --private --dir --help" -- "$cur") )
                 return 0
             fi
-            COMPREPLY=( $(compgen -W "status sync export pr publish protect" -- "$cur") )
+            COMPREPLY=( $(compgen -W "status sync export pr publish protect setup" -- "$cur") )
             return 0
             ;;
 
