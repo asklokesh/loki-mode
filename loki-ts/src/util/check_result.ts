@@ -1066,6 +1066,8 @@ export const firstLoadError = (raw: string): string | null => loadErrors(raw)[0]
 export interface StartFacts { lines: string[]; more?: true; start: number; assertion: boolean; passed: boolean; failed: number | null }
 const ERRORISH_RE = /(?:^|[^A-Za-z])(?:[A-Za-z_.]*Error|error|ERROR|[A-Za-z_.]*Exception|FAILED|fatal|panic)(?::|\s)/;
 const START_FAILURE_RE = /[Ee]xecutable (?:doesn't|does not) exist|[Ee]xecutable file not found|command not found|: not found(?:$|\s)|No such file or directory|is not installed|Cannot find (?:package|module)|ModuleNotFoundError|No module named|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|preload not found|Could not resolve|ECONNREFUSED|[Cc]onnection refused|could not connect to|cannot open shared object file|spawn \S+ ENOENT/;
+/** A line that says something was missing before any test could run (an executable, a module, a command, a connection): UNSTARTED and UNRUNNABLE-CHECK read the same list. */
+export const isStartFailure = (line: string): boolean => START_FAILURE_RE.test(line);
 const ASSERTION_RE = /assert|\bexpect(?:ed|ation)?\b|\btoBe|\btoEqual|\bshould (?:be|equal|have|not)\b|\bnot equal\b|!=|mismatch/i;
 const PASSED_RE = /(?:^|[^\d.])[1-9]\d* (?:passed|passing|pass)\b|^ok\s+\S|^# pass [1-9]/m;
 export function startFacts(raw: string): StartFacts {

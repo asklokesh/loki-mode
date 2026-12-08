@@ -1,5 +1,5 @@
 // engine10/failures.ts -- failing test ids (A-112) and the FailureGroup shape fix.ts consumes (E-17). The per-runner parsers and groupFailures had no production caller (only their own tests) and were deleted by A-115.
-import { javaSummary, stripAnsi } from "../util/check_result.ts"; import { dotnetSummary } from "../util/dotnet_test.ts"; import { escapeRegex } from "../util/regex_escape.ts"; export { failureGroup, failureSignature } from "../util/check_result.ts"; // L005: one owner of failure-line normalizing
+import { isStartFailure, javaSummary, startFacts, stripAnsi } from "../util/check_result.ts"; import { dotnetSummary } from "../util/dotnet_test.ts"; import { escapeRegex } from "../util/regex_escape.ts"; export { failureGroup, failureSignature } from "../util/check_result.ts"; // L005: one owner of failure-line normalizing
 export interface FailureGroup {
   signature: string; // normalized reason: numbers and quoted values collapsed
   count: number;
@@ -119,6 +119,23 @@ export function errorsById(out: string): Map<string, string[]> {
   }
   for (const [k, e] of m) m.set(k, e.sort());
   return m;
+}
+/** UNSTARTED (LOKI_E10_UNSTARTED, default on, =0 opts out; realpr 07 on 11.200.0, #752): the one error every failing test of a run stopped on before it ran,
+ *  or null. Non-null only when the run passed no test, parsed at least one failing id, every failing id has error lines (errorsById, plus pytest's
+ *  "ERROR <id> - <message>" summary lines for errors at setup, and ids with spaces in their parameters), all of them the same lines, and those lines say something was missing before a test
+ *  could start (a connection refused, a module or executable not found: check_result.ts isStartFailure). A run where any test passed, any two failures
+ *  differ, or any failure reads otherwise gives null. Verify compares it with the same command's run on the base commit: the same signature on both
+ *  sides means nothing ran on either, so the check is "not run here", never the change's failure, and never lifted to VERIFIED. */
+export const unstartedOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_UNSTARTED"] ?? "").trim());
+export function unstartedSignature(raw: string): string | null {
+  if (!unstartedOn()) return null;
+  const out = stripAnsi(raw), ids = failIds(out); if (ids.length === 0 || startFacts(out).passed) return null;
+  const errs = errorsById(out);
+  for (const l of out.split("\n").map((x) => x.trim())) { const m = /^(?:ERROR|FAILED) (\S+::.+?) - (.+)$/.exec(l); if (m && !errs.has(m[1]!)) errs.set(m[1]!, [normError(m[2]!)]); }
+  const sigs = new Set<string>(); // failIds stops an id at its first space ("test_x[30, 1]"): such an id matches the whole one it starts
+  for (const id of ids) { const e = errs.get(id) ?? [...errs.entries()].find(([k]) => k.endsWith(` > ${id}`) || (k.startsWith(id) && /^\s/.test(k.slice(id.length))))?.[1]; if (!e?.length) return null; sigs.add(e.join(" | ")); if (sigs.size > 1) return null; }
+  const sig = [...sigs][0]!;
+  return isStartFailure(sig) ? sig.slice(0, 300) : null;
 }
 /** FireLater#21 (review): vitest's "Unhandled Errors" block (and its "Errors  N error" summary line), jest's and node's unhandled rejection reports. They name
  *  no failing id, so errorsById cannot see them; a run that has one is the same as base only when base printed the same block. The marker lines plus the

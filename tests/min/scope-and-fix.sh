@@ -2288,6 +2288,22 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     export CI="$CI_WAS"
     [ "$SAME1" = "VERIFIED" ] && [ "$SAMEFC" = "-" ] && ok "same env as base: with CI unset, a long-named test red on base by the same missing module is excused as pre-existing and the tested change is VERIFIED" || { bad "same env as base: outcome '$SAME1', introduced '$SAMEFC'"; dump; }
     case "$SAME2" in FAILED|STALLED) ok "same env as base (opposite case): a change that breaks a test green on base, beside the same red test, still fails ($SAME2)" ;; *) bad "same env as base (opposite case): outcome '$SAME2'"; dump ;; esac
+    # UNSTARTED (#752; realpr 07 on 11.200.0): every test errors at setup on a refused connection (a database that is not running), on base and with the change.
+    # The targeted check and the full suite are "not run here" with that error named, never the change's failure: PARTIAL, never FAILED and never
+    # VERIFIED. The opposite case: the same error caused by the change (base green) stays a failure. Plant: verify.ts drop the two UNSTARTED apply loops (the
+    # first leg reads STALLED with the targeted check failing). The probeMerge part (the record names the base text now on disk) has no failing-first leg here.
+    UNS_SEED="$T/unstarted-seed"; mkdir -p "$UNS_SEED"
+    printf 'import os\nimport sys\n\nimport pytest\n\nsys.stderr.write("run " + os.urandom(4).hex() + "\\n")  # each run prints other text, as a real suite does (timings)\n\n\n@pytest.fixture(autouse=True)\ndef database():\n    raise ConnectionError("connection to server at localhost, port 5432 failed: Connection refused")\n' > "$UNS_SEED/conftest.py"
+    SEED="$UNS_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+    UNS1="$(outcome)"; UNSR="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join(c["name"]+"="+c["result"] for c in r["checks"] if c["result"]!="pass"), sum("not run here: every test stopped before it ran" in n and "Connection refused" in n for n in r.get("not_proven") or []))' "$RUNDIR/receipt.json" 2>/dev/null)"
+    UNS_BAD="$T/unstarted-bad"; mkdir -p "$UNS_BAD"
+    printf 'import pytest\n\nimport calc\n\n\n@pytest.fixture(autouse=True)\ndef database():\n    if hasattr(calc, "multiply"):\n        raise ConnectionError("connection to server at localhost, port 5432 failed: Connection refused")\n' > "$UNS_BAD/conftest.py"
+    SEED="$UNS_BAD" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+    UNS2="$(outcome)"
+    [ "$UNS1" = "PARTIAL" ] && [ "$UNSR" = "pytest:test_calc.py=not_run full suite: pytest=not_run 2" ] && ok "unstarted: every test erroring at setup on the same refused connection on base and with the change is not run here, named on the receipt, and the run is PARTIAL ($UNSR)" || { bad "unstarted: outcome '$UNS1', checks '$UNSR'"; dump; }
+    case "$UNS2" in FAILED|STALLED) ok "unstarted (opposite case): the same setup error caused by the change, on a base that passed, still fails ($UNS2)" ;; *) bad "unstarted (opposite case): outcome '$UNS2'"; dump ;; esac
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pytest pub cap: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pytest pub cap: pytest is not installed"; fi
 fi

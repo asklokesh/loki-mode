@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
-import { changeLines, comparableIds, errorsById, failedCount, failIds, idNamesFile, lineNamesChange, noiseOnlyErrors, sameErrors, sameFailures, SILENT_IDS_NOTE, unhandledBlock } from "../engine10/failures.ts"; import { redactSecrets } from "../util/redact.ts"; import { isTestFile } from "../util/test_file_text.ts";
+import { changeLines, comparableIds, errorsById, failedCount, failIds, idNamesFile, lineNamesChange, noiseOnlyErrors, sameErrors, sameFailures, SILENT_IDS_NOTE, unhandledBlock, unstartedSignature } from "../engine10/failures.ts"; import { redactSecrets } from "../util/redact.ts"; import { isTestFile } from "../util/test_file_text.ts";
 import { baseRedShapeOn, suiteFacts, type StartFacts, loadErrorModule, classifyCheck, emptyDiscovery, exitCodedId, failureShape, goRunner, isExitCodedScript, plainTestEnv, resolveTool, spawnGroupSync, stripAnsi, toolFallbacks, type Classified } from "../util/check_result.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { lokiDir } from "../util/paths.ts";
@@ -610,6 +610,14 @@ function baseOutFacts(repoDir: string, cmd: string, out: string, red: boolean): 
   } catch { /* not kept: the silent ids of this suite are not comparable */ }
   return res;
 }
+/** UNSTARTED (failures.ts unstartedSignature): the start error every test of this base commit's run of `cmd` stopped on, read from its kept output (base-out,
+ *  checked against its recorded hash), or null when there is no such run, its output was not kept, the hash differs, or the run is not one of that kind. */
+export function baseUnstarted(repoDir: string, baseSha: string, cmd: string): string | null {
+  const p = loadProfile(repoDir); if (!p || p.revision !== baseSha) return null;
+  const b = baseFor(repoDir, p, cmd, false) as (CommandProfile["baseline"] & { out_file?: string; out_sha256?: string }) | undefined;
+  if (!b || !b.ran || b.timed_out || !b.out_file || !/^[0-9a-f]{16}\.txt$/.test(b.out_file)) return null;
+  try { const text = readFileSync(baseOutPath(repoDir, b.out_file), "utf8"); return b.out_sha256 && createHash("sha256").update(text).digest("hex") === b.out_sha256 ? unstartedSignature(text) : null; } catch { return null; }
+}
 /** SILENT-IDS: the changed files a failure line is read against. A test file the change ADDED is left out: no test that existed before can run through it,
  *  its own tests are ids of their own (never excused: an id that names a changed file is the change's), and a runner's progress line for it ("ok
  *  test_new.py") would otherwise read as the change showing up in an old failure (hermes-agent: 1 such line among 4.6 MB kept 468 ids refused). A test
@@ -648,7 +656,8 @@ function runProbed(repoDir: string, cmd: string, cwd: string, tmo: number, opts:
 function probeMerge(b: CommandProfile["baseline"], second: CommandProfile["baseline"]): CommandProfile["baseline"] {
   if (second.timed_out || second.exit_code === null) return { ...b, flaky_probe: "skipped: second pass did not finish" };
   const one = new Set(b.failing_ids), two = new Set(second.failing_ids), flaky = [...one].filter((i) => !two.has(i)).concat([...two].filter((i) => !one.has(i)));
-  return { ...b, flaky_probe: "done", ...(flaky.length ? { flaky_ids: flaky, failing_errors: { ...(second.failing_errors ?? {}), ...(b.failing_errors ?? {}) } } : {}) };
+  // the second pass of the same command wrote the same base-out file name: the record names the text now on disk, or every reader's hash check fails (SILENT-IDS, UNSTARTED)
+  return { ...b, flaky_probe: "done", ...(second.out_file ? { out_file: second.out_file, out_sha256: second.out_sha256 } : {}), ...(flaky.length ? { flaky_ids: flaky, failing_errors: { ...(second.failing_errors ?? {}), ...(b.failing_errors ?? {}) } } : {}) };
 }
 /** Runs the first test command once and records it on the command. */
 export function runBaseline(repoDir: string, commands: ProfileCommand[], opts: BuildOpts = {}): CommandProfile["baseline"] {
