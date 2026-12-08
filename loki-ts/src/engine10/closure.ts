@@ -139,6 +139,14 @@ export const wallCheckNames = (o: V2Outputs): Set<string> => {
  *  every failing id also red on base (fresh 0), the same error as on base (known_red_same_error), and nothing names a changed file.
  *  unknown: any other failing check, with why (the error differs from base, the base run was cut, not started, not comparable or
  *  unattributable, or no base comparison was recorded). */
+/** SEAL-OWN-PROOF (#753; LOKI_E10_SEAL_OWN_PROOF, default observe; enforce is accepted and behaves as observe, off records nothing): a patch Loki did not
+ *  write (--seal-existing, implement exit "external") is never VERIFIED without a Wall file that ran (seal.ts verdictOf, FC-EXTERNAL-SEAL-WITHOUT-WALL-VERIFIED),
+ *  and the Wall is off by default, so a sealed patch reads PARTIAL at best. This rule records, on the receipt's observe list only, when the patch's own test
+ *  was shown by Loki's own run to fail without the change and pass with it (the same fail-then-pass reader the implement route uses, run on the base commit
+ *  with the change's code put back) and every other rule of the label would read VERIFIED with that proof. It never changes the label, held_by or
+ *  not_proven: measured on 12 real merged pull requests before any enforce mode is considered. */
+export const sealOwnProofMode = (env: NodeJS.ProcessEnv = process.env): RuleMode => ruleMode("LOKI_E10_SEAL_OWN_PROOF", "observe", env);
+export const SEAL_OWN_PROOF_RULE = "LOKI_E10_SEAL_OWN_PROOF";
 export const introducedMode = (env: NodeJS.ProcessEnv = process.env): RuleMode => ruleMode("LOKI_E10_INTRODUCED", "observe", env);
 export const V2_ERROR_DIFFERS = "every failing id is red on base, but its error differs from the base run";
 export const V2_SUITE_NOT_EXCUSED = "a full suite red on base with the same error that verify did not excuse (see its not_excused line)";

@@ -33,7 +33,7 @@ import { suiteSkipHolds, SUITE_FIX_SKIP_NOTE, sealedWallDir, checkProvenance, ch
 import { type ContractSnapshot, sealContract } from "../../features/contract.ts";
 import { capGroupVerdict, sealGroup } from "../../features/speed/seal_group.ts"; import { checklistMode, readChecklist } from "../../features/checklist.ts";
 import { readDeclared, supplyGuard, supplyVerdict } from "../../supply/supply_guard.ts";
-import { hooks } from "../hooks.ts"; import { partialCostText } from "../output.ts"; import { COULD_NOT_RUN_LEAD, LOKI_OWN_LEAD, verifiedReceiptBlock, type CapReason, ruleMode, reviewHolds, verificationStamp, type ObservedRule, type RuleMode, failureClasses, introducedMode, fileOfCheck, wallCheckNames, type FailureClasses } from "../closure.ts";
+import { hooks } from "../hooks.ts"; import { partialCostText } from "../output.ts"; import { COULD_NOT_RUN_LEAD, LOKI_OWN_LEAD, verifiedReceiptBlock, type CapReason, ruleMode, reviewHolds, verificationStamp, type ObservedRule, type RuleMode, failureClasses, introducedMode, fileOfCheck, wallCheckNames, type FailureClasses, sealOwnProofMode, SEAL_OWN_PROOF_RULE } from "../closure.ts";
 import { atomicWriteText } from "../../util/atomic.ts";
 import { patchReceipt } from "../../features/patch_protocol.ts";
 import { collapseNotProven } from "../../util/term_width.ts";
@@ -625,6 +625,12 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal): Promi
     const fc = failureClasses(o), v2 = introducedMode(); // VERIFY-PLAN V2, observe only (enforce behaves as observe): never read by the label
     if (qMode === "observe" && quarantined.size) { const verdictQ = capGroupVerdict(verdictOf(o, liveV.filter((c) => !(c.result === "not_run" && quarantined.has(c.name))), !diffOk || diff.stdout === "", capVerify.some((n) => !pinDropped.has(n)) || weakTests.length > 0 || capRc.length > 0, wallGreenOnBase, proof, targetProofOf(o.verify), uncoveredAfterLimit, [...leanHold, ...pubGap, ...specGap], wpAll.notes, wpAll.clauseGap), grp); if (verdictQ !== verdict0a) observed.push({ rule: "LOKI_E10_FLAKY_QUARANTINE", would_label: verdictQ, detail: `quarantined flaky test(s): ${[...quarantined].join(", ")}` }); } // VERIFY-PLAN V8 observe
     if (v2 !== "off" && (fc.pre_existing.length || fc.unknown.length)) { const verdictE = capGroupVerdict(verdictOf(o, v2Live(liveV, fc), !diffOk || diff.stdout === "", capVerify.some((n) => !pinDropped.has(n)) || weakTests.length > 0 || capRc.length > 0, wallGreenOnBase, proof, targetProofOf(o.verify), uncoveredAfterLimit, [...leanHold, ...pubGap, ...specGap], wpAll.notes, wpAll.clauseGap), grp); if (verdictE !== verdict0a) observed.push({ rule: "LOKI_E10_INTRODUCED", would_label: verdictE, detail: v2Detail(fc, !ftpGate && !proof) }); }
+    // SEAL-OWN-PROOF (#753, closure.ts sealOwnProofMode; observe only): for an external patch with no Wall file whose label is PARTIAL with no failing check,
+    // Loki's own fail-then-pass run of the patch's own tests, made here apart from ftp() so nothing the label reads changes. Recorded below only when, with
+    // that proof, every other rule reads VERIFIED and nothing but the missing proof holds the label.
+    const sealOwnRun = sealOwnProofMode() !== "off" && externalRun(o) && noWall && !(Array.isArray(o.wall?.files) && (o.wall!.files as unknown[]).length > 0) && verdict0a === "PARTIAL" && diffOk && diff.stdout !== "" && weakTests.length === 0 && !liveV.some((c) => c.result === "fail")
+      ? await csOf().then((cs) => timed("the patch's own tests on the base commit (observe)", () => failThenPass(ctx, vraw, pctx, head, cs, loadTaskText(ctx, str(o.intake?.task) ?? undefined), pinFiles, rawDiff))).catch(() => null) : null;
+    const sealOwnWould = sealOwnRun?.ok ? capGroupVerdict(verdictOf({ ...o, wall: { ...(o.wall ?? {}), files: [{ path: "(the patch's own tests)" }] } }, liveV, !diffOk || diff.stdout === "", capVerify.some((n) => !pinDropped.has(n)) || weakTests.length > 0 || capRc.length > 0, wallGreenOnBase, true, targetProofOf(o.verify), uncoveredAfterLimit, [...leanHold, ...pubGap, ...specGap], wpAll.notes, wpAll.clauseGap), grp) : null;
 
     // T10: supply-chain guard. A nonexistent new dependency blocks VERIFIED (a too-new one only warns unless LOKI_SUPPLY_MIN_AGE_DAYS is set); an unreachable registry only records NOT PROVEN.
     const supply = await supplyGuard(ctx.repoDir, rawDiff.filter((_, i) => i % 2 === 1), readDeclared(ctx.repoDir), process.env);
@@ -807,6 +813,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal): Promi
     if (routeBlock) for (const l of routeNotProven(routeBlock)) notProven.add(l);
 
     if (vLift.length > 0) for (const n of vLifted.notes) notProven.delete(n); // UNRUNNABLE-CHECK: a line that says a lifted check holds the label is replaced by its "could not run here" line
+    if (sealOwnRun?.ok && sealOwnWould === "VERIFIED" && verdict === "PARTIAL" && reasons.every((r) => r.kind === "no agent-independent proof")) observed.push({ rule: SEAL_OWN_PROOF_RULE, would_label: "VERIFIED", detail: `the patch's own test fails on the base commit and passes with the change, by Loki's own run (${sealOwnRun.files.join(", ")}); nothing else holds the label; the external-patch cap keeps it PARTIAL` }); // SEAL-OWN-PROOF: observe only
     const body: Omit<Receipt, "receipt_sha256" | "verification"> = {
       schema: "loki.v10.receipt/1",
       ...(vLift.length > 0 ? { could_not_run: vLift } : {}),
