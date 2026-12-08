@@ -108,7 +108,7 @@ export function seenOf(repoDir: string, input: RunInput, rec: ImproveRecord = re
   return {
     run_id: rec.run_id, task_sha256: rec.task_sha256, verdict: rec.verdict, layer: p?.layer ?? null, cause: p?.cause ?? null, subject: p?.subject ? cleanQuoted(p.subject, 120) : null,
     lesson_ids: rec.status === "skipped" ? [] : runLessonIdsOf(repoDir, input.events), applied: rec.applied, status: rec.status, run_kind: rec.run_kind, key: recordBlameKey(rec),
-    model: rec.model, started_at: input.events.find((e) => e.type === "run.started")?.ts ?? rec.at, steps,
+    model: rec.model ? cleanQuoted(rec.model, 120) : null, started_at: input.events.find((e) => e.type === "run.started")?.ts ?? rec.at, steps,
   };
 }
 

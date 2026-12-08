@@ -455,8 +455,9 @@ await leg("C10 a secret-shaped string in an evidence line is in no ledger and no
   ok(redactSecrets(secret) !== secret, "the planted string is one the redactor knows");
   const repo = newRepo("c10"); seedLesson(repo, CHECK, `token ${secret} rejected`);
   addRun(repo, { task: 1, err: `token ${secret} rejected` }); addRun(repo, { task: 2, err: `token ${secret} rejected` });
-  addRun(repo, { task: 3, notRun: `bun:${secret}.test.ts` }); addRun(repo, { task: 4, notRun: `bun:${secret}.test.ts` }); tick(); step(repo);
-  ok(ledger(repo).candidates.length >= 2, "a lesson and a setup fact were proposed");
+  addRun(repo, { task: 3, notRun: `bun:${secret}.test.ts` }); addRun(repo, { task: 4, notRun: `bun:${secret}.test.ts` });
+  addRun(repo, { task: 5, cascade: true, model: `model-${secret}` }); addRun(repo, { task: 6, cascade: true, model: `model-${secret}` }); tick(); step(repo);
+  eq(ledger(repo).candidates.map((c: { kind: string }) => c.kind).sort(), ["lesson", "route_raise", "setup_fact"], "a lesson, a setup fact and a route raise were proposed");
   for (const t of ["o1", "o2", "o3"]) addRun(repo, { task: t, err: `token ${secret} rejected`, applied: OBS() });
   step(repo);
   const id = ledger(repo).candidates.find((c: { kind: string }) => c.kind === "lesson").id;
