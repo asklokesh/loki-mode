@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v11.203.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v11.204.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -10,6 +10,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki status` | Show current run status, and what the next loki start will do with an interrupted run |
 | `loki verify` | Deterministic PR verification |
 | `loki receipt` (alias: `proof`) | Inspect and share proof-of-run receipts |
+| `loki receipt key` | Print the public key that signs receipts (same as loki keys export) |
 | `loki receipt list` | List receipts |
 | `loki receipt show` | Show a receipt |
 | `loki receipt open` | Open a receipt |
@@ -17,7 +18,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki receipt badge` | Print the Verified by Loki badge |
 | `loki receipt md` | Print badge markdown for a README |
 | `loki receipt bundle` | Write a self-verifying receipt bundle |
-| `loki stop` | Stop execution immediately |
+| `loki stop` | Stop execution immediately, or at the next stage boundary with --graceful |
 | `loki undo` | Plan or apply an undo of a run |
 | `loki deploy` | Deploy the built product |
 | `loki doctor` | System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes) |

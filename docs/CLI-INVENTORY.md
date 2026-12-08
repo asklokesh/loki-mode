@@ -7,11 +7,11 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 ## Counts
 
 - KEEP: 12
-- HIDE: 47
-- FOLD: 61
+- HIDE: 50
+- FOLD: 58
 - REMOVED: 29
 - Total rows: 149
-- Registry paths (commands and nested subcommands): 238
+- Registry paths (commands and nested subcommands): 239
 
 ## Commands
 
@@ -110,8 +110,8 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | docker | autonomy/loki | HIDE | Isolation |  |
 | web | autonomy/loki | HIDE | Overlaps Control Plane UI |  |
 | preview | autonomy/loki | FOLD | Delivery | loki deploy |
-| telemetry | autonomy/loki | FOLD | Privacy surface | loki config set telemetry off |
-| otel | autonomy/loki | FOLD | Alias of telemetry |  |
+| telemetry | autonomy/loki | HIDE | Privacy surface; no config key replaces it yet |  |
+| otel | autonomy/loki | HIDE | Alias of telemetry |  |
 | syslog | autonomy/loki | HIDE | Legacy log paths |  |
 | explain | autonomy/loki | FOLD | Knowledge | loki chat |
 | docs | autonomy/loki | FOLD | Core | loki help |
@@ -125,7 +125,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | enterprise | autonomy/loki | HIDE | Enterprise |  |
 | projects | autonomy/loki | FOLD | Engine-neutral | loki control serve |
 | audit | autonomy/loki | HIDE | Enterprise |  |
-| cost | autonomy/loki | FOLD | Duplicates report cost | loki start --dry-run |
+| cost | autonomy/loki | HIDE | Spend so far; loki start --dry-run quotes a run, it does not report spend |  |
 | metrics | autonomy/loki | HIDE | Duplicates report metrics |  |
 | sentrux | autonomy/loki | FOLD | Legacy gate input | loki start |
 | magic | autonomy/loki | HIDE | Legacy UI generator |  |

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.204.0 (2026-12-08)
+
+### Added
+
+- A PRD with milestones (`## Milestone N` sections or a `milestones:` list) started with `loki start prd.md` in a git folder that has no github.com origin now builds milestone by milestone. Each milestone is its own run with its own signed receipt. When a milestone is VERIFIED its work is fast-forwarded into your branch and the next one builds on top of it. Loki stops at the first milestone that is not VERIFIED and merges nothing from it; its run branch keeps the work. The end summary lists each milestone as done and proven, stopped, or not started, with its receipt path. Running the same command again skips proven milestones and continues from the one that stopped. (#676)
+- `loki github setup [--dry-run] [--repo owner/repo] [--label NAME]` sets up label-to-pull-request on GitHub Actions: it writes a short caller workflow pinned to this release, creates the label, and walks through the secret and the Actions setting with `gh`. `--dry-run` changes nothing and prints each step. It never prints or stores a secret. (#667)
+- Label-to-pull-request on GitHub Actions now puts the `loki/receipt` commit status on the pull request it opens, only when the pushed commit's tree is the tree the receipt measured: success for VERIFIED, failure otherwise. If the trees differ or the receipt is missing, no status is set and the issue comment says why. (#672)
+- `loki start owner/repo --label L --limit N --parallel K` runs the labelled issues, K at a time. `loki start --answer "text" [run-id]` answers a blocked run. `loki stop --graceful` asks the run in this folder to stop at its next stage boundary. `loki receipt key` prints the receipt-signing public key. `loki verify <PR url>` verifies a pull request, and `loki verify [run] --sarif` writes the run's SARIF.
+
+### Changed
+
+- Commands and flags that `loki help` lists now either run on the default engine or are no longer advertised as default-engine options. A test runs every advertised target and fails on an unknown command.
+- `loki start 123`, `#123` and `PROJ-456` are now read as issues (an issue of this checkout's GitHub repository, or a Jira key) as the help always said. Use `--brief` to keep such a word as plain text.
+
+### Upgrade note
+
+- A workflow that calls the Loki issue-to-PR workflow must now also grant `statuses: write`. The example, the guide and the file that `loki github setup` writes already do.
+
+### Checked, and not checked
+
+- The fast checks and the four suites this release touches pass. No label rule changed, so no calibration run applies.
+- Not run: the full suite, any real model run, and any real GitHub Actions workflow. The GitHub calls in `loki github setup` and the status step are tested against a stub `gh` only.
+- Known limits: with a github.com origin a milestone PRD still ends in one group receipt and no pull request per milestone; a folder with another kind of remote takes the local milestone path and opens no pull request; `loki start --dry-run` still accepts a few flags that the real start refuses; run isolation in its own worktree is not built yet and is no longer advertised.
+
 ## v11.203.0 (2026-12-08)
 
 ### Security
