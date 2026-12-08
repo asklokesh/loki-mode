@@ -344,6 +344,7 @@ const MODE_PLAIN: Readonly<Record<RuleMode, string>> = {
 const ORDER: readonly CandidateState[] = ["trial", "kept", "ready", "observe", "rolled_back", "retired"];
 
 function readHistory(repoDir: string, max: number): LoopEvent[] {
+  if (max <= 0) return [];
   try { return readFileSync(historyPath(repoDir), "utf8").split("\n").filter(Boolean).slice(-max).flatMap((x) => { try { return [JSON.parse(x) as LoopEvent]; } catch { return []; } }); } catch { return []; }
 }
 
