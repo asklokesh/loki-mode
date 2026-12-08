@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.202.0 (2026-12-08)
+
+### Added
+
+- `loki improve` tells you why runs in a repository end below VERIFIED and where each cause gets fixed: your setup, the task, the starting model, a lesson for the next session, Loki itself, or model training. It reads only the records Loki already keeps (run events, intact receipts, lessons), makes no model or network call, and never changes a label, a check or a verdict. When no record says why, it says not known. `--detail` shows the rule, the confidence and the exact event or receipt field behind each answer; `--json` gives the full report; `--since 30d`, `12h` or a date narrows the window. `loki improve why <run|latest>` explains one run step by step. The command is hidden from `loki --help` for now. (#750)
+- The dashboard has a new "Why runs fail" page with the same ranked causes: the plain sentence first, the details behind a button.
+- `loki improve loop` is an improvement loop you start yourself. It watches lesson candidates (a failure that came back on at least two different tasks) and counts only later runs. In the default observe mode nothing reaches a run until you run `loki improve loop promote <id>`. A promoted lesson is kept only if the failure came back less often and no fewer runs were VERIFIED; otherwise it is taken back. `loki improve loop off` or `LOKI_IMPROVE_LOOP=off` turns it off.
+- `loki improve mark` records whether a blame or a reviewer finding was right, and `loki improve agreement` shows the rate once there are enough marks.
+- An opt-in training export, allowed per checkout, writes redacted, deduplicated rows to a file you name. Nothing leaves your machine.
+- A run's start event now records its kind (`user`, `eval` or `test`, from `LOKI_RUN_KIND`).
+
+### Fixed
+
+- The dashboard UI test file had a missing brace that made the control-ui suite silently run none of its checks. All of them run again.
+
+### Not measured, and known limits
+
+- No quality gain is claimed: no run has shown that the causes view or the loop raises the VERIFIED rate.
+- The loop counts only runs that start after a candidate exists. A lesson needs at least 3 later runs before it can be tried and 5 applied runs before it is kept or taken back.
+- Runs with the bare build session (`LOKI_SESSION=bare`) put no lessons in the brief, so a lesson on trial is neither applied nor counted on those runs.
+- The export leaves out runs whose receipt names the model by an alias (the default `sonnet`), so with today's defaults most runs are left out, and it has not been run end to end on a real paid run.
+- This release was shipped on the fast checks and the suites this change touches. The full run-safety and scope-and-fix suites were not rerun on it.
+
 ## v11.201.0 (2026-12-08)
 
 ### Added

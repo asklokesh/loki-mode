@@ -7,6 +7,6 @@ Modules:
     control: Session control helpers (status, atomic writes, origin check)
 """
 
-__version__ = "11.201.0"
+__version__ = "11.202.0"
 
 __all__ = ["__version__"]
