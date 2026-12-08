@@ -37,6 +37,9 @@
 #            reply; its cost is in run.completed; the PR table comes first; a text goal, opencode and the opt-out never meet the stage. Data the
 #            prover's own runs left never reaches the harness's clean pass. Repair (LOKI_E10_PROVE_REPAIR): two resumes that fix nothing leave
 #            PARTIAL; one that fixes the ask gives VERIFIED; =0 sends nothing back.
+#   milestones: `loki start prd.md` on a two-milestone PRD in a folder with no remote runs each milestone as its own local run, in order, the
+#            second on milestone 1's sealed head, a receipt each, one plain summary; a rerun skips proven milestones; a milestone that is not
+#            VERIFIED stops the rest and nothing from it is merged (#676, features/speed/run_group.ts runMilestonesLocal).
 #   lean:    `loki start "fix the off-by-one in paginate()"` sizes small and takes the lean path (no plan, no Wall).
 #   intake:  that run, on a repo with 1246 files, 240 test files that each pay an 80 ms process startup (the cost
 #            shape of FireLater's vitest suite) and 20 stale loki/e10-* branches holding unpushed commits, reaches
@@ -2100,6 +2103,73 @@ if [ ! -s "$T/sng-launch.log" ] && [ "$SNGX" = "external" ] && ! grep -q 'loki: 
     ok "#751 seal-no-group: --seal-existing in a repo with a github.com origin and a listed task starts no group unit and seals the given patch (exit external)"
 else
     bad "#751 seal-no-group: rc $RC, launcher calls $(wc -l < "$T/sng-launch.log" 2>/dev/null || echo 0), implement exit '${SNGX:-no receipt}'"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
+fi
+
+
+# --- #676 PRD milestones in a folder with no remote: each milestone its own local run, in order, on top of the one before -------------------------
+# `loki start prd.md` on a two-milestone PRD in a git folder with no remote used to run the whole PRD as one local run (route.ts NO_ORIGIN).
+# Now (run_group.ts runMilestonesLocal) milestone 1 runs, its VERIFIED work is fast-forwarded into the checkout, milestone 2 runs on top of it,
+# each run seals its own receipt, a plain summary names what is done and proven, and a rerun skips the proven milestones. A milestone that is
+# not VERIFIED stops the rest and nothing from it is merged. Plants: route.ts lacksOrigin branch back to `return fb(spec, NO_ORIGIN)` (one run,
+# no milestone runs); run_group.ts landMilestone return early (milestone 2 does not start on milestone 1); runMilestonesLocal never break (milestone 2
+# runs after a FAILED milestone 1).
+ms_prd() { # the PRD plus a forward-compatible test that exercises milestone_<n>() once it exists (as calc.test.ts does multiply), committed
+    printf '# Calc product\n\n## Milestone 1: Core\n\nAdd milestone_1() to calc.ts.\n\n## Milestone 2: Extras\n\nAdd milestone_2() to calc.ts.\n' > "$1/prd.md"
+    printf 'import { expect, test } from "bun:test";\nimport * as calc from "./calc";\nconst m = calc as unknown as { milestone_1: () => number; milestone_2: () => number };\ntest("milestones", () => {\n  expect(calc.add(1, 1)).toBe(2);\n  if ("milestone_1" in calc) expect(m.milestone_1()).toBe(1);\n  if ("milestone_2" in calc) expect(m.milestone_2()).toBe(2);\n});\n' > "$1/ms.test.ts"
+    git -C "$1" add prd.md ms.test.ts && git -C "$1" commit -q -m prd
+}
+ms_run() { # ms_run <repo> <log> <extra env...>: `loki start prd.md` on the milestone stub in a folder with no remote; sets OUT and RC
+    local repo="$1" log="$2"; shift 2
+    OUT="$(cd "$repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_MILESTONE \
+        LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" \
+        E2E_STUB_MODE=milestone LOKI_E10_NO_FETCH=1 LOKI_FRESH_BASE=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} \
+        bash "$ROOT/bin/loki" start prd.md --max-cost 5 2>&1)"; RC=$?
+}
+ms_receipts() { # one line per receipt, oldest run first: run_id verdict base_sha head_sha
+    python3 -I - "$1" <<'MSPY'
+import json, os, sys
+runs = os.path.join(sys.argv[1], ".loki", "runs"); rows = []
+for d in sorted(os.listdir(runs)) if os.path.isdir(runs) else []:
+    p = os.path.join(runs, d, "receipt.json")
+    if os.path.isfile(p):
+        r = json.load(open(p)); rows.append(" ".join(str(x) for x in (d, r.get("verdict"), r.get("base_sha"), r.get("head_sha"))))
+print("\n".join(rows))
+MSPY
+}
+MS="$T/ms-ok"; make_repo "$MS" 0; ms_prd "$MS"; MSBASE="$(git -C "$MS" rev-parse HEAD)"
+ms_run "$MS" "$T/ms-ok.log"
+MSR="$(ms_receipts "$MS")"; MSN="$(printf '%s\n' "$MSR" | grep -c . )"
+MS1="$(printf '%s\n' "$MSR" | sed -n 1p)"; MS2="$(printf '%s\n' "$MSR" | sed -n 2p)"
+read -r _ MS1V MS1B MS1H <<< "$MS1"; read -r _ MS2V MS2B MS2H <<< "$MS2"
+MSHEAD="$(git -C "$MS" rev-parse HEAD)"
+if [ "$RC" = 0 ] && [ "$MSN" = 2 ] && [ "$MS1V" = VERIFIED ] && [ "$MS2V" = VERIFIED ] && [ "$MS1B" = "$MSBASE" ] && [ "$MS2B" = "$MS1H" ] && [ "$MSHEAD" = "$MS2H" ] \
+    && grep -q 'export function milestone_1(' "$MS/calc.ts" && grep -q 'export function milestone_2(' "$MS/calc.ts" \
+    && [ "$(git -C "$MS" symbolic-ref --short HEAD)" = main ] && grep -q '^PRD milestones: all 2 done and proven\.$' <<< "$OUT" \
+    && grep -q '^  1\. Core: VERIFIED, receipt \.loki/runs/e10-.*/receipt\.json$' <<< "$OUT" && grep -q '^  2\. Extras: VERIFIED, receipt ' <<< "$OUT" \
+    && cat "$T/ms-ok.log.prompt.implement"* 2>/dev/null | grep -q '^Milestone 2 of 2: Extras' && cat "$T/ms-ok.log.prompt.implement"* 2>/dev/null | grep -q 'already built and committed in this folder.*1\. Core'; then
+    ok "#676 milestones, no remote: two runs in order, each VERIFIED with its own receipt, milestone 2 based on milestone 1's sealed head, both in the checkout on main, plain summary"
+else
+    bad "#676 milestones, no remote: rc $RC, $MSN receipts, m1 '$MS1V' base ok $([ "$MS1B" = "$MSBASE" ] && echo y || echo n), m2 '$MS2V' on m1 $([ -n "$MS1H" ] && [ "$MS2B" = "$MS1H" ] && echo y || echo n), head ok $([ -n "$MS2H" ] && [ "$MSHEAD" = "$MS2H" ] && echo y || echo n)"; printf '%s\n' "$OUT" | grep -E 'milestone|Milestone|PRD|Outcome' | tail -12 | sed 's/^/    | /'
+fi
+# A rerun of the same PRD starts no new run: both milestones are recorded VERIFIED and their commits are in the checkout.
+ms_run "$MS" "$T/ms-again.log"
+if [ "$RC" = 0 ] && [ "$(ms_receipts "$MS" | grep -c .)" = 2 ] && [ ! -s "$T/ms-again.log" ] && grep -q 'milestone 1/2: Core: already done and proven' <<< "$OUT" && grep -q '^PRD milestones: all 2 done and proven\.$' <<< "$OUT"; then
+    ok "#676 milestones resume: a rerun of the same PRD skips both proven milestones and starts no session"
+else
+    bad "#676 milestones resume: rc $RC, receipts $(ms_receipts "$MS" | grep -c .), sessions $(wc -l < "$T/ms-again.log" 2>/dev/null || echo 0)"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
+fi
+# Milestone 1 is not VERIFIED (it also breaks add(), so calc.test.ts fails): the run stops there, milestone 2 never starts, nothing is merged.
+MSF="$T/ms-stop"; make_repo "$MSF" 0; ms_prd "$MSF"; MSFBASE="$(git -C "$MSF" rev-parse HEAD)"
+ms_run "$MSF" "$T/ms-stop.log" E2E_STUB_MILESTONE_BREAK=1
+MSFR="$(ms_receipts "$MSF")"; read -r _ MSF1V _ <<< "$(printf '%s\n' "$MSFR" | sed -n 1p)"
+if [ "$RC" != 0 ] && [ "$(printf '%s\n' "$MSFR" | grep -c .)" = 1 ] && [ -n "$MSF1V" ] && [ "$MSF1V" != VERIFIED ] && [ "$(git -C "$MSF" rev-parse HEAD)" = "$MSFBASE" ] \
+    && ! grep -q 'export function milestone_1(' "$MSF/calc.ts" && cat "$T/ms-stop.log.prompt.implement"* 2>/dev/null | grep -q '^Milestone 1 of 2: Core' \
+    && ! cat "$T/ms-stop.log.prompt.implement"* 2>/dev/null | grep -q '^Milestone 2 of 2' \
+    && grep -q '^PRD milestones: 0 of 2 done and proven\.$' <<< "$OUT" && grep -q "^  1\. Core: $MSF1V, receipt " <<< "$OUT" && grep -q '^  2\. Extras: not started$' <<< "$OUT" \
+    && grep -q '^Stopped at milestone 1; .*Rerun the same loki start to resume from milestone 1\.$' <<< "$OUT"; then
+    ok "#676 milestones stop: milestone 1 $MSF1V (exit $RC) stops the run with its own receipt; milestone 2 never starts and nothing is merged"
+else
+    bad "#676 milestones stop: rc $RC, receipts '$MSFR', head moved $([ "$(git -C "$MSF" rev-parse HEAD)" = "$MSFBASE" ] && echo n || echo y)"; printf '%s\n' "$OUT" | grep -E 'milestone|Milestone|PRD|Stopped|Outcome' | tail -10 | sed 's/^/    | /'
 fi
 
 finish

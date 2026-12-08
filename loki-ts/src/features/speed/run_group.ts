@@ -8,8 +8,8 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { join, resolve } from "node:path";
-import type { Dag, Unit } from "../decompose.ts";
+import { join, relative, resolve } from "node:path";
+import type { Dag, Milestone, Unit } from "../decompose.ts";
 import { assignCriteria, freezeGroupContract, groupContractPath, parseContract } from "../contract.ts";
 import { integrate } from "../../engine10/integrate.ts";
 import { unitWalls } from "../../util/check_result.ts";
@@ -27,7 +27,7 @@ import { discoverCommands } from "../../runner/repo_profile.ts";
 import { checkDecomposable } from "./decompose_check.ts";
 import { buildRepoMap } from "../../engine10/repomap.ts";
 import { createGroupFeed, createGroupRenderer } from "./group_output.ts";
-import { providerSlots, type GroupCtx } from "./route.ts";
+import { MILESTONE_ENV, providerSlots, type GroupCtx } from "./route.ts";
 
 /** Seal and verify functions, injected by the caller outside features/ (D66 fence: features/ never value-imports seal or verify_cmd). */
 export interface SealDeps { receiptSha256: typeof ReceiptSha256Fn; verifyReceipt: typeof VerifyReceiptFn; refuse?: typeof SealRefusalFn }
@@ -365,4 +365,93 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
   }
   say(`loki: group ${groupId} VERIFIED on ${r.branch}, suite exit ${r.suiteExit}; receipt ${receiptPath}\n`);
   return 0;
+}
+
+// ---- MILESTONES-LOCAL (#676, #649): a milestone PRD in a folder with no github.com origin ------------------------------------------------
+// Group units need an owner/repo origin, so here each milestone is its own `loki start <milestone> --no-pr` run in this folder, in order.
+// A VERIFIED milestone's run branch is fast-forwarded into the checkout, so the next milestone starts on top of it; the first milestone that
+// is not VERIFIED stops the rest and nothing it made is merged (its run branch keeps it). Every milestone run seals its own receipt
+// (.loki/runs/<id>/receipt.json). The record .loki/milestones/<spec sha>.json lets a rerun of the same PRD skip each milestone that is
+// already VERIFIED and whose commit is still in the checkout. The run ends with one plain summary of what is done and proven.
+export interface MilestoneRun { n: number; title: string; run_id: string | null; verdict: string | null; rc: number; head_sha: string | null; receipt: string | null }
+export interface MilestoneRecord { spec_sha256: string; spec_path: string | null; milestones: MilestoneRun[] }
+/** One milestone run (test seam): the default is the queue's child `loki start` launcher, streamed live and with no Loki time limit. */
+export type MilestoneRunner = (task: string, opts: { cwd: string; env: NodeJS.ProcessEnv; logName: string }) => Promise<{ rc: number; verdict?: string | null; runId?: string | null }>;
+export interface MilestoneCtx { repoDir: string; env: NodeJS.ProcessEnv; provider: string; spec: string; specPath: string | null; say: (s: string) => void; out?: (s: string) => void; run?: MilestoneRunner }
+
+const mlabel = (m: Milestone): string => m.title || `Milestone ${m.n}`;
+/** The task text of milestone k (1-based): what to build now, and that the earlier milestones are already in this folder. */
+export function milestoneTask(all: Milestone[], k: number, specPath: string | null): string {
+  const m = all[k - 1]!, N = all.length, done = all.slice(0, k - 1).map((x, i) => `${i + 1}. ${mlabel(x)}`);
+  return [
+    `Milestone ${k} of ${N}${m.title ? `: ${m.title}` : ""}${specPath ? ` (from the PRD ${specPath.split("/").pop()})` : ""}.`,
+    done.length ? `The earlier milestones are already built and committed in this folder; build on them and do not redo them: ${done.join("; ")}.` : "",
+    `Build only this milestone:`,
+    "",
+    m.body,
+  ].filter((l, i) => l !== "" || i === 3).join("\n");
+}
+export const milestoneRecordPath = (repoDir: string, spec: string): string => join(repoDir, ".loki", "milestones", `${createHash("sha256").update(spec).digest("hex").slice(0, 16)}.json`);
+function readMilestoneRecord(path: string, sha: string): MilestoneRecord | null {
+  try { const r = JSON.parse(readFileSync(path, "utf8")) as MilestoneRecord; return r && r.spec_sha256 === sha && Array.isArray(r.milestones) ? r : null; } catch { return null; }
+}
+const headSha = (repoDir: string): string | null => git(repoDir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]) || null;
+const inHead = (repoDir: string, sha: string): boolean => safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", sha, "HEAD"], { encoding: "utf8" }).status === 0;
+/** Puts a VERIFIED milestone's work into the checkout: fast-forward to its run branch, then drop the branch (its commits are now in the checkout). */
+function landMilestone(repoDir: string, runId: string | null): { ok: boolean; why?: string } {
+  if (!runId || !/^e10-[A-Za-z0-9-]+$/.test(runId)) return { ok: true }; // no run branch: nothing to move
+  const branch = `loki/${runId}`, tip = git(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
+  if (!tip) return { ok: true }; // the run changed nothing, so its branch was removed
+  const cur = git(repoDir, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  if (cur !== branch && tip !== headSha(repoDir)) {
+    const r = safeGitSpawn(repoDir, ["merge", "--ff-only", "--quiet", tip], { encoding: "utf8" });
+    if (r.status !== 0) return { ok: false, why: `could not fast-forward ${cur || "the checkout"} to ${branch}: ${String(r.stderr ?? "").trim().split("\n")[0] || `git exit ${r.status}`}` };
+  }
+  if (cur !== branch && inHead(repoDir, tip)) git(repoDir, ["update-ref", "-d", `refs/heads/${branch}`, tip]);
+  return { ok: true };
+}
+
+/** Runs the milestones one by one in ctx.repoDir. Exit 0 only when every milestone is VERIFIED; else the stopped milestone's exit code (NOT_PROVEN when it exited 0). */
+export async function runMilestonesLocal(missions: Milestone[], ctx: MilestoneCtx): Promise<number> {
+  const { repoDir, say } = ctx, out = ctx.out ?? ((s: string): void => { process.stdout.write(s); }), N = missions.length;
+  const sha = createHash("sha256").update(ctx.spec).digest("hex"), recPath = milestoneRecordPath(repoDir, ctx.spec);
+  const prior = readMilestoneRecord(recPath, sha);
+  const run: MilestoneRunner = ctx.run ?? (async (task, o) => (await import("../../commands/queue.ts")).makeDefaultRunner(join(o.cwd, ".loki"))(task, { pr: false, cwd: o.cwd, env: o.env, logName: o.logName, live: true }));
+  const rec: MilestoneRecord = { spec_sha256: sha, spec_path: ctx.specPath ? relative(repoDir, ctx.specPath) : null, milestones: [] };
+  const save = (): void => { try { mkdirSync(join(repoDir, ".loki", "milestones"), { recursive: true }); atomicWriteJson(recPath, rec); } catch { /* the summary still reports every milestone */ } };
+  let code = 0, stopNote = "";
+  for (let i = 0; i < N; i++) {
+    const m = missions[i]!, k = i + 1, p = prior?.milestones[i];
+    if (p && p.verdict === "VERIFIED" && p.title === mlabel(m) && (p.head_sha === null || inHead(repoDir, p.head_sha))) {
+      say(`loki: milestone ${k}/${N}: ${mlabel(m)}: already done and proven${p.receipt ? ` (receipt ${p.receipt})` : ""}\n`);
+      rec.milestones.push(p); continue;
+    }
+    say(`loki: milestone ${k}/${N}: ${mlabel(m)}\n`);
+    const env: NodeJS.ProcessEnv = { ...ctx.env, [MILESTONE_ENV]: `${k}/${N}`, LOKI_PROVIDER: ctx.provider };
+    const r = await run(milestoneTask(missions, k, ctx.specPath), { cwd: repoDir, env, logName: `milestone-${sha.slice(0, 8)}-${k}` });
+    const runId = r.runId ?? null, receipt = runId && existsSync(join(repoDir, ".loki", "runs", runId, "receipt.json")) ? `.loki/runs/${runId}/receipt.json` : null;
+    const row: MilestoneRun = { n: k, title: mlabel(m), run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: null, receipt };
+    rec.milestones.push(row);
+    if (row.verdict === "VERIFIED") {
+      const land = landMilestone(repoDir, runId);
+      if (land.ok) { row.head_sha = headSha(repoDir); save(); continue; }
+      row.verdict = "VERIFIED (not merged)"; code = 1; stopNote = land.why!;
+    } else code = r.rc !== 0 ? r.rc : NOT_PROVEN;
+    save();
+    break;
+  }
+  const done = rec.milestones.filter((x) => x.verdict === "VERIFIED").length;
+  const lines = [done === N ? `PRD milestones: all ${N} done and proven.` : `PRD milestones: ${done} of ${N} done and proven.`];
+  missions.forEach((m, i) => {
+    const x = rec.milestones[i];
+    if (!x) { lines.push(`  ${i + 1}. ${mlabel(m)}: not started`); return; }
+    const where = x.receipt ? `receipt ${x.receipt}` : x.run_id ? `run ${x.run_id}, no receipt` : "no run record";
+    lines.push(`  ${i + 1}. ${x.title}: ${x.verdict ?? `no verdict (exit ${x.rc})`}, ${where}`);
+  });
+  if (code !== 0) {
+    const k = rec.milestones.length;
+    lines.push(`Stopped at milestone ${k}${stopNote ? ` (${stopNote})` : ""}; nothing from it was merged into your checkout (its run branch keeps any work it made). Rerun the same loki start to resume from milestone ${k}.`);
+  }
+  out(`${lines.join("\n")}\n`);
+  return code;
 }

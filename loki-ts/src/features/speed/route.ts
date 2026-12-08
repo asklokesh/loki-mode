@@ -12,13 +12,17 @@
 // Contents go to the sequential run only when <= 64 KB (MAX_SEQ_TASK_BYTES): the task travels in an env var and
 // Linux caps one env string at 131072 bytes (E2BIG), so a larger spec falls back to the literal path. After deps.group() has started there
 // is never a fallback: a throw returns code 1 with a message.
+// Milestone PRD with no github.com origin (#676): each milestone runs as its own local run in this folder, in order, each on top of the one
+// before, stopping at the first that is not VERIFIED (run_group.ts runMilestonesLocal); with an origin the milestones run as groups.
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { decompose, parseItems, parseMilestones, type Dag } from "../decompose.ts";
 import { buildRepoMap, type RepoMap } from "../../engine10/repomap.ts";
 import { selectRelevantFiles } from "../../engine10/relevant_files.ts";
-import type { BacklogLauncher, SealDeps } from "./run_group.ts";
+import type { BacklogLauncher, MilestoneRunner, SealDeps } from "./run_group.ts";
 
+/** Set on each milestone child run (k/N) of a milestone PRD run locally (run_group.ts runMilestonesLocal): it never re-decomposes. */
+export const MILESTONE_ENV = "LOKI_MILESTONE";
 export const MAX_SPEC_BYTES = 1_048_576;
 export const MAX_SEQ_TASK_BYTES = 65_536;
 const SPEC_PATH_RE = /\/|\.(md|txt|ya?ml|json)$/i;
@@ -47,6 +51,10 @@ export interface RouteDeps {
   provider?: string;
   /** #751: the run seals a patch it did not write (--seal-existing). Such a run is never split: group units start implement sessions that write new code. */
   sealExisting?: boolean;
+  /** Test seam for a milestone PRD with no github.com origin: replaces the child `loki start` launcher of each milestone run. */
+  milestoneRun?: MilestoneRunner;
+  /** Where the milestone summary goes (default stdout). */
+  stdout?: (s: string) => void;
 }
 export interface RouteResult { code: number | null; task: string }
 
@@ -76,7 +84,7 @@ function readSpec(task: string, repoDir: string, cwd: string): SpecRead {
 }
 export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.ProcessEnv, deps: RouteDeps = {}): Promise<RouteResult> {
   if (env.LOKI_SPEED === "0") return { code: null, task };
-  if (env.LOKI_UNIT_ID) return { code: null, task }; // a unit child never re-decomposes into a nested group
+  if (env.LOKI_UNIT_ID || env[MILESTONE_ENV]) return { code: null, task }; // a unit child or a milestone child never re-decomposes into a nested group
   if (deps.sealExisting || (env.LOKI_E10_SEAL_EXISTING_PATCH ?? "") !== "") return { code: null, task }; // #751: a sealed patch is sealed as given, never re-implemented by group units
   const say = deps.stderr ?? ((s: string): void => { process.stderr.write(s); });
   const seq = (t: string): string => {
@@ -116,7 +124,14 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
   if (missions.length) {
     // Mission: milestone by milestone, in order. 1-unit groups and sequential providers are allowed here.
     const cap = providerSlots(env, deps.provider);
-    if (await lacksOrigin()) return fb(spec, NO_ORIGIN);
+    if (await lacksOrigin()) { // #676: no origin for group units, so each milestone is its own local run, in order, on top of the one before
+      say(`loki: no github.com origin; running the ${missions.length} milestones one by one as local runs in this folder\n`);
+      try {
+        return { code: await (await import("./run_group.ts")).runMilestonesLocal(missions, { repoDir, env, provider: cap.provider, spec, specPath, say, ...(deps.stdout ? { out: deps.stdout } : {}), ...(deps.milestoneRun ? { run: deps.milestoneRun } : {}) }), task: spec };
+      } catch (e) {
+        return { code: await groupFailed(e), task: spec };
+      }
+    }
     try {
       const group = deps.group ?? (await import("./run_group.ts")).runGroup.bind(null, deps.backlog);
       for (let i = 0; i < missions.length; i++) {

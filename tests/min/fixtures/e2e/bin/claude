@@ -7,6 +7,7 @@
 #   editalready: adds multiply() and answers LOKI_ALREADY_DONE every time
 #   redothenempty: claims already-done; on the router's redo (REDO_CHALLENGE) LOKI_DONE with no change; already-done again on the empty-done correction
 #   slice: the implement session appends slice_<id>() for the "Slice <id> of N" it was given (tests/min/decompose-and-intake.sh)
+#   milestone: the implement session appends milestone_<n>() for the "Milestone <n> of N" it was given; E2E_STUB_MILESTONE_BREAK=<n> also makes add() wrong there
 #   coverage: multiply() and subtract() on the first turn; negate() only when the prompt carries the coverage brief, or all three on a first turn whose brief carries the folded coverage line (tests/min/scope-and-fix.sh, LOKI_E10_COVERAGE_RESUME)
 #   wrong: the implement session appends a multiply() that adds (calc.test.ts then fails)
 #   breakadd: a right multiply() plus add() changed to a + b + 1 (calc.test.ts green on base, red on head; tests/min/engine10-e2e-stub.sh measured conflict)
@@ -438,8 +439,13 @@ fi
 if [ "$stage" = "implement" ]; then
   sid="$(printf '%s\n' "$prompt" | sed -n 's/^Slice \([A-Za-z0-9_-]*\) of [0-9]* for .*/\1/p' | head -1)"
   if [ -n "${E2E_STUB_CONFLICT_SLICE:-}" ] && [ "$sid" = "$E2E_STUB_CONFLICT_SLICE" ]; then echo "LOKI_SPEC_CONFLICT: slice $sid asks for two incompatible search backends"; exit 0; fi # tests/min/decompose-and-intake.sh: this one slice stops on its own conflict
+  msn="$(printf '%s\n' "$prompt" | sed -n 's/^Milestone \([0-9]*\) of [0-9]*.*/\1/p' | head -1)"
   if [ "${E2E_STUB_MODE:-done}" = "slice" ] && [ -n "$sid" ]; then
     printf '\nexport function slice_%s(): string {\n  return "%s";\n}\n' "$sid" "$sid" >> calc.ts
+    echo "LOKI_DONE"
+  elif [ "${E2E_STUB_MODE:-done}" = "milestone" ] && [ -n "$msn" ]; then # tests/min/decompose-and-intake.sh: milestone_<n>() for "Milestone <n> of N"; E2E_STUB_MILESTONE_BREAK=<n> also breaks add() there
+    grep -q "export function milestone_$msn(" calc.ts || printf '\nexport function milestone_%s(): number {\n  return %s;\n}\n' "$msn" "$msn" >> calc.ts
+    if [ "$msn" = "${E2E_STUB_MILESTONE_BREAK:-none}" ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("return a + b;", "return a + b + 1;", 1))'; fi
     echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "nochange" ]; then
     echo "LOKI_DONE"

@@ -58,6 +58,7 @@ export interface RunOpts {
   prBase?: string; // MASS-2: the PR targets this branch (a stacked slice's parent), via LOKI_PR_BASE to the run's PR stage
   prRefs?: string; // MASS-2: owner/repo#N the PR body refers to (the epic), via LOKI_PR_REFS
   logName?: string; // queue-logs file name when the ref is long task text
+  live?: boolean; // stream the child's output as it runs and set no per-item time limit (a PRD milestone run: the user watches it, and only the user's own limits bound it)
 }
 
 export interface ItemResult {
@@ -491,11 +492,16 @@ export function makeDefaultRunner(lokiDir: string): QueueDeps["runner"] {
     const runLoki = opts.cwd ? join(opts.cwd, ".loki") : lokiDir;
     const env = runnerEnv(opts, runLoki);
     const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore", env, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
-    const mins = itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]);
-    const timer = setTimeout(() => proc.kill(), mins * 60_000);
-    const [so, se] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    const timer = opts.live ? null : setTimeout(() => proc.kill(), itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]) * 60_000);
+    const read = async (s: ReadableStream<Uint8Array>, w: NodeJS.WriteStream): Promise<string> => {
+      if (!opts.live) return new Response(s).text();
+      const dec = new TextDecoder(); let t = "";
+      for await (const c of s) { w.write(c); t += dec.decode(c, { stream: true }); }
+      return t + dec.decode();
+    };
+    const [so, se] = await Promise.all([read(proc.stdout, process.stdout), read(proc.stderr, process.stderr)]);
     const rc = await proc.exited;
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     const output = so + se;
     try {
       const logDir = join(lokiDir, "queue-logs");
