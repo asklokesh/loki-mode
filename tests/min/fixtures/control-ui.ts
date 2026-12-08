@@ -185,6 +185,24 @@ await leg("check: the UI helpers send only the roles that were set", async () =>
   eq(ROLES.map((r: { key: string }) => r.key), ["plan", "dev", "test", "review", "advisor"], "role keys match the --<role>-model flags");
 });
 
+// #687: Continue draft. Offered only for a finished issue run whose pull request is still a draft; it posts the retry route, which runs `loki start <issue>`
+// again (the engine continues that issue's open draft on its branch and pull request).
+await leg("continue: a finished issue run with a draft pull request offers Continue, and it starts loki start <issue> in the run's repo", async () => {
+  const draft = { verdict: "PARTIAL", status: "completed", pr_url: "https://github.com/o/r/pull/7", pr_draft: true, issue_ref: "o/r#24" };
+  eq([model.canContinue(row(draft)), model.canContinue(row({ ...draft, pr_draft: false })), model.canContinue(row({ ...draft, issue_ref: null })), model.canContinue(row({ ...draft, status: "running" })), model.canContinue(row({ ...draft, pr_url: null }))],
+    [true, false, false, false, false], "offered for a finished issue run with a draft only");
+  const api = await import(join(ui, "api.ts")), real = globalThis.fetch, sent: string[] = [];
+  globalThis.fetch = (async (u: string, i: { method?: string }) => { sent.push(`${i?.method} ${u}`); return new Response(JSON.stringify({ ok: true, command: "start o/r#24" })); }) as never;
+  try { await api.continueRun("s", "e10-1"); } finally { globalThis.fetch = real; }
+  eq(sent.map((x) => x.replace(/^(POST) .*(\/v1\/)/, "$1 $2")), ["POST /v1/runs/s/e10-1/retry"], "the client posts the retry route");
+  const { runs: runsT, localRepos: lrT } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+  const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, spawnImpl: spawnImpl as never, startBin: "loki" });
+  t.db.insert(lrT).values({ sourceId: "s", realpath: ROOT, name: "repo", discoveredAt: "2026-12-08T00:00:00Z" }).run();
+  t.db.insert(runsT).values({ partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0, sourceId: "s", runId: "e10-continue-leg", startedAt: "2026-12-08T10:00:00Z", verdict: "PARTIAL", prUrl: "https://github.com/o/r/pull/7", issueRef: "o/r#24" }).run();
+  const r = await t.app.request("http://127.0.0.1/v1/runs/s/e10-continue-leg/retry", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: "{}" }, peer);
+  eq([r.status, calls.at(-1)?.argv], [200, ["loki", "start", "o/r#24"]], "the route runs loki start on the issue");
+});
+
 // GET /v1/pr-state: gh stubbed (never a network call). Cache first, one list call per repo, failed lookups stored as nothing.
 await leg("pr-state: one gh pr list per repo, answers cached, an unanswered PR stays unknown", async () => {
   const { runs: runsT, prState: prT } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));

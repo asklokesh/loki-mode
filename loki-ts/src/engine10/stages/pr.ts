@@ -82,10 +82,10 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
 function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
-/** M-21 N3: replace a reused PR's body and mark it ready through engine10-push.sh pr-ready (same pinned origin and token scoping as push-pr). */
-export function runPrReady(a: { repoDir: string; branch: string; bodyFile: string; url: string; pinnedOrigin: string; scriptPath?: string; env?: NodeJS.ProcessEnv }): { ok: true } | { ok: false; reason: string } {
+/** M-21 N3: replace a reused PR's body (and title) and mark it ready through engine10-push.sh pr-ready (same pinned origin and token scoping as push-pr); keepDraft only replaces. */
+export function runPrReady(a: { repoDir: string; branch: string; bodyFile: string; url: string; pinnedOrigin: string; scriptPath?: string; env?: NodeJS.ProcessEnv; keepDraft?: boolean; title?: string }): { ok: true } | { ok: false; reason: string } {
   const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin);
-  const r = spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, "pr-ready", a.repoDir, a.branch, a.bodyFile, a.url], env);
+  const r = spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, "pr-ready", a.repoDir, a.branch, a.bodyFile, a.url, ...(a.keepDraft ? ["--keep-draft"] : []), ...(a.title ? ["--title", a.title] : [])], env); // #687: a continued draft keeps its draft state until a run proves it
   if (r.status !== 0) return { ok: false, reason: failReason("engine10-push.sh", "pr-ready", r) };
   return { ok: true };
 }
@@ -257,7 +257,21 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     if (runBase && diffAgainstBase(ctx.repoDir, runBase, `refs/heads/${ctx.branch}`) === false) return { status: "skipped", data: {}, reason: `nothing to push: ${ctx.branch} has no change against the base ${runBase.slice(0, 12)}` };
   }
   mkdirSync(ctx.runDir, { recursive: true });
-  const link = issueLink(ctx.runDir, verdict);
+  // #687 CONTINUE: a run that continued a draft (commands/issues_run.ts prepareContinue) publishes on that draft's branch, so the same pull request
+  // moves: its branch is fast-forwarded from the head the run started on to this run's tip (refused when either moved), never forced.
+  const cont = await import("../../commands/issues_run.ts").then((m) => m.readContinue(ctx.runDir)).catch(() => null);
+  let pushBranch = ctx.branch;
+  if (cont) {
+    const tipOf = (r: string): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `${r}^{commit}`]).trim(); } catch { return ""; } };
+    const runTip = tipOf(`refs/heads/${ctx.branch}`), was = tipOf(`refs/heads/${cont.branch}`);
+    let onTop = false; try { safeGit(ctx.repoDir, ["merge-base", "--is-ancestor", cont.head_sha, runTip]); onTop = runTip !== ""; } catch { onTop = false; }
+    if (was !== cont.head_sha) return { status: "failed", data: {}, reason: `continue: ${cont.branch} moved during the run (from ${cont.head_sha.slice(0, 12)} to ${was.slice(0, 12) || "gone"}); nothing pushed, this run's work is on ${ctx.branch}` };
+    if (!onTop) return { status: "failed", data: {}, reason: `continue: ${ctx.branch} is not built on the draft head ${cont.head_sha.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` };
+    try { safeGit(ctx.repoDir, ["update-ref", `refs/heads/${cont.branch}`, runTip, cont.head_sha]); } catch { return { status: "failed", data: {}, reason: `continue: could not move ${cont.branch} to ${runTip.slice(0, 12)}; nothing pushed, this run's work is on ${ctx.branch}` }; }
+    pushBranch = cont.branch;
+  }
+  const replaces = (process.env.LOKI_E10_REPLACES_PR ?? "").trim(), carried = cont ? `\nContinues this draft: Loki run ${ctx.runId} took the ${cont.holds.length} open hold${cont.holds.length === 1 ? "" : "s"} from ${cont.holds_from} as its task and added its commits on top of ${cont.head_sha.slice(0, 12)}. The label below covers the whole pull request, measured from ${cont.base_sha.slice(0, 12)}.\n` : PR_URL_RE.test(replaces) ? `\nReplaces ${replaces}: this issue was started over with --fresh. That pull request stays open until you close it.\n` : ""; // #687
+  const link = issueLink(ctx.runDir, verdict) + carried;
   const bodyFile = join(ctx.runDir, "pr-body.md");
   const beforeAfter = await beforeAfterBlock(ctx.repoDir, ctx.runDir, ((ctx.outputs().verify?.["changed_files"] ?? []) as unknown[]).map(String), ctx.baseSha, { signal });
   const vo = ctx.outputs().verify as { checks?: unknown; pre_red_checks?: unknown } | undefined, failing = verdict === "FAILED" ? failedCheckNames(vo?.checks, Array.isArray(vo?.pre_red_checks) ? (vo.pre_red_checks as unknown[]).map(String) : []) : []; // FAILED-PR: the final verify's blocking failures
@@ -280,9 +294,12 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const title = prTitle(verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin); opts.onSpawnEnv?.(env);
-  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: ctx.branch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
-  if (!pr.ok) return { status: "failed", data: {}, reason: pr.reason + publishFallback(ctx.runDir, ctx.branch, base) };
+  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
+  if (!pr.ok) return { status: "failed", data: {}, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
   const { url, localOk, existing } = pr;
+  const contNotes: string[] = []; // #687: the same pull request gets this run's body and title; a draft stays a draft until a run proves it
+  if (cont && existing === true && !localOk) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
+  else if (cont && existing === false) contNotes.push(`the draft ${cont.pr_url} was no longer open, so this run opened ${url} from the same branch`);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
   const headSha = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
   const notProvenOut: string[] = [];
@@ -312,6 +329,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const commentMiss = postReceiptComment({ scriptPath, env, runDir: ctx.runDir, url, timeoutMs: prChildTimeoutMs(), comment: receiptComment });
   if (commentMiss) notProvenOut.push(commentMiss);
   if (verdict !== "SPEC_CONFLICT") await (await import("../../integrations/writeback.ts")).writeBack({ phase: verdict === "FAILED" ? "failed" : "done", ...(verdict === "FAILED" ? { reason: `failing: ${failing.join(", ") || "see the receipt"}` } : {}), verdict, prUrl: url, receiptSha256: seal.receipt_sha256 ?? null, task: String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? "") }); // B6: opt-in, never throws
+  notProvenOut.push(...contNotes);
   if (scopeGate.notProven.length) notProvenOut.unshift(...scopeGate.notProven); // PR-BASE: the run's own not-proven list and console carry the reason too
   return { status: "completed", data: { pr_url: url, draft, existing, pr_scope: scopeGate.scope, ...(notProvenOut.length ? { not_proven: notProvenOut } : {}) } };
 }

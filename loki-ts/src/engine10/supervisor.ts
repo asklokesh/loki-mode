@@ -502,6 +502,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, "spec.snapshot.md"), spec.raw);
     for (const e of [env, process.env]) { e.LOKI_E10_SPEC_PATH = relative(repoDir, spec.path); e.LOKI_E10_SPEC_SHA256 = spec.sha256; e.LOKI_E10_REPO_DIR = repoDir; }
   }
+  let continueFrom: string | null = null; for (const e of [env, process.env]) delete e.LOKI_E10_REPLACES_PR; // #687: never inherited; only this run's own --fresh sets it, and only its own continue record moves its start
   env.LOKI_E10_MAX_COST_USD = String(cap.usd); const seed = cap.usd > 0 ? priorSpend(repoDir, task) : 0; if (seed > 0) env.LOKI_E10_SPENT_USD = String(seed); if (sealPatch !== null) { if (!existsSync(sealPatch)) { process.stderr.write(`engine10: --seal-existing patch not found: ${sealPatch}\n`); return 2; } env.LOKI_E10_SEAL_EXISTING_PATCH = sealPatch; } if (!isIssue) env.LOKI_E10_TASK_TEXT = task;
   else if (isIssue) {
     mkdirSync(runDir, { recursive: true }); // runDir must exist before the fetch child writes issue.json
@@ -511,10 +512,16 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     }
     if (!trackerRef && sealPatch === null) { // F4 RERUN-GUARD: before any model call, an open Loki pull request for this issue stops the run (issues_run.ts openLokiPrGuard)
       let ref: { repo?: unknown; number?: unknown; provider?: unknown } = {}; try { ref = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as typeof ref; } catch { /* unreadable: the guard has no issue to check */ }
-      if (ref.provider === "github" && typeof ref.repo === "string" && typeof ref.number === "number") { const g = (await import("../commands/issues_run.ts")).openLokiPrGuard({ repoDir, slug: ref.repo, number: ref.number, noPr }); if (g) { process.stdout.write(`${g.line}\n`); return g.code; } }
+      if (ref.provider === "github" && typeof ref.repo === "string" && typeof ref.number === "number") { // #687: a draft with open holds is continued on its branch, --fresh names the pull request it replaces, anything else is refused with both choices
+        const ir = await import("../commands/issues_run.ts"), g = ir.openLokiPrGuard({ repoDir, slug: ref.repo, number: ref.number, noPr, fresh });
+        if (g?.kind === "refuse") { process.stdout.write(`${g.line}\n`); return g.code; }
+        if (g?.kind === "continue") { const c = ir.prepareContinue(repoDir, runDir, g); if (!c.ok) { process.stdout.write(`${c.line}\n`); return 2; } continueFrom = c.rec.base_sha; }
+        if (g?.kind === "fresh") process.env.LOKI_E10_REPLACES_PR = env.LOKI_E10_REPLACES_PR = g.pr.url;
+        if (g) process.stderr.write(`${g.line}\n`);
+      }
       { const pf = await import("../features/issue_preflight.ts"), note = pf.preflightStartLine(pf.runIssuePreflight({ repoDir, runDir })); if (note) process.stderr.write(`${note}\n`); } // issue intake preflight: prior art, thread and freshness read with gh and git before any model call (read-only, never throws; LOKI_ISSUE_PREFLIGHT=0 opts out)
     }
-    if (!trackerRef && sealPatch === null && !deep && !json && !issueWholeFirst(process.env)) { const ep = await (await import("../commands/issues_run.ts")).startIssueEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd }); if (ep !== null) return ep; } // P12-46: under LOKI_ISSUE_WHOLE_FIRST=0 an issue whose text sizes large by structure goes down the MASS-2 split, each slice its own run; by default (WHOLE-FIRST) and on null the single path below runs the whole issue
+    if (!trackerRef && sealPatch === null && !deep && !json && continueFrom === null && !issueWholeFirst(process.env)) { const ep = await (await import("../commands/issues_run.ts")).startIssueEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd }); if (ep !== null) return ep; } // P12-46: under LOKI_ISSUE_WHOLE_FIRST=0 an issue whose text sizes large by structure goes down the MASS-2 split, each slice its own run; by default (WHOLE-FIRST) and on null the single path below runs the whole issue
     try { const l = (JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { labels?: unknown }).labels; for (const e of [env, process.env]) e[ISSUE_LABELS_ENV] = JSON.stringify(Array.isArray(l) ? l.filter((x) => typeof x === "string") : []); } catch { /* no labels: sizing uses the text alone */ } // one large rule (features/decompose.ts): the stages' sizeTask sees the issue's epic label, as triage and startIssueEpic do
   }
   if (!isIssue) for (const e of [env, process.env]) delete e[ISSUE_LABELS_ENV]; // a text goal never inherits an issue's labels
@@ -535,6 +542,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (prPlan?.action === "refuse") { process.stderr.write(`loki: ${prPlan.line}\n`); noteRefusal("other"); return 2; }
   if (prPlan?.target) env.LOKI_E10_PR_TARGET = prPlan.target; // intake records it, the seal measures against it
   if (prPlan?.start_sha) env.LOKI_E10_START_FROM = prPlan.start_sha;
+  if (continueFrom) env.LOKI_E10_START_FROM = continueFrom; // #687: a continued draft starts on its own base; intake moves the run branch to the draft head after the baseline
   if (prPlan?.pr_base) process.env.LOKI_PR_BASE = env.LOKI_PR_BASE = prPlan.pr_base; // the push opens the pull request into the user's branch (stages/pr.ts stackBase)
   // The header is at most three short lines: target and base; the model and how to change it; the cap (when one is set), the estimate and, under --verified, the verified-mode bounds. The rest (no-cap note, downgrades) is behind --verbose. Only a run with LOKI_ROUTER on gets a fourth line: its route and the downgrades that route makes.
   const downLine = downgrades.length ? `downgrade: ${downgrades.map((d) => `${d.stage} ${d.model} (${d.reason})`).join(", ")}` : "";
