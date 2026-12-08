@@ -664,9 +664,11 @@ A5_OK="$(improve_a5)"
 [ "$A5_OK" = "0 ok none cites same" ] && ok "improve A5: why --json on a VERIFIED stub run: exit 0, no blame, receipt and log unchanged" || bad "improve A5 (VERIFIED): $A5_OK (want: 0 ok none cites same)"
 unset -f improve_a5
 # improve DATA on a real sealed receipt (log_seal true, signed with this run's key): the export's receipt check reads it through
-# verify_cmd.ts and passes, so the run is left out only for the reason a stub run really has (no metered cost) or not at all.
-# A receipt, seal or provenance reason here means real runs could never be exported. The temp-directory rule is lifted for this
-# leg only (the repo lives under $T), and the allow file is written in a HOME of its own.
+# verify_cmd.ts and passes, and so do the Loki version and base commit checks. The rules after those are the model (a default run's
+# receipt names the model by its alias, sonnet, which the export refuses: an alias names no exact model) and a metered cost (a stub
+# run has none), so the run is left out for one of those two or exported. A receipt, seal or provenance reason here means real runs
+# could never be exported. The temp-directory rule is lifted for this leg only (the repo lives under $T), and the allow file is
+# written in a HOME of its own.
 IDX_HOME="$T/improve-data-home"; mkdir -p "$IDX_HOME"
 IDX="$(cd "$ROOT/loki-ts" && HOME="$IDX_HOME" LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bun -e '
 const [repo, run] = process.argv.slice(1);
@@ -676,8 +678,9 @@ fs.mkdirSync(path.dirname(d.exportAllowPath(repo)), { recursive: true });
 fs.writeFileSync(d.exportAllowPath(repo), JSON.stringify({ v: 1, checkouts: { [fs.realpathSync(repo)]: "2000-01-01T00:00:00.000Z" } }));
 const p = await d.planExport(repo, { isTemp: () => false });
 const w = p.why.find((x) => x.run_id === run), row = p.rows.find((r) => r.run_id === run);
-console.log(row ? `row ${row.model} ${row.loki_version}` : w ? `excluded ${w.reason}` : "absent");' "$REPO" "$(basename "$RUNDIR")" 2>&1 | tail -1)"
-case "$IDX" in "excluded unmetered"|"row "*) ok "improve DATA: a real sealed stub receipt passes the export's receipt, provenance and model checks ($IDX)" ;; *) bad "improve DATA: a real sealed stub receipt read as: $IDX (want: excluded unmetered, or a row)" ;; esac
+let model = "unread"; try { model = String(JSON.parse(fs.readFileSync(path.join(repo, ".loki", "runs", run, "receipt.json"), "utf8")).model); } catch {}
+console.log(row ? `row ${row.model} ${row.loki_version}` : w ? `excluded ${w.reason} (receipt model ${model})` : "absent");' "$REPO" "$(basename "$RUNDIR")" 2>&1 | tail -1)"
+case "$IDX" in "excluded model_alias "*|"excluded unmetered "*|"row "*) ok "improve DATA: a real sealed stub receipt passes the export's receipt, Loki version and base commit checks ($IDX)" ;; *) bad "improve DATA: a real sealed stub receipt read as: $IDX (want: excluded model_alias or unmetered, or a row)" ;; esac
 
 # FR09 hard cap: a metered stub (E2E_STUB_USAGE gives every session a $0.01 cost) first runs uncapped; the cap is then set from
 # that run's own events (the cost before implement's first cost event, plus half of implement's cost), measured here and
