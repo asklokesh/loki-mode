@@ -438,6 +438,52 @@ case "$SWRC|$SWO" in "2|"*"loki: LOKI_SESSION=bare conflicts with LOKI_E10_PLAN=
     && ok "bin/loki --session bare with LOKI_E10_PLAN=always exits 2 naming both, before any gh call and before any session" \
     || { bad "bin/loki --session bare refusal gave rc $SWRC, gh calls $(grep -c . "$T/sw-gh.log" 2>/dev/null), stub calls $(grep -c . "$T/sw-stub.log" 2>/dev/null)"; printf '%s\n' "$SWO" | tail -6 | sed 's/^/    | /'; }
 
+# --- BARE-SESSION T2 and C4: a bare call's prefix, and the one predicate that makes a call bare ---------------------------------------------------------
+# The bare prefix is exactly one tool (Bash) and BARE_SYSTEM_PROMPT, and outranks a full session; buildSdkLoopOptions applies it to an implement session only
+# (F5: a stage prove call with the marker gets the full prefix); the prompt is a constant under 220 words that names Bash and the finish line; bareSession is
+# true only for claude, stage implement, the run scratch and the run-level mode bare. Plants: providers.ts engine10StaticPrefix: put the bare branch after the
+# full-session return (the "beats full" row goes red); session.ts bareSession: drop the stage check (the prove row goes red).
+T2="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_STAGE -u LOKI_E10_FULL_SESSION -u LOKI_E10_PREFIX -u LOKI_E10_STABLE_PREFIX -u LOKI_ROUTER -u LOKI_E10_BARE_SESSION -u LOKI_E10_SESSION_MODE -u CLAUDE_CONFIG_DIR HOME="$T/t2-home" bun --no-env-file --config=/dev/null -e '
+import { engine10StaticPrefix, buildSdkLoopOptions } from "./src/runner/providers.ts";
+import { BARE_SYSTEM_PROMPT } from "./src/features/lean_prefix.ts";
+import { bareSession } from "./src/engine10/session.ts";
+const j = JSON.stringify, want = j({ tools: ["Bash"], systemPrompt: BARE_SYSTEM_PROMPT, excludeDynamic: false });
+const out = [];
+out.push(j(engine10StaticPrefix({ LOKI_E10_BARE_SESSION: "1" })) === want, j(engine10StaticPrefix({ LOKI_E10_BARE_SESSION: "1", LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off" })) === want);
+const opts = (env) => { for (const k of ["LOKI_E10_STAGE", "LOKI_E10_FULL_SESSION", "LOKI_E10_PREFIX", "LOKI_E10_BARE_SESSION"]) delete process.env[k]; Object.assign(process.env, env); return buildSdkLoopOptions({ tier: "development", model: "claude-opus-5-5", cwd: "/nonexistent" }); };
+const b = opts({ LOKI_E10_STAGE: "implement", LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_E10_BARE_SESSION: "1" });
+out.push(j(b.tools) === j(["Bash"]) && b.systemPrompt === BARE_SYSTEM_PROMPT && b.strictMcpConfig === true && !("mcpServers" in b) && !("excludeDynamic" in b) && b.noAppend === true);
+const pv = opts({ LOKI_E10_STAGE: "prove", LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_E10_BARE_SESSION: "1" });
+out.push(!("tools" in pv) && !("systemPrompt" in pv) && pv.excludeDynamic === true);
+const words = BARE_SYSTEM_PROMPT.split(/\s+/).filter(Boolean).length;
+out.push(`${words}/${BARE_SYSTEM_PROMPT.length}`, words <= 220 && !BARE_SYSTEM_PROMPT.includes("${") && /\bBash\b/.test(BARE_SYSTEM_PROMPT) && BARE_SYSTEM_PROMPT.includes("finish line") && !/freehand|thin/i.test(BARE_SYSTEM_PROMPT));
+const scr = { LOKI_SCRATCH: "/x" }, bare = { LOKI_E10_SESSION_MODE: "bare" };
+out.push([bareSession({ stage: "implement", sessionEnv: scr }, { provider: "claude" }, bare), bareSession({ stage: "prove", sessionEnv: scr }, { provider: "claude" }, bare), bareSession({ stage: "implement" }, { provider: "claude" }, bare), bareSession({ stage: "implement", sessionEnv: scr }, { provider: "claude" }, {}), bareSession({ stage: "implement", sessionEnv: scr }, { provider: "opencode" }, bare), bareSession({ stage: "fix", sessionEnv: scr }, { provider: "claude" }, bare)].join(","));
+console.log(out.join(" "));
+' 2>&1)"
+[ "$T2" = "true true true true 183/989 true true,false,false,false,false,false" ] \
+    && ok "BARE-SESSION T2: the bare prefix is Bash and BARE_SYSTEM_PROMPT and outranks a full session; an implement call with the marker gets tools [Bash], the prompt, strict MCP and no MCP servers, a prove call with the marker keeps the full prefix; the prompt is 183 words, a constant naming Bash and the finish line; bareSession is true only for claude implement with the scratch and the run-level mode bare" \
+    || bad "BARE-SESSION T2 gave: $T2"
+# Through the real Agent SDK (the stub platform binary logs its argv and initialize request): an implement session with the marker starts with --tools=Bash and the
+# bare system prompt; the same call without the marker (a full session) passes no --tools and no system prompt string. C5: the request also lists a deferred-tool
+# placeholder, so the tool list is asserted on argv only. Plant: providers.ts buildSdkLoopOptions: drop out.tools (red).
+SDKREPO="$T/t2-sdk"; cp -R "$FIX/repo" "$SDKREPO"; git -C "$SDKREPO" init -q -b main
+T2S="$(cd "$ROOT/loki-ts" && env -u LOKI_ROUTER -u LOKI_E10_INVOKER -u CLAUDE_CONFIG_DIR -u LOKI_E10_TRIM HOME="$T/t2-home" LOKI_SDK_NODE_MODULES="$FIX/sdk" E2E_STUB_MODE=done ANTHROPIC_API_KEY=sk-ant-test-not-a-key SDKREPO="$SDKREPO" ARGVLOG="$T/t2-sdk.log" bun --no-env-file --config=/dev/null -e '
+import { sdkQueryProvider } from "./src/runner/providers.ts";
+import { BARE_SYSTEM_PROMPT } from "./src/features/lean_prefix.ts";
+const fs = await import("node:fs"), real = process.stdout.write.bind(process.stdout); process.stdout.write = () => true;
+const run = async (it, marker) => { Object.assign(process.env, { LOKI_E10_STAGE: "implement", LOKI_ITERATION: it, LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_SDK_LOOP: "1", E2E_SDK_STUB_ARGV_LOG: process.env.ARGVLOG }); if (marker) process.env.LOKI_E10_BARE_SESSION = "1"; else delete process.env.LOKI_E10_BARE_SESSION;
+  return (await sdkQueryProvider().invoke({ provider: "claude", prompt: "add multiply to calc.ts", tier: "development", cwd: process.env.SDKREPO, iterationOutputPath: `.loki/iteration-${it}.log`, mainLoop: true })).exitCode; };
+const rc = [await run("t2-bare", true), await run("t2-full", false)];
+const lines = fs.readFileSync(process.env.ARGVLOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)), by = (it, k) => lines.filter((l) => l.iteration === it && l[k] !== undefined).map((l) => l[k]);
+const tools = (a) => { const i = a.findIndex((x) => x === "--tools" || x.startsWith("--tools=")); return i < 0 ? "none" : a[i] === "--tools" ? a[i + 1] : a[i].slice(8); }; // the SDK writes --tools=<list>
+const bArgv = by("t2-bare", "argv")[0] ?? [], fArgv = by("t2-full", "argv")[0] ?? [], bInit = by("t2-bare", "init")[0] ?? {}, fInit = by("t2-full", "init")[0] ?? {};
+real([rc.join(","), tools(bArgv), JSON.stringify(bInit.systemPrompt) === JSON.stringify([BARE_SYSTEM_PROMPT]), tools(fArgv), typeof fInit.systemPrompt === "string" || (Array.isArray(fInit.systemPrompt) && fInit.systemPrompt.includes(BARE_SYSTEM_PROMPT))].join(" ") + "\n");
+' 2>&1 | tail -1)"
+[ "$T2S" = "0,0 Bash true none false" ] \
+    && ok "BARE-SESSION T2 (real SDK, stub binary): a marked implement session starts with --tools Bash and the bare system prompt; an unmarked full session passes no --tools and no prompt string" \
+    || bad "BARE-SESSION T2 (real SDK) gave: $T2S"
+
 # --- e2e on the stub provider ---------------------------------------------------------------------------------------
 # run_engine <task> <env...> -> REPO, OUT, RUNDIR, ROUTES ("<stage> <iteration> model=<m> advisor=<a> wall=<0|1>" per session)
 run_engine() {

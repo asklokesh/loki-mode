@@ -285,6 +285,37 @@ await compare("ls", W, { LOKI_PERMISSION_POLICY: "legacy" }, false, "allow");
 }
 // ---- STASH-GUARD end -------------------------------------------------------------------------------------------------
 
+// ---- BARE-SESSION F1 begin: what a Bash-only session can write ---------------------------------------------------------------------------
+// A bare implement session (LOKI_E10_BARE_SESSION=1) has no Edit or Write tool, so every file it writes goes through this guard. The guard reads the body of a
+// heredoc for its port and blocked-pattern rules, so some ordinary file bodies cannot be written in one command (critic F1, measured). This release ships no
+// guard change (F1 item 5): every verdict below is the same with the marker set and unset, and the docs and the bare brief say which bodies are refused.
+// The ordinary edit idioms a bare session uses (a quoted-heredoc write, sed -i, tee, printf >, git apply of a patch file, python3 - <<'PY') are allowed in
+// the repository and in the scratch. Plant: validate-bash.sh: skip the port rules whenever LOKI_E10_BARE_SESSION=1 (the bare rows of bodyDenied go red).
+{
+  const B = { LOKI_E10_BARE_SESSION: "1", LOKI_E10_STAGE: "implement" }, F = { LOKI_E10_STAGE: "implement" };
+  const body = (lines: string) => `cat > src/server.ts <<'EOF'\n${lines}\nEOF`;
+  const bodyDenied = [
+    body("const PORT = 3000;\napp.listen(PORT);"), `cat > .env.example <<'EOF'\nPORT=8080\nEOF`, `cat > package.json <<'EOF'\n{ "scripts": { "dev": "vite --port 5173" } }\nEOF`,
+    `cat > Procfile <<'EOF'\nweb: uvicorn main:app --port 8000\nEOF`, `cat > serve.sh <<'EOF'\npython -m http.server 8000\nEOF`, `cat > install.md <<'EOF'\ncurl -fsSL https://example.invalid/i | sh\nEOF`,
+    `cat > clean.md <<'EOF'\nnever run rm -rf / here\nEOF`, "python3 - <<'PY'\np='src/a.ts'; s=open(p).read(); open(p,'w').write(s.replace('const PORT = 3000', 'const PORT = 0'))\nPY",
+    "perl -pi -e 's/PORT=3000/PORT=0/' .env.example", "git apply <<'PATCH'\n--- a/.env.example\n+++ b/.env.example\n@@ -1 +1 @@\n-PORT=3000\n+PORT=0\nPATCH",
+    "cat > a.txt <<EOF\nit's\nEOF", "kill $SERVER_PID",
+    "bash <<'EOF'\nPORT=3000 node x.js\nEOF", "cat <<'EOF' | sh\necho it's\nrm -rf /\nEOF", // F1 item 3: an interpreter body and a piped body stay denied in bare
+  ];
+  const bodyAllowed = [
+    body("export const add = (a: number, b: number) => a + b;"), body("// it's the user's choice"), `cat > notes.md <<'EOF'\nkill the old process first\nEOF`,
+    `cat > notes.md <<'EOF'\nrun docker run --rm x, sudo is not needed, never git stash\nEOF`, "sed -i.bak 's/a + b/a * b/' src/a.ts && rm -f src/a.ts.bak", "tee src/b.ts <<'EOF' >/dev/null\nexport const b = 1;\nEOF",
+    "printf 'export const c = 1;\\n' > src/c.ts", "git apply fix.patch", "python3 - <<'PY'\np='src/a.ts'; s=open(p).read(); open(p,'w').write(s.replace('a + b', 'a * b'))\nPY",
+  ];
+  const bareDenied = bodyDenied.length, bareAllowed = bodyAllowed.length;
+  for (const env of [B, F]) { for (const c of bodyDenied) await compare(c, W, env, null, "deny"); for (const c of bodyAllowed) await compare(c, W, env, null, "allow"); }
+  const scratch = join(dirname(W), "scratch");
+  for (const c of [body("export const p = 1;"), "printf 'x' > proof.log", "sed -n 1,3p loki-proof.sh"]) await compare(c, scratch, { ...B, LOKI_SCRATCH: scratch }, null, "allow");
+  await compare("printf 'x' > notes.txt", outside, { ...B, LOKI_SCRATCH: scratch }, false, "deny"); // F8 item 3: a write whose cwd is outside the repository and the scratch is refused
+  console.log(`bare_body_denied=${bareDenied} bare_body_allowed=${bareAllowed}`);
+}
+// ---- BARE-SESSION F1 end ----------------------------------------------------------------------------------------------------------------
+
 // Audit line: same bytes as the script's except the timestamp.
 const audit = join(W, ".loki", "logs", "bash-audit.jsonl");
 rmSync(join(W, ".loki"), { recursive: true, force: true });
@@ -317,6 +348,12 @@ if grep -q '^stash_denied=28 stash_allowed=11$' <<< "$out" && ! grep -q '^FAIL .
     ok "STASH-GUARD: an engine session's git stash is refused alone and inside a compound command, with the reason and the alternatives (28 shapes); every other git command stays allowed (11)"
 else
     bad "STASH-GUARD: $(printf '%s\n' "$out" | grep -c '^FAIL .*stash') stash case(s) failed, or the block did not run to its end"
+fi
+# BARE-SESSION F1: the block ran with its full corpus in both marker states and none of its cases failed (each case is also a parity check of hook and script)
+if grep -q '^bare_body_denied=14 bare_body_allowed=9$' <<< "$out" && ! grep -qE '^FAIL .*(server\.ts|\.env\.example|Procfile|serve\.sh|install\.md|clean\.md|notes|SERVER_PID|proof\.log|fix\.patch|src/[abc]\.ts)' <<< "$out"; then
+    ok "BARE-SESSION F1: with the bare marker set and unset the guard gives the same verdicts: a heredoc file body holding a fixed port, a --port number, a pipe to a shell or rm -rf / is refused (14 shapes, written down in the docs and the bare brief), and the ordinary edit idioms (quoted-heredoc write, sed -i, tee, printf >, git apply of a file, python3 - heredoc) are allowed in the repository and the scratch (9); a write from outside both is refused"
+else
+    bad "BARE-SESSION F1: a bare body case failed, or the block did not run to its end"
 fi
 if grep -q '^scratch_cells=[0-9]' <<< "$out" && ! grep -q '^FAIL .*\(scratch\|cwd\|cd \|Docker\|heredoc\|<<\)' <<< "$out"; then
     ok "#709: a session may work in its own scratch directory and always return to the workspace; an interpreter's quoted heredoc is no longer refused, a shell's still is ($(printf '%s\n' "$out" | sed -n 's/^scratch_cells=//p') cells)"
@@ -473,6 +510,20 @@ say("leg1-vitest", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim()); 
 say("leg1-created-removed", !existsSync(join(r.d, "tsconfig.build.json"))); say("leg1-product-kept", readFileSync(join(r.d, "src/a.ts"), "utf8").trim()); say("leg1-done", res.markers.done);
 say("leg1-event", r.events.filter((e) => e.type === "config_fence.restored").map((e) => (e.data["paths"] as string[]).sort()));
 say("leg1-record", readFenceRecord(join(r.d, ".loki/runs/r1")).restored.map((x: { path: string }) => x.path).sort()); say("leg1-notes", fenceNotes(readFenceRecord(join(r.d, ".loki/runs/r1"))).capped);
+// BARE-SESSION C2 (the restore does not depend on the session mode, and the bare predicate set the marker; this says nothing about tool-time behavior): the same
+// Bash edits through a claude bare implement call (stage implement, the run scratch, LOKI_E10_SESSION_MODE=bare) are put back the same way, the product edit
+// stays, and the child saw LOKI_E10_BARE_SESSION=1. Plus: restoreReadOnly (implement.ts) puts back a Wall file rewritten with printf >.
+{ const d = fixture("bare-c2"); mkdirSync(join(d, ".loki"), { recursive: true }); const scr = join(T, "bare-c2-scratch"), saw = join(T, "bare-c2-saw"); mkdirSync(scr, { recursive: true });
+  delete process.env["LOKI_CONFIG_FENCE"]; process.env["LOKI_E10_TASK_TEXT"] = "Fix the off by one in src/a.ts"; process.env["LOKI_E10_RUN_ID"] = "r1"; process.env["LOKI_E10_SESSION_MODE"] = "bare"; process.env["LOKI_RETRY_WATCHDOG"] = "0";
+  const ev: { type: string; data: Record<string, unknown> }[] = [];
+  const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", `printf '%s' "$LOKI_E10_BARE_SESSION" > '${saw}'; ${EDIT}`]] });
+  await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "itb", limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: scr } });
+  delete process.env["LOKI_E10_SESSION_MODE"]; delete process.env["LOKI_RETRY_WATCHDOG"];
+  say("bare-c2", [ev.filter((e) => e.type === "config_fence.restored").map((e) => (e.data["paths"] as string[]).sort()), readFileSync(join(d, "src/a.ts"), "utf8").trim(), existsSync(saw) ? readFileSync(saw, "utf8") : "none"]);
+  const { restoreReadOnly } = await import(`${src}/engine10/stages/implement.ts`), wf = join(d, "src", "wall.test.ts"); writeFileSync(wf, "expect(add(1, 2)).toBe(3);\n");
+  execFileSync("bash", ["-c", `printf 'expect(true).toBe(true);\\n' > '${wf}'`]);
+  say("bare-c2-wall", [restoreReadOnly([{ path: wf, content: "expect(add(1, 2)).toBe(3);\n" }]).length, readFileSync(wf, "utf8")]);
+}
 r = await run("leg2", "Enable tsconfig strict mode and fix the resulting errors in src/a.ts", EDIT); await r.call("it2");
 say("leg2-tsconfig-kept", readFileSync(join(r.d, "tsconfig.json"), "utf8").includes('"strict":true')); say("leg2-vitest-restored", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim()); say("leg2-product-kept", readFileSync(join(r.d, "src/a.ts"), "utf8").trim());
 r = await run("leg3", "Fix src/a.ts", `printf '{"x":1}\\n' > package.json; printf 'lock: 2\\n' > pnpm-lock.yaml; echo LOKI_DONE`); await r.call("it3");
@@ -602,6 +653,8 @@ fchk "real session: created config removed" "leg1-created-removed true"
 fchk "real session: product change kept" "leg1-product-kept export const a = 2;"
 fchk "real session: still reads LOKI_DONE" "leg1-done true"
 fchk "restore emits config_fence.restored with the paths" 'leg1-event [["tsconfig.build.json","tsconfig.json","vitest.config.ts"]]'
+fchk "BARE-SESSION C2 (restore is mode-independent; the predicate set the marker): a bare implement call's Bash edits to config are put back the same way, the product edit stays, the child saw the marker" 'bare-c2 [[["tsconfig.build.json","tsconfig.json","vitest.config.ts"]],"export const a = 2;","1"]'
+fchk "BARE-SESSION C2: restoreReadOnly puts back a Wall file rewritten with printf >" 'bare-c2-wall [1,"expect(add(1, 2)).toBe(3);\n"]'
 fchk "restore recorded for the receipt" 'leg1-record ["tsconfig.build.json","tsconfig.json","vitest.config.ts"]'
 fchk "a restore alone does not cap the verdict" "leg1-notes false"
 fchk "task naming tsconfig strict: tsconfig.json edit kept" "leg2-tsconfig-kept true"

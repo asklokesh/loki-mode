@@ -39,19 +39,20 @@ export function sessionKillsS(limitS: number, env: NodeJS.ProcessEnv = process.e
   return { stallS: stallKillS(env["LOKI_E10_STALL_KILL_S"], noLimit ? SILENCE_KILL_S : 0), loopS: noLimit ? loopKillS(env) : 0 };
 }
 export interface Watchdog {
-  /** One observation: cumulative output bytes and a diff signature. */
-  tick(bytes: number, diff: string): { cls: ProgressClass; idleS: number; stalledNow: boolean; diffIdleS: number };
+  /** One observation: cumulative output bytes and a diff signature. `alive` (BARE-SESSION C3, engine10/session.ts): the session is waiting on a running tool whose
+   *  progress frames are fresh, which counts as activity for the silence clock (never for the loop clock); false keeps today's behavior. */
+  tick(bytes: number, diff: string, alive?: boolean): { cls: ProgressClass; idleS: number; stalledNow: boolean; diffIdleS: number };
 }
 
 export function createWatchdog(now: () => number, stallS: number = stallThresholdS()): Watchdog {
   let lastBytes = 0, lastDiff = "", lastChange = now(), lastDiffChange = now(), loopTicks = 0, stalled = false; // lastDiffChange: NO-DEFAULT-BUDGET loop guard (output alone is not progress)
   return {
-    tick(bytes, diff) {
+    tick(bytes, diff, alive = false) {
       const t = now();
       const moreOutput = bytes > lastBytes, diffMoved = diff !== lastDiff;
       lastBytes = bytes;
       if (diffMoved) { lastDiff = diff; loopTicks = 0; lastChange = t; lastDiffChange = t; stalled = false; }
-      else if (moreOutput) { loopTicks++; lastChange = t; stalled = false; } // streamed output is progress; "looping" only labels it, a silent static session still stalls
+      else if (moreOutput || alive) { if (moreOutput) loopTicks++; lastChange = t; stalled = false; } // streamed output is progress; "looping" only labels it, a silent static session still stalls
       else loopTicks = 0;
       const idleS = (t - lastChange) / 1000, diffIdleS = (t - lastDiffChange) / 1000;
       if (idleS >= stallS) { const stalledNow = !stalled; stalled = true; return { cls: "stalled", idleS, stalledNow, diffIdleS }; }

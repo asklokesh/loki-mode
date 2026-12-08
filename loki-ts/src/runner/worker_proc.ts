@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { providerCause } from "./retry_class.ts";
 import { armTimer } from "../engine10/types.ts";
 import { cmpVersion } from "../commands/doctor.ts";
-import { stallThresholdS } from "./watchdog.ts";
+import { sessionKillsS, stallThresholdS } from "./watchdog.ts";
 
 const CANCEL_GRACE_MS = Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) > 0 ? Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) : 10000; // SIGINT/SIGTERM: time the worker gets to stop sessions and record usage before SIGKILL
 const DRAIN_MS = 2000; // after the worker exits, how long P0 waits for stdout to drain before closing it
@@ -50,6 +50,29 @@ export function clampBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): voi
     const cur = Number(env[k]);
     env[k] = String(Math.min(Number.isFinite(cur) && cur > 0 ? cur : dflt, budget));
   }
+}
+/** BARE-SESSION F9: the Bash maximum of a bare session with no time limit. null ships the fallback, the session's silence threshold minus 60 s (1,740,000 ms by
+ *  default), because no real run has yet shown a tool_progress frame during a foreground Bash on SDK 0.3.336 (the frames keep a long quiet command from reading as a
+ *  dead session, engine10/session.ts). Set it to BARE_BASH_PLANNED_MS (two hours) once one has: that is the one-line change. */
+export const BARE_BASH_NO_LIMIT_MS: number | null = null;
+export const BARE_BASH_PLANNED_MS = 7_200_000;
+/** The Bash maximum of a bare session (plan 12.6): with a time limit, the stage time left minus the same margin and floor clampBashTimeoutEnv uses, so a command
+ *  never outlives the stage; with no limit, BARE_BASH_NO_LIMIT_MS. While that is null, or LOKI_E10_RUNNING_LINE=0 (sdk_stream_parser.ts runningLineOn) turns the
+ *  running file off, a command is also kept under the session's silence threshold minus 60 s whenever a silence kill applies, since a quiet command cannot then
+ *  be told from a dead session. */
+export function bareBashMaxMs(limitS: number, env: NodeJS.ProcessEnv = process.env): number {
+  const silenceS = sessionKillsS(limitS, env).stallS, silenceCap = silenceS > 0 ? Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(silenceS * 1000) - 60_000) : Infinity;
+  const base = Number.isFinite(limitS) ? Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(limitS * 1000) - BASH_CLAMP_MARGIN_MS) : BARE_BASH_NO_LIMIT_MS ?? silenceCap;
+  return BARE_BASH_NO_LIMIT_MS === null || env["LOKI_E10_RUNNING_LINE"] === "0" ? Math.min(base, silenceCap) : base;
+}
+/** The env of a bare session (in place of clampBashTimeoutEnv): no derived turn cap with or without a time limit (an explicit positive LOKI_E10_MAX_TURNS is kept;
+ *  the time limit still ends the session), BASH_MAX_TIMEOUT_MS from bareBashMaxMs, and BASH_DEFAULT_TIMEOUT_MS 120 s; a smaller positive user value of either wins. */
+export function bareBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): void {
+  const pos = (k: string): number | null => { const n = Number(env[k]); return Number.isFinite(n) && n > 0 ? n : null; };
+  const turns = pos("LOKI_E10_MAX_TURNS"); if (turns === null || !Number.isInteger(turns)) delete env["LOKI_E10_MAX_TURNS"];
+  const base = bareBashMaxMs(limitS, env), max = Math.min(pos("BASH_MAX_TIMEOUT_MS") ?? base, base);
+  env["BASH_MAX_TIMEOUT_MS"] = String(max);
+  env["BASH_DEFAULT_TIMEOUT_MS"] = String(Math.min(pos("BASH_DEFAULT_TIMEOUT_MS") ?? 120_000, max));
 }
 const RETRY_WATCHDOG_MIN_VERSION = "2.1.336", RETRY_WATCHDOG_FLOOR_MS = 30_000, RETRY_WATCHDOG_MAX_MS = 600_000;
 /** RETRY-WATCHDOG: let Claude Code wait out a 429/529 burst or a short usage limit inside the session (it keeps its context and cache) instead of ending it. Only for a claude session whose binary

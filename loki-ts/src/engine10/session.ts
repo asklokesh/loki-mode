@@ -17,8 +17,8 @@ import { readSessionId } from "../runner/session_resume.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions } from "./types.ts";
-import { armTimer } from "./types.ts";
-import { sessionBinaryVersion } from "../commands/doctor.ts"; import { clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { engine10StaticPrefix, sessionPinModel } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { armTimer, SESSION_MODE_ENV } from "./types.ts";
+import { sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, engine10StaticPrefix, sessionPinModel } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -95,8 +95,19 @@ export const CONNECTION_ENV = /^(DATABASE_UR[LI]|DB_(URL|URI|HOST|PORT|USER|USER
  *  (runner/host_guard.ts, validate-bash.sh git_stash) is the one that reads compound commands. Reviewer sessions already deny it (REVIEW_GUARD_DENYLIST). */
 export const WRITER_STAGES: ReadonlySet<string> = new Set(["implement", "fix", "prove"]), STASH_DENY_RULE = "Bash(git stash:*)";
 export const writerDenyList = (stage: string, stageDeny: string | undefined): string => [...new Set([...(stageDeny ?? "").split(",").filter(Boolean), ...(WRITER_STAGES.has(stage) ? [STASH_DENY_RULE] : [])])].join(",");
+/** BARE-SESSION: the one predicate for a bare call: claude, stage implement, the run scratch in the call's sessionEnv (the implement session, every resume that
+ *  spreads it, the failed-resume retry, the router redo and the prove stage's repair round), and the run-level mode bare. Prover sessions (stage prove) and calls
+ *  without the scratch (extra attempts, modernize) are never bare. */
+export const bareSession = (opts: Pick<SessionRunOptions, "stage" | "sessionEnv">, cfg: Pick<SessionRunnerConfig, "provider">, env: NodeJS.ProcessEnv = process.env): boolean =>
+  cfg.provider === "claude" && opts.stage === "implement" && !!opts.sessionEnv?.["LOKI_SCRATCH"] && env[SESSION_MODE_ENV] === "bare";
+/** BARE-SESSION C3: the no-tree-change kill of a session. A bare session's one Bash call may run up to its maximum (runner/worker_proc.ts bareBashMaxMs) with no
+ *  tree change, so that maximum is added to the default; a set LOKI_E10_LOOP_KILL_S wins, and 0 (no loop kill) stays 0. */
+export const loopKillFor = (loopS: number, bare: boolean, limitS: number, env: NodeJS.ProcessEnv = process.env): number =>
+  bare && loopS > 0 && (env["LOKI_E10_LOOP_KILL_S"] ?? "").trim() === "" ? loopS + bareBashMaxMs(limitS, env) / 1000 : loopS;
 export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
+  const bare = bareSession(opts, cfg);
+  if (bare) env[BARE_SESSION_ENV] = "1"; else delete env[BARE_SESSION_ENV]; // BARE-SESSION F5: set only for a bare call, deleted for every other call and provider
   delete env["LOKI_E10_SEAL_EXISTING_PATCH"]; // CW-12 B2: defense in depth, no session env ever carries the external diff path
   env["LOKI_ITERATION"] = opts.iterationId;
   env["LOKI_E10_STAGE"] = opts.stage;
@@ -119,7 +130,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
     else env["LOKI_SDK_LOOP"] = "1";
     env["LOKI_HOST_GUARD"] = "1";
     env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"; // an engine stage never needs background work; a Bash at its timeout stops instead of auto-backgrounding and pinning a finished session
-    if (process.env["LOKI_E10_STAGE"]) delete env["LOKI_E10_MAX_TURNS"]; clampBashTimeoutEnv(env, opts.limitS); retryWatchdogEnv(env, opts.limitS, env["LOKI_RETRY_WATCHDOG"] === "0" ? null : sessionBinaryVersion(process.env)); if (opts.maxTurns && opts.maxTurns > 0) env["LOKI_E10_MAX_TURNS"] = String(Math.min(Number(env["LOKI_E10_MAX_TURNS"]) || opts.maxTurns, opts.maxTurns)); pinBashShellEnv(env); if (opts.maxOutputTokens) env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(opts.maxOutputTokens); // a nested run inside a stage session inherits the derived cap, never an explicit user value; Wall author output bound, other stages keep the inherited value
+    if (process.env["LOKI_E10_STAGE"]) delete env["LOKI_E10_MAX_TURNS"]; (bare ? bareBashTimeoutEnv : clampBashTimeoutEnv)(env, opts.limitS); retryWatchdogEnv(env, opts.limitS, env["LOKI_RETRY_WATCHDOG"] === "0" ? null : sessionBinaryVersion(process.env)); if (opts.maxTurns && opts.maxTurns > 0) env["LOKI_E10_MAX_TURNS"] = String(Math.min(Number(env["LOKI_E10_MAX_TURNS"]) || opts.maxTurns, opts.maxTurns)); pinBashShellEnv(env); if (opts.maxOutputTokens) env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(opts.maxOutputTokens); // a nested run inside a stage session inherits the derived cap, never an explicit user value; Wall author output bound, other stages keep the inherited value
     if (opts.sessionEnv?.["LOKI_SCRATCH"] && fullSessionOn(process.env)) { env["LOKI_E10_FULL_SESSION"] = "1"; /* background tasks stay off: a headless session that starts its proof as a background task ends its turn "waiting for the completion notification", which never comes (Haiku did this in 4 of 9 runs; those sessions were unfinished and unpriced). Servers still start from the shell with & or nohup; a foreground command has the 600s Bash limit, the same limit Loki gives its own proof run */ if (process.env["LOKI_E10_PREFIX"] === undefined) env["LOKI_E10_PREFIX"] = "off"; } else delete env["LOKI_E10_FULL_SESSION"]; // FULL SESSION: an issue run's implement session and its resumes run as plain Claude Code does (own system prompt, all tools, background shells); every other stage stays lean
     if (env["LOKI_E10_PREFIX"] === undefined) env["LOKI_E10_PREFIX"] = "lean"; // TEN-COST-13: lean cache-stable prefix by default; an explicit user value (including off) wins
     const forced = process.env["LOKI_MODEL_OVERRIDE"] || sessionPinModel(process.env); // the override, else the session pin (after the override, ahead of the per-tier vars; throws on an unrecognized pin)
@@ -139,7 +150,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
     env[`LOKI_CLAUDE_MODEL_${t}`] = pin;
     env[`LOKI_MODEL_${t}`] = pin;
   }
-  const caps = cfg.provider === "claude" && env["LOKI_E10_FULL_SESSION"] !== "1" ? hooks.effort?.caps?.(opts.stage, opts.roleModel || process.env["LOKI_MODEL_OVERRIDE"] || sessionPinModel(process.env) || (pin && pin !== PROVIDER_DEFAULT_MODEL ? pin : "") || opts.model || cfg.model || resolveModel(cfg.provider)) : undefined; // A whole-issue session (LOKI_E10_FULL_SESSION, set above) has no turn or token cap on any model: the 45-turn Haiku cap was sized from small bench tasks and cut every Haiku issue run off mid-work. E5: the model the call really runs on (override, session pin, router pin, then the run model); Haiku implement and fix sessions stop at a turn and token cap, and a fix with no product edit
+  const caps = cfg.provider === "claude" && env["LOKI_E10_FULL_SESSION"] !== "1" && !bare ? hooks.effort?.caps?.(opts.stage, opts.roleModel || process.env["LOKI_MODEL_OVERRIDE"] || sessionPinModel(process.env) || (pin && pin !== PROVIDER_DEFAULT_MODEL ? pin : "") || opts.model || cfg.model || resolveModel(cfg.provider)) : undefined; // A whole-issue session (LOKI_E10_FULL_SESSION, set above) has no turn or token cap on any model: the 45-turn Haiku cap was sized from small bench tasks and cut every Haiku issue run off mid-work. E5: the model the call really runs on (override, session pin, router pin, then the run model); Haiku implement and fix sessions stop at a turn and token cap, and a fix with no product edit
   if (caps) env["LOKI_E10_STOP_RULES"] = JSON.stringify(caps); else delete env["LOKI_E10_STOP_RULES"];
   return env;
 }
@@ -176,7 +187,8 @@ export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, st
   const pcost = existsSync(dest) ? null : writeProviderCost(dest, cfg.provider, model, opts.brief, outText); // PARITY-COST: opencode priced from prompt/response sizes, estimated=true; feeds the same cap path
   const effort = sessionEffortFor(opts).effort;
   // #306: hash the whole cached prefix (system text, tool list incl. per-session denials, thinking, effort, brief), from the function providers.ts builds it with.
-  const penv = { ...process.env, ...(cfg.provider === "claude" && process.env["LOKI_E10_PREFIX"] === undefined ? { LOKI_E10_PREFIX: "lean" } : {}) }, sp = engine10StaticPrefix(penv);
+  const penv = { ...process.env, ...(cfg.provider === "claude" && process.env["LOKI_E10_PREFIX"] === undefined ? { LOKI_E10_PREFIX: "lean" } : {}),
+    [BARE_SESSION_ENV]: bareSession(opts, cfg) ? "1" : undefined }, sp = engine10StaticPrefix(penv); // BARE-SESSION F5: from the call, never the inherited value
   const pparts = opts.brief ? prefixParts({ system: `${sp.systemPrompt ?? "preset"}|dyn=${sp.excludeDynamic}`, tools: [...sp.tools, ...(opts.disallowedTools ? [`-${opts.disallowedTools}`] : [])], thinking: process.env["MAX_THINKING_TOKENS"], effort, brief: opts.brief }) : undefined;
   const endedAt = Date.now(), ends = lastStageEnd.get(cfg) ?? new Map<string, number>(), prev = ends.get(opts.stage); // #244: gap to this run's previous call of the stage
   ends.set(opts.stage, endedAt); lastStageEnd.set(cfg, ends);
@@ -257,11 +269,12 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT
-      const watchdog = createWatchdog(Date.now), { stallS: stallKill, loopS: loopKill } = sessionKillsS(opts.limitS); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
+      const watchdog = createWatchdog(Date.now), { stallS: stallKill, loopS: loopKill0 } = sessionKillsS(opts.limitS), bare = bareSession(opts, cfg); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
+      const loopKill = loopKillFor(loopKill0, bare, opts.limitS); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       const heartbeatTimer = setInterval(() => {
-        const un = untrackedList(opts.cwd), diff = diffShortstat(opts.cwd, un), w = watchdog.tick(stdout.length + errBytes, diffSignature(opts.cwd, diff, un)); // one ls-files per tick, shared (TEN-SPEED-21)
-        const live = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId); // mirrors the provider session id into the append-only log so a SIGKILL cannot lose it; key absent until known
         const running = runningLineOn() ? runningNow(readRunning(opts.cwd ?? process.cwd(), opts.iterationId), Date.now()) : null; // RM5: the tool the session is waiting on; progress keeps its value so every reader is unchanged
+        const un = untrackedList(opts.cwd), diff = diffShortstat(opts.cwd, un), w = watchdog.tick(stdout.length + errBytes, diffSignature(opts.cwd, diff, un), bare && running !== null); // one ls-files per tick, shared (TEN-SPEED-21); BARE-SESSION C3: a bare session waiting on a tool with fresh frames is alive (a dead one sends none)
+        const live = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId); // mirrors the provider session id into the append-only log so a SIGKILL cannot lose it; key absent until known
         cfg.emit?.("heartbeat", opts.stage, { waiting_on: opts.stage, elapsed_s: (Date.now() - start) / 1000, diff, progress: w.cls, ...(live ? { provider_session_id: live } : {}), ...(running ? { running } : {}) });
         if (w.stalledNow) cfg.emit?.("session.stalled", opts.stage, { session_id: sessionId, idle_s: w.idleS, threshold_s: stallThresholdS() }); if (stallKill > 0 && w.idleS >= stallKill) kill("stalled"); else if (loopKill > 0 && w.diffIdleS >= loopKill) { cfg.emit?.("session.looping", opts.stage, { session_id: sessionId, no_tree_change_s: Math.round(w.diffIdleS), threshold_s: loopKill }); kill("stalled"); }
       }, cfg.heartbeatMs ?? HEARTBEAT_MS_DEFAULT);

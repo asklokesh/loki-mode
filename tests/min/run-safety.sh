@@ -2490,5 +2490,31 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 [ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
 [ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:false' ] && ok "RM5: the session records its longest commands once at its end, and none when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
 [ "${RM5B[4]}" = "off:true:false:true" ] && ok "RM5: LOKI_E10_RUNNING_LINE=0 gives today's heartbeats and no commands event, and the stop rules are unchanged" || bad "RM5 knob gave: ${RM5B[4]}"
+# BARE-SESSION C3: a bare session waiting on a Bash call whose tool_progress frames are fresh is alive, so a quiet long command is not ended as a stalled session;
+# a truly dead session still ends. Same harness as above, on a claude bare implement call (stage implement, the scratch, LOKI_E10_SESSION_MODE=bare). (a) fresh
+# frames for 5 s: not killed, no session.stalled; (b) no frame: killed at the same second as a full session; (c) one frame 80 s old, then silence: killed;
+# (d) the same fresh frames in a full session (mode unset): killed as before, so the alive signal is bare-only; (e) the loop threshold (loopKillFor). Plants:
+# session.ts: pass `running !== null` as alive for every session (d goes red); watchdog.ts tick: ignore alive (a goes red).
+C3="$(cd "$ROOT/loki-ts" && RD="$T/c3" bun -e '
+import { createSessionRunner, loopKillFor } from "./src/engine10/session.ts";
+import { bareBashMaxMs } from "./src/runner/worker_proc.ts";
+import { mkdirSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
+const frame = (ago: number) => `mkdir -p .loki/sessions; printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[]}" $(( $(date +%s) - ${ago} )) > .loki/sessions/e10-running-$LOKI_ITERATION.json`;
+const fresh = `for i in $(seq 1 50); do ${frame(0)}; sleep 0.1; done`;
+const one = async (name: string, script: string, mode: string | undefined) => {
+  const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
+  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_RUNNING_LINE: undefined, LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  const ev: { type: string; data: Record<string, unknown> }[] = [];
+  const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), heartbeatMs: 200, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
+  const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: d } });
+  return `${res.killed}:${ev.some((e) => e.type === "session.stalled")}:${res.durationS < 3.5}`;
+};
+const out = [await one("a", fresh, "bare"), await one("b", "sleep 5", "bare"), await one("c", `${frame(80)}; sleep 5`, "bare"), await one("d", fresh, undefined)];
+const noLimit = bareBashMaxMs(Infinity, {}) / 1000;
+out.push(`${loopKillFor(3600, true, Infinity, {}) === 3600 + noLimit}:${loopKillFor(3600, false, Infinity, {})}:${loopKillFor(40, true, Infinity, { LOKI_E10_LOOP_KILL_S: "40" })}:${loopKillFor(0, true, 900, {})}`);
+console.log(out.join("|"));' 2>&1)"
+[ "$C3" = "false:false:false|true:true:true|true:true:true|true:true:true|true:3600:40:0" ] \
+    && ok "BARE-SESSION C3: a bare session waiting on a command with fresh progress frames is not ended as stalled; with no frame, or a frame 80 s old, it is ended at the same second as before; the same frames in a full session change nothing; the loop threshold of a bare session adds its Bash maximum, a set LOKI_E10_LOOP_KILL_S wins and 0 stays 0" \
+    || bad "BARE-SESSION C3 gave: $C3"
 # RM5 end
 finish

@@ -37,7 +37,7 @@ import {
   REVIEW_GUARD_DENYLIST,
 } from "../providers/claude_flags.ts";
 import { mcpConfigPath } from "../providers/mcp_config.ts";
-import { LEAN_PREFIX } from "../features/lean_prefix.ts";
+import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
 import { consumeSdkStream, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
@@ -765,6 +765,12 @@ export interface SdkLoopExtraOptions {
 // The engine brief carries its own rules, so the legacy append (commits, CONTINUITY.md, design) does not apply;
 // user/local settings would pull the operator's CLAUDE.md, memory and plugins into every session.
 const ENGINE10_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep"];
+/** BARE-SESSION: the per-call marker of a bare implement session. engine10/session.ts childEnv sets it only for a bare call (bareSession) and deletes it for every
+ *  other call; the supervisor never lets it be inherited. Like every LOKI_E10_* var it is stripped from the model's own shell (sdkQueryProvider). */
+export const BARE_SESSION_ENV = "LOKI_E10_BARE_SESSION";
+/** The marker as the session child honors it: set, and the call is an implement session (LOKI_E10_STAGE is set on the child's env only). engine10StaticPrefix stays
+ *  a pure function of the marker, because recordCost calls it on the worker's env, which holds no stage. */
+export const bareSessionCall = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => env[BARE_SESSION_ENV] === "1" && env["LOKI_E10_STAGE"] === "implement";
 /** The engine10 inputs to the cached prefix that do not vary per call: tool list, system text and the dynamic-section switch.
  *  buildSdkLoopOptions applies exactly this, and session.ts hashes exactly this (prefixParts), so the cache-cause key cannot drift. */
 export function engine10StaticPrefix(env: Readonly<Record<string, string | undefined>>): { tools: string[]; systemPrompt?: string; excludeDynamic: boolean } {
@@ -772,6 +778,8 @@ export function engine10StaticPrefix(env: Readonly<Record<string, string | undef
   // FULL SESSION (LOKI_E10_FULL_SESSION=1, set by engine10/session.ts for the implement session of an issue run): Claude Code as it ships: its own
   // system prompt and every tool it has (subagents, task list, background shells), not six tools under a replacement prompt. The session that does the
   // work is the product's intelligence; Loki adds the brief, the safety and the independent check around it, and no longer narrows it.
+  // BARE-SESSION: one tool and the fixed descriptive prompt (features/lean_prefix.ts BARE_SYSTEM_PROMPT). First, so it outranks the full session a bare call also carries.
+  if (env[BARE_SESSION_ENV] === "1") return { tools: ["Bash"], systemPrompt: BARE_SYSTEM_PROMPT, excludeDynamic: false };
   if (env["LOKI_E10_FULL_SESSION"] === "1") return { tools: [], excludeDynamic: env["LOKI_E10_STABLE_PREFIX"] !== "0" };
   const lean = env["LOKI_E10_PREFIX"] === "lean";
   return { tools: ENGINE10_TOOLS, ...(lean ? { systemPrompt: LEAN_PREFIX } : {}), excludeDynamic: !lean && env["LOKI_E10_STABLE_PREFIX"] !== "0" };
@@ -846,7 +854,7 @@ export function buildSdkLoopOptions(args: {
   if (fence) out.settings = { ...out.settings, ...fence };
   const engine10 = Boolean(process.env["LOKI_E10_STAGE"]);
   if (engine10) {
-    const sp = engine10StaticPrefix(process.env);
+    const sp = engine10StaticPrefix(process.env[BARE_SESSION_ENV] === "1" && !bareSessionCall(process.env) ? { ...process.env, [BARE_SESSION_ENV]: undefined } : process.env); // BARE-SESSION F5: the marker counts on an implement session only
     if (sp.tools.length) out.tools = sp.tools; // an empty list (full session) leaves the tool set at Claude Code's own default
     out.noAppend = true;
     out.strictMcpConfig = true; // no MCP servers at all, ambient .mcp.json included

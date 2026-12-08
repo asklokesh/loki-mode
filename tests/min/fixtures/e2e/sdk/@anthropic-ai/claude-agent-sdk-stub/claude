@@ -6,6 +6,9 @@
 // carries hook_on_failure_supported, as Claude Code 2.1.317+ does (the SDK refuses a session with onFailure "block"
 // hooks without it); E2E_SDK_STUB_OLD_CLI=1 answers as an older CLI (tests/min/host-guard.sh).
 // E2E_SDK_STUB_COMPACT=1 reports one system/compact_boundary per turn, as an auto-compacted session does.
+// E2E_SDK_STUB_ARGV_LOG=<file> appends one JSON line per process with its argv and LOKI_ITERATION, and one per initialize request with the system prompt and the
+// hook registration the SDK sent (BARE-SESSION: tests/min/auto-route.sh and engine10-e2e-stub.sh read which sessions ran with --tools Bash and the bare prompt).
+import { appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -16,11 +19,14 @@ const send = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const textOf = (content: unknown): string =>
   typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => (b && typeof b === "object" && "text" in b ? String((b as { text: unknown }).text) : "")).join("") : "";
 if (process.env.E2E_SDK_STUB_LOG) spawnSync("/bin/sh", ["-c", 'echo sdk-stub >> "$E2E_SDK_STUB_LOG"']);
+const argvLog = (o: unknown): void => { if (process.env.E2E_SDK_STUB_ARGV_LOG) appendFileSync(process.env.E2E_SDK_STUB_ARGV_LOG, `${JSON.stringify(o)}\n`); };
+argvLog({ pid: process.pid, iteration: process.env.LOKI_ITERATION ?? "", argv: process.argv.slice(2) });
 
 for await (const line of createInterface({ input: process.stdin })) {
-  let msg: { type?: string; request_id?: string; request?: { subtype?: string }; message?: { content?: unknown } };
+  let msg: { type?: string; request_id?: string; request?: { subtype?: string; systemPrompt?: unknown; hooks?: unknown }; message?: { content?: unknown } };
   try { msg = JSON.parse(line); } catch { continue; }
   if (msg.type === "control_request") {
+    if (msg.request?.subtype === "initialize") argvLog({ pid: process.pid, iteration: process.env.LOKI_ITERATION ?? "", init: { systemPrompt: msg.request.systemPrompt ?? null, hooks: msg.request.hooks ?? null } });
     send({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: msg.request?.subtype === "initialize" ? { commands: [], models: [], output_style: "default", available_output_styles: ["default"], ...(process.env.E2E_SDK_STUB_OLD_CLI ? {} : { hook_on_failure_supported: true }) } : {} } });
     continue;
   }
