@@ -315,7 +315,7 @@ ht_n=0; ht_bad=""
 ht_probe() { # LABEL CMD [MUST-CONTAIN] [DIR]
     local out; out="$(ht "${4:-$HT/repo}" "$2")"; ht_n=$((ht_n + 1))
     if ht_fail "$out" || { [ -n "${3:-}" ] && [[ "$out" != *"$3"* ]]; }; then ht_bad="$ht_bad
-    $1: $2 -> $(printf '%s' "$out" | grep -v '^$' | head -3 | tr '\n' ' ')"; fi
+    $1: $2 -> $(printf '%s' "$out" | grep -v '^$' | sed -n '1,3p' | tr '\n' ' ')"; fi
 }
 G='"add a hello function"'
 # Renamed targets: target text -> probe
@@ -383,7 +383,7 @@ while read -r f p; do
     v="$(ht_val "${p%%|*}")"; [ "$p" = "URL|NUM" ] && v=1
     out="$(ht "$HT/repo" "\"\$L\" start $f $v $G --explain-route")"; ht_n=$((ht_n + 1))
     case "$out" in *$'\nrc=2'*"is not supported"*|*"is not supported"*$'\nrc=2') ;; *) ht_bad="$ht_bad
-    previous-engine flag $f is not refused by the default engine: $(printf '%s' "$out" | head -2 | tr '\n' ' ')" ;; esac
+    previous-engine flag $f is not refused by the default engine: $(printf '%s' "$out" | sed -n '1,2p' | tr '\n' ' ')" ;; esac
     ht_probe "$f (--engine legacy)" "\"\$L\" start --engine legacy $f $v $G --explain-route" "engine:   legacy"
 done <<< "$ht_legacy"
 # Examples: each runs as a dry route; the ISSUE mode ones are read as issues.
