@@ -50,7 +50,7 @@ const runsOf = (repo: string) => join(repo, ".loki", "runs");
 
 // Secrets and home paths, assembled at run time so this file holds no credential-shaped literal.
 const GH = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", ANT = "sk-" + "ant-" + "api03-" + "Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2Rr1Qq0Pp9Oo8Nn7Mm6Ll5Kk4Jj3Ii2Hh1Gg0Ff9Ee8Dd7Cc6Bb5Aa4", AWS = "AKIA" + "QWERTYUIOP123456";
-const OTHER_HOME = "/Users/" + "alicew", MY_HOME = homedir();
+const OTHER_HOME = "/Users/" + "alicew", FLAG_HOME = "-I/home/" + "bobw" + "/include", MY_HOME = homedir();
 
 interface SignedOpts {
   n: number; tag?: string; start?: string; run_kind?: string | null; model?: string; loki_version?: string | null; base_sha?: string | null; task?: string; task_sha?: string;
@@ -87,7 +87,7 @@ function signedRun(repo: string, o: SignedOpts): string {
 const ORIGIN = "https://example.com/acme/calc.git";
 const repo = mkRepo("export-repo", ORIGIN);
 const R: Record<string, string> = {};
-const SECRET_TASK = `add multiply; token ${GH} key ${ANT} aws ${AWS}; notes in ${OTHER_HOME}/notes.md and ${MY_HOME}/calc/plan.md`;
+const SECRET_TASK = `add multiply; token ${GH} key ${ANT} aws ${AWS}; notes in ${OTHER_HOME}/notes.md and ${MY_HOME}/calc/plan.md, built with ${FLAG_HOME}`;
 R["eligible"] = signedRun(repo, { n: 1, task_sha: "1".repeat(64) });
 R["duplicate"] = signedRun(repo, { n: 2, task_sha: "1".repeat(64) });   // newer than n 1, same dedupe key: n 2 is kept, n 1 is dropped
 R["secrets"] = signedRun(repo, { n: 3, task: SECRET_TASK, check_name: `bun:${GH}.test.ts` });
@@ -170,7 +170,7 @@ const rows = fileText.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 await leg("D3 the file written has mode 0600", () => { eq(ex.code, 0, `exit (${ex.stderr})`); eq((statSync(OUT).mode & 0o777).toString(8), "600", "mode"); });
 await leg("D5 secrets and home paths are not in the file", () => {
   ok(rows.length === 2, `rows ${rows.length}`);
-  for (const s of [GH, ANT, AWS, OTHER_HOME, MY_HOME]) ok(!fileText.includes(s), `found ${s.slice(0, 12)}...`);
+  for (const s of [GH, ANT, AWS, OTHER_HOME, MY_HOME, "bobw"]) ok(!fileText.includes(s), `found ${s.slice(0, 12)}...`);
   ok(rows.some((r) => typeof r.task === "string" && r.task.includes("add multiply")), "task text lost");
 });
 await leg("D5 every string in the file equals maskOutbound of itself", () => {
@@ -208,6 +208,12 @@ await leg("D1 an unknown run or item exits 2 and writes nothing", () => {
   const codes = [data.markIn(repo, ["e10-nope", "blame", "right"]).code, data.markIn(repo, ["../x", "blame", "right"]).code, data.markIn(repo, [R["eligible"]!, "7", "right"]).code,
     data.markIn(repo, [R["eligible"]!, "blam", "right"]).code, data.markIn(repo, [R["eligible"]!, "blame", "maybe"]).code, data.markIn(repo, [R["eligible"]!, "blame"]).code];
   eq(codes, [2, 2, 2, 2, 2, 2], "exits"); eq(lines(), before, "lines"); eq(existsSync(marksFile) ? readFileSync(marksFile, "utf8") : "", raw, "bytes");
+});
+await leg("D1 a mark on a run with a corrupt receipt or a torn event log does not throw", () => {
+  const broken = mkRepo("mark-broken", "https://example.com/acme/broken.git"), torn = runIdOf(2, "mb00");
+  const good = signedRun(broken, { n: 1, tag: "mb00", corrupt_receipt: true }); writeRun(runsOf(broken), torn, { eventsRaw: '{"v":1,"seq":0,' });
+  const a = data.markIn(broken, [good, "blame", "right"], { now: () => NOW }), b = data.markIn(broken, [torn, "blame", "right"], { now: () => NOW });
+  eq([a.code, b.code], [0, 2], `exits (${a.stderr} ${b.stderr})`); ok(/no blame to mark/.test(b.stderr), `torn text: ${b.stderr}`);
 });
 await leg("D1 wrongBlameRuns follows the newest mark", () => {
   const cur = new Map([[R["eligible"]!, blame.blameKey(recIn(repo, R["eligible"]!).blame)]]);
@@ -254,6 +260,8 @@ await leg("D2 the hand table", () => {
   eq(r.blame.most_wrong, [{ cause: "a check did not run", wrong: 1, n: 1 }, { cause: "a check fails", wrong: 1, n: 7 }, { cause: "verify reached its time limit", wrong: 1, n: 1 }], "most wrong");
   eq(r.findings, A(1, 1, 0, 1), "findings");
   const text = data.renderAgreement(r);
+  const coded = data.renderAgreement({ ...r, blame: { ...r.blame, most_wrong: [{ cause: "dirty_tracked_tree", wrong: 1, n: 1 }] } });
+  ok(coded.includes("dirty tracked tree: wrong 1 of 1") && !coded.includes("dirty_tracked_tree"), `a stop code in the plain text: ${coded}`);
   ok(text.includes("right 8 of 11 (73%)"), `all line: ${text}`); ok(text.includes("not enough labels (7 of 10)"), "model line"); ok(text.includes("4 marks are about"), "out-of-date line");
 });
 await leg("D2 under the minimum: not enough labels (4 of 10), no percentage, JSON rate null", async () => {

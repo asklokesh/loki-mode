@@ -32,9 +32,9 @@ const RUN_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Redaction of anything that leaves this module in a file: the existing redactor (util/redact.ts redactDeep and maskOutbound), plus the user home
-// path. util/redact.ts has no home-path rule; the two patterns are the ones autonomy/lib/proof_redact.py (_UNIX_HOME, _WIN_HOME) applies, held to
-// the start of a path (a /home/ inside a longer path such as src/home/x is left alone).
-const UNIX_HOME = /(?<![A-Za-z0-9._~-])\/(?:Users|home)\/[^/\s"']+/g, WIN_HOME = /(?<![A-Za-z0-9._~-])[Cc]:\\Users\\[^\\\s"']+/g;
+// path. util/redact.ts has no home-path rule; the two patterns are the ones autonomy/lib/proof_redact.py (_UNIX_HOME, _WIN_HOME) applies, anywhere
+// in a string (a flag such as -I/Users/name/include is collapsed too: for an export file, collapsing too much is the safe error).
+const UNIX_HOME = /\/(?:Users|home)\/[^/\s"']+/g, WIN_HOME = /[Cc]:\\Users\\[^\\\s"']+/g;
 const collapseHome = (s: string): string => {
   const h = homedir();
   const own = h && h !== "/" && h.length > 1 ? s.split(h).join("~") : s;
@@ -104,7 +104,8 @@ export function markIn(repoDir: string, argv: readonly string[], deps: MarkDeps 
   if (run === "latest" || run === "last") { const id = latestRunId(root); if (!id) return done(2, "", "loki improve mark: there are no runs in this repository yet.\n"); run = id; }
   const dir = runDirOf(root, run);
   if (!dir) return done(2, "", `loki improve mark: no run named ${say(run, 80)} in this repository.\n`);
-  const rec = recordOf(readRunDir(root, run));
+  let rec: ImproveRecord;
+  try { rec = recordOf(readRunDir(root, run)); } catch { return done(2, "", `loki improve mark: the records of run ${say(run, 80)} could not be read, so there is nothing to mark.\n`); }
   let target: Mark["target"], key: string, layer: BlameLayer | null, what: string;
   if (item === "blame") {
     if (!rec.blame) return done(2, "", `loki improve mark: run ${say(run, 80)} has no blame to mark (${rec.status === "ok" ? "nothing held it below VERIFIED" : "it is not blamed: it was skipped"}).\n`);
@@ -177,7 +178,7 @@ export function renderAgreement(r: AgreementReport): string {
   L.push(`Who was responsible (the blame): ${agreementPhrase(b.all, min)}.`);
   for (const [layer, a] of Object.entries(b.by_layer) as [BlameLayer, Agreement][]) L.push(`  when Loki named ${LAYER_PLAIN[layer]}: ${agreementPhrase(a, min)}`);
   for (const [conf, a] of Object.entries(b.by_confidence) as [Confidence, Agreement][]) L.push(`  when the blame was ${CONF_PLAIN[conf]}: ${agreementPhrase(a, min)}`);
-  if (b.most_wrong.length) { L.push("", "Marked wrong most often:"); for (const w of b.most_wrong) L.push(`  ${say(w.cause, 120)}: wrong ${w.wrong} of ${w.n}`); }
+  if (b.most_wrong.length) { L.push("", "Marked wrong most often:"); for (const w of b.most_wrong) L.push(`  ${say(w.cause.replace(/_/g, " "), 120)}: wrong ${w.wrong} of ${w.n}`); }   // a stop code (dirty_tracked_tree) reads as words; --json keeps the key
   L.push("", `Reviewer findings: ${agreementPhrase(r.findings, min)}.`);
   const old = b.all.out_of_date + r.findings.out_of_date;
   if (old) L.push("", `${old} mark${old === 1 ? " is" : "s are"} about a blame or finding that has changed since, or a run that is gone, and ${old === 1 ? "is" : "are"} left out.`);
