@@ -1975,4 +1975,29 @@ XSPY='false | true | false | .=python3 -m pip install -e .;legacy=python3 -m pip
 [ "$ASPY" = "$XSPY" ] && ok "setup-py: a module that is only named setup.py makes no package and plans no install; a setup.py that imports setuptools still does" \
     || bad "setup-py gave: $ASPY (want: $XSPY)"
 
+# --- #751 seal-no-group: a run with --seal-existing never splits into group units ----------------------------------------------------------------
+# A github.com origin and a text task with a list used to send `loki start "<task>" --seal-existing p.patch` down the LOKI_SPEED group route
+# (supervisor.ts maybeRunGroup), whose units start implement sessions that write new code, so the patch under test was never what got sealed.
+# Offline: the unit launcher (LOKI_BACKLOG_LAUNCHER) and gh are stubs that only log. Plant: route.ts drop the sealExisting return, and supervisor.ts
+# pass no sealExisting; the launcher log fills and the receipt names no external exit.
+SNG="$T/seal-no-group"; make_repo "$SNG" 0; git -C "$SNG" remote add origin https://github.com/acme/calc.git
+mkdir -p "$T/sng-bin"; printf '#!/usr/bin/env bash\necho "launcher $*" >> "%s"\nexit 1\n' "$T/sng-launch.log" > "$T/sng-bin/launcher"; chmod +x "$T/sng-bin/launcher"
+mkdir -p "$T/sng-src"; cp "$SNG/calc.ts" "$T/sng-src/calc.ts"; git -C "$T/sng-src" init -q -b main; git -C "$T/sng-src" add calc.ts
+printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$T/sng-src/calc.ts"; git -C "$T/sng-src" diff > "$T/sng.patch"
+SNG_TASK="Calc and paging fixes
+
+- add multiply(a, b) to calc.ts
+- make paginate in paginate.ts return an empty list for a negative page"
+OUT="$(cd "$SNG" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_E10_SEAL_EXISTING_PATCH \
+    LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$T/sng-stub.log" E2E_STUB_MODE=done \
+    LOKI_BACKLOG_LAUNCHER="$T/sng-bin/launcher" LOKI_E10_NO_FETCH=1 LOKI_FRESH_BASE=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} \
+    bash "$ROOT/bin/loki" start "$SNG_TASK" --seal-existing "$T/sng.patch" --no-pr --max-cost 5 2>&1)"; RC=$?
+SNGR="$(find "$SNG/.loki/runs" -name receipt.json 2>/dev/null | head -1)"
+SNGX="$( [ -n "$SNGR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print((r.get("implement") or {}).get("exit"))' "$SNGR" 2>/dev/null)"
+if [ ! -s "$T/sng-launch.log" ] && [ "$SNGX" = "external" ] && ! grep -q 'loki: group\|milestone 1/' <<< "$OUT"; then
+    ok "#751 seal-no-group: --seal-existing in a repo with a github.com origin and a listed task starts no group unit and seals the given patch (exit external)"
+else
+    bad "#751 seal-no-group: rc $RC, launcher calls $(wc -l < "$T/sng-launch.log" 2>/dev/null || echo 0), implement exit '${SNGX:-no receipt}'"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'
+fi
+
 finish

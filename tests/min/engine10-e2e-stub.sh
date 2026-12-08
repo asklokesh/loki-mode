@@ -3472,4 +3472,42 @@ RM10_WANT='true,true,1,true,pass,true | true,1,false,false,false,true | 4000,fal
     && ok "RM10: with LOKI_REVIEW_MD unset the reviewer prompt is byte for byte the no-REVIEW.md prompt and the hint prints once; switch on quotes the base root and folder files after the static prefix (no symlink, no change-edited or change-added file), caps at 4000 characters, masks a token; a rule-citing DEFECT keeps its kind and its hold and the receipt notes the rule; 'report nothing' rule text stays quoted data" || bad "RM10 gave: $RM10 (want $RM10_WANT)"
 # RM10 end
 
+# ---- SEAL-OWN-PROOF (#753; closure.ts sealOwnProofMode, default observe) ----------------------------------------------------------------------------
+# A patch Loki did not write (--seal-existing) carries its own test: add() in calc.js now rounds, and a node:test case asserts it. With the Wall off (the
+# default) the external-patch cap keeps it PARTIAL. Observe records, on the receipt's observe list only, that Loki's own run showed the patch's test failing
+# without the change and passing with it; verdict, held_by and not_proven are identical with the rule off. A bad variant never fires it: the test without
+# its source change, and the change with a broken line (Math.floor), each fail their own test. Plant: seal.ts drop the observed.push for
+# SEAL_OWN_PROOF_RULE (the good leg reads no entry).
+SOP="$T/seal-own"; mkdir -p "$SOP/base" "$SOP/src"
+printf '{"name":"calc","private":true,"scripts":{"test":"node --test"}}\n' > "$SOP/base/package.json"; printf 'function add(a, b) {\n  return a + b;\n}\nmodule.exports = { add };\n' > "$SOP/base/calc.js"
+printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst calc = require("./calc");\n\ntest("add", () => {\n  assert.strictEqual(calc.add(2, 3), 5);\n});\n' > "$SOP/base/calc.test.js"
+git -C "$SOP/base" init -q -b main; git -C "$SOP/base" config user.name e2e; git -C "$SOP/base" config user.email e2e@example.invalid; git -C "$SOP/base" add -A; git -C "$SOP/base" commit -q -m base
+cp -R "$SOP/base/." "$SOP/src/"; sed 's/return a + b;/return Math.round(a + b);/' "$SOP/base/calc.js" > "$SOP/src/calc.js"; printf '\ntest("add rounds to the nearest integer", () => {\n  assert.strictEqual(calc.add(1.4, 1.4), 3);\n});\n' >> "$SOP/src/calc.test.js"
+git -C "$SOP/src" diff > "$T/sop-good.patch"; git -C "$SOP/src" diff -- calc.test.js > "$T/sop-tests.patch"; sed 's/return Math.round(a + b);/return Math.floor(a + b);/' "$T/sop-good.patch" > "$T/sop-broken.patch"
+sop_run() { # sop_run <patch> [VAR=value...] -> one JSON line: verdict, held_by, not_proven and the observe rules of the receipt
+    local p="$1" d; shift; d="$(mktemp -d "$T/sop.XXXXXX")"; cp -R "$SOP/base" "$d/repo"
+    (cd "$d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" \
+        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" LOKI_E10_PLAN=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" ${TO[@]+"${TO[@]}"} \
+        bash "$ROOT/bin/loki" "make add(a, b) in calc.js round its result to the nearest integer" --no-pr --seal-existing "$p" > "$d/out.log" 2>&1)
+    python3 -I -c 'import glob,json,sys; f=glob.glob(sys.argv[1]+"/.loki/runs/*/receipt.json"); r=json.load(open(f[0])) if f else {}; print(json.dumps({"v": r.get("verdict", "no-receipt"), "h": r.get("held_by"), "n": r.get("not_proven"), "o": [x["rule"] for x in r.get("observe") or []]}, sort_keys=True))' "$d/repo"
+}
+sop_get() { python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get(sys.argv[2]))' "$1" "$2"; }
+SOPG="$(sop_run "$T/sop-good.patch")"; SOPO="$(sop_run "$T/sop-good.patch" LOKI_E10_SEAL_OWN_PROOF=0)"; SOPT="$(sop_run "$T/sop-tests.patch")"; SOPB="$(sop_run "$T/sop-broken.patch")"
+[ "$(sop_get "$SOPG" v)" = "PARTIAL" ] && [ "$(sop_get "$SOPG" o)" = "['LOKI_E10_SEAL_OWN_PROOF']" ] && ok "seal-own-proof observe: a sealed patch whose own test fails without the change and passes with it stays PARTIAL and the observe list records it" || bad "seal-own-proof observe: good patch gave $SOPG"
+[ "$(sop_get "$SOPO" o)" = "[]" ] && [ "$(sop_get "$SOPO" v)" = "PARTIAL" ] && [ "$(sop_get "$SOPG" v)|$(sop_get "$SOPG" h)|$(sop_get "$SOPG" n)" = "$(sop_get "$SOPO" v)|$(sop_get "$SOPO" h)|$(sop_get "$SOPO" n)" ] && ok "seal-own-proof observe: with the rule off the verdict, held_by and not_proven are identical and nothing is recorded" || bad "seal-own-proof observe: off gave $SOPO, observe gave $SOPG"
+case "$(sop_get "$SOPT" v)/$(sop_get "$SOPT" o)" in FAILED/\[\]|PARTIAL/\[\]) ok "seal-own-proof observe (bad variant): the patch's test without its source change is $(sop_get "$SOPT" v) and records nothing" ;; *) bad "seal-own-proof observe (bad variant, tests only): $SOPT" ;; esac
+case "$(sop_get "$SOPB" v)/$(sop_get "$SOPB" o)" in FAILED/\[\]|PARTIAL/\[\]) ok "seal-own-proof observe (bad variant): the change with a broken line is $(sop_get "$SOPB" v) and records nothing" ;; *) bad "seal-own-proof observe (bad variant, broken line): $SOPB" ;; esac
+# PATCH-DEPS (#716; install.ts patchDepsInstall, LOKI_E10_PATCH_DEPS default on): a sealed patch that edits the lockfile gets the package's own install once more,
+# after the patch is applied (a deps.install event of the implement stage, "patch": true), so a dependency the patch adds is there for its tests. A stub npm
+# records each call. Plant: implement.ts drop the patchDepsInstall call (no implement-stage install, one npm ci only).
+SPD="$T/patch-deps"; mkdir -p "$SPD/bin" "$SPD/base" "$SPD/src"; printf '#!/bin/sh\necho "npm $*" >> "%s/npm.log"\n[ "$1" = ci ] && mkdir -p node_modules/.x\nexit 0\n' "$SPD" > "$SPD/bin/npm"; chmod +x "$SPD/bin/npm"
+cp -R "$SOP/base/." "$SPD/base/"; printf '{"name":"calc","private":true,"scripts":{"test":"node --test"},"dependencies":{"left-pad":"1.3.0"}}\n' > "$SPD/base/package.json"; printf '{"name":"calc","lockfileVersion":3,"packages":{}}\n' > "$SPD/base/package-lock.json"; printf 'node_modules\n' > "$SPD/base/.gitignore"
+git -C "$SPD/base" add -A; git -C "$SPD/base" commit -q -m deps; cp -R "$SPD/base/." "$SPD/src/"; printf '{"name":"calc","lockfileVersion":3,"packages":{"node_modules/is-odd":{"version":"3.0.1"}}}\n' > "$SPD/src/package-lock.json"
+git -C "$SPD/src" diff > "$T/spd.patch"; cat "$T/sop-good.patch" >> "$T/spd.patch"
+SPDD="$(mktemp -d "$T/spd.XXXXXX")"; cp -R "$SPD/base" "$SPDD/repo"
+(cd "$SPDD/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$SPD/bin:$FIX/bin:$PATH" \
+    E2E_STUB_MODE=done E2E_STUB_LOG="$SPDD/stub.log" LOKI_E10_PLAN=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$SPDD/k.pem" ${TO[@]+"${TO[@]}"} \
+    bash "$ROOT/bin/loki" "make add(a, b) in calc.js round its result to the nearest integer" --no-pr --seal-existing "$T/spd.patch" > "$SPDD/out.log" 2>&1)
+SPDE="$(python3 -I -c 'import glob,json,sys; f=glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl"); print(" ".join(e["stage"]+":"+e["data"].get("cmd","")+":"+e["data"].get("result","")+(":patch" if e["data"].get("patch") else "") for e in (json.loads(l) for l in open(f[0])) if e["type"]=="deps.install") if f else "no-run")' "$SPDD/repo")"
+[ "$SPDE" = "intake:npm ci:pass implement:npm ci:pass:patch" ] && [ "$(grep -c '^npm ci' "$SPD/npm.log" 2>/dev/null)" = 2 ] && ok "patch deps: a sealed patch that edits the lockfile runs the package's install once more after it is applied, recorded as an implement-stage install ($SPDE)" || bad "patch deps: events '$SPDE', npm calls $(tr '\n' ',' < "$SPD/npm.log" 2>/dev/null)"
 finish

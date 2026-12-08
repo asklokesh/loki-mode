@@ -13,13 +13,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { safeGit } from "../util/safe_git.ts";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
-import { baselineCmdS, baselineSuites, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
+import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
 import { LOCK_RULES, has, inWorkspace, isYarnBerry, type LockRule } from "../util/lock_ecosystems.ts";
 import type { RunContext, RunnerName } from "../engine10/types.ts";
-import type { ProjectApi } from "./api.ts";
+import { projectApi, type ProjectApi } from "./api.ts";
+import type { ProjectModel } from "./schema.ts";
 import { fullSuiteSpecs } from "./package_suite.ts";
 import { loadProjectApi } from "./resolve.ts";
 import { guideNotes, guidesFor } from "./guides.ts";
@@ -432,7 +433,7 @@ export function unusedInstallNotes(lines: readonly string[], model: ProjectApi |
 }
 
 /** FC-DEPS-NOT-INSTALLED: roots of model packages whose install command cites a manifest or lockfile inside the package root while git
- *  shows no untracked or ignored directory directly in that root (nothing was ever installed there: a fresh clone). Ecosystem-agnostic:
+ *  shows no untracked or ignored directory directly in that root, nor a symlink there that resolves to one (nothing was ever installed there: a fresh clone). Ecosystem-agnostic:
  *  git decides, never a list of dependency directory names. A git failure is not evidence of absence, so that package is left alone. */
 export function absentDepRoots(repoDir: string, model: ProjectApi | null | undefined, env?: Record<string, string | undefined>): string[] {
   if (!model?.known()) return [];
@@ -442,10 +443,26 @@ export function absentDepRoots(repoDir: string, model: ProjectApi | null | undef
     if (!mc || !(mc.cite ?? []).some((f) => f.startsWith(pre) && existsSync(join(repoDir, f)))) continue;
     let out: string;
     try { out = git(repoDir, e, ["ls-files", "--others", "--directory", "--", p.root]); } catch { continue; }
-    const installed = out.split("\n").some((l) => l.startsWith(pre) && l.endsWith("/") && !l.slice(pre.length, -1).includes("/") && l !== ".loki/");
+    // git lists an untracked symlink as a file (no trailing slash), so a dependency directory linked in from elsewhere (a shared node_modules) counts when it resolves to a directory
+    const linkedDir = (l: string): boolean => { try { return lstatSync(join(repoDir, l)).isSymbolicLink() && statSync(join(repoDir, l)).isDirectory(); } catch { return false; } };
+    const installed = out.split("\n").some((l) => l.startsWith(pre) && l !== ".loki/" && (l.endsWith("/") ? !l.slice(pre.length, -1).includes("/") : !!l.slice(pre.length) && !l.slice(pre.length).includes("/") && linkedDir(l)));
     if (!installed) roots.push(p.root);
   }
   return roots;
+}
+
+/** DEPS-UNKNOWN-MODEL (LOKI_E10_DEPS_UNKNOWN_MODEL, default on, =0 opts out): a repo whose Project Model is unknown (a single directory, or the test map
+ *  alone named its runner, so no session was spent) still has its root manifest's dependencies installed at intake. Measured on 11.200.0: two real
+ *  pull requests (a package.json with vitest, a requirements.txt) were sealed with nothing installed, so every test was "command not found" or an
+ *  ImportError and one run was FAILED. A known model is returned unchanged. Otherwise an in-memory model with one root package whose only fact is the
+ *  install rootManifestInstall derives; it is used for this install alone, never saved, and every other consumer still sees the unknown model. The
+ *  declared-install rules in prepareDeps apply to it unchanged. */
+export const depsUnknownModelOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_DEPS_UNKNOWN_MODEL"] ?? "").trim());
+export function installApi(repoDir: string, model: ProjectApi | null | undefined, env: NodeJS.ProcessEnv = process.env): ProjectApi | null {
+  if (model?.known() || !depsUnknownModelOn(env)) return model ?? null;
+  const install = rootManifestInstall(repoDir);
+  if (!install) return model ?? null;
+  return projectApi({ status: "ok", workspaceKind: "single", workspaceCite: install.cite, fingerprintFiles: install.cite, packages: [{ name: ".", root: ".", runner: null, cite: install.cite, commands: { test: null, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, install }] } as unknown as ProjectModel);
 }
 
 /** Intake's wired pre-step (FC-DEPS-NOT-INSTALLED, then FC-BASELINE-PER-PACKAGE): installs each package absentDepRoots names, once,
@@ -456,7 +473,7 @@ export type PhaseTiming = { ms: number; at?: number; cached?: boolean } | { skip
 export type IntakeTiming = Partial<Record<"setup" | "repo_walk" | "exec_spec_prefetch" | "already_done" | "project_model" | "deps_install" | "suite_baseline" | "zero_baseline" | "zero_probe", PhaseTiming>>;
 export interface DepsTiming { install?: PhaseTiming; baseline_ms?: number }
 export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "emit"> & { capS?: number; baselineLeftS?: number }, signal: AbortSignal, runners: RunnerName[], timing?: DepsTiming): Promise<Record<string, unknown>> {
-  const model = loadProjectApi(ctx.repoDir), roots = absentDepRoots(ctx.repoDir, model), before = untrackedTops(ctx.repoDir), t0 = Date.now();
+  const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)), roots = absentDepRoots(ctx.repoDir, model), before = untrackedTops(ctx.repoDir), t0 = Date.now();
   const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: INSTALL_CAP_MS, opts: { runId: ctx.runId }, intake: true });
   for (const c of r.checks) ctx.emit("deps.install", "intake", { ...c });
   const created = withLokiVenvs(r.checks.some((c) => c.result === "pass") ? installCreatedSince(ctx.repoDir, before) : null, r.lokiVenvMade); // a failed install records nothing, so nothing is hidden, except a .venv Loki itself made
@@ -465,6 +482,24 @@ export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "em
   const install: PhaseTiming = r.checks.length ? { ms: installMs } : { skipped: r.notProven.length ? "install not attempted" : "no dependencies to install" };
   if (timing) { timing.install = install; timing.baseline_ms = Date.now() - tb; }
   return { ...(r.checks.length || r.notProven.length ? { deps_install: r.checks, deps_not_proven: r.notProven } : {}), ...(created ? { install_created: created } : {}), ...(r.lokiVenv.length ? { loki_venv: r.lokiVenv } : {}) };
+}
+
+/** PATCH-DEPS (#716; LOKI_E10_PATCH_DEPS, default on, =0 opts out): when Loki itself applies a change it did not write (--seal-existing) and that change edits a
+ *  package's dependency manifest or lockfile, that package's own install runs once more, after the patch and before any proof or check, through the same
+ *  prepareDeps rules (a lockfile's frozen form, a declared install only). Intake installed the base's dependencies; the patch's new ones (realpr 01 on
+ *  11.200.0: a new npm package, "Cannot find package" in the PR's own test and in tsc) were never installed. Each install is an event and a record on the
+ *  implement stage. Returns [] when nothing in the patch is a manifest or lockfile of a package with an install command. */
+export const patchDepsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PATCH_DEPS"] ?? "").trim());
+const DEP_FILE_RE = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|requirements[\w.-]*\.txt|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|go\.mod|go\.sum|Cargo\.(?:toml|lock)|Gemfile(?:\.lock)?|composer\.(?:json|lock))$/;
+export async function patchDepsInstall(ctx: Pick<RunContext, "repoDir" | "runId" | "emit">, changed: readonly string[], signal: AbortSignal): Promise<InstallCheck[]> {
+  if (!patchDepsOn()) return [];
+  const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)); if (!model) return [];
+  const dirOf = (f: string): string => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".");
+  const roots = [...new Set(changed.filter((f) => DEP_FILE_RE.test(f.slice(f.lastIndexOf("/") + 1))).map(dirOf))].filter((r) => model.installFor(r) !== null);
+  if (roots.length === 0) return [];
+  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: INSTALL_CAP_MS, opts: { runId: `${ctx.runId}-patch` } });
+  for (const c of r.checks) ctx.emit("deps.install", "implement", { ...c, patch: true });
+  return r.checks;
 }
 
 // --no-filters: never run a clean filter from the agent-writable .git/config

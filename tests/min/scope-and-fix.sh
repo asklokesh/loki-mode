@@ -2272,6 +2272,38 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
         E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
     [ "$(outcome)" = "VERIFIED" ] && ok "pytest pub cap: only the tested function added, the run is VERIFIED" || { bad "pytest pub cap: control outcome is '$(outcome)'"; dump; }
+    # SAME-ENV-AS-BASE (realpr 10 on 11.200.0): a suite red on base with the same error was filed "introduced" because the base run had CI=1 (pytest prints
+    # its short summary whole) and verify's head run did not ("FAILED <long id> - Mod..."), so the same error read as different. With CI unset in the
+    # parent, a long-named test red on base by a missing module is excused and the run is not FAILED; the opposite case (the change breaks a test that
+    # passed on base, beside the same red one) still fails (FAILED or STALLED, never PARTIAL or VERIFIED). Plant: check_result.ts plainTestEnv drop CI=1 (the first leg reads PARTIAL: the suite is not excused).
+    SAME_SEED="$T/same-env-seed"; mkdir -p "$SAME_SEED"
+    printf 'import unittest\n\nimport calc\n\n\nclass RowsOfTheVenueCalendarThatAreRead(unittest.TestCase):\n    def test_an_all_day_event_covers_each_day_of_its_span(self):\n        import icalendar_missing_module_for_loki_test  # noqa: F401\n\n    def test_a_weekly_event_repeats_with_one_week_moved_forward(self):\n        import icalendar_missing_module_for_loki_test  # noqa: F401\n\n\ndef test_add_still_adds():\n    assert calc.add(1, 1) == 2\n' > "$SAME_SEED/test_venue_rows.py"
+    CI_WAS="${CI-}"; unset CI
+    SEED="$SAME_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+    SAME1="$(outcome)"; SAMEFC="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])).get("failure_classes") or {}; print(",".join(f.get("introduced") or []) or "-")' "$RUNDIR/receipt.json" 2>/dev/null)"
+    SEED="$SAME_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n\n\ndef add(a, b):\n    return a - b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+    SAME2="$(outcome)"
+    export CI="$CI_WAS"
+    [ "$SAME1" = "VERIFIED" ] && [ "$SAMEFC" = "-" ] && ok "same env as base: with CI unset, a long-named test red on base by the same missing module is excused as pre-existing and the tested change is VERIFIED" || { bad "same env as base: outcome '$SAME1', introduced '$SAMEFC'"; dump; }
+    case "$SAME2" in FAILED|STALLED) ok "same env as base (opposite case): a change that breaks a test green on base, beside the same red test, still fails ($SAME2)" ;; *) bad "same env as base (opposite case): outcome '$SAME2'"; dump ;; esac
+    # UNSTARTED (#752; realpr 07 on 11.200.0): every test errors at setup on a refused connection (a database that is not running), on base and with the change.
+    # The targeted check and the full suite are "not run here" with that error named, never the change's failure: PARTIAL, never FAILED and never
+    # VERIFIED. The opposite case: the same error caused by the change (base green) stays a failure. Plant: verify.ts drop the two UNSTARTED apply loops (the
+    # first leg reads STALLED with the targeted check failing). The probeMerge part (the record names the base text now on disk) has no failing-first leg here.
+    UNS_SEED="$T/unstarted-seed"; mkdir -p "$UNS_SEED"
+    printf 'import os\nimport sys\n\nimport pytest\n\nsys.stderr.write("run " + os.urandom(4).hex() + "\\n")  # each run prints other text, as a real suite does (timings)\n\n\n@pytest.fixture(autouse=True)\ndef database():\n    raise ConnectionError("connection to server at localhost, port 5432 failed: Connection refused")\n' > "$UNS_SEED/conftest.py"
+    SEED="$UNS_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+    UNS1="$(outcome)"; UNSR="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join(c["name"]+"="+c["result"] for c in r["checks"] if c["result"]!="pass"), sum("not run here: every test stopped before it ran" in n and "Connection refused" in n for n in r.get("not_proven") or []))' "$RUNDIR/receipt.json" 2>/dev/null)"
+    UNS_BAD="$T/unstarted-bad"; mkdir -p "$UNS_BAD"
+    printf 'import pytest\n\nimport calc\n\n\n@pytest.fixture(autouse=True)\ndef database():\n    if hasattr(calc, "multiply"):\n        raise ConnectionError("connection to server at localhost, port 5432 failed: Connection refused")\n' > "$UNS_BAD/conftest.py"
+    SEED="$UNS_BAD" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+    UNS2="$(outcome)"
+    [ "$UNS1" = "PARTIAL" ] && [ "$UNSR" = "pytest:test_calc.py=not_run full suite: pytest=not_run 2" ] && ok "unstarted: every test erroring at setup on the same refused connection on base and with the change is not run here, named on the receipt, and the run is PARTIAL ($UNSR)" || { bad "unstarted: outcome '$UNS1', checks '$UNSR'"; dump; }
+    case "$UNS2" in FAILED|STALLED) ok "unstarted (opposite case): the same setup error caused by the change, on a base that passed, still fails ($UNS2)" ;; *) bad "unstarted (opposite case): outcome '$UNS2'"; dump ;; esac
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pytest pub cap: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pytest pub cap: pytest is not installed"; fi
 fi
@@ -3534,6 +3566,30 @@ for (const k of process.argv[2]!.split(" ")) {
 console.log(out.join(" "));' "$DI" "$CELLS" 2>&1 | tail -1)"
 DI_WANT="guide:pass:100:0:0/0 cite:pass:100:0:0/0 ci:pass:100:0:0/0 script:pass:100:0:0/0 bare:not_run:000:1:0/1 off:pass:100:0:0/0 npmfresh:pass:100:0:0/0 npmhave:not_run:000:1:0/1 pyreq:pass:011:0:0/0 receipt:true baseline:false,0 pyproj:pass:011:0:0/0 pip311:pass:011:0:0/0 pyhave:not_run:001:1:0/1 keep:mine pyve:not_run:000:1:0/1 pynopip:not_run:001:1:0/1 pyfail:not_run:000:1:0/1 failnote:true pyverify:not_run:000:1:0/1 pyfailrec:not_run:001:0:0/1 rec:.venv/:0:0"
 [ "$DI_OUT" = "$DI_WANT" ] && ok "declared installs and intake venv: declared non-pip installs run, an invented one does not; an unlocked pip install gets a Loki-made .venv at intake and runs only through its python -m pip; an existing .venv or VIRTUAL_ENV is never replaced; no pip or a failed venv is skipped with the note; never outside intake; the receipt names it and it is the baseline ($DI_OUT)" || bad "declared installs and intake venv: got '$DI_OUT' want '$DI_WANT'"
+
+# DEPS-UNKNOWN-MODEL (LOKI_E10_DEPS_UNKNOWN_MODEL, default on; realpr 01 and 11 on 11.200.0): a repo whose Project Model is unknown (no model saved, as for a
+# single directory or a runner the test map alone named) had nothing installed at intake, so vitest was "command not found" and every pytest an
+# ImportError. Through the real intakeDeps on a fresh clone with a stub npm and the stub python3 above: a package.json with devDependencies and a
+# lockfile runs its install once (install:.), a requirements.txt with a requirement runs through the intake .venv, a manifest declaring nothing runs
+# nothing, a checkout that already has node_modules runs nothing, a node_modules symlinked to a directory elsewhere (git lists it as a file) runs
+# nothing, and =0 restores the old skip. Plant: install.ts intakeDeps calls loadProjectApi without installApi (every cell reads none); absentDepRoots
+# ignoring symlinks makes the linked cell install (it broke the vitest pre-red legs, whose node_modules is a symlink).
+DU="$T/deps-unknown"; rm -rf "$DU"; mkdir -p "$DU"
+for k in jslock pyreq nodeps have linked off; do mkdir -p "$DU/$k"; (cd "$DU/$k" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid); printf 'node_modules\n.venv/\n.loki/\n' > "$DU/$k/.gitignore"; done
+for k in jslock have linked off; do printf '{"name":"c","private":true,"devDependencies":{"vitest":"^2.0.0"}}\n' > "$DU/$k/package.json"; printf '{"lockfileVersion":3}\n' > "$DU/$k/package-lock.json"; done
+printf 'requests==2.32.0\n' > "$DU/pyreq/requirements.txt"; printf '{"name":"c","private":true,"scripts":{"test":"node --test"}}\n' > "$DU/nodeps/package.json"
+for k in jslock pyreq nodeps have linked off; do (cd "$DU/$k" && git add -- . && git commit -q -m base); done; mkdir -p "$DU/have/node_modules/x" "$DU/shared_nm/x"; ln -s "$DU/shared_nm" "$DU/linked/node_modules"
+DU_OUT="$(cd "$ROOT/loki-ts" && env -u VIRTUAL_ENV PATH="$DI/bin:$PATH" timeout 120 bun --no-env-file --config=/dev/null -e 'import { intakeDeps, resetInstallMemo } from "./src/project_model/install.ts"; import { existsSync } from "node:fs";
+const d = process.argv[1], out: string[] = [];
+for (const k of ["jslock", "pyreq", "nodeps", "have", "linked", "off"]) {
+  if (k === "off") process.env["LOKI_E10_DEPS_UNKNOWN_MODEL"] = "0"; resetInstallMemo();
+  const r = await intakeDeps({ repoDir: d + "/" + k, runId: "du-" + k, emit: () => {} }, new AbortController().signal, []) as { deps_install?: { name: string; result: string; cmd: string }[] };
+  delete process.env["LOKI_E10_DEPS_UNKNOWN_MODEL"];
+  const c = r.deps_install?.[0]; out.push(`${k}:${c ? `${c.name}=${c.result}` : "none"}:${existsSync(d + "/" + k + "/ran.flag") || existsSync(d + "/" + k + "/venv.flag") ? 1 : 0}`);
+}
+console.log(out.join(" "));' "$DU" 2>&1 | tail -1)"
+DU_WANT="jslock:install:.=pass:1 pyreq:install:.=pass:1 nodeps:none:0 have:none:0 linked:none:0 off:none:0"
+[ "$DU_OUT" = "$DU_WANT" ] && ok "deps-unknown-model: with no Project Model, intake installs what a root manifest declares (a lockfile's install, requirements.txt through the intake .venv) once; a manifest declaring nothing, an installed checkout, a symlinked node_modules and =0 install nothing ($DU_OUT)" || bad "deps-unknown-model: got '$DU_OUT' want '$DU_WANT'"
 
 # G2 ENV-GUARD, lint (rule 22, real pytest, fake uv on PATH): a uv project (uv.lock) whose uv ignores UV_PROJECT_ENVIRONMENT, so the lint Loki chose (`uv run -- ruff`) creates a
 # .venv in the checkout, as `uv run ruff` did on hm155462; the tests run through the same uv on the real pytest. The .venv is Loki's own change: the guard removes it, the receipt carries "Loki's own command changed the environment" under N/A, no hold, and the Python fix stays VERIFIED. Plant 253g: guardEnv returns run() unguarded
@@ -5745,6 +5801,14 @@ writeFileSync(join(R, "tests/unit/routes/search.test.ts"), routes.replace("  it(
 res("NEW-SCOPE a hook added to an existing describe still caps", testFileWeakened(R, base, null, "tests/unit/routes/search.test.ts", "M", ""));
 delete process.env.LOKI_E10_WEAK_MOCK_NEW;
 res("NEW-SCOPE the mock clauses are off by default and on with =1", (await import(root + "/loki-ts/src/util/test_guard.ts")).weakMockNewOn({}) === false);
+// TEARDOWN-NOT-WEAK (realpr 10 on 11.200.0): a purely additive Python test diff (a new class with three cases and its own tearDown) was held "weakened test".
+// A teardown runs after the assertions: added with a new case it is that case's cleanup; with no new case, or an added process exit anywhere, it still caps.
+// Plant: test_guard.ts put tearDown back in SETUP_RE (the first cell reads weakened).
+const py = "import unittest\n\nclass Old(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(f(1), 2)\n";
+res("TEARDOWN a new class with its own tearDown and new cases is not weakened", !weakensTest(py, py + "\n\nclass New(unittest.TestCase):\n    def tearDown(self):\n        cleanup()\n\n    def test_b(self):\n        self.assertEqual(g(1), 3)\n\n    def test_c(self):\n        self.assertTrue(h())\n"));
+res("TEARDOWN a tearDown added to an existing class with no new case still caps", weakensTest(py, py.replace("    def test_a(self):", "    def tearDown(self):\n        cleanup()\n\n    def test_a(self):")));
+res("TEARDOWN an afterAll with a process exit added beside a new case still caps", weakensTest(routes, routes.replace("  it('returns results'", "  afterAll(() => { process.exit(0); });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
+res("TEARDOWN a beforeEach added beside a new case in an existing describe still caps (setup can stub the subject)", weakensTest(routes, routes.replace("  it('returns results'", "  beforeEach(() => {\n    stub();\n  });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 rmSync(R, { recursive: true, force: true });
 // MOCK-PKG (FireLater#24 run 1e48: header.tsx gained useRouter from 'next/navigation' and Header.test.tsx mocks that package). The excuse holds only when the
 // file that gains the import is the test's own subject (a base relative import, or the test's stem in its directory or the parent, names without case).
@@ -5770,7 +5834,7 @@ rmSync(R2, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/fl24-weak.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "fl24-weak unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 22 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 22"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 26 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 26"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

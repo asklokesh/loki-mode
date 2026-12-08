@@ -45,6 +45,8 @@ export interface RouteDeps {
   cwd?: string;
   /** The provider the run resolved (--provider wins over LOKI_PROVIDER); sets the slot cap and is forwarded to every unit. */
   provider?: string;
+  /** #751: the run seals a patch it did not write (--seal-existing). Such a run is never split: group units start implement sessions that write new code. */
+  sealExisting?: boolean;
 }
 export interface RouteResult { code: number | null; task: string }
 
@@ -75,6 +77,7 @@ function readSpec(task: string, repoDir: string, cwd: string): SpecRead {
 export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.ProcessEnv, deps: RouteDeps = {}): Promise<RouteResult> {
   if (env.LOKI_SPEED === "0") return { code: null, task };
   if (env.LOKI_UNIT_ID) return { code: null, task }; // a unit child never re-decomposes into a nested group
+  if (deps.sealExisting || (env.LOKI_E10_SEAL_EXISTING_PATCH ?? "") !== "") return { code: null, task }; // #751: a sealed patch is sealed as given, never re-implemented by group units
   const say = deps.stderr ?? ((s: string): void => { process.stderr.write(s); });
   const seq = (t: string): string => {
     if (Buffer.byteLength(t) <= MAX_SEQ_TASK_BYTES) return t;

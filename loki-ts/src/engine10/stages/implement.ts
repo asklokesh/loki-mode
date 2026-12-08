@@ -1,6 +1,6 @@
 // E-08: Implement (ENGINE.md 4, 16). One session; the brief marks Wall tests read-only, names only the impacted tests. Afterwards any changed Wall file is restored (tests_reverted) and the exit is classified.
 import { execSpecBriefOf } from "../../features/exec_spec.ts"; import { recoverTournamentUndo, runTournamentGate, tournamentEnabled } from "../../features/tournament.ts"; import { nrdOverlapOn, runNrdGate, startNrdGate } from "../../features/no_regression.ts";
-import { installOwned } from "../../project_model/install.ts";
+import { installOwned, patchDepsInstall } from "../../project_model/install.ts";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
@@ -341,7 +341,7 @@ export const implementStage: Stage = {
   async run(ctx: RunContext, signal: AbortSignal): Promise<StageResult> {
     rmSync(join(ctx.repoDir, ".loki", "supply-declared.json"), { force: true }); // T10 B3: never judge this run by a stale declaration
     try { recoverTournamentUndo(ctx.repoDir, ctx.runDir); } catch { /* an unreadable record is left for a person */ } // a displacement a kill cut short is undone before any session can write newer edits
-    if (ctx.externalPatch) { const applied = applyExternalPatch(ctx, ctx.externalPatch); return applied.status === "completed" && applied.data?.exit === "external" ? sealExistingThin(ctx, signal, applied) : applied; } // THIN-WRAP part 4: an applied patch on the thin route gets the same prover and review
+    if (ctx.externalPatch) { const applied = applyExternalPatch(ctx, ctx.externalPatch); if (applied.status === "completed" && applied.data?.exit === "external") { try { const files = safeGit(ctx.repoDir, ["apply", "--numstat", "-z", ctx.externalPatch]).split("\0").map((l) => l.split("\t").pop() ?? "").filter(Boolean), pd = await patchDepsInstall(ctx, files, signal); if (pd.length) applied.data = { ...applied.data, patch_install: pd }; } catch { /* the patch's files could not be listed: nothing more is installed */ } } return applied.status === "completed" && applied.data?.exit === "external" ? sealExistingThin(ctx, signal, applied) : applied; } // THIN-WRAP part 4: an applied patch on the thin route gets the same prover and review
     const prior = ctx.outputs();
     const task = (prior.intake?.task as string | undefined) ?? "";
     const decide = prior.intake?.decide as { summary: string; choices: string[] } | undefined, decideSnap = decide ? decideSnapshot(ctx.repoDir, ctx.baseSha) : null; // #746 Let Loki decide: the tree it starts from
