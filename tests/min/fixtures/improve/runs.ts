@@ -186,6 +186,17 @@ export function fixtureRuns(): FixtureRun[] {
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded" });
   mk("no run.completed, owner gone", (b) => { b.started().intake(task(41)); b.add("stage.started", "implement", {}); return null; },
     { status: "blamed", layer: "unknown", cause: "no record says why", rule: "B99", confidence: null });
+  // record fields the lanes read: cost (priced, all unmetered), applied items, reviewer findings, the log seal
+  mk("priced run with a reviewer flag and an applied lesson", (b) => {
+    b.started().intake(task(42)).session("implement").cost(0.5).stage("implement").session("fix").cost(0.25, "claude-sonnet-5-5", "fix");
+    b.verify([failing("bun:calc.test.ts")], { introduced_checks: ["bun:calc.test.ts"] }).sealed(["cross-review flag (claude): multiply ignores negative numbers", "no tests executed"], "FAILED").completed("FAILED", { wall_s: 42 }).logSealed();
+    return null;
+  }, { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify" },
+    { files: { "lessons-injected.json": JSON.stringify({ improve: [{ id: "run-0123456789ab", mode: "applied" }, { id: "run-ba9876543210", kind: "lesson", mode: "observe" }, { id: 7, mode: "applied" }, { id: "run-x", mode: "sideways" }] }) } });
+  mk("every cost unmetered", (b) => { b.started().intake(task(43)).cost(0, "claude-sonnet-5-5", "implement", "cli-invoker-unmetered").stage("implement").verify([failing("bun:calc.test.ts")], { introduced_checks: ["bun:calc.test.ts"] }).completed("FAILED"); return null; },
+    { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify" });
+  mk("VERIFIED on the record, event log changed during the run", (b, id) => { b.started().intake(task(44)).stage("implement"); b.add("tamper.detected", null, { expected_sha256: "1".repeat(64), actual_sha256: "2".repeat(64) }); b.sealed([], "VERIFIED").completed("VERIFIED"); return receipt(id, { verdict: "VERIFIED" }); },
+    { status: "blamed", layer: "environment", cause: "event log changed outside Loki", rule: "B01", confidence: "recorded", step: "run" });
   return out;
 }
 

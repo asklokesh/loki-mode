@@ -228,6 +228,25 @@ await leg("A14 the limit owner in why and in ownReason agree", async () => {
   }
 });
 
+// ---- record fields the lanes read
+await leg("CORE record fields: cost, applied, findings, log seal, hold kinds", () => {
+  const repo = repoWith("fields", [get("priced run with a reviewer flag and an applied lesson"), get("every cost unmetered"), get("verified"), get("held_by check fails"), get("check that ran no tests")]), dir = join(repo, ".loki", "runs");
+  const p = imp.recordOf(imp.readRunDir(dir, get("priced run with a reviewer flag and an applied lesson").id));
+  eq(p.cost_usd, 0.75, "priced cost"); eq([p.sessions, p.fix_rounds, p.wall_s], [2, 0, 42], "sessions, fix rounds, wall");
+  eq(p.applied, [{ id: "run-0123456789ab", kind: "lesson", mode: "applied" }, { id: "run-ba9876543210", kind: "lesson", mode: "observe" }], "applied: the valid entries only");
+  eq(p.findings.map((f: { text: string }) => f.text), ["cross-review flag (claude): multiply ignores negative numbers"], "findings");
+  ok(/^[0-9a-f]{12}$/.test(p.findings[0].key), "finding key"); eq(p.events_sha256, "e".repeat(64), "events_sha256 from log.sealed");
+  eq(p.hold_kinds, ["review block or UNMET", "no tests executed"], "hold kinds on the events path, in record order (closure.ts classes a reviewer flag line as a hold)");
+  eq(imp.recordOf(imp.readRunDir(dir, get("every cost unmetered").id)).cost_usd, null, "every cost unmetered is not measured");
+  eq(recOf(get("tamper detected")).cost_usd, null, "no cost event is not measured");
+  const v = imp.recordOf(imp.readRunDir(dir, get("verified").id));
+  eq([v.hold_kinds, v.applied, v.sealed, v.loki_version, v.receipt_sha256 === get("verified").receipt!["receipt_sha256"]], [[], [], true, "11.200.0", true], "an ok run holds nothing");
+  eq(imp.recordOf(imp.readRunDir(dir, get("held_by check fails").id)).hold_kinds, [], "a failing check is not a hold kind");
+  eq(imp.recordOf(imp.readRunDir(dir, get("check that ran no tests").id)).hold_kinds, ["check not run"], "a check that did not run");
+  const t = recOf(get("VERIFIED on the record, event log changed during the run"));
+  eq([t.verdict, t.status], ["VERIFIED", "blamed"], "a tampered run is blamed whatever it recorded");
+});
+
 // ---- helpers the lanes build on
 await leg("CORE helpers: improveDir, marks, wrongBlameRuns, loopMode, runLessonIdsOf", () => {
   const repo = join(TMP, "helpers"); mkdirSync(repo, { recursive: true });

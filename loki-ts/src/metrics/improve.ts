@@ -121,7 +121,8 @@ export function recordOf(input: RunInput): ImproveRecord {
     : !completed && input.alive ? "running"
     : completed && !!completed.data["cancelled"] && !usageLimitOfRun(events) && completed.data["paused"] !== "usage_limit" ? "cancelled"
     : null;
-  const good = verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED";
+  const tampered = attempt.some((e) => e.type === "tamper.detected"); // output.ts outcomeOf: a run whose event log was changed is never VERIFIED, whatever it recorded
+  const good = (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") && !tampered;
   const status: ImproveRecord["status"] = skip ? "skipped" : good ? "ok" : "blamed";
   const lastSeal = events.findLast((e) => e.type === "log.sealed");
   return {
@@ -141,12 +142,12 @@ export function recordOf(input: RunInput): ImproveRecord {
     loki_version: str(rc?.["loki_version"]),
     base_sha: str(rc?.["base_sha"]) ?? str(intake?.data["base_sha"]),
     head_sha: str(rc?.["head_sha"]),
-    cost_usd: costs.length === 0 || unmetered ? null : runCostUsd(events, events.some((e) => e.type === "tamper.detected")),
+    cost_usd: costs.length === 0 || unmetered ? null : runCostUsd(events, tampered),
     wall_s: num(completed?.data["wall_s"]),
     sessions: events.filter((e) => e.type === "session.started").length,
     fix_rounds: events.filter((e) => e.type === "stage.started" && e.stage === "fix").length,
     blame: status === "blamed" ? blameRun(events, rc) : null,
-    hold_kinds: status === "skipped" ? [] : holdKindsOf(events, rc),
+    hold_kinds: status === "blamed" ? holdKindsOf(events, rc) : [],
     findings,
     applied: input.applied,
     events_sha256: str(lastSeal?.data["events_sha256"]),

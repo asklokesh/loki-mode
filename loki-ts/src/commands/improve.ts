@@ -42,7 +42,8 @@ const refText = (r: EvidenceRef): string => `${r.source === "event" ? `event ${r
 /** The plain `why` text: sentences first; --detail adds the rule, layer key, confidence and each evidence reference. */
 export function renderWhy(r: ImproveRecord, detail: boolean): string {
   const lines: string[] = [];
-  const head = `Run ${say(r.run_id, 80)}${r.verdict ? ` ended ${say(r.verdict, 40)}` : r.finished ? " ended" : " has no final record"}.`;
+  const tampered = !!r.blame?.steps.some((s) => s.rule === "B01");
+  const head = `Run ${say(r.run_id, 80)}${r.verdict ? ` ended ${say(r.verdict, 40)}` : r.finished ? " ended" : " has no final record"}${tampered ? ", but its event log was changed outside Loki, so Loki reads it as FAILED" : ""}.`;
   lines.push(head);
   if (r.status === "skipped") { lines.push(`It is not blamed: ${SKIP_PLAIN[r.skip ?? "unreadable"]}.`); return lines.join("\n") + "\n"; }
   if (r.status === "ok" || !r.blame) { lines.push("Nothing held it below VERIFIED, so there is nothing to blame."); return lines.join("\n") + "\n"; }

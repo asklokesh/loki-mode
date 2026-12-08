@@ -327,13 +327,15 @@ export function blameRun(events: readonly EventEnvelope[], receipt: Record<strin
   return { rules_v: BLAME_RULES_V, steps: ordered.map((x) => x.s), primary: steps.find((x) => x.d === primaryDraft)!.s };
 }
 
-/** The hold kinds B11 and B12 resolve, in record order (held_by when the receipt has it, else the not_proven lines through openItems). */
+/** The hold kinds B11 and B12 resolve, in record order (held_by when the receipt has it, else the not_proven lines through openItems, then a check that did not run). A failing check is B07's, not a hold kind here. */
 export function holdKindsOf(events: readonly EventEnvelope[], receipt: Record<string, unknown> | null): string[] {
   const attempt = currentAttempt(events), rc = isObj(receipt) ? receipt : null, out: string[] = [];
   if (rc && Array.isArray(rc["held_by"])) {
     for (const h of rc["held_by"] as unknown[]) {
       if (!isObj(h)) continue;
-      const kind = String(h["kind"] ?? ""), r = kind === "check fails" || kind === "check not run" ? { kind, known: true } : resolveKind(String(h["detail"] ?? ""), kind);
+      const kind = String(h["kind"] ?? "");
+      if (kind === "check fails") continue; // B07 reads it; hold_kinds are what B11 and B12 resolve
+      const r = kind === "check not run" ? { kind, known: true } : resolveKind(String(h["detail"] ?? ""), kind);
       if (r.kind && r.known && !NO_STEP_KINDS.has(r.kind)) out.push(r.kind);
     }
     return out;
