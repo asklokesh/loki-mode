@@ -150,6 +150,12 @@ oc_help="$(run bin/loki outcomes --help)"; oc_rc=$?
 run bin/loki outcomes canary --help >/dev/null; oc_rc=$?
 [ "$oc_rc" != "2" ] && [ "$oc_rc" = "0" ] && ok "loki outcomes canary --help is not a removed command (exit 0)" || bad "loki outcomes canary --help exit $oc_rc"
 
+# improve (loki improve, A6) is a live HIDE command on the Bun route: --help exits 0, an unknown subcommand exits 2 (a usage error).
+im_help="$(run bin/loki improve --help)"; im_rc=$?
+[ "$im_rc" = "0" ] && grep -q "loki improve why <run|latest>" <<< "$im_help" && ok "loki improve --help exits 0 and names why" || bad "loki improve --help exit $im_rc: $(head -2 <<< "$im_help" | tr '\n' ' ')"
+run bin/loki improve nonsense >/dev/null; im_rc=$?
+[ "$im_rc" = "2" ] && ok "loki improve nonsense exits 2" || bad "loki improve nonsense exit $im_rc (want 2)"
+
 # Control Plane hints: `loki ui` is not a command, so no hint may name it; the hints say `loki dashboard`, which opens the Control Plane.
 ui_out="$(run bin/loki ui)"; ui_rc=$?
 [ "$ui_rc" != "0" ] && grep -q 'Unknown command: ui' <<< "$ui_out" && ok "loki ui is not a command (exit $ui_rc, Unknown command)" || bad "loki ui answered exit $ui_rc: $ui_out"

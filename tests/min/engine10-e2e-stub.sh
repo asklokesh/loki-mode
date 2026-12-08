@@ -617,6 +617,53 @@ run_engine tamper
 grep -Eq '^Receipt:[[:space:]]+TAMPERED' <<< "$OUT" && ok "tampered run prints Receipt: TAMPERED" || bad "tampered run did not print Receipt: TAMPERED"
 grep -q 'Outcome:    VERIFIED' <<< "$OUT" && bad "tampered run claimed Outcome: VERIFIED" || ok "tampered run never claims Outcome: VERIFIED"
 
+# loki improve CORE. The driver (tests/min/fixtures/improve/core.ts) holds A1 to A4, A7, A8 and A10 to A14 on fixture runs; A5 below reads two
+# real stub runs through bin/loki and the bundle. Planted defects (each reverted afterwards): (3) metrics/blame.ts B99 returns layer model: A1 and
+# A2 fail. (4) blame.ts B13 cites no evidence: A4 fails. (6) metrics/improve.ts readRunDir rethrows a receipt parse error: A3 fails. (9) readRunDir
+# rewrites receipt.json (rebuild dist): A5 fails. (13) blame.ts B06 matches the downgrade stage by substring: A12 fails. (14) blame.ts gives
+# "app boot" a harness step: A13 fails. (15) blame.ts passes the verify event's checks to openItems: the pre-red leg of A1 fails.
+res="$(bun "$ROOT/tests/min/fixtures/improve/core.ts" "$T/improve-core" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "improve ${l#PASS }" ;; FAIL\ *) bad "improve ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "improve core driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+# A5: `loki improve why <run> --json` on a stub run below VERIFIED and on a VERIFIED one: exit 0, a layer of the seven, every cited seq and type
+# is in that run's events.jsonl, no blame on the VERIFIED run, and receipt.json and events.jsonl hash the same before and after.
+improve_a5() { # improve_a5 <label> -> prints "<rc> <status> <layer> <cites ok> <hash same>"
+    local before after rc
+    before="$(shasum -a 256 "$RUNDIR/receipt.json" "$RUNDIR/events.jsonl" 2>/dev/null)"
+    (cd "$REPO" && bash "$ROOT/bin/loki" improve why "$(basename "$RUNDIR")" --json > "$T/improve-a5.json" 2>/dev/null); rc=$?
+    after="$(shasum -a 256 "$RUNDIR/receipt.json" "$RUNDIR/events.jsonl" 2>/dev/null)"
+    python3 -I - "$RUNDIR/events.jsonl" "$rc" "$([ -n "$before" ] && [ "$before" = "$after" ] && echo same || echo changed)" "$T/improve-a5.json" <<'PY'
+import json, sys
+ev = {}
+for l in open(sys.argv[1]):
+    try: e = json.loads(l); ev[e["seq"]] = e["type"]
+    except Exception: pass
+try: rec = json.load(open(sys.argv[4]))["record"]
+except Exception: print(sys.argv[2], "unparsed - - -"); sys.exit()
+b = rec.get("blame")
+cites = all(r["source"] != "event" or ev.get(r["seq"]) == r["type"] for s in (b["steps"] if b else []) for r in s["evidence"])
+layer = b["primary"]["layer"] if b else "none"
+print(sys.argv[2], rec["status"], layer, "cites" if cites else "badcite", sys.argv[3])
+PY
+}
+run_engine wrong
+A5_BAD="$(improve_a5)"; A5_OUT="$(printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1)"
+case "$A5_BAD" in "0 blamed "*" cites same") case "$A5_BAD" in *" model "*|*" harness "*|*" tool "*|*" environment "*|*" routing "*|*" task "*|*" unknown "*) ok "improve A5: why --json on a stub run ending $A5_OUT: exit 0, blamed with a known layer, every cited seq and type is in its events.jsonl, receipt and log unchanged ($A5_BAD)" ;; *) bad "improve A5 (below VERIFIED): layer not one of the seven: $A5_BAD" ;; esac ;; *) bad "improve A5 (below VERIFIED, outcome $A5_OUT): $A5_BAD (want: 0 blamed <layer> cites same)" ;; esac
+# The first look at a real receipt's shape: its top-level keys, whether held_by is there, and the held_by kinds beside the openItems kinds.
+if [ -f "$RUNDIR/receipt.json" ]; then
+    (cd "$ROOT/loki-ts" && bun -e '
+const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+const { openItems } = await import("./src/engine10/closure.ts");
+console.log("    | improve A5 receipt keys: " + Object.keys(r).sort().join(" "));
+console.log("    | improve A5 held_by present: " + Array.isArray(r.held_by) + "; held_by kinds: " + (r.held_by ?? []).map((h) => h.kind).join(", ") + "; openItems kinds: " + openItems(r).map((i) => i.kind).join(", "));' "$RUNDIR/receipt.json") 2>&1 | head -3
+fi
+run_engine done
+A5_OK="$(improve_a5)"
+[ "$A5_OK" = "0 ok none cites same" ] && ok "improve A5: why --json on a VERIFIED stub run: exit 0, no blame, receipt and log unchanged" || bad "improve A5 (VERIFIED): $A5_OK (want: 0 ok none cites same)"
+unset -f improve_a5
+
 # FR09 hard cap: a metered stub (E2E_STUB_USAGE gives every session a $0.01 cost) first runs uncapped; the cap is then set from
 # that run's own events (the cost before implement's first cost event, plus half of implement's cost), measured here and
 # never hard-coded, so implement starts under the cap and ends over it. A sealed run is never BUDGET_STOP (outcomeOf: BUDGET_STOP
