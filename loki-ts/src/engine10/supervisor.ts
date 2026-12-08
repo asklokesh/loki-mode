@@ -4,12 +4,13 @@ import { routeStartLine } from "../runner/router/route_block.ts";
 import { execFileSync, spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
 import { diffAgainstBase } from "../util/safe_git.ts"; import { maskOutbound, redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
-import { terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV } from "../util/claude_model.ts";
+import { terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV, type SessionModeConflict } from "../util/claude_model.ts";
 import { diffStat, runHead, formatRunSummary, handoffSection, readRiskSummary, writeHandoff, withNextLine, withFoldLine, withRiskLine, nextOf, resultOf, summaryObject, useColor } from "../util/run_summary.ts"; // OC-OUTPUT, RISKTIER
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
-import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { smallMaxChars } from "./sizing.ts";
+import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, wallEnabled } from "./sizing.ts";
+import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
 import { dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
@@ -24,14 +25,14 @@ import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_in
 import { formatHeartbeatLine, formatStageLine, spendSoFar, formatSummary, preModelTiming, EXIT, exitCodeOf, outcomeOf, reasonOf, currentAttempt, usageLimitOfRun, type Outcome } from "./output.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, envWithPwd, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
-import { askIntent, issueAcceptance } from "../util/intent_card.ts";
+import { askIntent, confirmRequested, issueAcceptance } from "../util/intent_card.ts";
 import { assertPreflight, PreflightError } from "./preflight.ts"; import { noteRefusal, noteRefusalFromEvents, type PreflightBlocker } from "../util/funnel.ts";
 import { resolveModel } from "./session.ts";
 import { cleanTreeId, failedCheckNames, recordFingerprints } from "../util/failure_memory.ts";
 import { modelDowngrades } from "../runner/model_downgrades.ts";
 import { runIdentity } from "../util/run_identity.ts";
 import type { PrContext } from "./stages/pr.ts";
-import { type EventEnvelope, type PushEnv, type StageName, type Verdict, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, proveByRunningOn, pushArgv, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
+import { type EventEnvelope, type PushEnv, type StageName, type Verdict, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, pushArgv, SESSION_MODE_ENV, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
 import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/base_guard.ts";
 import { alreadyDoneTextComment, policyGate, prGate, renderMainOutput, runIntent, summaryCache, summaryTokens, unmergedLokiWorkNote, type PolicyGate } from "../util/run_outputs.ts";
 
@@ -39,6 +40,32 @@ export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backs
 import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
 import { encodeEstimate, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
+/** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
+export const BARE_START_LINE = "Build session: bare (one tool, short prompt; Loki still proves the result).";
+/** BARE-SESSION: why the environment alone puts this run outside the bare session's scope (the claude provider on the SDK route, where the engine10 prefix is
+ *  applied), or null. Out of scope is full with the reason, never a refusal. */
+export function sessionScopeBlock(env: NodeJS.ProcessEnv, provider: string): string | null {
+  if (provider !== "claude") return `the bare session covers the claude provider only (this run: ${provider})`;
+  if ((env.LOKI_E10_INVOKER ?? "") === "cli") return "LOKI_E10_INVOKER=cli: the CLI invoker applies no engine10 prefix";
+  if (selectClaudeInvokerKind({ ...env, LOKI_SDK_LOOP: "1" }) !== "sdk") return "LOKI_LEGACY_BASH: the legacy invoker applies no engine10 prefix";
+  return null;
+}
+/** BARE-SESSION: the switches that resume, re-run or re-model the implement session outside the implement stage, or change what it is told, and so cannot
+ *  meet a bare session: explicit bare exits 2 naming the first, auto gives full. implModel is needed only for the Haiku early-attempts switch. */
+export function sessionModeConflicts(env: NodeJS.ProcessEnv, implModel?: string): SessionModeConflict[] {
+  const out: SessionModeConflict[] = [], add = (setting: string, why: string): void => { out.push({ setting, why }); }, v = (k: string): string => (env[k] ?? "").trim();
+  if (planMode(env) === "always") add(`LOKI_E10_PLAN=${v("LOKI_E10_PLAN")}`, "a plan session would run and its plan would lead the implement session");
+  if (routerEnabled(env)) add(`LOKI_ROUTER=${v("LOKI_ROUTER")}`, "the router picks the implement model per unit and redoes the session on another model");
+  if (v("LOKI_E10_FIX_RESUME") === "1") add("LOKI_E10_FIX_RESUME=1", "fix rounds would resume the implement session as another stage");
+  if (attemptsK(implModel, env) > 0) add(["LOKI_E10_ATTEMPTS", "LOKI_E10_ATTEMPTS_EARLY", "LOKI_E10_CASCADE_V0"].find((k) => v(k) !== "") ?? "LOKI_E10_ATTEMPTS", "extra attempts start new implement sessions from the full brief");
+  if (cascadeEnabled(env)) add(`LOKI_E10_CASCADE=${v("LOKI_E10_CASCADE")}`, "the cascade changes the implement model after the start");
+  if (v("LOKI_E10_REPRO") === "1") add("LOKI_E10_REPRO=1", "it starts another implement session with the full brief");
+  if (verifiedFinishOn(env)) add(`LOKI_E10_VERIFIED_FINISH=${v("LOKI_E10_VERIFIED_FINISH")}`, "it starts another implement session with the full brief");
+  if (wallEnabled(env)) add(`LOKI_E10_WALL=${v("LOKI_E10_WALL") || "on"}`, "the Wall's read-only tests would be put back with no word to the session");
+  if (permissionPolicyMode(env, () => {}) === "compiled") add("a compiled permission policy", "every write of a bare session is a Bash command judged by the allow list, which is not tested");
+  if (confirmRequested(env)) add("LOKI_CONFIRM=1", "the consent question is asked from the plan session, which a bare run does not start");
+  return out;
+}
 export const TAMPER_NOT_PROVEN = "event log modified outside the engine";
 async function slackEvent(...a: Parameters<typeof import("../util/slack_events.ts").notifyEvent>): Promise<void> { try { await (await import("../util/slack_events.ts")).notifyEvent(...a); } catch { /* best-effort */ } }
 const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "already.attested", "capability.recorded"]); // types only the supervisor may write; same types from the worker are dropped
@@ -215,6 +242,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const workerEnv: NodeJS.ProcessEnv = { ...env }; // withholdGithubTokens mutates its argument: always a copy, never env itself
   withholdGithubTokens(workerEnv); if (opts.resume) workerEnv.LOKI_E10_RESUME = "1";
   if (opts.started?.["road"] === "work") workerEnv[WORK_ROAD_ENV] = "1"; else delete workerEnv[WORK_ROAD_ENV]; // RW-02 ONE ROAD: every worker of a run, a resumed one included (its started data is the first run.started), reads the road the run was started on
+  if (opts.started?.["session_mode"] === "bare") workerEnv[SESSION_MODE_ENV] = "bare"; else delete workerEnv[SESSION_MODE_ENV]; delete workerEnv.LOKI_E10_BARE_SESSION; // BARE-SESSION: the same for the build-session mode; the per-call marker is never inherited
   // T3: the worker has no terminal; only the supervisor can ask the LOKI_CONFIRM question.
   workerEnv.LOKI_INTENT_TTY = env.LOKI_CONFIRM === "1" && process.stdin.isTTY === true && process.stdout.isTTY === true ? "1" : "0";
   const capS = opts.capS ?? envCapS(env.LOKI_E10_CAP_S) ?? (budgetsOn(env) ? DEFAULT_CAP_S : Infinity); // NO-DEFAULT-BUDGET: no user limit, no cap
@@ -422,6 +450,13 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (rp.refusal) { process.stderr.write(rp.refusal); noteRefusal("no_provider"); return 2; }
     if (rp.source === "saved") { provider = rp.provider; providerNamed = true; process.env.LOKI_PROVIDER = rp.provider; }
   }
+  { // BARE-SESSION F10: what the environment alone decides, before any child run, issue fetch, preflight read or epic split: the unknown-value warning, the scope (full
+    // with its reason, never a refusal) and, for an explicit bare still in scope, a conflicting switch (exit 2). The model and the road are decided after the road below.
+    const cm = await import("../util/claude_model.ts"), block = sessionScopeBlock(process.env, provider);
+    const early = cm.sessionModeChoice(process.env, { provider, inScope: block === null, ...(block ? { scopeWhy: block } : {}), conflicts: sessionModeConflicts(process.env) });
+    if (early.warning) process.stderr.write(`${early.warning}\n`);
+    if (early.refuse) { process.stderr.write(`${early.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
+  }
   if (spec === null && sealPatch === null && !process.env.LOKI_UNIT_ID) { // MANY: several issues of one repository (two or more refs, or owner/repo --label L) run at once, each a whole-issue run in its own worktree with its own pull request and label (commands/issues_run.ts startMany); one issue takes the single path below
     const ir = await import("../commands/issues_run.ts"), many = ir.manyIssueRefs(task, label);
     if (typeof many === "string") { process.stderr.write(`loki: ${many}\n`); noteRefusal("unsupported_flag"); return 2; }
@@ -479,6 +514,13 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   }
   if (!isIssue) for (const e of [env, process.env]) delete e[ISSUE_LABELS_ENV]; // a text goal never inherits an issue's labels
   const road = runRoad(task, { isIssue, spec: spec !== null, sealPatch: sealPatch !== null, provider }); for (const e of [env, process.env]) { if (road === "work") e[WORK_ROAD_ENV] = "1"; else delete e[WORK_ROAD_ENV]; } // RW-02 ONE ROAD: decided once, after the group entry above, and carried to every worker of the run; an inherited value never decides
+  // BARE-SESSION: the build-session mode, decided once from the final provider, the implement model and the road, and carried to every worker (SESSION_MODE_ENV);
+  // an inherited value never decides, and the per-call marker (runner/providers.ts BARE_SESSION_ENV) is never inherited. The warning was printed above.
+  const cmb = await import("../util/claude_model.ts"), implModel = cmb.roleModel("dev", process.env, provider) ?? model, sBlock = sessionScopeBlock(process.env, provider);
+  const sScope = sBlock ?? (issueRunBrief(provider, isIssue ? "issue" : "text", process.env) ? null : "not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)");
+  const buildMode = cmb.sessionModeChoice(process.env, { provider, implModel, inScope: sScope === null, ...(sScope ? { scopeWhy: sScope } : {}), conflicts: sessionModeConflicts(process.env, implModel) });
+  if (buildMode.refuse) { process.stderr.write(`${buildMode.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
+  for (const e of [env, process.env]) { if (buildMode.mode === "bare") e[SESSION_MODE_ENV] = "bare"; else delete e[SESSION_MODE_ENV]; delete e.LOKI_E10_BARE_SESSION; }
   const routeStart = routeStartLine(process.env, provider); // FC-35: printed before any stage, so it states the pre-plan state only (route.json does not exist yet). R1-15: null unless LOKI_ROUTER is on, so the start line is byte-identical otherwise
   const costEst = encodeEstimate(process.env, repoDir, undefined, model, { road, provider }); if (costEst) env.LOKI_E10_COST_ESTIMATE = costEst; // 11.3.0 T1: null under LOKI_COST_PREVIEW=0
   const downgrades = modelDowngrades(provider); // D86 L1: any downgrade is printed here and recorded on run.started (key only when non-empty, receipt hashes stay stable)
@@ -495,6 +537,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", costEst ? startText(JSON.parse(costEst), cap.usd) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
     verbose ? [cap.usd > 0 ? "" : capNote(cap.usd, cap.source), routeStart ? "" : downLine].filter(Boolean).join("; ") : ""].filter(Boolean);
   if (!json) process.stdout.write(`${headLines.join("\n")}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
+  if (!json && buildMode.mode === "bare") process.stdout.write(`${BARE_START_LINE}\n`); else if (!json && buildMode.set) process.stdout.write(`Build session: full (${buildMode.why}).\n`); // BARE-SESSION D8: nothing when LOKI_SESSION is unset and the mode is full, so the default header is unchanged
   if (prPlan?.line) (json ? process.stderr : process.stdout).write(`${prPlan.line}\n`); // said once, in plain words, before any session
   // PR-BASE end (2 of 2)
   if (costEst && process.env.LOKI_COST_CONFIRM === "1" && process.stdin.isTTY && !json && !(await (await import("../commands/issues_run.ts")).askYesNo("Proceed with this run? [y/N] "))) { process.stdout.write("Run cancelled before start (LOKI_COST_CONFIRM).\n"); return 1; }
@@ -538,6 +581,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`, ...runIntent(repoDir),
       ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
+      ...(buildMode.set || buildMode.mode === "bare" ? { session_mode: buildMode.mode } : {}), // BARE-SESSION D8: key only when LOKI_SESSION is set or the mode is bare (as downgrades), so a default run.started is unchanged
     },
     pr: noPr ? undefined : async ({ pushEnv, verdict, notProven, recordSpawnEnv }) => {
       const gate = prGate(repoDir); // autonomy ladder: deny = no PR plus a not-proven line; require_approval = draft PR

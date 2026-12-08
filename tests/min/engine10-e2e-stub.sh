@@ -578,6 +578,12 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed i
 # PR-BASE: the one long start line became at most three short ones (target and base; model; cap and estimate), so they are counted as printed and the cap is 10 (it was 1 line and 8).
 DSUM="$(printf '%s\n' "$OUT" | sed -n '/^Outcome:/,$p')"; DHEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { n++; next } { done = 1 } END { print n + 0 }' <<< "$OUT")"; DLN=$(( $(printf '%s\n' "$DSUM" | grep -c '') + DHEAD )); DPC="$(printf '%s\n' "$DSUM" | grep -ciE '(^|; )proof: (yes|no|not run)')"; DFULL="$(printf '%s\n' "$OUT" | grep -cE '^(  Before: |Not proven:)')"
 [ -n "$DSUM" ] && [ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DLN" -le 10 ] && [ "$DPC" = 1 ] && [ "$DFULL" = 0 ] && ok "D48: the done run's default output is $DLN lines (cap 10: at most 3 start lines) with the one-line proof card on, no full card" || { bad "D48 cap with the proof card: $DLN lines, $DPC proof lines, $DFULL full-card lines"; printf '%s\n' "$OUT" | sed 's/^/    | /'; }
+# BARE-SESSION T6 (D8): a default run (LOKI_SESSION unset) carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
+started_mode() { python3 -I -c 'import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
+d = next((e["data"] for e in ev if e["type"] == "run.started"), None)
+print("none" if d is None else d.get("session_mode", "absent"))' "$RUNDIR/events.jsonl" 2>/dev/null; }
+[ "$(started_mode)" = absent ] && ! grep -q '^Build session:' <<< "$OUT" && ok "BARE-SESSION T6: a default run has no session_mode on run.started and no Build line" || bad "BARE-SESSION T6: the default run gave session_mode '$(started_mode)' or a Build line"
 if [ -n "$RUNDIR" ] && [ -f "$RUNDIR/receipt.json" ]; then
     r="$(verify_run)"
     [ "$r" = "0 VERIFIED" ] && ok "loki verify on the run receipt: VERIFIED rc 0" || bad "loki verify gave: $r"
@@ -594,6 +600,13 @@ else
     bad "stub env log is empty (the stub never ran)"
 fi
 
+# BARE-SESSION T6 (D8): LOKI_SESSION=full records session_mode "full" and says why on one line; LOKI_SESSION=bare on the CLI invoker (out of scope: it applies no
+# engine10 prefix) runs full and says why on the same line. Plant: supervisor.ts: drop the session_mode key (red).
+LOKI_SESSION=full run_engine done
+[ "$(started_mode)" = full ] && grep -qx 'Build session: full (LOKI_SESSION=full).' <<< "$OUT" && ok "BARE-SESSION T6: LOKI_SESSION=full records session_mode full on run.started and prints 'Build session: full (LOKI_SESSION=full).'" || bad "BARE-SESSION T6: LOKI_SESSION=full gave session_mode '$(started_mode)' and Build line '$(grep '^Build session:' <<< "$OUT")'"
+LOKI_SESSION=bare run_engine done
+[ "$(started_mode)" = full ] && grep -qx 'Build session: full (LOKI_E10_INVOKER=cli: the CLI invoker applies no engine10 prefix).' <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" \
+    && ok "BARE-SESSION T6: LOKI_SESSION=bare on the CLI invoker runs full (session_mode full, the reason on the Build line) and still seals VERIFIED" || bad "BARE-SESSION T6: bare on the CLI invoker gave session_mode '$(started_mode)', Build line '$(grep '^Build session:' <<< "$OUT")'"
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"
 run_engine done --verbose
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"

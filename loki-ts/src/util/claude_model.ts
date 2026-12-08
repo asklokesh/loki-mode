@@ -24,18 +24,19 @@ export function isUnresolvedClaudeAlias(model: string): boolean {
 }
 
 /**
- * Strength rank of a Claude model from the catalog's own tier order: the order tiers first appear in the claude models[] (the catalog
- * says position is load-bearing), skipping legacy. 0 is the strongest tier. Null for an unknown model or an unreadable catalog, so a
- * caller never rejects on a guess.
+ * Rank of a model in one provider's catalog entry: the order tiers first appear in that provider's models[] (the catalog says position
+ * is load-bearing), skipping legacy. 0 is the first tier listed. Claude resolves its cli_aliases first. Null for an unknown model, an
+ * unknown provider or an unreadable catalog, so a caller never rejects on a guess. For claude the order is strength (claudeTierRank);
+ * for another provider the catalog does not promise that, so no caller reads it as strength (sessionModeChoice uses claude only).
  */
-export function claudeTierRank(model: string): number | null {
+export function catalogTierRank(model: string, provider = "claude"): number | null {
   try {
     const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");
-    const models = JSON.parse(readFileSync(path, "utf8")).providers?.claude?.models as Array<{ id: string; alias?: string; tier: string }> | undefined;
+    const models = JSON.parse(readFileSync(path, "utf8")).providers?.[provider]?.models as Array<{ id: string; alias?: string; tier: string }> | undefined;
     if (!Array.isArray(models)) return null;
     const order: string[] = [];
     for (const m of models) if (m.tier !== "legacy" && !order.includes(m.tier)) order.push(m.tier);
-    const id = resolveClaudeModel(model);
+    const id = provider === "claude" ? resolveClaudeModel(model) : model;
     const hit = models.find((m) => m.id === id || m.alias === model);
     const rank = hit ? order.indexOf(hit.tier) : -1;
     return rank >= 0 ? rank : null;
@@ -43,6 +44,28 @@ export function claudeTierRank(model: string): number | null {
     return null;
   }
 }
+/** Strength rank of a Claude model from the catalog's own tier order (catalogTierRank for provider claude). 0 is the strongest tier. */
+export function claudeTierRank(model: string): number | null {
+  return catalogTierRank(model, "claude");
+}
+// BARE-SESSION resolver begin (tests/min/auto-route.sh reads the text between these markers: no model family name may appear in it)
+/** BARE-SESSION A1: the top class is the tier of the provider's latest_planning model or a tier the catalog ranks above it (the advisor tier stays bare under
+ *  auto). false gives the strict reading (that tier only); either way no model name decides it, only the catalog. */
+export const AUTO_TOP_CLASS_INCLUDES_STRONGER = true;
+/** True when `model` is in the provider's top class: its catalog rank and the rank of the provider's latest_planning model are both known, and the model's
+ *  rank is at most that one (strict: equal). A model the catalog does not know is never top class, so a new model needs a catalog line, not a code change. */
+export function topClassModel(provider: string, model: string, strict = !AUTO_TOP_CLASS_INCLUDES_STRONGER): boolean {
+  let top: unknown;
+  try {
+    const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");
+    top = JSON.parse(readFileSync(path, "utf8")).providers?.[provider]?.latest_planning;
+  } catch {
+    return false;
+  }
+  const r = catalogTierRank(model, provider), t = typeof top === "string" ? catalogTierRank(top, provider) : null;
+  return r !== null && t !== null && (strict ? r === t : r <= t);
+}
+// BARE-SESSION resolver end
 
 /**
  * Effort levels the catalog records for a Claude model (providers.claude.models[].effort.levels), ordered low to max. Null when the
@@ -164,6 +187,51 @@ export function explicitSetupModel(tier: string, e: NodeJS.ProcessEnv = process.
   if (tier !== "fast" || (sess !== "small" && sess !== "fast") || e["LOKI_CLAUDE_MODEL_FAST"] || e["LOKI_MODEL_FAST"]) return undefined;
   return e["LOKI_ALLOW_HAIKU"] === undefined || e["LOKI_ALLOW_HAIKU"] === "true" ? "haiku" : undefined;
 }
+
+/** BARE-SESSION (LOKI_SESSION, `loki start --session`): how the implement session of an issue-road run on the claude provider is built. full: Claude Code as
+ *  it ships (the default). bare: one tool (Bash), a short fixed system prompt (features/lean_prefix.ts BARE_SYSTEM_PROMPT) and the reduced brief
+ *  (e10ext/context.ts bareImplementBrief); Loki's proof side is unchanged. auto: bare when the implement model is in the catalog's top class (topClassModel),
+ *  else full. One constant holds the default, so the lead can change it after the screen. */
+export const DEFAULT_SESSION_MODE: "full" | "bare" | "auto" = "full";
+export const SESSION_MODES = ["full", "bare", "auto"] as const;
+/** A setting a bare implement session cannot run under (engine10/supervisor.ts sessionModeConflicts): explicit bare refuses, auto gives full. */
+export interface SessionModeConflict { setting: string; why: string }
+export interface SessionModeChoice { set: boolean; setting: string; mode: "full" | "bare"; why: string; warning?: string; refuse?: string }
+// BARE-SESSION resolver begin
+/** Settings that change the implement model after `auto` chose it (runner/providers.ts claudeModelFor): under auto they give full, with the reason. */
+function autoModelConflicts(env: NodeJS.ProcessEnv): SessionModeConflict[] {
+  const out: SessionModeConflict[] = [], maxTier = (env["LOKI_MAX_TIER"] ?? "").trim().toLowerCase(), routing = (env["LOKI_TIER_ROUTING"] ?? "").trim();
+  if (maxTier !== "") out.push({ setting: `LOKI_MAX_TIER=${maxTier}`, why: "it caps the implement model after the mode is chosen" });
+  if (routing !== "" && !/^(0|off|false|no)$/i.test(routing)) out.push({ setting: "LOKI_TIER_ROUTING", why: "it routes the implement model after the mode is chosen" });
+  return out;
+}
+/**
+ * The build-session mode of a run, and why. Unset gives DEFAULT_SESSION_MODE and `set` false; case and surrounding spaces are ignored; an unknown value gives
+ * full with a warning. Out of scope (o.inScope false: not claude, the CLI invoker, not an issue-road run) gives full with o.scopeWhy, for an explicit bare too.
+ * Explicit bare with a conflict sets `refuse` (the caller exits 2); auto with one gives full. Auto is bare only for a claude implement model the catalog puts
+ * in the top class; a model the catalog does not know gives full and the reason names it. Pure: the caller prints and decides.
+ */
+export function sessionModeChoice(env: NodeJS.ProcessEnv, o: { provider: string; implModel?: string; inScope: boolean; scopeWhy?: string; conflicts: SessionModeConflict[] }): SessionModeChoice {
+  const typed = (env["LOKI_SESSION"] ?? "").trim(), raw = typed.toLowerCase(), set = raw !== "";
+  const known = (SESSION_MODES as readonly string[]).includes(raw);
+  const warning = set && !known ? `loki: unknown LOKI_SESSION '${typed}' (full|bare|auto); using full` : undefined;
+  const setting = !set ? DEFAULT_SESSION_MODE : known ? raw : "full";
+  const out = (mode: "full" | "bare", why: string, refuse?: string): SessionModeChoice => ({ set, setting, mode, why, ...(warning ? { warning } : {}), ...(refuse ? { refuse } : {}) });
+  if (setting === "full") return out("full", warning ? `unknown LOKI_SESSION '${typed}'` : set ? "LOKI_SESSION=full" : "the default");
+  if (!o.inScope || o.provider !== "claude") return out("full", o.scopeWhy ?? `the bare session covers the claude provider only (this run: ${o.provider})`);
+  const by = set ? `LOKI_SESSION=${setting}` : `the default (${setting})`;
+  if (setting === "bare") {
+    const c = o.conflicts[0];
+    if (!c) return out("bare", by);
+    return set ? out("full", `${c.setting}: ${c.why}`, `loki: LOKI_SESSION=bare conflicts with ${c.setting}: ${c.why}; unset one`) : out("full", `${c.setting}: ${c.why}`);
+  }
+  const c = [...o.conflicts, ...autoModelConflicts(env)][0];
+  if (c) return out("full", `${by}: ${c.setting} (${c.why})`);
+  const m = (o.implModel ?? "").trim();
+  if (!m || catalogTierRank(m, o.provider) === null) return out("full", `${by}: the implement model ${m ? `${m} is not in the model catalog` : "is not named"}`);
+  return topClassModel(o.provider, m) ? out("bare", `${by}: ${m} is in the catalog's top class`) : out("full", `${by}: ${m} is not in the catalog's top class`);
+}
+// BARE-SESSION resolver end
 
 /** acc-156: the session model a claude run uses when the user names none. One line to change (the h2 threshold verdict may make it "haiku"). */
 export const DEFAULT_SESSION_MODEL = "sonnet";

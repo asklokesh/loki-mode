@@ -43,6 +43,7 @@ const VALUE_FLAGS = new Set([
   "--budget", // alias of --budget-limit (bash uses --budget); closes the divergence
   "--provider",
   "--session-model",
+  "--session", // BARE-SESSION: the build-session mode (full|bare|auto), exported as LOKI_SESSION; engine10's supervisor validates it
   "--completion-promise",
   "--base-wait",
   "--max-wait",
@@ -55,7 +56,7 @@ const VALUE_FLAGS = new Set([
 
 // TEN-STABILITY-33: free-text value flags. A missing, empty or dash-leading value is an error (use --flag=-x for a dash-leading value).
 // TEN-UX-48: --provider, --session-model, --cost and --spec take a required value too.
-const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--completion-promise", "--provider", "--session-model", "--cost", "--spec", ...ROLE_FLAGS.keys()]);
+const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--completion-promise", "--provider", "--session-model", "--session", "--cost", "--spec", ...ROLE_FLAGS.keys()]);
 
 // RUNNER boolean env-mapping flags: no value token; set an env var the runner
 // already reads (or, for --skip-memory, now reads -- see build_prompt/runner).
@@ -87,6 +88,7 @@ const ATTEMPTS_VALUE_FLAGS = new Set([
   "--budget",
   "--provider",
   "--session-model",
+  "--session",
   "--prd",
   "--brief",
   "--cost",
@@ -148,7 +150,7 @@ export interface ParsedStartOpts {
 
 export const START_USAGE =
   "usage: loki start <spec> [--max-iterations N] [--max-retries N] [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
-  "                        [--provider claude|opencode] [--session-model small|medium|high|opus|sonnet|haiku]\n" +
+  "                        [--provider claude|opencode] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
   "                        [--completion-promise TEXT] [--base-wait S] [--max-wait S]\n" +
   "                        [--prd FILE | --brief TEXT] [--simple|--complex] [--allow-haiku]\n" +
   "                        [--regen-prd] [--skip-memory] [--cost lean|off] [--haiku]\n" +
@@ -332,6 +334,7 @@ export function parseStartArgs(
   // Export the pin the way run.sh does (translated, e.g. high -> planning), so
   // the provider's opus pin and every child process read the same value.
   if (tierRaw) applyEnv("LOKI_SESSION_MODEL", tierRaw);
+  const sessionMode = argVal(args, "--session"); if (sessionMode !== undefined) applyEnv("LOKI_SESSION", sessionMode); // BARE-SESSION: validated in one place, engine10/supervisor.ts
   // ROLE-MODELS: --plan-model, --dev-model, --test-model, --review-model, --advisor-model, --helper-model, --escalate-model and --models.
   const roleEnv: Record<string, string> = {};
   for (const [flag, key] of ROLE_FLAGS) { const v = argVal(args, flag); if (v !== undefined) roleEnv[key] = v; }
