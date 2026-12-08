@@ -25,6 +25,8 @@ import { escapeRegex } from "./regex_escape.ts";
 import { E10_BRANCH_RE } from "./base_guard.ts";
 import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
 import { AGENT_RULE_FILES } from "../project_model/gather.ts";
+import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // used inside function bodies only: improve_loop.ts reaches this module back through metrics/improve.ts
+import type { AppliedItem } from "../metrics/improve.ts";
 
 export interface GhResult { code: number; stdout: string; stderr: string }
 /** Injected in tests. A spawn failure (gh not installed) must resolve with code 127, never throw. */
@@ -477,39 +479,67 @@ export const workedExampleInjected = (env: NodeJS.ProcessEnv = process.env): boo
 export function retrieveLessons(repoDir: string, task: string, limit = 3, likelyFiles: readonly string[] = [], baseSha?: string | null): Lesson[] {
   return retrieve(repoDir, task, limit, likelyFiles, baseSha).lessons;
 }
-/** retrieveLessons plus `held`: how many stored lessons runs may not read yet (R3: proposed, not approved; their ids and text never reach a brief). */
-function retrieve(repoDir: string, task: string, limit: number, likelyFiles: readonly string[], baseSha?: string | null): { lessons: Lesson[]; held: number } {
-  if (!lessonsInjected() && !workedExampleInjected()) return { lessons: [], held: 0 };
+/** The improvement loop's lesson candidates for this repository (metrics/improve_loop.ts): `apply` holds the targets on trial or kept, `watch`
+ *  the ones only observed. Empty with no loop.json, with the loop off or LOKI_NO_PR_LESSONS=1, and on any error: the loop never breaks a brief. */
+function loopLessons(repoDir: string): { apply: Set<string>; watch: Set<string> } {
+  const out = { apply: new Set<string>(), watch: new Set<string>() };
+  try { for (const c of liveLessonCandidates(repoDir)) (c.state === "trial" || c.state === "kept" ? out.apply : out.watch).add(c.target); } catch { /* the loop never breaks a brief */ }
+  return out;
+}
+/** retrieveLessons plus `held`: how many stored lessons runs may not read yet (R3: proposed, not approved; their ids and text never reach a brief),
+ *  and `improve`: what the improvement loop applied (a trial or kept candidate's lesson, eligible with LOKI_PR_LESSONS unset, rendered in the run-lessons
+ *  block) or only observed (a match recorded, never rendered, never tagged as used). With no loop candidate this is exactly the retrieval it was. */
+function retrieve(repoDir: string, task: string, limit: number, likelyFiles: readonly string[], baseSha?: string | null): { lessons: Lesson[]; held: number; improve: AppliedItem[] } {
+  const loop = loopLessons(repoDir), looped = loop.apply.size + loop.watch.size > 0, optIn = lessonsInjected() || workedExampleInjected();
+  if (!optIn && !looped) return { lessons: [], held: 0, improve: [] };
   const local = loadLessons(repoDir), ex = workedExampleFor(repoDir, task), have = new Set(local.map((l) => l.id));
   let base: Set<string> | null = null;
   const onBase = (): Set<string> => (base ??= approvedOnBase(repoDir, baseSha)); // read from the base commit at most once, and only when a proposed lesson asks
   const pool = [...local, ...loadPromoted().filter((l) => !have.has(l.id))].filter((l) => !isDemoted(l) && l.kind !== "receipt");
   const all = pool.filter((l) => readForRuns(l, onBase)), held = pool.length - all.length;
   const tw = words(task), ti = identWords(task), likely = [...new Set([...likelyFiles.filter((f) => typeof f === "string" && f !== ""), ...named(task, all.flatMap((l) => l.files ?? []))])];
-  if (tw.size === 0 && likely.length === 0) return { lessons: [], held };
-  const lessons = all
+  if (tw.size === 0 && likely.length === 0) return { lessons: [], held, improve: [] };
+  const scored = all
     .map((l) => { if (l.kind === "run") return { l, n: runScore(l, ti, likely) }; let n = 0; for (const w of words(`${l.text} ${l.source.path ?? ""}`)) if (tw.has(w)) n++; return { l, n }; })
-    .filter((x) => x.n > 0).sort((a, b) => b.n - a.n || lessonConfidence(b.l) - lessonConfidence(a.l)).slice(0, limit).map((x) => x.l)
-    .filter(() => lessonsInjected()).map((l) => (l.kind === "run" ? { ...l, hit: lessonHits(l, likely) } : l)).concat(ex ? [ex] : []); // the near-duplicate VERIFIED run rides along as the one worked example, outside the limit
-  return { lessons, held };
+    .filter((x) => x.n > 0).sort((a, b) => b.n - a.n || lessonConfidence(b.l) - lessonConfidence(a.l));
+  const withHit = (l: Lesson): Lesson => (l.kind === "run" ? { ...l, hit: lessonHits(l, likely) } : l);
+  if (!looped) {
+    const lessons = scored.slice(0, limit).map((x) => x.l)
+      .filter(() => lessonsInjected()).map(withHit).concat(ex ? [ex] : []); // the near-duplicate VERIFIED run rides along as the one worked example, outside the limit
+    return { lessons, held, improve: [] };
+  }
+  if (lessonsInjected()) { // the person's own switch already puts every matching lesson in the brief: the loop decides nothing, the record says so
+    const lessons = scored.slice(0, limit).map((x) => withHit(x.l));
+    const improve: AppliedItem[] = lessons.filter((l) => loop.apply.has(l.id) || loop.watch.has(l.id)).map((l) => ({ id: l.id, kind: "lesson", mode: "user" }));
+    return { lessons: lessons.concat(ex ? [ex] : []), held, improve };
+  }
+  // a loop candidate passes every filter a lesson passes today (not demoted, read for runs, run score above 0, the limit, the byte cap)
+  const eligible = scored.filter((x) => x.l.kind === "run" && (loop.apply.has(x.l.id) || loop.watch.has(x.l.id))).slice(0, limit).map((x) => withHit(x.l));
+  const applied = eligible.filter((l) => loop.apply.has(l.id)), block = formatRunLessons(applied);
+  const shown = applied.filter((l) => block.includes(runLessonLine(l))); // applied means rendered: a line the byte cap dropped never reached the session
+  const improve: AppliedItem[] = [...shown.map((l) => ({ id: l.id, kind: "lesson" as const, mode: "applied" as const })), ...eligible.filter((l) => loop.watch.has(l.id)).map((l) => ({ id: l.id, kind: "lesson" as const, mode: "observe" as const }))];
+  return { lessons: optIn ? shown.concat(ex ? [ex] : []) : shown, held, improve };
 }
 
 export interface InjectRecord {
   ids: string[]; run_ids: string[]; bytes: number; run_bytes: number; worked: string | null; org_bytes?: number; org_lines?: number;
   /** R3: stored lessons not read because they are proposed and not approved (count only). */
   held_unapproved?: number;
+  /** The improvement loop's lesson candidates this brief matched (metrics/improve_loop.ts): applied (rendered), observe (matched, not rendered) or user (LOKI_PR_LESSONS=1 put it there). */
+  improve?: AppliedItem[];
 }
 /** The implement stage's one call: retrieve, tag as used by this run, render the brief block, and leave a record of what was injected
  *  (<runDir>/lessons-injected.json: lesson ids, total and run-lesson bytes, the worked example's run) so a benchmark or `loki memory`
  *  can see what each run was told. Best-effort: any failure yields "". */
 export function lessonsForBrief(repoDir: string, runId: string, task: string, likelyFiles: readonly string[] = [], runDir?: string, baseSha?: string): string {
   try {
-    const { lessons: ls, held } = retrieve(repoDir, task, 3, likelyFiles, baseSha); // R3: approval of a proposed lesson is read from the run's base commit
+    const { lessons: ls, held, improve } = retrieve(repoDir, task, 3, likelyFiles, baseSha); // R3: approval of a proposed lesson is read from the run's base commit
     try { recordUse(repoDir, runId, ls.map((l) => l.id)); } catch { /* memory is best-effort */ }
     const text = formatLessonsForBrief(ls), runs = ls.filter((l) => l.kind === "run");
     if (runDir) try {
       const rec: InjectRecord = { ids: ls.map((l) => l.id), run_ids: runs.map((l) => l.id), bytes: Buffer.byteLength(text), run_bytes: Buffer.byteLength(formatRunLessons(runs)), worked: ls.find((l) => l.worked)?.justified_by?.run_id ?? null };
       if (held > 0) rec.held_unapproved = held;
+      if (improve.length) rec.improve = improve; // only when the loop matched something: with no loop.json the file is what it always was
       writeFileSync(join(runDir, "lessons-injected.json"), JSON.stringify(rec) + "\n");
     } catch { /* the record is evidence only */ }
     return text;
@@ -813,8 +843,14 @@ export function takeStopBlocks(repoDir: string, runId: string, now: () => Date =
   return mine;
 }
 
-/** Run end: stamp this run's verdict on its use tags (a run that never sealed included), then merge its mistakes into the lesson store. Returns what it found. */
+/** Run end: stamp this run's verdict on its use tags (a run that never sealed included), then merge its mistakes into the lesson store. Returns what it found.
+ *  Then, whatever that returned or threw, one step of the improvement loop in its own guard (metrics/improve_loop.ts stepLoop: nothing unless a person
+ *  started the loop in this repository, at most 5 new run folders, no wait for the lock). */
 export function learnFromRun(repoDir: string, runId: string, events: readonly RunEvent[], verdict: string, now: () => Date = () => new Date()): RunMistake[] {
+  try { return learnRunLessons(repoDir, runId, events, verdict, now); }
+  finally { try { stepLoop(repoDir, process.env, { wait: false }); } catch { /* the loop never breaks a run */ } }
+}
+function learnRunLessons(repoDir: string, runId: string, events: readonly RunEvent[], verdict: string, now: () => Date): RunMistake[] {
   const stops = takeStopBlocks(repoDir, runId); // consumed even when recording is off
   if (process.env["LOKI_RUN_LESSONS"] === "0") return [];
   recordRunVerdict(repoDir, runId, verdict);
