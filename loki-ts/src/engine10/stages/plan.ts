@@ -8,7 +8,7 @@ import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
 import { cascadeEnabled, hardReason, hasRelevantTests, loadRepoMap, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts";
-import { type RunContext, type Stage, type StageResult, type TestMap, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
+import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
 import { assumptionsBlock } from "../../features/spec_ambiguity.ts";
@@ -22,6 +22,8 @@ import { reviewerBriefEnabled } from "../../util/reviewer_brief.ts";
 
 const MAX_PLAN_LINES = 10;
 const OWN_LIST_REASON = "the issue has its own acceptance list: the implementer plans";
+/** BARE-SESSION D6: a bare run starts no plan session; the bare implement session plans. A prose issue is then judged on its title line (proof_rerun.ts labelAsks). */
+export const BARE_PLAN_REASON = "bare build session (LOKI_SESSION): the implement session plans";
 const PLAN_OUTPUT_FILENAME = "plan-output.txt";
 
 function planOutputPath(runDir: string): string { return join(runDir, PLAN_OUTPUT_FILENAME); }
@@ -82,15 +84,15 @@ export const planStage: Stage = {
     const pr = await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir); // R1-10 (runner/router/plan_route.ts): flag off adds nothing
     // FC-35: with the router on a task still plans (Opus must route it); only an explicit LOKI_E10_PLAN=0 skips, and records why. A large task keeps the plan session; small and normal fold the plan into the implement brief.
     const hard = pr.preset ? hardReason(sz.size, loaded, task) : null, routedPlan = pr.routed && (!pr.preset || hard !== null); // LOKI_ROUTER=auto: Opus plans only a hard task
-    const ownList = ownListSkipsPlan(mode, prior.intake?.source, issueAcceptanceOf(prior.intake).length);
-    const skip = mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !routedPlan && !keepsPlanForConsentOrCap(process.env, stderrIsTty(), sz.size, () => namedFiles(task, loaded).length, () => loadProjectApi(ctx.repoDir)?.packages().length ?? 0));
+    const ownList = ownListSkipsPlan(mode, prior.intake?.source, issueAcceptanceOf(prior.intake).length), bare = bareRun(ctx.provider, prior.intake?.source); // BARE-SESSION D6 (LOKI_E10_PLAN=always is refused with bare at start)
+    const skip = bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !routedPlan && !keepsPlanForConsentOrCap(process.env, stderrIsTty(), sz.size, () => namedFiles(task, loaded).length, () => loadProjectApi(ctx.repoDir)?.packages().length ?? 0));
     // E-64: wall.ts makes this same check to skip itself; a forced plan (LOKI_E10_PLAN=always) also forces "wall", since it still gets its own Wall.
     const path = mode === "always" || (wallEnabled() && wallOnLeanOn()) ? "wall" : smallTaskPath(sz.size, hasRelevantTests(task, loaded, testMap, ctx.tests.impacted));
     ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
-    if (skip) pr.record({ planModel: "none", skipReason: ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
+    if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(task, loaded)); // the scope guard reads plan-scope.json
-    if (skip && ownList) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)
-    if (skip) return { status: "skipped", data: { size: sz.size }, reason: mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans` };
+    if (skip && (ownList || bare)) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)
+    if (skip) return { status: "skipped", data: { size: sz.size }, reason: bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans` };
 
     const relevantFiles = selectRelevantFiles(task, repoMap, undefined, ctx.repoDir);
     const outputPath = planOutputPath(ctx.runDir);

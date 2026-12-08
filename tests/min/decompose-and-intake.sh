@@ -481,6 +481,10 @@ BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=bas
 BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=base_sha,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,log_seal,loki_version,model,model_source,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,receipt_sha256,repo,resumed,run_id,schema,seal_accuracy,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,cascade,context_pack,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
 [ "$BS_THIN" = "$BS_THIN_PIN" ] && ok "BARE-SESSION D9 stage pin (thin route, issue with its own list): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (thin route) differs from d4de2714f: $BS_THIN"
 [ "$BS_PROSE" = "$BS_PROSE_PIN" ] && ok "BARE-SESSION D9 stage pin (full route, prose issue): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (full route) differs from d4de2714f: $BS_PROSE"
+# The same two runs with LOKI_SESSION=full and LOKI_SESSION=auto (the default development model) give the same signatures: the setting changes nothing unless the
+# run is bare. Plant: implement.ts: compute bare without bareRun's mode check (these legs move).
+BS_SET=""; for v in full auto; do BS_SET="$BS_SET $v:$([ "$(bare_sig "thin-$v" 24 LOKI_E10_THIN_WRAP=1 LOKI_SESSION="$v")" = "$BS_THIN_PIN" ] && echo same || echo differs)/$([ "$(bare_sig "prose-$v" 25 LOKI_SESSION="$v")" = "$BS_PROSE_PIN" ] && echo same || echo differs)"; done
+[ "$BS_SET" = " full:same/same auto:same/same" ] && ok "BARE-SESSION D9 stage pin: LOKI_SESSION=full and auto give the d4de2714f signatures on both routes" || bad "BARE-SESSION D9 stage pin with LOKI_SESSION set gave:$BS_SET"
 
 hk_leg hk-haiku -- --session-model haiku; HK1="$HKSPLIT/$HKEP"
 hk_leg hk-sonnet -- --session-model sonnet; HK2="$HKSPLIT/$HKEP"
@@ -571,6 +575,30 @@ const onPath = st.detectServiceBinaries(["redis"], { PATH: process.env.T + "/fak
 console.log([errCard === null, onPath.length === 1 && onPath[0].on_path === true && st.envCardLine(onPath) === null, c.proveByRunningBlock("opencode", "issue") === "", c.proveByRunningBlock("claude", "text") === "", c.fixedRules({}, false) === c.FIXED_RULES].join(" "));
 ' 2>&1)"
 [ "$C1U" = "true true true true true" ] && ok "candidate 1 unit: a detection error gives no card and never throws; a service already on PATH adds no line; opencode and a text goal get no block; non-issue rules are today's constant" || bad "candidate 1 unit gave: $C1U"
+# --- BARE-SESSION T5 and F3: a bare run starts no plan session. planStage.run on a fake context: with the run-level mode bare, an issue in prose and one with
+# its own list are skipped with BARE_PLAN_REASON, and the list is still shown as the card; the same inputs in full mode keep today's reasons. F3: with no plan the
+# lines a prose issue is judged on fall to its title line (labelAsks source "title"), where a plan output gives "plan"; the docs say so. Plant: plan.ts: drop
+# `bare ||` from skip (the bare rows read today's reasons).
+PLB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), pr = await import(R + "/loki-ts/src/engine10/proof_rerun.ts");
+const errs = []; process.stderr.write = (s) => { errs.push(String(s)); return true; };
+const run = async (name, intake, mode) => {
+  const d = `${T}/plb-${name}`; fs.mkdirSync(`${d}/.loki/runs/r`, { recursive: true }); execSync("git init -q", { cwd: d });
+  if (mode) process.env.LOKI_E10_SESSION_MODE = mode; else delete process.env.LOKI_E10_SESSION_MODE;
+  const ctx = { provider: "claude", repoDir: d, runDir: `${d}/.loki/runs/r`, outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
+  const before = errs.length, r = await pl.planStage.run(ctx, new AbortController().signal);
+  return `${r.status}:${r.reason === pl.BARE_PLAN_REASON ? "BARE" : r.reason}:${errs.slice(before).join("").includes("Acceptance: multiply(2, 3) returns 6")}`;
+};
+const prose = { source: "issue", task: "Add multiply(a, b) to calc.ts\n\nIt should sit beside add()." }, listed = { ...prose, issue_acceptance: ["multiply(2, 3) returns 6"] };
+const out = [await run("prose-bare", prose, "bare"), await run("list-bare", listed, "bare"), await run("prose-full", prose, undefined), await run("list-full", listed, undefined)];
+out.push(pr.labelAsks("claude", prose, undefined, T).source, pr.labelAsks("claude", prose, { intent_card: ["Intent: add multiply", "Acceptance: multiply is exported"] }, T).source);
+console.log(out.join("|"));
+' 2>&1)"
+[ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|title|plan" ] \
+    && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue and for one with its own list (whose lines are still shown), the same inputs in full mode keep today's reasons, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
+    || bad "BARE-SESSION T5 gave: $PLB"
 # --- PLAIN-FIRST (#701): an issue with its own acceptance list is implemented without a plan session, at any size. Pure cell, no model, no run.
 # Plant: stages/plan.ts ownListSkipsPlan returns false always (reads "ynnnn").
 PFU="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '

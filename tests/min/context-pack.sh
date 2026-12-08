@@ -844,6 +844,34 @@ console.log([cx.THIN_AUTHOR_TESTS_LINE, cx.CONTRACT_LEAD, cx.ISSUE_RULE_LINE, cx
 [ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 6590dab4269c9b6d 7a8de875e4874692 95639fdc51dcb8b0 d9e57915a22e7f0e 8b6f24392370d5a0 29ac395d9416a788 492391873c8935b7" ] \
     && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both fixed-rules texts, both preflight rules texts and the issue and text-task rules keep their d4de2714f bytes" || bad "BARE-SPLIT base bytes gave: $BS"
 
+# BARE-BRIEF (BARE-SESSION T3, D5, F6): the bare thin brief from the S0 fixture inputs is the plan 12.3 block list (task, preflight facts, preflight rules without
+# the coaching tail, the contract under CONTRACT_LEAD_BARE, the boundary, the card line, the finish line) and nothing else; it holds none of the dropped coaching
+# and rules constants; the boundary carries the throwaway-services, leave-running, never-signal, no-push, config-restore and guard sentences. The bare full-route
+# brief (a prose issue) also holds the spec block, the repository card, the supply declaration, the proof-script and setup-first lines and, with no contract,
+# the evidence line. Plants: context.ts bareImplementBrief: add THIN_TESTS_SENTENCE (the banned row goes red); BARE_BOUNDARY: drop NO_PUSH_RULE (red).
+TB4="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), pf = await import("./src/features/issue_preflight.ts"), lp = await import("./src/features/lean_prefix.ts"), rm = await import("./src/e10ext/repomemory.ts");
+const q = ty.taskBlock(g.task).join("\n\n"), pre = pf.preflightBriefBlock(g.preflightIntake, {}, true), contract = cx.contractBlock(g.contractAsks, {}, cx.CONTRACT_LEAD_BARE);
+const thin = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract, route: "thin", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
+const want = [q, pre[0], pf.preflightRules({}, true), contract, cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE].join("\n\n");
+const once = (b, s) => b.split(s).length === 2;
+const kept = [q, pre[0], cx.CONTRACT_JUDGED, cx.CONTRACT_NO_WEAKEN, cx.CONTRACT_CLOSING, cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE];
+const rules = cx.FIXED_RULES.split("\n").filter((l) => l.startsWith("- ") && l !== cx.NO_PUSH_RULE);
+const banned = [lp.STAGE_PREFIX, lp.PARALLEL_TOOL_CALLS_INSTRUCTION, ...rules, (await import("./src/engine10/stages/implement.ts")).FOLD_PLAN_INSTRUCTION, cx.PLAN_HINT_LEAD, "Follow this plan", "No separate plan was made", "Impacted tests", cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, pf.PREFLIGHT_TAIL_COACHING.trim(), cx.PROVE_BY_RUNNING_BLOCK, cx.OLD_RECORD_PROOF_LINE, cx.TAKE_THE_TIME_LINE, cx.DELIVER_EACH_LINE, cx.PROOF_SCRIPT_LINE, "SPEC BLOCK", "REPO CARD", "Code that reads untrusted input", lp.BARE_SYSTEM_PROMPT];
+const cov = (await import("./src/util/conflict_resume.ts")).coverageFoldLines();
+const boundary = [cx.THROWAWAY_SERVICES_SENTENCE, cx.LEAVE_RUNNING_SENTENCE, cx.NEVER_SIGNAL_SENTENCE, "Do not commit or push.", cx.FENCE_RESTORE_SENTENCE, cx.GUARD_BODY_SENTENCE].every((x) => cx.BARE_BOUNDARY.includes(x));
+const full = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "", route: "full", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: null, finish: ty.ISSUE_FINISH_LINE }, {});
+const fullNoCard = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "", route: "full", specBlocks: [], repoCard: null, cardLine: null, finish: ty.ISSUE_FINISH_LINE }, { LOKI_REPO_CARD: "0" });
+const thinNoContract = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract: "", route: "thin", specBlocks: [], repoCard: null, cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
+console.log([thin === want, kept.every((k) => once(thin, k)), banned.filter((b) => b && thin.includes(b)).length, cov.filter((c) => c && thin.includes(c)).length, boundary,
+  ["SPEC BLOCK", "REPO CARD", cx.SUPPLY_DECLARE_SENTENCE, cx.PROOF_SCRIPT_LINE, rm.SETUP_FIRST_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.BARE_BOUNDARY].every((k) => once(full, k)),
+  !fullNoCard.includes(rm.SETUP_FIRST_LINE) && fullNoCard.includes(cx.PROOF_SCRIPT_LINE), once(thinNoContract, cx.THIN_AUTHOR_EVIDENCE_LINE) && !thin.includes(cx.THIN_AUTHOR_EVIDENCE_LINE) && !thinNoContract.includes(cx.PROOF_SCRIPT_LINE),
+  thin.split(/\s+/).length < (g.briefs["brief-thin.txt"]()).split(/\s+/).length + 120].join(" "));
+' 2>&1)"
+[ "$TB4" = "true true 0 0 true true true true true" ] \
+    && ok "BARE-BRIEF: the bare thin brief is exactly the task, the preflight facts and rules without the coaching tail, the contract under the bare lead, the boundary, the card line and the finish line, each once; none of the stage prefix, coaching rules, folds, plan lines, prove-by-running, proof-script or retrieved text is in it; the boundary carries all six sentences; the full route adds the spec, repository card, supply declaration, proof-script and setup-first lines and the evidence line" \
+    || bad "BARE-BRIEF gave: $TB4"
+
 prep_changeset() { # a public package that keeps changesets (the fixture's own manifest is private)
     mkdir -p "$1/.changeset"
     printf '{ "name": "billing", "type": "module" }\n' > "$1/package.json"
