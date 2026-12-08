@@ -23,6 +23,11 @@ from typing import Any, Dict, List, Optional
 # tool docstrings so callers get a consistent, early error.
 _NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
 
+# Allowed shape for `placement` (#747): a project-relative path of letters,
+# digits and _ . @ / -, at most 255 characters, not starting with - or /, and
+# with no .. segment. Used with fullmatch so a trailing newline is rejected.
+_PLACEMENT_RE = re.compile(r"[A-Za-z0-9_.@][A-Za-z0-9_.@/-]{0,254}")
+
 # Default timeout (seconds) for CLI subprocess calls. Generation involves
 # an LLM round-trip so it can legitimately take a while; we still cap it
 # to avoid hanging the MCP server indefinitely.
@@ -51,6 +56,21 @@ def _validate_name(name: str) -> Optional[str]:
         return (
             "name must match ^[a-zA-Z][a-zA-Z0-9_-]*$ "
             "(letters, digits, underscore, hyphen; must start with a letter)"
+        )
+    return None
+
+
+def _validate_placement(placement: Any) -> Optional[str]:
+    """Return an error message if placement is not an allowed path, else None."""
+    if not isinstance(placement, str):
+        return "placement must be a string"
+    if not placement:
+        return None
+    if not _PLACEMENT_RE.fullmatch(placement) or ".." in placement.split("/"):
+        return (
+            "placement must be a project-relative path of letters, digits and "
+            "_ . @ / - (at most 255 characters, not starting with - or /, "
+            "no .. segment)"
         )
     return None
 
@@ -124,7 +144,8 @@ def loki_magic_generate(
         name: Component name (must match ^[a-zA-Z][a-zA-Z0-9_-]*$).
         description: Natural-language description of what the component does.
         target: 'react' | 'webcomponent' | 'both'.
-        placement: Optional file path where the component should be placed.
+        placement: Optional project-relative path where the component
+            should be placed (letters, digits and _ . @ / -; no .. segment).
         tags: List of tags for registry search.
 
     Returns:
@@ -145,6 +166,10 @@ def loki_magic_generate(
             f"target must be one of {sorted(allowed_targets)}",
             target=target,
         )
+
+    err = _validate_placement(placement)
+    if err:
+        return _error(err, placement=placement)
 
     if tags is not None and not isinstance(tags, list):
         return _error("tags must be a list of strings", tags=tags)
