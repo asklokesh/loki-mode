@@ -408,7 +408,7 @@ dsm_pv="$(env -u LOKI_SESSION_MODEL -u LOKI_MODEL_OVERRIDE -u LOKI_PROVIDER LOKI
 route_is "FR01 a plain one-word stays on the legacy CLI" "BASH: fixit~" -- fixit
 route_is "start --attempts 1 <prd> runs engine10 like a plain start" "BUN: engine10 Add x.~" -- start --attempts 1 prd.md
 route_is "start --attempts 1 flag-first brief runs engine10" "BUN: engine10 fix x --no-pr~" -- start --attempts 1 --no-pr "fix x"
-route_is "start --attempts 1 with --parallel is refused by route.sh" "loki: flag --parallel is not supported by the Loki 10 engine; use 'loki queue run --parallel K' or 'loki issues run --parallel K' for parallel runs, or pass --engine legacy for --parallel~" -- start --attempts 1 "fix x" --parallel
+route_is "start --attempts 1 with --parallel is refused by route.sh" "loki: flag --parallel is not supported by the Loki 10 engine; --parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K); pass --engine legacy for the previous engine's --parallel~" -- start --attempts 1 "fix x" --parallel
 route_is "start --attempts 1 --engine legacy is refused, never the legacy loop" "loki: --attempts runs only the Loki 10 engine, but this call routes to the legacy engine (explicit: --engine legacy or LOKI_ENGINE=legacy); drop --attempts or the legacy request.~" -- start --attempts 1 --engine legacy prd.md
 route_is "start --attempts 3 goes to the Bun attempts command" "BUN: start --attempts 3 fix x~" -- start --attempts 3 "fix x"
 route_is "start <prd> runs engine10" "BUN: engine10 Add x.~" -- start prd.md

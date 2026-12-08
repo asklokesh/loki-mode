@@ -306,6 +306,7 @@ fi
 #   H3. autonomy/loki cmd_stop: drop the --graceful arm: the pause and cancel targets fail (Unknown option).
 #   H4. route.sh _route_classify: drop the bare-number arm: the `loki start 123` example is not an issue.
 #   H5. autonomy/loki start help: list --isolation again: the flag has no probe and is refused.
+#   H6. bin/loki: drop the R_ENGINE=answer arm: start --answer reaches no loki answer (nothing is BLOCKED is not printed).
 HT="$T/help-true"; mkdir -p "$HT/out"
 (cd "$HT" && git init -q repo && cd repo && git config user.name t && git config user.email t@example.com && git commit -q --allow-empty -m init && printf '# PRD\n\nAdd a hello function.\n' > prd.md)
 # ht DIR CMD: run CMD (a shell string; "$L" is bin/loki) in DIR, print its output then "rc=N" (a dummy key lets the dry-run preflight pass; nothing calls a model)
@@ -406,6 +407,10 @@ grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-reques
 (cd "$ROOT/loki-ts" && bun -e 'const { generateKeyPairSync } = require("node:crypto"); process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))' > "$HT/key.pem")
 ht_k1="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" receipt key")"; ht_k2="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" keys export")"
 [[ "$ht_k1" == *'"kty":"OKP"'*$'\nrc=0' ]] && [ "$ht_k1" = "$ht_k2" ] && ok "receipt key prints the same public JWK as keys export" || bad "receipt key: $ht_k1 / keys export: $ht_k2"
+# route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, --cost lean is
+# kept for bin/loki's lever export, and the bare issue forms classify and rewrite as engine10 reads them.
+ht_r="$(cd "$HT/repo" && /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_resolve start --bg --cost lean "add x"; printf "%s|%s|" "${R_E10_ARGS[*]}" "$R_COST"; for p in 123 PROJ-456 "#5" 2048x; do printf "%s=%s:%s " "$p" "$(_route_classify "$p")" "$(_route_issue_task "$p")"; done' _ "$ROOT" 2>&1)"
+[ "$ht_r" = "add x --detach|lean|123=issue:#123 PROJ-456=issue:jira:PROJ-456 #5=issue:#5 2048x=brief:2048x " ] && ok "route.sh: --bg is --detach, --cost lean reaches bin/loki, 123 / PROJ-456 / #5 are issues handed on as #123 / jira:PROJ-456 / #5" || bad "route.sh --bg/--cost/issue forms gave: $ht_r"
 ht_m="$(cd "$ROOT/loki-ts" && HT="$HT" timeout 60 bun -e '
 const { startMany } = await import("./src/commands/issues_run.ts");
 const calls = []; let live = 0, peak = 0;
