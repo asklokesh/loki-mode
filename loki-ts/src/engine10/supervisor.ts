@@ -50,6 +50,11 @@ export function sessionScopeBlock(env: NodeJS.ProcessEnv, provider: string): str
   if (selectClaudeInvokerKind({ ...env, LOKI_SDK_LOOP: "1" }) !== "sdk") return "LOKI_LEGACY_BASH: the legacy invoker applies no engine10 prefix";
   return null;
 }
+/** BARE-SESSION: the whole scope of this run's build-session mode, or why it is out: the environment (sessionScopeBlock); --seal-existing, whose change already
+ *  exists so no build session runs; and the issue road (issueRunBrief: an issue, or a text task on the work road, the road already written to env). */
+export function sessionRunScope(env: NodeJS.ProcessEnv, provider: string, o: { isIssue: boolean; sealPatch: boolean }): string | null {
+  return sessionScopeBlock(env, provider) ?? (o.sealPatch ? "--seal-existing: the change already exists, so no build session runs" : issueRunBrief(provider, o.isIssue ? "issue" : "text", env) ? null : "not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)");
+}
 /** BARE-SESSION: the switches that resume, re-run or re-model the implement session outside the implement stage, or change what it is told, and so cannot
  *  meet a bare session: explicit bare exits 2 naming the first, auto gives full. implModel is needed only for the Haiku early-attempts switch. */
 export function sessionModeConflicts(env: NodeJS.ProcessEnv, implModel?: string): SessionModeConflict[] {
@@ -516,8 +521,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const road = runRoad(task, { isIssue, spec: spec !== null, sealPatch: sealPatch !== null, provider }); for (const e of [env, process.env]) { if (road === "work") e[WORK_ROAD_ENV] = "1"; else delete e[WORK_ROAD_ENV]; } // RW-02 ONE ROAD: decided once, after the group entry above, and carried to every worker of the run; an inherited value never decides
   // BARE-SESSION: the build-session mode, decided once from the final provider, the implement model and the road, and carried to every worker (SESSION_MODE_ENV);
   // an inherited value never decides, and the per-call marker (runner/providers.ts BARE_SESSION_ENV) is never inherited. The warning was printed above.
-  const cmb = await import("../util/claude_model.ts"), implModel = cmb.roleModel("dev", process.env, provider) ?? model, sBlock = sessionScopeBlock(process.env, provider);
-  const sScope = sBlock ?? (issueRunBrief(provider, isIssue ? "issue" : "text", process.env) ? null : "not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)");
+  const cmb = await import("../util/claude_model.ts"), implModel = cmb.roleModel("dev", process.env, provider) ?? model, sScope = sessionRunScope(process.env, provider, { isIssue, sealPatch: sealPatch !== null });
   const buildMode = cmb.sessionModeChoice(process.env, { provider, implModel, inScope: sScope === null, ...(sScope ? { scopeWhy: sScope } : {}), conflicts: sessionModeConflicts(process.env, implModel) });
   if (buildMode.refuse) { process.stderr.write(`${buildMode.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
   for (const e of [env, process.env]) { if (buildMode.mode === "bare") e[SESSION_MODE_ENV] = "bare"; else delete e[SESSION_MODE_ENV]; delete e.LOKI_E10_BARE_SESSION; }

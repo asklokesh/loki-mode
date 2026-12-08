@@ -288,6 +288,7 @@ o="$(dry --dev-model claude-sonet-5-5)"; has "role typos: claude-sonet-5-5 names
 DV=""; for v in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-fable-5-2 claude-fable-5-1 haiku fable; do o="$(dry --dev-model "$v")"; DV="$DV $v:${o##*rc=}"; done
 [ "$DV" = " claude-opus-5-5:0 claude-sonnet-5-5:0 claude-haiku-5-5:0 claude-fable-5-2:0 claude-fable-5-1:0 haiku:0 fable:0" ] && ok "role ids: catalog ids (claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2, claude-fable-5-1) and the aliases, fable included, pass the dry-run" || bad "role ids gave:$DV"
 o="$(dry --plan-model opus --dev-model haiku)"; has "dry-run: prints the same models line as the real start" "$o" "models: plan opus, dev haiku, test auto, review auto, advisor auto, helper auto, escalate none"
+o="$(dry --session bare)"; case "$o" in *'spec "add a multiply fn"'*"nothing was run"*rc=0) ok "BARE-SESSION: loki start --session bare --dry-run is a valid flag on the start route and bare is never a task word (the value is checked by the engine)" ;; *) bad "BARE-SESSION start --session dry-run gave: $(tail -3 <<< "$o")" ;; esac
 o="$(dry --dev-model openrouter/a/b)"; has "role ids: a route id on the claude provider exits 2 (a route covers the whole run)" "$o" "'openrouter/a/b' is a route"
 o="$(dry --provider opencode --dev-model openrouter/deepseek/deepseek-v3.2)"; case "$o" in *"models: plan auto, dev openrouter/deepseek/deepseek-v3.2"*"opencode checks the ids"*rc=0) ok "role ids on opencode: passed through as given, and the models line says opencode checks them" ;; *) bad "role ids on opencode gave: $(printf '%s' "$o" | tail -4 | tr '\n' '|')" ;; esac
 # ROLE-MODELS dry-run on an issue reference (autonomy/route.sh _route_role_preview -> bin/loki _loki_role_preview -> `loki internal role-preview`,
@@ -395,6 +396,14 @@ warn-text=loki: unknown LOKI_SESSION 'bear' (full|bare|auto); using full
 refuse-text=loki: LOKI_SESSION=bare conflicts with LOKI_E10_PLAN=always: a plan session would run and its plan would lead the implement session; unset one"
 [ "$SM" = "$SM_WANT" ] && ok "BARE-SESSION T1: LOKI_SESSION resolves unset, full, bare and auto (catalog top class only, a model the catalog does not know named as such), ignores case and spaces, warns on an unknown value, keeps every out-of-scope run (opencode, the CLI invoker, LOKI_LEGACY_BASH, not the issue road) full, refuses explicit bare beside each conflicting switch and gives auto full there, and a default env has no conflict" \
     || { bad "BARE-SESSION T1 table differs"; diff <(printf '%s\n' "$SM_WANT") <(printf '%s\n' "$SM") | sed 's/^/    | /'; }
+# Run scope (sessionRunScope): an issue run is in scope; --seal-existing (no build session runs) and a text goal off the work road are not; a text task on the
+# work road is. Plant: supervisor.ts sessionRunScope: drop the sealPatch branch (the second row reads "in").
+SR="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_INVOKER -u LOKI_LEGACY_BASH -u LOKI_E10_WORK_ROAD -u LOKI_E10_PROVE_BY_RUNNING bun --no-env-file --config=/dev/null -e '
+const sv = await import("./src/engine10/supervisor.ts"), r = (env, isIssue, sealPatch) => { const x = sv.sessionRunScope(env, "claude", { isIssue, sealPatch }); return x === null ? "in" : x.split(":")[0]; };
+console.log([r({}, true, false), r({}, true, true), r({}, false, false), r({ LOKI_E10_WORK_ROAD: "1" }, false, false), r({ LOKI_E10_PROVE_BY_RUNNING: "0" }, true, false)].join("|"));
+' 2>&1)"
+[ "$SR" = "in|--seal-existing|not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)|in|not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)" ] \
+    && ok "BARE-SESSION scope: an issue run and a text task on the work road are in scope; --seal-existing, a text goal off the work road and LOKI_E10_PROVE_BY_RUNNING=0 run full with the reason" || bad "BARE-SESSION scope gave: $SR"
 # A1: auto reads the class from providers/model_catalog.json only. Every provider the catalog lists other than claude is out of scope (full, with the claude-only
 # reason, never a class claim); a made-up top id (acme-top-1) is bare and its development id full; a top id with no family word (zx-9) is bare and a development id
 # named opus-lookalike is full, so a rule that matches names fails; the resolver text between its markers names no model family. Plant: topClassModel returns

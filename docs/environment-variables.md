@@ -204,10 +204,12 @@ The setting is off (`full`) by default and has not been measured on a real set.
   issue run (a GitHub issue, or a text task on the work road) and its follow-up
   turns on the same session, including the prove stage's repair round. Every other
   stage and provider is unchanged. `LOKI_E10_INVOKER=cli`, `LOKI_LEGACY_BASH`,
-  another provider or a run that is not on the issue road runs `full`, and the
-  start line says why.
-- Refused together: `bare` exits 2 before any issue read or session when one of
-  these is also set, naming both; `auto` then runs `full`. `LOKI_E10_PLAN=always`,
+  another provider, `--seal-existing` or a run that is not on the issue road runs
+  `full`, and the start line says why.
+- Refused together: `bare` exits 2, naming both, before any session starts when one
+  of these is also set (a switch that depends on the implement model, such as
+  `LOKI_E10_ATTEMPTS_EARLY` on Haiku, is checked after the issue is read); `auto`
+  then runs `full`. `LOKI_E10_PLAN=always`,
   `LOKI_ROUTER` on or `auto` (also `--haiku`), `LOKI_E10_FIX_RESUME=1`, extra
   attempts (`LOKI_E10_ATTEMPTS`, `LOKI_E10_ATTEMPTS_EARLY` on Haiku,
   `LOKI_E10_CASCADE_V0`), `LOKI_E10_CASCADE`, `LOKI_E10_REPRO=1`,
