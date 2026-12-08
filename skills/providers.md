@@ -219,11 +219,11 @@ Set `LOKI_OPENCODE_MODEL` to an exact `provider/model` identity when the configu
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...
-loki start --provider opencode --model openrouter/deepseek/deepseek-v3.2 ./prd.md
-# or: export LOKI_OPENCODE_MODEL=openrouter/<vendor>/<model>
+export LOKI_OPENCODE_MODEL=openrouter/deepseek/deepseek-v3.2
+loki start --provider opencode ./prd.md
 ```
 
-With `--provider opencode`, any `--model` value (including `openrouter/...`) becomes the opencode `-m` model. With `--provider claude`, `--model openrouter/<id>` instead sets a Claude Code model route (`LOKI_MODEL_ROUTE`), which points the claude CLI at OpenRouter.
+The Loki 10 engine refuses a `--model` flag (exit 2), so pick the model with the environment: with `--provider opencode`, `LOKI_OPENCODE_MODEL` becomes the opencode `-m` model. With `--provider claude`, `LOKI_MODEL_ROUTE=openrouter/<id>` sets a Claude Code model route, which points the claude CLI at OpenRouter.
 
 | Variable | Description |
 |----------|-------------|

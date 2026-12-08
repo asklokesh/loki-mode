@@ -325,4 +325,80 @@ grep -q '^name: loki-watch' "$CW" && grep -q '"issues", "watch", "\${LOKI_WATCH_
     && ok "watch deploy: the Compose file runs issues watch for the repository named in .env, refuses to start without the two credentials, opens no port, and the guides name it, the follow-up switch and verified mode" \
     || bad "the watch Compose file or its docs are missing a required line"
 
+
+# Skill hand-off (plan row 5): the "Loki Mode" skill entry runs the Loki 10 engine, it does not
+# run an in-session loop. SKILL.md must stay under 500 lines, name the hand-off, follow and receipt
+# commands, and carry none of the legacy loop's state files. Every `loki start ...` example and every
+# flag in its table must route to engine10 through the real router (autonomy/route.sh), and each
+# flag it says the engine refuses must be refused. Planted defects: add "Read .loki/state/orchestrator.json"
+# to SKILL.md (text leg fails); change the issue example to `loki start --detach 123` (it routes as a
+# brief, the input leg fails); add `--model` to the accepted-flags table (route leg fails).
+skill_out="$(python3 -I - <<'PY2'
+import re
+s = open("SKILL.md", encoding="utf-8").read()
+bad = []
+n = s.count("\n")
+if n >= 500: bad.append("SKILL.md is %d lines (limit 499)" % n)
+for w in (".loki/proofs", "orchestrator.json", "queue/pending.json", "RARV", "session.json"):
+    if w in s: bad.append("legacy loop text present: " + w)
+for w in ("loki start --detach", "loki status", "loki verify", "loki answer", "loki cancel", "loki_v10_run", "loki_v10_status", "loki_v10_verify", ".loki/runs/<run-id>/receipt.json"):
+    if w not in s: bad.append("hand-off text missing: " + w)
+print(("OK SKILL.md (%d lines) hands off to the engine and names no legacy loop state" % n) if not bad else "NO " + "; ".join(bad))
+PY2
+)"
+case "$skill_out" in "OK "*) ok "${skill_out#OK }" ;; *) bad "${skill_out#NO }" ;; esac
+
+SK="$T/skill-route"; mkdir -p "$SK" && git -C "$SK" init -q && printf '# T\n\nadd x\n' >"$SK/prd.md"
+skill_route() { # skill_route ARGS... -> "<rc> <engine> <input type>"
+    (cd "$SK" && env -u LOKI_ENGINE -u LOKI_PROVIDER bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; shift; loki_route_dispatch route start "$@" 2>&1; printf "\nrc=%s\n" "$?"' _ "$ROOT" "$@") \
+        | awk '/^engine:/{e=$2} /^input:/{i=$2} /^rc=/{r=substr($0,4)} END{print r, e, i}'
+}
+skill_ex="$(python3 -I - <<'PY2'
+import re, shlex
+s = open("SKILL.md", encoding="utf-8").read()
+for c in re.findall(r"`(loki start --detach [^`]+)`", s):
+    print("\x1f".join(shlex.split(c)[2:]))
+PY2
+)"
+n_ex=0; ex_bad=""
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    IFS=$'\x1f' read -r -a skill_args <<<"$line"
+    set -- "${skill_args[@]}"
+    r="$(skill_route "$@")"; n_ex=$((n_ex + 1))
+    case "${*: -1}:$r" in
+        *owner/repo#*:"7 engine10 issue"|*jira:*:"7 engine10 issue"|*prd.md:"7 engine10 prd"|*" "*:"7 engine10 task") ;;
+        *) ex_bad="$ex_bad [$* -> $r]" ;;
+    esac
+done <<EOF
+$skill_ex
+EOF
+[ "$n_ex" -ge 4 ] && [ -z "$ex_bad" ] && ok "SKILL.md: all $n_ex loki start examples route to engine10 with the input kind the table names" \
+    || bad "SKILL.md examples: $n_ex found, mis-routed:$ex_bad"
+# The accepted-flags table is read from SKILL.md itself; N and DUR placeholders get sample values.
+skill_flags="$(python3 -I - <<'PY2'
+import re
+s = open("SKILL.md", encoding="utf-8").read()
+part = s.split("Flags the engine accepts", 1)[1].split("\n\n", 2)[1]
+for cell in re.findall(r"^\| `(--[^`]+)` \|", part, re.M):
+    print(" ".join({"N": "5", "DUR": "90m"}.get(w, w) for w in cell.split()))
+PY2
+)"
+fl_bad=""; n_fl=0
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n_fl=$((n_fl + 1))
+    # shellcheck disable=SC2086
+    r="$(skill_route "add a hello function" $f)"; [ "${r% *}" = "7 engine10" ] || fl_bad="$fl_bad [$f -> $r]"
+done <<EOF
+$skill_flags
+EOF
+[ "$n_fl" -ge 4 ] || fl_bad="$fl_bad [only $n_fl accepted flags found in the table]"
+for f in "--model x/y" "--parallel" "--isolation worktree"; do
+    grep -q -e "${f%% *}" SKILL.md || fl_bad="$fl_bad [${f%% *} not named as refused]"
+    # shellcheck disable=SC2086
+    r="$(skill_route "add a hello function" $f)"; [ "${r%% *}" = "8" ] || fl_bad="$fl_bad [$f not refused: $r]"
+done
+[ -z "$fl_bad" ] && ok "SKILL.md flags: the $n_fl it lists route to engine10 and the three it calls refused exit as a usage error" || bad "SKILL.md flags:$fl_bad"
+
 finish
