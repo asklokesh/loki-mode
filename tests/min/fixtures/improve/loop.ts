@@ -150,6 +150,15 @@ await leg("C1 an eval run and a run marked wrong are in no source and no count; 
   eq(cand(repo, c.id).observe.runs, [later2], "the earlier wrong mark still holds");
 });
 
+await leg("C1 a run whose blame is marked wrong before the first step teaches no candidate", () => {
+  const repo = newRepo("c1g"), a = addRun(repo, { task: 1 }); addRun(repo, { task: 2 }); tick();
+  const key = blameKey(imp.recordOf(imp.readRunDir(runsDir(repo), a)).blame);
+  mkdirSync(imp.improveDir(repo), { recursive: true });
+  writeFileSync(imp.marksPath(repo), JSON.stringify({ v: 1, at: hour(N), run_id: a, target: "blame", key, mark: "wrong", rules_v: 1, layer: "model", note: null }) + "\n");
+  step(repo);
+  eq(ledger(repo).candidates.length, 0, "candidates");
+});
+
 // ---- C2 count and promote
 await leg("C2 observe moves to ready at reach 3 with the target back in 2", () => {
   const repo = newRepo("c2a"), id = toReady(repo), c = cand(repo, id);
