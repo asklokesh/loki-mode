@@ -88,7 +88,7 @@ const startFlags: FlagSpec[] = [
   { name: "--isolation", type: "enum", values: ["none", "worktree", "docker"], desc: "Per-run isolation level" },
   bool("--skip-memory", "Skip loading memory context at startup"),
   bool("--fresh-prd", "Regenerate the PRD from the codebase"),
-  bool("--fresh", "Skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1)"),
+  bool("--fresh", "Skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); on an issue with an open Loki draft, start over instead of continuing it"),
   { name: "--compliance", type: "enum", values: ["default", "healthcare", "fintech", "government"], desc: "Compliance preset" },
   str("--budget", "<usd>", "Cost budget limit in USD"),
   { name: "--cost", type: "enum", values: ["lean", "off"], desc: "Cost profile (also LOKI_COST_PROFILE)" },

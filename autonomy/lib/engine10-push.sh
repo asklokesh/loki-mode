@@ -2,7 +2,7 @@
 # Loki 10 engine P4 push child (ENGINE.md sections 6 and 7).
 #
 #   engine10-push.sh push-pr <repo-dir> <branch> <title> <body-file> [--draft] [--base <branch>]
-#   engine10-push.sh pr-ready <repo-dir> <branch> <body-file> <pr-url>   (reused open PR: replace its body, then mark it ready; <pr-url> must be the pinned-owner PR)
+#   engine10-push.sh pr-ready <repo-dir> <branch> <body-file> <pr-url> [--keep-draft] [--title T]   (reused open PR: replace its body (and title), then mark it ready unless --keep-draft; <pr-url> must be the pinned-owner PR)
 #   engine10-push.sh check-origin  (exit 0 when the pinned origin is acceptable to push-pr, else the refusal; no network)
 #   engine10-push.sh comment <pr-number> <body-file>
 #   engine10-push.sh issue-comment [--update] <issue-ref> <body-file>
@@ -249,8 +249,17 @@ case "$mode" in
         ;;
     pr-ready)
         # M-21 N3: a reused wave PR whose units are all PROVEN keeps its old draft state and body; fix both, same pinned origin and tokens as push-pr.
-        [ "$#" -eq 4 ] || die "usage: pr-ready <repo-dir> <branch> <body-file> <pr-url>"
-        branch="$2" body="$3" want_url="$4"
+        # #687: a continued draft replaces its body (and title) every run; --keep-draft leaves it a draft when the run did not prove it.
+        [ "$#" -ge 4 ] && [ "$#" -le 7 ] || die "usage: pr-ready <repo-dir> <branch> <body-file> <pr-url> [--keep-draft] [--title <title>]"
+        branch="$2" body="$3" want_url="$4" keep_draft="" title=()
+        shift 4
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --keep-draft) keep_draft=1; shift ;;
+                --title) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--title needs a value"; title=(--title "$2"); shift 2 ;;
+                *) die "unknown flag: $1" ;;
+            esac
+        done
         [ -f "$body" ] || die "body file not found: $body"
         git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch: $branch"
         case "$branch" in main | master | HEAD) die "refusing to edit a PR for default branch: $branch" ;; esac
@@ -258,8 +267,8 @@ case "$mode" in
         url="$(_e10_find_pr "$branch")" || die "gh pr list failed"
         [ -n "$url" ] || die "no open PR from $_e10_repo for branch: $branch"
         [ "$url" = "$want_url" ] || die "refusing: PR $want_url is not the pinned-owner PR for $branch ($url)"
-        _e10_gh pr edit "$url" --repo "$_e10_repo" --body-file "$body" >/dev/null || die "gh pr edit failed"
-        _e10_gh pr ready "$url" --repo "$_e10_repo" >/dev/null || die "gh pr ready failed"
+        _e10_gh pr edit "$url" --repo "$_e10_repo" --body-file "$body" "${title[@]}" >/dev/null || die "gh pr edit failed"
+        [ -n "$keep_draft" ] || { _e10_gh pr ready "$url" --repo "$_e10_repo" >/dev/null || die "gh pr ready failed"; }
         printf '%s\n' "$url"
         ;;
     comment)

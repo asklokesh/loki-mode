@@ -1,7 +1,7 @@
 // The detail pane: what a run promised, what it proved, why it carries its label, what it changed and cost, and the actions that apply to it.
 import { useEffect, useState } from "react";
-import { deleteRun, getRunDetail, stopRun, type RunDetail, type RunRow } from "../api";
-import { ago, duration, isRunning, money, repoName, runKey, runTitle, STAGES, stageNow, tone, verdictOf, type Bucket } from "../lib/model";
+import { continueRun, deleteRun, getRunDetail, stopRun, type RunDetail, type RunRow } from "../api";
+import { ago, canContinue, duration, isRunning, money, repoName, runKey, runTitle, STAGES, stageNow, tone, verdictOf, type Bucket } from "../lib/model";
 import { Chip, Dot } from "./WorkList";
 import { Icon } from "./Icon";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
@@ -120,6 +120,7 @@ function Actions({ r, d, running, bucket, reason, onDismiss, onGone }: { reason:
           ? <><button className="btn bad" disabled={busy} onClick={() => void act(() => stopRun(r.source_id, r.run_id), "Stop requested.")}>Stop this run</button><button className="btn" onClick={() => setConfirm(null)}>Keep running</button></>
           : <button className="btn" onClick={() => setConfirm("stop")}><Icon id="pause" />Stop</button>) : null}
         {r.pr_url ? <a className="btn pri" href={r.pr_url} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open pull request</a> : null}
+        {canContinue(r) ? <button className="btn" disabled={busy} title="Runs loki start on the issue again: it builds on this draft's branch, takes its open holds as the task and updates the same pull request" onClick={() => void act(() => continueRun(r.source_id, r.run_id), "Continuing the draft: a new run started on its branch.")}>Continue draft</button> : null}
         {bucket === "needs" && !q ? <button className="btn" onClick={() => onDismiss(key)}>Mark as seen</button> : null}
         {!running ? (confirm === "delete"
           ? <><button className="btn bad" disabled={busy} onClick={() => void (async () => { setBusy(true); try { await deleteRun(r.source_id, r.run_id); onGone(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); setConfirm(null); } finally { setBusy(false); } })()}>Delete for good</button><button className="btn" onClick={() => setConfirm(null)}>Cancel</button></>

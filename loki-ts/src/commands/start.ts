@@ -133,6 +133,8 @@ function posNum(v: string | undefined): number | undefined {
 
 export interface ParsedStartOpts {
   prdPath: string;
+  /** --fresh: no resume offer (LOKI_NO_RESUME), and an issue with an open Loki draft starts over; its pull request names the one it replaces. */
+  fresh?: boolean;
   provider?: ProviderName;
   maxIterations?: number;
   maxRetries?: number;
@@ -173,7 +175,7 @@ export const START_USAGE =
   "                --escalate-model. Unset roles keep Loki's choice. Older per-call variables (LOKI_E10_WALL_TIER, LOKI_E10_CONSULT_MODEL, ...) still win\n" +
   "                --advisor-model picks the advisor's model only; it does not turn the advisor on. Turn it on with LOKI_E10_OPUS_CONSULT=1 (the consult)\n" +
   "                or LOKI_ADVISOR=1 (the advisor tool alone; LOKI_ROUTER=1 or auto also attaches it)\n" +
-  "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself\n" +
+  "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself; on an issue whose open Loki draft a rerun would continue, it starts over and the new pull request names the one it replaces\n" +
   "  --base-current  build on the branch you are on and open the pull request into that branch (also LOKI_BASE_CURRENT=1); without it, a run started on a branch that is not in the pull request's target starts from the target, so the pull request holds only this change\n" +
   "  --dry-run     validate every flag, run the preflight and print the provider, model and cost cap this run would use, then exit 0 without spending a token\n" +
   "  --spec-first  write the acceptance criteria to .loki/specs/<slug>.md and stop, so you can edit them\n" +
@@ -396,6 +398,7 @@ export function parseStartArgs(
     ...(attempts !== undefined ? { attempts } : {}),
     ...((attemptsMode || specMode) && args.includes("--no-pr") ? { noPr: true } : {}),
     ...(args.includes("--dry-run") ? { dryRun: true } : {}),
+    ...(args.includes("--fresh") ? { fresh: true } : {}), // #687: the engine also needs it, to start an issue over instead of continuing its open draft
     ...(specFlag ? { specPath: specFlag } : {}),
     ...(specFirst ? { specFirst: true } : {}),
     prdPath: resolvedSpec,
@@ -555,6 +558,7 @@ export function engineArgv(o: ParsedStartOpts, task: string, forceNoPr: boolean)
   if (o.specPath) argv.push("--spec", o.specPath);
   if (o.specFirst) { if (o.provider) argv.push("--provider", o.provider); if (o.budgetLimit !== undefined) argv.push("--max-cost", String(o.budgetLimit)); return argv; }
   if (forceNoPr || o.noPr) argv.push("--no-pr");
+  if (o.fresh) argv.push("--fresh");
   if (o.provider) argv.push("--provider", o.provider);
   if (o.budgetLimit !== undefined) argv.push("--max-cost", String(o.budgetLimit)); // FC-37: per-run cap, never dropped
   return argv;
