@@ -482,6 +482,24 @@ export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "em
   return { ...(r.checks.length || r.notProven.length ? { deps_install: r.checks, deps_not_proven: r.notProven } : {}), ...(created ? { install_created: created } : {}), ...(r.lokiVenv.length ? { loki_venv: r.lokiVenv } : {}) };
 }
 
+/** PATCH-DEPS (#716; LOKI_E10_PATCH_DEPS, default on, =0 opts out): when Loki itself applies a change it did not write (--seal-existing) and that change edits a
+ *  package's dependency manifest or lockfile, that package's own install runs once more, after the patch and before any proof or check, through the same
+ *  prepareDeps rules (a lockfile's frozen form, a declared install only). Intake installed the base's dependencies; the patch's new ones (realpr 01 on
+ *  11.200.0: a new npm package, "Cannot find package" in the PR's own test and in tsc) were never installed. Each install is an event and a record on the
+ *  implement stage. Returns [] when nothing in the patch is a manifest or lockfile of a package with an install command. */
+export const patchDepsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PATCH_DEPS"] ?? "").trim());
+const DEP_FILE_RE = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|requirements[\w.-]*\.txt|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|go\.mod|go\.sum|Cargo\.(?:toml|lock)|Gemfile(?:\.lock)?|composer\.(?:json|lock))$/;
+export async function patchDepsInstall(ctx: Pick<RunContext, "repoDir" | "runId" | "emit">, changed: readonly string[], signal: AbortSignal): Promise<InstallCheck[]> {
+  if (!patchDepsOn()) return [];
+  const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)); if (!model) return [];
+  const dirOf = (f: string): string => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".");
+  const roots = [...new Set(changed.filter((f) => DEP_FILE_RE.test(f.slice(f.lastIndexOf("/") + 1))).map(dirOf))].filter((r) => model.installFor(r) !== null);
+  if (roots.length === 0) return [];
+  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: INSTALL_CAP_MS, opts: { runId: `${ctx.runId}-patch` } });
+  for (const c of r.checks) ctx.emit("deps.install", "implement", { ...c, patch: true });
+  return r.checks;
+}
+
 // --no-filters: never run a clean filter from the agent-writable .git/config
 const hashOf = (repoDir: string, path: string, env: NodeJS.ProcessEnv = process.env): string => safeGit(repoDir, ["hash-object", "--no-filters", "--", path], { env }).trim();
 /** FC-DEPS-NOT-INSTALLED: untracked entries (a wholly untracked directory collapsed to "dir/") the dependency install created. Files carry a
