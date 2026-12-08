@@ -332,7 +332,8 @@ grep -q '^name: loki-watch' "$CW" && grep -q '"issues", "watch", "\${LOKI_WATCH_
 # flag in its table must route to engine10 through the real router (autonomy/route.sh), and each
 # flag it says the engine refuses must be refused. Planted defects: add "Read .loki/state/orchestrator.json"
 # to SKILL.md (text leg fails); change the issue example to `loki start --detach 123` (it routes as a
-# brief, the input leg fails); add `--model` to the accepted-flags table (route leg fails).
+# brief, the input leg fails); add `--model` to the accepted-flags table (route leg fails); drop `--model`
+# from the refused-flags sentence (route leg fails).
 skill_out="$(python3 -I - <<'PY2'
 import re
 s = open("SKILL.md", encoding="utf-8").read()
@@ -356,7 +357,7 @@ skill_route() { # skill_route ARGS... -> "<rc> <engine> <input type>"
 skill_ex="$(python3 -I - <<'PY2'
 import re, shlex
 s = open("SKILL.md", encoding="utf-8").read()
-for c in re.findall(r"`(loki start --detach [^`]+)`", s):
+for c in re.findall(r"\x60(loki start --detach [^\x60]+)\x60", s):
     print("\x1f".join(shlex.split(c)[2:]))
 PY2
 )"
@@ -380,7 +381,7 @@ skill_flags="$(python3 -I - <<'PY2'
 import re
 s = open("SKILL.md", encoding="utf-8").read()
 part = s.split("Flags the engine accepts", 1)[1].split("\n\n", 2)[1]
-for cell in re.findall(r"^\| `(--[^`]+)` \|", part, re.M):
+for cell in re.findall(r"^\| \x60(--[^\x60]+)\x60 \|", part, re.M):
     print(" ".join({"N": "5", "DUR": "90m"}.get(w, w) for w in cell.split()))
 PY2
 )"

@@ -7,7 +7,7 @@ description: Runs an autonomous software factory that knows what it is supposed 
 
 **What this skill does.** It hands the user's task to the Loki 10 engine, follows the run until it ends, and tells the user the outcome, the pull request (if any) and the signed receipt in plain words. The engine does the work: it derives a delivery contract from the task, writes checks from the task alone before touching code, implements, verifies, and seals a signed receipt at `.loki/runs/<run-id>/receipt.json`. This session does not plan, write code for the task, or run its own build loop; the engine owns the run. Guide: `docs/v10/GUIDE.md`.
 
-**Prerequisite:** run `loki doctor` once; it checks the provider CLI, auth, git and runtime, and prints the fix for each failure. The engine needs a git repository: outside one, `loki start` exits 2 before any spend.
+**Prerequisite:** run `loki doctor` once; it checks the provider CLI, auth, git and runtime, and prints the fix for each failure. The engine runs inside a git repository: in a folder with files that is not one, `loki start` exits 2 before any spend.
 
 ---
 
@@ -47,7 +47,7 @@ Flags the engine accepts on this path:
 
 The engine refuses `--model`, `--parallel` and `--isolation` with exit 2. Use only the flags above unless the user names another one; check it with `loki route start` first.
 
-**MCP alternative.** When the loki-mode MCP server is connected, `loki_v10_run(ref, repo_path)` starts the same engine in the background (it runs `loki <ref>` in `repo_path`, which must be inside the server's project root) and returns `run_id`, `pid` and `log_path` without blocking. `ref` is task text, an issue ref, or a PRD path.
+**MCP alternative.** When the loki-mode MCP server is connected, `loki_v10_run(ref, repo_path)` starts the same engine in the background (it runs `loki <ref>` in `repo_path`, which must be inside the server's project root) and returns `run_id`, `pid` and `log_path` without blocking. `ref` is task text or an issue ref (`owner/repo#N` or an issue URL); a PRD file is not accepted there, so start a PRD with `loki start --detach ./prd.md`.
 
 ## Step 3: Follow the run
 
@@ -58,12 +58,12 @@ loki status            # one line: run id, state, outcome; then cost, PR and rec
 loki status --json     # fields: run_id, state, stage, outcome, pr_url, receipt_path, cost_usd, blockers
 ```
 
-`loki status --follow` prints one line per event until the run ends; Ctrl-C detaches and never stops the run. Run it in a background shell if you use it, so it does not hold the session past the shell time limit. Over MCP, `loki_v10_status(repo_path, run_id)` returns `phase`, `done`, `verdict` (once done) and `cost_usd`.
+`loki status --follow` prints one line per event until the run ends; Ctrl-C detaches and never stops the run. Run it in a background shell if you use it, so it does not hold the session past the shell time limit. Over MCP, `loki_v10_status(repo_path, run_id)` returns `phase`, `done`, `verdict` (once done), `cost_usd`, and `blocked_question` for a BLOCKED run.
 
 While it runs:
 
-- Do not edit the repository or anything under `.loki/` yourself. The engine seals the diff it made, and an outside edit reads as drift.
-- **BLOCKED run:** the engine stops and asks one question when the task cannot be met as written. Show the question to the user in plain words, then pass their answer with `loki answer [run-id] "<text>"` (or `--choice <n>`, or `--decide` to let Loki pick). The run continues under the same run id.
+- Do not edit the repository or anything under `.loki/` yourself. The engine seals the diff it made; a later change to a sealed file makes `loki verify` read UNCHECKED (head drift).
+- **BLOCKED run:** the engine stops and asks one question when the task cannot be met as written. The question is in `blockers` (`loki status` prints it on its `Blockers:` line; MCP returns it as `blocked_question`). Show it to the user in plain words, then pass their answer with `loki answer [run-id] "<text>"` (or `--choice <n>`). `--decide` lets Loki decide from the issue and the project; the run is then labelled PARTIAL until a person confirms. The run continues under the same run id.
 - **Stop:** `loki cancel` writes a cancel request the engine reads at the next stage boundary.
 
 ## Step 4: Report the outcome and the receipt
@@ -74,7 +74,7 @@ When `outcome` is set, tell the user in plain sentences: what the outcome means,
 loki verify <run-id>   # or bare: loki verify (newest run)
 ```
 
-`loki verify` re-hashes the receipt, checks its signature and checks it against the run's event log. Only exit 0 (`verdict: VERIFIED`) means verified. Report UNCHECKED (exit 2, for example no signing key on this machine) or any other verdict as it is, never as verified. Over MCP, `loki_v10_verify(receipt_path, repo_path)` runs the same check.
+`loki verify` re-hashes the receipt, checks its signature and checks it against the run's event log. Only exit 0 (`verdict: VERIFIED`) means verified. Report UNCHECKED (exit 2) or any other verdict as it is, never as verified, with the reason line it prints. A run that opened a PR returns the checkout to the starting branch, so `loki verify` there reads UNCHECKED (head drift); verifying it needs the run's branch (`git fetch origin loki/<run-id> && git checkout --detach FETCH_HEAD`). That changes the user's checkout, so offer it instead of doing it. Over MCP, `loki_v10_verify(receipt_path, repo_path)` runs the same check.
 
 | Outcome | Exit | Say to the user |
 |---------|------|-----------------|
