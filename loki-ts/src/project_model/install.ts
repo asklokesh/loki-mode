@@ -16,10 +16,11 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
-import { baselineCmdS, baselineSuites, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
+import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
 import { LOCK_RULES, has, inWorkspace, isYarnBerry, type LockRule } from "../util/lock_ecosystems.ts";
 import type { RunContext, RunnerName } from "../engine10/types.ts";
-import type { ProjectApi } from "./api.ts";
+import { projectApi, type ProjectApi } from "./api.ts";
+import type { ProjectModel } from "./schema.ts";
 import { fullSuiteSpecs } from "./package_suite.ts";
 import { loadProjectApi } from "./resolve.ts";
 import { guideNotes, guidesFor } from "./guides.ts";
@@ -448,6 +449,20 @@ export function absentDepRoots(repoDir: string, model: ProjectApi | null | undef
   return roots;
 }
 
+/** DEPS-UNKNOWN-MODEL (LOKI_E10_DEPS_UNKNOWN_MODEL, default on, =0 opts out): a repo whose Project Model is unknown (a single directory, or the test map
+ *  alone named its runner, so no session was spent) still has its root manifest's dependencies installed at intake. Measured on 11.200.0: two real
+ *  pull requests (a package.json with vitest, a requirements.txt) were sealed with nothing installed, so every test was "command not found" or an
+ *  ImportError and one run was FAILED. A known model is returned unchanged. Otherwise an in-memory model with one root package whose only fact is the
+ *  install rootManifestInstall derives; it is used for this install alone, never saved, and every other consumer still sees the unknown model. The
+ *  declared-install rules in prepareDeps apply to it unchanged. */
+export const depsUnknownModelOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_DEPS_UNKNOWN_MODEL"] ?? "").trim());
+export function installApi(repoDir: string, model: ProjectApi | null | undefined, env: NodeJS.ProcessEnv = process.env): ProjectApi | null {
+  if (model?.known() || !depsUnknownModelOn(env)) return model ?? null;
+  const install = rootManifestInstall(repoDir);
+  if (!install) return model ?? null;
+  return projectApi({ status: "ok", workspaceKind: "single", workspaceCite: install.cite, fingerprintFiles: install.cite, packages: [{ name: ".", root: ".", runner: null, cite: install.cite, commands: { test: null, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, install }] } as unknown as ProjectModel);
+}
+
 /** Intake's wired pre-step (FC-DEPS-NOT-INSTALLED, then FC-BASELINE-PER-PACKAGE): installs each package absentDepRoots names, once,
  *  through prepareDeps (event deps.install per package; a failure is NOT PROVEN and the run goes on), then records the per-command
  *  baseline for the full-suite commands verify will run. Returns intake's data; deps_not_proven reaches the receipt via verify's not_proven. */
@@ -456,7 +471,7 @@ export type PhaseTiming = { ms: number; at?: number; cached?: boolean } | { skip
 export type IntakeTiming = Partial<Record<"setup" | "repo_walk" | "exec_spec_prefetch" | "already_done" | "project_model" | "deps_install" | "suite_baseline" | "zero_baseline" | "zero_probe", PhaseTiming>>;
 export interface DepsTiming { install?: PhaseTiming; baseline_ms?: number }
 export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "emit"> & { capS?: number; baselineLeftS?: number }, signal: AbortSignal, runners: RunnerName[], timing?: DepsTiming): Promise<Record<string, unknown>> {
-  const model = loadProjectApi(ctx.repoDir), roots = absentDepRoots(ctx.repoDir, model), before = untrackedTops(ctx.repoDir), t0 = Date.now();
+  const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)), roots = absentDepRoots(ctx.repoDir, model), before = untrackedTops(ctx.repoDir), t0 = Date.now();
   const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: INSTALL_CAP_MS, opts: { runId: ctx.runId }, intake: true });
   for (const c of r.checks) ctx.emit("deps.install", "intake", { ...c });
   const created = withLokiVenvs(r.checks.some((c) => c.result === "pass") ? installCreatedSince(ctx.repoDir, before) : null, r.lokiVenvMade); // a failed install records nothing, so nothing is hidden, except a .venv Loki itself made

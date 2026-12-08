@@ -3535,6 +3535,29 @@ console.log(out.join(" "));' "$DI" "$CELLS" 2>&1 | tail -1)"
 DI_WANT="guide:pass:100:0:0/0 cite:pass:100:0:0/0 ci:pass:100:0:0/0 script:pass:100:0:0/0 bare:not_run:000:1:0/1 off:pass:100:0:0/0 npmfresh:pass:100:0:0/0 npmhave:not_run:000:1:0/1 pyreq:pass:011:0:0/0 receipt:true baseline:false,0 pyproj:pass:011:0:0/0 pip311:pass:011:0:0/0 pyhave:not_run:001:1:0/1 keep:mine pyve:not_run:000:1:0/1 pynopip:not_run:001:1:0/1 pyfail:not_run:000:1:0/1 failnote:true pyverify:not_run:000:1:0/1 pyfailrec:not_run:001:0:0/1 rec:.venv/:0:0"
 [ "$DI_OUT" = "$DI_WANT" ] && ok "declared installs and intake venv: declared non-pip installs run, an invented one does not; an unlocked pip install gets a Loki-made .venv at intake and runs only through its python -m pip; an existing .venv or VIRTUAL_ENV is never replaced; no pip or a failed venv is skipped with the note; never outside intake; the receipt names it and it is the baseline ($DI_OUT)" || bad "declared installs and intake venv: got '$DI_OUT' want '$DI_WANT'"
 
+# DEPS-UNKNOWN-MODEL (LOKI_E10_DEPS_UNKNOWN_MODEL, default on; realpr 01 and 11 on 11.200.0): a repo whose Project Model is unknown (no model saved, as for a
+# single directory or a runner the test map alone named) had nothing installed at intake, so vitest was "command not found" and every pytest an
+# ImportError. Through the real intakeDeps on a fresh clone with a stub npm and the stub python3 above: a package.json with devDependencies and a
+# lockfile runs its install once (install:.), a requirements.txt with a requirement runs through the intake .venv, a manifest declaring nothing runs
+# nothing, a checkout that already has node_modules runs nothing, and =0 restores the old skip. Plant: install.ts intakeDeps calls loadProjectApi
+# without installApi (every cell reads none).
+DU="$T/deps-unknown"; rm -rf "$DU"; mkdir -p "$DU"
+for k in jslock pyreq nodeps have off; do mkdir -p "$DU/$k"; (cd "$DU/$k" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid); printf 'node_modules\n.venv/\n.loki/\n' > "$DU/$k/.gitignore"; done
+for k in jslock have off; do printf '{"name":"c","private":true,"devDependencies":{"vitest":"^2.0.0"}}\n' > "$DU/$k/package.json"; printf '{"lockfileVersion":3}\n' > "$DU/$k/package-lock.json"; done
+printf 'requests==2.32.0\n' > "$DU/pyreq/requirements.txt"; printf '{"name":"c","private":true,"scripts":{"test":"node --test"}}\n' > "$DU/nodeps/package.json"
+for k in jslock pyreq nodeps have off; do (cd "$DU/$k" && git add -- . && git commit -q -m base); done; mkdir -p "$DU/have/node_modules/x"
+DU_OUT="$(cd "$ROOT/loki-ts" && env -u VIRTUAL_ENV PATH="$DI/bin:$PATH" timeout 120 bun --no-env-file --config=/dev/null -e 'import { intakeDeps, resetInstallMemo } from "./src/project_model/install.ts"; import { existsSync } from "node:fs";
+const d = process.argv[1], out: string[] = [];
+for (const k of ["jslock", "pyreq", "nodeps", "have", "off"]) {
+  if (k === "off") process.env["LOKI_E10_DEPS_UNKNOWN_MODEL"] = "0"; resetInstallMemo();
+  const r = await intakeDeps({ repoDir: d + "/" + k, runId: "du-" + k, emit: () => {} }, new AbortController().signal, []) as { deps_install?: { name: string; result: string; cmd: string }[] };
+  delete process.env["LOKI_E10_DEPS_UNKNOWN_MODEL"];
+  const c = r.deps_install?.[0]; out.push(`${k}:${c ? `${c.name}=${c.result}` : "none"}:${existsSync(d + "/" + k + "/ran.flag") || existsSync(d + "/" + k + "/venv.flag") ? 1 : 0}`);
+}
+console.log(out.join(" "));' "$DU" 2>&1 | tail -1)"
+DU_WANT="jslock:install:.=pass:1 pyreq:install:.=pass:1 nodeps:none:0 have:none:0 off:none:0"
+[ "$DU_OUT" = "$DU_WANT" ] && ok "deps-unknown-model: with no Project Model, intake installs what a root manifest declares (a lockfile's install, requirements.txt through the intake .venv) once; a manifest declaring nothing, an installed checkout and =0 install nothing ($DU_OUT)" || bad "deps-unknown-model: got '$DU_OUT' want '$DU_WANT'"
+
 # G2 ENV-GUARD, lint (rule 22, real pytest, fake uv on PATH): a uv project (uv.lock) whose uv ignores UV_PROJECT_ENVIRONMENT, so the lint Loki chose (`uv run -- ruff`) creates a
 # .venv in the checkout, as `uv run ruff` did on hm155462; the tests run through the same uv on the real pytest. The .venv is Loki's own change: the guard removes it, the receipt carries "Loki's own command changed the environment" under N/A, no hold, and the Python fix stays VERIFIED. Plant 253g: guardEnv returns run() unguarded
 # (the .venv stays, the note is gone and the ignored pyvenv.cfg caps the run).

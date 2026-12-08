@@ -466,6 +466,25 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
   return { workspaceKind: members.length ? "workspaces" : packages.length > 1 ? "multi-root" : "single", workspaceCite: [wsCite], fingerprintFiles: [...fingerprint].sort(), packages };
 }
 const DEP_KEYS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+/** DEPS-UNKNOWN-MODEL (project_model/install.ts installApi): the root package's install as manifestModel derives it, for a repo whose Project Model is unknown
+ *  (single directory, or the test map alone named the runner). Only when a root manifest declares dependencies: a package.json with any dependency key, a
+ *  requirements.txt with a requirement line, or a pyproject.toml [project] with a non-empty dependencies list. Same derivation as manifestModel (a tracked
+ *  lockfile's install, else pyInstall), plus a bare `npm install` for a package.json with dependencies and no lockfile (installDeclared accepts that form).
+ *  null when nothing is declared, the tree cannot be listed, or the root has no such manifest. Never throws. */
+export function rootManifestInstall(repoDir: string): { cmd: string; cwd: string; cite: string[] } | null {
+  let tracked: Set<string>;
+  try { tracked = new Set(safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean)); } catch { return null; }
+  const at = (_d: string, f: string): string => f;
+  let pj: Record<string, unknown> | null = null;
+  try { const j = JSON.parse(read(join(repoDir, "package.json"))) as unknown; pj = tracked.has("package.json") && j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : null; } catch { /* no or malformed manifest */ }
+  const jsDeps = !!pj && DEP_KEYS.some((k) => { const v = pj![k]; return !!v && typeof v === "object" && Object.keys(v as object).length > 0; });
+  const reqs = tracked.has("requirements.txt") && read(join(repoDir, "requirements.txt")).split("\n").some((l) => /^\s*[A-Za-z0-9_.-]/.test(l.replace(/#.*$/, "")));
+  const pp = tracked.has("pyproject.toml") ? read(join(repoDir, "pyproject.toml")) : "", projDeps = /^\[project\]/m.test(pp) && /^\s*dependencies\s*=\s*\[\s*["']/m.test(pp);
+  const lock = LOCK_INSTALLS.find(([f]) => f !== "go.mod" && f !== "Cargo.lock" && tracked.has(f));
+  if (jsDeps) { const js = lock && /^(?:pnpm|yarn|bun|npm) /.test(lock[1]) ? lock : null; return js ? { cmd: js[1], cwd: ".", cite: [js[0]] } : { cmd: "npm install", cwd: ".", cite: ["package.json"] }; }
+  if (reqs || projDeps) { const py = lock && /^(?:uv|poetry) /.test(lock[1]) ? lock : null; return py ? { cmd: py[1], cwd: ".", cite: [py[0]] } : pyInstall(repoDir, ".", tracked, at); }
+  return null;
+}
 /** A Python package with no lockfile: its requirements.txt, else an editable install of the project (with its test extra when it declares one), through the interpreter discoverCommands runs pytest with. */
 function pyInstall(repoDir: string, d: string, tracked: Set<string>, at: (dir: string, f: string) => string): RawCmd {
   const abs = join(repoDir, d), py = [".venv", "venv"].map((v) => join(v, "bin", "python")).find((p) => existsSync(join(abs, p))) ?? "python3";
