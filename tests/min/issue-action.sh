@@ -544,8 +544,15 @@ printf 'name: mine\n' > "$WFC"
 setup_run keep GH_STUB_SECRETS=ANTHROPIC_API_KEY GH_STUB_CAN_APPROVE=true
 [ "$RC" = 0 ] && [ "$(cat "$WFC")" = "name: mine" ] && grep -q 'exists with other content; kept as it is' "$SU/keep.out" && grep -q 'ANTHROPIC_API_KEY is already set' "$SU/keep.out" \
     && ok "setup: an existing workflow file with other content is never overwritten, and an existing secret is not asked for again" || { bad "setup: keep (exit $RC)"; dump "$SU/keep.out"; }
-if grep -rqF "$CANARY" "$SU/dry.out" "$SU/real.out" "$SU/tty.out" "$SU/keep.out" "$GH_STATE" "$SU/repo"; then bad "setup: the model key from the environment reached the output, a gh call or a file"
+if grep -rqF "$CANARY" "$SU"/*.out "$GH_STATE" "$SU/repo"; then bad "setup: the model key from the environment reached the output, a gh call or a file"
 else ok "setup: a model key in the environment never reaches the output, any gh call or argument, or a file in the checkout"; fi
+# A caller saved under another name (the guide's loki.yml) is kept and no second caller is written.
+mv "$WFC" "$SU/wf.mine.keep"; sed 's/^name: .*/name: Loki/' "$SU/wf.first" > "$SU/repo/.github/workflows/loki.yml"
+setup_run other GH_STUB_SECRETS=ANTHROPIC_API_KEY GH_STUB_CAN_APPROVE=true
+[ "$RC" = 0 ] && [ ! -e "$WFC" ] && grep -q '^  \[1/4\] workflow: .github/workflows/loki.yml already calls the Loki workflow; nothing written' "$SU/other.out" \
+    && grep -q 'git add .github/workflows/loki.yml ' "$SU/other.out" \
+    && ok "setup: a caller already saved under another name is kept and no second caller is written (one label, one run)" || { bad "setup: other caller (exit $RC)"; dump "$SU/other.out"; }
+rm -f "$SU/repo/.github/workflows/loki.yml"; mv "$SU/wf.mine.keep" "$WFC"
 (cd "$SU/repo" && bash "$ROOT/bin/loki" github setup --label 'bad label;x') > "$SU/badlabel.out" 2>&1 < /dev/null; r1=$?
 (cd "$T" && bash "$ROOT/bin/loki" github setup --dry-run) > "$SU/norepo.out" 2>&1 < /dev/null; r2=$?
 [ "$r1" = 2 ] && [ "$r2" = 1 ] && ok "setup: a label with shell characters is refused (exit 2) and a run outside a checkout stops (exit 1)" || bad "setup: refusals exit $r1 $r2"

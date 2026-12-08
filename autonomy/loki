@@ -11647,8 +11647,18 @@ except: print(0)
             [ "$_su_dry" -eq 1 ] && echo "Dry run for ${_su_repo}: nothing is written and no gh command runs."
             echo "Setting up label-to-PR for ${_su_repo} (loki-mode ${_su_ver}, label '${_su_label}')"
 
-            # 1. The caller workflow. An existing file is never overwritten.
-            if [ -f "$_su_wf" ] && [ "$(cat "$_su_wf")" = "$_su_new" ]; then
+            # 1. The caller workflow. An existing file is never overwritten, and a second caller is never added: two
+            # callers would start two runs and open two pull requests for one label.
+            local _su_other="" _su_f
+            for _su_f in "${_su_root}"/.github/workflows/*.yml "${_su_root}"/.github/workflows/*.yaml; do
+                [ -f "$_su_f" ] && [ "$_su_f" != "$_su_wf" ] || continue
+                if grep -q 'asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@' "$_su_f" 2>/dev/null; then _su_other="${_su_f#"${_su_root}"/}"; break; fi
+            done
+            if [ -n "$_su_other" ] && [ ! -e "$_su_wf" ]; then
+                echo "  [1/4] workflow: ${_su_other} already calls the Loki workflow; nothing written (one caller per repository)"
+                _su_rel="$_su_other"
+                _su_left+=("check ${_su_rel}: it must call loki-issue-to-pr.yml@v${_su_ver} and grant contents, pull-requests, issues and statuses write")
+            elif [ -f "$_su_wf" ] && [ "$(cat "$_su_wf")" = "$_su_new" ]; then
                 echo "  [1/4] workflow: ${_su_rel} is already present and current"
             elif [ -e "$_su_wf" ] || [ -L "$_su_wf" ]; then
                 echo "  [1/4] workflow: ${_su_rel} exists with other content; kept as it is (move it away and rerun to write the current one)"
@@ -11687,7 +11697,7 @@ except: print(0)
                 _su_out="$(gh secret list --repo "$_su_repo" --json name --jq '.[].name' 2>/dev/null)" || _su_rc=$?
                 if [ "$_su_rc" -eq 0 ] && [[ $'\n'"$_su_out"$'\n' == *$'\n'ANTHROPIC_API_KEY$'\n'* ]]; then
                     echo "  [3/4] secret: ANTHROPIC_API_KEY is already set (to replace it: ${_su_sec})"
-                elif [ -t 0 ]; then
+                elif [ -t 0 ] && [ -t 1 ]; then
                     echo "  [3/4] secret: gh now asks for the ANTHROPIC_API_KEY value; it is not shown, and Loki never sees it"
                     if gh secret set ANTHROPIC_API_KEY --repo "$_su_repo"; then
                         echo "  [3/4] secret: ANTHROPIC_API_KEY set"
