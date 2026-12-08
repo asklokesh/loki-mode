@@ -208,6 +208,16 @@ for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
     [ "$r_rc" = 2 ] && grep -q 'not supported' <<< "$r_out" && [ ! -e "$HOME/.loki/control/instance.json" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $refusal refuses with rc 2 and starts nothing" || bad "loki $refusal: rc $r_rc: $(head -c 300 <<< "$r_out")"
 done
+# run.sh start_dashboard (legacy-engine runs): starts or reuses the Control Plane through `loki dashboard start --no-open` off a TTY,
+# starts nothing under CI, and publishes the URL for the background banner. Extracted and run against a stub loki that records its argv.
+mkdir -p "$T/sd/bin" "$T/sd/proj"
+sed -n '/^_loki_publish_dashboard_url() {/,/^}/p;/^start_dashboard() {/,/^}/p' "$ROOT/autonomy/run.sh" > "$T/sd/fns.sh"
+printf '#!/bin/bash\necho "$*" >> "%s/sd/argv"\n[ "$1 $2" = "dashboard url" ] && echo http://127.0.0.1:4999\nexit 0\n' "$T" > "$T/sd/bin/loki"; chmod +x "$T/sd/bin/loki"
+sd_run() { (cd "$T/sd/proj" && env -u CI -u LOKI_TEST -u BATS_VERSION -u PYTEST_CURRENT_TEST "$@" bash -c '. "$1/sd/fns.sh"; loki_background_services_enabled() { return 0; }; log_info() { :; }; SCRIPT_DIR="$1/sd/bin"; start_dashboard' _ "$T" </dev/null >/dev/null 2>&1); }
+rm -f "$T/sd/argv"; sd_run LOKI_CONTROL=1
+[ "$(cat "$T/sd/argv" 2>/dev/null)" = "$(printf 'dashboard start --no-open\ndashboard url')" ] && [ "$(cat "$T/sd/proj/.loki/dashboard/url" 2>/dev/null)" = "http://127.0.0.1:4999" ] && ok "run.sh start_dashboard starts or reuses the Control Plane (loki dashboard start --no-open) and publishes its URL" || bad "run.sh start_dashboard called: $(tr '\n' '|' < "$T/sd/argv" 2>/dev/null), published: $(cat "$T/sd/proj/.loki/dashboard/url" 2>/dev/null)"
+rm -f "$T/sd/argv"; sd_run LOKI_CONTROL=1 CI=1
+[ "$(cat "$T/sd/argv" 2>/dev/null)" = "dashboard url" ] && ok "run.sh start_dashboard starts nothing under CI (it only reads the URL)" || bad "run.sh start_dashboard under CI called: $(tr '\n' '|' < "$T/sd/argv" 2>/dev/null)"
 # A leftover ~/.loki/dashboard/dashboard.pid (nothing writes it any more) that names an unrelated live process is never signalled.
 mkdir -p "$HOME/.loki/dashboard"; sleep 60 & sp=$!; echo "$sp" > "$HOME/.loki/dashboard/dashboard.pid"
 (cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard stop </dev/null >/dev/null)
@@ -259,6 +269,21 @@ mp_out="$(dash metrics prometheus)"; mp_rc=$?
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done
 [ "$cs_rc" = 0 ] && [ -n "$co_pid" ] && ! kill -0 "$co_pid" 2>/dev/null && ok "loki control stop stops it" || { bad "loki control stop: rc $cs_rc, pid $co_pid still running"; [ -n "$co_pid" ] && kill "$co_pid" 2>/dev/null; }
+# #677: --port (the classic server's flag) starts the Control Plane on that port when none is running.
+fp="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+pp_out="$(dash dashboard start --port "$fp" --no-open)"; pp_rc=$?; pp_pid="$(dash_pid)"
+[ "$pp_rc" = 0 ] && [ "$(sed -n 1p <<< "$pp_out")" = "http://127.0.0.1:$fp" ] && ok "loki dashboard start --port $fp starts the Control Plane on that port" || bad "dashboard start --port $fp: rc $pp_rc: $(head -c 300 <<< "$pp_out")"
+dash control stop >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -n "$pp_pid" ] && kill -0 "$pp_pid" 2>/dev/null || break; sleep 0.3; done
+[ -n "$pp_pid" ] && kill -0 "$pp_pid" 2>/dev/null && { bad "the --port server $pp_pid did not stop"; kill "$pp_pid" 2>/dev/null; }
+# #677 upgrade path: a classic server an older install started (python -m dashboard.server, recorded in ~/.loki/dashboard) is stopped by loki dashboard stop.
+mkdir -p "$T/oldpkg/dashboard" "$HOME/.loki/dashboard"; : > "$T/oldpkg/dashboard/__init__.py"; printf 'import time\ntime.sleep(60)\n' > "$T/oldpkg/dashboard/server.py"
+(cd "$T/oldpkg" && exec python3 -m dashboard.server) & old_pid=$!
+echo "$old_pid" > "$HOME/.loki/dashboard/dashboard.pid"; sleep 0.5
+(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard stop </dev/null >/dev/null)
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$old_pid" 2>/dev/null || break; sleep 0.3; done
+! kill -0 "$old_pid" 2>/dev/null && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki dashboard stop stops a classic server an older install recorded (identity checked)" || { bad "loki dashboard stop left the recorded classic server $old_pid running"; kill "$old_pid" 2>/dev/null; }
+wait "$old_pid" 2>/dev/null
 
 # ---- #743: the dashboard keeps itself up, honours a stop, and restarts from Settings (real processes, this HOME, a free port) ----
 # Every PID signalled here is one this block started: a child PID read from its own /health, or the wrapper PID its own record names after

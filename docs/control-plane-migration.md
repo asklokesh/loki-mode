@@ -2,7 +2,7 @@
 
 Loki Mode 10.8 removes the classic dashboard UI (`dashboard-ui/`, `dashboard/static/`, and the UI served on port 57374). The Control Plane (`packages/control-plane`, UI in `packages/control-plane/ui`) is the only UI. Deploy files (Helm, compose, ECS) and the clients (SDKs, VS Code, `run.sh`) already point at it.
 
-The classic API server that remained (FastAPI on port 57374, `server.py` in `dashboard/`) is removed too (#677). The Control Plane is the only dashboard and API server. `loki dashboard`, `loki api start`, `loki serve`, `loki start --api`, `loki remote`, `loki docker start` and legacy-engine runs all start or reuse it; none of them starts a Python server. `dashboard/` keeps only library modules the CLI imports (project registry, phase and release readers, `loki migrate`, `loki optimize`, `loki audit scan`, and `dashboard.audit.verify_log_integrity` for audit logs written by older installs).
+The classic API server that remained (FastAPI on port 57374, `server.py` in `dashboard/`) is removed too (#677). The Control Plane is the only dashboard and API server. `loki dashboard`, `loki api start`, `loki serve`, `loki start --api`, `loki docker start` and legacy-engine runs (except under CI or a test runner) start or reuse it; none of them starts a Python server. `dashboard/` keeps only library modules the CLI imports (project registry, phase and release readers, `loki migrate`, `loki audit scan`, and `dashboard.audit.verify_log_integrity` for audit logs written by older installs).
 
 ## What changed
 

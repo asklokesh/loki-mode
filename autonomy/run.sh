@@ -19578,18 +19578,24 @@ _loki_publish_dashboard_url() {
 # The dashboard is the Control Plane (packages/control-plane, `loki control`):
 # one server per machine, shared by every run. This engine starts no dashboard
 # server of its own (the classic Python one was removed, #677), so DASHBOARD_PID
-# stays empty and the crash/watchdog paths below find nothing to supervise. An
-# interactive foreground session opens the Control Plane (starting it when
-# needed) through `loki ui`, as before; every session publishes its URL, or how
-# to open it, for the background banner.
+# stays empty and the crash/watchdog paths below find nothing to supervise.
+# Each session starts or reuses the Control Plane through `loki dashboard`
+# (an interactive foreground session also opens it in the browser), except
+# under LOKI_CONTROL=0, CI or a test runner, the same places its own automatic
+# start refuses. Every session publishes the URL, or how to open it, for the
+# background banner.
 start_dashboard() {
     loki_background_services_enabled || return 0
     local loki_cli="${SCRIPT_DIR}/loki" url=""
-    if [ "${LOKI_CONTROL:-}" != "0" ] && [ -x "$loki_cli" ]; then
+    if [ "${LOKI_CONTROL:-}" != "0" ] && [ -z "${CI:-}${LOKI_TEST:-}${BATS_VERSION:-}${PYTEST_CURRENT_TEST:-}" ] && [ -x "$loki_cli" ]; then
         if [ "${BACKGROUND_MODE:-false}" != "true" ] && [ -t 1 ] && [ "${LOKI_NO_AUTO_OPEN:-0}" != "1" ]; then
-            "$loki_cli" ui >/dev/null 2>&1 || true
+            "$loki_cli" dashboard </dev/null >/dev/null 2>&1 || true
+        else
+            "$loki_cli" dashboard start --no-open </dev/null >/dev/null 2>&1 || true
         fi
-        url=$("$loki_cli" dashboard url 2>/dev/null) || url=""
+    fi
+    if [ -x "$loki_cli" ]; then
+        url=$("$loki_cli" dashboard url 2>/dev/null </dev/null) || url=""
     fi
     case "$url" in
         http://*)
@@ -19612,10 +19618,12 @@ stop_dashboard() {
         unregister_pid "$DASHBOARD_PID"
     fi
 
-    # Also try PID file
+    # Also try a PID file an older install left. Nothing writes it any more, so
+    # the number is signalled only when its command line is the classic
+    # dashboard server's own (a recycled PID names a stranger).
     if [ -f ".loki/dashboard/dashboard.pid" ]; then
         local saved_pid=$(cat ".loki/dashboard/dashboard.pid" 2>/dev/null)
-        if [ -n "$saved_pid" ]; then
+        if [ -n "$saved_pid" ] && _loki_pid_looks_like_dashboard "$saved_pid"; then
             kill "$saved_pid" 2>/dev/null || true
             unregister_pid "$saved_pid"
         fi
