@@ -13,7 +13,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { safeGit } from "../util/safe_git.ts";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
@@ -433,7 +433,7 @@ export function unusedInstallNotes(lines: readonly string[], model: ProjectApi |
 }
 
 /** FC-DEPS-NOT-INSTALLED: roots of model packages whose install command cites a manifest or lockfile inside the package root while git
- *  shows no untracked or ignored directory directly in that root (nothing was ever installed there: a fresh clone). Ecosystem-agnostic:
+ *  shows no untracked or ignored directory directly in that root, nor a symlink there that resolves to one (nothing was ever installed there: a fresh clone). Ecosystem-agnostic:
  *  git decides, never a list of dependency directory names. A git failure is not evidence of absence, so that package is left alone. */
 export function absentDepRoots(repoDir: string, model: ProjectApi | null | undefined, env?: Record<string, string | undefined>): string[] {
   if (!model?.known()) return [];
@@ -443,7 +443,9 @@ export function absentDepRoots(repoDir: string, model: ProjectApi | null | undef
     if (!mc || !(mc.cite ?? []).some((f) => f.startsWith(pre) && existsSync(join(repoDir, f)))) continue;
     let out: string;
     try { out = git(repoDir, e, ["ls-files", "--others", "--directory", "--", p.root]); } catch { continue; }
-    const installed = out.split("\n").some((l) => l.startsWith(pre) && l.endsWith("/") && !l.slice(pre.length, -1).includes("/") && l !== ".loki/");
+    // git lists an untracked symlink as a file (no trailing slash), so a dependency directory linked in from elsewhere (a shared node_modules) counts when it resolves to a directory
+    const linkedDir = (l: string): boolean => { try { return lstatSync(join(repoDir, l)).isSymbolicLink() && statSync(join(repoDir, l)).isDirectory(); } catch { return false; } };
+    const installed = out.split("\n").some((l) => l.startsWith(pre) && l !== ".loki/" && (l.endsWith("/") ? !l.slice(pre.length, -1).includes("/") : !!l.slice(pre.length) && !l.slice(pre.length).includes("/") && linkedDir(l)));
     if (!installed) roots.push(p.root);
   }
   return roots;
