@@ -602,7 +602,7 @@ console.log(out.join("|"));
     || bad "BARE-SESSION T5 gave: $PLB"
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
-# with no finish line, so the session is resumed once on the same session (S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
+# with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
 # bare; the start line is printed once; the plan stage is skipped with the bare reason; the sessions started with --tools=Bash and the bare system prompt are
 # exactly the implement session and its resumes (each also carries --resume), and the prover and every other session have neither; the brief holds the boundary
 # and none of the dropped text; the run seals a label. The same run with LOKI_SESSION unset: no session_mode, no Build line, no --tools=Bash. Plant:
