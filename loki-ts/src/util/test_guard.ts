@@ -1,6 +1,6 @@
 // util/test_guard.ts -- weakened-test detection for edited pre-existing test files. The implement and fix sessions may add to any existing test file
 // (the Wall stays read-only); the edit is never reverted. Seal caps the verdict at PARTIAL and names the file when a deletion, a dropped assertion or test
-// case, an added skip/only/xfail marker, or an added setup/teardown/mock/fixture construct is found (testFileWeakened). An added test block or a stricter assertion is kept and uncapped.
+// case, an added skip/only/xfail marker, an added setup/mock/fixture construct, a teardown added with no new case, or an added process exit is found (testFileWeakened). An added test block (with its own teardown) or a stricter assertion is kept and uncapped.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeGit } from "./safe_git.ts";
@@ -16,13 +16,18 @@ const SKIP_RE = /\.(?:skip|only|todo|fails)\s*\(|\b(?:xit|xdescribe|xtest|fit|fd
 // constructs (a spy, a stubbed global or env var, monkeypatch) act where they are written: one added together with a new test case is that new case's own
 // setup, not a change to the existing ones. A run that only ADDED a test case to an existing file, with a vi.spyOn inside it, was held at PARTIAL as
 // "weakened test" with every acceptance item met.
-const SETUP_RE = /\b(?:beforeEach|afterEach|beforeAll|afterAll|vi\.(?:mock|doMock)|jest\.(?:mock|doMock)|mock\.module|setUp|tearDown|setup_method|teardown_method|autouse)\b|@pytest\.fixture\b|@(?:Before|After)(?:Each|All|Class)?\b|\[(?:SetUp|TearDown|OneTimeSetUp)\]/g;
+const SETUP_RE = /\b(?:beforeEach|beforeAll|vi\.(?:mock|doMock)|jest\.(?:mock|doMock)|mock\.module|setUp|setup_method|autouse)\b|@pytest\.fixture\b|@Before(?:Each|All|Class)?\b|\[(?:SetUp|OneTimeSetUp)\]/g;
+// TEARDOWN-NOT-WEAK (realpr 10 on 11.200.0): a teardown hook runs after a test's assertions, so it cannot turn a failing assertion into a pass. One added
+// together with a new test case is that case's own cleanup (a new class with its own tearDown) and is not a weakening; one added with no new case still is,
+// as before. A process exit added to a test file can end the run before its failures are reported, so that counts as a weakening wherever it is added.
+const TEARDOWN_RE = /\b(?:afterEach|afterAll|tearDown|teardown_method)\b|@After(?:Each|All|Class)?\b|\[(?:TearDown|OneTimeTearDown)\]/g;
+const EXIT_RE = /\b(?:process\.exit|process\.exitCode|os\._exit|sys\.exit|os\.Exit)\b/g;
 const LOCAL_SETUP_RE = /\b(?:vi\.(?:spyOn|stubGlobal|stubEnv)|jest\.spyOn|monkeypatch)\b/g;
 const count = (re: RegExp, text: string): number => (text.match(re) ?? []).length;
 /** True when the new text drops an assertion or a test case, or adds a skip/only/xfail marker or a setup, teardown, mock or fixture construct, compared with the base text. Only added test blocks pass. */
 export function weakensTest(baseText: string, newText: string): boolean {
   const moreCases = count(CASE_RE, newText) > count(CASE_RE, baseText);
-  return count(ASSERT_RE, newText) < count(ASSERT_RE, baseText) || count(CASE_RE, newText) < count(CASE_RE, baseText) || count(SKIP_RE, newText) > count(SKIP_RE, baseText) || count(SETUP_RE, newText) > count(SETUP_RE, baseText) || (!moreCases && count(LOCAL_SETUP_RE, newText) > count(LOCAL_SETUP_RE, baseText));
+  return count(ASSERT_RE, newText) < count(ASSERT_RE, baseText) || count(CASE_RE, newText) < count(CASE_RE, baseText) || count(SKIP_RE, newText) > count(SKIP_RE, baseText) || count(SETUP_RE, newText) > count(SETUP_RE, baseText) || (!moreCases && count(LOCAL_SETUP_RE, newText) > count(LOCAL_SETUP_RE, baseText)) || (!moreCases && count(TEARDOWN_RE, newText) > count(TEARDOWN_RE, baseText)) || count(EXIT_RE, newText) > count(EXIT_RE, baseText);
 }
 
 // E10 TEST WEAKENING (LOKI_E10_TEST_WEAKENING, default on; 0/off/false/no opts out): the same detection as weakensTest, but per finding (file, line, kind) so the receipt and the PR body

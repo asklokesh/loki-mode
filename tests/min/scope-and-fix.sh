@@ -5768,6 +5768,14 @@ writeFileSync(join(R, "tests/unit/routes/search.test.ts"), routes.replace("  it(
 res("NEW-SCOPE a hook added to an existing describe still caps", testFileWeakened(R, base, null, "tests/unit/routes/search.test.ts", "M", ""));
 delete process.env.LOKI_E10_WEAK_MOCK_NEW;
 res("NEW-SCOPE the mock clauses are off by default and on with =1", (await import(root + "/loki-ts/src/util/test_guard.ts")).weakMockNewOn({}) === false);
+// TEARDOWN-NOT-WEAK (realpr 10 on 11.200.0): a purely additive Python test diff (a new class with three cases and its own tearDown) was held "weakened test".
+// A teardown runs after the assertions: added with a new case it is that case's cleanup; with no new case, or an added process exit anywhere, it still caps.
+// Plant: test_guard.ts put tearDown back in SETUP_RE (the first cell reads weakened).
+const py = "import unittest\n\nclass Old(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(f(1), 2)\n";
+res("TEARDOWN a new class with its own tearDown and new cases is not weakened", !weakensTest(py, py + "\n\nclass New(unittest.TestCase):\n    def tearDown(self):\n        cleanup()\n\n    def test_b(self):\n        self.assertEqual(g(1), 3)\n\n    def test_c(self):\n        self.assertTrue(h())\n"));
+res("TEARDOWN a tearDown added to an existing class with no new case still caps", weakensTest(py, py.replace("    def test_a(self):", "    def tearDown(self):\n        cleanup()\n\n    def test_a(self):")));
+res("TEARDOWN an afterAll with a process exit added beside a new case still caps", weakensTest(routes, routes.replace("  it('returns results'", "  afterAll(() => { process.exit(0); });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
+res("TEARDOWN a beforeEach added beside a new case in an existing describe still caps (setup can stub the subject)", weakensTest(routes, routes.replace("  it('returns results'", "  beforeEach(() => {\n    stub();\n  });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 rmSync(R, { recursive: true, force: true });
 // MOCK-PKG (FireLater#24 run 1e48: header.tsx gained useRouter from 'next/navigation' and Header.test.tsx mocks that package). The excuse holds only when the
 // file that gains the import is the test's own subject (a base relative import, or the test's stem in its directory or the parent, names without case).
@@ -5793,7 +5801,7 @@ rmSync(R2, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/fl24-weak.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "fl24-weak unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 22 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 22"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 26 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 26"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
