@@ -360,7 +360,8 @@ fi
 #   H2. proof.ts and autonomy/loki cmd_proof: drop the key arm: the receipt key target fails (Unknown subcommand).
 #   H3. autonomy/loki cmd_stop: drop the --graceful arm: the pause and cancel targets fail (Unknown option).
 #   H4. route.sh _route_classify: drop the bare-number arm: the `loki start 123` example is not an issue.
-#   H5. autonomy/loki start help: list --isolation again: the flag has no probe and is refused.
+#   H5. autonomy/loki start help: list --sandbox under Options: the flag has no probe and is refused.
+#   H7. route.sh: drop the --isolation worktree arm: --isolation worktree is refused again (exit 2).
 #   H6. bin/loki: drop the R_ENGINE=answer arm: start --answer reaches no loki answer (nothing is BLOCKED is not printed).
 HT="$T/help-true"; mkdir -p "$HT/out"
 (cd "$HT" && git init -q repo && cd repo && git config user.name t && git config user.email t@example.com && git commit -q --allow-empty -m init && printf '# PRD\n\nAdd a hello function.\n' > prd.md)
@@ -420,6 +421,8 @@ ht_flag() { # FLAG PLACEHOLDER
         --label|--limit|--parallel) ht_probe "$1" '"$L" start owner/repo --label bug --limit 3 --parallel 2 --explain-route' "(owner/repo)" ;;
         --answer) ht_probe "$1" '"$L" start --answer "use Postgres" --explain-route' "engine:   answer" ;;
         --resume) ht_probe "$1" '"$L" start --resume --explain-route' "engine10" ;;
+        --isolation) ht_probe "$1" "\"\$L\" start --isolation worktree $G --explain-route" "engine10" ;; # ISOLATION (#232): handed to engine10, which runs it in its own worktree
+        --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
         --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
@@ -456,6 +459,9 @@ ht_o="$(ht "$HT/repo" '"$L" start 5 --no-pr')"
 [[ "$ht_o" == *"no github.com origin"*$'\nrc=2' ]] && ok "start 5 is issue #5 of this checkout, refused with the fix when there is no GitHub origin" || bad "start 5 with no origin: $ht_o"
 ht_o="$(ht "$HT/repo" "\"\$L\" start $G --no-pr --parallel 2")"
 [[ "$ht_o" == *"run several issues at once"*$'\nrc=2' ]] && ok "--parallel K without --label or several refs is refused with the right form" || bad "--parallel on one goal: $ht_o"
+ht_o="$(ht "$HT/repo" "\"\$L\" start --isolation docker $G --no-pr")"; ht_o2="$(ht "$HT/repo" "\"\$L\" start --attempts 2 -w $G --no-pr")" # ISOLATION (#232): only worktree isolation runs
+[[ "$ht_o" == *"isolates a run in its own git worktree (--isolation worktree), not in docker"*$'\nrc=2' ]] && [[ "$ht_o2" == *"--attempts already runs each attempt in its own git worktree"*$'\nrc=2' ]] \
+    && ok "--isolation docker and --attempts with -w are refused (exit 2) with what to use instead" || bad "isolation refusals: $ht_o / $ht_o2"
 mkdir -p "$HT/repo/.loki/runs/e10-20260101T000000Z-help"; printf '{"type":"run.started","data":{}}\n' > "$HT/repo/.loki/runs/e10-20260101T000000Z-help/events.jsonl"
 ht_o="$(ht "$HT/repo" '"$L" stop --graceful')"
 grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>/dev/null && [[ "$ht_o" == *$'\nrc=0' ]] && ok "stop --graceful writes the stage-boundary cancel request for the active Loki 10 run" || bad "stop --graceful: $ht_o / $(cat "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>&1)"

@@ -18,6 +18,7 @@ export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; /
 import { stageCapability, workerStages } from "./worker.ts"; import { withholdGithubTokens } from "../runner/github_token.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { EventLog, conflictReasonOf, fold, partialCost, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { stageShareText } from "../util/cost_breakdown.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
+import { REPO_ROOT } from "../util/paths.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { budgetNext, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
@@ -377,9 +378,64 @@ export function runRoad(task: string, o: { isIssue: boolean; spec: boolean; seal
 }
 export { partialCost }; // E-69: defined in events.ts, next to fold(); re-exported so existing callers/tests keep importing it from here
 /** The end-of-run summary cost inputs, read with the run's .loki root so child sessions join. */
+/** ISOLATION (#232): where a run works. "none" works in this checkout, as every run did before; "worktree" runs the whole run in a run-owned git worktree,
+ *  so the user's checkout, branch and files are never touched and two runs on one repository each get their own branch. The flag (`--isolation worktree`,
+ *  `--worktree`/`-w` through route.sh) wins over the setting LOKI_ISOLATION; ISOLATION_DEFAULT is the one place the default lives. */
+export const ISOLATION_DEFAULT: "none" | "worktree" = "none";
+export const ISOLATION_ENV = "LOKI_ISOLATION", ISOLATED_ENV = "LOKI_ISOLATED_WORKTREE"; // ISOLATED_ENV: set on the child, which is already the isolated run
+export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = process.env): { mode: "none" | "worktree" } | { error: string } {
+  if ((env[ISOLATED_ENV] ?? "") !== "" || (env.LOKI_UNIT_ID ?? "") !== "") return { mode: "none" }; // the isolated child, and a unit run (already in its own worktree), never nest
+  const raw = flag ?? (env[ISOLATION_ENV] ?? "").trim(), v = raw.toLowerCase(), from = flag !== null ? "--isolation" : ISOLATION_ENV;
+  if (v === "") return { mode: ISOLATION_DEFAULT };
+  if (/^(none|off|0|false|no)$/.test(v)) return { mode: "none" };
+  if (/^(worktree|wt|on|1|true|yes)$/.test(v)) return { mode: "worktree" };
+  if (/^(docker|sandbox)$/.test(v)) return { error: `${from} ${raw}: the Loki 10 engine has no docker isolation; use --isolation worktree (its own git worktree and branch), or pass --engine legacy for a docker sandbox` };
+  return { error: `${from} must be none or worktree, got '${raw}'` }; // fail closed: never a weaker isolation than asked for
+}
+/** The durable parent of this repository's isolated worktrees (~/.loki/worktrees/<name>-<hash>): a temp dir would be wiped by a reboot while a kept worktree waits. */
+export const isolationRoot = (repoDir: string): string => { let real = repoDir; try { real = realpathSync(repoDir); } catch { /* keep the path as given */ } return join(homedir(), ".loki", "worktrees", `${real.split(sep).pop() || "repo"}-${createHash("sha256").update(real).digest("hex").slice(0, 8)}`); };
+/** ISOLATION: runs this start as a child engine10 in a new worktree of HEAD (autonomy/lib/worktree_prep.py: the deps a checkout ignores are copied, never
+ *  linked, so nothing the run installs lands in the user's tree), then removes the worktree when the run published (exit 0 and a pull request opened), was
+ *  already satisfied or never started, and keeps it, named, otherwise. The parent claims no folder lock and writes nothing into the user's checkout or .loki:
+ *  the child takes the worktree's own lock, so a second isolated run on the same repository starts beside the first. null: isolation does not apply. */
+export async function runIsolated(o: { repoDir: string; args: string[]; task: string; label: string | null; spec: boolean; sealPatch: boolean; json: boolean }): Promise<number | null> {
+  const say = (s: string): void => { (o.json ? process.stderr : process.stdout).write(`${s}\n`); };
+  const refuse = (why: string): number => { process.stderr.write(`loki: --isolation worktree ${why}. Nothing was run.\n`); noteRefusal("unsupported_flag"); return 2; };
+  if (o.spec) return refuse("cannot take --spec yet (the spec file lives in this checkout); drop one of them");
+  if (o.sealPatch) return refuse("cannot take --seal-existing (the change already exists in this checkout); drop one of them");
+  if (process.env.LOKI_BASE_CURRENT === "1") return refuse("cannot take --base-current (the run's branch is new, never your branch); drop one of them");
+  const ir = await import("../commands/issues_run.ts");
+  if (o.label !== null || ir.manyIssueRefs(o.task, o.label) !== null) return null; // several issues: each already runs in its own worktree (startMany)
+  let head: string; try { head = safeGit(o.repoDir, ["rev-parse", "--verify", "HEAD^{commit}"]).trim(); } catch { return refuse("needs a commit to start from, and this repository has none; commit once, or drop the flag"); }
+  const root = isolationRoot(o.repoDir), name = `iso-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`, wt = join(root, name);
+  mkdirSync(root, { recursive: true });
+  const prep = spawnSync("python3", ["-I", join(REPO_ROOT, "autonomy", "lib", "worktree_prep.py"), o.repoDir, wt, `loki/${name}`, "--base", head], { cwd: o.repoDir, encoding: "utf8", env: process.env, timeout: 600_000 });
+  let made: { path?: string; deps?: string; left_out_changes?: number; error?: string } = {}; try { made = JSON.parse(String(prep.stdout).trim().split("\n").pop() ?? "{}") as typeof made; } catch { /* reported below */ }
+  if (prep.status !== 0 || made.path !== wt) { process.stderr.write(`loki: could not create the run's worktree: ${made.error ?? (String(prep.stderr).trim().split("\n").pop() || `worktree_prep exit ${prep.status}`)}. Nothing was run.\n`); noteRefusal("other"); return 2; }
+  if (String(prep.stderr).trim()) process.stderr.write(`${String(prep.stderr).trim()}\n`); // worktree_prep's own note on a dependency dir it did not copy
+  process.stderr.write(`loki: isolated run: working in its own worktree ${wt} (from ${head.slice(0, 7)}); your checkout and branch are not touched (loki status runs from that folder)\n`);
+  if ((made.left_out_changes ?? 0) > 0) process.stderr.write(`loki: ${made.left_out_changes} uncommitted or untracked change${made.left_out_changes === 1 ? "" : "s"} in your checkout stay there and are not part of this run\n`);
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, "engine10", ...o.args], { cwd: wt, stdio: "inherit", env: envWithPwd({ ...process.env, [ISOLATION_ENV]: "none", [ISOLATED_ENV]: wt, LOKI_KEEP_RUN_BRANCH: "1", LOKI_DIR: join(wt, ".loki") }, wt) }); // LOKI_KEEP_RUN_BRANCH: a kept worktree stays on the run's branch, its work in view
+  const fwd = (sig: NodeJS.Signals) => (): void => { try { child.kill(sig); } catch { /* gone */ } };
+  process.on("SIGTERM", fwd("SIGTERM")); process.on("SIGHUP", fwd("SIGHUP")); process.on("SIGINT", () => { if (!process.stdin.isTTY) fwd("SIGINT")(); }); // on a terminal Ctrl-C reaches the child itself
+  const rc = await new Promise<number>((done) => { child.on("error", () => done(1)); child.on("exit", (c, s) => done(c ?? (s === "SIGTERM" ? 143 : 1))); });
+  const runsDir = join(wt, ".loki", "runs"), ids = existsSync(runsDir) ? readdirSync(runsDir).filter((r) => /^e10-[A-Za-z0-9-]+$/.test(r)).sort() : [];
+  const evs = ids.map((id) => readEvents(join(wt, eventsRelPath(id))));
+  const published = rc === 0 && evs.some((ev) => ev.some((e) => e.type === "pr.opened" && typeof e.data.url === "string" && e.data.url !== ""));
+  const satisfied = rc === 0 && evs.length > 0 && evs.every((ev) => ev.findLast((e) => e.type === "run.completed")?.data.verdict === "ALREADY_SATISFIED");
+  const runId = ids[ids.length - 1], branch = runId ? `loki/${runId}` : `loki/${name}`;
+  if (published || satisfied || ids.length === 0) { // nothing left only here: the pull request holds the work, or there was none
+    for (const id of ids) ir.keepReceipt(wt, id, root, (s) => process.stderr.write(s));
+    ir.makeWorktrees(o.repoDir, { root }).remove(name, wt, root); // a live deep verify keeps it until it ends (the reaper copies its addendum, then removes it)
+    say(ids.length === 0 ? `Worktree: removed ${wt} (the run did not start)` : `Worktree: removed after ${published ? "the pull request opened" : "an already-satisfied run"}; receipt kept at ${join(root, "receipts", runId!, "receipt.json")}`);
+  } else say(`Worktree: kept at ${wt} (branch ${branch}); look at the work there, then remove it with: git worktree remove --force ${wt}`);
+  return rc;
+}
 export const runSummaryCost = (events: EventEnvelope[], tampered: boolean, repoDir: string): ReturnType<typeof summaryCost> => summaryCost(events, tampered, join(repoDir, ".loki"));
 export async function main(args: string[]): Promise<number> { // `loki "<task>"` (cli.ts routes every run here): P0 of one run, ending in the 5-line summary
   const words: string[] = [], many: { limit?: number; parallel?: number } = {};
+  let isoFlag: string | null = null; const isoDrop = new Set<number>(); // ISOLATION: the flag's value and the argv indexes the isolated child does not get
   let eoo = false, resume = false, fresh = false, quiet = false, label: string | null = null, specFile: string | null = null, maxCost: string | null = null, noPr = false, sealPatch: string | null = null, deep = false, json = false, verbose = false, provider = process.env.LOKI_PROVIDER || "claude", providerNamed = Boolean(process.env.LOKI_PROVIDER);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -397,6 +453,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a.startsWith("--spec=")) specFile = a.slice(7);
     else if (a === "--resume") resume = true;
     else if (a === "--fresh") fresh = true; // SB-12: skip the interrupted-run offer
+    else if (!eoo && /^--isolation(=|$)/.test(a)) { const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --isolation needs a value: none or worktree\n"); noteRefusal("unsupported_flag"); return 2; } isoFlag = v; isoDrop.add(i); if (!a.includes("=")) isoDrop.add(++i); } // ISOLATION (#232): the run's own worktree
     else if (a === "--base-current") process.env.LOKI_BASE_CURRENT = "1"; // PR-BASE (1 of 2): build on the current branch; the pull request then targets that branch (util/base_guard.ts prBasePlan)
     else if (a === "--label") { const v = args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --label needs a value\n"); noteRefusal("unsupported_flag"); return 2; } label = v; i++; } // MANY: `loki start owner/repo --label L` runs every open issue carrying the label
     else if (a.startsWith("--label=")) label = a.slice(8);
@@ -412,7 +469,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       process.env[ROLE_FLAG_ENV.get(name)!] = v;
     }
     else if (a === "--" && !eoo) eoo = true; // TEN-STABILITY-37: `--` ends options, the rest is task text
-    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`engine10: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--base-current] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
+    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`engine10: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--base-current] [--isolation none|worktree] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
     else words.push(a);
   }
   let task = words.join(" ").trim(); if (resume) return (await import("../util/run_outputs.ts")).resumeFlag(words[0], noPr);
@@ -462,6 +519,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     const rp = resolveRunProvider(undefined, process.env, repoDir);
     if (rp.refusal) { process.stderr.write(rp.refusal); noteRefusal("no_provider"); return 2; }
     if (rp.source === "saved") { provider = rp.provider; providerNamed = true; process.env.LOKI_PROVIDER = rp.provider; }
+  }
+  { // ISOLATION (#232): after the provider is settled (the child inherits it) and before the many-issue split, the folder lock and any run state
+    const iso = isolationMode(isoFlag, process.env);
+    if ("error" in iso) { process.stderr.write(`loki: ${iso.error}\n`); noteRefusal("unsupported_flag"); return 2; }
+    if (iso.mode === "worktree") { const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), task, label, spec: spec !== null, sealPatch: sealPatch !== null, json }); if (r !== null) return r; }
   }
   { // BARE-SESSION F10: what the environment alone decides, before any child run, issue fetch, preflight read or epic split: the unknown-value warning, the scope (full
     // with its reason, never a refusal) and, for an explicit bare still in scope, a conflicting switch (exit 2). The model and the road are decided after the road below.

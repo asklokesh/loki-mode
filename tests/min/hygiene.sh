@@ -395,7 +395,7 @@ done <<EOF
 $skill_flags
 EOF
 [ "$n_fl" -ge 4 ] || fl_bad="$fl_bad [only $n_fl accepted flags found in the table]"
-for f in "--model x/y" "--parallel" "--isolation worktree"; do
+for f in "--model x/y" "--parallel" "--isolation docker"; do # --isolation worktree runs (ISOLATION #232); docker stays refused
     grep -q -e "${f%% *}" SKILL.md || fl_bad="$fl_bad [${f%% *} not named as refused]"
     # shellcheck disable=SC2086
     r="$(skill_route "add a hello function" $f)"; [ "${r%% *}" = "8" ] || fl_bad="$fl_bad [$f not refused: $r]"

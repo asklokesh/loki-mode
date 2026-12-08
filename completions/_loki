@@ -310,7 +310,8 @@ function _loki_start {
         '--limit[With --label: at most N issues]:count:' \
         '--answer[Answer a BLOCKED run]:answer text:' \
         '--brief[Zero-config brief mode]:brief text:' \
-        '--worktree[Git worktree isolation]' \
+        '--worktree[Short for --isolation worktree]' \
+        '--isolation[Run in its own git worktree and branch]:level:(none worktree)' \
         '--pr[Worktree plus auto-create PR]' \
         '--ship[Worktree plus PR plus auto-merge]' \
         '--detach[Run in the background]' \

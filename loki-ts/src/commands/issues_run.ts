@@ -722,8 +722,8 @@ function perRun(est: EstimateResult): { usd: [number, number]; tilde: string; la
   return est.prior ? { usd: est.prior.usd, tilde: "~", label: " (rough prior)" } : null;
 }
 
-/** An engine10 run in a worktree writes its receipt under <wt>/.loki/runs/<id>; copy it out before the worktree is removed. */
-function keepReceipt(wt: string, runId: string, runDir: string, err: (s: string) => void): void {
+/** An engine10 run in a worktree writes its receipt under <wt>/.loki/runs/<id>; copy it out before the worktree is removed (also an isolated run, engine10/supervisor.ts runIsolated). */
+export function keepReceipt(wt: string, runId: string, runDir: string, err: (s: string) => void): void {
   const src = join(wt, ".loki", "runs", runId);
   if (!/^[A-Za-z0-9_.-]+$/.test(runId) || !existsSync(src)) return;
   try {
@@ -787,8 +787,9 @@ const deepPids = (wt: string): number[] => { try { return readdirSync(join(wt, "
 export const REAPER_SH = 'repo="$1"; wt="$2"; br="$3"; keep="$4"; root="$5"; shift 5; for pid in "$@"; do while kill -0 "$pid" 2>/dev/null; do sleep 2; done; done; ' +
   'if [ -n "$keep" ] && [ -d "$wt/.loki/runs" ]; then for r in "$wt"/.loki/runs/*/; do [ -d "$r" ] || continue; id="$(basename "$r")"; mkdir -p "$keep/receipts/$id" && cp -R "$r". "$keep/receipts/$id/"; done; fi; ' +
   'git -C "$repo" worktree remove --force "$wt" 2>/dev/null || { case "$wt" in "$root"/*) rm -rf -- "$wt"; git -C "$repo" worktree prune;; esac; }; git -C "$repo" branch -D "$br" >/dev/null 2>&1; rmdir "$root" 2>/dev/null; exit 0';
-export function makeWorktrees(repoDir: string): IssuesRunDeps["worktree"] {
-  let root: string | null = null;
+/** `root`: a durable parent for the worktrees (an isolated run keeps its worktree there when it fails); by default a new temp dir on the first create. */
+export function makeWorktrees(repoDir: string, o: { root?: string } = {}): IssuesRunDeps["worktree"] {
+  let root: string | null = o.root ?? null;
   const removeNow = (name: string, p: string): void => {
     try {
       safeGit(repoDir, ["worktree", "remove", "--force", p]);

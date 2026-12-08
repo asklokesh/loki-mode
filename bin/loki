@@ -709,6 +709,19 @@ _loki_start_needs_bash() {
     return 1
 }
 _loki_attempts_refuse() {
+    local _a _iso=0
+    for _a in "$@"; do
+        case "$_a" in
+            --worktree|-w|--isolation=worktree|--isolation=wt) _iso=2 ;;
+            --isolation) _iso=1 ;;
+            worktree|wt) [ "$_iso" = "1" ] && _iso=2 ;;
+            *) [ "$_iso" = "1" ] && _iso=0 ;;
+        esac
+        if [ "$_iso" = "2" ]; then
+            echo "loki: --attempts already runs each attempt in its own git worktree; drop --isolation worktree (or -w)." >&2
+            exit 2
+        fi
+    done
     if _loki_start_needs_bash "$@"; then
         echo "loki: 'loki start --attempts' runs only the Loki 10 engine; an option or provider in this command (for example --parallel, --github, --sandbox, --issue, or --detach) was only honored by the removed legacy loop. Remove it, or use a task string, an issue ref or a PRD path." >&2
         exit 2

@@ -45,7 +45,7 @@ Flags the engine accepts on this path:
 | `--max-time DUR` | Outer time limit, seconds or `90m` / `2h` |
 | `--provider opencode` | Use opencode instead of Claude Code |
 
-The engine refuses `--model`, `--parallel` and `--isolation` with exit 2. Use only the flags above unless the user names another one; check it with `loki route start` first.
+The engine refuses `--model`, `--parallel` and `--isolation docker` with exit 2 (`--isolation worktree` runs the whole run in its own git worktree, leaving the user's checkout untouched). Use only the flags above unless the user names another one; check it with `loki route start` first.
 
 **MCP alternative.** When the loki-mode MCP server is connected, `loki_v10_run(ref, repo_path)` starts the same engine in the background (it runs `loki <ref>` in `repo_path`, which must be inside the server's project root) and returns `run_id`, `pid` and `log_path` without blocking. `ref` is task text or an issue ref (`owner/repo#N` or an issue URL); a PRD file is not accepted there, so start a PRD with `loki start --detach ./prd.md`.
 
