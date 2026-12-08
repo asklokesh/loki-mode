@@ -1,14 +1,14 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
 import { effectiveVerdict, type RunRow } from "../api";
 
-export type View = "needs" | "running" | "delivered" | "all" | "spend" | "setup";
+export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup";
 export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, string]> = {
   needs: ["Needs you", "Decisions waiting on you"],
   running: ["Running", "Work in progress"],
   delivered: ["Delivered", "Finished, stopped or handed back"],
   all: ["All work", "Every run Loki has recorded"],
 };
-export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", spend: "Spend", setup: "Settings" };
+export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
@@ -66,6 +66,15 @@ export function bucket(r: RunRow, blocked: ReadonlySet<string>, seen: ReadonlySe
 
 export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
   typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : typeof r.partial_usd === "number" && r.partial_usd > 0 ? `$${r.partial_usd.toFixed(2)}+` : "unpriced";
+
+/** A cause group's cost in words: the sum with how many runs had a measured price, or "not measured". Never $0 for an unpriced group. */
+export function causeCost(g: { count: number; cost: { usd: number | null; priced: number } }): string {
+  if (g.cost.usd === null) return "not measured";
+  const left = g.count - g.cost.priced;
+  return `$${g.cost.usd.toFixed(2)} over ${g.cost.priced} priced run${g.cost.priced === 1 ? "" : "s"}${left > 0 ? ` (${left} not measured)` : ""}`;
+}
+/** How often, in words: "3 runs on 2 tasks". */
+export const causeHowOften = (g: { count: number; tasks: number }): string => `${g.count} run${g.count === 1 ? "" : "s"} on ${g.tasks} task${g.tasks === 1 ? "" : "s"}`;
 
 export const ago = (iso: string | null | undefined, now = Date.now()): string => {
   if (!iso) return "";

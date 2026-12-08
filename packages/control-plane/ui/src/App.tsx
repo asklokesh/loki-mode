@@ -5,6 +5,7 @@ import { WorkList } from "./components/WorkList";
 import { WorkDetail } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { Spend } from "./components/Spend";
+import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
 import { repoList, startableRepos, useData, usePrState, useSeen, useTheme } from "./lib/data";
 import { bucket, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
@@ -47,12 +48,13 @@ export function App() {
   const rows = bucketed.filter((x) => listView === "all" || x.b === listView).map((x) => x.r);
   const sel = route.run ? `${route.run.source}/${route.run.run}` : null;
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
-  const isPage = view === "spend" || view === "setup";
+  const isPage = view === "spend" || view === "setup" || view === "causes";
   const [title, sub] = VIEWS[listView];
 
   let main;
   if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
+  else if (view === "causes") main = <div className="body"><Causes repo={repo} tick={d.tick} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
   else main = (
     <div className="body" id="body">

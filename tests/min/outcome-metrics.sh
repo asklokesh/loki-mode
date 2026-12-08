@@ -575,4 +575,19 @@ grep -qF 'const thin = thinRoute(ctx.provider, prior.intake?.source, issueAccept
 [ "$(rm9j '.store|@json')" = '[1,"issue: author + proof writer","run-9"]' ] && ok "RM9: pipeline and run survive the history store; a non-string pipeline drops the row" || bad "RM9 store round trip: $RM9"
 # RM9 end
 
+# loki improve TRIAGE: the causes view. The driver (tests/min/fixtures/improve/causes.ts) writes 21 run folders worked out by hand (8 cause
+# groups, 6 skipped runs, one corrupt events file, one corrupt receipt) and holds B1 to B8: groups, counts, distinct tasks, cost with its priced
+# count and rank (B1), "not measured" for an unpriced group (B2), fix place, subjects and the many-tasks note (B3), skipped runs in no group and
+# the unknown groups last (B4), `loki improve --json` equal to GET /v1/improve/causes?repo= over the same runs ingested into an in-memory
+# control plane (B5), broken input and the plain text (B6), and a route that never opens the path an event names (B8). B7 (the view) is in
+# control-ui.sh. Planted defects this driver must catch: (2) add a null cost as 0: B2 fails. (3) count cancelled runs: B4
+# fails. (5) merge unknown into model: B1 and B4 fail. (9) read the receipt at the event's path: B8 fails. (1) rank by cost first: B1 fails.
+# (4) the first group's fix place on every group: B3 fails. (6) ignore ?repo=: B5 fails. (8) count tasks by run id: B1 fails. (10) set the
+# note on repeats of one task: B3 fails.
+res="$(bun "$ROOT/tests/min/fixtures/improve/causes.ts" "$T/improve-causes" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "improve ${l#PASS }" ;; FAIL\ *) bad "improve ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "improve causes driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 finish
