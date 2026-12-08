@@ -16,6 +16,8 @@
 #   returns the success line (C6).
 #   5. server/routes/service.ts: drop the not-supervised (409) check, the "each guard refuses in order" leg must fail.
 #   6. server/routes/service.ts: drop originOk and the same-host rule, the same leg must fail.
+#   loki improve B7 (run 2026-12-07): components/Causes.tsx renders Details open by default, the "causes view (B7): the plain sentence comes
+#   first, Details are closed" leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
