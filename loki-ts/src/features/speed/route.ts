@@ -19,7 +19,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { decompose, parseItems, parseMilestones, type Dag } from "../decompose.ts";
 import { buildRepoMap, type RepoMap } from "../../engine10/repomap.ts";
 import { selectRelevantFiles } from "../../engine10/relevant_files.ts";
-import type { BacklogLauncher, MilestoneRunner, SealDeps } from "./run_group.ts";
+import type { BacklogLauncher, SealDeps } from "./run_group.ts";
 
 /** Set on each milestone child run (k/N) of a milestone PRD run locally (run_group.ts runMilestonesLocal): it never re-decomposes. */
 export const MILESTONE_ENV = "LOKI_MILESTONE";
@@ -51,10 +51,6 @@ export interface RouteDeps {
   provider?: string;
   /** #751: the run seals a patch it did not write (--seal-existing). Such a run is never split: group units start implement sessions that write new code. */
   sealExisting?: boolean;
-  /** Test seam for a milestone PRD with no github.com origin: replaces the child `loki start` launcher of each milestone run. */
-  milestoneRun?: MilestoneRunner;
-  /** Where the milestone summary goes (default stdout). */
-  stdout?: (s: string) => void;
 }
 export interface RouteResult { code: number | null; task: string }
 
@@ -127,7 +123,7 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
     if (await lacksOrigin()) { // #676: no origin for group units, so each milestone is its own local run, in order, on top of the one before
       say(`loki: no github.com origin; running the ${missions.length} milestones one by one as local runs in this folder\n`);
       try {
-        return { code: await (await import("./run_group.ts")).runMilestonesLocal(missions, { repoDir, env, provider: cap.provider, spec, specPath, say, ...(deps.stdout ? { out: deps.stdout } : {}), ...(deps.milestoneRun ? { run: deps.milestoneRun } : {}) }), task: spec };
+        return { code: await (await import("./run_group.ts")).runMilestonesLocal(missions, { repoDir, env, provider: cap.provider, spec, specPath, say }), task: spec };
       } catch (e) {
         return { code: await groupFailed(e), task: spec };
       }
