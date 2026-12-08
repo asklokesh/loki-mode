@@ -189,6 +189,21 @@ console.log(`engine=${e.settings?.disableAllHooks} legacy=${l.settings?.disableA
     && ok "#655 hooks: an engine10 SDK session carries disableAllHooks, a session outside engine10 does not, the CLI invoker loads the user source only, both tool-less project-source calls pass the key" \
     || bad "#655 hooks gave: $HK"
 
+# --- BARE-SESSION D9 pins (written on the unmodified d4de2714f tree): the full session's static prefix and SDK options stay exactly as they are. ---------
+# engine10StaticPrefix for a full session is no tool list and the preset with dynamic sections excluded (LOKI_E10_STABLE_PREFIX=0 keeps them); the lean
+# profile is the six tools under LEAN_PREFIX; buildSdkLoopOptions for a full implement session sets no tools and no system prompt.
+P0="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_STAGE -u LOKI_E10_FULL_SESSION -u LOKI_E10_PREFIX -u LOKI_E10_STABLE_PREFIX -u LOKI_ROUTER -u LOKI_E10_BARE_SESSION -u CLAUDE_CONFIG_DIR HOME="$T/p0-home" bun --no-env-file --config=/dev/null -e '
+import { engine10StaticPrefix, buildSdkLoopOptions } from "./src/runner/providers.ts";
+import { LEAN_PREFIX } from "./src/features/lean_prefix.ts";
+const j = JSON.stringify, full = engine10StaticPrefix({ LOKI_E10_FULL_SESSION: "1" }), fullOff = engine10StaticPrefix({ LOKI_E10_FULL_SESSION: "1", LOKI_E10_STABLE_PREFIX: "0" }), lean = engine10StaticPrefix({ LOKI_E10_PREFIX: "lean" });
+process.env.LOKI_E10_STAGE = "implement"; process.env.LOKI_E10_FULL_SESSION = "1"; process.env.LOKI_E10_PREFIX = "off";
+const o = buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: "/nonexistent" });
+console.log([j(full), j(fullOff), j(lean.tools), lean.systemPrompt === LEAN_PREFIX, lean.excludeDynamic, "tools" in o, "systemPrompt" in o, o.excludeDynamic, o.noAppend, o.strictMcpConfig, "mcpServers" in o].join(" "));
+' 2>&1)"
+[ "$P0" = '{"tools":[],"excludeDynamic":true} {"tools":[],"excludeDynamic":false} ["Bash","Read","Edit","Write","Glob","Grep"] true false false false true true true false' ] \
+    && ok "BARE-SESSION D9 prefix pin: a full session keeps no tool list and the preset with dynamic sections excluded (opt-out keeps them), the lean profile keeps six tools and LEAN_PREFIX, and a full implement session's SDK options set no tools and no system prompt" \
+    || bad "BARE-SESSION D9 prefix pin gave: $P0"
+
 # --- #665 repository settings: an engine10 SDK session loads no Claude Code settings source and carries the repository's instruction files as text ------
 # The repository's settings.json (an env block, a helper command) never reaches the options; CLAUDE.md and .claude/rules/*.md ride at the front of a fresh
 # session's first prompt, in name order, each in its own fenced block that the file's own text cannot close; a symlinked instruction file is not read.

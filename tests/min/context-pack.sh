@@ -832,8 +832,17 @@ const same = Object.keys(g.briefs).map((f) => g.briefs[f]() === readFileSync(dir
 const r = (o) => cx.thinRoute("claude", o.source ?? "issue", 2, o.plan ?? null, o.model ?? "sonnet", o.env ?? {});
 console.log([...same, "off:" + r({ env: { LOKI_E10_THIN_WRAP: "0" } }), "text:" + r({ source: "text", env: { LOKI_E10_WORK_ROAD: "1" } }), "haiku:" + r({ model: "haiku" }), "plan:" + r({ plan: "1. add multiply beside add in calc.ts" }), "on:" + r({})].join(" "));
 ' 2>&1)"
-[ "$TB3" = "same same same off:false text:false haiku:false plan:false on:true" ] \
-    && ok "THIN-BRIEF unit 3: the issue, text-task and planned issue briefs buildImplementBrief gives are the 11.185.0 text byte for byte, and the route sends them (not the thin brief) with LOKI_E10_THIN_WRAP=0, for a text task, a Haiku run and a run with a plan" || bad "THIN-BRIEF unit 3 gave: $TB3"
+[ "$TB3" = "same same same same same off:false text:false haiku:false plan:false on:true" ] \
+    && ok "THIN-BRIEF unit 3: the issue, text-task and planned issue briefs buildImplementBrief gives are the 11.185.0 text byte for byte, the thin brief with and without a contract is the d4de2714f text byte for byte, and the route sends the full brief (not the thin one) with LOKI_E10_THIN_WRAP=0, for a text task, a Haiku run and a run with a plan" || bad "THIN-BRIEF unit 3 gave: $TB3"
+# BARE-SPLIT base bytes (BARE-SESSION D9): the bare brief is built from sentences split out of these constants; every one must keep the bytes it had on
+# d4de2714f (sha256 prefixes taken there). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
+BS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const cx = await import("./src/e10ext/context.ts"), pf = await import("./src/features/issue_preflight.ts"), { createHash } = await import("node:crypto");
+const h = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+console.log([cx.THIN_AUTHOR_TESTS_LINE, cx.CONTRACT_LEAD, cx.ISSUE_RULE_LINE, cx.FIXED_RULES, cx.LEGACY_FIXED_RULES, pf.PREFLIGHT_RULES, pf.preflightRules({ LOKI_PREFLIGHT_NARROW: "1" }), cx.fixedRules({}, true), cx.fixedRules({}, "text"), cx.fixedRules({ LOKI_E10_PINNED_TEST_UPDATE: "0" }, true)].map(h).join(" "));
+' 2>&1)"
+[ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 6590dab4269c9b6d 7a8de875e4874692 95639fdc51dcb8b0 d9e57915a22e7f0e 8b6f24392370d5a0 29ac395d9416a788 492391873c8935b7" ] \
+    && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both fixed-rules texts, both preflight rules texts and the issue and text-task rules keep their d4de2714f bytes" || bad "BARE-SPLIT base bytes gave: $BS"
 
 prep_changeset() { # a public package that keeps changesets (the fixture's own manifest is private)
     mkdir -p "$1/.changeset"

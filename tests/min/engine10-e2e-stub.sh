@@ -3132,6 +3132,29 @@ grep -q '^EXIT 0$' <<< "$out" || { bad "no-default-budget unit script crashed or
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
+# BARE-SESSION D9 env pin (written on the unmodified d4de2714f tree): the env childEnv gives a full implement session of an issue run (stage implement, a
+# scratch sessionEnv, claude, LOKI_RETRY_WATCHDOG=0), every LOKI_, BASH_ and CLAUDE_ key and value, with no limit and with a 900 s limit. A new key in
+# every mode, or a changed value, fails it. Plant: worker_proc.ts clampBashTimeoutEnv: default BASH_MAX_TIMEOUT_MS 700000 (red).
+cat > "$T/bareenv.ts" <<'TS'
+const root = process.argv[2]!;
+for (const k of Object.keys(process.env)) if (/^(LOKI_|BASH_|CLAUDE_)/.test(k)) delete process.env[k];
+process.env.LOKI_RETRY_WATCHDOG = "0";
+const se = await import(root + "/loki-ts/src/engine10/session.ts");
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const opts = (o: Record<string, unknown> = {}) => ({ stage: "implement", brief: "b", tier: "development", iterationId: "e10-x-impl", limitS: Infinity, signal: new AbortController().signal, sessionEnv: { LOKI_SCRATCH: "/nonexistent/loki-scratch" }, ...o }) as never;
+const cfg = { provider: "claude" } as never;
+const pick = (e: NodeJS.ProcessEnv): string => JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => /^(LOKI_|BASH_|CLAUDE_)/.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))));
+const FULL_NOLIMIT = '{"BASH_DEFAULT_TIMEOUT_MS":"120000","BASH_MAX_TIMEOUT_MS":"600000","CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1","LOKI_E10_BRIEF":"b","LOKI_E10_DISALLOWED_TOOLS":"Bash(git stash:*)","LOKI_E10_FULL_SESSION":"1","LOKI_E10_MODEL_DEFAULT":"1","LOKI_E10_PREFIX":"off","LOKI_E10_PROVIDER":"claude","LOKI_E10_STAGE":"implement","LOKI_E10_TIER":"development","LOKI_HOST_GUARD":"1","LOKI_ITERATION":"e10-x-impl","LOKI_RETRY_WATCHDOG":"0","LOKI_SCRATCH":"/nonexistent/loki-scratch","LOKI_SDK_LOOP":"1"}';
+const FULL_900 = '{"BASH_DEFAULT_TIMEOUT_MS":"120000","BASH_MAX_TIMEOUT_MS":"600000","CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1","LOKI_E10_BRIEF":"b","LOKI_E10_DISALLOWED_TOOLS":"Bash(git stash:*)","LOKI_E10_FULL_SESSION":"1","LOKI_E10_MAX_TURNS":"300","LOKI_E10_MODEL_DEFAULT":"1","LOKI_E10_PREFIX":"off","LOKI_E10_PROVIDER":"claude","LOKI_E10_STAGE":"implement","LOKI_E10_TIER":"development","LOKI_HOST_GUARD":"1","LOKI_ITERATION":"e10-x-impl","LOKI_RETRY_WATCHDOG":"0","LOKI_SCRATCH":"/nonexistent/loki-scratch","LOKI_SDK_LOOP":"1"}';
+res("BARE-SESSION D9 env pin: a full implement session with no time limit gets exactly the d4de2714f env (full session, prefix off, Bash 120 s default and 600 s max, no turn cap, no stop rules, background tasks off, the git stash deny)", pick(se.childEnv(opts(), cfg)) === FULL_NOLIMIT);
+res("BARE-SESSION D9 env pin: with a 900 s limit the same env plus the derived 300-turn cap, Bash max still 600 s", pick(se.childEnv(opts({ limitS: 900 }), cfg)) === FULL_900);
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/bareenv.ts" "$ROOT" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || { bad "bare-session env unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 2 ] || bad "bare-session env unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 2"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
 # End to end, no limit set: the default run is VERIFIED with no cap anywhere (no LOKI_E10_CAP_S in the session, no derived turn cap, no time note, no cap.hit).
 NBTO=(${TO[@]+"${TO[@]}"}); TO=(${NBTO[@]+"${NBTO[@]}"}); run_engine done
 NBF="$(python3 -I - "$RUNDIR" "$STUBENV" <<'PY'
