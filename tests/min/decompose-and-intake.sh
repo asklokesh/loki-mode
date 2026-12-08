@@ -2141,12 +2141,12 @@ ms_run "$MS" "$T/ms-ok.log"
 MSR="$(ms_receipts "$MS")"; MSN="$(printf '%s\n' "$MSR" | grep -c . )"
 MS1="$(printf '%s\n' "$MSR" | sed -n 1p)"; MS2="$(printf '%s\n' "$MSR" | sed -n 2p)"
 read -r _ MS1V MS1B MS1H <<< "$MS1"; read -r _ MS2V MS2B MS2H <<< "$MS2"
-MSHEAD="$(git -C "$MS" rev-parse HEAD)"
+MSHEAD="$(git -C "$MS" rev-parse HEAD)"; MSP="$(cat "$T/ms-ok.log.prompt.implement"* 2>/dev/null)" # the implement prompts the stub saw
 if [ "$RC" = 0 ] && [ "$MSN" = 2 ] && [ "$MS1V" = VERIFIED ] && [ "$MS2V" = VERIFIED ] && [ "$MS1B" = "$MSBASE" ] && [ "$MS2B" = "$MS1H" ] && [ "$MSHEAD" = "$MS2H" ] \
     && grep -q 'export function milestone_1(' "$MS/calc.ts" && grep -q 'export function milestone_2(' "$MS/calc.ts" \
     && [ "$(git -C "$MS" symbolic-ref --short HEAD)" = main ] && grep -q '^PRD milestones: all 2 done and proven\.$' <<< "$OUT" \
     && grep -q '^  1\. Core: VERIFIED, receipt \.loki/runs/e10-.*/receipt\.json$' <<< "$OUT" && grep -q '^  2\. Extras: VERIFIED, receipt ' <<< "$OUT" \
-    && cat "$T/ms-ok.log.prompt.implement"* 2>/dev/null | grep -q '^Milestone 2 of 2: Extras' && cat "$T/ms-ok.log.prompt.implement"* 2>/dev/null | grep -q 'already built and committed in this folder.*1\. Core'; then
+    && grep -q '^Milestone 2 of 2: Extras' <<< "$MSP" && grep -q 'already built and committed in this folder.*1\. Core' <<< "$MSP"; then
     ok "#676 milestones, no remote: two runs in order, each VERIFIED with its own receipt, milestone 2 based on milestone 1's sealed head, both in the checkout on main, plain summary"
 else
     bad "#676 milestones, no remote: rc $RC, $MSN receipts, m1 '$MS1V' base ok $([ "$MS1B" = "$MSBASE" ] && echo y || echo n), m2 '$MS2V' on m1 $([ -n "$MS1H" ] && [ "$MS2B" = "$MS1H" ] && echo y || echo n), head ok $([ -n "$MS2H" ] && [ "$MSHEAD" = "$MS2H" ] && echo y || echo n)"; printf '%s\n' "$OUT" | grep -E 'milestone|Milestone|PRD|Outcome' | tail -12 | sed 's/^/    | /'
@@ -2161,10 +2161,9 @@ fi
 # Milestone 1 is not VERIFIED (it also breaks add(), so calc.test.ts fails): the run stops there, milestone 2 never starts, nothing is merged.
 MSF="$T/ms-stop"; make_repo "$MSF" 0; ms_prd "$MSF"; MSFBASE="$(git -C "$MSF" rev-parse HEAD)"
 ms_run "$MSF" "$T/ms-stop.log" E2E_STUB_MILESTONE_BREAK=1
-MSFR="$(ms_receipts "$MSF")"; read -r _ MSF1V _ <<< "$(printf '%s\n' "$MSFR" | sed -n 1p)"
+MSFR="$(ms_receipts "$MSF")"; MSFP="$(cat "$T/ms-stop.log.prompt.implement"* 2>/dev/null)"; read -r _ MSF1V _ <<< "$(printf '%s\n' "$MSFR" | sed -n 1p)"
 if [ "$RC" != 0 ] && [ "$(printf '%s\n' "$MSFR" | grep -c .)" = 1 ] && [ -n "$MSF1V" ] && [ "$MSF1V" != VERIFIED ] && [ "$(git -C "$MSF" rev-parse HEAD)" = "$MSFBASE" ] \
-    && ! grep -q 'export function milestone_1(' "$MSF/calc.ts" && cat "$T/ms-stop.log.prompt.implement"* 2>/dev/null | grep -q '^Milestone 1 of 2: Core' \
-    && ! cat "$T/ms-stop.log.prompt.implement"* 2>/dev/null | grep -q '^Milestone 2 of 2' \
+    && ! grep -q 'export function milestone_1(' "$MSF/calc.ts" && grep -q '^Milestone 1 of 2: Core' <<< "$MSFP" && ! grep -q '^Milestone 2 of 2' <<< "$MSFP" \
     && grep -q '^PRD milestones: 0 of 2 done and proven\.$' <<< "$OUT" && grep -q "^  1\. Core: $MSF1V, receipt " <<< "$OUT" && grep -q '^  2\. Extras: not started$' <<< "$OUT" \
     && grep -q '^Stopped at milestone 1; .*Rerun the same loki start to resume from milestone 1\.$' <<< "$OUT"; then
     ok "#676 milestones stop: milestone 1 $MSF1V (exit $RC) stops the run with its own receipt; milestone 2 never starts and nothing is merged"
