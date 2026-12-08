@@ -744,7 +744,7 @@ lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env 
 UNSET=(-u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE)
 new_repo "$T/repo-loop"
 run_engine L1 "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
-L1ID="$RID"; echo "    L1 $RID $(outcome)"
+echo "    L1 $RID $(outcome)"
 run_engine L2 "add a divide(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
 echo "    L2 $RID $(outcome)"
 [ ! -e "$HOME/.loki/improve" ] && ok "loop-default: two runs with no loop started write nothing under ~/.loki/improve" || bad "loop-default: ~/.loki/improve exists before any loki improve loop"
