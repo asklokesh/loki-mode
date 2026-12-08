@@ -2390,6 +2390,34 @@ export function resolveTool(repoDir: string, bin: string, fallback: string, last
 export function goTestNames(file: string): string[] {
   try { return [...new Set([...readFileSync(file, "utf8").matchAll(/^func\s+((?:Test|Fuzz|Example)[\p{L}\p{N}_]*)\s*\(/gmu)].map((m) => m[1]!).filter((n) => n !== "TestMain"))]; } catch { return []; }
 }
+/** DECLARED-NODE-LAUNCHER (LOKI_E10_DECLARED_NODE_LAUNCHER, default on, =0 opts out): the repo's own package.json test script names how its node:test files
+ *  run. A script that starts node's test runner through a launcher (`tsx --test tests/**\/*.test.ts`, `node --import tsx --test`) is the repo's declared
+ *  command, so a "node" test file and the "node" full suite use that launcher, not a bare `node --test` (realpr 05 on 11.200.0: `node --test` could not
+ *  resolve the repo's extensionless TypeScript imports, ERR_MODULE_NOT_FOUND, and four checks were filed as the change's failures while the repo's
+ *  `tsx --test` passed 52 of 52). Read from the script itself, following up to three `<pm> run <name>` hops; only plain words are accepted (no shell
+ *  construct), and a segment that is already a bare `node --test` keeps the default. Returns the launcher argv up to and including --test, and the
+ *  segment's own path arguments (globs node expands itself), or null. */
+export const declaredNodeLauncherOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_DECLARED_NODE_LAUNCHER"] ?? "").trim());
+export function declaredNodeLauncher(dir: string, env: NodeJS.ProcessEnv = process.env): { launcher: string[]; paths: string[] } | null {
+  if (!declaredNodeLauncherOn(env)) return null;
+  let scripts: Record<string, unknown>;
+  try { const j = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { scripts?: unknown }; scripts = j && typeof j.scripts === "object" && j.scripts ? (j.scripts as Record<string, unknown>) : {}; } catch { return null; }
+  let body = scripts["test"];
+  for (let hop = 0; hop < 4 && typeof body === "string"; hop++) {
+    for (const seg of body.split(/\s*(?:&&|;)\s*/)) {
+      const w = seg.trim().split(/\s+/).filter(Boolean), at = w.indexOf("--test");
+      if (at < 1 || w.some((x) => !/^[\w@./:=*+-]+$/.test(x)) || w.slice(0, at).some((x) => /^[A-Za-z_]\w*=/.test(x))) continue;
+      const prog = w[0] === "npx" ? w.slice(1, at).filter((x) => x !== "--no-install") : w.slice(0, at), rest = w.slice(at + 1);
+      if (prog.length === 0 || (prog.length === 1 && prog[0] === "node") || rest.some((x) => x.startsWith("-"))) continue;
+      return { launcher: [...prog, "--test"], paths: rest };
+    }
+    if (body.includes("||")) return null;
+    const next = /^\s*(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)\s*$/.exec(body)?.[1];
+    body = next && next !== "test" ? scripts[next] : undefined;
+  }
+  return null;
+}
+const nodeArgv = (l: { launcher: string[] }, args: string[]): [string, string[]] => l.launcher[0] === "node" ? ["node", [...l.launcher.slice(1), ...args]] : ["npx", ["--no-install", ...l.launcher, ...args]];
 // Command shapes exactly as ENGINE.md section 8's table names them per runner (npm/cargo are
 // "coarse": no per-file selection; go runs per package dir, also coarse below that grain).
 export function runnerCmd(t: TestRef, repoDir: string): [string, string[], Interpreter?] {
@@ -2408,7 +2436,7 @@ export function runnerCmd(t: TestRef, repoDir: string): [string, string[], Inter
     case "mocha": return ["npx", ["--no-install", "mocha", t.path]];
     case "ava": return ["npx", ["--no-install", "ava", t.path]];
     case "bun": return ["bun", ["test", t.path]];
-    case "node": return ["node", ["--test", `./${t.path}`]];
+    case "node": { const l = declaredNodeLauncher(repoDir); return l ? nodeArgv(l, [`./${t.path}`]) : ["node", ["--test", `./${t.path}`]]; } // DECLARED-NODE-LAUNCHER
     case "npm": return ["npm", ["test", "--silent"]];
     case "go": { const names = goTestNames(join(repoDir, t.path)); return ["go", ["test", "-json", ...(names.length ? ["-run", `^(${names.join("|")})$`] : []), `./${dirname(t.path)}`]]; } // one file: only its own Test functions
     case "maven": { const j = javaTestClass(t.path); return [wrapperOr(repoDir, "mvnw", "mvn"), ["-B", "test", `-Dtest=${j.cls.split(".").pop()}`, "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false"]]; }
@@ -2445,6 +2473,7 @@ const genericSuiteLine = (runner: RunnerName, repoDir: string): string => { cons
 function discoveredSuiteCmd(runner: RunnerName, repoDir: string): { cmd: string; args: string[]; interpreter?: Interpreter } {
   if (runner === "maven" || runner === "gradle") { const s = FULL_SUITE_STATIC[runner]; return { ...s, cmd: wrapperOr(repoDir, runner === "maven" ? "mvnw" : "gradlew", s.cmd), ...(runner === "gradle" ? { args: [...s.args, "-I", gradleInitScript()] } : {}) }; }
   if (runner === "dotnet") return dotnetFullCmd(repoDir);
+  if (runner === "node") { const l = declaredNodeLauncher(repoDir); if (l) { const [cmd, args] = nodeArgv(l, l.paths); return { cmd, args }; } } // DECLARED-NODE-LAUNCHER: the script's own launcher and paths
   if (runner !== "pytest" && runner !== "unittest") return FULL_SUITE_STATIC[runner];
   const [cmd, interpreter, pre] = resolveTool(repoDir, "python", "python3", "python", runner === "pytest" ? "pytest" : undefined);
   return { cmd, args: [...pre, ...(runner === "unittest" ? UNITTEST_DISCOVER_ARGS : ["-m", "pytest", "-q"])], ...(runner === "unittest" && interpreter === "system" ? {} : { interpreter }) };

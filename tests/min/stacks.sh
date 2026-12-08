@@ -579,4 +579,24 @@ else bad "G10 e2e: no implement-brief.txt beside the receipt"; fi
 [ -s "$T/guide-e2e/ran.log" ] && ok "guides e2e: the documented script ran" || bad "guides e2e: the documented script never ran"
 gj_eq "LOKI_E10_REPO_GUIDES=0 restores the discovered commands" '[d["docOne"].endswith("-m pytest -q tests/test_a.py"), [c["cmd"] for c in d["docProfile"] if "run_tests" in c["cmd"]], d["docBrief"]]' '[true, [], ""]' "$GUIDE_NOG"
 
+# DECLARED-NODE-LAUNCHER (LOKI_E10_DECLARED_NODE_LAUNCHER, default on; realpr 05 on 11.200.0): a node:test file in a repo whose package.json test script runs
+# node's test runner through a launcher (`tsx --test tests/**/*.test.ts && vitest run`) runs through that launcher, per file and as the node full suite;
+# a bare `node --test` used to fail the repo's extensionless TypeScript imports (ERR_MODULE_NOT_FOUND) and four checks were filed as the change's.
+# The stub launcher in node_modules/.bin records its argv and passes. Cases: tsx (per file and suite), node --import tsx, a `npm run` hop, a bare
+# `node --test` (default kept), a shell construct (default kept) and =0 (default kept). Plant: check_result.ts runnerCmd case "node" ignores
+# declaredNodeLauncher (the per-file cell reads node --test and the stub never ran).
+NL="$T/node-launcher"; mkdir -p "$NL"
+nl_repo() { mkdir -p "$NL/$1/node_modules/.bin" "$NL/$1/tests"; printf '{"name":"c","private":true,"scripts":%s}\n' "$2" > "$NL/$1/package.json"; printf 'import { test } from "node:test";\ntest("a", () => {});\n' > "$NL/$1/tests/a.test.ts"; printf '#!/bin/sh\necho "$*" >> "%s/ran.log"\necho "# pass 1"\nexit 0\n' "$NL/$1" > "$NL/$1/node_modules/.bin/tsx"; chmod +x "$NL/$1/node_modules/.bin/tsx"; }
+nl_repo tsx '{"test":"tsx --test tests/**/*.test.ts && vitest run"}'; nl_repo imp '{"test":"node --import tsx --test tests/a.test.ts"}'; nl_repo hop '{"test":"npm run test:unit","test:unit":"tsx --test tests"}'
+nl_repo bare '{"test":"node --test tests/"}'; nl_repo shell '{"test":"tsx --test $(ls tests)"}'
+NLO="$(cd "$ROOT" && NL="$NL" bun --no-env-file --config=/dev/null -e '
+const c = await import("./loki-ts/src/util/check_result.ts"), d = process.env.NL!, sh = (a: [string, string[]] | { cmd: string; args: string[] }) => Array.isArray(a) ? [a[0], ...a[1]].join(" ") : [a.cmd, ...a.args].join(" ");
+const one = (k: string) => sh(c.runnerCmd({ runner: "node", path: "tests/a.test.ts" } as never, d + "/" + k) as never), suite = (k: string) => sh(c.fullSuiteCmd("node" as never, d + "/" + k));
+const tc = c.runnerCmd({ runner: "node", path: "tests/a.test.ts" } as never, d + "/tsx"), r = Bun.spawnSync([tc[0], ...tc[1]], { cwd: d + "/tsx" });
+const out = ["tsx=" + one("tsx"), "suite=" + suite("tsx"), "ran=" + r.exitCode + ":" + (await Bun.file(d + "/tsx/ran.log").text().catch(() => "")).trim(), "imp=" + one("imp"), "hop=" + one("hop"), "bare=" + one("bare"), "baresuite=" + suite("bare"), "shell=" + one("shell")];
+process.env.LOKI_E10_DECLARED_NODE_LAUNCHER = "0"; out.push("off=" + one("tsx"));
+console.log(out.join(" | "));' 2>&1 | tail -1)"
+NLW="tsx=npx --no-install tsx --test ./tests/a.test.ts | suite=npx --no-install tsx --test tests/**/*.test.ts | ran=0:--test ./tests/a.test.ts | imp=node --import tsx --test ./tests/a.test.ts | hop=npx --no-install tsx --test ./tests/a.test.ts | bare=node --test ./tests/a.test.ts | baresuite=node --test | shell=node --test ./tests/a.test.ts | off=node --test ./tests/a.test.ts"
+[ "$NLO" = "$NLW" ] && ok "declared node launcher: a node:test file and the node full suite run through the launcher the package's test script names (tsx, node --import, through a run hop); a bare node --test, a shell construct and =0 keep the default ($NLO)" || bad "declared node launcher: got '$NLO' want '$NLW'"
+
 finish
