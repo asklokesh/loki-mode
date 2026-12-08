@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.206.0 (2026-12-08)
+
+### Changed
+
+- Loki now gives credit for a change's own test in three cases where it used to say the test failed without the change and still refused to count it:
+  - A Go test that panics inside the project's own code before the change and passes after it now counts as proof, when the test itself checks a result (`LOKI_E10_PROOF_GO_PANIC=0` turns it off).
+  - pytest's "DID NOT RAISE" now counts as a failed check, when the failing test itself refers to the code the change touched (`LOKI_E10_PROOF_DID_NOT_RAISE=0`).
+  - A Go test in the same package as the changed file is now followed into that file (`LOKI_E10_PROOF_GO_PKG=0`).
+- When a test failed without the change but still did not count as proof, the hold now says why.
+
+### Measured, and not measured
+
+- Calibration on the held-out set equals the previous release: 32 runs, 29 labeled right, 0 false VERIFIED.
+- Replay, with no model, of 25 correct fixes that were held with "test fails without the fix: yes": 3 now read VERIFIED, 6 lose that hold, 19 keep it. 75 bad variants of the same tasks were replayed on an earlier, looser version of these rules: none changed label and none read VERIFIED. A replay is not a live result.
+- The gain is small. Most of the remaining holds come from Go tests that reach the changed code only through files the change did not touch, and from changes to a module constant, which declares no symbol. Those are not fixed here.
+- Not measured: the other 49 correct fixes of that set, the external-patch path (`--seal-existing`), and any real run. The rule that observes a sealed patch's own test (`LOKI_E10_SEAL_OWN_PROOF`) stays observe-only. scope-and-fix has the same 5 red legs as the previous releases.
+
 ## v11.205.0 (2026-12-08)
 
 ### Added
