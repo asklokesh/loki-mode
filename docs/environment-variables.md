@@ -74,6 +74,8 @@ interact and why hitting one is a failure rather than a success.
 |---|---|---|
 | `LOKI_PROVIDER` | `claude` | `claude` or `opencode`. `codex`, `cline`, `aider` and `gemini` were removed and exit 2 with a migration line. |
 | `LOKI_SESSION_MODEL` | `medium` | The capability tier for the run: `small`, `medium`, or `high`. See below. |
+| `LOKI_SESSION` | `full` | How the build (implement) session is set up: `full`, `bare` or `auto`; also `loki start --session`. See "Build session" below. |
+| `LOKI_SESSION_METER` | on | `0` turns off the one-line turn meter a bare build session sees after a command. |
 | `LOKI_DETACH_SETTLE_S` | `3` | Seconds `--detach` waits to see the run survive before it reports "Detached". An engine exit inside the window is reported with the log tail and the engine's exit code. |
 | `LOKI_DETACH_CAFFEINATE` | `1` | On macOS, `--detach` holds `caffeinate -i` for the run (blocks idle sleep, not a closed lid). `0` turns it off. |
 | `LOKI_DETACHED` | unset | Set to `1` on a detached run. Informational. |
@@ -179,6 +181,63 @@ usefully set together. Note that `LOKI_MAX_TIER` is a **ceiling** and
 model sees a countdown across the whole loop and wraps up instead of running out.
 It is advisory only; `LOKI_BUDGET_LIMIT` is the enforcing cap. Unset, zero or a
 non-integer sends nothing.
+
+### Build session (`LOKI_SESSION`, `loki start --session`)
+
+`full` (the default) runs the build session as Claude Code ships: its own system
+prompt and every tool. `bare` runs it with one tool (Bash), a short fixed system
+prompt that describes the loop and what happens after the session, and a shorter
+brief: the task, the issue preflight facts, the lines the change is judged on and
+how they are judged, the boundaries that apply on the machine and the finish line,
+without Loki's coaching, repository map, retrieved project passages or plan.
+Loki's checks after the build session (tests, the proof, the review, the label and
+the receipt) run the same code in both modes; what they are given can differ, as the
+plan bullet below says. `auto` picks `bare` when the implement model is
+in the top class of `providers/model_catalog.json` for the claude provider (the
+tier of `latest_planning` or a tier ranked above it) and `full` for any other model,
+including one the catalog does not list. A new model needs a catalog line, not a
+code change.
+
+The setting is off (`full`) by default and has not been measured on a real set.
+
+- Scope: the claude provider on the Agent SDK route, the build session of an
+  issue run (a GitHub issue, or a text task on the work road) and its follow-up
+  turns on the same session, including the prove stage's repair round. Every other
+  stage and provider is unchanged. `LOKI_E10_INVOKER=cli`, `LOKI_LEGACY_BASH`,
+  another provider or a run that is not on the issue road runs `full`, and the
+  start line says why.
+- Refused together: `bare` exits 2 before any issue read or session when one of
+  these is also set, naming both; `auto` then runs `full`. `LOKI_E10_PLAN=always`,
+  `LOKI_ROUTER` on or `auto` (also `--haiku`), `LOKI_E10_FIX_RESUME=1`, extra
+  attempts (`LOKI_E10_ATTEMPTS`, `LOKI_E10_ATTEMPTS_EARLY` on Haiku,
+  `LOKI_E10_CASCADE_V0`), `LOKI_E10_CASCADE`, `LOKI_E10_REPRO=1`,
+  `LOKI_E10_VERIFIED_FINISH`, `LOKI_E10_WALL`, a compiled permission policy and
+  `LOKI_CONFIRM=1`. Under `auto`, a set `LOKI_MAX_TIER` or `LOKI_TIER_ROUTING`
+  also gives `full`.
+- No plan session runs. An issue in prose is then judged on its title line, its
+  tests and the review, because no plan session writes acceptance lines.
+- Bash timeouts: 120 s by default, each command may set its own. The maximum is the
+  build session's time left minus 10 s when you set a time limit, and the silence
+  threshold minus 60 s (1,740,000 ms by default) when you do not. There is no derived
+  turn cap; an explicit `LOKI_E10_MAX_TURNS` and smaller `BASH_DEFAULT_TIMEOUT_MS`
+  or `BASH_MAX_TIMEOUT_MS` values are kept.
+- After a command the session may see one line with the turn number of the session,
+  the elapsed time and the context size; `LOKI_SESSION_METER=0` turns it off. Tool
+  output is not trimmed in a bare session, since Bash is its only way to read a file.
+- Every file a bare session writes goes through Loki's command guard, which reads
+  the body of a heredoc: a command whose text holds a port assignment with a number
+  (`PORT=3000`), a `--port` option with a number or a pipe into a shell is refused,
+  so a file that needs such a line has to be written another way. A change to test,
+  build, lint or type config, or to a lockfile alone, that the task does not ask for
+  is put back after the session. A write outside the repository and the session's
+  scratch directory is neither stopped nor put back, as with Bash in a full session.
+- The start line says "Build session: bare (one tool, short prompt; Loki still
+  proves the result)." and the `run.started` event carries `session_mode`. The
+  receipt does not record the mode yet.
+- This is not Claude Code's own `--bare` flag; Loki never passes that flag.
+
+The idea comes from arXiv 2612.02442, which reports that decisions fixed before a
+task help weaker models and cost frontier models accuracy and money.
 
 ### Web access is now off by default
 

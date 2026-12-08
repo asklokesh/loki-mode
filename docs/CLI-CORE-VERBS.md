@@ -31,7 +31,8 @@ provider; other providers and model routes are additions selected with
 | `loki control open` | The dashboard (the local Control Plane UI) in your browser, started when needed; also `loki dashboard`. Others: `serve`, `stop`, `status`, `backfill`, `prune` |
 
 `start` flags: `--no-pr`, `--deep`, `--provider NAME`, `--model ID`, `--max-cost USD`
-(aliases `--budget`, `--budget-limit`), `--session-model TIER`, `-v` (verbose),
+(aliases `--budget`, `--budget-limit`), `--session-model TIER`, `--session full|bare|auto`
+(the build session; see `docs/environment-variables.md`), `-v` (verbose),
 `--quiet`, `--json`, `--detach` (`-d`), `--engine legacy|engine10`, `--explain-route`. Flags that
 only the previous loop honors (`--simple`, `--complex`, `--parallel`,
 `--isolation`, `--sandbox`, `--max-iterations`, `--compliance`, ...) send that
