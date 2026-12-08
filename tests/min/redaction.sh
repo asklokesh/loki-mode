@@ -23,6 +23,14 @@
 # Bearer value, a cut ghp_, sk-ant- and github_pat_ at the end of a line); M8 benign text stays byte for byte; M8b pins a decision: an identifier
 # that ends a line and starts with a key prefix (npm_config) is masked (display only); M9 with no cut shape it equals redactSecrets; M10 it is
 # idempotent; M11 it stays linear (the same growth harness).
+#
+# loki improve DATA (marks, agreement, the training export): tests/min/fixtures/improve/data.ts holds D1 to D9 and prints PASS or FAIL per leg. The
+# secret shapes this suite plants (a GitHub token, an Anthropic key, an AWS key) plus two home paths are planted in a run's task text and a check
+# name and must not reach an export file. Planted defects (each reverted afterwards, in loki-ts/src/metrics/improve_data.ts):
+#   (1) excludeReason accepts a run with no run_kind: "D4 no stamp" fails. (2) excludeReason accepts verdict UNCHECKED (a key this machine does not
+#   have): "D4 signed by an unknown key" fails. (3) exportIn writes rows without cleanDeep: D5 fails. (7) exportIn treats LOKI_IMPROVE_EXPORT=1 as
+#   --training: "D3 LOKI_IMPROVE_EXPORT=1 alone" fails. (9) excludeReason accepts run_kind eval: "D4 stamp eval" fails. (11) excludeReason treats a
+#   missing allow as allowed: "D4 no allow file" fails. (13) modelProblem accepts an alias: "D4 model alias sonnet" fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -102,5 +110,12 @@ while IFS= read -r l; do
         *) [ -n "$l" ] && bad "unexpected output: $l" ;;
     esac
 done <<< "$out"
+
+echo "TEST: loki improve marks, agreement and training export (no secret reaches an export file)"
+res="$(bun "$ROOT/tests/min/fixtures/improve/data.ts" "$T/improve-data" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "improve ${l#PASS }" ;; FAIL\ *) bad "improve ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "improve data driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 finish
