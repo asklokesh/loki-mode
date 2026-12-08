@@ -2,7 +2,7 @@
 
 Complete REST API documentation for Loki Mode.
 
-**VERIFIED 2026-04-26** -- Endpoint list re-audited against `dashboard/server.py` route definitions on this date. Endpoints listed under "Recently Added Endpoints" near the bottom are present in `dashboard/server.py` and were not previously documented in this wiki page. No endpoints documented in this page were found missing from `dashboard/server.py` during the audit.
+**#677:** the classic FastAPI server this page documents was removed. The Control Plane is the only API server (`/v1/*`, see docs/control-plane-migration.md); it answers the legacy `/api/*` paths listed here itself, mapping, 410 or 501 per route. The list below is kept as a record of the removed server (audited against its source on 2026-04-26).
 
 ---
 
@@ -1144,7 +1144,7 @@ See [[Enterprise Features]] for details.
 
 ## Recently Added Endpoints
 
-The following endpoints exist in `dashboard/server.py` but were not previously documented above. They are included here in summary form. Refer to `dashboard/server.py` for request/response schemas; the source is the authoritative reference until the entries above are expanded.
+The following endpoints existed in the removed classic server but were not previously documented above. They are included here in summary form.
 
 ### Discovery
 
@@ -1266,7 +1266,7 @@ other services (database, cache) are still running.
 
 ### Deprecated
 
-No endpoints documented in this page were found missing from `dashboard/server.py` as of the verification date. If a deprecation is needed in a future release, it will be marked here.
+No endpoints documented in this page were found missing from the classic server as of the verification date. If a deprecation is needed in a future release, it will be marked here.
 
 ---
 

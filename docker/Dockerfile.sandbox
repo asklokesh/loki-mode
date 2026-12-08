@@ -235,12 +235,12 @@ COPY --chown=loki:loki loki-ts/data/ ./loki-ts/data/
 # Copy docs
 COPY --chown=loki:loki docs/ ./docs/
 
-# Install dashboard and MCP server Python dependencies.
+# Install the MCP server Python dependencies (the dashboard is the Control
+# Plane, a bun server; dashboard/ holds only stdlib library modules).
 # mcp/requirements.txt is installed here so the MCP SDK is present in the image:
 # Glama's clean-room introspection builds this image and launches the server, and
 # a baked-in SDK lets `loki mcp` serve tools without a first-run bootstrap.
 RUN pip3 install --no-cache-dir --break-system-packages \
-    -r dashboard/requirements.txt \
     -r mcp/requirements.txt
 
 # Make scripts executable

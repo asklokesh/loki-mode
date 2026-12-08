@@ -69,8 +69,7 @@ paths, keys, or repo names -- only anonymous diagnostics.
 - Endpoint: `https://us.i.posthog.com/capture/` (override with
   `LOKI_TELEMETRY_ENDPOINT`). The PostHog project key is a public ingest key.
 - One allowlisted schema, enforced in the send path of every sender (the bash
-  sender in `autonomy/telemetry.sh`, the dashboard sender in
-  `dashboard/telemetry.py`, and the build-outcome reader
+  sender in `autonomy/telemetry.sh` and the build-outcome reader
   `autonomy/lib/proof-analytics-props.py`). The schema is
   `autonomy/lib/telemetry-schema.json`. An event that is not listed there is not
   sent. A property that is not listed is dropped. A value outside its enum, type

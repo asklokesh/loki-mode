@@ -211,7 +211,7 @@ runs, plus auth, tenancy, telemetry, and migration tooling.
 
 ## Removed: legacy dashboard UI
 
-The legacy browser UI source and its bundle were deleted in CPE-24. The browser UI is the Control Plane (`packages/control-plane`); `dashboard/server.py` serves the `/api/*` routes only.
+The legacy browser UI source and its bundle were deleted in CPE-24. The browser UI is the Control Plane (`packages/control-plane`). The classic API server that remained was removed too (#677); the Control Plane answers the legacy `/api/*` routes itself (`packages/control-plane/src/server/legacy/`).
 
 ---
 

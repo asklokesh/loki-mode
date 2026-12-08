@@ -12,6 +12,7 @@
 #      required-entry check must fail.
 #   3. create docs/SYNERGY-ROADMAP.md: the internal-doc check must fail.
 #   4. mkdir web-app: the Purple Lab removal check must fail.
+#   5. touch dashboard/server.py: the classic dashboard removal check must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need npm
@@ -69,6 +70,13 @@ webapp_files = [f for f in pkg["files"] if f.startswith("web-app")]
 res("Purple Lab is removed: no web-app/ folder and no web-app entry in package.json files",
     not os.path.exists("web-app") and not webapp_files and not any(e.startswith("web-app/") for e in entries),
     " ".join(webapp_files))
+
+# The classic Python dashboard server was removed (#677): the tarball keeps dashboard/ library modules only.
+classic = [e for e in entries if e in ("dashboard/server.py", "dashboard/requirements.txt", "dashboard/Dockerfile", "dashboard/auth.py") or e.startswith("collab/")]
+classic_listed = [f for f in pkg["files"] if f in ("dashboard/requirements.txt",) or f.startswith("collab")]
+res("the classic dashboard server is removed: no dashboard/server.py, requirements.txt, auth.py or collab/ packed or listed",
+    not classic and not classic_listed and not os.path.exists("dashboard/server.py") and "dashboard/registry.py" in entries,
+    " ".join(classic + classic_listed))
 
 have = set(entries)
 absent = [r for r in required if r not in have]

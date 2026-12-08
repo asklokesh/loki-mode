@@ -2,6 +2,8 @@
 
 > **Control Plane migration:** the classic dashboard UI and port 57374 are removed in Loki Mode 10.8; the UI is the Control Plane (`loki dashboard`, default port 47821). Examples below that use port 57374 or `/api/*` describe the legacy API server. See [control-plane-migration.md](control-plane-migration.md) for the `/v1/*` mapping and what is not yet available.
 
+> **#677:** the classic Python API server this guide describes (the auth and server modules that lived in `dashboard/`) was removed. The Control Plane is the only server; it uses one bearer token, `LOKI_CONTROL_TOKEN`. The text below is kept as a record of the removed server.
+
 Authentication and access control for Loki Mode dashboard and API.
 
 ## Overview
@@ -176,7 +178,7 @@ export LOKI_OIDC_CLIENT_ID=your-client-id
 
 Scopes are requested by your identity provider configuration, not by Loki:
 there is no `LOKI_OIDC_SCOPES` variable (an earlier version of this page listed
-one). All of the above are read in `dashboard/auth.py`.
+one). All of the above were read by the removed classic server's auth module.
 
 **Install PyJWT and cryptography for any production deployment.** Without them
 JWT signatures are not cryptographically verified, and the claims-only path is

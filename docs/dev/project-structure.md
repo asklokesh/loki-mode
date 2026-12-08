@@ -77,7 +77,7 @@ Line counts approximate; re-run `wc -l` for exact.
 | `autonomy/loki` | ~32,700 | CLI (102 cmd_ functions, dispatch at `loki:main`) |
 | `autonomy/run.sh` | ~20,400 | Orchestration engine (RARV loop) |
 | `autonomy/completion-council.sh` | ~3,800 | Completion detection (council voting) |
-| `dashboard/server.py` | ~11,500 | FastAPI (100+ endpoints, WebSocket) |
+| `dashboard/` | library | CLI-side Python helpers (registry, migration, phases, releases); the FastAPI server was removed (#677) |
 | `memory/retrieval.py` | ~2,100 | Task-aware memory retrieval |
 | `memory/storage.py` | ~2,000 | File-based memory backend |
 | `memory/engine.py` | ~1,600 | Memory orchestrator |

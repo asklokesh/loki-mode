@@ -24,8 +24,8 @@ cd loki-mode
 ### Install Dependencies
 
 ```bash
-# Install dashboard backend dependencies (optional, for API development)
-pip install -r dashboard/requirements.txt
+# The dashboard and API are the Control Plane (bun)
+(cd packages/control-plane && bun install)
 ```
 
 ### Verify Setup
@@ -118,7 +118,6 @@ gh pr create
 
 ### Python
 
-- Follow existing FastAPI patterns in `dashboard/server.py`
 - Type hints for function signatures
 
 ### JavaScript / TypeScript

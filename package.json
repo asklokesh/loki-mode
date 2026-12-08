@@ -101,7 +101,6 @@
     "magic/",
     "templates/",
     "dashboard/*.py",
-    "dashboard/requirements.txt",
     "mcp/",
     "state/",
     "integrations/",

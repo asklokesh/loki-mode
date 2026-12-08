@@ -194,8 +194,27 @@ ui_out="$(run bin/loki ui)"; ui_rc=$?
 db_help="$(run bin/loki dashboard --help)"; db_rc=$?
 [ "$db_rc" = "0" ] && grep -q "open the Control Plane" <<< "$db_help" && ok "loki dashboard --help exits 0 and opens the Control Plane" || bad "loki dashboard --help exit $db_rc"
 ui_hits="$(grep -rn "loki ui\b" "$ROOT/autonomy/loki" "$ROOT/autonomy/lib" "$ROOT/bin/loki" "$ROOT/loki-ts/src" "$ROOT/dashboard" 2>/dev/null | head -5)"
-db_hint="$(grep -c 'Control Plane UI: ${CYAN}loki dashboard${NC}' "$ROOT/autonomy/loki")"
-[ -z "$ui_hits" ] && [ "$db_hint" -ge 2 ] && ok "CLI hints point at loki dashboard, never the unknown loki ui ($db_hint dashboard hints)" || bad "CLI still hints loki ui or lost the dashboard hint ($db_hint): $ui_hits"
+# The hints that remain after #677: the dashboard url miss, the LOKI_LEGACY_DASHBOARD refusal, and the metrics prometheus miss.
+db_hint="$(grep -cE 'Start it with: loki dashboard|Unset it and run: loki dashboard' "$ROOT/autonomy/loki")"
+[ -z "$ui_hits" ] && [ "$db_hint" -ge 3 ] && ok "CLI hints point at loki dashboard, never the unknown loki ui ($db_hint dashboard hints)" || bad "CLI still hints loki ui or lost the dashboard hint ($db_hint): $ui_hits"
+
+# #677 one backend: no command starts the classic Python dashboard server; its files are gone; its flags refuse (rc 2) and start nothing.
+py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ensure_dashboard_venv' "$ROOT/autonomy/loki" "$ROOT/autonomy/run.sh" "$ROOT/bin/loki" 2>/dev/null | head -3)"
+py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
+[ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
+(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_phases, dashboard.api_releases, dashboard.migration_engine, dashboard.prompt_optimizer, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
+for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
+    # shellcheck disable=SC2086
+    r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
+    [ "$r_rc" = 2 ] && grep -q 'not supported' <<< "$r_out" && [ ! -e "$HOME/.loki/control/instance.json" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $refusal refuses with rc 2 and starts nothing" || bad "loki $refusal: rc $r_rc: $(head -c 300 <<< "$r_out")"
+done
+# A leftover ~/.loki/dashboard/dashboard.pid (nothing writes it any more) that names an unrelated live process is never signalled.
+mkdir -p "$HOME/.loki/dashboard"; sleep 60 & sp=$!; echo "$sp" > "$HOME/.loki/dashboard/dashboard.pid"
+(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard stop </dev/null >/dev/null)
+kill -0 "$sp" 2>/dev/null && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki dashboard stop leaves a stranger named by a stale classic PID file alone and drops the file" || bad "loki dashboard stop signalled pid $sp or kept the stale PID file"
+kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+r_out="$(cd "$T" && LOKI_CONTROL=0 LOKI_LEGACY_DASHBOARD=1 run bash "$ROOT/bin/loki" dashboard </dev/null)"; r_rc=$?
+[ "$r_rc" = 2 ] && grep -q 'classic Python dashboard server was removed' <<< "$r_out" && ok "LOKI_LEGACY_DASHBOARD=1 refuses with rc 2 instead of starting the classic server" || bad "LOKI_LEGACY_DASHBOARD=1: rc $r_rc: $(head -c 300 <<< "$r_out")"
 
 # ---- The dashboard: `loki control open`, `loki dashboard` and the live console's o key share one path ----
 # Which running Control Plane may be reused, and what replaces a stale one (driver: tests/min/fixtures/control-open.js, stand-in
@@ -226,6 +245,17 @@ co2="$(dash control open)"
 [ "$(sed -n 1p <<< "$co2")" = "$co_url" ] && ! grep -q '^Started the dashboard' <<< "$co2" && [ "$(dash_pid)" = "$co_pid" ] && ok "a second loki control open reuses the running dashboard (same URL, same process)" || bad "second loki control open: $(head -c 300 <<< "$co2")"
 db1="$(dash dashboard)"
 [ "$(sed -n 1p <<< "$db1")" = "${co_url%/}" ] && grep -q '^Give it work:' <<< "$db1" && [ "$(dash_pid)" = "$co_pid" ] && ok "loki dashboard is the same path: it prints the same URL and starts no second server" || bad "loki dashboard printed: $(head -c 300 <<< "$db1")"
+# #677: the former classic-server commands reuse the same Control Plane (same URL, same process); nothing else is started.
+for c in "api start" "serve" "dashboard start --no-open"; do
+    # shellcheck disable=SC2086
+    c_out="$(dash $c)"; c_rc=$?
+    [ "$c_rc" = 0 ] && grep -qxF "${co_url%/}" <<< "$c_out" && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $c reuses the running Control Plane and starts no Python server" || bad "loki $c: rc $c_rc: $(head -c 300 <<< "$c_out")"
+done
+du_out="$(dash dashboard url)"; dj_out="$(dash dashboard url --format json)"
+[ "$du_out" = "${co_url%/}" ] && [ "$dj_out" = "{\"running\":true,\"url\":\"${co_url%/}\"}" ] && ok "loki dashboard url prints the Control Plane URL (text and json)" || bad "dashboard url: '$du_out' / '$dj_out'"
+# The server's cwd has no .loki/, so /v1/metrics answers its fixed "# loki_up 0" line (routes/metrics.ts:14).
+mp_out="$(dash metrics prometheus)"; mp_rc=$?
+[ "$mp_rc" = 0 ] && grep -qxF '# loki_up 0' <<< "$mp_out" && ok "loki metrics prometheus reads the Control Plane's /v1/metrics" || bad "metrics prometheus: rc $mp_rc: $(head -c 300 <<< "$mp_out")"
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done
 [ "$cs_rc" = 0 ] && [ -n "$co_pid" ] && ! kill -0 "$co_pid" 2>/dev/null && ok "loki control stop stops it" || { bad "loki control stop: rc $cs_rc, pid $co_pid still running"; [ -n "$co_pid" ] && kill "$co_pid" 2>/dev/null; }

@@ -2,6 +2,8 @@
 
 > **Control Plane migration:** the classic dashboard UI and port 57374 are removed in Loki Mode 10.8; the UI is the Control Plane (`loki dashboard`, default port 47821). Examples below that use port 57374 or `/api/*` describe the legacy API server. See [control-plane-migration.md](control-plane-migration.md) for the `/v1/*` mapping and what is not yet available.
 
+> **#677:** the classic Python API server this guide describes (the auth and server modules that lived in `dashboard/`) was removed. The Control Plane is the only server; it uses one bearer token, `LOKI_CONTROL_TOKEN`. The text below is kept as a record of the removed server.
+
 Role-based access control (RBAC) for Loki Mode.
 
 ## Overview
@@ -106,7 +108,7 @@ Security and compliance monitoring.
 
 There is no separate `LOKI_RBAC_ENABLED` switch. Role mapping is part of the
 enterprise auth path, enabled by `LOKI_ENTERPRISE_AUTH` for token auth and by
-`LOKI_OIDC_ISSUER` + `LOKI_OIDC_CLIENT_ID` for OIDC/SSO (`dashboard/auth.py`).
+`LOKI_OIDC_ISSUER` + `LOKI_OIDC_CLIENT_ID` for OIDC/SSO (the removed classic server's auth module).
 
 ```bash
 export LOKI_ENTERPRISE_AUTH=true
@@ -221,7 +223,7 @@ loki enterprise status
 There is no `/api/enterprise/rbac/check` endpoint; an earlier version of this
 page documented one along with a `permissions` response object, and neither
 exists. Scopes are enforced per-route: each `/api/*` route declares the scope it
-requires via `Depends(auth.require_scope(...))` in `dashboard/server.py`. A
+requires via `Depends(auth.require_scope(...))` in the removed classic server. A
 request either succeeds or is rejected, so exercise the route you care about:
 
 ```bash
@@ -230,7 +232,7 @@ curl -i -H "Authorization: Bearer $LOKI_TOKEN" \
      http://localhost:57374/api/status
 ```
 
-Scope implication is resolved by `has_scope()` in `dashboard/auth.py:394`.
+Scope implication was resolved by `has_scope()` in the removed classic server's auth module.
 
 ## Agent Action Authorization
 
@@ -242,7 +244,7 @@ dashboard API boundary only, per route, not per agent action.
 
 ## Environment Variables
 
-These are the variables actually read by `dashboard/auth.py`. There is no
+These are the variables the removed classic server's auth module read. There is no
 `LOKI_RBAC_ENABLED`, `LOKI_RBAC_STRICT_MODE`, or `LOKI_RBAC_AUDIT_CHECKS`; an
 earlier version of this page listed all three and they were never implemented.
 
@@ -349,7 +351,7 @@ loki enterprise token generate security-scanner \
 # Check token role and scopes
 loki enterprise token list
 
-# Read the route's required scope from dashboard/server.py, then compare
+# Read the route's required scope from the classic server's source, then compare
 # against the scopes on your token from the listing above
 
 # Check recent audit entries for the denial
@@ -382,7 +384,7 @@ loki enterprise audit tail
 # List the scopes actually attached to each token
 loki enterprise token list
 
-# Check if scope is implied by hierarchy (see has_scope, dashboard/auth.py:394)
+# Check if scope is implied by hierarchy (see has_scope in the classic server's auth module)
 # control -> write -> read
 # audit (separate, not included in control)
 
