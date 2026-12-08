@@ -31,6 +31,16 @@
 #   wording:  a split whose slices could not be combined, and a change that arrives with no verdict, are each reported
 #             as that (never as "no change", never titled like a VERIFIED result).
 #   data:     a hostile result.json (markup, a mention, shell text) puts none of its text in the comment.
+#   status:   the publish job sets loki/receipt on the commit it pushed only when that commit's tree is the receipt's
+#             "tree" and the receipt's verdict is the result's: success for VERIFIED, failure otherwise; a different
+#             tree, a hostile tree value or a verdict mismatch makes no status call, and a refused call still opens
+#             the pull request; the comment says which.
+#   syntax:   the reusable workflow, the example, the composite action and the caller `loki github setup` writes parse as
+#             YAML (Bun.YAML) with the four write permissions on the caller and statuses: write on the publish job.
+#   setup:    `loki github setup` against a stub gh: --dry-run writes nothing and calls no gh; a real run writes the
+#             pinned caller, creates the label, turns the Actions setting on keeping the default token permission, and
+#             with no terminal leaves the secret as a remaining step; with a terminal gh prompts for the secret. A model
+#             key in the environment never reaches the output, the gh calls or a file; an existing workflow is kept.
 #   action:   the composite action .github/actions/issue-to-pr (the building block for a hand-written agent job) hands
 #             over the same change in its patch output.
 #
@@ -140,7 +150,7 @@ case "$ALL" in *'${{'*) bad "static: a run script holds a \${{ }} expression (va
 agent_job="$(awk '/^  agent:/{on=1} /^  publish:/{on=0} on' "$WF")"
 case "$agent_job" in *": write"*) bad "static: the agent job asks for a write permission" ;; *"contents: read"*"issues: read"*) ok "static: the agent job holds a read-only token (contents: read, issues: read)" ;; *) bad "static: the agent job permissions are not contents: read, issues: read" ;; esac
 ex_job="$(awk '/^  loki:/{on=1; next} on && /^  [a-z-]+:/{exit} on' "$EX")"
-case "$ex_job" in *"contents: write"*"pull-requests: write"*"issues: write"*"uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@"*'ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}'*) ok "static: the example calls the reusable workflow with the three permissions and the model key" ;; *) bad "static: the example's loki job is not the documented caller" ;; esac
+case "$ex_job" in *"contents: write"*"pull-requests: write"*"issues: write"*"statuses: write"*"uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@"*'ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}'*) ok "static: the example calls the reusable workflow with the four permissions (statuses: write included) and the model key" ;; *) bad "static: the example's loki job is not the documented caller" ;; esac
 G="$ROOT/docs/v10/GUIDE.md"
 grep -q '^    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@' "$G" && grep -q 'Allow GitHub Actions to create and approve pull requests' "$G" && grep -q 'GUIDE.md#triggers-without-a-cloud' "$ROOT/README.md" \
     && ok "static: the guide's copy-paste workflow calls the same workflow and names the repository setting; the README links to it" || bad "static: the guide lacks the workflow snippet or the repository setting, or the README does not link to it"
@@ -223,6 +233,22 @@ if a[:3] == ["api", "-X", "PATCH"]:
 if a[:2] == ["issue", "comment"]:
     c = (comments() or [900])[-1] + 1
     open(S + "/comments/%d.md" % c, "w").write(open(opt("--body-file")).read()); open(S + "/comments/%d.by" % c, "w").write("github-actions[bot]"); sys.exit(0)
+m = re.fullmatch(r"repos/acme/calc/statuses/([0-9a-f]{40})", a[1]) if a[:1] == ["api"] and len(a) > 1 else None
+if m:
+    if os.environ.get("GH_STUB_STATUS_FAIL"): sys.stderr.write("HTTP 403: Resource not accessible by integration\n"); sys.exit(1)
+    f = [a[i + 1] for i in range(len(a) - 1) if a[i] == "-f"]
+    open(S + "/statuses.log", "a").write("%s\t%s\n" % (m.group(1), "\t".join(f))); sys.exit(0)
+if a[:2] == ["label", "create"]:
+    if os.environ.get("GH_STUB_LABEL_EXISTS"): sys.stderr.write("label with name \"%s\" already exists; use `--force` to update its color and description\n" % a[2]); sys.exit(1)
+    sys.exit(0)
+if a[:2] == ["secret", "list"]:
+    print("\n".join(x for x in os.environ.get("GH_STUB_SECRETS", "").split(",") if x)); sys.exit(0)
+if a[:2] == ["secret", "set"]:
+    open(S + "/secret-set.log", "a").write("tty=%s\n" % os.isatty(0)); sys.exit(0)
+if a[:2] == ["api", "repos/acme/calc/actions/permissions/workflow"]:
+    print(json.dumps({"default_workflow_permissions": "read", "can_approve_pull_request_reviews": os.environ.get("GH_STUB_CAN_APPROVE") == "true"})); sys.exit(0)
+if a[:4] == ["api", "-X", "PUT", "repos/acme/calc/actions/permissions/workflow"]:
+    sys.exit(0)
 sys.stderr.write("stub gh: unsupported: %s\n" % " ".join(a)); sys.exit(1)
 GH
 cat > "$T/bin/loki" <<LK
@@ -288,6 +314,17 @@ printf '%s\n' "$C" | sed 's/^/    small comment: /'
     && grep -qx 'Cost: not measured.' <<< "$C" && grep -Eq '^Receipt: sha256 [0-9a-f]{16} ' <<< "$C" && grep -qx 'Run log: https://github.com/acme/calc/actions/runs/555' <<< "$C" \
     && ok "small: ONE comment on the issue carries the label, the check counts, the cost line, the receipt digest and the link" || { bad "small: comment wrong ($(ncomments) comments)"; printf '%s\n' "$C" | sed 's/^/    | /'; }
 [ "$(cat "$GH_STATE/pr-101.title")" = "Loki: resolve #7" ] && ok "small: a VERIFIED pull request is titled plainly" || bad "small: title is $(cat "$GH_STATE/pr-101.title" 2>/dev/null)"
+# The receipt's tree is the tree of the commit the publish job pushed, so that commit gets loki/receipt (success for VERIFIED).
+RT="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("tree",""))' "$W/runner-a/loki-out/receipt.json" 2>/dev/null)"
+RD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("receipt_sha256","")[:12])' "$W/runner-a/loki-out/receipt.json" 2>/dev/null)"
+PH="$(git --git-dir="$W/origin.git" rev-parse loki/issue-7-555-1 2>/dev/null)"
+[ -n "$RT" ] && [ "$(git --git-dir="$W/origin.git" rev-parse 'loki/issue-7-555-1^{tree}')" = "$RT" ] \
+    && [ "$(cat "$GH_STATE/statuses.log" 2>/dev/null)" = "$(printf '%s\tstate=success\tcontext=loki/receipt\tdescription=Loki run VERIFIED, receipt sha256:%s' "$PH" "$RD")" ] \
+    && comment | grep -qx 'Commit status: loki/receipt is success on the pushed commit (its tree is the tree the receipt measured).' \
+    && ok "status: the pushed commit's tree is the receipt's tree, so ONE loki/receipt success status is set on that commit and the comment says so" \
+    || { bad "status: receipt tree '$RT', pushed tree $(git --git-dir="$W/origin.git" rev-parse 'loki/issue-7-555-1^{tree}' 2>/dev/null)"; sed 's/^/    status: /' "$GH_STATE/statuses.log" 2>/dev/null; }
+
+cp -R "$W/runner-a/loki-out" "$W/loki-out.keep"
 
 # --- action: the composite action's agent step hands over the same change (task text, no token in the step) -----------
 git clone -q "$W/origin.git" "$W/action"
@@ -347,6 +384,46 @@ publish_job 562
 [ "$PUB_RC" = 1 ] && comment | grep -qF 'The run produced a change but publishing it failed (step: push_failed): the branch `loki/issue-7-562-1` already exists on GitHub with other commits (a non-fast-forward push is refused; Loki never forces a push).' \
     && ! comment | grep -q 'contents: write' && [ "$(git --git-dir="$W/origin.git" rev-parse refs/heads/loki/issue-7-562-1)" = "$OTHER" ] \
     && ok "attempt: a push refused as a non-fast-forward says so in the comment (not that permissions are missing) and the existing branch is untouched" || { bad "attempt: non-fast-forward cause wrong (exit $PUB_RC)"; comment | sed 's/^/    | /'; }
+
+# --- status: loki/receipt only on a matching tree and verdict; never fatal --------------------------------------------
+# The small run's artifact as it was handed over (the legs above changed the patch and the result).
+rm -rf "$W/runner-a/loki-out"; cp -R "$W/loki-out.keep" "$W/runner-a/loki-out"
+cp "$W/loki-out.keep/receipt.json" "$W/receipt.keep"; cp "$W/loki-out.keep/result.json" "$W/result.keep"
+# rcpt <python expression on r> [result verdict]: rewrite the handed-over receipt (and the result's verdict when given).
+rcpt() {
+    python3 -I - "$W/receipt.keep" "$W/runner-a/loki-out/receipt.json" "$1" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1])); exec(sys.argv[3]); json.dump(r, open(sys.argv[2], "w"))
+PY
+    cp "$W/result.keep" "$W/runner-a/loki-out/result.json"
+    if [ -n "${2:-}" ]; then python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); r["verdict"]=sys.argv[3]; json.dump(r, open(sys.argv[2], "w"))' "$W/result.keep" "$W/runner-a/loki-out/result.json" "$2"; fi
+}
+nstat() { wc -l < "$GH_STATE/statuses.log" 2>/dev/null | tr -d ' '; }
+n0="$(nstat)"
+rcpt 'r["tree"] = "'"$(git -C "$W/agent" rev-parse "$SHA^{tree}")"'"'
+publish_job 580
+[ "$PUB_RC" = 0 ] && [ "$(nstat)" = "$n0" ] && ! grep -q '^api repos/acme/calc/statuses/' <(tail -n 8 "$GH_STATE/calls.log") \
+    && comment | grep -qx "Commit status: loki/receipt not set, because the pushed commit's tree differs from the tree the receipt measured." && comment | grep -q '^Pull request: ' \
+    && ok "status: a receipt that measured another tree gets no status call; the pull request still opens and the comment says why" || { bad "status: tree mismatch (exit $PUB_RC, statuses $(nstat) was $n0)"; comment | sed 's/^/    | /'; }
+rcpt 'r["verdict"] = "PARTIAL"' PARTIAL
+publish_job 581
+PH="$(git --git-dir="$W/origin.git" rev-parse loki/issue-7-581-1 2>/dev/null)"
+[ "$PUB_RC" = 0 ] && [ "$(nstat)" = "$((n0 + 1))" ] && [ "$(tail -n 1 "$GH_STATE/statuses.log" | cut -f1,2,3)" = "$(printf '%s\tstate=failure\tcontext=loki/receipt' "$PH")" ] \
+    && comment | grep -qx 'Commit status: loki/receipt is failure on the pushed commit (the result is not VERIFIED).' \
+    && ok "status: a matching tree with a PARTIAL receipt sets loki/receipt failure on the pushed commit" || { bad "status: PARTIAL (exit $PUB_RC)"; tail -n 1 "$GH_STATE/statuses.log" 2>/dev/null | sed 's/^/    status: /'; }
+n1="$(nstat)"
+rcpt 'r["verdict"] = "PARTIAL"'
+publish_job 582
+[ "$PUB_RC" = 0 ] && [ "$(nstat)" = "$n1" ] && comment | grep -qx 'Commit status: loki/receipt not set, because the run handed over no receipt with a tree and the same verdict.' \
+    && ok "status: a receipt whose verdict is not the result's (PARTIAL against VERIFIED) gets no status call" || { bad "status: verdict mismatch (exit $PUB_RC)"; comment | sed 's/^/    | /'; }
+rcpt 'r["tree"] = "$(touch pwned)"'
+publish_job 583
+[ "$PUB_RC" = 0 ] && [ "$(nstat)" = "$n1" ] && [ ! -e "$W/publish/pwned" ] && ! comment | grep -q 'touch' \
+    && ok "status: a hostile tree value makes no status call and none of its text runs or reaches the comment" || { bad "status: hostile tree (exit $PUB_RC)"; comment | sed 's/^/    | /'; }
+rcpt 'pass'
+publish_job 584 GH_STUB_STATUS_FAIL=1
+[ "$PUB_RC" = 0 ] && [ "$(nstat)" = "$n1" ] && comment | grep -qx 'Commit status: loki/receipt not set, because GitHub refused it (the calling job needs `statuses: write`).' && comment | grep -q '^Pull request: ' \
+    && ok "status: a refused status call still opens the pull request and the comment names statuses: write" || { bad "status: refused (exit $PUB_RC)"; comment | sed 's/^/    | /'; }
 
 # --- cost: a metered run prints its dollars ----------------------------------------------------------------------------
 world cost "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a, b)."
@@ -429,5 +506,70 @@ printf 'diff --git a/permissions-denied.ts b/permissions-denied.ts\n--- a/permis
 publish_job 704
 [ "$PUB_RC" = 1 ] && comment | grep -qF 'publishing it failed (step: apply_failed): the patch does not apply to the commit the run started from.' && ! comment | grep -q 'permissions-denied' \
     && ok "setting: a patch that does not apply names that cause, not one its file names suggest" || { bad "setting: apply cause wrong: exit $PUB_RC"; comment | sed 's/^/    | /'; }
+
+# --- setup: loki github setup against the stub gh (dry run, no terminal, a terminal) ------------------------------------
+SU="$T/setup"; mkdir -p "$SU/gh/comments" "$SU/repo"
+git -C "$SU/repo" init -q -b main && git -C "$SU/repo" remote add origin https://github.com/acme/calc.git
+export GH_STATE="$SU/gh"
+CANARY="sk-ant-canary-$$-not-a-key"
+# setup_run <out name> VAR=value...: loki github setup in the scratch checkout with a model key in the environment. Sets RC.
+setup_run() {
+    local o="$1"; shift
+    (cd "$SU/repo" && env ANTHROPIC_API_KEY="$CANARY" "$@" bash "$ROOT/bin/loki" github setup) > "$SU/$o.out" 2>&1 < /dev/null
+    RC=$?
+}
+WFC="$SU/repo/.github/workflows/loki-issue-to-pr.yml"
+(cd "$SU/repo" && env ANTHROPIC_API_KEY="$CANARY" bash "$ROOT/bin/loki" github setup --dry-run) > "$SU/dry.out" 2>&1 < /dev/null; RC=$?
+[ "$RC" = 0 ] && [ ! -e "$SU/repo/.github" ] && [ ! -s "$GH_STATE/calls.log" ] && [ "$(grep -cE '^  \[[1-4]/4\] ' "$SU/dry.out")" = 4 ] \
+    && grep -q '^  \[2/4\] label: would run: gh label create loki --repo acme/calc ' "$SU/dry.out" && grep -q "uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@${PIN}\$" "$SU/dry.out" \
+    && ok "setup: --dry-run prints the four steps and the workflow it would write, writes nothing and calls no gh command" || { bad "setup: dry run (exit $RC, gh calls $(wc -l < "$GH_STATE/calls.log" 2>/dev/null))"; dump "$SU/dry.out"; }
+setup_run real GH_STUB_CAN_APPROVE=false
+[ "$RC" = 1 ] && [ -f "$WFC" ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@${PIN}" "$WFC" && grep -qx "      version: '${PIN_V}'" "$WFC" \
+    && grep -qx 'label create loki --repo acme/calc --color 5319e7 --description Loki Mode: open a pull request for this issue' "$GH_STATE/calls.log" \
+    && grep -qx 'api -X PUT repos/acme/calc/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true' "$GH_STATE/calls.log" \
+    && ! grep -q '^secret set' "$GH_STATE/calls.log" && grep -q 'secret: not set: there is no terminal for gh to ask on' "$SU/real.out" \
+    && grep -q '^  1\. set the model key in a terminal: gh secret set ANTHROPIC_API_KEY --repo acme/calc$' "$SU/real.out" && grep -q "^  3\. label an issue 'loki'$" "$SU/real.out" \
+    && ok "setup: a real run writes the pinned caller, creates the label, turns the Actions setting on keeping the default token permission, and with no terminal leaves the secret as a remaining step (exit 1)" \
+    || { bad "setup: real run (exit $RC)"; dump "$SU/real.out"; sed 's/^/    call: /' "$GH_STATE/calls.log"; }
+# A terminal (a pty): gh is asked to prompt for the secret itself; the label and the setting already exist.
+cp "$WFC" "$SU/wf.first"
+nput="$(grep -c 'actions/permissions/workflow -f' "$GH_STATE/calls.log")"
+(cd "$SU/repo" && env ANTHROPIC_API_KEY="$CANARY" GH_STUB_LABEL_EXISTS=1 GH_STUB_CAN_APPROVE=true python3 -I -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' bash "$ROOT/bin/loki" github setup) > "$SU/tty.out" 2>&1 < /dev/null; RC=$?
+tr -d '\r' < "$SU/tty.out" > "$SU/tty.txt"
+[ "$RC" = 0 ] && [ "$(cat "$GH_STATE/secret-set.log" 2>/dev/null)" = "tty=True" ] && grep -qx 'secret set ANTHROPIC_API_KEY --repo acme/calc' "$GH_STATE/calls.log" \
+    && grep -q "label: 'loki' already exists" "$SU/tty.txt" && grep -q 'setting: already on' "$SU/tty.txt" && grep -q 'is already present and current' "$SU/tty.txt" && cmp -s "$WFC" "$SU/wf.first" \
+    && [ "$(grep -c 'actions/permissions/workflow -f' "$GH_STATE/calls.log")" = "$nput" ] \
+    && ok "setup: with a terminal gh prompts for the secret on it; an existing label, an on setting and a current workflow are left as they are (exit 0)" || { bad "setup: terminal run (exit $RC)"; dump "$SU/tty.txt"; tail -n 6 "$GH_STATE/calls.log" | sed 's/^/    call: /'; }
+printf 'name: mine\n' > "$WFC"
+setup_run keep GH_STUB_SECRETS=ANTHROPIC_API_KEY GH_STUB_CAN_APPROVE=true
+[ "$RC" = 0 ] && [ "$(cat "$WFC")" = "name: mine" ] && grep -q 'exists with other content; kept as it is' "$SU/keep.out" && grep -q 'ANTHROPIC_API_KEY is already set' "$SU/keep.out" \
+    && ok "setup: an existing workflow file with other content is never overwritten, and an existing secret is not asked for again" || { bad "setup: keep (exit $RC)"; dump "$SU/keep.out"; }
+if grep -rqF "$CANARY" "$SU"/*.out "$GH_STATE" "$SU/repo"; then bad "setup: the model key from the environment reached the output, a gh call or a file"
+else ok "setup: a model key in the environment never reaches the output, any gh call or argument, or a file in the checkout"; fi
+# A caller saved under another name (the guide's loki.yml) is kept and no second caller is written.
+mv "$WFC" "$SU/wf.mine.keep"; sed 's/^name: .*/name: Loki/' "$SU/wf.first" > "$SU/repo/.github/workflows/loki.yml"
+setup_run other GH_STUB_SECRETS=ANTHROPIC_API_KEY GH_STUB_CAN_APPROVE=true
+[ "$RC" = 0 ] && [ ! -e "$WFC" ] && grep -q '^  \[1/4\] workflow: .github/workflows/loki.yml already calls the Loki workflow; nothing written' "$SU/other.out" \
+    && grep -q 'git add .github/workflows/loki.yml ' "$SU/other.out" \
+    && ok "setup: a caller already saved under another name is kept and no second caller is written (one label, one run)" || { bad "setup: other caller (exit $RC)"; dump "$SU/other.out"; }
+rm -f "$SU/repo/.github/workflows/loki.yml"; mv "$SU/wf.mine.keep" "$WFC"
+(cd "$SU/repo" && bash "$ROOT/bin/loki" github setup --label 'bad label;x') > "$SU/badlabel.out" 2>&1 < /dev/null; r1=$?
+(cd "$T" && bash "$ROOT/bin/loki" github setup --dry-run) > "$SU/norepo.out" 2>&1 < /dev/null; r2=$?
+[ "$r1" = 2 ] && [ "$r2" = 1 ] && ok "setup: a label with shell characters is refused (exit 2) and a run outside a checkout stops (exit 1)" || bad "setup: refusals exit $r1 $r2"
+
+# --- syntax: every workflow file parses as YAML with the permissions the path needs ------------------------------------
+cp "$WFC" "$SU/wf.mine"; cp "$SU/wf.first" "$WFC"
+if YS="$(bun -e '
+const [wf, ex, act, caller] = process.argv.slice(1).map((p) => Bun.YAML.parse(require("fs").readFileSync(p, "utf8")));
+const four = (p) => ["contents", "pull-requests", "issues", "statuses"].every((k) => p?.[k] === "write");
+const ok = [
+  wf?.on?.workflow_call !== undefined, wf?.jobs?.publish?.permissions?.statuses === "write", wf?.jobs?.agent?.permissions?.statuses === undefined,
+  four(ex?.jobs?.loki?.permissions), ex?.jobs?.loki?.uses === caller?.jobs?.loki?.uses, typeof act?.runs?.steps?.length === "number",
+  four(caller?.jobs?.loki?.permissions), caller?.on?.issues?.types?.[0] === "labeled", caller?.jobs?.loki?.secrets?.ANTHROPIC_API_KEY === "${{ secrets.ANTHROPIC_API_KEY }}",
+  caller?.jobs?.loki?.with?.version === ex?.jobs?.loki?.with?.version,
+];
+console.log(ok.join(","));' "$WF" "$EX" "$ROOT/.github/actions/issue-to-pr/action.yml" "$WFC" 2>&1)" && [ "$YS" = "true,true,true,true,true,true,true,true,true,true" ]; then
+    ok "syntax: the reusable workflow, the example, the composite action and the caller setup writes parse as YAML; publish (not agent) holds statuses: write, and the caller and the example grant the four writes and call the same pinned workflow"
+else bad "syntax: YAML check gave: $YS"; fi
 
 finish

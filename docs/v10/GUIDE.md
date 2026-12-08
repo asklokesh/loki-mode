@@ -410,6 +410,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      statuses: write
     uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v11.203.0
     with:
       version: '11.203.0'
@@ -417,10 +418,11 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-  Then, once per repository: add the `ANTHROPIC_API_KEY` secret (Settings > Secrets and variables > Actions), turn on "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General > Workflow permissions; it is off by default on a new repository), and create a label named `loki`. Put that label on an issue. Loki runs `loki owner/repo#N --no-pr` and you get:
+  Then, once per repository: add the `ANTHROPIC_API_KEY` secret (Settings > Secrets and variables > Actions), turn on "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General > Workflow permissions; it is off by default on a new repository), and create a label named `loki`. `loki github setup` in your checkout does these three and writes this caller as `.github/workflows/loki-issue-to-pr.yml` (it writes none when a workflow there already calls the Loki workflow; `--dry-run` prints each step and changes nothing); commit and push the file to the default branch. Put that label on an issue. Loki runs `loki owner/repo#N --no-pr` and you get:
   - one pull request for the issue, on a branch `loki/issue-<number>-<run id>-<run attempt>`, whose body is the evidence receipt. The title carries the result when it is not VERIFIED, and only a VERIFIED result says "Resolves #N". A large issue that Loki splits into slices gets no pull request from this workflow: the comment lists the slices and their results and says that no single pull request was opened.
   - one comment on the issue: the result label (VERIFIED, PARTIAL, ...), how many checks passed outside the model and how many items are not proven, the cost, the receipt digest and the link to the pull request and the run log.
-  - if the secret or the setting is missing, the same comment says which one and where to set it. The job must grant the three permissions above: a called workflow cannot raise them.
+  - if the secret or the setting is missing, the same comment says which one and where to set it. The job must grant the four permissions above: a called workflow cannot raise them.
+  - the commit status `loki/receipt` on the pushed commit, set only when that commit's tree is the tree the receipt measured: success for VERIFIED, failure otherwise. A branch rule can require it (`loki github protect`). When the trees differ or the status is refused, the comment says so and the pull request still opens.
 
   Put the label on again (remove it, add it back) to run again: the new run opens a new pull request on a new branch, and its body and the comment link the earlier open Loki pull request for you to close. Loki never closes, edits or deletes a pull request or branch. The comment is edited in place. The agent job holds a read-only token; a separate job that runs no agent applies its patch and opens the pull request. A change that touches `.github/workflows/` cannot be pushed with the workflow token; the comment says so. GitHub documents that events made with the workflow token do not start other workflows, so a pull request this workflow opens does not start your `pull_request` CI by itself. Keep the tag (`@v<release>`) and `with: version:` (the loki-mode npm version, an exact release) the same; `with: label:` changes the label. The workflow is checked offline (its own scripts against a local mirror with a stub model and a stub `gh`); it has not yet been run on GitHub. [docs/examples/loki-issue-to-pr.yml.example](../examples/loki-issue-to-pr.yml.example) adds the `/loki` comment trigger, a manual trigger and the `/loki fix`, `/loki explain` and `/loki reseal` pull request commands.
 - Nightly: add a workflow in `.github/workflows/`. Its `schedule:` trigger runs `loki start owner/repo --label loki`, one run and one pull request per labelled open issue:

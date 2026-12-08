@@ -7,7 +7,7 @@
 #   on: { issues: { types: [labeled] } }
 #   jobs:
 #     loki:
-#       permissions: { contents: write, pull-requests: write, issues: write }
+#       permissions: { contents: write, pull-requests: write, issues: write, statuses: write }
 #       uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v11.203.0
 #       secrets: { ANTHROPIC_API_KEY: "${{ secrets.ANTHROPIC_API_KEY }}" }
 #
@@ -19,8 +19,10 @@
 #            rerun). It never closes, edits or deletes a pull request or branch it finds: an earlier
 #            open Loki pull request for the issue is only named, as a link, for a person to close.
 #            Nothing from the artifact is executed, and only whitelisted, typed fields reach the comment.
+#            It sets the commit status loki/receipt on the pushed commit only when that commit's tree is
+#            the tree the receipt measured (the receipt's "tree" field): green for VERIFIED, red otherwise.
 # A called workflow can only lower the caller's token permissions, never raise them, so the calling job
-# must grant contents: write, pull-requests: write and issues: write.
+# must grant contents: write, pull-requests: write, issues: write and statuses: write.
 # This workflow is checked offline (tests/min/issue-action.sh: its own scripts against a local mirror
 # with a stub model and a stub gh); it has not yet been run on GitHub.
 # The publish job does not use autonomy/lib/engine10-push.sh: that script looks up the gh user
@@ -258,6 +260,7 @@ jobs:
       contents: write        # push the branch
       pull-requests: write   # open the PR (earlier ones are only listed, never closed or edited)
       issues: write          # report back on the issue
+      statuses: write        # loki/receipt on the pushed commit
     steps:
       - uses: actions/checkout@v4
         with:
@@ -332,6 +335,7 @@ jobs:
           PR_URL=""
           CAUSE=""
           EARLIER=""
+          RSTATUS=""
           # A fresh branch name per run AND per attempt: GitHub "Re-run jobs" keeps the run id and raises the attempt.
           ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
           case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=1 ;; esac
@@ -356,6 +360,44 @@ jobs:
                 cat "$ERR" >&2
                 if grep -qi 'workflow' "$ERR"; then STATE="push_workflows"; else STATE="push_failed"; fi
               else
+                # loki/receipt on the pushed commit, only when its tree is the tree the receipt measured (the receipt's
+                # "tree", the head the run sealed) and the receipt's verdict is the result's. Never fatal: the pull request
+                # still opens, and the comment says why the status is missing.
+                RTREE="-"; RVERDICT="-"; RDIGEST="-"
+                if [ -f "$OUT/receipt.json" ]; then
+                  {
+                    read -r RTREE; read -r RVERDICT; read -r RDIGEST
+                  } < <(python3 -I - "$OUT/receipt.json" <<'PY'
+          import json, re, sys
+          try:
+              with open(sys.argv[1]) as f: r = json.load(f)
+          except Exception: r = {}
+          if not isinstance(r, dict): r = {}
+          t, v, d = r.get("tree"), r.get("verdict"), r.get("receipt_sha256")
+          print(t if isinstance(t, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", t) else "-")
+          print(v if isinstance(v, str) and re.fullmatch(r"[A-Z_]{3,24}", v) else "-")
+          print(d[:12] if isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) else "-")
+          PY
+                  ) || true
+                fi
+                PTREE="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+                PSHA="$(git rev-parse HEAD 2>/dev/null || true)"
+                if [ "$RTREE" = "-" ] || [ "$RVERDICT" = "-" ] || [ "$RVERDICT" != "$VERDICT" ]; then
+                  RSTATUS="no_receipt"
+                elif [ "$RTREE" != "$PTREE" ]; then
+                  RSTATUS="tree_differs"
+                else
+                  RSTATE="failure"
+                  if [ "$RVERDICT" = "VERIFIED" ]; then RSTATE="success"; fi
+                  RDESC="Loki run ${RVERDICT}"
+                  if [ "$RDIGEST" != "-" ]; then RDESC="${RDESC}, receipt sha256:${RDIGEST}"; fi
+                  if gh api "repos/${REPO}/statuses/${PSHA}" -f "state=${RSTATE}" -f "context=loki/receipt" -f "description=${RDESC}" > /dev/null 2> "$ERR"; then
+                    RSTATUS="$RSTATE"
+                  else
+                    cat "$ERR" >&2
+                    RSTATUS="refused"
+                  fi
+                fi
                 # Read-only: earlier open pull requests for this issue (same repository, a Loki branch name for
                 # issue N) are named in the new body and the comment for a person to close. Nothing is closed.
                 EARLIER="$(gh pr list --repo "$REPO" --state open --limit 200 --json number,headRefName,isCrossRepository 2>/dev/null \
@@ -393,7 +435,7 @@ jobs:
           elif [ -f "$ERR" ] && { [ "$STATE" = push_failed ] || [ "$STATE" = pr_failed ]; }; then
             if [ "$STATE" = push_failed ] && grep -qiE 'non-fast-forward|fetch first|\[rejected\]' "$ERR"; then CAUSE="the branch \`${BRANCH}\` already exists on GitHub with other commits (a non-fast-forward push is refused; Loki never forces a push)"
             elif [ "$STATE" = pr_failed ] && grep -qiE 'already exists' "$ERR"; then CAUSE="a pull request for the branch \`${BRANCH}\` already exists"
-            elif grep -qiE 'permission|denied|403|not allowed|forbidden|Resource not accessible' "$ERR"; then CAUSE="GitHub refused the workflow token's permissions (the calling job needs \`contents: write\`, \`pull-requests: write\` and \`issues: write\`)"
+            elif grep -qiE 'permission|denied|403|not allowed|forbidden|Resource not accessible' "$ERR"; then CAUSE="GitHub refused the workflow token's permissions (the calling job needs \`contents: write\`, \`pull-requests: write\`, \`issues: write\` and \`statuses: write\`)"
             elif grep -qiE 'authentication|could not read Username|401' "$ERR"; then CAUSE="the workflow token was not accepted (authentication failed)"
             elif grep -qiE 'could not resolve host|timed out|connection' "$ERR"; then CAUSE="a network error reaching GitHub"
             else CAUSE="an error the run log shows"; fi
@@ -415,6 +457,14 @@ jobs:
           if [ -n "$COST" ] && [ -n "$COST_PARTIAL" ]; then COSTLINE="Cost: at least \$${COST} (some sessions reported no cost)."
           elif [ -n "$COST" ]; then COSTLINE="Cost: \$${COST}."; fi
           if [ -n "$SPLIT" ]; then COSTLINE="Cost: not reported by this workflow for a split issue (the run log has the Cost line)."; fi
+          STATUSLINE=""
+          case "$RSTATUS" in
+            success) STATUSLINE="Commit status: loki/receipt is success on the pushed commit (its tree is the tree the receipt measured)." ;;
+            failure) STATUSLINE="Commit status: loki/receipt is failure on the pushed commit (the result is not VERIFIED)." ;;
+            tree_differs) STATUSLINE="Commit status: loki/receipt not set, because the pushed commit's tree differs from the tree the receipt measured." ;;
+            no_receipt) STATUSLINE="Commit status: loki/receipt not set, because the run handed over no receipt with a tree and the same verdict." ;;
+            refused) STATUSLINE="Commit status: loki/receipt not set, because GitHub refused it (the calling job needs \`statuses: write\`)." ;;
+          esac
           RERUN="To run again, remove the \`${LABEL}\` label and add it back; the new run opens a new pull request and names the earlier one for you to close."
           if [ -n "$SPLIT" ]; then RERUN="To run again, remove the \`${LABEL}\` label and add it back."; fi
           {
@@ -428,6 +478,7 @@ jobs:
                 if [ -n "$EARLIERLINE" ]; then echo "$EARLIERLINE"; fi
                 echo "$COSTLINE"
                 if [ -n "$DIGEST" ]; then echo "Receipt: sha256 ${DIGEST} (full receipt in the pull request)."; fi
+                if [ -n "$STATUSLINE" ]; then echo "$STATUSLINE"; fi
                 [ "${VERDICT:-}" = "VERIFIED" ] || echo "This result is not VERIFIED: read what is not proven in the pull request before merging."
                 ;;
               no_key)
@@ -453,6 +504,7 @@ jobs:
                 echo "The change is pushed to the branch \`${BRANCH}\`, but GitHub refused to let the workflow open a pull request."
                 echo "Turn on Settings > Actions > General > Workflow permissions > \"Allow GitHub Actions to create and approve pull requests\"."
                 echo "Until then, open it yourself: ${GITHUB_SERVER_URL:-https://github.com}/${REPO}/compare/${BASE}...${BRANCH}?expand=1"
+                if [ -n "$STATUSLINE" ]; then echo "$STATUSLINE"; fi
                 echo "$COSTLINE"
                 ;;
               push_workflows)
