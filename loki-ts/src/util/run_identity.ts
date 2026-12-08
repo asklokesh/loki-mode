@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelRouteEnv } from "../providers/model_routes.ts";
 
-export interface RunIdentity { cli_version: string | null; endpoint: string | null; config_digest: string | null; requested_model: string }
+export interface RunIdentity { cli_version: string | null; endpoint: string | null; config_digest: string | null; requested_model: string; run_kind: "user" | "eval" | "test" }
+/** loki improve: what kind of run this is, for the training export. LOKI_RUN_KIND=eval or bench is "eval", test is "test", anything else (unset included) is "user". */
+export const runKindOf = (env: NodeJS.ProcessEnv): RunIdentity["run_kind"] => { const v = (env["LOKI_RUN_KIND"] ?? "").trim().toLowerCase(); return v === "eval" || v === "bench" ? "eval" : v === "test" ? "test" : "user"; };
 export interface ModelOutcome { requested_model: string; actual_model: string | null; downgraded: boolean | null }
 
 const STRENGTH = ["opus", "sonnet", "haiku"]; // strongest first; any other family (fable) is not ranked, so never flagged
@@ -61,7 +63,7 @@ export function cliVersion(): string | null {
 }
 
 export function runIdentity(repoDir: string, env: NodeJS.ProcessEnv, requestedModel: string, version: () => string | null = cliVersion): RunIdentity {
-  return { cli_version: version(), endpoint: endpointHost(env), config_digest: configDigest(repoDir, env), requested_model: requestedModel };
+  return { cli_version: version(), endpoint: endpointHost(env), config_digest: configDigest(repoDir, env), requested_model: requestedModel, run_kind: runKindOf(env) };
 }
 
 /** Requested vs provider-reported model. downgraded is null when either family is unknown (including the "claude (provider default)" sentinel); else true only when the actual family is weaker (opus > sonnet > haiku). */

@@ -29,6 +29,7 @@ export function Shell({ view, down = false, counts, repos, repo, onRepo, open, n
           {repos.length === 0 ? <div className="repo">None seen yet</div> : repos.map((r) => (
             <a key={r} className="repo" href={href.view("all")} aria-current={repo === r ? "true" : undefined} onClick={() => { onRepo(repo === r ? null : r); setNavOpen(false); }}><i />{r}</a>
           ))}
+          {link("causes", "why")}
           <div className="sec">Account</div>
           {link("spend", "coin")}
           {link("setup", "gear")}

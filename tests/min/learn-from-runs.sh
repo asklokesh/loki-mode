@@ -48,6 +48,12 @@
 #              no patch; LOKI_REPO_CARD=0 runs nothing. No services: the setup is plain bash.
 #   default:   with neither LOKI_PR_LESSONS nor LOKI_WORKED_EXAMPLE set (the default, rule 6), the same similar task gets
 #              no worked example and no run-lessons block, and the run still records its lesson. Every other leg opts in.
+#   loop:      (loki improve loop, metrics/improve_loop.ts) the driver tests/min/fixtures/improve/loop.ts holds C1 to C10 on fixture runs (propose,
+#              count, step cost, modes, keep and roll back, the text, the brief, advice only, history, never breaks a run, secrets) in its own
+#              HOME. Then on real stub runs with LOKI_PR_LESSONS unset: runs with no loop started write nothing under ~/.loki/improve;
+#              `loki improve loop` proposes one lesson from two failed runs on two tasks; a watched lesson is recorded as observe and never shown;
+#              each run end steps the loop by itself (ready after two matched runs); `promote` puts it on trial; the next brief carries that one
+#              line, records it as applied, and the run end counts it in the trial tally.
 #   approval:  (R3, LOKI_PR_LESSONS_APPROVAL default on) a lesson `memory learn` stores from a merged PR is proposed, bound to its text by
 #              sha256; a human comment worth keeping carries a proposed AGENTS.md line (one marker, its own) or, for "do not use `x`" on
 #              a file, a .loki-checklist.json item (escaped forbid_added, `**/*.<ext>`, the lesson id), never for "do not remove `x`"; LGTM and a bot
@@ -94,6 +100,15 @@
 #  R3-8. pr_lessons.ts guideText: keep "loki-lesson:" in the text (approval-marker fails).
 #  R3-9. pr_lessons.ts FORBID_RE: put `remove` back in the leading words (approval-negated fails: it proposes forbidding validateInput).
 #  R3-10. pr_lessons.ts FORBID_RE: put `leave|leaving|keep` back in the leading words (approval-negated fails: "do not leave/keep `validateInput`" proposes forbidding it).
+#  L1. (loop) improve_loop.ts proposals: drop the distinct-task test (C1 same task five times fails).
+#  L3. (loop) improve_loop.ts transitions: let observe mode move ready to trial by itself (C3 observe fails).
+#  L4. (loop) improve_loop.ts didNotGetWorse: drop the came-back-less-often test (C4 rolled back legs fail).
+#  L5. (loop) improve_loop.ts liveLessonCandidates: ignore mode off (C3 off fails).
+#  L8. (loop) improve_loop.ts transitions: let an advice candidate become ready (C6 fails).
+#  L12. (loop) pr_lessons.ts loopLessons and improve_loop.ts liveLessonCandidates: drop the guards (C9 a throwing loop fails).
+#  L15. (loop) pr_lessons.ts lessonsForBrief: call recordUse for an observe match (C5 observe fails).
+#  L16. (loop) pr_lessons.ts retrieve: step the loop from the brief path (C2b no loop.json fails).
+#  L17. (loop) improve_loop.ts usable: ignore a wrong mark (C1 marked wrong fails).
 # LOKI_TS_ENTRY set before running is honoured so the legs can run against loki-ts/src/cli.ts before a dist rebuild.
 _ENTRY_IN="${LOKI_TS_ENTRY:-}"
 
@@ -718,5 +733,46 @@ DC="$(cd "$ROOT/loki-ts" && bun -e 'import { buildDeepCommentBody } from "./src/
 AW="$ROOT/autonomy/loki"
 ! grep -q 'LOKI_PR_REPAIR' "$AW" && ! grep -q 'git push origin "HEAD:refs/heads/\$branch"' "$AW" && grep -q "Loki no longer repairs a failing check here" "$AW" \
     && ok "merge watch: no repair session and no ungated push remain; a red check names loki address" || bad "merge watch still repairs or pushes without a verdict"
+
+# --- LOOP: loki improve loop (metrics/improve_loop.ts). Real stub runs first (every run above used this HOME with no loop started), then the
+# driver in a HOME of its own.
+LOOPJ() { python3 -I -c 'import json,sys,glob
+p=glob.glob(sys.argv[1]+"/.loki/improve/*/loop.json")
+d=json.load(open(p[0])) if len(p)==1 else None
+print(eval(sys.argv[2]) if d is not None else "no-ledger:%d" % len(p))' "$HOME" "$1" 2>&1; }
+lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env -u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE bash "$ROOT/bin/loki" improve loop "$@" 2>&1); }
+UNSET=(-u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE)
+new_repo "$T/repo-loop"
+run_engine L1 "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
+echo "    L1 $RID $(outcome)"
+run_engine L2 "add a divide(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
+echo "    L2 $RID $(outcome)"
+[ ! -e "$HOME/.loki/improve" ] && ok "loop-default: two runs with no loop started write nothing under ~/.loki/improve" || bad "loop-default: ~/.loki/improve exists before any loki improve loop"
+LO="$(lk_loop)"; printf '%s\n' "$LO" | sed 's/^/    | /'
+CID="$(LOOPJ '[c["id"] for c in d["candidates"] if c["kind"]=="lesson" and c["state"]=="observe"][0] if [c for c in d["candidates"] if c["kind"]=="lesson"] else "none"')"
+case "$CID" in c-*) ok "loop-start: loki improve loop on two failed runs proposes one lesson candidate ($CID)" ;; *) bad "loop-start: no lesson candidate: $CID" ;; esac
+run_engine L3 "add a subtract(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
+R3="$RID"; B3="$(block "$PROMPTS.implement0")"
+OBS3="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("improve"))' "$REPO/.loki/runs/$R3/lessons-injected.json" 2>&1)"
+[ -z "$B3" ] && case "$OBS3" in *"'mode': 'observe'"*) true ;; *) false ;; esac && ok "loop-observe: a watched lesson is not in the brief and the run records it as observe" || bad "loop-observe: block '${B3:0:200}', record $OBS3"
+run_engine L4 "add a power(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
+ST="$(LOOPJ '[(c["state"], c["observe"]["n"], c["observe"]["recurred"], len(d["recent"])) for c in d["candidates"] if c["id"]=="'"$CID"'"]')"
+[ "$ST" = "[('ready', 2, 2, 4)]" ] && ok "loop-runend: each run end stepped the loop by itself; after two matched runs the candidate is ready ($ST)" || bad "loop-runend: candidate after runs 3 and 4: $ST"
+PR="$(lk_loop promote "$CID")"; PRC=$?
+[ "$PRC" = 0 ] && ok "loop-promote: loki improve loop promote puts it on trial" || bad "loop-promote: rc $PRC: $PR"
+run_engine L5 "add a modulo(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
+B5="$(block "$PROMPTS.implement0")"; printf '%s\n' "$B5" | sed 's/^/    | /'
+AP5="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("improve"))' "$REPO/.loki/runs/$RID/lessons-injected.json" 2>&1)"
+n5="$(printf '%s\n' "$B5" | grep -c '^- ')"
+[ "$n5" = 1 ] && case "$AP5" in *"'mode': 'applied'"*) true ;; *) false ;; esac && ok "loop-trial: with LOKI_PR_LESSONS unset, the next run's brief carries the one lesson on trial and records it as applied" || bad "loop-trial: $n5 lesson lines, record $AP5"
+TR="$(LOOPJ '[(c["state"], c["trial"]["n"]) for c in d["candidates"] if c["id"]=="'"$CID"'"]')"
+[ "$TR" = "[('trial', 1)]" ] && ok "loop-trial: the run end counted that run in the trial tally ($TR)" || bad "loop-trial: tally after run 5: $TR"
+UNSET=()
+mkdir -p "$T/home-loop"
+res="$(HOME="$T/home-loop" bun "$ROOT/tests/min/fixtures/improve/loop.ts" "$T/improve-loop" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "loop ${l#PASS }" ;; FAIL\ *) bad "loop ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "loop driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 finish

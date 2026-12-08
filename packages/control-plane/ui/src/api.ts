@@ -258,6 +258,16 @@ export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_upda
 export interface CostPerVerified { value: number | null; n: number; label: string; spend_usd: number | null; priced_runs: number; unpriced_runs: number; verified_runs: number }
 export const getOutcomes = (): Promise<{ cost_per_verified_usd?: CostPerVerified; runs_finished?: number }> => get("/v1/stats/outcomes");
 
+/** GET /v1/improve/causes: why runs end below VERIFIED, grouped and ranked (loki improve). The shape of loki-ts metrics/improve_causes.ts CausesReport. */
+export interface CauseGroup {
+  key: string; layer: string; cause: string; plain: string; count: number; tasks: number;
+  cost: { usd: number | null; priced: number }; wall_s: { total: number | null; measured: number }; last_at: string | null; runs: string[]; rules: string[];
+  confidence: { recorded: number; mapped: number; wording: number }; subjects: { subject: string; count: number; tasks: number }[]; note: string | null;
+  fix: string; fix_plain: string; next_step: string;
+}
+export interface CausesReport { schema: string; window: { runs_read: number; ok: number; blamed: number; skipped: Record<string, number> }; groups: CauseGroup[] }
+export const getCauses = (repo: string | null): Promise<CausesReport> => get<CausesReport>(`/v1/improve/causes${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`);
+
 /** GET /v1/pr-state: the last GitHub state read for each run's pull request. A url absent from states is unknown (or being checked while `checking` is true). */
 export interface PrStateEntry { state: "merged" | "open" | "closed"; merged_at: string | null; checked_at: string }
 export interface PrStates { states: Record<string, PrStateEntry>; checking: boolean }

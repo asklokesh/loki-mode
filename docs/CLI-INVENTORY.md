@@ -7,11 +7,11 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 ## Counts
 
 - KEEP: 12
-- HIDE: 46
+- HIDE: 47
 - FOLD: 61
 - REMOVED: 29
-- Total rows: 148
-- Registry paths (commands and nested subcommands): 224
+- Total rows: 149
+- Registry paths (commands and nested subcommands): 238
 
 ## Commands
 
@@ -36,6 +36,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | runs | loki-ts/src/cli.ts | FOLD | R100-008: one list over the loki projects registry | loki status |
 | intent | loki-ts/src/cli.ts | FOLD | Read-only intent view | loki status <run> |
 | kpis | loki-ts/src/cli.ts | HIDE | Bun-native KPI report |  |
+| improve | loki-ts/src/cli.ts | HIDE | New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons |  |
 | report | bun route, bash fallthrough | HIDE | Mixed route; only kpis is Bun |  |
 | trust | bun route, bash fallthrough | FOLD | Trust trajectory surface | loki status --json |
 | crash | bun route, bash fallthrough | HIDE | Local-only crash plumbing |  |

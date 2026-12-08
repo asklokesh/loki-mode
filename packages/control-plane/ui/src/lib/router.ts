@@ -1,9 +1,9 @@
-// Hash routes: #needs #running #delivered #all #spend #setup (also #settings) and #run/<source>/<run>. #runs/<source>/<run> is the link the CLI prints (runPageUrl).
+// Hash routes: #needs #running #delivered #all #causes #spend #setup (also #settings) and #run/<source>/<run>. #runs/<source>/<run> is the link the CLI prints (runPageUrl).
 import { useEffect, useState } from "react";
 import type { View } from "./model";
 
 export type Route = { view: View; run: { source: string; run: string } | null };
-const VIEW_SET = new Set<string>(["needs", "running", "delivered", "all", "spend", "setup"]);
+const VIEW_SET = new Set<string>(["needs", "running", "delivered", "all", "causes", "spend", "setup"]);
 
 export function parse(hash: string): Route {
   const p = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });

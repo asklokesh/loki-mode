@@ -1,0 +1,105 @@
+// loki improve: why runs fail. Argument parsing, help, the `why` view of one run, and dispatch of every other subcommand to the module that owns it.
+// New file: no command owns cross-run failure cause (stats --outcomes owns numbers per run, lessons owns PR lessons). Read and advise only:
+// nothing here writes to a run folder, a receipt or an event log, and nothing changes a label, a check or a verdict.
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { plainLine } from "../engine10/output.ts";
+import { LAYER_PLAIN, type EvidenceRef, type StepBlame } from "../metrics/blame.ts";
+import { readRunDir, recordOf, type ImproveRecord, type LaneMain, type SkipReason } from "../metrics/improve.ts";
+import { latestRunId, runsRoot } from "./run_status.ts";
+
+export const IMPROVE_HELP = `Usage: loki improve [subcommand] [flags]
+
+Why runs in this repository end below VERIFIED, and what to change. Loki reads the records it already keeps
+(run events, receipts, lessons). It makes no model call and no network call, and it never changes a label,
+a check or a verdict.
+
+  loki improve                         the ranked causes for this repository (same as: loki improve causes)
+  loki improve why <run|latest>        who is responsible for one run, step by step
+  loki improve loop                    candidate changes, their counts and history (the first use starts the loop here)
+  loki improve loop promote <id>       apply one lesson candidate; rollback <id> takes it back
+  loki improve loop off|observe|enforce  the one switch for the loop
+  loki improve mark <run> <item> right|wrong [--note <text>]   mark the blame (item: blame) or a reviewer finding (its number)
+  loki improve agreement               how often blame and reviewer findings were marked right, with counts
+  loki improve export allow|deny       allow (from now on) or stop export for this checkout
+  loki improve export --training --out <file>   write the training file from runs made after the allow
+
+Flags: --json (the full record), --detail (rule, layer, confidence and evidence), --since <30d|12h|YYYY-MM-DD> (causes)
+Settings: LOKI_IMPROVE_LOOP=off|observe|enforce (default observe), LOKI_IMPROVE_WINDOW (30 newest runs),
+LOKI_RUN_KIND=eval|bench|test marks a run that is never exported. If you run evaluations or benchmarks in a
+checkout where export is allowed, start them with LOKI_RUN_KIND=bench, or their runs can be exported too.
+`;
+
+const SKIP_PLAIN: Readonly<Record<SkipReason, string>> = {
+  no_event_log: "it has no event log", running: "it is still running", cancelled: "it was cancelled", refused: "Loki refused to start it",
+  discarded: "it was discarded", unreadable: "its event log could not be read",
+};
+/** A run id that names one folder under the runs folder and nothing else. */
+const RUN_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** One printable line with no braces (they read as a record, not a sentence). */
+const say = (v: unknown, max = 300): string => plainLine(v, max).replace(/[{}]/g, (c) => (c === "{" ? "(" : ")"));
+const refText = (r: EvidenceRef): string => `${r.source === "event" ? `event ${r.seq} ${r.type}` : "receipt"} ${r.field} = ${JSON.stringify(r.value)}`;
+
+/** The plain `why` text: sentences first; --detail adds the rule, layer key, confidence and each evidence reference. */
+export function renderWhy(r: ImproveRecord, detail: boolean): string {
+  const lines: string[] = [];
+  const tampered = !!r.blame?.steps.some((s) => s.rule === "B01");
+  const head = `Run ${say(r.run_id, 80)}${r.verdict ? ` ended ${say(r.verdict, 40)}` : r.finished ? " ended" : " has no final record"}${tampered ? ", but its event log was changed outside Loki, so Loki reads it as FAILED" : ""}.`;
+  lines.push(head);
+  if (r.status === "skipped") { lines.push(`It is not blamed: ${SKIP_PLAIN[r.skip ?? "unreadable"]}.`); return lines.join("\n") + "\n"; }
+  if (r.status === "ok" || !r.blame) { lines.push("Nothing held it below VERIFIED, so there is nothing to blame."); return lines.join("\n") + "\n"; }
+  const b = r.blame, p = b.primary;
+  lines.push(`Responsible: ${LAYER_PLAIN[p.layer]}.`);
+  lines.push(`Why: ${say(p.plain)}`);
+  const stepLine = (s: StepBlame, i: number): string[] => {
+    const out = [`  ${i + 1}. ${say(s.step, 40)}: ${say(s.plain)}`];
+    if (detail) {
+      out.push(`     rule ${s.rule}, layer ${s.layer}, confidence ${s.confidence ?? "none"}, cause ${JSON.stringify(s.cause)}${s.subject ? `, subject ${JSON.stringify(s.subject)}` : ""}`);
+      for (const ref of s.evidence) out.push(`     evidence: ${refText(ref)}`);
+      if (!s.evidence.length) out.push("     evidence: none");
+    }
+    return out;
+  };
+  if (b.steps.length > 1 || detail) { lines.push("", "Step by step:"); b.steps.forEach((s, i) => lines.push(...stepLine(s, i))); }
+  if (r.findings.length) {
+    lines.push("", "Reviewer findings:");
+    r.findings.forEach((f, i) => lines.push(`  ${i + 1}. ${say(f.text)}`));
+  }
+  lines.push("", `Is this right? Mark it: loki improve mark ${say(r.run_id, 80)} blame right|wrong${r.findings.length ? " (or a finding by its number)" : ""}`);
+  if (detail) lines.push(`Record: rules version ${b.rules_v}, sealed receipt ${r.sealed ? "yes" : "no"}, run kind ${r.run_kind}.`);
+  return lines.join("\n") + "\n";
+}
+
+async function runWhy(argv: readonly string[], repoDir: string, env: NodeJS.ProcessEnv): Promise<number> {
+  let json = false, detail = false, run: string | null = null;
+  for (const a of argv) {
+    if (a === "--json") json = true;
+    else if (a === "--detail") detail = true;
+    else if (a.startsWith("-")) { process.stderr.write(`loki improve why: unknown flag ${say(a, 40)}\n`); return 2; }
+    else if (run === null) run = a;
+    else { process.stderr.write("loki improve why: one run at a time\n"); return 2; }
+  }
+  const root = runsRoot(env, repoDir);
+  if (run === null) { process.stderr.write("loki improve why: name a run (or latest). Usage: loki improve why <run|latest>\n"); return 2; }
+  if (run === "latest" || run === "last") { const id = latestRunId(root); if (!id) { process.stdout.write("No runs in this repository yet.\n"); return 0; } run = id; }
+  if (!RUN_ARG.test(run) || !existsSync(join(root, run)) || !statSync(join(root, run)).isDirectory()) { process.stderr.write(`loki improve why: no run named ${say(run, 80)} in this repository\n`); return 2; }
+  const rec = recordOf(readRunDir(root, run));
+  process.stdout.write(json ? JSON.stringify({ schema: "loki.improve.why/1", record: rec }, null, 2) + "\n" : renderWhy(rec, detail));
+  return 0;
+}
+
+const SUBS = new Set(["causes", "why", "loop", "mark", "agreement", "export"]);
+/** `loki improve ...`: 0 on any report (no runs and unreadable inputs included), 2 on a usage error or a refused action. */
+export async function runImprove(argv: readonly string[], repoDir: string = process.cwd(), env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const first = argv[0];
+  if (first === "--help" || first === "-h" || first === "help" || (first !== undefined && SUBS.has(first) && argv.slice(1).some((a) => a === "--help" || a === "-h"))) { process.stdout.write(IMPROVE_HELP); return 0; }
+  const sub = first === undefined || first.startsWith("-") ? "causes" : first, rest = first === undefined || first.startsWith("-") ? argv : argv.slice(1);
+  if (!SUBS.has(sub)) { process.stderr.write(`loki improve: unknown subcommand '${say(sub, 40)}'. Run 'loki improve --help'.\n`); return 2; }
+  if (sub === "why") return runWhy(rest, repoDir, env);
+  const lane: LaneMain = sub === "causes" ? (await import("../metrics/improve_causes.ts")).runCauses
+    : sub === "loop" ? (await import("../metrics/improve_loop.ts")).runLoop
+    : sub === "mark" ? (await import("../metrics/improve_data.ts")).runMark
+    : sub === "agreement" ? (await import("../metrics/improve_data.ts")).runAgreement
+    : (await import("../metrics/improve_data.ts")).runExport;
+  return await lane(rest);
+}

@@ -55,6 +55,7 @@ Bun-native commands:
   estimate [--json]      Cost estimate for a run (the same estimate 'loki start' prints)
   kpis [--json]          KPI snapshot (alias of: report kpis)
   report kpis            Canonical KPI snapshot report
+  improve [why <run>]    Why runs fail: ranked causes, one run step by step, the counted loop, marks, export
   trust <subcmd>         Trust trajectory derived from proof-of-run history
   crash <subcmd>         Inspect or submit scrubbed local crash reports
   contract <spec.md>     Print the spec delivery contract and write .loki/contract.json
@@ -246,6 +247,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       // or LOKI route once the shim is updated.
       const { runCrash } = await import("./commands/crash.ts");
       return runCrash(rest);
+    }
+
+    case "improve": {
+      // loki improve: why runs fail (blame per run, causes across runs, a counted loop, marks, export). Read and advise only.
+      const { runImprove } = await import("./commands/improve.ts");
+      return runImprove(rest);
     }
 
     case "wiki": {

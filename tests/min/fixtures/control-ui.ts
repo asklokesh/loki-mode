@@ -349,6 +349,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       eq(qc.sentLine({ ok: false, status: 409 }, "e10-x", false).t, "Answer saved. To continue, run: loki answer e10-x", "refused");
     });
   } finally { rmSync(adir, { recursive: true, force: true }); }
+}
 // #743: the service's own routes. createApp gets an exit recorder, so no test process ever exits; nothing is signalled.
 {
   const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
@@ -436,6 +437,39 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(router.parse("#setup").view, "setup", "#setup");
   });
   rmSync(sdir, { recursive: true, force: true });
+}
+
+// loki improve B7: the "Why runs fail" view (components/Causes.tsx) rendered from a report, with no fetch.
+{
+  const router = await import(join(ui, "lib/router.ts"));
+  const cv = await import(join(ui, "components/Causes.tsx"));
+  const g = (o: Record<string, unknown>) => ({ key: "model|a check fails", layer: "model", cause: "a check fails", plain: "A check fails with the change.", count: 4, tasks: 3, cost: { usd: 1, priced: 3 }, wall_s: { total: null, measured: 0 }, last_at: null,
+    runs: ["e10-r1", "e10-r2"], rules: ["B07"], confidence: { recorded: 4, mapped: 0, wording: 0 }, subjects: [{ subject: "bun:x.test.ts", count: 3, tasks: 3 }], note: null, fix: "brief_or_lesson", fix_plain: "A note for the next session (a lesson)", next_step: "Run loki improve loop to watch a lesson for this cause on the next runs.", ...o });
+  const report = { schema: "loki.improve.causes/1", window: { runs_read: 9, ok: 2, blamed: 6, skipped: {} }, groups: [g({}), g({ key: "environment|dirty_tracked_tree", layer: "environment", cause: "dirty_tracked_tree", plain: "Loki stopped before any work started.", count: 2, tasks: 2, cost: { usd: null, priced: 0 }, fix: "tool_or_setup", fix_plain: "Your setup", next_step: "Fix the setup." })] };
+  await leg("causes view (B7): #causes parses, its title is Why runs fail", () => { eq(router.parse("#causes").view, "causes", "#causes"); eq(model.TITLES.causes, "Why runs fail", "title"); });
+  await leg("causes view (B7): a null cost reads not measured, a priced one names its priced count", () => {
+    eq(model.causeCost({ count: 2, cost: { usd: null, priced: 0 } }), "not measured", "null");
+    eq(model.causeCost({ count: 4, cost: { usd: 1, priced: 3 } }), "$1.00 over 3 priced runs (1 not measured)", "mixed");
+    eq(model.causeHowOften({ count: 1, tasks: 1 }), "1 run on 1 task", "how often");
+  });
+  await leg("causes view (B7): the plain sentence comes first, Details are closed by default and hold the layer, cause key, rules, confidence and runs", async () => {
+    const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+    const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+    const html: string = renderToStaticMarkup(createElement(cv.CausesView, { report, repo: null, error: null }));
+    const outside = html.replace(/<details[\s\S]*?<\/details>/g, "");
+    const at = (s: string) => outside.indexOf(s);
+    if (at("A check fails with the change.") < 0 || !(at("A check fails with the change.") < at("4 runs on 3 tasks") && at("4 runs on 3 tasks") < at("Where it is fixed") && at("Where it is fixed") < at("Next:"))) throw new Error("plain sentence, how often, fix place and next step are not in that order");
+    if (!outside.includes("Cost: not measured")) throw new Error("the unpriced group does not read not measured");
+    if (/<details[^>]*\sopen/.test(html)) throw new Error("Details open by default");
+    if (outside.includes("layer:") || outside.includes("e10-r1") || outside.includes("B07")) throw new Error("detail outside the closed Details box");
+    if (!/<details[^>]*>[\s\S]*layer: model[\s\S]*rules: B07[\s\S]*e10-r1[\s\S]*<\/details>/.test(html)) throw new Error("Details lack the layer, rules or runs");
+    if (!outside.includes("Most often: bun:x.test.ts (3 runs on 3 tasks)")) throw new Error("the check names of a check cause are not shown");
+    const code: string = renderToStaticMarkup(createElement(cv.CauseCard, { g: g({ key: "environment|dirty_tracked_tree", layer: "environment", cause: "dirty_tracked_tree", rules: ["B04"], subjects: [{ subject: "dirty_tracked_tree", count: 2, tasks: 2 }] }), rank: 1 }));
+    const codeOutside = code.replace(/<details[\s\S]*?<\/details>/g, "");
+    if (codeOutside.includes("dirty_tracked_tree") || !/<details[^>]*>[\s\S]*subjects: dirty_tracked_tree[\s\S]*<\/details>/.test(code)) throw new Error("a stop code shows outside Details, or not inside it");
+    const empty: string = renderToStaticMarkup(createElement(cv.CausesView, { report: { ...report, groups: [] }, repo: "acme/api", error: null }));
+    if (!empty.includes("No run here ended below VERIFIED")) throw new Error("empty report sentence");
+  });
 }
 
 console.log(out.join("\n"));
