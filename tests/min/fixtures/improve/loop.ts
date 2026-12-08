@@ -72,6 +72,7 @@ async function cli(repo: string, argv: string[], env: Record<string, string> = {
   try { process.chdir(repo); const rc = await loop.runLoop(argv); return { rc, stdout, stderr }; }
   finally { process.stdout.write = ow; process.stderr.write = ew; process.chdir(cwd); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
 }
+const brief = (repo: string, name: string, task = "add multiply to calc.ts") => { const rd = join(runsDir(repo), name); mkdirSync(rd, { recursive: true }); const text = pl.lessonsForBrief(repo, name, task, ["calc.ts"], rd); return { text, rec: JSON.parse(readFileSync(join(rd, "lessons-injected.json"), "utf8")) }; };
 /** Seeds the lesson store the way a run end does (learnFromRun), with the loop off so the step does nothing. */
 function seedLesson(repo: string, check: string, err = "expected 12, got 7", task = "add multiply to calc.ts"): void {
   const e = (type: string, stage: string | null, data: Record<string, unknown>) => ({ type, stage, data });
@@ -286,6 +287,44 @@ await leg("C3 off: the ledger bytes do not change, nothing is applied even for a
   } finally { delete process.env.LOKI_IMPROVE_LOOP; }
 });
 
+await leg("C3 the one switch: loki improve loop off stops a kept lesson and every step; observe brings it back", async () => {
+  const repo = newRepo("c3d"); seedLesson(repo, CHECK);
+  const id = await toTrial(repo);
+  for (let i = 0; i < 5; i++) addRun(repo, { task: `ks${i}`, verified: i < 3, checks: i === 4 ? [CHECK] : undefined, applied: OBS("applied") });
+  step(repo);
+  eq(cand(repo, id).state, "kept", "set up a kept candidate");
+  ok(!process.env.LOKI_IMPROVE_LOOP, "LOKI_IMPROVE_LOOP is unset for this leg");
+  try {
+    const off = await cli(repo, ["off"]);
+    eq([off.rc, JSON.parse(readFileSync(imp.switchPath(), "utf8")).mode], [0, "off"], "switch written");
+    const before = readFileSync(loop.ledgerPath(repo), "utf8");
+    addRun(repo, { task: "sw1" });
+    eq([loop.stepLoop(repo, process.env, { wait: false }), readFileSync(loop.ledgerPath(repo), "utf8") === before], [null, true], "run-end step with the switch off");
+    const b = brief(repo, "c3d-off");
+    eq([b.text, "improve" in b.rec], ["", false], "brief with the switch off");
+    eq((await cli(repo, ["observe"])).rc, 0, "switch back to observe");
+    const b2 = brief(repo, "c3d-on");
+    eq(b2.rec.improve, [{ id: TARGET, kind: "lesson", mode: "applied" }], "applied again");
+  } finally { rmSync(imp.switchPath(), { force: true }); }
+});
+await leg("C plain first: the default loop text has no brace, layer key or rule id; --json parses with its schema", async () => {
+  const repo = newRepo("cpf"); seedLesson(repo, CHECK); toReady(repo); addRun(repo, { task: 1, notRun: "bun:a.test.ts" }); addRun(repo, { task: 2, notRun: "bun:a.test.ts" }); tick();
+  const r = await cli(repo, []), j = await cli(repo, ["--json"]);
+  ok(r.rc === 0 && !/[{}]/.test(r.stdout) && !/\b(layer|B\d\d|setup_fact|route_raise|brief_or_lesson)\b/.test(r.stdout), `plain text: ${r.stdout}`);
+  const parsed = JSON.parse(j.stdout);
+  eq([parsed.schema, Array.isArray(parsed.ledger.candidates)], ["loki.improve.loop/1", true], "json");
+});
+await leg("C a run folder that cannot be read is kept as skipped and never read again", () => {
+  const repo = newRepo("cunr"); addRun(repo, { task: 1 }); tick(); step(repo);
+  const bad = addRun(repo, { task: 2 });
+  const rr = loop.loopIo.readRun; loop.loopIo.readRun = (d: string, id: string) => { reads.runs.push(id); if (id === bad) throw new Error("planted"); return rr(d, id); };
+  try {
+    counting(); loop.stepLoop(repo, process.env, { wait: false }); eq(reads.runs, [bad], "first step");
+    counting(); loop.stepLoop(repo, process.env, { wait: false }); eq(reads.runs, [], "second step");
+  } finally { loop.loopIo.readRun = rr; }
+  eq(ledger(repo).recent.find((x: { run_id: string }) => x.run_id === bad)?.status, "skipped", "kept as skipped");
+});
+
 // ---- C4 keep and roll back
 async function trialWith(repo: string, backs: boolean[], verified: boolean[], env: Record<string, string> = {}, thirdVerified = true): Promise<string> {
   const id = await toTrial(repo, thirdVerified);
@@ -340,7 +379,6 @@ await leg("C4b the kept text holds both counts and 'it did not get worse', and n
 });
 
 // ---- C5 the brief
-const brief = (repo: string, name: string, task = "add multiply to calc.ts") => { const rd = join(runsDir(repo), name); mkdirSync(rd, { recursive: true }); const text = pl.lessonsForBrief(repo, name, task, ["calc.ts"], rd); return { text, rec: JSON.parse(readFileSync(join(rd, "lessons-injected.json"), "utf8")) }; };
 const lessonLines = (t: string): string[] => t.split("\n").filter((x) => x.startsWith("- "));
 const memoryBrief = (repo: string, env: Record<string, string | undefined> = {}): string => {
   const e: Record<string, string> = {}; for (const [k, v] of Object.entries({ ...process.env, LOKI_CONTROL: "0", ...env })) if (v !== undefined) e[k] = v;

@@ -254,7 +254,7 @@ export function stepLedger(l: LoopLedger, repoDir: string, env: NodeJS.ProcessEn
       const input = loopIo.readRun(dir, id), rec = recordOf(input);
       if (rec.skip === "running") continue; // its owner is alive and it has no final record: a later step reads it
       r = seenOf(repoDir, input, rec);
-    } catch { continue; } // an unreadable folder is tried again next step
+    } catch { r = { run_id: id, task_sha256: null, verdict: null, layer: null, cause: null, subject: null, lesson_ids: [], applied: [], status: "skipped", run_kind: "unknown", key: null, model: null, started_at: null, steps: [] }; } // a folder that cannot be read is kept as skipped, so it never eats the next step's budget
     fresh.push(r);
   }
   const keys = new Map<string, string>();
