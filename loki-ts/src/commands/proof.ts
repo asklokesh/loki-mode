@@ -39,11 +39,18 @@ import { runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
 
-const HELP = `${BOLD}loki proof${NC} - inspect and share proof-of-run artifacts
+const HELP = `${BOLD}loki receipt${NC} (also loki proof) - the signed proof of a run
 
-Usage: loki proof <subcommand> [args]
+Usage: loki receipt <subcommand> [args]
+
+A 'loki start' run writes its signed receipt to .loki/runs/<run-id>/receipt.json;
+check it with 'loki verify <run-id>'. Proof pages from earlier releases live in
+.loki/proofs/<id>/.
 
 Subcommands:
+  key                  Print the public key that signs receipts (JWK + kid), the
+                       same output as 'loki keys export'; check a receipt with it:
+                       loki verify --pubkey <file> <run-id>
   list [--json]        List proof-of-run artifacts in .loki/proofs/
   show <id> [--json]   Compact reviewer summary; --json prints the full proof.json
   verify <id>          Re-check a receipt against your code (tamper + drift)
@@ -775,6 +782,10 @@ async function shareProof(argv: readonly string[]): Promise<number> {
   let hosted = false;
   let dryRun = false;
   for (const a of argv) {
+    if (a === "--help" || a === "-h") {
+      process.stdout.write("Usage: loki receipt share <id> [--yes] [--public|--private] [--hosted] [--dry-run]\nPublish the proof page as a GitHub Gist (secret by default) after a redaction preview; see 'loki receipt --help'.\n");
+      return 0;
+    }
     if (a === "--yes" || a === "-y") skipConfirm = true;
     else if (a === "--private") visibility = "";
     else if (a === "--public") visibility = "--public";
@@ -1023,6 +1034,14 @@ export async function runProof(argv: readonly string[]): Promise<number> {
       return openProof(rest[0]);
     case "share":
       return shareProof(rest);
+    case "key": {
+      // `loki receipt key` is `loki keys export` (engine10/keys_cmd.ts), the one place the public key is printed.
+      if (rest[0] === "--help" || rest[0] === "-h") {
+        process.stdout.write("Usage: loki receipt key\nPrint the receipt-signing PUBLIC key as a JWK with its kid (same as loki keys export).\nCheck a receipt with it: loki verify --pubkey <file> <receipt|run-id>\n");
+        return 0;
+      }
+      return (await import("../engine10/keys_cmd.ts")).main(["export", ...rest]);
+    }
     case "badge":
       return badgeProof(rest[0]);
     case "bundle":

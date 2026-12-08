@@ -9,9 +9,9 @@ user does something else. Do not start building the task yourself.
 
 1. Confirm the CLI exists: `command -v loki`. If missing, say
    `npm install -g loki-mode` is required and stop.
-2. If $ARGUMENTS is an existing file path, run `loki start --bg <path>`.
+2. If $ARGUMENTS is an existing file path, run `loki start --detach <path>`.
    Otherwise write the text to `.loki/handoff-task.md` (create `.loki/` if
-   needed) and run `loki start --bg .loki/handoff-task.md`. Do not pass any
+   needed) and run `loki start --detach .loki/handoff-task.md`. Do not pass any
    permission-bypass flags of your own; `loki start` owns its provider setup.
 3. Report in at most five lines: that the run started in the background, the
    command to check progress (`loki status`), and where results land:
