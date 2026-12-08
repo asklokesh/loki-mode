@@ -197,6 +197,9 @@ await leg("B6 the plain text: sentences first, no rule id, layer key or brace; -
   ok(!/\bB\d\d\b|\blayer\b|[{}]|model\|/.test(plain.stdout), "a rule id, layer key or brace in the plain text");
   ok(/not measured/.test(plain.stdout) && /Where it is fixed: /.test(plain.stdout) && /Next: /.test(plain.stdout), "cost, fix place or next step missing");
   ok(/loki improve loop$/.test(plain.stdout.trimEnd()), "the last line does not name loki improve loop");
+  const blocks = plain.stdout.split(/\n(?=\d+\. )/).slice(1);
+  eq(blocks.length, CLI.groups.length, "one block per group");
+  CLI.groups.forEach((g, i) => { ok(blocks[i]!.includes(`Where it is fixed: ${g.fix_plain}.`) && blocks[i]!.includes(`Next: ${g.next_step}`), `block ${i + 1} does not print its own fix place and next step`); });
   ok(/layer model, cause "a check fails", rules B07/.test(detail.stdout) && /runs: /.test(detail.stdout), "detail lacks the layer, rule or runs");
 });
 await leg("B6 usage errors exit 2; --since in the future reads no runs and exits 0", async () => {
