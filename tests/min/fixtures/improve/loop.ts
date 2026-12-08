@@ -82,17 +82,17 @@ function seedLesson(repo: string, check: string, err = "expected 12, got 7", tas
 const CHECK = "bun:calc.test.ts", TARGET = lessonId(CHECK);
 const OBS = (mode = "observe", id = TARGET): Applied[] => [{ id, kind: "lesson", mode }];
 /** Drives one lesson candidate to ready: two source runs on two tasks, then three later runs its brief matched (observe), two of them failing the same check. */
-function toReady(repo: string, env: Record<string, string> = {}): string {
+function toReady(repo: string, env: Record<string, string> = {}, thirdVerified = true): string {
   addRun(repo, { task: `${repo}-s1` }); addRun(repo, { task: `${repo}-s2` }); tick();
   step(repo, env);
   const c = ledger(repo).candidates.find((x: { kind: string }) => x.kind === "lesson");
   if (!c) throw new Error("no lesson candidate from two runs on two tasks");
-  addRun(repo, { task: `${repo}-o1`, applied: OBS() }); addRun(repo, { task: `${repo}-o2`, applied: OBS() }); addRun(repo, { task: `${repo}-o3`, verified: true, applied: OBS() });
+  addRun(repo, { task: `${repo}-o1`, applied: OBS() }); addRun(repo, { task: `${repo}-o2`, applied: OBS() }); addRun(repo, thirdVerified ? { task: `${repo}-o3`, verified: true, applied: OBS() } : { task: `${repo}-o3`, checks: ["bun:other.test.ts"], applied: OBS() });
   step(repo, env);
   return c.id;
 }
-async function toTrial(repo: string): Promise<string> {
-  const id = toReady(repo);
+async function toTrial(repo: string, thirdVerified = true): Promise<string> {
+  const id = toReady(repo, {}, thirdVerified);
   const r = await cli(repo, ["promote", id]);
   if (r.rc !== 0) throw new Error(`promote: ${r.rc} ${r.stderr}`);
   return id;
@@ -287,8 +287,8 @@ await leg("C3 off: the ledger bytes do not change, nothing is applied even for a
 });
 
 // ---- C4 keep and roll back
-async function trialWith(repo: string, backs: boolean[], verified: boolean[], env: Record<string, string> = {}): Promise<string> {
-  const id = await toTrial(repo);
+async function trialWith(repo: string, backs: boolean[], verified: boolean[], env: Record<string, string> = {}, thirdVerified = true): Promise<string> {
+  const id = await toTrial(repo, thirdVerified);
   backs.forEach((b, i) => addRun(repo, { task: `t${N}-${i}`, verified: !b && verified[i], checks: b ? [CHECK] : verified[i] ? undefined : ["bun:other.test.ts"], applied: OBS("applied") }));
   step(repo, env);
   return id;
@@ -299,9 +299,12 @@ await leg("C4 five applied runs, came back less often and VERIFIED not lower: ke
   eq([c.state, c.trial.n, c.trial.recurred, c.trial.verified], ["kept", 5, 1, 2], "kept with the tally");
 });
 for (const mode of ["observe", "enforce"]) {
-  await leg(`C4 came back as often: rolled back (${mode})`, async () => {
-    const repo = newRepo("c4b"), id = await trialWith(repo, [true, true, true, true, false], [false, false, false, false, true], { LOKI_IMPROVE_LOOP: mode });
-    eq(cand(repo, id).state, "rolled_back", "state");
+  await leg(`C4 came back as often, VERIFIED not lower: rolled back (${mode})`, async () => {
+    // observed: back in 2 of 3, VERIFIED 0 of 3. With it: back in 4 of 5, VERIFIED 0 of 5. Not lower, and not less often either.
+    const repo = newRepo("c4b"), id = await trialWith(repo, [true, true, true, true, false], [false, false, false, false, false], { LOKI_IMPROVE_LOOP: mode }, false);
+    const c = cand(repo, id);
+    eq([c.observe.recurred, c.observe.n, c.observe.verified, c.trial.recurred, c.trial.n, c.trial.verified], [2, 3, 0, 4, 5, 0], "tallies");
+    eq(c.state, "rolled_back", "state");
   });
 }
 await leg("C4 came back less often but fewer runs VERIFIED: rolled back", async () => {
