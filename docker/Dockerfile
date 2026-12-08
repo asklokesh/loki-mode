@@ -188,7 +188,8 @@ RUN cd loki-ts && npm install --no-save --no-package-lock @anthropic-ai/claude-a
     @anthropic-ai/sdk@1.6.0 \
     && chown -R loki:loki node_modules
 
-# Install dashboard and MCP server Python dependencies.
+# Install the MCP server Python dependencies (the dashboard is the Control
+# Plane, a bun server; dashboard/ holds only stdlib library modules).
 # mcp/requirements.txt is installed here so the MCP SDK is present in the image:
 # Glama's clean-room introspection builds this image and launches the server, and
 # a baked-in SDK lets `loki mcp` serve tools without a first-run bootstrap.
@@ -198,7 +199,6 @@ RUN cd loki-ts && npm install --no-save --no-package-lock @anthropic-ai/claude-a
 # BackendNotAvailableError at runtime. GCS/Azure SDKs stay lazy (bring-your-own
 # via their own image layer) since they are less common deploy targets.
 RUN pip3 install --no-cache-dir --break-system-packages \
-    -r dashboard/requirements.txt \
     -r mcp/requirements.txt \
     boto3
 
@@ -220,7 +220,8 @@ RUN mkdir -p /workspace && \
 WORKDIR /workspace
 
 # Expose Control Plane port (LOKI_CONTROL_PORT, default 47821).
-# 57374 stays exposed only for the legacy dashboard shim and `loki start --api`.
+# 57374 stays exposed for compose files that publish it; nothing in the image
+# listens there by default (the classic Python server was removed).
 EXPOSE 47821 57374
 
 # Security: Switch to non-root user

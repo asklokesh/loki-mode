@@ -518,8 +518,8 @@ A task should be permanently abandoned when:
 | Human explicitly abandons | Documented decision to deprioritize |
 
 When abandoning, move the task to `.loki/queue/dead-letter.json` with the reason
-documented. That is the real terminal queue (`autonomy/run.sh:6536`,
-`dashboard/server.py:2348`); there is no `abandoned.json`.
+documented. That is the real terminal queue (`autonomy/run.sh:6536`); there is
+no `abandoned.json`.
 
 ### Recovery Strategies
 

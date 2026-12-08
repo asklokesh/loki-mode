@@ -2,11 +2,13 @@
 
 Loki Mode 10.8 removes the classic dashboard UI (`dashboard-ui/`, `dashboard/static/`, and the UI served on port 57374). The Control Plane (`packages/control-plane`, UI in `packages/control-plane/ui`) is the only UI. Deploy files (Helm, compose, ECS) and the clients (SDKs, VS Code, `run.sh`) already point at it.
 
+The classic API server that remained (FastAPI on port 57374, `server.py` in `dashboard/`) is removed too (#677). The Control Plane is the only dashboard and API server. `loki dashboard`, `loki api start`, `loki serve`, `loki start --api`, `loki docker start` and legacy-engine runs (except under CI or a test runner) start or reuse it; none of them starts a Python server. `dashboard/` keeps only library modules the CLI imports (project registry, phase and release readers, `loki migrate`, `loki audit scan`, and `dashboard.audit.verify_log_integrity` for audit logs written by older installs).
+
 ## What changed
 
 | Before | Now |
 | --- | --- |
-| UI and API on port 57374 (FastAPI, `dashboard/server.py`) | Control Plane on port 47821 by default (`loki control serve`) |
+| UI and API on port 57374 (FastAPI, `server.py` in `dashboard/`, removed) | Control Plane on port 47821 by default (`loki control serve`) |
 | `loki dashboard start` serves the classic UI | `loki dashboard`, `loki dashboard start` and `loki dashboard open` open the Control Plane |
 | `dashboard-ui` build (`npm run build:all`) | `cd packages/control-plane && bun run build:all` (UI plus bundled server) |
 | REST under `/api/*` | REST under `/v1/*`, plus `/health` and `/ready` |
@@ -34,7 +36,9 @@ Notes:
 - Import runs that finished before the server existed: `loki control backfill [DIR]`.
 - Remove runs: `loki control prune --repo OWNER/NAME` or `--before ISO_DATE`, with `--dry-run` to preview.
 - `LOKI_HEADLESS=1`, `LOKI_NO_BROWSER=1` or `--no-open` print the URL instead of opening a browser.
-- `LOKI_CONTROL=0` turns the Control Plane off. `LOKI_CONTROL_DEFAULT=0` makes the bare `loki dashboard` skip it.
+- `LOKI_CONTROL=0` turns the Control Plane off.
+- `loki dashboard start --port N`, `loki api start --port N` and `loki serve --port N` start it on port N (the same as `LOKI_CONTROL_PORT`). `--host` with a non-loopback address, `--tls-cert`, `--tls-key` and `LOKI_LEGACY_DASHBOARD=1` belonged to the classic server and now exit 2 with the Control Plane route to use instead (`LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN` with `loki control serve`; TLS through a proxy in front of it).
+- `loki dashboard stop` and `loki api stop` also stop a classic server an older install recorded in `~/.loki/dashboard/dashboard.pid`.
 
 Environment variables:
 
@@ -55,7 +59,7 @@ With a token set, send `Authorization: Bearer <token>` on every `/v1/*` call. Ac
 
 ## Route mapping
 
-Legacy routes come from `dashboard/server.py`. Rows marked "no direct legacy route" are Control Plane routes that did not exist in the classic server.
+Legacy routes come from the removed classic server (`server.py` in `dashboard/`). Rows marked "no direct legacy route" are Control Plane routes that did not exist in the classic server.
 
 | Legacy | Control Plane |
 | --- | --- |
@@ -85,7 +89,9 @@ These legacy features have no Control Plane route today:
 - `GET /api/cost/timeline` and `GET /api/health/processes`.
 - API key creation, rotation and revocation (`/api/keys` POST routes, `loki dashboard token`), RBAC and OIDC login. The Control Plane uses the single `LOKI_CONTROL_TOKEN`.
 - The `/lab/` web app and the memory browser.
-- Classic-server options: `loki dashboard --host`, `--tls-cert`, `--tls-key`, `LOKI_DASHBOARD_CORS`, `LOKI_DASHBOARD_PORT` for the UI.
+- Classic-server options: `loki dashboard --host` (non-loopback), `--tls-cert`, `--tls-key`, `LOKI_DASHBOARD_CORS`, `LOKI_DASHBOARD_PORT`. They refuse or do nothing now.
+- `loki enterprise token` still writes `~/.loki/dashboard/tokens.json`, which only the removed classic server read. The Control Plane uses `LOKI_CONTROL_TOKEN`.
+- The migration routes (`/api/migration/*`): use `loki migrate status`.
 
 ## Deploy
 

@@ -61,16 +61,6 @@ if [ -f "$_LOKI_SCRIPT_DIR/tui.sh" ]; then
     source "$_LOKI_SCRIPT_DIR/tui.sh"
 fi
 
-# Portable lock helper -- provides safe_acquire_lock / safe_release_lock.
-# Needed here (not just in run.sh) because ensure_dashboard_venv tears down and
-# rebuilds the HOST-GLOBAL ~/.loki/dashboard-venv, so two concurrent CLI
-# invocations can otherwise delete the venv the other is importing from.
-# Self-guarded against double-source.
-if [ -f "$_LOKI_SCRIPT_DIR/lib/lock.sh" ]; then
-    # shellcheck source=lib/lock.sh
-    source "$_LOKI_SCRIPT_DIR/lib/lock.sh"
-fi
-
 # The legacy loop's default per-run spend cap (single source: default_max_cost_usd in loki-ts/data/model-pricing.json,
 # also read by autonomy/run.sh; the Loki 10 engine sets no default cap, loki-ts/src/e10ext/budget_cap.ts). Prints a plain number; 100 only if the file is unreadable.
 loki_budget_default_usd() {
@@ -542,112 +532,6 @@ maybe_print_update_hint() {
     if _loki_semver_newer "$latest" "$current"; then
         printf 'A newer loki-mode is available (%s). Update: bun install -g loki-mode\n' "$latest" >&2
     fi
-    return 0
-}
-
-# Ensure dashboard Python venv with all deps installed.
-# Uses ~/.loki/dashboard-venv (persistent, writable, survives npm/brew upgrades).
-# Sets DASHBOARD_PYTHON to the venv python3 path on success.
-# Returns 0 on success, 1 on failure.
-ensure_dashboard_venv() {
-    local dashboard_venv="$HOME/.loki/dashboard-venv"
-    DASHBOARD_PYTHON="python3"
-
-    # Use existing venv python if available
-    if [ -x "${dashboard_venv}/bin/python3" ]; then
-        DASHBOARD_PYTHON="${dashboard_venv}/bin/python3"
-    fi
-
-    # Check all required imports
-    if "$DASHBOARD_PYTHON" -c "import fastapi; import sqlalchemy; import aiosqlite" 2>/dev/null; then
-        return 0
-    fi
-
-    # The venv is HOST-GLOBAL, so concurrent runs must not rebuild it at once:
-    # one run's `rm -rf` would delete the tree another is importing from. Lock
-    # the venv path itself -- safe_acquire_lock appends ".lockdir", giving a
-    # SIBLING mutex that the teardown below cannot destroy. Timeout must outlast
-    # a real cold `python3 -m venv` + `pip install` (not the 5s used by the
-    # JSON read-modify-write call sites).
-    local _venv_locked=false
-    if type safe_acquire_lock >/dev/null 2>&1; then
-        if safe_acquire_lock "$dashboard_venv" "${LOKI_VENV_LOCK_TIMEOUT:-300}"; then
-            _venv_locked=true
-            # The winner may have finished the build while we waited -- re-probe
-            # before tearing anything down.
-            DASHBOARD_PYTHON="python3"
-            [ -x "${dashboard_venv}/bin/python3" ] && DASHBOARD_PYTHON="${dashboard_venv}/bin/python3"
-            if "$DASHBOARD_PYTHON" -c "import fastapi; import sqlalchemy; import aiosqlite" 2>/dev/null; then
-                safe_release_lock "$dashboard_venv"
-                return 0
-            fi
-        else
-            # Do NOT fall through into the rm -rf unlocked -- that is the exact
-            # race this lock exists to prevent.
-            echo -e "${RED}Timed out waiting for another run to finish building the dashboard venv${NC}"
-            echo "  Retry, or remove a stale lock: rm -rf ${dashboard_venv}.lockdir"
-            return 1
-        fi
-    fi
-
-    echo -e "${YELLOW}Setting up dashboard virtualenv...${NC}"
-
-    # Create venv if missing or broken
-    if ! [ -x "${dashboard_venv}/bin/python3" ]; then
-        # Remove broken venv if exists
-        if [ -d "$dashboard_venv" ]; then
-            echo -e "${YELLOW}Removing broken dashboard venv...${NC}"
-            rm -rf "$dashboard_venv"
-        fi
-        mkdir -p "$HOME/.loki"
-        python3 -m venv "$dashboard_venv" 2>/dev/null || python3.13 -m venv "$dashboard_venv" 2>/dev/null || {
-            echo -e "${RED}Failed to create dashboard virtualenv${NC}"
-            echo "You may need to install python3-venv:"
-            echo "  sudo apt install python3-venv    (Debian/Ubuntu)"
-            echo "  brew install python3              (macOS)"
-            [ "$_venv_locked" = true ] && safe_release_lock "$dashboard_venv"
-            return 1
-        }
-    fi
-
-    DASHBOARD_PYTHON="${dashboard_venv}/bin/python3"
-    echo -e "${YELLOW}Installing dashboard dependencies...${NC}"
-
-    # Try pinned requirements first, then unpinned fallback
-    local req_file="${SKILL_DIR}/dashboard/requirements.txt"
-    local installed=false
-    if [ -f "$req_file" ]; then
-        if "${dashboard_venv}/bin/pip" install -r "$req_file" 2>&1 | tail -1; then
-            installed=true
-        else
-            echo -e "${YELLOW}Pinned deps failed, trying unpinned...${NC}"
-        fi
-    fi
-
-    if [ "$installed" = false ]; then
-        # Install without greenlet first (it may need a C compiler).
-        # SQLAlchemy only requires greenlet for sync-in-async; aiosqlite is pure async.
-        if ! "${dashboard_venv}/bin/pip" install fastapi uvicorn pydantic websockets sqlalchemy aiosqlite httpx pexpect watchdog 2>&1 | tail -1; then
-            echo -e "${RED}Failed to install dashboard dependencies${NC}"
-            echo "Try manually: ${dashboard_venv}/bin/pip install fastapi uvicorn sqlalchemy aiosqlite"
-            [ "$_venv_locked" = true ] && safe_release_lock "$dashboard_venv"
-            return 1
-        fi
-        # Try greenlet separately (optional, needs C compiler on some platforms)
-        "${dashboard_venv}/bin/pip" install greenlet 2>/dev/null || true
-    fi
-
-    # Verify imports work after install
-    if ! "$DASHBOARD_PYTHON" -c "import fastapi; import sqlalchemy; import aiosqlite" 2>/dev/null; then
-        echo -e "${RED}Dashboard dependencies installed but imports still fail${NC}"
-        echo "Try removing the venv and retrying:"
-        echo "  rm -rf ${dashboard_venv}"
-        echo "  loki dashboard start"
-        [ "$_venv_locked" = true ] && safe_release_lock "$dashboard_venv"
-        return 1
-    fi
-
-    [ "$_venv_locked" = true ] && safe_release_lock "$dashboard_venv"
     return 0
 }
 
@@ -2044,53 +1928,11 @@ show_help_aliases() {
     echo "See internal/CLI-CONSOLIDATION-DESIGN.md for the full migration plan."
 }
 
-# bare `loki`. Reuse a running dashboard, else start one on a free
-# loopback port, then open /start (or just print the URL when headless).
-loki_ui_free_port() {
-    python3 - "$1" <<'PY'
-import socket, sys
-for p in range(int(sys.argv[1]), int(sys.argv[1]) + 100):
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", p))
-    except OSError:
-        continue
-    finally:
-        s.close()
-    print(p)
-    break
-PY
-}
-
-# Fail-closed reuse check for a dashboard found via the ~/.loki/dashboard
-# registry or a busy port: reusable only if /health reports THIS package's
-# version AND realpath, and GET / is 200 text/html. Any missing field, curl
-# error or mismatch means "not ours". Mirrors _loki_dashboard_reusable in run.sh.
-_loki_dashboard_port_is_ours() {
-    local port="$1" want want_pkg health probe
-    case "$port" in ''|*[!0-9]*) return 1 ;; esac
-    want="$(tr -d '[:space:]' <"$SKILL_DIR/VERSION" 2>/dev/null)" || return 1
-    [ -n "$want" ] || return 1
-    want_pkg="$(cd "$SKILL_DIR" 2>/dev/null && pwd -P)" || return 1
-    health="$(curl -s --max-time 2 "http://127.0.0.1:${port}/health" 2>/dev/null)" || return 1
-    case "$health" in
-        *"\"version\":\"${want}\""* | *"\"version\": \"${want}\""*) ;;
-        *) return 1 ;;
-    esac
-    case "$health" in
-        *"\"package\":\"${want_pkg}\""* | *"\"package\": \"${want_pkg}\""*) ;;
-        *) return 1 ;;
-    esac
-    probe="$(curl -s -o /dev/null -w '%{http_code} %{content_type}' --max-time 2 "http://127.0.0.1:${port}/" 2>/dev/null)" || return 1
-    case "$probe" in "200 text/html"*) return 0 ;; esac
-    return 1
-}
-
 # C3: the Control Plane is the default UI. Prints a live loopback URL from
 # ~/.loki/control/instance.json (pid alive, http loopback only, /health says
 # service=loki-control), or starts `loki control serve` detached and waits for
-# it to publish one. Returns 1 when the caller should fall back to the old
-# dashboard (LOKI_CONTROL_DEFAULT=0, no bun, no python3, server did not start).
+# it to publish one. Returns 1 when no Control Plane is available (no bun, no
+# python3, or the server did not start); there is no other dashboard to fall back to.
 _loki_control_live_url() {
     local inst="${HOME}/.loki/control/instance.json" fields pid url health
     [ -f "$inst" ] || return 1
@@ -2116,7 +1958,6 @@ PY
 }
 
 _loki_control_ui() {
-    [ "${LOKI_CONTROL_DEFAULT:-1}" = "0" ] && return 1
     local url="" open_it=1 arg
     for arg in "$@"; do [ "$arg" = "--no-open" ] && open_it=0; done
     if [ "${LOKI_HEADLESS:-0}" = "1" ] || [ "${LOKI_NO_BROWSER:-0}" = "1" ]; then open_it=0; fi
@@ -2127,7 +1968,11 @@ _loki_control_ui() {
     if [ "${LOKI_CONTROL:-}" = "0" ] || ! command -v bun >/dev/null 2>&1; then
         url=$(_loki_control_live_url) || url=""
         if [ -z "$url" ]; then
-            command -v bun >/dev/null 2>&1 || echo "loki: the Control Plane needs bun (https://bun.sh); using the classic dashboard." >&2
+            if [ "${LOKI_CONTROL:-}" = "0" ]; then
+                echo "loki: the Control Plane is off (LOKI_CONTROL=0) and none is running. Unset LOKI_CONTROL to start it." >&2
+            else
+                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh)." >&2
+            fi
             return 1
         fi
     else
@@ -2143,7 +1988,7 @@ _loki_control_ui() {
         case "$url" in
             http://*) url="${url%/}" ;;
             *)
-                echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log); using the classic dashboard." >&2
+                echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log)." >&2
                 return 1
                 ;;
         esac
@@ -2158,34 +2003,9 @@ _loki_control_ui() {
     return 0
 }
 
+# bare `loki`: open the Control Plane (the only dashboard), or say why not.
 cmd_ui() {
-    _loki_control_ui "$@" && return 0
-    # CP-LEGACY: callers that must never start the classic server (run.sh
-    # auto-open) set LOKI_UI_NO_CLASSIC=1.
-    [ "${LOKI_UI_NO_CLASSIC:-0}" = "1" ] && return 1
-    local port="" pid=""
-    if [ -f "$DASHBOARD_PID_FILE" ]; then
-        pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            port=$(cat "${DASHBOARD_PID_DIR}/port" 2>/dev/null)
-            # A registry entry whose live server is not this package's dashboard
-            # (stale, foreign worktree, other version) is never reused.
-            _loki_dashboard_port_is_ours "$port" || port=""
-        fi
-    fi
-    if [ -z "$port" ]; then
-        port=$(loki_ui_free_port "${LOKI_DASHBOARD_PORT:-$DASHBOARD_DEFAULT_PORT}")
-        [ -n "$port" ] || { echo "loki: no free local port found" >&2; return 1; }
-        # The WS-origin allowlist must name the chosen port on both loopback names.
-        LOKI_PROJECT_DIR="$PWD" \
-            LOKI_DASHBOARD_CORS="http://localhost:$port,http://127.0.0.1:$port" \
-            cmd_dashboard_start --host 127.0.0.1 --port "$port" >&2 || return 1
-    fi
-    # The classic server is API-only; the UI is the Control Plane.
-    local url="http://127.0.0.1:${port}"
-    echo "loki: the classic dashboard at $url serves the API only (the browser UI moved to the Control Plane)." >&2
-    echo "loki: open the Control Plane UI with: loki dashboard (needs bun)" >&2
-    echo "$url"
+    _loki_control_ui "$@"
 }
 
 # Tight newcomer landing for the bare `loki` invocation (no args).
@@ -2464,8 +2284,9 @@ _loki_plan_preview() {
 # Args: $1=spec label  $2=tier  $3=provider
 _loki_start_handoff() {
     local spec="$1" tier="$2" prov="$3"
-    local port="${LOKI_DASHBOARD_PORT:-57374}"
-    local dash_url="http://127.0.0.1:${port}"
+    # The dashboard is the Control Plane: show its live URL, else how to open it.
+    local dash_url
+    dash_url=$(_loki_control_live_url 2>/dev/null) || dash_url="loki dashboard"
     local budget="${LOKI_BUDGET_LIMIT:-none}"
     local cfg_dir="${LOKI_DIR:-.loki}/config"
     local cfg_file="$cfg_dir/start-view.json"
@@ -2542,7 +2363,7 @@ _loki_start_handoff() {
         printf '{"view":"%s"}\n' "$view" > "$cfg_file" 2>/dev/null || true
 
     if [ "$view" = "both" ]; then
-        echo -e "${DIM}Open the dashboard at ${dash_url} or run 'loki cockpit' to watch.${NC}" >&2
+        echo -e "${DIM}Open the dashboard (${dash_url}) or run 'loki cockpit' to watch.${NC}" >&2
     elif [ "$view" = "watch" ]; then
         echo -e "${DIM}Run 'loki cockpit' to watch the build.${NC}" >&2
     fi
@@ -4314,19 +4135,12 @@ cmd_start() {
         exit 1
     fi
 
-    # --api flag: start the dashboard API server before the build.
-    # cmd_dashboard_start already daemonizes the server (nohup ... &) and runs
-    # its own readiness probe, so run it in a contained SUBSHELL (not a
-    # double-background) and surface the outcome. The old
-    # `cmd_dashboard_start 2>/dev/null &` swallowed all output AND double-
-    # backgrounded the already-daemonized server, so a port-in-use or startup
-    # failure was invisible and the user got no dashboard and no error. The
-    # subshell also contains cmd_dashboard_start's internal `exit 1` so a
-    # dashboard failure can never abort the build.
+    # --api flag: make sure the Control Plane (the dashboard and its /v1 API)
+    # is up before the build, without opening a browser. It runs in a subshell
+    # so a dashboard failure never aborts the build.
     if [ "${LOKI_START_API:-false}" = "true" ]; then
-        local dash_port="${LOKI_DASHBOARD_PORT:-57374}"
-        echo -e "${GREEN}Starting dashboard API on port $dash_port...${NC}"
-        ( cmd_dashboard_start ) || echo -e "${YELLOW}Dashboard API did not start (see message above); continuing the build without it.${NC}"
+        echo -e "${GREEN}Starting the dashboard (Control Plane)...${NC}"
+        ( _loki_control_ui --no-open ) || echo -e "${YELLOW}The dashboard did not start (see message above); continuing the build without it.${NC}"
     fi
 
     # Phase F (v7.5.23): cross-project context discovery. Walks ONE parent
@@ -4372,7 +4186,7 @@ cmd_start() {
                 args+=("--bg")
                 # The browser UI is the Control Plane; open it (guarded by
                 # loki_open_url: no-op headless and in tests).
-                ( LOKI_UI_NO_CLASSIC=1 cmd_ui 2>/dev/null || true ) &
+                ( cmd_ui 2>/dev/null || true ) &
                 ;;
             launch-bg-watch)
                 # Watch (cockpit only) detaches without opening the browser.
@@ -8012,111 +7826,135 @@ cmd_provider_models() {
     done
 }
 
-# Standalone dashboard server management (`loki dashboard`).
-# State lives at a FIXED, machine-global ~/.loki/dashboard so that
-# stop|status|open find the running server from ANY working directory.
-# (The relative ${LOKI_DIR}/dashboard path made these commands silently
-# fail from a different cwd than `start`, orphaning the server.) The
-# separate in-build dashboard started by run.sh during `loki start` stays
-# project-local and is unaffected by this constant.
+# One dashboard backend: the Control Plane (packages/control-plane, `loki control`).
+# The classic Python server (dashboard/server.py, port 57374) was removed (#677);
+# dashboard/ keeps only library modules the CLI imports (registry, phases,
+# releases, migration, optimizer, quality, audit). The machine-global
+# ~/.loki/dashboard/dashboard.pid is read only to stop a classic server an older
+# install started before the upgrade; nothing here starts one.
 DASHBOARD_PID_DIR="${HOME}/.loki/dashboard"
 DASHBOARD_PID_FILE="${DASHBOARD_PID_DIR}/dashboard.pid"
+# Default host port for `loki docker start --api` (autonomy/docker-run.sh).
 DASHBOARD_DEFAULT_PORT=57374
-# Default bind host: 0.0.0.0 inside a container (so a -p port map reaches
-# the server; 127.0.0.1 would be unreachable from the host), else loopback
-# for host safety. Detect Docker via /.dockerenv or LOKI_SANDBOX_MODE.
-if [ -f /.dockerenv ] || [ "${LOKI_SANDBOX_MODE:-}" = "true" ] || [ -n "${LOKI_IN_CONTAINER:-}" ]; then
-    DASHBOARD_DEFAULT_HOST="0.0.0.0"
-else
-    DASHBOARD_DEFAULT_HOST="127.0.0.1"
-fi
 
-# EXPOSED BIND REQUIRES AUTH (issue #188).
-#
-# dashboard/auth.py:788 returns True -- allow -- when neither LOKI_ENTERPRISE_AUTH
-# nor OIDC is configured. That makes all 166 Depends(require_scope) endpoints
-# open. On loopback that is defensible: the trust boundary is the machine.
-# Bound to 0.0.0.0 it is not, and NEITHER the Dockerfile NOR the Helm chart set
-# any auth env, so an operator following the shipped chart gets an
-# unauthenticated dashboard on every interface without choosing it.
-#
-# Refuses to start rather than auto-minting a token. An auto-token an operator
-# never sees is worse than a refusal: they believe they are protected, and the
-# credential is sitting in a container they did not know to guard. A refusal is
-# loud, happens at deploy time rather than after exposure, and names the fix.
-#
-# LOKI_DASHBOARD_ALLOW_INSECURE_BIND=1 is the deliberate override, for a cluster
-# whose network policy already bounds ingress. Named so it appears in a diff and
-# a reviewer can ask why it is set.
-_loki_dashboard_bind_is_safe() {
-    local _host="${1:-}"
-    case "$_host" in
-        127.0.0.1|localhost|::1|"") return 0 ;;
-    esac
-    [ "${LOKI_DASHBOARD_ALLOW_INSECURE_BIND:-}" = "1" ] && return 0
-    [ "${LOKI_ENTERPRISE_AUTH:-}" = "true" ] || [ "${LOKI_ENTERPRISE_AUTH:-}" = "1" ] && return 0
-    [ -n "${LOKI_OIDC_ISSUER:-}" ] && [ -n "${LOKI_OIDC_CLIENT_ID:-}" ] && return 0
-    return 1
+# The classic server's opt-in switch now refuses, like `loki web` does.
+_loki_classic_dashboard_refused() {
+    [ "${LOKI_LEGACY_DASHBOARD:-0}" = "1" ] || return 1
+    echo "loki: the classic Python dashboard server was removed; LOKI_LEGACY_DASHBOARD=1 no longer selects it. Unset it and run: loki dashboard" >&2
+    return 0
 }
 
-_loki_dashboard_args_need_classic() {
-    local a
-    for a in "$@"; do
-        case "$a" in
-            --host|--host=*|--tls-cert|--tls-cert=*|--tls-key|--tls-key=*) return 0 ;;
+# Shared flags of `loki dashboard start`, `loki api start` and `loki serve`,
+# mapped onto the Control Plane. Sets _LOKI_CP_ARGS (passed to _loki_control_ui)
+# and exports LOKI_CONTROL_PORT for --port. A non-loopback --host and the TLS
+# flags were classic-server features; they refuse (rc 2) and name the Control
+# Plane route instead of quietly serving something else.
+_loki_control_server_flags() {
+    _LOKI_CP_ARGS=()
+    local port="" host=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --port) [ -n "${2:-}" ] || { echo "loki: --port needs a value" >&2; return 2; }; port="$2"; shift 2 ;;
+            --port=*) port="${1#*=}"; shift ;;
+            --host) [ -n "${2:-}" ] || { echo "loki: --host needs a value" >&2; return 2; }; host="$2"; shift 2 ;;
+            --host=*) host="${1#*=}"; shift ;;
+            --tls-cert|--tls-cert=*|--tls-key|--tls-key=*)
+                echo "loki: ${1%%=*} is not supported: the Control Plane serves plain HTTP on loopback. Put a TLS proxy in front of it (docs/control-plane-container.md)." >&2
+                return 2
+                ;;
+            --no-open) _LOKI_CP_ARGS+=(--no-open); shift ;;
+            *) echo "loki: unknown option: $1" >&2; return 1 ;;
         esac
     done
-    return 1
+    case "$host" in
+        ""|127.0.0.1|localhost|::1) ;;
+        *)
+            echo "loki: --host $host is not supported here: this command starts the Control Plane on 127.0.0.1." >&2
+            echo "  To serve other machines: LOKI_CONTROL_HOST=$host LOKI_CONTROL_TOKEN=<token> loki control serve" >&2
+            return 2
+            ;;
+    esac
+    if [ -n "$port" ]; then
+        case "$port" in *[!0-9]*) echo "loki: invalid port: $port" >&2; return 2 ;; esac
+        export LOKI_CONTROL_PORT="$port"
+    fi
+    return 0
+}
+
+# Stop a classic server an older install recorded in ~/.loki/dashboard. Only
+# the recorded PID is signalled, only while it is alive, and only when its
+# command line is that server's own (python running the dashboard.server
+# module, directly or under uvicorn): nothing writes this file any more,
+# so a stale number can name an unrelated process, which is never signalled.
+_loki_stop_classic_dashboard() {
+    [ -f "$DASHBOARD_PID_FILE" ] || return 0
+    local pid cmdline
+    pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) rm -f "$DASHBOARD_PID_FILE"; return 0 ;; esac
+    cmdline=$(ps -o command= -p "$pid" 2>/dev/null) || cmdline=""
+    if [ "$pid" -gt 1 ] && [[ "$cmdline" =~ ^[[:space:]]*([^[:space:]]*/)?[Pp]ython([0-9]+([.][0-9]+)*)?[[:space:]]+-m[[:space:]]+(dashboard[.]server|uvicorn[[:space:]]+dashboard[.]server:app)([[:space:]]|$) ]]; then
+        echo "Stopping the classic dashboard server an older install started (PID $pid)..."
+        kill "$pid" 2>/dev/null || true
+        local wait_count=0
+        while kill -0 "$pid" 2>/dev/null && [ $wait_count -lt 10 ]; do
+            sleep 0.5
+            wait_count=$((wait_count + 1))
+        done
+        kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+    fi
+    rm -f "$DASHBOARD_PID_FILE"
+}
+
+# `loki control <sub>` through bun (stop and status). Returns 127 without bun.
+_loki_control_cli() {
+    command -v bun >/dev/null 2>&1 || { echo "loki: the Control Plane needs bun (https://bun.sh)" >&2; return 127; }
+    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
+    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
+    bun --no-env-file --config=/dev/null "$cli" control "$@" </dev/null
 }
 
 cmd_dashboard() {
     local subcommand="${1:-}"
-
-    # CP-LEGACY: the Control Plane is the default UI for `dashboard`,
-    # `dashboard start` and `dashboard open`, with or without flags. The legacy
-    # Python dashboard stays reachable only by explicit opt-in:
-    # LOKI_LEGACY_DASHBOARD=1 or LOKI_CONTROL_DEFAULT=0. Enterprise bind/TLS
-    # flags (--host, --tls-cert, --tls-key) are classic-server concepts and
-    # keep the classic server.
+    _loki_classic_dashboard_refused && exit 2
     case "$subcommand" in
         ""|start|open)
-            if [ "${LOKI_LEGACY_DASHBOARD:-0}" != "1" ] && ! _loki_dashboard_args_need_classic "${@:2}"; then
-                _loki_control_ui "${@:2}" && return 0
-            fi
-            ;;
-    esac
-
-    # If no subcommand provided, show help (backward compatible with old behavior)
-    if [ -z "$subcommand" ]; then
-        cmd_dashboard_help
-        exit 0
-    fi
-
-    shift || true
-
-    case "$subcommand" in
-        start)
-            cmd_dashboard_start "$@"
+            [ -n "$subcommand" ] && shift
+            case "${1:-}" in --help|-h|help) cmd_dashboard_help; return 0 ;; esac
+            _loki_control_server_flags "$@" || exit $?
+            _loki_control_ui ${_LOKI_CP_ARGS[@]+"${_LOKI_CP_ARGS[@]}"} && return 0
+            exit 1
             ;;
         stop)
-            # #743: the Control Plane first (its stop is recorded, so nothing automatic brings it back until the next
-            # loki start), then the classic server when its PID file exists. LOKI_CONTROL=0 skips the Control Plane.
+            # #743: the Control Plane's stop is recorded, so nothing automatic brings it back until the next loki start.
+            # LOKI_CONTROL=0 skips it. A classic server an older install started is stopped by its PID file.
             if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
-                local _cp_cli="$SKILL_DIR/loki-ts/dist/loki.js"
-                [ -f "$_cp_cli" ] || _cp_cli="$SKILL_DIR/loki-ts/src/cli.ts"
-                bun --no-env-file --config=/dev/null "$_cp_cli" control stop </dev/null || true
-                [ -f "$DASHBOARD_PID_FILE" ] || return 0
+                _loki_control_cli stop || true
             fi
-            cmd_dashboard_stop
+            _loki_stop_classic_dashboard
             ;;
         status)
-            cmd_dashboard_status
+            _loki_control_cli status
             ;;
         url)
-            cmd_dashboard_url "$@"
-            ;;
-        open)
-            cmd_dashboard_open
+            shift
+            local format="text"
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --format) format="${2:-text}"; shift 2 ;;
+                    --format=*) format="${1#*=}"; shift ;;
+                    *) echo "loki: unknown option: $1" >&2; exit 1 ;;
+                esac
+            done
+            local url
+            url=$(_loki_control_live_url) || url=""
+            if [ "$format" = "json" ]; then
+                if [ -n "$url" ]; then printf '{"running":true,"url":"%s"}\n' "$url"; else printf '{"running":false}\n'; fi
+            elif [ -n "$url" ]; then
+                echo "$url"
+            else
+                echo "The dashboard is not running. Start it with: loki dashboard" >&2
+                exit 1
+            fi
             ;;
         --help|-h|help)
             cmd_dashboard_help
@@ -8130,526 +7968,38 @@ cmd_dashboard() {
 }
 
 cmd_dashboard_help() {
-    echo -e "${BOLD}Loki Mode Dashboard Server${NC}"
+    echo -e "${BOLD}Loki Mode Dashboard${NC}"
     echo ""
-    echo "Usage: loki dashboard <command> [options]"
+    echo "Usage: loki dashboard [start|open|stop|status|url|help] [options]"
     echo ""
     echo "'loki dashboard', 'loki dashboard start' and 'loki dashboard open' open the Control Plane,"
     echo "the browser UI for runs, cost, receipts and events (default port 47821; override with"
-    echo "LOKI_CONTROL_PORT). Needs bun; see 'loki control --help'."
-    echo "The commands below manage the classic dashboard server, which serves the API only."
-    echo "Setting LOKI_LEGACY_DASHBOARD=1, or passing --host, --tls-cert or --tls-key, selects it."
+    echo "--port or LOKI_CONTROL_PORT). Needs bun; see 'loki control --help'."
     echo ""
     echo "Commands:"
-    echo "  start    Open the Control Plane (or start the classic API server with the flags below)"
-    echo "  stop     Stop the Control Plane (it stays down until the next loki start) and the classic server"
-    echo "  status   Show server status and URL"
-    echo "  url      Get the dashboard URL"
-    echo "  open     Open dashboard in browser"
+    echo "  start    Open the Control Plane, starting it when none is running"
+    echo "  open     Same as start"
+    echo "  stop     Stop the Control Plane (it stays down until the next loki start)"
+    echo "  status   Show whether the Control Plane is up, and its URL"
+    echo "  url      Print the URL of the running Control Plane"
     echo "  help     Show this help"
     echo ""
-    echo "Options for 'start':"
-    echo "  --port PORT        Port for the classic API server (default: see LOKI_DASHBOARD_PORT)"
-    echo "  --host HOST        Host to bind to (default: $DASHBOARD_DEFAULT_HOST)"
-    echo "  --tls-cert PATH    Path to PEM certificate (enables HTTPS)"
-    echo "  --tls-key PATH     Path to PEM private key (enables HTTPS)"
+    echo "Options for 'start' and 'open':"
+    echo "  --port PORT    Port for a Control Plane this command starts"
+    echo "  --no-open      Print the URL instead of opening a browser"
     echo ""
     echo "Options for 'url':"
     echo "  --format FMT   Output format: text (default) or json"
     echo ""
-    echo "Environment:"
-    echo "  LOKI_DASHBOARD_PORT  Port for the classic API server"
-    echo "  LOKI_DASHBOARD_HOST  Default host (overrides $DASHBOARD_DEFAULT_HOST)"
-    echo "  LOKI_TLS_CERT        Path to PEM certificate (enables HTTPS)"
-    echo "  LOKI_TLS_KEY         Path to PEM private key (enables HTTPS)"
+    echo "To serve other machines run 'LOKI_CONTROL_HOST=0.0.0.0 LOKI_CONTROL_TOKEN=<token> loki control serve'."
+    echo "The classic Python dashboard server (port 57374, --host, --tls-cert, --tls-key) was removed."
     echo ""
     echo "Examples:"
-    echo "  loki dashboard start                  # Start on default port"
-    echo "  loki dashboard start --port 8080      # Start on port 8080"
-    echo "  loki dashboard start --tls-cert cert.pem --tls-key key.pem"
+    echo "  loki dashboard                        # Open the Control Plane"
+    echo "  loki dashboard start --port 8080      # Start it on port 8080"
     echo "  loki dashboard status                 # Check if running"
     echo "  loki dashboard url --format json      # Get URL as JSON"
-    echo "  loki dashboard open                   # Open the Control Plane"
-    echo "  loki dashboard stop                   # Stop server"
-}
-
-cmd_dashboard_start() {
-    local port="${LOKI_DASHBOARD_PORT:-$DASHBOARD_DEFAULT_PORT}"
-    local host="${LOKI_DASHBOARD_HOST:-$DASHBOARD_DEFAULT_HOST}"
-    local tls_cert="${LOKI_TLS_CERT:-}"
-    local tls_key="${LOKI_TLS_KEY:-}"
-
-    # Parse arguments
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --port)
-                if [[ -n "${2:-}" ]]; then
-                    port="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--port requires a value${NC}"
-                    exit 1
-                fi
-                ;;
-            --port=*)
-                port="${1#*=}"
-                shift
-                ;;
-            --host)
-                if [[ -n "${2:-}" ]]; then
-                    host="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--host requires a value${NC}"
-                    exit 1
-                fi
-                ;;
-            --host=*)
-                host="${1#*=}"
-                shift
-                ;;
-            --tls-cert)
-                if [[ -n "${2:-}" ]]; then
-                    tls_cert="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--tls-cert requires a path${NC}"
-                    exit 1
-                fi
-                ;;
-            --tls-cert=*)
-                tls_cert="${1#*=}"
-                shift
-                ;;
-            --tls-key)
-                if [[ -n "${2:-}" ]]; then
-                    tls_key="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--tls-key requires a path${NC}"
-                    exit 1
-                fi
-                ;;
-            --tls-key=*)
-                tls_key="${1#*=}"
-                shift
-                ;;
-            --help|-h)
-                cmd_dashboard_help
-                exit 0
-                ;;
-            *)
-                echo -e "${RED}Unknown option: $1${NC}"
-                echo "Run 'loki dashboard start --help' for usage."
-                exit 1
-                ;;
-        esac
-    done
-
-    # Refuse an exposed bind with auth disabled (issue #188). Checked AFTER
-    # argument parsing so an explicit --host is covered, not just the default.
-    if ! _loki_dashboard_bind_is_safe "$host"; then
-        echo -e "${RED}Refusing to start: binding $host with authentication disabled.${NC}" >&2
-        echo "" >&2
-        echo "  Every dashboard endpoint would be reachable on all interfaces with no" >&2
-        echo "  credential. dashboard/auth.py allows all requests when neither" >&2
-        echo "  LOKI_ENTERPRISE_AUTH nor OIDC is configured." >&2
-        echo "" >&2
-        echo "  Pick one:" >&2
-        echo "    LOKI_ENTERPRISE_AUTH=true          enable token auth (loki dashboard token create)" >&2
-        echo "    LOKI_OIDC_ISSUER + _CLIENT_ID      enable OIDC" >&2
-        echo "    --host 127.0.0.1                   bind loopback only" >&2
-        echo "    LOKI_DASHBOARD_ALLOW_INSECURE_BIND=1   accept the exposure deliberately" >&2
-        exit 2
-    fi
-
-    # Validate port is numeric
-    if [[ ! "$port" =~ ^[0-9]+$ ]]; then
-        echo -e "${RED}Invalid port: $port${NC}"
-        echo "Port must be a number."
-        exit 1
-    fi
-
-    # Check if Python is available
-    if ! command -v python &> /dev/null && ! command -v python3 &> /dev/null; then
-        echo -e "${RED}Error: Python not found${NC}"
-        echo "Python is required for the dashboard server."
-        echo "Install with: brew install python"
-        exit 1
-    fi
-
-    # Set up dashboard venv and python command
-    if ! ensure_dashboard_venv; then
-        echo -e "${RED}Cannot start dashboard without Python dependencies${NC}"
-        return 1
-    fi
-    local python_cmd="$DASHBOARD_PYTHON"
-
-    # Check if already running
-    if [ -f "$DASHBOARD_PID_FILE" ]; then
-        local existing_pid
-        existing_pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
-        if [ -n "$existing_pid" ] && kill -0 "$existing_pid" 2>/dev/null \
-            && _loki_dashboard_port_is_ours "$(cat "${DASHBOARD_PID_DIR}/port" 2>/dev/null)"; then
-            echo -e "${YELLOW}Dashboard server already running (PID: $existing_pid)${NC}"
-            echo ""
-            cmd_dashboard_status
-            exit 0
-        fi
-        # Stale PID file, or a live server that is not this package's dashboard
-        # (never killed here, just not reused): remove the registry entry.
-        rm -f "$DASHBOARD_PID_FILE"
-    fi
-
-    # Check if port is already in use
-    if command -v lsof &> /dev/null; then
-        # LISTEN only: leftover client sockets (browser CLOSE_WAIT) do not hold the port
-        if lsof -nP -iTCP:"$port" -sTCP:LISTEN &> /dev/null; then
-            echo -e "${RED}Error: Port $port is already in use${NC}"
-            echo ""
-            echo "Check what's using the port:"
-            echo "  lsof -nP -iTCP:$port -sTCP:LISTEN"
-            echo ""
-            echo "Or use a different port:"
-            echo "  loki dashboard start --port 8080"
-            exit 1
-        fi
-    fi
-
-    # Ensure PID directory exists
-    mkdir -p "$DASHBOARD_PID_DIR"
-
-    # Create log directory
-    local log_dir="${DASHBOARD_PID_DIR}/logs"
-    mkdir -p "$log_dir"
-    local log_file="${log_dir}/dashboard.log"
-
-    # Determine URL scheme based on TLS
-    local url_scheme="http"
-    local tls_info=""
-    if [ -n "$tls_cert" ] && [ -n "$tls_key" ]; then
-        url_scheme="https"
-        tls_info=" (TLS enabled)"
-    fi
-
-    echo -e "${GREEN}Starting dashboard server...${NC}"
-    echo -e "${CYAN}Host:${NC} $host"
-    echo -e "${CYAN}Port:${NC} $port"
-    if [ -n "$tls_info" ]; then
-        echo -e "${CYAN}TLS:${NC}  enabled"
-    fi
-    echo ""
-
-    # Start the dashboard server in background
-    # LOKI_SKILL_DIR tells server.py where to find static files
-    LOKI_DIR="$LOKI_DIR" LOKI_SKILL_DIR="$SKILL_DIR" PYTHONPATH="$SKILL_DIR" \
-        LOKI_DASHBOARD_HOST="$host" LOKI_DASHBOARD_PORT="$port" \
-        LOKI_TLS_CERT="$tls_cert" LOKI_TLS_KEY="$tls_key" \
-        nohup "$python_cmd" -m dashboard.server > "$log_file" 2>&1 &
-    local new_pid=$!
-
-    # Save PID
-    echo "$new_pid" > "$DASHBOARD_PID_FILE"
-
-    # Also save port and host for status command
-    echo "$port" > "${DASHBOARD_PID_DIR}/port"
-    echo "$host" > "${DASHBOARD_PID_DIR}/host"
-    echo "$url_scheme" > "${DASHBOARD_PID_DIR}/scheme"
-
-    # Wait for the dashboard to become ready (up to 10 seconds). Probe the
-    # UNAUTHENTICATED /health endpoint over the ACTUAL scheme: /api/status
-    # 401s under LOKI_ENTERPRISE_AUTH, and the scheme is https when TLS is on,
-    # so the old hardcoded http://.../api/status probe always failed against a
-    # healthy TLS or auth-enabled server. Use a loopback-reachable host when
-    # bound to 0.0.0.0, and -k to tolerate self-signed certs.
-    local health_host="$host"; [ "$health_host" = "0.0.0.0" ] && health_host="127.0.0.1"
-    local health_curl_opts="-sf"; [ "$url_scheme" = "https" ] && health_curl_opts="-sfk"
-    local health_retries=20
-    local health_interval=0.5
-    local health_ok=false
-    while [[ $health_retries -gt 0 ]]; do
-        if curl $health_curl_opts "${url_scheme}://${health_host}:${port}/health" >/dev/null 2>&1; then
-            health_ok=true
-            break
-        fi
-        # Also check if the process died
-        if ! kill -0 "$new_pid" 2>/dev/null; then
-            break
-        fi
-        sleep "$health_interval"
-        health_retries=$((health_retries - 1))
-    done
-    if ! $health_ok && kill -0 "$new_pid" 2>/dev/null; then
-        echo -e "${YELLOW}Warning: Dashboard started but health check did not respond within timeout${NC}"
-    fi
-
-    if kill -0 "$new_pid" 2>/dev/null; then
-        local url="${url_scheme}://${host}:${port}"
-        echo -e "${GREEN}Dashboard (live run monitor) started${NC}"
-        echo ""
-        echo "  PID:  $new_pid"
-        echo "  URL:  $url"
-        echo "  Logs: $log_file"
-        echo ""
-        # v7.28.x UX #5: point a newcomer who wants to submit a spec at the right
-        # surface. The dashboard watches runs; a spec starts a run from the CLI.
-        echo -e "${DIM}Want to build from a spec? Run: loki start ./prd.md${NC}"
-        echo ""
-        echo -e "Control Plane UI: ${CYAN}loki dashboard${NC}"
-        echo -e "Check status:    ${CYAN}loki dashboard status${NC}"
-        echo -e "Stop server:     ${CYAN}loki dashboard stop${NC}"
-    else
-        rm -f "$DASHBOARD_PID_FILE"
-        echo -e "${RED}Failed to start dashboard server${NC}"
-        echo ""
-        echo "Check the log file for errors:"
-        echo "  cat $log_file"
-        exit 1
-    fi
-}
-
-cmd_dashboard_stop() {
-    if [ ! -f "$DASHBOARD_PID_FILE" ]; then
-        echo -e "${YELLOW}Dashboard server is not running${NC}"
-        echo "(No PID file found at $DASHBOARD_PID_FILE)"
-        exit 0
-    fi
-
-    local pid
-    pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
-
-    if [ -z "$pid" ]; then
-        rm -f "$DASHBOARD_PID_FILE"
-        echo -e "${YELLOW}Dashboard server is not running (empty PID file)${NC}"
-        exit 0
-    fi
-
-    if kill -0 "$pid" 2>/dev/null; then
-        echo -e "${GREEN}Stopping dashboard server (PID: $pid)...${NC}"
-        kill "$pid" 2>/dev/null
-
-        # Wait for process to terminate
-        local wait_count=0
-        while kill -0 "$pid" 2>/dev/null && [ $wait_count -lt 10 ]; do
-            sleep 0.5
-            wait_count=$((wait_count + 1))
-        done
-
-        # Force kill if still running
-        if kill -0 "$pid" 2>/dev/null; then
-            echo -e "${YELLOW}Process did not terminate gracefully, force killing...${NC}"
-            kill -9 "$pid" 2>/dev/null
-        fi
-
-        rm -f "$DASHBOARD_PID_FILE"
-        echo -e "${GREEN}Dashboard server stopped${NC}"
-    else
-        rm -f "$DASHBOARD_PID_FILE"
-        echo -e "${YELLOW}Dashboard server was not running (stale PID file removed)${NC}"
-    fi
-}
-
-cmd_dashboard_status() {
-    echo -e "${BOLD}Dashboard Server Status${NC}"
-    echo ""
-
-    if [ ! -f "$DASHBOARD_PID_FILE" ]; then
-        echo -e "${YELLOW}Status: Not running${NC}"
-        echo ""
-        echo -e "Start with: ${CYAN}loki dashboard start${NC}"
-        return 0
-    fi
-
-    local pid
-    pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
-
-    if [ -z "$pid" ]; then
-        echo -e "${YELLOW}Status: Not running (empty PID file)${NC}"
-        rm -f "$DASHBOARD_PID_FILE"
-        return 0
-    fi
-
-    if kill -0 "$pid" 2>/dev/null; then
-        # Read saved host, port, and scheme
-        local host="${DASHBOARD_DEFAULT_HOST}"
-        local port="${DASHBOARD_DEFAULT_PORT}"
-        local scheme="http"
-
-        if [ -f "${DASHBOARD_PID_DIR}/host" ]; then
-            host=$(cat "${DASHBOARD_PID_DIR}/host" 2>/dev/null)
-        fi
-        if [ -f "${DASHBOARD_PID_DIR}/port" ]; then
-            port=$(cat "${DASHBOARD_PID_DIR}/port" 2>/dev/null)
-        fi
-        if [ -f "${DASHBOARD_PID_DIR}/scheme" ]; then
-            scheme=$(cat "${DASHBOARD_PID_DIR}/scheme" 2>/dev/null)
-        fi
-
-        local url="${scheme}://${host}:${port}"
-
-        echo -e "${GREEN}Status: Running${NC}"
-        echo ""
-        echo "  PID:  $pid"
-        echo "  Host: $host"
-        echo "  Port: $port"
-        if [ "$scheme" = "https" ]; then
-            echo "  TLS:  enabled"
-        fi
-        echo "  URL:  $url"
-        echo ""
-
-        # Check if server is responding
-        local curl_flags="-s --connect-timeout 2"
-        if [ "$scheme" = "https" ]; then
-            curl_flags="$curl_flags -k"
-        fi
-        if command -v curl &> /dev/null; then
-            if curl $curl_flags "$url" &> /dev/null; then
-                echo -e "${GREEN}Server is responding${NC}"
-            else
-                echo -e "${YELLOW}Server process running but not responding on $url${NC}"
-                echo "The server may still be starting up."
-            fi
-        fi
-
-        echo ""
-        echo -e "Control Plane UI: ${CYAN}loki dashboard${NC}"
-        echo -e "Stop server:     ${CYAN}loki dashboard stop${NC}"
-    else
-        echo -e "${YELLOW}Status: Not running (stale PID file)${NC}"
-        rm -f "$DASHBOARD_PID_FILE"
-        echo ""
-        echo -e "Start with: ${CYAN}loki dashboard start${NC}"
-    fi
-}
-
-cmd_dashboard_url() {
-    local format="text"
-
-    # Parse arguments
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --format)
-                if [[ -n "${2:-}" ]]; then
-                    format="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--format requires a value (text or json)${NC}"
-                    exit 1
-                fi
-                ;;
-            --format=*)
-                format="${1#*=}"
-                shift
-                ;;
-            --help|-h)
-                echo "Usage: loki dashboard url [--format text|json]"
-                exit 0
-                ;;
-            *)
-                echo -e "${RED}Unknown option: $1${NC}"
-                exit 1
-                ;;
-        esac
-    done
-
-    # Validate format
-    if [[ "$format" != "text" && "$format" != "json" ]]; then
-        echo -e "${RED}Invalid format: $format${NC}"
-        echo "Valid formats: text, json"
-        exit 1
-    fi
-
-    # Check if running
-    if [ ! -f "$DASHBOARD_PID_FILE" ]; then
-        if [[ "$format" == "json" ]]; then
-            echo '{"running":false,"error":"Dashboard server is not running"}'
-        else
-            echo -e "${YELLOW}Dashboard server is not running${NC}"
-            echo "Start with: loki dashboard start"
-        fi
-        exit 1
-    fi
-
-    local pid
-    pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
-
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$DASHBOARD_PID_FILE"
-        if [[ "$format" == "json" ]]; then
-            echo '{"running":false,"error":"Dashboard server is not running"}'
-        else
-            echo -e "${YELLOW}Dashboard server is not running${NC}"
-            echo "Start with: loki dashboard start"
-        fi
-        exit 1
-    fi
-
-    # Read saved host, port, and scheme
-    local host="${DASHBOARD_DEFAULT_HOST}"
-    local port="${DASHBOARD_DEFAULT_PORT}"
-    local scheme="http"
-
-    if [ -f "${DASHBOARD_PID_DIR}/host" ]; then
-        host=$(cat "${DASHBOARD_PID_DIR}/host" 2>/dev/null)
-    fi
-    if [ -f "${DASHBOARD_PID_DIR}/port" ]; then
-        port=$(cat "${DASHBOARD_PID_DIR}/port" 2>/dev/null)
-    fi
-    if [ -f "${DASHBOARD_PID_DIR}/scheme" ]; then
-        scheme=$(cat "${DASHBOARD_PID_DIR}/scheme" 2>/dev/null)
-    fi
-
-    local url="${scheme}://${host}:${port}"
-
-    if [[ "$format" == "json" ]]; then
-        echo "{\"running\":true,\"url\":\"$url\",\"scheme\":\"$scheme\",\"host\":\"$host\",\"port\":$port,\"pid\":$pid}"
-    else
-        echo "$url"
-    fi
-}
-
-cmd_dashboard_open() {
-    # Check if server is running
-    if [ ! -f "$DASHBOARD_PID_FILE" ]; then
-        echo -e "${YELLOW}Dashboard server is not running${NC}"
-        echo ""
-        echo -e "Start with: ${CYAN}loki dashboard start${NC}"
-        exit 1
-    fi
-
-    local pid
-    pid=$(cat "$DASHBOARD_PID_FILE" 2>/dev/null)
-
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$DASHBOARD_PID_FILE"
-        echo -e "${YELLOW}Dashboard server is not running${NC}"
-        echo ""
-        echo -e "Start with: ${CYAN}loki dashboard start${NC}"
-        exit 1
-    fi
-
-    # Read saved host, port, and scheme
-    local host="${DASHBOARD_DEFAULT_HOST}"
-    local port="${DASHBOARD_DEFAULT_PORT}"
-    local scheme="http"
-
-    if [ -f "${DASHBOARD_PID_DIR}/host" ]; then
-        host=$(cat "${DASHBOARD_PID_DIR}/host" 2>/dev/null)
-    fi
-    if [ -f "${DASHBOARD_PID_DIR}/port" ]; then
-        port=$(cat "${DASHBOARD_PID_DIR}/port" 2>/dev/null)
-    fi
-    if [ -f "${DASHBOARD_PID_DIR}/scheme" ]; then
-        scheme=$(cat "${DASHBOARD_PID_DIR}/scheme" 2>/dev/null)
-    fi
-
-    local url="${scheme}://${host}:${port}"
-
-    # The legacy browser UI was removed; this server is API-only. Never open a
-    # browser here: point at the Control Plane instead.
-    echo -e "${YELLOW}The dashboard server at $url serves the API only; the browser UI is now the Control Plane.${NC}"
-    echo -e "Open the Control Plane with: ${CYAN}loki dashboard${NC}"
+    echo "  loki dashboard stop                   # Stop it"
 }
 
 # Welcome opener (the "magic opener"). Shows a branded welcome page in the
@@ -14584,7 +13934,7 @@ cmd_config_show() {
     echo ""
     echo "Dashboard:"
     echo "  enabled:          ${LOKI_DASHBOARD:-true}"
-    echo "  port:             ${LOKI_DASHBOARD_PORT:-57374}"
+    echo "  port:             ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
     echo ""
     echo "Notifications:"
     echo "  enabled:          ${LOKI_NOTIFICATIONS:-true}"
@@ -16007,164 +15357,58 @@ cmd_logs() {
     fi
 }
 
-# API server management (delegates to unified FastAPI dashboard server).
-# Shares the SAME machine-global PID/control dir as `loki dashboard`
-# ($DASHBOARD_PID_DIR = ~/.loki/dashboard) so the two commands never fight
-# over the port and so stop/status/open are consistent across both. Parses
-# --host/--port, guards a busy port, computes the TLS scheme, and persists
-# host/port/scheme side-files like cmd_dashboard_start does.
+# `loki api`: the HTTP API is the Control Plane's /v1 routes (plus the legacy
+# /api/* answers in packages/control-plane/src/server/legacy/), served by the
+# same process as the dashboard. start/stop/status are the dashboard's own.
 cmd_api() {
     local subcommand="${1:-help}"
     shift || true
-    local port="${LOKI_DASHBOARD_PORT:-$DASHBOARD_DEFAULT_PORT}"
-    local host="${LOKI_DASHBOARD_HOST:-$DASHBOARD_DEFAULT_HOST}"
-    local pid_file="$DASHBOARD_PID_FILE"
-
-    # Parse --host/--port (the old code ignored them, so `loki serve --port X`
-    # silently bound 57374 and `--host 0.0.0.0` was dropped).
-    # A trailing --help/-h on any subcommand (e.g. `loki api start --help`)
-    # short-circuits to the help text instead of being swallowed and starting
-    # the server (#574).
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --help|-h) subcommand="help"; break ;;
-            --port) port="${2:-$port}"; shift 2 ;;
-            --port=*) port="${1#*=}"; shift ;;
-            --host) host="${2:-$host}"; shift 2 ;;
-            --host=*) host="${1#*=}"; shift ;;
-            *) shift ;;
-        esac
-    done
-
-    local scheme="http"
-    if [ -n "${LOKI_TLS_CERT:-}" ] && [ -n "${LOKI_TLS_KEY:-}" ]; then
-        scheme="https"
-    fi
-    # Loopback-reachable host for printed URLs when bound to 0.0.0.0.
-    local url_host="$host"; [ "$url_host" = "0.0.0.0" ] && url_host="127.0.0.1"
+    case "${1:-}" in --help|-h) subcommand="help" ;; esac
+    _loki_classic_dashboard_refused && return 2
 
     case "$subcommand" in
         start)
-            # Check if Python is available
-            if ! command -v python3 &> /dev/null; then
-                echo -e "${RED}Error: Python 3 not found. Install with: brew install python3${NC}"
-                exit 1
-            fi
-
-            # Check if already running
-            if [ -f "$pid_file" ]; then
-                local existing_pid=$(cat "$pid_file" 2>/dev/null)
-                if [ -n "$existing_pid" ] && kill -0 "$existing_pid" 2>/dev/null; then
-                    echo -e "${YELLOW}Dashboard server already running (PID: $existing_pid)${NC}"
-                    echo "URL: ${scheme}://${url_host}:$port"
-                    exit 0
-                fi
-                rm -f "$pid_file"
-            fi
-
-            # Refuse a busy port instead of writing a bogus PID.
-            if command -v lsof &> /dev/null && lsof -nP -iTCP:"$port" -sTCP:LISTEN &> /dev/null; then
-                echo -e "${RED}Error: Port $port is already in use${NC}"
-                echo "Stop the other server or set LOKI_DASHBOARD_PORT / --port to a free port."
-                exit 1
-            fi
-
-            # Ensure dashboard Python dependencies
-            if ! ensure_dashboard_venv; then
-                echo -e "${RED}Cannot start dashboard without Python dependencies${NC}"
-                exit 1
-            fi
-            local api_python="$DASHBOARD_PYTHON"
-
-            # Start server. Persist host/port/scheme so status/open are accurate.
-            mkdir -p "$LOKI_DIR/logs" "$DASHBOARD_PID_DIR"
-            local uvicorn_args=("--host" "$host" "--port" "$port")
-            if [ "$scheme" = "https" ]; then
-                uvicorn_args+=("--ssl-certfile" "${LOKI_TLS_CERT}" "--ssl-keyfile" "${LOKI_TLS_KEY}")
-            fi
-            LOKI_DIR="$LOKI_DIR" LOKI_SKILL_DIR="$SKILL_DIR" PYTHONPATH="$SKILL_DIR" \
-                LOKI_DASHBOARD_HOST="$host" LOKI_DASHBOARD_PORT="$port" \
-                nohup "$api_python" -m uvicorn dashboard.server:app "${uvicorn_args[@]}" > "$LOKI_DIR/logs/api.log" 2>&1 &
-            local new_pid=$!
-            echo "$new_pid" > "$pid_file"
-            echo "$port" > "${DASHBOARD_PID_DIR}/port"
-            echo "$host" > "${DASHBOARD_PID_DIR}/host"
-            echo "$scheme" > "${DASHBOARD_PID_DIR}/scheme"
-
-            echo -e "${GREEN}Dashboard server started${NC}"
-            echo "  PID:  $new_pid"
-            echo "  URL:  ${scheme}://${url_host}:$port"
-            echo "  Logs: $LOKI_DIR/logs/api.log"
+            _loki_control_server_flags "$@" || return $?
+            _loki_control_ui --no-open && return 0
+            return 1
             ;;
-
         stop)
-            if [ -f "$pid_file" ]; then
-                local pid=$(cat "$pid_file")
-                if kill -0 "$pid" 2>/dev/null; then
-                    kill "$pid"
-                    rm -f "$pid_file"
-                    echo -e "${GREEN}Dashboard server stopped${NC}"
-                else
-                    rm -f "$pid_file"
-                    echo -e "${YELLOW}Dashboard server was not running${NC}"
-                fi
-            else
-                echo -e "${YELLOW}No dashboard server PID file found${NC}"
+            if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+                _loki_control_cli stop || true
             fi
+            _loki_stop_classic_dashboard
             ;;
-
         status)
-            if [ -f "$pid_file" ]; then
-                local pid=$(cat "$pid_file")
-                if kill -0 "$pid" 2>/dev/null; then
-                    # Prefer persisted side-files for the real bind.
-                    local s_scheme="$scheme" s_host="$url_host" s_port="$port"
-                    [ -f "${DASHBOARD_PID_DIR}/scheme" ] && s_scheme="$(cat "${DASHBOARD_PID_DIR}/scheme" 2>/dev/null)"
-                    [ -f "${DASHBOARD_PID_DIR}/host" ] && s_host="$(cat "${DASHBOARD_PID_DIR}/host" 2>/dev/null)"
-                    [ -f "${DASHBOARD_PID_DIR}/port" ] && s_port="$(cat "${DASHBOARD_PID_DIR}/port" 2>/dev/null)"
-                    [ "$s_host" = "0.0.0.0" ] && s_host="127.0.0.1"
-                    echo -e "${GREEN}Dashboard server running${NC}"
-                    echo "  PID:  $pid"
-                    echo "  URL:  ${s_scheme}://${s_host}:${s_port}"
-
-                    # Try to fetch status (best-effort; may 401 under auth)
-                    if command -v curl &> /dev/null; then
-                        echo ""
-                        echo -e "${CYAN}Status:${NC}"
-                        local _k=""; [ "$s_scheme" = "https" ] && _k="-k"
-                        curl -s $_k "${s_scheme}://${s_host}:${s_port}/api/status" 2>/dev/null | jq . 2>/dev/null || true
-                    fi
-                else
-                    echo -e "${YELLOW}Dashboard server not running (stale PID file)${NC}"
-                    rm -f "$pid_file"
-                fi
-            else
-                echo -e "${YELLOW}Dashboard server not running${NC}"
-            fi
+            _loki_control_cli status
             ;;
-
         help|--help|-h)
-            echo -e "${BOLD}Loki Mode Dashboard/API Server${NC}"
+            echo -e "${BOLD}Loki Mode API${NC}"
             echo ""
-            echo "Usage: loki api <command>"
+            echo "Usage: loki api <command> [options]"
+            echo ""
+            echo "The API is served by the Control Plane (the same server as 'loki dashboard'):"
+            echo "REST under /v1/*, plus /health and /ready. See docs/control-plane-migration.md."
             echo ""
             echo "Commands:"
-            echo "  start    Start the unified FastAPI dashboard server"
-            echo "  stop     Stop the dashboard server"
-            echo "  status   Check if dashboard server is running"
+            echo "  start    Start the Control Plane when none is running and print its URL (no browser)"
+            echo "  stop     Stop the Control Plane"
+            echo "  status   Show whether the Control Plane is up, and its URL"
+            echo ""
+            echo "Options for 'start':"
+            echo "  --port PORT    Port for a Control Plane this command starts (or LOKI_CONTROL_PORT)"
             echo ""
             echo "Environment:"
-            echo "  LOKI_DASHBOARD_PORT  Port for the API server"
+            echo "  LOKI_CONTROL_PORT   Listen port (default 47821)"
+            echo "  LOKI_CONTROL_TOKEN  Bearer token required on /v1/* when set"
             echo ""
-            echo "Endpoints:"
-            echo "  GET  /api/health  - Health check"
-            echo "  GET  /api/status  - Session status"
-            echo "  GET  /api/events  - SSE stream"
-            echo "  GET  /api/logs    - Recent logs"
-            echo "  POST /api/start   - Start session"
-            echo "  POST /api/stop    - Stop session"
-            echo "  POST /api/pause   - Pause session"
-            echo "  POST /api/resume  - Resume session"
+            echo "Endpoints (selection):"
+            echo "  GET  /health                          - Liveness"
+            echo "  GET  /v1/runs                         - Runs (filters: verdict, repo, since, until)"
+            echo "  GET  /v1/runs/<source>/<run>/events   - Run events"
+            echo "  POST /v1/start                        - Start a run"
+            echo "  POST /v1/runs/<source>/<run>/stop     - Stop a run"
+            echo "  GET  /v1/stats/cost                   - Cost"
+            echo "  GET  /v1/metrics                      - Prometheus metrics"
             ;;
         *)
             echo "loki api: unknown subcommand '${subcommand}' (see 'loki api help')" >&2
@@ -18586,7 +17830,6 @@ cmd_optimize() {
                 echo "Usage: loki optimize [options]"
                 echo ""
                 echo "Analyzes recent session failures and proposes prompt improvements."
-                echo "Requires the dashboard API to be running (loki serve)."
                 echo ""
                 echo "Options:"
                 echo "  --sessions N   Number of recent sessions to analyze (default: 10)"
@@ -18606,37 +17849,42 @@ cmd_optimize() {
         esac
     done
 
-    local port="${LOKI_DASHBOARD_PORT:-57374}"
-    local host="127.0.0.1"
+    case "$sessions" in
+        ''|*[!0-9]*) echo -e "${RED}Error: --sessions must be a number${NC}"; exit 1 ;;
+    esac
+    if [ "$sessions" -lt 1 ] || [ "$sessions" -gt 1000 ]; then
+        echo -e "${RED}Error: --sessions must be between 1 and 1000${NC}"
+        exit 1
+    fi
+    if ! command -v python3 &>/dev/null; then
+        echo -e "${RED}Error: python3 is required for loki optimize${NC}"
+        exit 1
+    fi
     local dry_run_param="false"
     if [ -n "$dry_run" ]; then
         dry_run_param="true"
     fi
-    local url="http://${host}:${port}/api/prompt-optimize?sessions=${sessions}&dry_run=${dry_run_param}"
 
     echo -e "${BOLD}Analyzing sessions for prompt optimization...${NC}"
     echo -e "${DIM}Sessions: $sessions | Dry run: ${dry_run_param}${NC}"
     echo ""
 
-    local response http_code
-    response=$(curl -s -w "\n%{http_code}" -X POST "$url" 2>/dev/null) || true
-    http_code=$(echo "$response" | tail -1)
-    response=$(echo "$response" | sed '$d')
-    if [ -z "$http_code" ] || [ "$http_code" = "000" ]; then
-        echo -e "${RED}Error: Could not connect to dashboard API at http://${host}:${port}${NC}"
-        echo "Make sure the dashboard is running: loki serve"
-        exit 1
-    fi
-    if [ "$http_code" -ge 400 ] 2>/dev/null; then
-        echo -e "${RED}Error: Dashboard API returned HTTP $http_code${NC}"
-        [ -n "$response" ] && echo "$response"
+    # The optimizer is a library (dashboard/prompt_optimizer.py), called
+    # directly: no dashboard server is needed.
+    local response
+    if ! response=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" LOKI_OPT_SESSIONS="$sessions" LOKI_OPT_DRY_RUN="$dry_run_param" python3 -c '
+import json, os
+from dashboard.prompt_optimizer import PromptOptimizer
+result = PromptOptimizer().optimize(sessions=int(os.environ["LOKI_OPT_SESSIONS"]), dry_run=os.environ["LOKI_OPT_DRY_RUN"] == "true")
+result["experimental"] = True
+result["note"] = "heuristic-only: returns content-hash version tracking, not an applied LLM optimization"
+print(json.dumps(result))
+'); then
+        echo -e "${RED}Error: prompt optimization failed${NC}"
         exit 1
     fi
 
-    if ! command -v python3 &>/dev/null; then
-        echo "$response" | jq . 2>/dev/null || echo "$response"
-    else
-        echo "$response" | python3 -c "
+    echo "$response" | python3 -c "
 import json, sys
 data = json.loads(sys.stdin.read())
 
@@ -18669,7 +17917,6 @@ elif not changes:
     print('No optimization changes proposed.')
 print()
 " 2>/dev/null || echo "$response"
-    fi
 }
 
 # ============================================================================
@@ -18699,7 +17946,7 @@ cmd_migrate_help() {
     echo "  --resume                         Resume from last checkpoint"
     echo "  --multi-repo <glob>              Multiple repository paths (glob pattern)"
     echo "  --export-report                  Export migration report to file"
-    echo "  --no-dashboard                   Disable web dashboard during migration"
+    echo "  --no-dashboard                   Do not print the migrate status hint"
     echo "  --no-docs                        Skip migration_docs/ generation"
     echo "  --list                           List all migrations"
     echo "  --status [migration-id]          Show migration status"
@@ -19162,74 +18409,12 @@ print(json.dumps({'id': manifest.id, 'dir': str(pipeline.migration_dir)}))
     [ -n "$compliance" ] && echo -e "  Compliance:  ${compliance}"
     echo ""
 
-    # Dashboard cleanup trap for error paths
-    local migrate_dashboard_pid=""
-    _migrate_cleanup_dashboard() {
-        if [ -n "$migrate_dashboard_pid" ]; then
-            kill "$migrate_dashboard_pid" 2>/dev/null || true
-            wait "$migrate_dashboard_pid" 2>/dev/null || true
-            rm -f "${codebase_path}/.loki/dashboard/dashboard.pid" 2>/dev/null || true
-        fi
-    }
-    trap '_migrate_cleanup_dashboard' RETURN
-
-    # Start dashboard for migration monitoring (unless --no-dashboard)
+    # Migration progress is read with `loki migrate status`; no dashboard server
+    # is started here (the classic one was removed, and the Control Plane has no
+    # migration view). --no-dashboard stays accepted for existing scripts.
     if [ "$no_dashboard" != "true" ]; then
-        local dashboard_port="${LOKI_DASHBOARD_PORT:-57374}"
-        local skill_dir="${SKILL_DIR:-.}"
-        local dashboard_venv="$HOME/.loki/dashboard-venv"
-        local python_cmd="python3"
-        local url_scheme="http"
-
-        # Use venv python if available
-        if [ -x "${dashboard_venv}/bin/python3" ]; then
-            python_cmd="${dashboard_venv}/bin/python3"
-        fi
-
-        # Check if dashboard deps are available
-        if "$python_cmd" -c "import fastapi" 2>/dev/null; then
-            # Find available port (increment until a free port is found)
-            local port_attempts=0
-            while lsof -nP -iTCP:"$dashboard_port" -sTCP:LISTEN &>/dev/null && [ $port_attempts -lt 10 ]; do
-                dashboard_port=$((dashboard_port + 1))
-                port_attempts=$((port_attempts + 1))
-            done
-
-            if [ $port_attempts -lt 10 ]; then
-                # Determine TLS
-                if [ -n "${LOKI_TLS_CERT:-}" ] && [ -n "${LOKI_TLS_KEY:-}" ]; then
-                    url_scheme="https"
-                fi
-
-                if ! mkdir -p "${codebase_path}/.loki/dashboard/logs" 2>/dev/null; then
-                    echo -e "  ${YELLOW}Dashboard skipped (cannot create log directory)${NC}"
-                else
-                    local log_file="${codebase_path}/.loki/dashboard/logs/dashboard.log"
-
-                    LOKI_DASHBOARD_PORT="$dashboard_port" \
-                    LOKI_DASHBOARD_HOST="127.0.0.1" \
-                    LOKI_PROJECT_PATH="$codebase_path" \
-                    LOKI_SKILL_DIR="$skill_dir" \
-                    LOKI_TLS_CERT="${LOKI_TLS_CERT:-}" \
-                    LOKI_TLS_KEY="${LOKI_TLS_KEY:-}" \
-                    PYTHONPATH="$skill_dir" \
-                        nohup "$python_cmd" -m dashboard.server > "$log_file" 2>&1 &
-                    migrate_dashboard_pid=$!
-
-                    echo "$migrate_dashboard_pid" > "${codebase_path}/.loki/dashboard/dashboard.pid"
-
-                    sleep 2
-                    if kill -0 "$migrate_dashboard_pid" 2>/dev/null; then
-                        echo -e "  Dashboard API: ${CYAN}${url_scheme}://127.0.0.1:${dashboard_port}/${NC} (UI: loki dashboard)"
-                        echo ""
-                    else
-                        echo -e "  ${YELLOW}Dashboard failed to start (check logs)${NC}"
-                        migrate_dashboard_pid=""
-                        echo ""
-                    fi
-                fi
-            fi
-        fi
+        echo -e "  Progress:    ${CYAN}loki migrate status${NC}"
+        echo ""
     fi
 
     # Determine which phases to run
@@ -21716,12 +20901,10 @@ _fable_architect = (
 # SYNC: This resolves the clamp result through the SAME provider config the runner
 # uses, a byte-faithful port of providers/claude.sh loki_apply_max_tier_clamp plus
 # the PROVIDER_MODEL_FAST / PROVIDER_MODEL_DEVELOPMENT resolution chains
-# (claude.sh:55-67, :318). The same port also lives in the dashboard
-# (dashboard/server.py _provider_model_fast / _provider_model_development /
-# _clamp_to_max_tier). All three readers MUST agree; the agreement is locked by
+# (claude.sh:55-67, :318). Both readers MUST agree; the agreement is locked by
 # the parity test in tests/test-model-override.sh (resolver parity matrix) and the
 # cross-route tests in test-plan-command.sh. If you change resolution here, change
-# it in claude.sh AND dashboard/server.py, and re-run those tests. The 'or' chains
+# it in claude.sh too, and re-run those tests. The 'or' chains
 # mirror bash ':-' empty-string-fallthrough; allow_haiku uses an exact 'true'
 # match to mirror bash [ \"\$x\" = \"true\" ]. v7.104.0: PROVIDER_MODEL_DEVELOPMENT
 # and PROVIDER_MODEL_PLANNING default to SONNET (was opus); PROVIDER_MODEL_FAST is
@@ -21771,8 +20954,7 @@ def _loki_clamp_alias(alias):
 # tiers (they diverge only when the tier defaults are overridden by env).
 #
 # SYNC: byte-faithful with run.sh's session-pin case + claude.sh
-# resolve_model_for_tier + loki_apply_max_tier_clamp. The same resolver lives in
-# the dashboard (dashboard/server.py _resolve_session_pin). Locked by the
+# resolve_model_for_tier + loki_apply_max_tier_clamp. Locked by the
 # session-pin parity matrix and the no-cap stock cross-route cases in
 # tests/test-model-override.sh.
 def _resolve_session_pin(alias):
@@ -23305,21 +22487,18 @@ main() {
             # which started the dashboard as a side effect instead of printing help.
             case "${1:-}" in
                 --help|-h|help)
-                    echo -e "${BOLD}Loki Mode -- start dashboard API server${NC}"
+                    echo -e "${BOLD}Loki Mode -- start the dashboard and its API (Control Plane)${NC}"
                     echo ""
                     echo "Usage: loki serve [options]"
                     echo ""
-                    echo "Alias for 'loki api start'. Starts the dashboard HTTP API"
-                    echo "server (FastAPI)."
-                    echo ""
-                    echo "For the UI, run 'loki' (opens the Control Plane) or 'loki control serve'."
+                    echo "Alias for 'loki api start'. Starts the Control Plane when none is running"
+                    echo "and prints its URL; it does not open a browser."
                     echo ""
                     echo "Options:"
-                    echo "  --host HOST    Bind host (default: 127.0.0.1)"
-                    echo "  --port PORT    Bind port (default: LOKI_DASHBOARD_PORT)"
+                    echo "  --port PORT    Port for a Control Plane this command starts (or LOKI_CONTROL_PORT)"
                     echo "  --help, -h     Show this help and exit"
                     echo ""
-                    echo "Side effects: starts a long-running HTTP server bound to a TCP port."
+                    echo "Side effects: starts a long-running HTTP server on 127.0.0.1."
                     echo "Stop with: loki dashboard stop"
                     return 0
                     ;;
@@ -25246,32 +24425,27 @@ print(f'  {\"TOTAL\":25s} {sum(counts.values())}')
                 *) echo -e "${RED}Error: Invalid preset '$preset'. Must be one of: default, healthcare, fintech, government${NC}"; return 1 ;;
             esac
 
-            local port="${LOKI_DASHBOARD_PORT:-57374}"
-            local host="127.0.0.1"
-            local url="http://${host}:${port}/api/quality-scan?preset=${preset}"
+            if ! command -v python3 &>/dev/null; then
+                echo -e "${RED}Error: python3 is required for loki audit scan${NC}"
+                return 1
+            fi
 
             echo -e "${BOLD}Running quality scan...${NC} (preset: $preset)"
             echo ""
 
-            local response http_code
-            response=$(curl -s -w "\n%{http_code}" -X POST "$url" 2>/dev/null) || true
-            http_code=$(echo "$response" | tail -1)
-            response=$(echo "$response" | sed '$d')
-            if [ -z "$http_code" ] || [ "$http_code" = "000" ]; then
-                echo -e "${RED}Error: Could not connect to dashboard API at http://${host}:${port}${NC}"
-                echo "Make sure the dashboard is running: loki serve"
-                return 1
-            fi
-            if [ "$http_code" -ge 400 ] 2>/dev/null; then
-                echo -e "${RED}Error: Dashboard API returned HTTP $http_code${NC}"
-                [ -n "$response" ] && echo "$response"
+            # The scanner is a library (dashboard/rigour_integration.py), called
+            # directly: no dashboard server is needed.
+            local response
+            if ! response=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" LOKI_SCAN_PRESET="$preset" python3 -c '
+import json, os
+from dashboard.rigour_integration import RigourIntegration
+print(json.dumps(RigourIntegration().scan(".", os.environ["LOKI_SCAN_PRESET"])))
+'); then
+                echo -e "${RED}Error: quality scan failed${NC}"
                 return 1
             fi
 
-            if ! command -v python3 &>/dev/null; then
-                echo "$response" | jq . 2>/dev/null || echo "$response"
-            else
-                echo "$response" | python3 -c "
+            echo "$response" | python3 -c "
 import json, sys
 data = json.loads(sys.stdin.read())
 
@@ -25305,7 +24479,6 @@ if findings:
             print(f'  [MINOR]    {cat}: {msg}')
 print()
 " 2>/dev/null || echo "$response"
-            fi
 
             # Export report if requested
             if [ -n "$do_export" ]; then
@@ -25315,9 +24488,11 @@ print()
                 date_str=$(date +%Y-%m-%d)
                 local report_file="$report_dir/report-${date_str}.json"
 
-                local report_url="http://${host}:${port}/api/quality-report?format=json"
                 local report_data
-                report_data=$(curl -sf "$report_url" 2>/dev/null) || true
+                report_data=$(PYTHONPATH="$SKILL_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+from dashboard.rigour_integration import RigourIntegration
+print(RigourIntegration().export_report(fmt="json"))
+' 2>/dev/null) || report_data=""
                 if [ -n "$report_data" ]; then
                     echo "$report_data" > "$report_file"
                     echo -e "${GREEN}Report exported to $report_file${NC}"
@@ -30147,10 +29322,10 @@ cmd_remote() {
         prd_abs="$(cd "$(dirname "$prd_file")" && pwd)/$(basename "$prd_file")"
     fi
 
-    # Start dashboard in background if enabled, with cleanup trap
+    # Make sure the dashboard (the Control Plane) is up, without a browser. It is
+    # shared with other runs, so it is not stopped when this session ends.
     if [ "${LOKI_DASHBOARD:-true}" = "true" ]; then
-        cmd_api start >/dev/null 2>&1 &
-        trap 'cmd_api stop >/dev/null 2>&1 || true' EXIT INT TERM
+        ( _loki_control_ui --no-open ) >/dev/null 2>&1 || true
     fi
 
     local version=$(get_version)
@@ -30934,7 +30109,7 @@ cmd_metrics() {
                 echo "  --help, -h           Show this help"
                 echo ""
                 echo "Subcommands:"
-                echo "  prometheus           Fetch Prometheus/OpenMetrics from dashboard"
+                echo "  prometheus           Fetch Prometheus metrics from the dashboard (Control Plane /v1/metrics)"
                 echo ""
                 echo "Examples:"
                 echo "  loki metrics                   # Full productivity report"
@@ -30952,16 +30127,23 @@ cmd_metrics() {
             --share) share_flag=true; shift ;;
             --public) share_visibility="--public"; shift ;;
             prometheus)
-                # Legacy Prometheus metrics subcommand
+                # Prometheus text from the Control Plane (GET /v1/metrics). The
+                # token, when set, goes in through a header file, never argv.
                 shift
-                local port="${LOKI_DASHBOARD_PORT:-57374}"
-                local host="127.0.0.1"
-                local url="http://${host}:${port}/metrics"
-                local response
-                response=$(curl -sf "$url" 2>/dev/null) || true
+                local url response
+                url=$(_loki_control_live_url) || url=""
+                if [ -z "$url" ]; then
+                    echo -e "${RED}Error: the dashboard (Control Plane) is not running${NC}" >&2
+                    echo "Start it with: loki dashboard" >&2
+                    exit 1
+                fi
+                if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
+                    response=$(curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$LOKI_CONTROL_TOKEN") "${url}/v1/metrics" 2>/dev/null) || response=""
+                else
+                    response=$(curl -sf "${url}/v1/metrics" 2>/dev/null) || response=""
+                fi
                 if [ -z "$response" ]; then
-                    echo -e "${RED}Error: Could not connect to dashboard at ${url}${NC}"
-                    echo "Make sure the dashboard is running: loki serve"
+                    echo -e "${RED}Error: no metrics from ${url}/v1/metrics${NC}" >&2
                     exit 1
                 fi
                 echo "$response"
@@ -40262,34 +39444,14 @@ cmd_docker() {
             loki_docker_pull_and_prune || true
         fi
 
-        # F2 FEAT-DOCKER-DASH: start/reuse the host dashboard (idempotent: an
-        # already-running dashboard short-circuits in cmd_dashboard_start before
-        # the port-in-use check, so the picked port is ignored on reuse). Run in
-        # a subshell so its internal `exit` paths (already-running -> exit 0,
-        # errors -> exit 1) never abort the blocking docker run.
-        # CP-LEGACY: open the Control Plane, never the classic server,
-        # unless LOKI_LEGACY_DASHBOARD=1 opts back in. Same open gate as before.
-        if [ "${LOKI_LEGACY_DASHBOARD:-0}" != "1" ]; then
-            local _cp_args=()
-            if [ ! -t 1 ] || [ "$_docker_bg" = "1" ] || [ "${LOKI_NO_AUTO_OPEN:-0}" = "1" ]; then
-                _cp_args=(--no-open)
-            fi
-            ( _loki_control_ui ${_cp_args[@]+"${_cp_args[@]}"} ) >&2 || true
-        else
-            local _dash_port="57374"
-            if declare -F loki_docker_pick_host_port >/dev/null 2>&1; then
-                _dash_port="$(loki_docker_pick_host_port 2>/dev/null || echo 57374)"
-            fi
-            ( cmd_dashboard_start --port "$_dash_port" ) || true
-
-            # Auto-open the dashboard in the browser, gated EXACTLY like
-            # run.sh:~10088: a TTY on stdout, not background, and not opted out via
-            # LOKI_NO_AUTO_OPEN=1. cmd_dashboard_open reads the persisted port file,
-            # so the URL is correct even when an existing dashboard was reused.
-            if [ -t 1 ] && [ "$_docker_bg" != "1" ] && [ "${LOKI_NO_AUTO_OPEN:-0}" != "1" ]; then
-                ( cmd_dashboard_open ) || true
-            fi
+        # F2 FEAT-DOCKER-DASH: start/reuse the host dashboard (the Control Plane),
+        # in a subshell so a failure never aborts the blocking docker run. Opens
+        # a browser only on a TTY, in the foreground, and without LOKI_NO_AUTO_OPEN=1.
+        local _cp_args=()
+        if [ ! -t 1 ] || [ "$_docker_bg" = "1" ] || [ "${LOKI_NO_AUTO_OPEN:-0}" = "1" ]; then
+            _cp_args=(--no-open)
         fi
+        ( _loki_control_ui ${_cp_args[@]+"${_cp_args[@]}"} ) >&2 || true
 
         # F4 FIX-DOCKER-STOP (write side): record this run's container/state so
         # `loki stop` in this folder can reap the container. Cleared after the
