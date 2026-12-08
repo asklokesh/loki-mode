@@ -357,7 +357,7 @@ One mechanism, on by default, `LOKI_REPO_CARD=0` opts out (nothing read, nothing
 - **Show.** `loki knowledge` (`--json`), and `loki doctor --repo` prints the same lines after the repo profile.
 - **What it replaced.** `verified_command.json` (E-126): the brief read it on every run and nothing ever wrote it.
 
-## Why runs fail: `loki improve` (v11.201.0)
+## Why runs fail: `loki improve` (v11.202.0)
 
 One command, one dashboard page and one counted loop over records Loki already writes. It reads and advises: no model call, no network call, no new table, and nothing it does changes a label, a check, a verdict, a run folder, a receipt or an event log. No engine10 label file (closure.ts, seal, output.ts outcomeOf, the hold labels) is edited by it.
 
