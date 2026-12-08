@@ -21,12 +21,13 @@ a check or a verdict.
   loki improve loop off|observe|enforce  the one switch for the loop
   loki improve mark <run> <item> right|wrong [--note <text>]   mark the blame (item: blame) or a reviewer finding (its number)
   loki improve agreement               how often blame and reviewer findings were marked right, with counts
-  loki improve export allow|deny       allow (from now on) or stop export for this repository
+  loki improve export allow|deny       allow (from now on) or stop export for this checkout
   loki improve export --training --out <file>   write the training file from runs made after the allow
 
-Flags: --json (the full record), --detail (rule, layer, confidence and evidence), --since <30d|YYYY-MM-DD> (causes)
+Flags: --json (the full record), --detail (rule, layer, confidence and evidence), --since <30d|12h|YYYY-MM-DD> (causes)
 Settings: LOKI_IMPROVE_LOOP=off|observe|enforce (default observe), LOKI_IMPROVE_WINDOW (30 newest runs),
-LOKI_RUN_KIND=eval|bench|test marks a run that is never exported.
+LOKI_RUN_KIND=eval|bench|test marks a run that is never exported. If you run evaluations or benchmarks in a
+checkout where export is allowed, start them with LOKI_RUN_KIND=bench, or their runs can be exported too.
 `;
 
 const SKIP_PLAIN: Readonly<Record<SkipReason, string>> = {

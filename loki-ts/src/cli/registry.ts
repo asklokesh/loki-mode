@@ -182,16 +182,16 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("intent", "FOLD", "bun", "Show a past run's intent card", "Read-only intent view", { migrate: "loki status <run>", subcommands: [sub("show", "Print the intent card and answer", { positionals: [runId] })] }),
   cmd("kpis", "HIDE", "bun", "KPI snapshot (alias of report kpis)", "Bun-native KPI report", { flags: [json, str("--since", "<Nd|YYYY-MM-DD>", "Limit iteration totals to a window")] }),
   cmd("improve", "HIDE", "bun", "Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export)", "New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons", {
-    flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|YYYY-MM-DD>", "Only runs since then")],
+    flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|12h|YYYY-MM-DD>", "Only runs since then")],
     subcommands: [
-      sub("causes", "The ranked causes for this repository (the default)", { flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|YYYY-MM-DD>", "Only runs since then")] }),
+      sub("causes", "The ranked causes for this repository (the default)", { flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|12h|YYYY-MM-DD>", "Only runs since then")] }),
       sub("why", "Who is responsible for one run, step by step", { positionals: [runId], flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence")] }),
       sub("loop", "Candidates, their counts and history; promote, rollback, off, observe, enforce", { flags: [json, bool("--detail", "Add the counts behind each state")],
         subcommands: [sub("promote", "Apply one lesson candidate", { positionals: [{ name: "candidate", type: "string" }] }), sub("rollback", "Take back one candidate", { positionals: [{ name: "candidate", type: "string" }] }), sub("off", "Turn the loop off"), sub("observe", "Count only; promotion by a person"), sub("enforce", "Promotion by the loop")] }),
       sub("mark", "Mark a blame or a reviewer finding right or wrong", { positionals: [runId, { name: "item", type: "string" }, { name: "mark", type: "enum", values: ["right", "wrong"] }], flags: [str("--note", "<text>", "A note kept with the mark")] }),
       sub("agreement", "How often blame and reviewer findings were marked right, with counts", { flags: [json] }),
       sub("export", "Allow, deny, or write the training file", { flags: [json, bool("--training", "Write the training file (required)"), { name: "--out", type: "path", desc: "The file to create (must not exist)" }],
-        subcommands: [sub("allow", "Allow export for this repository from now on"), sub("deny", "Stop export for this repository")] }),
+        subcommands: [sub("allow", "Allow export for this checkout from now on"), sub("deny", "Stop export for this checkout")] }),
     ],
   }),
   cmd("report", "HIDE", "both", "Reporting: kpis, session, metrics, cost, export, share, dogfood, release-notes", "Mixed route; only kpis is Bun", {

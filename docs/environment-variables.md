@@ -302,11 +302,28 @@ with no gain in pass rate. Set each to `1` to turn it on.
 | `LOKI_ORG_GRAPH` | off | Adds a short "Org knowledge" block to the implement brief on `loki start`: the services this repo defines, who owns the paths the task touches (CODEOWNERS), services in other ingested repos that depend on this one, and ADRs or decision docs that match the task, each line citing repo, path and line. At most 1500 bytes. This repo is re-ingested on every run; other repos are as fresh as their last `loki memory graph ingest`. The size and line count are recorded in `.loki/runs/<id>/lessons-injected.json`. The graph is per machine (not shared across a team) and does not yet read trackers or chat. Repos without an origin remote are keyed by directory name, so two such directories with the same name share facts. With the switch off nothing is spawned or written. |
 | `LOKI_KNOWLEDGE_DIR` | `~/.loki/knowledge` | Directory of the org knowledge store (`graph.json`, `patterns.jsonl`). |
 | `LOKI_PR_PASSPORT` | on | Set to `0` to leave the proof passport (signed DSSE receipt and public key) out of the PR receipt comment. Only VERIFIED runs get one, and never when the receipt holds local paths or is over 60000 characters. See `docs/PROOF-PASSPORT.md`. |
-| `LOKI_PR_LESSONS` | off | Adds lessons from earlier runs and merged PRs to the implement brief: only a failing check, a restored test edit or a spec conflict on a file this run will touch, one line each, at most 400 bytes. Each run's injected lessons are recorded in `.loki/runs/<id>/lessons-injected.json`. Lessons are recorded either way, including checks that blocked a session stop. |
+| `LOKI_PR_LESSONS` | off | Adds lessons from earlier runs and merged PRs to the implement brief: only a failing check, a restored test edit or a spec conflict on a file this run will touch, one line each, at most 400 bytes. Each run's injected lessons are recorded in `.loki/runs/<id>/lessons-injected.json`. Lessons are recorded either way, including checks that blocked a session stop. Separately, once a person starts the improvement loop in a repository (`loki improve loop`), a run lesson that loop has on trial or kept reaches the brief with this unset; `LOKI_NO_PR_LESSONS=1`, `loki improve loop off` or `LOKI_IMPROVE_LOOP=off` stops that. |
 | `LOKI_PR_LESSONS_APPROVAL` | on | A lesson learned from a merged PR is proposed and runs do not read it until it is approved: `loki lessons approve <id>`, or the base commit's AGENTS.md (or another guide) carrying its `loki-lesson:<id>` marker or `.loki-checklist.json` carrying its id. `loki lessons apply <id>` writes the proposed edit for you to commit; Loki never commits or posts it. Lessons stored before are read as before. `0` turns approval off. |
 | `LOKI_WORKED_EXAMPLE` | off | Adds an earlier VERIFIED run as a short worked example to the implement brief, only when the new task is a near-duplicate of it. |
 | `LOKI_E10_ALREADY_DONE_CHECK` | off | Runs the separate already-done confirmation on a direct task too. Issue tasks always get it; on a direct task the implement session reports already-done itself. |
 | `LOKI_MUTATION_PROOF_JOBS` | `1` (serial) | How many test files the fail-then-pass proof runs at once on the base commit (1 to 8). Above 1 the files run together and every file that failed there is run again alone, so the list of files that prove the change is the same as in a serial run; the cost is one extra run per failing file. |
+
+### Why runs fail (loki improve)
+
+`loki improve` reads the run records Loki already keeps and says who or what
+held each run below VERIFIED. It makes no model or network call and never
+changes a label, a check or a verdict. These settings shape what it reads and
+how the improvement loop moves.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LOKI_IMPROVE_LOOP` | observe | `off`, `observe` or `enforce`. Wins over the switch file `loki improve loop off/observe/enforce` writes (`~/.loki/improve/switch.json`). In observe a candidate is counted and only a person promotes it; in enforce the loop tries the oldest ready lesson by itself, one at a time, and takes it back when it does not help. |
+| `LOKI_IMPROVE_WINDOW` | 30 | Newest run folders read per repository. |
+| `LOKI_IMPROVE_MIN_OBSERVE` | 3 | Later runs a candidate must reach before it can be tried. |
+| `LOKI_IMPROVE_MIN_TRIAL` | 5 | Runs with the lesson applied before it is kept or taken back. |
+| `LOKI_IMPROVE_MAX_OPEN` | 5 | Candidates watched or ready at one time, per repository. |
+| `LOKI_IMPROVE_MIN_LABELS` | 10 | Marks needed before `loki improve agreement` prints a rate. |
+| `LOKI_RUN_KIND` | user | `eval` or `bench` (both stamped `eval`) or `test` marks a run that `loki improve export --training` never exports. Set it for evaluations and benchmarks in a checkout where export is allowed. |
 
 ### Verification depth (risk tier)
 
