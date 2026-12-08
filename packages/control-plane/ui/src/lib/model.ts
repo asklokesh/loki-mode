@@ -73,6 +73,9 @@ export function causeCost(g: { count: number; cost: { usd: number | null; priced
   const left = g.count - g.cost.priced;
   return `$${g.cost.usd.toFixed(2)} over ${g.cost.priced} priced run${g.cost.priced === 1 ? "" : "s"}${left > 0 ? ` (${left} not measured)` : ""}`;
 }
+/** A cause whose subjects are check names (blame rules B07, B08, B11; loki-ts metrics/improve_causes.ts CHECK_RULES): those show by default. Any other
+ *  subject is a stop code or a stage name, and shows only under Details. */
+export const checkCause = (g: { rules: string[] }): boolean => g.rules.length > 0 && g.rules.every((r) => r === "B07" || r === "B08" || r === "B11");
 /** How often, in words: "3 runs on 2 tasks". */
 export const causeHowOften = (g: { count: number; tasks: number }): string => `${g.count} run${g.count === 1 ? "" : "s"} on ${g.tasks} task${g.tasks === 1 ? "" : "s"}`;
 

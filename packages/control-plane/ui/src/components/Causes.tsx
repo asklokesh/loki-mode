@@ -3,17 +3,18 @@
 // New file: no view owns cross-run failure causes (Spend owns money, WorkDetail owns one run). Read only: nothing here changes a run.
 import { useEffect, useState } from "react";
 import { getCauses, type CauseGroup, type CausesReport } from "../api";
-import { causeCost, causeHowOften } from "../lib/model";
+import { causeCost, causeHowOften, checkCause } from "../lib/model";
 
-/** One cause, plain sentence first. Details start closed. */
+/** One cause, plain sentence first. Check names show for a check cause; any other subject (a stop code, a stage) only under Details, which start closed. */
 export function CauseCard({ g, rank }: { g: CauseGroup; rank: number }) {
+  const subjects = g.subjects.length ? `${g.subjects.map((s) => `${s.subject} (${causeHowOften(s)})`).join("; ")}` : "";
   return (
     <div className="card" style={{ marginBottom: 12 }}>
       <p className="qsum"><b>{rank}.</b> {g.plain}</p>
       <small>{causeHowOften(g)}. Cost: {causeCost(g)}.</small>
       <p className="note">Where it is fixed: {g.fix_plain}.</p>
       <p className="note">Next: {g.next_step}</p>
-      {g.subjects.length ? <p className="note">Most often: {g.subjects.map((s) => `${s.subject} (${causeHowOften(s)})`).join("; ")}</p> : null}
+      {subjects && checkCause(g) ? <p className="note">Most often: {subjects}</p> : null}
       {g.note ? <p className="note">{g.note}</p> : null}
       <details className="qdetails"><summary>Details</summary>
         <div className="checkout mono">
@@ -21,6 +22,7 @@ export function CauseCard({ g, rank }: { g: CauseGroup; rank: number }) {
           <div>cause: {g.cause}</div>
           <div>rules: {g.rules.join(", ")}</div>
           <div>confidence: recorded {g.confidence.recorded}, mapped {g.confidence.mapped}, wording {g.confidence.wording}</div>
+          {subjects && !checkCause(g) ? <div>subjects: {subjects}</div> : null}
           <div>runs: {g.runs.join(", ")}</div>
         </div>
       </details>
@@ -46,9 +48,10 @@ export function CausesView({ report, repo, error }: { report: CausesReport | nul
   );
 }
 
-export function Causes({ repo, tick }: { repo: string | null; tick: number }) {
+/** Fetches again only when the repository or the number of finished runs changes: a cause changes only when a run ends, and each answer replays up to 200 runs. */
+export function Causes({ repo, finished }: { repo: string | null; finished: number }) {
   const [report, setReport] = useState<CausesReport | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { getCauses(repo).then((r) => { setReport(r); setError(null); }).catch((e: Error) => setError(e.message)); }, [repo, tick]);
+  useEffect(() => { getCauses(repo).then((r) => { setReport(r); setError(null); }).catch((e: Error) => setError(e.message)); }, [repo, finished]);
   return <CausesView report={report} repo={repo} error={error} />;
 }

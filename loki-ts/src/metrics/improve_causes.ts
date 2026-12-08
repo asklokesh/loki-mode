@@ -161,6 +161,10 @@ export function sinceOf(raw: string, now: number): string | null {
 const SKIP_PLAIN: Readonly<Record<SkipReason, string>> = {
   no_event_log: "had no event log", running: "still running", cancelled: "cancelled", refused: "refused at start", discarded: "discarded", unreadable: "could not be read",
 };
+/** The blame rules whose subject is a check name (B07 failing, B08 Loki-owned, B11 not run). Their subjects show in the plain text; any other subject
+ *  (a stop code, a stage name, a model id) is technical and shows only with --detail. */
+export const CHECK_RULES: ReadonlySet<string> = new Set(["B07", "B08", "B11"]);
+export const checkCause = (g: Pick<CauseGroup, "rules">): boolean => g.rules.length > 0 && g.rules.every((r) => CHECK_RULES.has(r));
 const say = (v: unknown, max = 300): string => plainLine(v, max).replace(/[{}]/g, (c) => (c === "{" ? "(" : ")"));
 const runsWord = (n: number): string => `${n} ${n === 1 ? "run" : "runs"}`;
 /** Cost in words: the sum with its priced count, or "not measured". Never $0 for an unpriced group. */
@@ -182,10 +186,12 @@ export function renderCauses(rep: CausesReport, detail: boolean): string {
     lines.push(`   ${runsWord(g.count)} on ${g.tasks} ${g.tasks === 1 ? "task" : "tasks"}. ${costText(g)}`);
     lines.push(`   Where it is fixed: ${g.fix_plain}.`);
     lines.push(`   Next: ${g.next_step}`);
-    if (g.subjects.length) lines.push(`   Most often: ${g.subjects.map((s) => `${say(s.subject, 120)} (${runsWord(s.count)}, ${s.tasks} ${s.tasks === 1 ? "task" : "tasks"})`).join("; ")}`);
+    const subjects = g.subjects.map((s) => `${say(s.subject, 120)} (${runsWord(s.count)}, ${s.tasks} ${s.tasks === 1 ? "task" : "tasks"})`).join("; ");
+    if (subjects && checkCause(g)) lines.push(`   Most often: ${subjects}`);
     if (g.note) lines.push(`   Note: ${g.note}`);
     if (detail) {
       lines.push(`   layer ${g.layer}, cause ${JSON.stringify(g.cause)}, rules ${g.rules.join(" ")}, confidence recorded ${g.confidence.recorded} mapped ${g.confidence.mapped} wording ${g.confidence.wording}`);
+      if (subjects && !checkCause(g)) lines.push(`   subjects: ${subjects}`);
       lines.push(`   time: ${g.wall_s.total === null ? "not measured" : `${Math.round(g.wall_s.total)}s over ${runsWord(g.wall_s.measured)}`}; last ${g.last_at ?? "unknown"}`);
       lines.push(`   runs: ${g.runs.map((r) => say(r, 80)).join(" ")}`);
     }

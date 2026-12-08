@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ROOT, RunBuilder, receipt, runIdOf, writeRun, type Ev } from "./runs.ts";
+import { ROOT, RunBuilder, fixtureRuns, receipt, runIdOf, writeRun, type Ev } from "./runs.ts";
 
 const TMP = process.argv[2]!;
 const src = (p: string) => join(ROOT, "loki-ts/src", p);
@@ -171,6 +171,18 @@ await leg("B3 fix place: top model is training data, a weaker model with no less
   eq(fx(["claude (provider default)"], false), "route", "a label");
 });
 
+await leg("B3 over CORE's shared fixture runs: counts sum to the blamed runs, and no group sentence names one run's subject unless the cause key does", () => {
+  const recs = fixtureRuns().map((r) => imp.recordOf({ run_id: r.id, events: r.events, receipt: r.receipt, applied: [], alive: !!r.alive, discarded: "discarded" in (r.files ?? {}) }));
+  const rep = causes.causesOf(recs, { topRank: 2, hasRunLesson: () => false }) as Report;
+  eq(rep.groups.reduce((s, g) => s + g.count, 0), rep.window.blamed, "sum of counts");
+  ok(rep.groups.length >= 15, `only ${rep.groups.length} causes`);
+  const byId = new Map(recs.map((r: { run_id: string }) => [r.run_id, r]));
+  for (const g of rep.groups) for (const id of g.runs) {
+    const s = (byId.get(id) as { blame: { primary: { subject: string | null } } }).blame.primary.subject;
+    if (s && !g.cause.includes(s)) ok(!g.plain.includes(s), `${g.key}: the group sentence names ${s}: ${g.plain}`);
+  }
+});
+
 // ---- B4 scope
 await leg("B4 skipped runs are in no group, and the group counts sum to the blamed runs", () => {
   eq(CLI.window, { runs_read: 21, ok: 1, blamed: 14, skipped: { no_event_log: 1, running: 1, cancelled: 1, refused: 1, discarded: 1, unreadable: 1 } }, "window");
@@ -201,6 +213,9 @@ await leg("B6 the plain text: sentences first, no rule id, layer key or brace; -
   eq(blocks.length, CLI.groups.length, "one block per group");
   CLI.groups.forEach((g, i) => { ok(blocks[i]!.includes(`Where it is fixed: ${g.fix_plain}.`) && blocks[i]!.includes(`Next: ${g.next_step}`), `block ${i + 1} does not print its own fix place and next step`); });
   ok(/layer model, cause "a check fails", rules B07/.test(detail.stdout) && /runs: /.test(detail.stdout), "detail lacks the layer, rule or runs");
+  ok(!/dirty_tracked_tree|Most often: (verify|implement)\b/.test(plain.stdout), "a stop code or a stage name in the plain text");
+  ok(plain.stdout.includes(`Most often: ${X} (3 runs, 3 tasks)`), "the check names of a check cause are missing from the plain text");
+  ok(/subjects: dirty_tracked_tree \(2 runs, 2 tasks\)/.test(detail.stdout), "--detail lacks the stop-code subject");
 });
 await leg("B6 usage errors exit 2; --since in the future reads no runs and exits 0", async () => {
   eq((await improve(["--bogus"], REPO)).rc, 2, "unknown flag");

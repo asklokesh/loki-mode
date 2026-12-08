@@ -463,6 +463,10 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (/<details[^>]*\sopen/.test(html)) throw new Error("Details open by default");
     if (outside.includes("layer:") || outside.includes("e10-r1") || outside.includes("B07")) throw new Error("detail outside the closed Details box");
     if (!/<details[^>]*>[\s\S]*layer: model[\s\S]*rules: B07[\s\S]*e10-r1[\s\S]*<\/details>/.test(html)) throw new Error("Details lack the layer, rules or runs");
+    if (!outside.includes("Most often: bun:x.test.ts (3 runs on 3 tasks)")) throw new Error("the check names of a check cause are not shown");
+    const code: string = renderToStaticMarkup(createElement(cv.CauseCard, { g: g({ key: "environment|dirty_tracked_tree", layer: "environment", cause: "dirty_tracked_tree", rules: ["B04"], subjects: [{ subject: "dirty_tracked_tree", count: 2, tasks: 2 }] }), rank: 1 }));
+    const codeOutside = code.replace(/<details[\s\S]*?<\/details>/g, "");
+    if (codeOutside.includes("dirty_tracked_tree") || !/<details[^>]*>[\s\S]*subjects: dirty_tracked_tree[\s\S]*<\/details>/.test(code)) throw new Error("a stop code shows outside Details, or not inside it");
     const empty: string = renderToStaticMarkup(createElement(cv.CausesView, { report: { ...report, groups: [] }, repo: "acme/api", error: null }));
     if (!empty.includes("No run here ended below VERIFIED")) throw new Error("empty report sentence");
   });

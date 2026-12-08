@@ -8,7 +8,7 @@ import { Spend } from "./components/Spend";
 import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
 import { repoList, startableRepos, useData, usePrState, useSeen, useTheme } from "./lib/data";
-import { bucket, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
+import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
 import { href, useRoute } from "./lib/router";
 
 const PAGE = 100;
@@ -54,7 +54,7 @@ export function App() {
   let main;
   if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
-  else if (view === "causes") main = <div className="body"><Causes repo={repo} tick={d.tick} /></div>;
+  else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
   else main = (
     <div className="body" id="body">
