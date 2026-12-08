@@ -2,7 +2,7 @@
 // New file: no driver owns the improvement loop. No model, no network; every repository is written under the temp dir given, and HOME must be
 // a throwaway directory under it (tests/min/lib.sh sets one). Usage: bun loop.ts <temp dir>
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -10,6 +10,7 @@ import { ROOT, RunBuilder, runIdOf, writeRun, type Ev } from "./runs.ts";
 
 const TMP = process.argv[2]!;
 if (!TMP || !homedir().startsWith(TMP.replace(/\/+$/, "").replace(/\/[^/]+$/, ""))) { console.log(`FAIL setup: HOME ${homedir()} is not a throwaway directory beside ${TMP}`); process.exit(0); }
+if (existsSync(TMP) && readdirSync(TMP).length) { console.log(`FAIL setup: ${TMP} is not empty; the legs need a fresh directory`); process.exit(0); }
 const src = (p: string) => join(ROOT, "loki-ts/src", p);
 const loop = await import(src("metrics/improve_loop.ts"));
 const imp = await import(src("metrics/improve.ts"));
