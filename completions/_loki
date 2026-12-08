@@ -305,12 +305,15 @@ function _loki_start {
     # Rule: list every flag bin/loki routes (Bun/engine10 ones such as --model, --max-cost, --spec, --no-pr too), not only cmd_start's own.
     _arguments \
         '--provider[AI provider]:provider name:(claude opencode)' \
-        '--parallel[Parallel mode]' \
+        '--parallel[With --label or several refs: issues at once]:count:' \
+        '--label[With owner/repo: every open issue carrying the label]:label:' \
+        '--limit[With --label: at most N issues]:count:' \
+        '--answer[Answer a BLOCKED run]:answer text:' \
         '--brief[Zero-config brief mode]:brief text:' \
         '--worktree[Git worktree isolation]' \
         '--pr[Worktree plus auto-create PR]' \
         '--ship[Worktree plus PR plus auto-merge]' \
-        '--detach[Run in background (implies --worktree)]' \
+        '--detach[Run in the background]' \
         '--workspace[Run a loki.yaml workspace for the brief]:workspace name:' \
         '--deploy[Deploy after a VERIFIED run via loki deploy --execute]' \
         '--health-url[With --deploy: health probe URL]:url:' \

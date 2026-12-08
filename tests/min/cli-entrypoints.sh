@@ -294,6 +294,136 @@ if [ -n "$k_url" ]; then
     rm -f "$rec"
 fi
 
+# ---- Help is true (plan row 4): every target loki help advertises runs on the default engine ----
+# Each "Renamed" target of `loki help all`, each flag and example of `loki start --help` and each flag of help all's
+# "Options for 'start'" runs as its --help or a dry route (--explain-route, --dry-run, or loki route: no model call) in
+# a temp repo. Exit 2, "Unknown ...", "unknown flag" or "is not supported" fails, and so does a target or flag with no
+# probe here, so a new help line needs a probe. Flags help lists as previous-engine only must be refused by the default
+# engine and accepted with --engine legacy.
+# Planted defects (each committed first, then reverted by file):
+#   H1. route.sh: drop the --parallel arm: the --label/--limit/--parallel target and flag fail (exit 2).
+#   H2. proof.ts and autonomy/loki cmd_proof: drop the key arm: the receipt key target fails (Unknown subcommand).
+#   H3. autonomy/loki cmd_stop: drop the --graceful arm: the pause and cancel targets fail (Unknown option).
+#   H4. route.sh _route_classify: drop the bare-number arm: the `loki start 123` example is not an issue.
+#   H5. autonomy/loki start help: list --isolation again: the flag has no probe and is refused.
+#   H6. bin/loki: drop the R_ENGINE=answer arm: start --answer reaches no loki answer (nothing is BLOCKED is not printed).
+HT="$T/help-true"; mkdir -p "$HT/out"
+(cd "$HT" && git init -q repo && cd repo && git config user.name t && git config user.email t@example.com && git commit -q --allow-empty -m init && printf '# PRD\n\nAdd a hello function.\n' > prd.md)
+# ht DIR CMD: run CMD (a shell string; "$L" is bin/loki) in DIR, print its output then "rc=N" (a dummy key lets the dry-run preflight pass; nothing calls a model)
+ht() { (cd "$1" && L="$ROOT/bin/loki" LOKI_CONTROL=0 ANTHROPIC_API_KEY=dummy-not-a-key timeout 60 bash -c "$2" </dev/null 2>&1; printf '\nrc=%s\n' "$?"); }
+ht_fail() { case "$1" in *$'\nrc=2'|*"Unknown option"*|*"Unknown subcommand"*|*"Unknown command"*|*"Unknown configuration key"*|*"unknown flag"*|*"unknown option"*|*"is not supported"*) return 0 ;; esac; return 1; }
+ht_n=0; ht_bad=""
+ht_probe() { # LABEL CMD [MUST-CONTAIN] [DIR]
+    local out; out="$(ht "${4:-$HT/repo}" "$2")"; ht_n=$((ht_n + 1))
+    if ht_fail "$out" || { [ -n "${3:-}" ] && [[ "$out" != *"$3"* ]]; }; then ht_bad="$ht_bad
+    $1: $2 -> $(printf '%s' "$out" | grep -v '^$' | sed -n '1,3p' | tr '\n' ' ')"; fi
+}
+G='"add a hello function"'
+# Renamed targets: target text -> probe
+ht_all="$(run bin/loki help all)"
+while IFS= read -r t; do
+    case "$t" in
+        "loki config set provider NAME") ht_probe "$t" '"$L" config set provider claude' ;;
+        "loki undo <run>"|"loki undo") ht_probe "$t" '"$L" undo --help' ;;
+        "loki chat") ht_probe "$t" '"$L" chat --help' ;;
+        "loki chat --attach") ht_probe "$t" '"$L" chat --attach --help' ;;
+        "loki status"|"loki status <run>"|"loki status --json") ht_probe "$t" '"$L" status --json --help' ;;
+        "loki config list") ht_probe "$t" '"$L" config list' ;;
+        "loki doctor"|"loki doctor --fix") ht_probe "$t" '"$L" doctor --help' ;;
+        "loki control serve") ht_probe "$t" '"$L" control serve --help' ;;
+        "loki deploy") ht_probe "$t" '"$L" deploy --help' ;;
+        "loki help") ht_probe "$t" '"$L" help' ;;
+        "loki receipt key") ht_probe "$t" '"$L" receipt key --help' "loki receipt key" ;;
+        "loki receipt share") ht_probe "$t" '"$L" receipt share --help' "receipt share" ;;
+        "loki stop --graceful") ht_probe "$t" '"$L" stop --graceful --help' "--graceful" ;;
+        "loki verify <PR url>") ht_probe "$t" '"$L" verify https://github.com/o/r/pull/1 --help' "verify-pr" ;;
+        "loki verify <run> --sarif") ht_probe "$t" '"$L" verify --sarif --help' "sarif" ;;
+        "loki start") ht_probe "$t" '"$L" start --explain-route' "engine10" ;;
+        "loki start -v") ht_probe "$t" "\"\$L\" start -v $G --explain-route" "engine10" ;;
+        'loki start "<goal>"') ht_probe "$t" "\"\$L\" start $G --explain-route" "engine10" ;;
+        'loki "<change>" --no-pr'|'loki "<task>" --no-pr') ht_probe "$t" "\"\$L\" route start $G --no-pr" "engine10" ;;
+        'loki "<idea>" in an empty folder') ht_probe "$t" '"$L" route start "a todo app"' "engine10" ;;
+        'loki "modernize <what> to <target>"') ht_probe "$t" '"$L" route start "modernize the api to fastify"' "engine10" ;;
+        "loki start outside a repo") ht_probe "$t" '"$L" start' "Sample Receipt" "$HT/out" ;;
+        "loki start <PRD> --dry-run") ht_probe "$t" '"$L" start prd.md --dry-run' "dry-run" ;;
+        "loki start owner/repo#1 owner/repo#2") ht_probe "$t" '"$L" start owner/repo#1 owner/repo#2 --explain-route' "engine10" ;;
+        "loki start owner/repo --label L --limit N --parallel K") ht_probe "$t" '"$L" start owner/repo --label bug --limit 3 --parallel 2 --explain-route' "(owner/repo)" ;;
+        "LOKI_START_PARALLEL=K loki start owner/repo --label L") ht_probe "$t" 'LOKI_START_PARALLEL=2 "$L" start owner/repo --label bug --explain-route' "(owner/repo)" ;;
+        'loki start --answer "<text>"') ht_probe "$t" '"$L" start --answer "use Postgres" --explain-route' "engine:   answer" ;;
+        *) ht_n=$((ht_n + 1)); ht_bad="$ht_bad
+    renamed target with no probe in this test: $t" ;;
+    esac
+done < <(printf '%s\n' "$ht_all" | sed -n 's/^  [a-z][a-z0-9-]* *-> //p')
+# A start flag: run it with a value of its placeholder's kind on a goal, through the real bin/loki pre-processing and route.
+ht_val() { case "$1" in NAME) echo claude ;; ID) echo sonnet ;; USD) echo 5 ;; PROFILE) echo lean ;; DUR) echo 90m ;; FILE|PATH) echo prd.md ;; PRESET) echo healthcare ;; URL) echo http://localhost:1 ;; IMG) echo img ;; N|S|K) echo 3 ;; LEVEL) echo info ;; L) echo bug ;; '"TEXT"') echo '"use Postgres"' ;; *) echo "" ;; esac; }
+ht_flag() { # FLAG PLACEHOLDER
+    case "$1" in
+        --prd) ht_probe "$1" '"$L" start --prd prd.md --explain-route' "(prd.md)" ;;
+        --brief) ht_probe "$1" '"$L" start --brief snake --explain-route' "brief (snake)" ;;
+        --attempts) ht_probe "$1" "\"\$L\" start --attempts 2 $G --no-pr --dry-run" "dry-run" ;;
+        --spec|--spec-first) ht_probe "$1" "\"\$L\" start --spec-first $G --dry-run" "dry-run" ;;
+        --label|--limit|--parallel) ht_probe "$1" '"$L" start owner/repo --label bug --limit 3 --parallel 2 --explain-route' "(owner/repo)" ;;
+        --answer) ht_probe "$1" '"$L" start --answer "use Postgres" --explain-route' "engine:   answer" ;;
+        --resume) ht_probe "$1" '"$L" start --resume --explain-route' "engine10" ;;
+        --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
+        --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
+        --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
+            ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
+        *) ht_n=$((ht_n + 1)); ht_bad="$ht_bad
+    start flag with no probe in this test: $1" ;;
+    esac
+}
+ht_start="$(run bin/loki start --help)"
+while read -r f p _; do ht_flag "$f" "$p"; done < <(printf '%s\n' "$ht_start" | sed -n '/^Explicit input flags/,/^Previous engine only/p' | sed -n 's/^  \(--[a-z-]*\),\{0,1\} *\([^ ]*\).*/\1 \2/p')
+while read -r f p _; do ht_flag "$f" "$p"; done < <(printf '%s\n' "$ht_all" | sed -n "/^Options for 'start'/,/^\$/p" | sed -n 's/^  \(--[a-z-]*\) *\([^ ]*\).*/\1 \2/p')
+# Previous-engine flags: refused by the default engine, accepted with --engine legacy.
+ht_legacy="$(printf '%s\n' "$ht_start" | sed -n '/^Previous engine only/,/^$/p' | sed '1d' | tr ',' '\n' | sed -n 's/^ *\(--[a-z-]*\) *\([A-Z][A-Z|]*\)\{0,1\}.*/\1 \2/p')"
+[ "$(printf '%s\n' "$ht_legacy" | grep -c .)" -ge 20 ] && ok "start --help names the previous-engine-only flags in one section" || bad "previous-engine section parsed to: $ht_legacy"
+while read -r f p; do
+    [ -n "$f" ] || continue
+    v="$(ht_val "${p%%|*}")"; [ "$p" = "URL|NUM" ] && v=1
+    out="$(ht "$HT/repo" "\"\$L\" start $f $v $G --explain-route")"; ht_n=$((ht_n + 1))
+    case "$out" in *$'\nrc=2'*"is not supported"*|*"is not supported"*$'\nrc=2') ;; *) ht_bad="$ht_bad
+    previous-engine flag $f is not refused by the default engine: $(printf '%s' "$out" | sed -n '1,2p' | tr '\n' ' ')" ;; esac
+    ht_probe "$f (--engine legacy)" "\"\$L\" start --engine legacy $f $v $G --explain-route" "engine:   legacy"
+done <<< "$ht_legacy"
+# Examples: each runs as a dry route; the ISSUE mode ones are read as issues.
+while IFS= read -r line; do
+    cmd="$(printf '%s' "$line" | sed -e 's/^  //' -e 's/  *# .*$//' -e 's/loki start/"$L" start/')"
+    want="engine10"; case "$line" in *"ISSUE mode"*) want="input:    issue" ;; *"--answer"*) want="engine:   answer" ;; esac
+    ht_probe "example: $cmd" "$cmd --explain-route" "$want"
+done < <(printf '%s\n' "$ht_start" | sed -n '/^Examples:/,/^$/p' | grep 'loki start')
+[ -z "$ht_bad" ] && ok "help is true: $ht_n advertised targets, start flags and examples run on the default engine (previous-engine flags only with --engine legacy)" || bad "advertised but not working ($ht_n probed):$ht_bad"
+# The wiring behind those targets, end to end without a model:
+ht_o="$(ht "$HT/repo" '"$L" start --answer "use Postgres"')"
+[[ "$ht_o" == *"nothing is BLOCKED"* ]] && ok "start --answer runs loki answer (no runs: nothing is BLOCKED)" || bad "start --answer did not reach loki answer: $ht_o"
+ht_o="$(ht "$HT/repo" '"$L" start 5 --no-pr')"
+[[ "$ht_o" == *"no github.com origin"*$'\nrc=2' ]] && ok "start 5 is issue #5 of this checkout, refused with the fix when there is no GitHub origin" || bad "start 5 with no origin: $ht_o"
+ht_o="$(ht "$HT/repo" "\"\$L\" start $G --no-pr --parallel 2")"
+[[ "$ht_o" == *"run several issues at once"*$'\nrc=2' ]] && ok "--parallel K without --label or several refs is refused with the right form" || bad "--parallel on one goal: $ht_o"
+mkdir -p "$HT/repo/.loki/runs/e10-20260101T000000Z-help"; printf '{"type":"run.started","data":{}}\n' > "$HT/repo/.loki/runs/e10-20260101T000000Z-help/events.jsonl"
+ht_o="$(ht "$HT/repo" '"$L" stop --graceful')"
+grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>/dev/null && [[ "$ht_o" == *$'\nrc=0' ]] && ok "stop --graceful writes the stage-boundary cancel request for the active Loki 10 run" || bad "stop --graceful: $ht_o / $(cat "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>&1)"
+(cd "$ROOT/loki-ts" && bun -e 'const { generateKeyPairSync } = require("node:crypto"); process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))' > "$HT/key.pem")
+ht_k1="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" receipt key")"; ht_k2="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" keys export")"
+[[ "$ht_k1" == *'"kty":"OKP"'*$'\nrc=0' ]] && [ "$ht_k1" = "$ht_k2" ] && ok "receipt key prints the same public JWK as keys export" || bad "receipt key: $ht_k1 / keys export: $ht_k2"
+# route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, --cost lean is
+# kept for bin/loki's lever export, and the bare issue forms classify and rewrite as engine10 reads them.
+ht_r="$(cd "$HT/repo" && /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_resolve start --bg --cost lean "add x"; printf "%s|%s|" "${R_E10_ARGS[*]}" "$R_COST"; for p in 123 PROJ-456 "#5" 2048x; do printf "%s=%s:%s " "$p" "$(_route_classify "$p")" "$(_route_issue_task "$p")"; done' _ "$ROOT" 2>&1)"
+[ "$ht_r" = "add x --detach|lean|123=issue:#123 PROJ-456=issue:jira:PROJ-456 #5=issue:#5 2048x=brief:2048x " ] && ok "route.sh: --bg is --detach, --cost lean reaches bin/loki, 123 / PROJ-456 / #5 are issues handed on as #123 / jira:PROJ-456 / #5" || bad "route.sh --bg/--cost/issue forms gave: $ht_r"
+ht_m="$(cd "$ROOT/loki-ts" && HT="$HT" timeout 60 bun -e '
+const { startMany } = await import("./src/commands/issues_run.ts");
+const calls = []; let live = 0, peak = 0;
+const gh = (a) => { calls.push(a.join(" ")); const ok = (o) => ({ rc: 0, stdout: JSON.stringify(o), stderr: "" });
+  return a[0] === "issue" && a[1] === "view" ? ok({ number: Number(a[2]), title: "t" + a[2], body: "", labels: [] }) : ok([]); };
+const runner = async () => { live++; peak = Math.max(peak, live); await new Promise((r) => setTimeout(r, 50)); live--; return { rc: 1, output: "stub" }; };
+const inject = { gh, runner, estimate: () => ({ ok: false, reason: "stub" }), worktree: { create: (n) => process.env.HT + "/" + n, remove: () => {} }, sleep: async () => {}, out: () => {}, err: () => {} };
+const env = { ...process.env, LOKI_DIR: process.env.HT + "/many/.loki" };
+await startMany({ repoDir: process.env.HT + "/repo", slug: "o/r", numbers: null, label: "bug", noPr: true, capUsd: 0, limit: 7, env, inject });
+await startMany({ repoDir: process.env.HT + "/repo", slug: "o/r", numbers: [1, 2, 3], label: null, noPr: true, capUsd: 0, parallel: 2, env, inject });
+console.log(JSON.stringify({ limit: calls.some((c) => c.startsWith("issue list") && / --limit 7( |$)/.test(c)), peak }));' 2>&1 | tail -1)"
+[ "$ht_m" = '{"limit":true,"peak":2}' ] && ok "start owner/repo --label L --limit N --parallel K reaches issues run: N issues listed, K in flight" || bad "startMany limit/parallel: $ht_m"
+
 check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
 
 finish

@@ -38,7 +38,7 @@ Slash commands (namespaced as `loki-mode:<command>`):
   current change and summarize the evidence verdict. `--fast [base]` runs
   `loki verify --fast --diff-base ${base:-HEAD}` instead: deterministic, no
   model or network call (exit 0 PASS, 1 FAIL, 3 INCONCLUSIVE).
-- `loki-mode:start <task or file>` - hand a task to Loki (`loki start --bg`).
+- `loki-mode:start <task or file>` - hand a task to Loki (`loki start --detach`).
   Free-text tasks are written to `.loki/handoff-task.md` first. Claude Code
   does not build it; Loki owns provider setup, budget and routing.
 - `loki-mode:handoff` - print `.loki/review/HANDOFF.md`, else `./HANDOFF.md`,

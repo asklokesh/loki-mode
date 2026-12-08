@@ -807,8 +807,14 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
         unset _r_kv
         if [ "$R_E10" = "1" ] && [ -n "${R_E10_CAP_S:-}" ]; then export LOKI_E10_CAP_S="$R_E10_CAP_S"; fi
         if [ "$R_E10" = "1" ] && [ -n "${R_DEADLINE_S:-}" ]; then export LOKI_RUN_DEADLINE_S="$R_DEADLINE_S"; fi # --max-time
+        if [ "$R_E10" = "1" ] && [ "${R_COST:-}" = "lean" ]; then # --cost lean: the --haiku levers without LOKI_COST_FIRST; an explicit env value wins
+            : "${LOKI_ROUTER:=auto}"; : "${LOKI_E10_TRIM:=1}"; : "${LOKI_E10_SMALL_NO_RUNNER:=1}"; : "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
+            export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS LOKI_COST_PROFILE=lean
+        fi
         if [ "$R_ENGINE" = "verify-pr" ]; then
             set -- verify-pr "${R_PR_ARGS[@]}"
+        elif [ "$R_ENGINE" = "answer" ]; then
+            set -- answer "${R_ANSWER_ARGS[@]}" # `loki start --answer`: the loki answer command (Bun route below)
         elif [ "$R_E10" != "1" ]; then
             set -- "$([ "$R_VERB" = "bare" ] && echo start || echo "$R_VERB")" ${R_CLEAN[@]+"${R_CLEAN[@]}"}
         fi
@@ -834,7 +840,16 @@ case "v10" in
                 unset _sa
                 ;;
             status|verify|dashboard)
-                if [ "$1" = "verify" ]; then
+                # `loki verify <PR url>` is verify-pr (the Bun route below); `loki verify [run] --sarif` writes the run's SARIF (export --sarif).
+                if [ "$1" = "verify" ] && declare -F _route_pr_url >/dev/null 2>&1 && [ -n "$(_route_pr_url "${2:-}")" ]; then
+                    set -- verify-pr "${@:2}"
+                elif [ "$1" = "verify" ]; then
+                    _sx=(); _sx_on=0
+                    for _sa in "${@:2}"; do if [ "$_sa" = "--sarif" ]; then _sx_on=1; else _sx+=("$_sa"); fi; done
+                    if [ "$_sx_on" = "1" ]; then _e10=1; _e10_hard=1; _e10_args=(export-sarif ${_sx[@]+"${_sx[@]}"}); fi
+                    unset _sx _sx_on _sa
+                fi
+                if [ "$1" = "verify" ] && [ "$_e10" = "0" ]; then
                     for _pk in "$@"; do
                         case "$_pk" in --pubkey|--pubkey=*|--require-exogenous) _e10=1; _e10_hard=1 ;; esac
                     done

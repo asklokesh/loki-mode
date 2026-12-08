@@ -10,10 +10,11 @@
 # Bash 3.2 compatible (no associative arrays, no ${var,,}).
 
 # Flags that take a separate value token.
-_ROUTE_VALUE_FLAGS=" --plan-model --dev-model --test-model --review-model --advisor-model --helper-model --escalate-model --models --provider --budget --budget-limit --max-cost --max-time --max-iterations --max-retries --session-model --session --completion-promise --base-wait --max-wait --prd --brief --attempts --spec --isolation --output --engine --mirofish-rounds --mirofish-timeout --max-duration --log-level --compliance --cost --remote --issue --bmad-project --openspec --mirofish-docker --destination --domain --env-file --health-url --health-match --workspace --config --vars --seal-existing --label "
+_ROUTE_VALUE_FLAGS=" --plan-model --dev-model --test-model --review-model --advisor-model --helper-model --escalate-model --models --provider --budget --budget-limit --max-cost --max-time --max-iterations --max-retries --session-model --session --completion-promise --base-wait --max-wait --prd --brief --attempts --spec --isolation --output --engine --mirofish-rounds --mirofish-timeout --max-duration --log-level --compliance --cost --remote --issue --bmad-project --openspec --mirofish-docker --destination --domain --env-file --health-url --health-match --workspace --config --vars --seal-existing --label --answer --limit "
 # Flags whose value is optional (cmd_start reads one only when it is present): --mirofish takes a URL (a token that does not
 # start with --, as _loki_start_optval_consumes). Declared here so a refused one still consumes its value. --parallel is NOT
-# here: cmd_start treats it as a plain boolean (_loki_start_flag_kind), so "--parallel 3" leaves 3 as a positional.
+# here: cmd_start treats it as a plain boolean (_loki_start_flag_kind). The resolver takes a number after it as its value
+# (`loki start owner/repo --label L --parallel K`, handed to engine10 and issues_run.ts startMany); a bare --parallel is refused.
 _ROUTE_OPTVAL_FLAGS=" --mirofish "
 # Flags the loki front end (cmd_start in autonomy/loki) owns: a workspace run and the gated deploy chain. They wrap the
 # engine rather than configure it: the route still resolves (R_FRONT=1) but the dispatcher leaves the call to the front end.
@@ -32,8 +33,8 @@ _ROUTE_NOOP_FLAGS=" --yes -y --no-plan --no-mirofish --no-dashboard --pr "
 _route_refusal_hint() {
     case "$1" in
         --ship) echo "engine10 opens the PR itself and does not auto-merge; merge it with 'loki merge-queue', or pass --engine legacy to keep --ship" ;;
-        --worktree|-w) echo "engine10 runs each attempt in its own isolated worktree already; drop the flag, or pass --engine legacy for a git-worktree run" ;;
-        --parallel) echo "use 'loki queue run --parallel K' or 'loki issues run --parallel K' for parallel runs, or pass --engine legacy for --parallel" ;;
+        --worktree|-w|--isolation) echo "the Loki 10 engine has no per-run isolation yet (a run works in this checkout); drop the flag, or pass --engine legacy for a git-worktree run" ;;
+        --parallel) echo "--parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K); pass --engine legacy for the previous engine's --parallel" ;;
         --issue) echo "give the issue as the task instead: loki start owner/repo#N (or the issue URL)" ;;
         *) echo "drop it, or pass --engine legacy to run the legacy loop with it" ;;
     esac
@@ -137,13 +138,27 @@ _route_classify() {
     if [ -n "$(_route_pr_url "$p")" ]; then echo pr; return 0; fi
     case "$p" in
         */*\#[0-9]*|http*://*/issues/*|http*://*/browse/*|jira:*|linear:*|https://linear.app/*/issue/*) echo issue; return 0 ;;
+        \#[0-9]*) case "${p#\#}" in *[!0-9]*) ;; *) echo issue; return 0 ;; esac ;; # #N: an issue of this checkout's GitHub origin
     esac
     if [ -f "$p" ]; then echo prd; return 0; fi
+    # The bare forms `loki start --help` lists: a number (an issue of this checkout) and a tracker key (PROJ-456, Jira).
+    # _route_issue_task hands engine10 the form it reads as an issue (#N, jira:KEY).
+    case "$p" in *[!0-9]*|"") ;; *) echo issue; return 0 ;; esac
+    if [[ "$p" =~ ^[A-Z][A-Z0-9_]*-[0-9]+$ ]]; then echo issue; return 0; fi
     case "$p" in
         *" "*) echo task; return 0 ;;
         *.md|*.markdown|*.txt|*.json|*.yaml|*.yml) echo missing-prd; return 0 ;;
     esac
     echo brief
+}
+
+# _route_issue_task INPUT: the task text engine10 reads as that issue. A bare number becomes #N (resolved against the GitHub
+# origin by util/one_line_goal.ts goalRef) and a tracker key becomes jira:KEY (features/tracker_intake.ts); anything else is unchanged.
+_route_issue_task() {
+    local p="$1"
+    case "$p" in *[!0-9]*|"") ;; *) printf '#%s' "$p"; return 0 ;; esac
+    if [[ "$p" =~ ^[A-Z][A-Z0-9_]*-[0-9]+$ ]]; then printf 'jira:%s' "$p"; return 0; fi
+    printf '%s' "$p"
 }
 
 # loki_route_resolve VERB ARGS...   VERB = start | quick | bare
@@ -156,10 +171,10 @@ loki_route_resolve() {
     local verb="$1"; shift
     R_DECIDED=0; R_E10=0; R_HARD=0; R_ENGINE=""; R_REASON=""; R_INPUT_TYPE=""; R_INPUT=""
     R_PROVIDER=""; R_MODEL=""; R_NOTICE=""; R_ERR=""; R_EXPLAIN=0; R_JSON=0; R_SESSION_MODEL=""; R_SESSION_MODE=""; R_VERB=""
-    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=()
+    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=(); R_ANSWER_ARGS=(); R_COST=""
     if [ "$verb" = "start" ] && _route_pr_mode "$@"; then return 0; fi
 
-    local a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" cap_err="" input_flag=""
+    local a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" cap_err="" input_flag="" answer_set=0 answer_text=""
     local -a positionals=() passthru=()
     local i=0 n=$#
     local -a argv=("$@")
@@ -209,6 +224,15 @@ loki_route_resolve() {
                     --spec) passthru+=(--spec "$val"); continue ;;
                     --seal-existing) passthru+=(--seal-existing "$val"); continue ;;
                     --label) passthru+=(--label "$val"); continue ;; # several issues at once: loki start owner/repo --label L (issues_run.ts startMany)
+                    --limit) passthru+=(--limit "$val"); continue ;; # with --label: at most N open issues (engine10 checks the number)
+                    --parallel) # with --label: K issues in flight at once; a bare --parallel (the previous engine's boolean) falls through and is refused
+                        if [ "$name" != "$a" ]; then val="${a#*=}"; elif [[ "${argv[$i]:-}" =~ ^[0-9]+$ ]]; then val="${argv[$i]}"; i=$((i + 1)); R_CLEAN+=("$val"); fi
+                        if [ -n "$val" ]; then passthru+=(--parallel "$val"); continue; fi ;;
+                    --bg|--background) passthru+=(--detach); continue ;; # the previous engine's name for a background run: engine10's --detach
+                    --answer) answer_set=1; answer_text="$val"; continue ;; # answers a BLOCKED run through loki answer (features/blocked_answer.ts)
+                    --cost) # cost profile: lean sets the router levers bin/loki exports for engine10 (the --haiku levers without cost-first); off sets none
+                        case "$val" in lean|off) R_COST="$val" ;; *) [ -n "$cap_err" ] || cap_err="loki: --cost takes lean or off, got '$val'" ;; esac
+                        continue ;;
                     --max-duration)
                         max_duration="$(_route_duration_s "$val")"
                         if [ -z "$max_duration" ] && [ -z "$cap_err" ]; then
@@ -236,6 +260,23 @@ loki_route_resolve() {
     done
 
     if [ "$help" = "1" ]; then return 0; fi
+
+    # `loki start --answer "<text>" [run-id]` answers a BLOCKED run, which then continues under the same run id: the
+    # `loki answer` command (features/blocked_answer.ts), never a new run. bin/loki hands it R_ANSWER_ARGS.
+    if [ "$answer_set" = "1" ]; then
+        R_DECIDED=1; R_ENGINE=answer; R_ADAPTER=answer; R_PROVIDER="n/a"; R_MODEL="the blocked run's own"; R_INPUT_TYPE=answer; R_INPUT="$answer_text"
+        R_REASON="--answer: answers the BLOCKED run, which continues under the same run id (loki answer)"
+        if [ -z "$answer_text" ]; then R_ERR="loki: --answer needs the answer text: loki start --answer \"<text>\" [run-id]"; return 0; fi
+        if [ -n "$legacy_flag$front_flag$input_flag" ] || [ "${#passthru[@]}" -gt 0 ] || [ "${#positionals[@]}" -gt 1 ]; then
+            R_ERR="loki: start --answer takes the answer text and, optionally, the run id (e10-...); nothing else"; return 0
+        fi
+        if [ "${#positionals[@]}" -eq 1 ]; then
+            case "${positionals[0]}" in e10-*) ;; *) R_ERR="loki: start --answer takes a run id (e10-...) as its only input, got: ${positionals[0]}"; return 0 ;; esac
+            R_ANSWER_ARGS=("${positionals[0]}")
+        fi
+        R_ANSWER_ARGS+=(--text "$answer_text")
+        return 0
+    fi
 
     # Engine request: flag wins over env.
     if [ -z "$engine_req" ]; then engine_req="${LOKI_ENGINE:-}"; fi
@@ -296,6 +337,8 @@ loki_route_resolve() {
         R_INPUT_TYPE=$(_route_classify "${positionals[0]}")
         # Only `loki start` sends a PR URL to verify-pr (_route_pr_mode); on any other verb engine10 runs it as a brief.
         if [ "$R_INPUT_TYPE" = "pr" ]; then R_INPUT_TYPE=brief; fi
+        # --brief is the escape hatch: a bare number or tracker key under it stays the words (never rewritten to #N or jira:KEY)
+        if [ "$input_flag" = "--brief" ] && [ "$(_route_issue_task "${positionals[0]}")" != "${positionals[0]}" ]; then R_INPUT_TYPE=brief; fi
         R_INPUT="${positionals[0]}"
     else
         R_INPUT_TYPE=task
@@ -370,6 +413,8 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         fi
     elif [ "$R_INPUT_TYPE" = "spec" ] || [ "$R_INPUT_TYPE" = "none" ]; then
         task=""
+    elif [ "$R_INPUT_TYPE" = "issue" ] && [ "$npos" -eq 1 ]; then
+        task="$(_route_issue_task "${positionals[0]}")"
     else
         task="${positionals[*]}"
     fi

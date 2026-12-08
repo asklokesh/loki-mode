@@ -854,10 +854,11 @@ export function startParallel(env: NodeJS.ProcessEnv = process.env): number {
 /**
  * `loki start owner/repo#12 owner/repo#15` and `loki start owner/repo --label <label>`: several issues at once. Each issue is one whole-issue
  * `loki start owner/repo#N` (never slices) in its own worktree with its own .loki, through the same queue, runner and receipt copy as `loki issues run`,
- * so each ends with its own pull request and its own label. The runs share one thing: the spend ledger (groupEnv), so a dollar cap is one total for
+ * so each ends with its own pull request and its own label. `--limit N` caps how many labelled issues are fetched and `--parallel K` how many run at once
+ * (the `loki issues run` bounds; LOKI_START_PARALLEL is the default for K). The runs share one thing: the spend ledger (groupEnv), so a dollar cap is one total for
  * all of them. One status line per issue is drawn from each run's events (e10ext/console.ts ManyStatus). Exit 0 only when every issue is safe to merge.
  */
-export async function startMany(o: { repoDir: string; slug: string; numbers: number[] | null; label: string | null; noPr: boolean; capUsd: number; provider?: string | null; env?: NodeJS.ProcessEnv; inject?: Partial<IssuesRunDeps> }): Promise<number> {
+export async function startMany(o: { repoDir: string; slug: string; numbers: number[] | null; label: string | null; noPr: boolean; capUsd: number; provider?: string | null; limit?: number; parallel?: number; env?: NodeJS.ProcessEnv; inject?: Partial<IssuesRunDeps> }): Promise<number> {
   const env = o.env ?? process.env, { ManyStatus, consoleOn } = await import("../e10ext/console.ts");
   const userEnv = groupEnv({ ...env, ...(o.provider ? { LOKI_PROVIDER: o.provider } : {}) }, o.capUsd, o.repoDir); // one cap and one ledger for all the issues, never a cap each
   const tty = consoleOn(env), status = new ManyStatus({ write: (s) => void process.stdout.write(s), tty });
@@ -866,7 +867,8 @@ export async function startMany(o: { repoDir: string; slug: string; numbers: num
   // #743: each issue runs in a temp worktree, where the automatic dashboard start is refused, so this parent (in the person's repository) keeps it up
   const stopKeeping = o.inject?.runner ? () => {} : (await import("./control.ts")).startKeeping(env, o.repoDir, { write: (s) => d.err(s) });
   try {
-    return await issuesRun({ slug: o.slug, label: o.label, milestone: null, limit: DEFAULT_LIMIT, parallel: startParallel(env), draft: false, dryRun: false, yes: false, comment: false, split: false, triage: false, json: false, fromStart: true, noPr: o.noPr, ...(o.numbers ? { numbers: o.numbers } : {}) }, d);
+    // --limit N and --parallel K on `loki start owner/repo --label L` win over the defaults
+    return await issuesRun({ slug: o.slug, label: o.label, milestone: null, limit: o.limit ?? DEFAULT_LIMIT, parallel: o.parallel ?? startParallel(env), draft: false, dryRun: false, yes: false, comment: false, split: false, triage: false, json: false, fromStart: true, noPr: o.noPr, ...(o.numbers ? { numbers: o.numbers } : {}) }, d);
   } finally {
     stopKeeping();
     status.stop();
