@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.201.0 (2026-12-08)
+
+### Added
+
+- A new setting, `LOKI_SESSION` (also `loki start --session full|bare|auto`), chooses how the build session of an issue run on the claude provider is set up. It is off by default: `full` is today's behavior and nothing changes unless you set it. `bare` gives the build session one tool (Bash), a short fixed prompt that describes the runtime and says nothing about how to work, a brief without coaching text, the repo map or retrieved doc passages, and no plan stage. `auto` picks `bare` only when the build model is in the top class of the model catalog, so a new model needs a catalog line and never a code change. (#754)
+- In a bare session the model sets the timeout of each command (up to about 29 minutes when the run has no time limit), no turn cap is derived, and one line after each command shows the turn number, elapsed time and context size (`LOKI_SESSION_METER=0` turns the line off).
+- The start line and the `run.started` event name the session mode.
+
+### Not measured, and known limits
+
+- No accuracy, cost or speed result is claimed for `bare`. On a first screen of six fresh real issues, a plain Opus session and a Bash-only Opus session both failed the merged tests on almost every run (1 of 12 and 0 of 6), so that set cannot tell them apart; the Bash-only runs cost about 6 percent less on one seed. The Loki arms have not run yet.
+- The checks after the build session run the same code, but what they are given can differ: with no plan session, a prose issue with no acceptance list is judged on its title line.
+- The bare brief carries a shorter set of safety boundaries than the full one, and on an issue that has its own acceptance list it can be longer than the full brief.
+- In a bare session every file is written through Bash, so file contents the session writes appear in `.loki/logs/bash-audit.jsonl`.
+- `loki start "<task>" --session` with a missing or malformed value is not refused on the shell route the way it is on the TypeScript route.
+- Self-managed context and a sandbox are not part of this change. The receipt does not carry the session mode yet.
+- The idea follows arXiv 2612.02442, whose results are on benchmarks that are not pull-request work.
+
 ## v11.200.0 (2026-12-04)
 
 ### Added
