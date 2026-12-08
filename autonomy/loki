@@ -35228,8 +35228,11 @@ _magic_generate() {
         log_info "Copied spec from $from_spec"
     else
         log_info "Synthesizing spec via magic.core.spec"
+        # #747: file paths reach python through the environment, never the
+        # -c source (a quote in a path would otherwise run as code).
+        LOKI_MAGIC_FROM_SPEC="$from_spec" LOKI_MAGIC_FROM_SCREENSHOT="$from_screenshot" \
         PYTHONPATH="$(_magic_pypath)" "$py" -c "
-import sys
+import os, sys
 try:
     from magic.core.spec import generate_spec
 except Exception as exc:
@@ -35238,8 +35241,8 @@ except Exception as exc:
 generate_spec(
     name='$name',
     out_path='$spec_path',
-    from_spec='${from_spec}' or None,
-    from_screenshot='${from_screenshot}' or None,
+    from_spec=os.environ.get('LOKI_MAGIC_FROM_SPEC', '') or None,
+    from_screenshot=os.environ.get('LOKI_MAGIC_FROM_SCREENSHOT', '') or None,
 )
 " || {
             log_error "Spec generation failed (module magic.core.spec missing or errored)"
@@ -35260,8 +35263,10 @@ except Exception as exc:
 
     # 3. Generate component(s)
     log_info "Generating component via magic.core.generator"
+    # #747: placement is free user (and MCP) input; pass it via the environment.
+    LOKI_MAGIC_PLACEMENT="$placement" \
     PYTHONPATH="$(_magic_pypath)" "$py" -c "
-import sys
+import os, sys
 try:
     from magic.core.generator import generate_component
 except Exception as exc:
@@ -35274,7 +35279,7 @@ generate_component(
     react_out='.loki/magic/generated/react/${name}.tsx',
     wc_out='.loki/magic/generated/webcomponent/${name}.js',
     test_out='.loki/magic/generated/tests/${name}.test.tsx',
-    placement='${placement}' or None,
+    placement=os.environ.get('LOKI_MAGIC_PLACEMENT', '') or None,
 )
 " || {
         log_error "Component generation failed"
@@ -35288,7 +35293,7 @@ generate_component(
     # user input into the python -c source (a value containing triple-quotes,
     # backslashes, newlines, or $(...) would crash the script or inject code).
     # Mirrors the LOKI_MEM_QUERY pattern in the memory-search path.
-    LOKI_MAGIC_DESC="$description" LOKI_MAGIC_TAGS="$tags" \
+    LOKI_MAGIC_DESC="$description" LOKI_MAGIC_TAGS="$tags" LOKI_MAGIC_PLACEMENT="$placement" \
     PYTHONPATH="$(_magic_pypath)" "$py" -c "
 import os, sys
 try:
@@ -35306,7 +35311,7 @@ register_component(
     test_path='.loki/magic/generated/tests/${name}.test.tsx',
     description=os.environ.get('LOKI_MAGIC_DESC', '').strip(),
     tags=[t.strip() for t in os.environ.get('LOKI_MAGIC_TAGS', '').split(',') if t.strip()],
-    placement='${placement}' or None,
+    placement=os.environ.get('LOKI_MAGIC_PLACEMENT', '') or None,
 )
 " || {
         log_warn "Registry update failed; component files are still present"

@@ -30,6 +30,8 @@
 #   15. help-core.sh: print "Default spend cap per run: 100 USD" again: the no-default-cap help check fails (#744).
 #   16. autonomy/loki start help: say "Default is the provider model" for --haiku again: the Sonnet-default help check fails (#744).
 #   9. bin/loki: make `plan` exit 2 (hidden command removed early): the hidden-commands-still-run check fails.
+#   17. #747: autonomy/loki and mcp/magic_tools.py from ae83a6dfb (placement='${placement}' in the python -c source, no
+#       placement check in the MCP tool): the three magic generate legs fail (marker files written, placement "x3").
 #   #743 (loki-ts/src/commands/control.ts unless named; legs in fixtures/control-open.js unless named; dist rebuilt where the leg runs bin/loki):
 #   P1. superviseChild: never give up (`if (false)` for the cap): backoff-doubles-and-the-6th-crash-gives-up fails.
 #   P2. superviseChild: drop the halted() check after the backoff sleep: a-stop-during-the-backoff-prevents-the-respawn fails.
@@ -87,6 +89,36 @@ doc_ver="$(printf '%s' "$doc_out" | python3 -I -c 'import json,sys; print(json.l
 [ "$doc_ver" = "$VERSION_NOW" ] && ok "loki doctor --json is valid JSON at $VERSION_NOW" || bad "doctor --json version '$doc_ver' (want $VERSION_NOW)"
 
 has "loki mcp --help" "$(run bin/loki mcp --help)" "Usage: loki mcp"
+
+# ---- #747: loki magic generate never runs a path value as python ----
+# Stub magic package (SKILL_DIR) records the kwargs each python -c step receives; no model runs.
+mg="$T/magic-skill"; mp="$T/magic-proj"; mkdir -p "$mg/magic/core" "$mp"
+: > "$mg/magic/__init__.py"; : > "$mg/magic/core/__init__.py"
+printf 'def load_tokens():\n    pass\n' > "$mg/magic/core/design_tokens.py"
+printf 'import json\ndef generate_spec(**kw):\n    open(kw["out_path"], "w").write("spec")\n    json.dump(kw, open("spec-kwargs.json", "w"))\n' > "$mg/magic/core/spec.py"
+printf 'import json\ndef generate_component(**kw):\n    json.dump(kw, open("gen-kwargs.json", "w"))\n' > "$mg/magic/core/generator.py"
+printf 'import json\ndef register_component(**kw):\n    json.dump(kw, open("reg-kwargs.json", "w"))\n' > "$mg/magic/core/registry.py"
+# A quote and a semicolon; the old code evaluated it inside placement='...' and wrote the marker file.
+mg_place="x' + str(open('pwned','w').write('a;b')) + '"
+mg_shot="s' + str(open('pwned2','w').write('1')) + '.png"
+: > "$mp/$mg_shot"
+(cd "$mp" && SKILL_DIR="$mg" run bash "$ROOT/autonomy/loki" magic generate Foo --from-screenshot "$mg_shot" --placement "$mg_place" >"$T/magic.log"); mg_rc=$?
+[ "$mg_rc" -eq 0 ] && [ ! -e "$mp/pwned" ] && [ ! -e "$mp/pwned2" ] && ok "magic generate with a quote and semicolon in --placement and --from-screenshot runs no code" || bad "magic generate injection: rc $mg_rc, files: $(ls "$mp" | tr '\n' ' ') $(tail -3 "$T/magic.log")"
+mg_seen="$(cd "$mp" && MG_PLACE="$mg_place" MG_SHOT="$mg_shot" python3 -I -c 'import json,os
+p, s = os.environ["MG_PLACE"], os.environ["MG_SHOT"]
+g, r, k = (json.load(open(f + "-kwargs.json")) for f in ("gen", "reg", "spec"))
+print(g["placement"] == p and r["placement"] == p and k["from_screenshot"] == s)' 2>&1)"
+[ "$mg_seen" = "True" ] && ok "magic generate passes placement and the screenshot path byte-identical to the generator, registry and spec steps" || bad "magic generate kwargs differ: $mg_seen"
+# MCP boundary: loki_magic_generate refuses a placement outside the allowed path shape before any loki call.
+mkdir -p "$T/magic-bin"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/magic-bin/called"\necho "{}"\n' "$T" > "$T/magic-bin/loki"; chmod +x "$T/magic-bin/loki"
+mg_mcp="$(PATH="$T/magic-bin:$PATH" MG_PLACE="$mg_place" python3 -I -c 'import importlib.util,os,sys
+spec = importlib.util.spec_from_file_location("magic_tools_747", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+bad = [os.environ["MG_PLACE"], "/etc/x", "-x", "a/../b", "..", "ok\n", "a b", 7]
+refused = all(m.loki_magic_generate("Foo", placement=v).get("ok") is False for v in bad)
+good = m.loki_magic_generate("Foo", placement="src/components/Foo.tsx").get("ok")
+print(refused, good)' "$ROOT/mcp/magic_tools.py" 2>&1)"
+mg_called="$(cat "$T/magic-bin/called" 2>/dev/null)"
+[ "$mg_mcp" = "True True" ] && [ "$mg_called" = "magic generate Foo --target react --placement src/components/Foo.tsx" ] && ok "MCP loki_magic_generate refuses 8 bad placements without calling loki and passes a good one through" || bad "MCP placement check: '$mg_mcp', loki called with: '$mg_called'"
 
 # ---- CLI surface: registry is the source ----
 CORE="start chat status verify receipt stop undo deploy doctor config control"
