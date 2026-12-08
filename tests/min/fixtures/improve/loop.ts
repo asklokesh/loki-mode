@@ -15,6 +15,7 @@ const src = (p: string) => join(ROOT, "loki-ts/src", p);
 const loop = await import(src("metrics/improve_loop.ts"));
 const imp = await import(src("metrics/improve.ts"));
 const pl = await import(src("util/pr_lessons.ts"));
+const data = await import(src("metrics/improve_data.ts"));
 const { blameKey } = await import(src("metrics/blame.ts"));
 const { redactSecrets } = await import(src("util/redact.ts"));
 const { cardDir } = await import(src("e10ext/repomemory.ts"));
@@ -157,6 +158,14 @@ await leg("C1 a run whose blame is marked wrong before the first step teaches no
   const key = blameKey(imp.recordOf(imp.readRunDir(runsDir(repo), a)).blame);
   mkdirSync(imp.improveDir(repo), { recursive: true });
   writeFileSync(imp.marksPath(repo), JSON.stringify({ v: 1, at: hour(N), run_id: a, target: "blame", key, mark: "wrong", rules_v: 1, layer: "model", note: null }) + "\n");
+  step(repo);
+  eq(ledger(repo).candidates.length, 0, "candidates");
+});
+
+await leg("C1 a blame marked wrong with loki improve mark (the DATA writer) is the mark the loop reads: that run teaches no candidate", () => {
+  const repo = newRepo("c1h"), a = addRun(repo, { task: 1 }); addRun(repo, { task: 2 }); tick();
+  const r = data.markIn(repo, [a, "blame", "wrong"]);
+  eq(r.code, 0, `mark exit (stderr: ${r.stderr})`); ok(/left out of the loop/.test(r.stdout), `mark text: ${r.stdout}`);
   step(repo);
   eq(ledger(repo).candidates.length, 0, "candidates");
 });
