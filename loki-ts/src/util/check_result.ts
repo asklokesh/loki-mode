@@ -1201,20 +1201,25 @@ export function exercisedViaCallers(unexercised: readonly string[], seed: (name:
 }
 /** PROOF-REACH (LOKI_E10_PROOF_REACH, default on, =0/off/false/no opts out): a base-red, head-green test of the change also counts as its proof when it reaches a changed symbol through the changed module. */
 export const proofReachOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_REACH"] ?? "").trim());
+/** PROOF-GO-PKG (LOKI_E10_PROOF_GO_PKG, default on, =0/off/false/no opts out): a Go test file compiles into the package of its directory, so it reaches a changed .go file
+ *  in that same directory without importing it, and a method there (a top-level `func (r T) M` in Go) is an entry point the test can name. cal300: in 9 of the 25 merged
+ *  fixes held with "test fails without the fix: yes", the relevance reader dropped a same-package Go test; this rule follows such a test into the changed file only. */
+export const proofGoPkgOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_GO_PKG"] ?? "").trim());
 /** PROOF-REACH: whether a test reaches one of `targets` (changed symbols the base already has) through calls inside the changed files `files` (non-test code, at the head).
  *  Nodes are every span of every file, classes included (a class span covers its methods, so a call that builds the class reaches them); a node's callees are calledNames over
  *  the code-only text of its span. Seeds are the top-level functions and classes of a file whose module the test imports, that the test names in code, and that the base
  *  already has (`onBase`): an entry point the change invented proves nothing, since a test fails on the base for want of it whatever the change does. Reached is the seeds'
  *  call closure plus every callee name of a covered node. Untouched callers are not followed in this version (callerFiles with the pub-gap bounds is the follow-up). */
-export function reachesChanged(targets: readonly string[], testSrc: string, files: readonly { path: string; src: string }[], onBase: ReadonlySet<string>): boolean {
+export function reachesChanged(targets: readonly string[], testSrc: string, files: readonly { path: string; src: string }[], onBase: ReadonlySet<string>, testPath?: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (targets.length === 0 || files.length === 0) return false;
   const named = identifierSet(testSrc), imported = identifierSet(testSrc, true), byName = new Map<string, Set<string>[]>(), seeds: string[] = [];
+  const goDir = testPath !== undefined && testPath.endsWith(".go") && proofGoPkgOn(env) ? dirname(testPath) : null; // PROOF-GO-PKG: the test's own package directory
   for (const f of files) {
-    const lines = f.src.split("\n"), viaImport = imported.has(moduleToken(f.path));
+    const samePkg = goDir !== null && f.path.endsWith(".go") && dirname(f.path) === goDir, lines = f.src.split("\n"), viaImport = samePkg || imported.has(moduleToken(f.path));
     for (const x of symbolSpans(f.path, f.src)) {
       const name = x.name.split(".").pop()!, called = calledNames(codeOnly(lines.slice(x.start - 1, x.end).join("\n"))); // the whole span, header line included (a one-line `def make(n): return Box(n)` holds its body there; start is 1-based), stripped on its own so a multi-line string never shifts it
       (byName.get(name) ?? byName.set(name, []).get(name)!).push(called);
-      if (viaImport && !x.name.includes(".") && named.has(name) && onBase.has(name)) seeds.push(name);
+      if (viaImport && (!x.name.includes(".") || samePkg) && named.has(name) && onBase.has(name)) seeds.push(name); // a Go method is a top-level declaration of the package, not a member inside a class span
     }
   }
   const covered = new Set<string>(seeds), reached = new Set<string>(seeds), work = [...covered];
@@ -1971,6 +1976,45 @@ export function classify(f: TestRef, status: number | null, output: string, repo
 
 /** TEN-SPEED-19: LOKI_E10_BASE_JOBS, default 1 (sequential); an invalid value or one below 1 falls back to 1, capped at 16. */
 export function baseJobs(): number { const n = Number(process.env.LOKI_E10_BASE_JOBS); return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 1; }
+/** PROOF-GO-PANIC (LOKI_E10_PROOF_GO_PANIC, default on, =0/off/false/no opts out): a named Go test that compiled on the base and then panicked inside the package's own
+ *  non-test code (a nil dereference, an index out of range in the code the change fixes) failed by the base code's behavior, as an assertion does. cal300: 4 of the 25 merged
+ *  fixes held with "test fails without the fix: yes" were held because the bug itself was the panic. All of these must hold: the test's own body in `src` asserts (t.Error,
+ *  t.Fatal, t.Fail, a testify assert or require), so a bare call that only shows the old code crashed still never counts; the first stack frame of the test's package below
+ *  the runtime's panic() is in a non-test file, so a panic the test raises itself (an interface assertion to a method the change invented, a nil func) never counts; and no
+ *  build or setup failure, timeout, runtime fatal error or panic outside a named test (init, TestMain). */
+export const proofGoPanicOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_GO_PANIC"] ?? "").trim());
+const GO_TEST_ASSERTS = /\bt\.(?:Errorf?|Fatalf?|Fail|FailNow)\(|\b(?:assert|require)\.[A-Z]\w*\(/;
+/** The first frame of package `pkg` (or its external `_test` package) below the last runtime panic() frame of a Go stack trace is in a non-test file. */
+function goPanicInCode(trace: string, pkg: string): boolean {
+  const lines = trace.split("\n"), at = lines.map((l) => /^panic\(/.test(l)).lastIndexOf(true);
+  if (at < 0 || !pkg) return false;
+  for (let k = at + 2; k + 1 < lines.length; k += 2) {
+    const fn = lines[k]!, file = (/^\s+(\S+?\.go):\d+/.exec(lines[k + 1]!) ?? [])[1];
+    if (!file) return false;
+    if (fn.startsWith(`${pkg}.`) || fn.startsWith(`${pkg}_test.`)) return !file.endsWith("_test.go");
+    if (file.endsWith("_test.go")) return false;
+  }
+  return false;
+}
+export function goTestPanic(out: string, src: string): boolean {
+  if (!goJson(out) || !src) return false;
+  const failed = new Set<string>(), trace = new Map<string, { pkg: string; test: string; text: string }>();
+  for (const x of out.split("\n")) {
+    if (!x.trim() || /^go: /.test(x)) continue;
+    let e: { Action?: string; Package?: string; Test?: string; Output?: string }; try { e = JSON.parse(x); } catch { return false; }
+    const k = `${e.Package ?? ""}::${e.Test ?? ""}`, o = e.Output ?? "";
+    if (/^build-/.test(e.Action ?? "") || /\[build failed\]|\[setup failed\]|test timed out|fatal error:|^# \S|\.go:\d+:\d+: /m.test(o)) return false;
+    if (e.Action === "fail" && e.Test) failed.add(k);
+    if (!e.Test || e.Action !== "output") continue;
+    const t = trace.get(k); if (t) t.text += o; else if (/^panic: /.test(o)) trace.set(k, { pkg: e.Package ?? "", test: e.Test, text: o });
+  }
+  return [...trace].some(([k, t]) => {
+    if (!failed.has(k)) return false;
+    const name = t.test.split("/")[0]!, m = new RegExp(`^func ${escapeRegex(name)}\\(`, "m").exec(src); if (!m) return false;
+    const rest = src.slice(m.index), stop = rest.search(/\n}\s*(?:\n|$)/), body = stop < 0 ? rest : rest.slice(0, stop);
+    return GO_TEST_ASSERTS.test(codeOnly(body)) && goPanicInCode(t.text, t.pkg);
+  });
+}
 /** Go: red by assertion = the go test -json stream is whole, a test reported fail with a `file_test.go:LINE:` message (t.Error, t.Fatal, testify), and nothing else went wrong: no build failure (a test calling a function the base lacks fails that way for ANY change), no panic, no timeout, no package fail that no test explains. Anything unreadable is false (fail-closed). */
 function goAssertionFailure(out: string): boolean {
   if (!goJson(out)) return false; // plain or torn output: no reading
@@ -2053,16 +2097,37 @@ export function assertsResult(src: string, output: string, rep: ReportedErrors):
   });
 }
 const MISSING_API = /^(?:Import|ModuleNotFound|Attribute|Name|UnboundLocal|Syntax|Indentation)Error\b|^TypeError: .*(?:unexpected keyword argument|positional argument|required (?:positional|keyword-only) argument|is not callable|takes no arguments)/; // a call the base cannot make, even when the issue quotes it
+/** The failure kinds of a pytest run (already ANSI-stripped): each FAILED/SUBFAILED summary line's " - reason", or the traceback's E lines when a narrow terminal cut a reason. null when no test failed. */
+function pytestFailureKinds(out: string): string[] | null {
+  const f = [...out.matchAll(/^(?:SUB)?FAILED(?:\([^)\n]*\))?\s+\S+(?:\s+-\s+(.*))?$/gm)].map((m) => (m[1] ?? "").trim()); // SUBFAILED(...): a failed unittest subTest
+  if (f.length === 0) return null;
+  return f.every((r) => r !== "" && !r.endsWith("...")) ? f : [...out.matchAll(proofDidNotRaiseOn() ? /^E\s+((?:assert\b|Failed: DID NOT RAISE\b|[A-Za-z_.]*(?:Error|Exception))\S*)/gm : /^E\s+((?:assert\b|[A-Za-z_.]*(?:Error|Exception))\S*)/gm)].map((m) => m[1]!); // a narrow terminal cuts the " - reason" from the summary line, or ends it in "..." ("AssertionEr..."): read the traceback's E lines instead
+}
+/** PROOF-DID-NOT-RAISE: the base run of a pytest file red only by DID NOT RAISE and plain assertions, with at least one DID NOT RAISE (a file the old reading never counted). */
+export const pytestDidNotRaiseOnly = (out: string): boolean => { const k = pytestFailureKinds(stripAnsi(out)); return k !== null && pytestDidNotRaise(k) && !pytestKindsAreAssertion(k); };
+/** PROOF-DID-NOT-RAISE: each failing pytest test of a base run (FAILED/SUBFAILED node ids) as its own def line and body, after the file's top-level import lines, so relevance
+ *  reads that test and not a neighbour that names the changed code. null when a failing test's function cannot be found in `src`. */
+export function pytestFailedCaseTexts(src: string, output: string): string[] | null {
+  const names = [...new Set([...stripAnsi(output).matchAll(/^(?:SUB)?FAILED(?:\([^)\n]*\))?\s+\S*::(\w+)(?:\[[^\n]*?\])?(?:\s|$)/gm)].map((m) => m[1]!))];
+  if (names.length === 0) return null;
+  const lines = src.split("\n"), imports = lines.filter((l) => /^(?:import|from)\s/.test(l)).join("\n"), out: string[] = [];
+  for (const n of names) {
+    const at = lines.findIndex((l) => new RegExp(`^(\\s*)(?:async\\s+)?def\\s+${escapeRegex(n)}\\s*\\(`).test(l)); if (at < 0) return null;
+    const ind = /^(\s*)/.exec(lines[at]!)![1]!.length, body = [lines[at]!];
+    for (const l of lines.slice(at + 1)) { if (l.trim() !== "" && /^(\s*)/.exec(l)![1]!.length <= ind && !/^\s*[)\]]/.test(l)) break; body.push(l); }
+    out.push(`${imports}\n${body.join("\n")}`);
+  }
+  return out;
+}
 /** True only when a red test file failed on assertions: every reported failure is an assertion (vitest also counts a file whose failing cases are assertions beside absent-value errors, see PROOF-PER-CASE), and none is an import, collection, attribute, type or reference error (a test that calls code the base lacks fails that way for ANY change, so it proves nothing about the fix). Only pytest and vitest output is read; every other runner is false (fail-closed: the run reads PARTIAL).
  *  `reported` (pytest; reportedErrors of the issue) and `src` (the test file): a failure that is not an assertion still counts when its exception type and message are exactly an error the issue shows as observed, the failed test asserts a result (assertsResult) (more-itertools#1277: the issue quotes "RuntimeError: input already opened" and the base raises exactly that), every other failure is an assertion or a reported error, and none is a missing-API error. An exception the issue does not report stays not-proof. */
 export function assertionFailure(runner: string, output: string, reported: ReportedErrors = { observed: [], wanted: [] }, src = ""): boolean {
   const out = stripAnsi(output);
   if (runner === "pytest") { // red by assertion: at least one failure is an assertion and none is a missing-API error (import, attribute, name, type, syntax). A behavioral error beside it (OverflowError, ValueError) is the bug itself, not an absent API.
     if (/^ERROR\s|errors? during collection/m.test(out)) return false;
-    const f = [...out.matchAll(/^(?:SUB)?FAILED(?:\([^)\n]*\))?\s+\S+(?:\s+-\s+(.*))?$/gm)].map((m) => (m[1] ?? "").trim()); // SUBFAILED(...): a failed unittest subTest
-    if (f.length === 0) return false;
-    const kinds = f.every((r) => r !== "" && !r.endsWith("...")) ? f : [...out.matchAll(/^E\s+((?:assert\b|[A-Za-z_.]*(?:Error|Exception))\S*)/gm)].map((m) => m[1]!); // a narrow terminal cuts the " - reason" from the summary line, or ends it in "..." ("AssertionEr..."): read the traceback's E lines instead
-    const asserted = pytestKindsAreAssertion(kinds);
+    const kinds = pytestFailureKinds(out);
+    if (kinds === null) return false;
+    const asserted = pytestKindsAreAssertion(kinds) || (proofDidNotRaiseOn() && pytestDidNotRaise(kinds));
     const oTypes = reportedKindOn() ? reported.observedTypes ?? [] : [];
     if (asserted || (reported.observed.length === 0 && oTypes.length === 0) || !assertsResult(src, out, reported)) return asserted; // the reported-error path needs a test that asserts a result (review of #545: a bare call, a re-raise or `is not None` passed with a wrong fix)
     const norm = (x: string): string => x.replace(/\s+/g, " ").trim().replace(/[\s.]+$/, ""), want = new Set(reported.observed.map(norm));
@@ -2073,7 +2138,7 @@ export function assertionFailure(runner: string, output: string, reported: Repor
     return types.some((t) => ot.has(t)) && types.every((t) => ot.has(t) || t === "AssertionError") && !types.some((t) => MISSING_API.test(`${t}: `)) && !kinds.some((k) => MISSING_API.test(k) || MISSING_API.test(k.replace(/^(?:[a-z_]\w*\.)+/, "")));
   }
   if (runner === "vitest") { const c = proofPerCaseOn() ? vitestCases(out) : null, bare = proofBareErrorOn() && (c?.some((x) => x.bare) ?? false); return (vitestErrorsAreAssertion(out) && !bare) || (c !== null && casesRedByAssertion(c.map((x) => x.cls))); } // PROOF-BARE-ERROR: a failure block with no error-kind line disqualifies the file when the section parses
-  if (runner === "go") return goAssertionFailure(out) || (reportedKindOn() && goReportedPanic(out, reported.panics ?? []));
+  if (runner === "go") return goAssertionFailure(out) || (proofGoPanicOn() && goTestPanic(out, src)) || (reportedKindOn() && goReportedPanic(out, reported.panics ?? []));
   if ((runner === "node" || runner === "jest" || runner === "mocha") && assertJsOn()) return jsAssertionFailure(out);
   if (runner === "unittest" && assertUnittestOn()) return unittestAssertionFailure(out);
   return false;
@@ -2107,6 +2172,11 @@ export const assertJsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^
 const JS_ASSERTED = /\bAssertionError\b|\bERR_ASSERTION\b|\bexpect\((?:received|value)\)\.\w+/;
 const JS_MISSING_API = /\bTypeError: [^\n]*\bis not a (?:function|constructor)\b|\bReferenceError: |\bSyntaxError: |Cannot find module|ERR_MODULE_NOT_FOUND|does not provide an export named|is not exported|Test suite failed to run|failureType: '(?:hookFailed|cancelledByParent)'|test failed to load/;
 export function jsAssertionFailure(out: string): boolean { const t = stripAnsi(out); return JS_ASSERTED.test(t) && !JS_MISSING_API.test(t); }
+/** PROOF-DID-NOT-RAISE (LOKI_E10_PROOF_DID_NOT_RAISE, default on, =0/off/false/no opts out): pytest's `Failed: DID NOT RAISE <class X>` is the failed expectation of a
+ *  `pytest.raises` block whose call ran to its end on the base: an assertion about behavior, not an absent API (that raises NameError, ImportError, AttributeError, TypeError
+ *  inside the block, which pytest reports as that error). cal300: 2 of the 25 merged fixes whose own test failed on the base were held on this reading alone. */
+export const proofDidNotRaiseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_DID_NOT_RAISE"] ?? "").trim());
+export const pytestDidNotRaise = (kinds: string[]): boolean => kinds.some((k) => /^Failed: DID NOT RAISE\b/.test(k)) && kinds.every((k) => /^(?:assert\b|AssertionError\b|Failed: DID NOT RAISE\b)/.test(k));
 /** The one pytest red-by-assertion rule (assertionFailure per file, features/exec_spec.ts per case): at least one failure kind is an assertion and none is a missing-API error. */
 export const pytestKindsAreAssertion = (kinds: string[]): boolean => kinds.some((k) => /^(?:assert\b|AssertionError\b)/.test(k)) && !kinds.some((k) => /^(?:Import|ModuleNotFound|Attribute|Name|UnboundLocal|Type|Syntax|Indentation)Error\b/.test(k));
 /** The one vitest red-by-assertion rule (assertionFailure per file, features/exec_spec.ts per case): every reported error is an AssertionError. */

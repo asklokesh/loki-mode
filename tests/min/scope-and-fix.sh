@@ -2723,6 +2723,81 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "PROOF-REACH: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: PROOF-REACH: pytest is not installed"; fi
 fi
+# RECALL (lane G, cal300 2026-12-07): 25 merged upstream fixes were held "no fail-then-pass test" with the detail "test fails without the fix: yes". The base run did fail,
+# but the reader then dropped every file: a Go test that panicked on the base (the bug itself) was not read as an assertion (PROOF-GO-PANIC, 4 of 25), pytest's
+# "Failed: DID NOT RAISE" was not read as one (PROOF-DID-NOT-RAISE, 2 of 25), and a Go test in the changed file's own package, which compiles with it and imports nothing,
+# was never followed into the changed file (PROOF-GO-PKG; 9 of 25 were Go relevance drops, and this rule credits only a test that reaches the changed code through the changed file itself). Each knob is default on, =0 opts out. The receipt line now says why a "yes" did not count (RECALL-LINE).
+# Bad side (G5, G6, P3): each plant fails on the base by the newly credited kind (a same-package seed, a panic, DID NOT RAISE) and is still unproven, so it stays PARTIAL.
+rcu="$(cd "$ROOT/loki-ts" && bun -e '
+const { assertionFailure, reachesChanged, identifierSet, pytestDidNotRaiseOnly, pytestFailedCaseTexts } = await import("./src/util/check_result.ts");
+const ev = (o: object) => JSON.stringify({ Package: "p", ...o }), s = (...e: string[]) => e.join("\n");
+const tr = (...l: string[]) => l.map((o) => ev({ Action: "output", Test: "TestFirst", Output: o + "\n" })), fin = [ev({ Action: "fail", Test: "TestFirst" }), ev({ Action: "fail" })];
+const inCode = s(...tr("--- FAIL: TestFirst (0.00s)", "panic: runtime error: index out of range [0] with length 0 [recovered]", "goroutine 7 [running]:", "panic({0x1, 0x2})", "\t/usr/lib/go/src/runtime/panic.go:860 +0x12c", "p.(*Box).First(...)", "\t/w/calc.go:9 +0x18", "p.TestFirst(0x1)", "\t/w/calc_test.go:6 +0x24"), ...fin);
+const inTest = s(...tr("--- FAIL: TestFirst (0.00s)", "panic: interface conversion: *p.Box is not interface { Triple() int }: missing method Triple [recovered]", "goroutine 7 [running]:", "panic({0x1, 0x2})", "\t/usr/lib/go/src/runtime/panic.go:860 +0x12c", "p.TestFirst(0x1)", "\t/w/calc_test.go:6 +0x24"), ...fin);
+const src = "package p\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {\n\tif (&Box{}).First() != 0 {\n\t\tt.Fatal(\"first\")\n\t}\n}\n", bare = "package p\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {\n\t(&Box{}).First()\n}\n";
+const built = s(ev({ Action: "output", Output: "# p\n" }), ev({ Action: "output", Output: "./calc_test.go:9:5: undefined: Triple\n" }), inCode);
+const initPanic = s(ev({ Action: "output", Output: "panic: boom in init\n" }), ev({ Action: "output", Output: "panic({0x1, 0x2})\n" }), ev({ Action: "fail" }));
+const timedOut = inCode.replace("index out of range [0] with length 0 [recovered]", "test timed out after 10s");
+const go = [assertionFailure("go", inCode, undefined, src), assertionFailure("go", built, undefined, src), assertionFailure("go", initPanic, undefined, src), assertionFailure("go", timedOut, undefined, src), assertionFailure("go", inCode, undefined, bare), assertionFailure("go", inTest, undefined, src), assertionFailure("go", inCode)];
+process.env.LOKI_E10_PROOF_GO_PANIC = "0"; go.push(assertionFailure("go", inCode, undefined, src)); delete process.env.LOKI_E10_PROOF_GO_PANIC;
+const dnr = "FAILED test_calc.py::test_neg - Failed: DID NOT RAISE <class \x27ValueError\x27>\n", cut = "E       Failed: DID NOT RAISE <class \x27ValueError\x27>\nFAILED test_calc.py::test_neg - Failed: DI...\n", mixed = dnr + "FAILED test_calc.py::test_new - AttributeError: module has no attribute check_new\n";
+const py = [assertionFailure("pytest", dnr), assertionFailure("pytest", cut), assertionFailure("pytest", mixed)];
+process.env.LOKI_E10_PROOF_DID_NOT_RAISE = "0"; py.push(assertionFailure("pytest", dnr), assertionFailure("pytest", cut)); delete process.env.LOKI_E10_PROOF_DID_NOT_RAISE;
+const pysrc = "import pytest\n\nimport calc\n\n\ndef test_check():\n    assert calc.check(1) == 1\n\n\ndef test_neg(\n    x=1,\n):\n    with pytest.raises(ValueError):\n        getattr(calc, \"check_new\", None)(-1)\n", ct = pytestFailedCaseTexts(pysrc, dnr) ?? [];
+py.push(pytestDidNotRaiseOnly(dnr), pytestDidNotRaiseOnly("FAILED test_calc.py::test_neg - AssertionError: a\n"), ct.length === 1 && ct[0]!.includes("import calc") && ct[0]!.includes("check_new") && !ct[0]!.includes("check(1)"), pytestFailedCaseTexts("def test_other():\n    pass\n", dnr) === null);
+const base = "package calc\n\ntype Box struct{ n int }\n\nfunc (b *Box) Value() int {\n\treturn scale(b.n)\n}\n\nfunc scale(n int) int {\n\treturn n*2 + 1\n}\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n", ob = identifierSet(base);
+const head = [{ path: "calc/calc.go", src: base.replace("n*2 + 1", "n * 2") }], inv = [{ path: "calc/calc.go", src: head[0].src + "\nfunc (b *Box) Twice() int {\n\treturn scale(b.n) * 2\n}\n" }];
+const tv = "package calc\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {\n\tif (&Box{n: 2}).Value() != 4 {\n\t\tt.Fatal(\"value\")\n\t}\n}\n", ta = tv.replace("(&Box{n: 2}).Value() != 4", "Add(2, 2) != 4"), tt = tv.replace(".Value()", ".Twice()");
+const r = [reachesChanged(["scale"], tv, head, ob, "calc/calc_test.go", {}), reachesChanged(["scale"], tv, head, ob, "other/calc_test.go", {}), reachesChanged(["scale"], tv, head, ob, "calc/calc_test.go", { LOKI_E10_PROOF_GO_PKG: "0" }), reachesChanged(["scale"], ta, head, ob, "calc/calc_test.go", {}), reachesChanged(["scale"], tt, inv, ob, "calc/calc_test.go", {}), reachesChanged(["scale"], tv, head, ob, undefined, {})];
+console.log([go.join(","), py.join(","), r.join(",")].join(" "));' 2>&1 | tail -1)"
+[ "$rcu" = "true,false,false,false,false,false,false,false true,true,false,false,false,true,false,true,true true,false,false,false,false,false" ] && ok "RECALL unit: a named, asserting Go test that panics on the base inside the package code reads as an assertion (not beside a build failure, not an init panic, not a timeout, not a bare call with no assertion, not a panic the test raises itself, not without the test source, not with LOKI_E10_PROOF_GO_PANIC=0); pytest DID NOT RAISE reads as one (also from a cut summary; not beside an AttributeError, not with LOKI_E10_PROOF_DID_NOT_RAISE=0), a file red only that way is marked, and its failing test is read alone (with the imports, without the neighbouring test that names check(); null when the test is not in the source); a same-package Go test reaches the changed scale() through the method Value() (not from another directory, not with LOKI_E10_PROOF_GO_PKG=0, not through the unrelated Add(), not through an invented method, not without a test path) ($rcu)" || bad "RECALL unit: got '$rcu'"
+make_recall_go_repo() {
+    mkdir -p "$1"
+    printf 'module example.com/calc\n\ngo 1.20\n' > "$1/go.mod"
+    printf 'package calc\n\ntype Box struct {\n\tn     int\n\titems []int\n}\n\nfunc (b *Box) First() int {\n\treturn b.items[0]\n}\n\nfunc (b *Box) Value() int {\n\treturn scale(b.n)\n}\n\nfunc scale(n int) int {\n\treturn n*2 + 1\n}\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n' > "$1/calc.go"
+    printf 'package calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal("add")\n\t}\n}\n' > "$1/calc_test.go"
+    return 0
+}
+if command -v go >/dev/null 2>&1; then
+    rg_panic() { side_leg make_recall_go_repo "fix First() in calc.go so an empty box returns 0 instead of panicking" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn b.items[0]' E2E_STUB_SNIPPET=$'\tif len(b.items) == 0 {\n\t\treturn 0\n\t}\n\treturn b.items[0]' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestFirstEmpty(t *testing.T) {\n\tif (&Box{}).First() != 0 {\n\t\tt.Fatal("first")\n\t}\n}' "$@"; }
+    rg_panic
+    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G1: a Go test that panics on the base (the bug) and passes with the change is the change's proof (VERIFIED)" || { bad "RECALL G1: outcome is '$(outcome)' ($notes)"; dump; }
+    case "$mp" in *"fails without the fix: yes"*"calc_test.go"*) ok "RECALL G1: the proof line names calc_test.go ($mp)" ;; *) bad "RECALL G1: proof line '$mp'" ;; esac
+    rg_panic LOKI_E10_PROOF_GO_PANIC=0
+    [ "$(outcome)" = "PARTIAL" ] && ok "RECALL G2: LOKI_E10_PROOF_GO_PANIC=0 gives G1 PARTIAL" || { bad "RECALL G2: outcome is '$(outcome)'"; dump; }
+    has "RECALL G2: the receipt says why the base failure did not count" "$notes" "not counted: no test failed there by an assertion"
+    rg_pkg() { side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 2' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestValue(t *testing.T) {\n\tif got := (&Box{n: 2}).Value(); got != 4 {\n\t\tt.Errorf("want 4 got %d", got)\n\t}\n}' LOKI_E10_NRD=0 "$@"; } # LOKI_E10_NRD=0: the stub writes no regression probe for the caller Value(), and that stand-in open note is not what this leg measures
+    rg_pkg
+    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G3: a same-package Go test that reaches the changed scale() through the method Value() is the change's proof (VERIFIED)" || { bad "RECALL G3: outcome is '$(outcome)' ($notes)"; dump; }
+    rg_pkg LOKI_E10_PROOF_GO_PKG=0
+    [ "$(outcome)" = "PARTIAL" ] && ok "RECALL G4: LOKI_E10_PROOF_GO_PKG=0 gives G3 PARTIAL" || { bad "RECALL G4: outcome is '$(outcome)'"; dump; }
+    has "RECALL G4: the receipt says the failing file reaches no changed symbol" "$notes" "not counted: no failing test names or reaches a symbol this change declares or modifies (calc_test.go)"
+    # G5 (bad, same-package seed): a wrong scale() plus an invented method Triple(); the same-package test names Add and Box (seeds the base has) and fails on the base by
+    # assertion only for want of Triple. Neither seed reaches scale(), so the failure is not the change's proof: PARTIAL.
+    side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 3\n}\n\nfunc (b *Box) Triple() int {\n\treturn b.n * 3' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestTriple(t *testing.T) {\n\tif Add(1, 1) != 2 {\n\t\tt.Fatal("add")\n\t}\n\tif _, ok := any(&Box{n: 1}).(interface{ Triple() int }); !ok {\n\t\tt.Fatal("no Triple")\n\t}\n}'
+    [ "$(outcome)" = "PARTIAL" ] && ok "RECALL G5: a same-package test whose seeds never reach the wrongly changed scale() stays PARTIAL" || { bad "RECALL G5: outcome is '$(outcome)' ($notes)"; dump; }
+    # G6 (bad, panic): the same wrong scale() and invented Triple(); the test calls Value() (which reaches scale) without checking it, then panics on the base in its own
+    # interface assertion to Triple. The panic is raised by the test, not the package code: PARTIAL.
+    side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 3\n}\n\nfunc (b *Box) Triple() int {\n\treturn b.n * 3' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestTriple(t *testing.T) {\n\t_ = (&Box{n: 2}).Value()\n\tif any(&Box{n: 1}).(interface{ Triple() int }).Triple() != 3 {\n\t\tt.Fatal("triple")\n\t}\n}'
+    [ "$(outcome)" = "PARTIAL" ] && ok "RECALL G6: a test that panics on the base in its own assertion to an invented method stays PARTIAL" || { bad "RECALL G6: outcome is '$(outcome)' ($notes)"; dump; }
+else
+    if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "RECALL go legs: go is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: RECALL go legs: go is not installed"; fi
+fi
+if python3 -I -c 'import pytest' >/dev/null 2>&1; then
+    make_recall_py_repo() { mkdir -p "$1"; printf 'def check(x):\n    return x\n' > "$1/calc.py"; printf 'import pytest\n\nimport calc\n\n\ndef test_check():\n    assert calc.check(1) == 1\n' > "$1/test_calc.py"; return 0; }
+    rp_raise() { side_leg make_recall_py_repo "make check(x) in calc.py raise ValueError for a negative x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return x' E2E_STUB_SNIPPET=$'    if x < 0:\n        raise ValueError("negative")\n    return x' E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND=$'\n\ndef test_negative():\n    with pytest.raises(ValueError):\n        calc.check(-1)\n' "$@"; }
+    rp_raise
+    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL P1: a pytest.raises test that DID NOT RAISE on the base and passes with the change is the change's proof (VERIFIED)" || { bad "RECALL P1: outcome is '$(outcome)' ($notes)"; dump; }
+    rp_raise LOKI_E10_PROOF_DID_NOT_RAISE=0
+    [ "$(outcome)" = "PARTIAL" ] && ok "RECALL P2: LOKI_E10_PROOF_DID_NOT_RAISE=0 gives P1 PARTIAL" || { bad "RECALL P2: outcome is '$(outcome)'"; dump; }
+    # P3 (bad, DID NOT RAISE): check() is changed wrongly and an invented check_new() raises; the new test reaches it only by name through getattr with a default, so on the
+    # base it fails with DID NOT RAISE. The file's other test names check(), so the whole-file reading is relevant; the failing test itself names nothing the change modifies
+    # (PROOF-DID-NOT-RAISE reads that test alone): PARTIAL.
+    side_leg make_recall_py_repo "make check(x) in calc.py raise ValueError for a negative x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return x' E2E_STUB_SNIPPET=$'    return x + 0\n\n\ndef check_new(x):\n    raise ValueError("negative")' E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND=$'\n\ndef test_negative():\n    with pytest.raises(ValueError):\n        getattr(calc, "check_new", lambda x: None)(-1)\n'
+    [ "$(outcome)" = "PARTIAL" ] && ok "RECALL P3: a DID NOT RAISE on the base through an invented check_new() alone stays PARTIAL" || { bad "RECALL P3: outcome is '$(outcome)' ($notes)"; dump; }
+else
+    if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "RECALL pytest legs: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: RECALL pytest legs: pytest is not installed"; fi
+fi
 # Base proof on a repo that declares its Python environment (pyproject dependencies) and has no venv, beside a deep test path (a narrow terminal cuts the reason from pytest's FAILED line) with one assertion failure and one OverflowError on the base (rule 22, real pytest):
 # the head ran under the system interpreter, so the base proof must too (was "inconclusive: the base version of each edited test file is not green"), and the file counts as an assertion failure (was "yes" with no file named).
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
