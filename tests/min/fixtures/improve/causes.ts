@@ -222,6 +222,13 @@ await leg("B6 usage errors exit 2; --since in the future reads no runs and exits
   eq((await improve(["--since", "yesterday"], REPO)).rc, 2, "bad --since");
   const f = await improve(["--json", "--since", "2030-01-01"], REPO);
   eq(f.rc, 0, "exit"); eq((JSON.parse(f.stdout) as Report).groups.length, 0, "groups after 2030");
+  // a repository whose runs all started before --since is not a repository with no runs
+  const dated = join(TMP, "dated-repo"), did = runIdOf(99, "tr99"), db = new RunBuilder(did, { start: "2026-12-02T00:00:00.000Z" });
+  db.started().intake(task(1)).stage("implement").verify([failing(X)], introduced(X)).completed("FAILED");
+  writeRun(join(dated, ".loki", "runs"), did, { events: db.events });
+  ok(/Why runs here end below VERIFIED: 1 run read, 1 below VERIFIED/.test((await improve([], dated)).stdout), "the dated repository reads its one run");
+  const t = await improve(["--since", "2030-01-01"], dated);
+  eq(t.rc, 0, "plain exit"); ok(/^No run here started after 2030-01-01/.test(t.stdout) && !/No runs in this repository yet/.test(t.stdout), `a window --since emptied reads as an empty repository: ${t.stdout}`);
   const empty = join(TMP, "empty-repo"); mkdirSync(empty, { recursive: true });
   const e = await improve([], empty); eq(e.rc, 0, "no runs exit"); ok(/^No runs in this repository yet\./.test(e.stdout), e.stdout);
 });

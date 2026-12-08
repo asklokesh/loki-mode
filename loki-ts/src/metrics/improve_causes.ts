@@ -218,6 +218,8 @@ export const runCauses: LaneMain = async (argv) => {
   const repoDir = process.cwd(), root = runsRoot(process.env, repoDir);
   const records = recordsFor(repoDir, { since });
   const rep = causesOf(records, { topRank: escalationTopRank(), hasRunLesson: (id) => runLessonIdsOf(repoDir, readRunDir(root, id).events).length > 0 });
-  process.stdout.write(json ? JSON.stringify(rep, null, 2) + "\n" : renderCauses(rep, detail));
+  // a window that --since emptied is not a repository with no runs: say which it is
+  const sinceEmpty = since !== null && rep.window.runs_read === 0;
+  process.stdout.write(json ? JSON.stringify(rep, null, 2) + "\n" : sinceEmpty ? `No run here started after ${say(since, 40)}. Use a longer --since, or leave it out.\n` : renderCauses(rep, detail));
   return 0;
 };
