@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Added
-
-- A new setting, `LOKI_SESSION` (also `loki start --session full|bare|auto`), chooses how the build session of an issue run on the claude provider is set up. `bare` gives it one tool (Bash), a short fixed prompt and a shorter brief with no plan stage, and leaves every check after it unchanged; `auto` picks `bare` only for the model catalog's top class. It is off (`full`) by default and has not been measured on a real set.
-
 ## v11.200.0 (2026-12-04)
 
 ### Added
