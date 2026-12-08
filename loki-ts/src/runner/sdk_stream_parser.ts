@@ -131,6 +131,28 @@ export interface ParserContext {
   onSessionId?: (id: string) => void;
   /** Harness stop rules for an engine stage session (E5): the stream ends early, and the result says which rule fired. */
   stop?: StopRules;
+  /** BARE-SESSION meter: after every assistant message's usage is stored, the turn count of this session so far and that message's context size. */
+  onTurn?: (turn: number, contextTokens: number) => void;
+}
+/** BARE-SESSION meter (D4): on unless LOKI_SESSION_METER=0. */
+export const meterOn = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_SESSION_METER"] !== "0";
+/** The one meter line: turn, elapsed time and context size. The turn count restarts with each resumed session child, so the line says "of this session". */
+export const meterLine = (turn: number, elapsedMs: number, contextTokens: number): string => {
+  const s = Math.max(0, Math.floor(elapsedMs / 1000));
+  return `[loki] turn ${turn} of this session, ${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s elapsed, context ${Math.round(contextTokens / 1000)}k tokens`;
+};
+/** BARE-SESSION meter: onTurn feeds consumeSdkStream's counters in; hook is an in-process PostToolUse callback that adds the meter line to the model's context
+ *  (PostToolUseHookSpecificOutput.additionalContext) at most once per turn, and returns {} otherwise. It carries no cost: the loop has none before the result. */
+export function createTurnMeter(startMs: number, now: () => number = Date.now): { onTurn: (turn: number, contextTokens: number) => void; hook: (input?: unknown) => Promise<Record<string, unknown>> } {
+  let turn = 0, context = 0, said = 0;
+  return {
+    onTurn: (t, c) => { turn = t; context = c; },
+    hook: async () => {
+      if (turn === 0 || turn === said) return {};
+      said = turn;
+      return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: meterLine(turn, now() - startMs, context) } };
+    },
+  };
 }
 /** turns: assistant turns; newTokens: input + output + cache-write tokens summed over turns (cache reads are not counted); noEditByTurn: stop when no edit was made by that turn. */
 export interface StopRules { turns?: number; newTokens?: number; noEditByTurn?: number }
@@ -384,6 +406,7 @@ export async function consumeSdkStream(
         recordRouterUsage(reqById, advisorById, id, u);
         recordAdvisorFaults(advisorFaults, id, data.message?.content, u, process.env["LOKI_DIR"] ?? lokiRoot);
         writePartialUsage(lokiRoot, ctx.iteration, usageById, data.model ?? sessionModel ?? null);
+        if (ctx.onTurn) { const m = usageById.get(id)!; ctx.onTurn(usageById.size, m["input_tokens"]! + m["cache_read_input_tokens"]! + m["cache_creation_input_tokens"]! + m["output_tokens"]!); } // BARE-SESSION meter
 
         if (firstTurnId === undefined) firstTurnId = id;
         if (id === firstTurnId) {

@@ -472,16 +472,17 @@ T2S="$(cd "$ROOT/loki-ts" && env -u LOKI_ROUTER -u LOKI_E10_INVOKER -u CLAUDE_CO
 import { sdkQueryProvider } from "./src/runner/providers.ts";
 import { BARE_SYSTEM_PROMPT } from "./src/features/lean_prefix.ts";
 const fs = await import("node:fs"), real = process.stdout.write.bind(process.stdout); process.stdout.write = () => true;
-const run = async (it, marker) => { Object.assign(process.env, { LOKI_E10_STAGE: "implement", LOKI_ITERATION: it, LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_SDK_LOOP: "1", E2E_SDK_STUB_ARGV_LOG: process.env.ARGVLOG }); if (marker) process.env.LOKI_E10_BARE_SESSION = "1"; else delete process.env.LOKI_E10_BARE_SESSION;
+const run = async (it, marker, extra = {}) => { Object.assign(process.env, { LOKI_E10_STAGE: "implement", LOKI_ITERATION: it, LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_SDK_LOOP: "1", E2E_SDK_STUB_ARGV_LOG: process.env.ARGVLOG, LOKI_E10_TRIM: "1" }); delete process.env.LOKI_SESSION_METER; Object.assign(process.env, extra); if (marker) process.env.LOKI_E10_BARE_SESSION = "1"; else delete process.env.LOKI_E10_BARE_SESSION;
   return (await sdkQueryProvider().invoke({ provider: "claude", prompt: "add multiply to calc.ts", tier: "development", cwd: process.env.SDKREPO, iterationOutputPath: `.loki/iteration-${it}.log`, mainLoop: true })).exitCode; };
-const rc = [await run("t2-bare", true), await run("t2-full", false)];
+const rc = [await run("t2-bare", true), await run("t2-full", false), await run("t2-full-notrim", false, { LOKI_E10_TRIM: "0" }), await run("t2-bare-nometer", true, { LOKI_SESSION_METER: "0" })];
 const lines = fs.readFileSync(process.env.ARGVLOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)), by = (it, k) => lines.filter((l) => l.iteration === it && l[k] !== undefined).map((l) => l[k]);
 const tools = (a) => { const i = a.findIndex((x) => x === "--tools" || x.startsWith("--tools=")); return i < 0 ? "none" : a[i] === "--tools" ? a[i + 1] : a[i].slice(8); }; // the SDK writes --tools=<list>
 const bArgv = by("t2-bare", "argv")[0] ?? [], fArgv = by("t2-full", "argv")[0] ?? [], bInit = by("t2-bare", "init")[0] ?? {}, fInit = by("t2-full", "init")[0] ?? {};
-real([rc.join(","), tools(bArgv), JSON.stringify(bInit.systemPrompt) === JSON.stringify([BARE_SYSTEM_PROMPT]), tools(fArgv), typeof fInit.systemPrompt === "string" || (Array.isArray(fInit.systemPrompt) && fInit.systemPrompt.includes(BARE_SYSTEM_PROMPT))].join(" ") + "\n");
+const post = (it) => { const h = (by(it, "init")[0] ?? {}).hooks ?? {}; return h.PostToolUse ? JSON.stringify(h.PostToolUse.map((e) => [e.matcher ?? "-", (e.hookCallbackIds ?? []).length])) : "none"; }; // F4 item 3: the hook registration the initialize request carries
+real([rc.join(","), tools(bArgv), JSON.stringify(bInit.systemPrompt) === JSON.stringify([BARE_SYSTEM_PROMPT]), tools(fArgv), typeof fInit.systemPrompt === "string" || (Array.isArray(fInit.systemPrompt) && fInit.systemPrompt.includes(BARE_SYSTEM_PROMPT)), post("t2-bare"), post("t2-full"), post("t2-full-notrim"), post("t2-bare-nometer")].join(" ") + "\n");
 ' 2>&1 | tail -1)"
-[ "$T2S" = "0,0 Bash true none false" ] \
-    && ok "BARE-SESSION T2 (real SDK, stub binary): a marked implement session starts with --tools Bash and the bare system prompt; an unmarked full session passes no --tools and no prompt string" \
+[ "$T2S" = '0,0,0,0 Bash true none false [["Bash",1]] [["-",1]] none none' ] \
+    && ok "BARE-SESSION T2 (real SDK, stub binary): a marked implement session starts with --tools Bash and the bare system prompt and registers only the meter on Bash after a tool (none with LOKI_SESSION_METER=0, never the trim hook); an unmarked full session passes no --tools and no prompt string and keeps today's single trim entry (none with trim off)" \
     || bad "BARE-SESSION T2 (real SDK) gave: $T2S"
 
 # --- e2e on the stub provider ---------------------------------------------------------------------------------------

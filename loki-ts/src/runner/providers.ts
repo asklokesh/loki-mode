@@ -38,7 +38,7 @@ import {
 } from "../providers/claude_flags.ts";
 import { mcpConfigPath } from "../providers/mcp_config.ts";
 import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
-import { consumeSdkStream, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
+import { consumeSdkStream, createTurnMeter, meterOn, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
 import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds } from "./host_guard.ts";
@@ -938,6 +938,12 @@ export function resolveSystemPrompt(
     : { type: "preset", preset: "claude_code" };
 }
 
+/** The PostToolUse hook list of an SDK session, pure. Not bare: the trim entry when LOKI_E10_TRIM=1, exactly as before. Bare (bareSessionCall): no trim entry
+ *  (Bash is the only way to read a file, so trimming its output would cut every file read; plan 12.0, critic F11), and the meter on Bash when it is on. */
+export function postToolUseHooks(o: { bare: boolean; trim: boolean; meter: { hook: (input?: unknown) => Promise<Record<string, unknown>> } | null }): Array<{ matcher?: string; hooks: Array<(input?: unknown) => Promise<unknown>> }> {
+  if (!o.bare) return o.trim ? [{ hooks: [createTrimHook()] }] : [];
+  return o.meter ? [{ matcher: "Bash", hooks: [o.meter.hook] }] : [];
+}
 export function sdkQueryProvider(): ProviderInvoker {
   return {
     async invoke(call: ProviderInvocation): Promise<ProviderResult> {
@@ -996,6 +1002,7 @@ export function sdkQueryProvider(): ProviderInvoker {
         const resumeId = process.env["LOKI_E10_RESUME_SESSION"] || undefined;
         const permissionOpts = sdkPermissionOptions(call.cwd);
         const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
+        const bareCall = bareSessionCall(process.env), meter = bareCall && meterOn(process.env) ? createTurnMeter(Date.now()) : null, postHooks = postToolUseHooks({ bare: bareCall, trim: process.env["LOKI_E10_TRIM"] === "1", meter }); // BARE-SESSION: read before the strip, as stopSpec
         // L034: LOKI_SDK_NODE_MODULES (test seam, also read by doctor's sdkBinaryPresent) names the node_modules whose platform binary
         // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): the SDK resolves its own.
         const sdkExe = process.env["LOKI_SDK_NODE_MODULES"] ? (await import("../commands/doctor.ts")).sdkBinaryPath(process.env) : null;
@@ -1039,9 +1046,7 @@ export function sdkQueryProvider(): ProviderInvoker {
                           ],
                         }
                       : {}),
-                    ...(process.env["LOKI_E10_TRIM"] === "1"
-                      ? { PostToolUse: [{ hooks: [createTrimHook()] }] }
-                      : {}),
+                    ...(postHooks.length ? { PostToolUse: postHooks } : {}), // postToolUseHooks: the trim entry as before, or a bare session's meter
                   },
                 }
               : {}),
@@ -1077,6 +1082,7 @@ export function sdkQueryProvider(): ProviderInvoker {
           requestedModel: defaultModel ? PROVIDER_DEFAULT_MODEL : (extra.model ?? model), // P12-23: the exact value resolved for this call, never an inherited env var
           write: (s) => process.stdout.write(s),
           ...(stageStopRules() ? { stop: stageStopRules() } : {}),
+          ...(meter ? { onTurn: meter.onTurn } : {}), // BARE-SESSION meter
           ...(process.env["LOKI_E10_STAGE"] ? { onSessionId: (id: string) => writeSessionId(call.cwd, process.env["LOKI_ITERATION"] ?? "0", { sessionId: id }) } : {}),
         });
         captured = res.capturedText;

@@ -2516,5 +2516,33 @@ console.log(out.join("|"));' 2>&1)"
 [ "$C3" = "false:false:false|true:true:true|true:true:true|true:true:true|true:3600:40:0" ] \
     && ok "BARE-SESSION C3: a bare session waiting on a command with fresh progress frames is not ended as stalled; with no frame, or a frame 80 s old, it is ended at the same second as before; the same frames in a full session change nothing; the loop threshold of a bare session adds its Bash maximum, a set LOKI_E10_LOOP_KILL_S wins and 0 stays 0" \
     || bad "BARE-SESSION C3 gave: $C3"
+# BARE-SESSION meter (D4): consumeSdkStream reports each assistant message's turn and context size (input + cache read + cache write + output) to onTurn; the
+# meter's PostToolUse hook gives one line per turn ("[loki] turn N of this session, XmYYs elapsed, context Kk tokens") and {} for a second tool call in the same
+# turn; LOKI_SESSION_METER=0 turns it off; postToolUseHooks keeps today's single trim entry for a full session and gives a bare session only the meter on Bash
+# (no trim, which would cut its file reads), or nothing with the meter off. Delivery of the line to the model is checked only in a real run. Plants:
+# sdk_stream_parser.ts createTurnMeter: drop the said-turn check (the second call is not {}); providers.ts postToolUseHooks: keep trim for bare (red).
+MTR="$(cd "$ROOT/loki-ts" && RD="$T/mtr" bun -e '
+import { consumeSdkStream, createTurnMeter, meterOn } from "./src/runner/sdk_stream_parser.ts";
+import { postToolUseHooks } from "./src/runner/providers.ts";
+import { mkdirSync } from "node:fs";
+const cwd = process.env.RD!; mkdirSync(cwd, { recursive: true });
+let now = 0; const m = createTurnMeter(0, () => now), turns: string[] = [], lines: unknown[] = [];
+const ctxOf = (r: Record<string, unknown>) => ((r["hookSpecificOutput"] as { additionalContext?: string } | undefined)?.additionalContext ?? "{}");
+const u = (i: number, o: number, cr: number, cw: number) => ({ input_tokens: i, output_tokens: o, cache_read_input_tokens: cr, cache_creation_input_tokens: cw });
+await consumeSdkStream((async function* () {
+  lines.push(ctxOf(await m.hook()));
+  yield { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }], usage: u(1000, 200, 5000, 0) } };
+  now = 65_000; lines.push(ctxOf(await m.hook())); lines.push(ctxOf(await m.hook()));
+  yield { type: "assistant", message: { id: "m2", content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "cat a" } }], usage: u(2000, 300, 9000, 700) } };
+  now = 130_000; lines.push(ctxOf(await m.hook()));
+  yield { type: "result", subtype: "success", is_error: false, result: "LOKI_DONE", num_turns: 2, total_cost_usd: 0, usage: u(0, 0, 0, 0) };
+})() as never, { cwd, iteration: "i1", hookEventsEnabled: false, write: () => {}, onTurn: (t, c) => { turns.push(`${t}:${c}`); m.onTurn(t, c); } });
+const shape = (l: Array<{ matcher?: string; hooks: unknown[] }>) => JSON.stringify(l.map((e) => [e.matcher ?? "-", e.hooks.length]));
+const full = postToolUseHooks({ bare: false, trim: true, meter: m }), fullOff = postToolUseHooks({ bare: false, trim: false, meter: m }), bare = postToolUseHooks({ bare: true, trim: true, meter: m }), bareOff = postToolUseHooks({ bare: true, trim: true, meter: null });
+console.log([turns.join(","), JSON.stringify(lines), meterOn({}), meterOn({ LOKI_SESSION_METER: "0" }), shape(full), shape(fullOff), shape(bare), bare[0]?.hooks[0] === m.hook, shape(bareOff)].join(" "));
+' 2>&1)"
+[ "$MTR" = '1:6200,2:12000 ["{}","[loki] turn 1 of this session, 1m05s elapsed, context 6k tokens","{}","[loki] turn 2 of this session, 2m10s elapsed, context 12k tokens"] true false [["-",1]] [] [["Bash",1]] true []' ] \
+    && ok "BARE-SESSION meter: one line per turn with the turn, the elapsed time and the context size, nothing before the first turn or twice in a turn, off with LOKI_SESSION_METER=0; a full session keeps the single trim entry, a bare one gets only the meter on Bash" \
+    || bad "BARE-SESSION meter gave: $MTR"
 # RM5 end
 finish
