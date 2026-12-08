@@ -111,6 +111,23 @@ Verified against v7.5.13 source on 2026-04-29. Line numbers drift; re-verify wit
 | `hook_post_healing_modify()` | `autonomy/hooks/migration-hooks.sh` | Characterization test verification |
 | `hook_healing_phase_gate()` | `autonomy/hooks/migration-hooks.sh` | Healing phase transition gate |
 
+### `loki improve` modules (why runs fail)
+
+Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" for the rules.
+
+| File | Role |
+|---|---|
+| `loki-ts/src/commands/improve.ts` | `loki improve` help, argument parsing, `why <run>`, dispatch to the modules below |
+| `loki-ts/src/metrics/blame.ts` | Pure per-run blame: seven layers, rules B01 to B13 and B99, each step citing its event or receipt field |
+| `loki-ts/src/metrics/improve.ts` | The run record (recordOf, readRunDir), fix places, loop mode switch, marks reader, `~/.loki/improve/<repo key>/` paths |
+| `loki-ts/src/metrics/improve_causes.ts` | Causes across runs: grouping, ranking, plain text, `--detail`, `--json` |
+| `loki-ts/src/metrics/improve_loop.ts` | The counted loop: candidates, tallies, states, `loop.json` and `history.jsonl`, `loki improve loop` |
+| `loki-ts/src/metrics/improve_data.ts` | Marks, agreement, export allow and the opt-in redacted training export |
+| `loki-ts/src/util/pr_lessons.ts` | Puts a trial or kept loop lesson in the brief; learnFromRun steps the loop at run end |
+| `packages/control-plane/src/server/routes/improve.ts` | `GET /v1/improve/causes` for the dashboard |
+| `packages/control-plane/ui/src/components/Causes.tsx` | The dashboard page "Why runs fail" (`#causes`) |
+| `tests/min/fixtures/improve/` | Drivers: `core.ts` (engine10-e2e-stub), `causes.ts` (outcome-metrics), `loop.ts` (learn-from-runs), `data.ts` (redaction), shared `runs.ts` |
+
 ### Critical Data Flow
 
 A PRD enters via `loki start` (`autonomy/loki:622`), which execs `run.sh`. The `run_autonomous()` loop (`autonomy/run.sh:10253`) builds prompts via `build_prompt()` (`autonomy/run.sh:8987`) injecting RARV instructions, SDLC phases, memory context, queue tasks, and checklist status. The provider is invoked (Claude via `-p` flag, opencode via `run --auto -m <provider/model>`). Post-iteration, the system runs checklist verification, app runner management, playwright smoke tests, and code review. Completion is determined by a council vote (`council_should_stop` at `autonomy/completion-council.sh:1605`), completion promise text, or max iterations. All components communicate through `.loki/` filesystem state files.
