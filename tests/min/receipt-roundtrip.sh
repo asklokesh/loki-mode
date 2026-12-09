@@ -49,7 +49,8 @@
 #   C1d verifyAttestation: drop the signer kid == receipt kid test; C1-4c (signed by a second known key) reads VERIFIED.
 #   C1e buildAttestation: count a decision outside the signed prefix (drop the i >= n branch); C1-5 late-only shows PO.4.2.
 #   C1f buildAttestation: copy data.reason into each decision; C1-6 finds the canary.
-#   C1g writeAttestation: rethrow instead of the one stderr line; C1-7 (no key) sees the hook throw.
+#   C1g writeAttestation: print a second hint line when there is no key; C1-7 (one stderr line) fails. (A rethrow is not a usable plant:
+#       contrib/index.ts wraps the call too, so the hook still returns with one line.)
 #   C1h verifyAttestation: skip the claimed-row evidence test; C1-5 forged row reads VERIFIED.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
