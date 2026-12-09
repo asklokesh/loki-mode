@@ -497,7 +497,7 @@ function readPolicyFile(file) {
   const content = bytes.toString('utf8');
   if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
   let parsed;
-  if (file.endsWith('.json')) parsed = JSON.parse(content); else {
+  if (file.endsWith('.json')) { parsed = JSON.parse(content); jsonDuplicateKey(content); } else {
     try { parsed = parseSimpleYaml(content); } catch (e) { throw new Error(file + ': ' + e.message); }
   }
   normalizePolicies(parsed);
@@ -528,6 +528,33 @@ function normalizePolicies(parsed) {
   }
 }
 
+/** Throws on the first object key repeated in one JSON object (JSON.parse would keep the last one silently). */
+function jsonDuplicateKey(text) {
+  const stack = [];
+  let i = 0, expectKey = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1, str = '';
+      for (; j < text.length && text[j] !== '"'; j++) { if (text[j] === '\\') { str += text[j] + text[j + 1]; j++; } else str += text[j]; }
+      const top = stack[stack.length - 1];
+      if (top && top.obj && expectKey) {
+        if (top.keys.has(str)) throw new Error('duplicate key "' + JSON.parse('"' + str + '"') + '" in one JSON object (a duplicate key is refused, not silently replaced)');
+        top.keys.add(str); expectKey = false;
+      }
+      i = j + 1; continue;
+    }
+    if (c === '{') { stack.push({ obj: true, keys: new Set() }); expectKey = true; }
+    else if (c === '[') { stack.push({ obj: false }); }
+    else if (c === '}' || c === ']') { stack.pop(); }
+    else if (c === ',') { const top = stack[stack.length - 1]; expectKey = !!(top && top.obj); }
+    i++;
+  }
+}
+
+/** Top-level keys of a policies file: what engine.js, types.js and claude_permissions.js read, and the documented legacy sections. */
+const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions'];
+
 /**
  * The errors that make a policy file unusable for action decisions: rules is
  * not a list, an entry of rules does not validate, actions is not a map or
@@ -538,6 +565,12 @@ function structuralErrors(parsed) {
   const errors = [];
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ['the policy file is not a map'];
   const p = parsed.policies || parsed;
+  const allowed = 'allowed: ' + TOP_LEVEL_KEYS.join(', ') + ', or all of them under one policies key';
+  if (parsed.policies !== undefined) {
+    if (!parsed.policies || typeof parsed.policies !== 'object' || Array.isArray(parsed.policies)) return ['policies must be a map'];
+    Object.keys(parsed).forEach(function (k) { if (k !== 'policies') errors.push('unknown top-level key "' + k + '" beside policies (' + allowed + ')'); });
+  }
+  Object.keys(p).forEach(function (k) { if (TOP_LEVEL_KEYS.indexOf(k) === -1) errors.push('unknown top-level key "' + k + '" (' + allowed + ')'); });
   if (p.rules !== undefined) {
     if (!Array.isArray(p.rules)) errors.push('rules must be a list');
     else p.rules.forEach(function (r, i) { const v = validateRule(r); if (!v.valid) errors.push('rules[' + i + ']: ' + v.errors.join(', ')); });

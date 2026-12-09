@@ -48,6 +48,8 @@
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 #   P25 (A2 item 1). engine.js _parseBlock: break on a line deeper than its block instead of refusing it (the old reader): the plain-two-line and version-block legs fail.
 #   P26 (A2 item 1). engine.js _lineValue: drop the anchor (&) refusal: the anchor-map leg fails.
+#   P27 (A2 item 2). engine.js structuralErrors: drop the unknown top-level key check: the four unknown-key legs fail.
+#   P28 (A2 item 2). engine.js readPolicyFile: drop jsonDuplicateKey: the JSON duplicate key leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -189,7 +191,7 @@ m3 unknown-actions-key policies.json '{"actions":{"mergee":"deny"}}' policy-file
 chk "$(mkfx m3-ok policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny\nautonomy: execute # level')" pre_deployment '{"action":"pr"}'
 [ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "M3: a same-indent list and a trailing comment parse; the rest of the file still decides (pr allowed by autonomy execute)" || bad "M3 parse of the rest: rc $RC $(field "$OUT" reason)"
 
-# ---- 4b2. review A2 item 1: the reader accepts exactly the subset it parses; anything else is a load error naming the line ----
+# ---- 4b2. review A2 items 1, 2, 12: the reader accepts exactly the subset it parses; anything else is a load error naming the line ----
 y1() { # y1 <label> <content> <reason substring>: merge is refused (exit 1) with a load error that names the line and the reason
     local d; d="$(mkfx "y1-$1" policies.yaml "$2")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
     if [ "$RC" = 1 ] && [ "$(field "$OUT" record)" = '<absent>' ]; then has "item 1 $1: refused as a load error ($3)" "$OUT" "$3"; else bad "item 1 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"; fi
@@ -210,6 +212,31 @@ y1 second-document $'actions:\n  merge: allow\n---\nactions:\n  merge: deny' "li
 y1 duplicate-top $'actions:\n  merge: deny\nactions:\n  merge: allow' "line 3: a duplicate key \\\"actions"
 y1 duplicate-nested $'actions:\n  merge: deny\n  merge: allow' "line 3: a duplicate key \\\"merge"
 y1 unclosed-quote $'actions:\n  merge: "deny' "line 2: an unclosed quote"
+d="$(mkfx y1-json-dup policies.json '{"actions":{"merge":"deny","merge":"allow"}}')"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+[ "$RC" = 1 ] && has "item 2: a duplicate key in JSON is a load error, not a silent replace" "$OUT" 'duplicate key \"merge' || bad "item 2 json dup: rc $RC $OUT"
+d="$(mkfx y2-quoted policies.yaml $'"actions":\n  "merge": "deny"')"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = actions.merge ] && ok "item 2: quoted keys are read (\"actions\": \"merge\": \"deny\" denies merge)" || bad "item 2 quoted keys: rc $RC $(field "$OUT" reason)"
+y2() { # y2 <label> <file> <content> <unknown key>: every action is denied naming the unknown top-level key and the allowed keys
+    local d; d="$(mkfx "y2-$1" "$2" "$3")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = policy-file ] && has "item 2 $1: unknown top-level key \"$4\" denies, naming the allowed keys" "$OUT" "unknown top-level key \\\"$4\\\"" && has "item 2 $1: names the allowed keys" "$OUT" "allowed: autonomy, actions, rules" || bad "item 2 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"
+}
+y2 capital-Actions policies.yaml $'Actions:\n  merge: deny' Actions
+y2 policy-wrapper policies.yaml $'policy:\n  actions:\n    merge: deny' policy
+y2 json-typo policies.json '{"action":{"merge":"deny"}}' action
+y2 beside-wrapper policies.json '{"policies":{"actions":{"merge":"deny"}},"autonomy":"operate"}' autonomy
+# every policies file example in wiki/, docs/, skills/ and references/ still loads and names no unknown key
+node -e '
+const fs=require("fs"),path=require("path"),root=process.argv[1],out=process.argv[2];let n=0;
+const walk=d=>{let r=[];try{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())r=r.concat(walk(p));else if(p.endsWith(".md"))r.push(p)}}catch(_){}return r};
+for(const f of ["wiki","docs","skills","references"].flatMap(d=>walk(path.join(root,d)))){const L=fs.readFileSync(f,"utf8").split("\n");
+for(let i=0;i<L.length;i++){const m=/^\s*```(yaml|yml|json)\s*$/.exec(L[i]);if(!m)continue;let j=i+1;while(j<L.length&&!/^\s*```/.test(L[j]))j++;const body=L.slice(i+1,j).join("\n");const ctx=L.slice(Math.max(0,i-4),i).join(" ")+" "+body.slice(0,200);
+if(/policies\.(ya?ml|json)|policy file|\.loki\/polic/i.test(ctx)&&/^\s*(policies|autonomy|rules|actions|pre_execution|pre_deployment|scope)\s*:|"(policies|autonomy|rules|actions|pre_execution)"\s*:/m.test(body)){const d=path.join(out,"doc"+n);fs.mkdirSync(path.join(d,".loki"),{recursive:true});fs.writeFileSync(path.join(d,".loki","policies."+(m[1]==="json"?"json":"yaml")),body);fs.appendFileSync(path.join(out,"list"),d+"\t"+path.relative(root,f)+":"+(i+1)+"\n");n++}i=j}}' "$ROOT" "$T/docex"
+dn=0; dbad=""
+while IFS=$'\t' read -r d where; do
+    dn=$((dn + 1)); chk "$d" pre_deployment '{"action":"merge"}'
+    case "$OUT" in *"could not be loaded"*|*"policy file is invalid"*) dbad="$dbad $where" ;; esac
+done < "$T/docex/list"
+[ "$dn" -ge 2 ] && [ -z "$dbad" ] && ok "item 2: all $dn documented policies file examples still load with no unknown key" || bad "item 2 documented examples ($dn): refused:$dbad"
 
 # ---- 4c. review M6: a scope the engine cannot resolve never opens a scoped deny ----
 m6() { # m6 <label> <want rc> <policy json> [git setup words...]: decide merge in a fresh dir after the setup
