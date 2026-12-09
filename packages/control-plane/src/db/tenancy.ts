@@ -1,12 +1,15 @@
 // Tenancy store (lane A4): organisations, teams, users, memberships with a role, project repositories, and API tokens with scopes.
 // New file: no existing db module owns these tables (prune.ts owns run removal, migrate.ts opening the store).
-// Dark: the server reads these tables only when LOKI_TENANCY=1 (server/auth.ts tenancyOn); `loki control tenancy` and, behind the same switch,
-// `loki enterprise token|org|user|member|team` write them. A token is stored only as the sha256 of its secret: the secret is printed once by
+// Dark: the server reads these tables only when LOKI_TENANCY=1 (tenancyOn below), and only `loki control tenancy` and `loki enterprise
+// token|org|user|member|team` write them, both only with the same switch on. A token is stored only as the sha256 of its secret: the secret is printed once by
 // createToken's caller and is never stored, logged, returned by a list or written to an audit row.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
+
+/** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
+export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true"].includes((env.LOKI_TENANCY ?? "").toLowerCase());
 
 export const ROLES = ["owner", "admin", "member", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
@@ -196,7 +199,7 @@ export function saveWorkspaceOrgs(db: Db, list: { id: string; name: string; proj
 }
 
 // ---- `loki control tenancy ...` (and `loki enterprise ...` behind LOKI_TENANCY=1) ----
-export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH]   (the Control Plane reads these only when LOKI_TENANCY=1)
+export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH]   (needs LOKI_TENANCY=1, here and on the Control Plane)
 
   org create <id> [--name NAME]                 Create an organisation
   org list                                      List organisations

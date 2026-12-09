@@ -12,7 +12,7 @@ import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watc
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
 import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
 import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
-import { runTenancyCommand, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 
@@ -33,7 +33,7 @@ Commands:
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
                                  restarts (--json: one JSON object)
-  tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store (read only when
+  tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store (needs
                                  LOKI_TENANCY=1; \`loki control tenancy help\` lists the commands)
 
 The control plane URL comes from LOKI_CONTROL_URL, else http://127.0.0.1:\${LOKI_CONTROL_PORT:-${DEFAULT_PORT}}.
@@ -781,6 +781,8 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
 // `loki control tenancy ...` (lane A4): the store path is the one serve and prune use. Exit 0 ok, 1 refused (with the reason), 2 usage.
 function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
   if (args.length === 0 || ["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
+  // dark by default: without the switch nothing writes the tenancy tables (the server would not read them either)
+  if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: tenancy is off. Set LOKI_TENANCY=1 (on this command and on the Control Plane) to manage organisations, users and tokens.\n"); return 2; }
   if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
   const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
   mkdirSync(dirname(db), { recursive: true, mode: 0o700 });

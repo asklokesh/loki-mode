@@ -55,6 +55,9 @@ ent() { (cd "$T" && env HOME="$T/home" LOKI_CONTROL=0 LOKI_CONTROL_DB="$T/tenanc
 eo="$(ent bash "$ROOT/autonomy/loki" enterprise token generate old-style)"; e_rc=$?
 [ "$e_rc" = 0 ] && grep -q '"old-style"' "$T/home/.loki/dashboard/tokens.json" 2>/dev/null && grep -qE '^  loki_' <<< "$eo" && [ ! -e "$T/tenancy/cli.db" ] \
     && ok "switch off: loki enterprise token generate keeps writing ~/.loki/dashboard/tokens.json and touches no store" || bad "switch off: rc $e_rc, $(head -c 300 <<< "$eo")"
+ct="$(ent env -u LOKI_TENANCY bun "$ROOT/loki-ts/src/cli.ts" control tenancy org create sneaky)"; ct_rc=$?
+[ "$ct_rc" = 2 ] && grep -q 'LOKI_TENANCY=1' <<< "$ct" && [ ! -e "$T/tenancy/cli.db" ] \
+    && ok "switch off: loki control tenancy refuses (exit 2, names LOKI_TENANCY) and writes no store" || bad "switch off: loki control tenancy rc $ct_rc: $(head -c 300 <<< "$ct")"
 rm -f "$T/home/.loki/dashboard/tokens.json"
 L() { ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise "$@"; }
 s1="$(L org create acme --name Acme)"; s2="$(L org repos acme --add acme/api)"; s3="$(L user create alice)"; s4="$(L member add acme alice --role member)"

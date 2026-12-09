@@ -5,7 +5,8 @@ import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { apiTokens, localRepos, runs } from "../db/schema.ts";
-import { orgRepos, resolveToken, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
+import { orgRepos, resolveToken, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
+export { tenancyOn };
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
@@ -63,8 +64,6 @@ export function tokenGuard(token: string): MiddlewareHandler {
 
 // ---- Tenancy (lane A4). Dark: createApp installs tenancyGuard in place of tokenGuard only when LOKI_TENANCY=1. ----
 
-/** The switch that turns tenancy on. Off (unset): every request is answered exactly as before tenancy existed. */
-export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true"].includes((env.LOKI_TENANCY ?? "").toLowerCase());
 
 /** Stderr warning when tenancy is on but no LOKI_CONTROL_TOKEN is set, else null: a request with no token is then the owner, as before. */
 export function tenancyWarning(env: Record<string, string | undefined>): string | null {

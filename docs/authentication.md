@@ -37,8 +37,8 @@ loki enterprise token list [--org acme] [--all] [--json]
 loki enterprise token revoke alice-laptop --org acme
 ```
 
-`loki enterprise ...` with `LOKI_TENANCY=1` is the same as `loki control tenancy ...` (which works with or without the switch, and with
-`LOKI_CONTROL=0`, because it only edits the store file). `loki control tenancy help` lists every command, including teams and
+`loki enterprise ...` with `LOKI_TENANCY=1` is the same as `loki control tenancy ...`. Both refuse (exit 2) when `LOKI_TENANCY` is not
+set, so nothing writes the tenancy tables while the switch is off; both work with `LOKI_CONTROL=0`, because they only edit the store file. `loki control tenancy help` lists every command, including teams and
 `member remove`. Without `LOKI_TENANCY=1`, `loki enterprise token` keeps its old behaviour: it writes `~/.loki/dashboard/tokens.json`, which
 nothing reads.
 

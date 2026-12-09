@@ -181,7 +181,8 @@ export const prState = sqliteTable("pr_state", {
   checkedAt: text("checked_at").notNull(),
 });
 
-// ---- Tenancy (lane A4, migration 0010). Read only when LOKI_TENANCY=1; with it off nothing reads or writes these tables. ----
+// ---- Tenancy (lane A4, migration 0010). With LOKI_TENANCY unset the server never reads these tables and the commands that write them
+// (`loki control tenancy`, `loki enterprise org|user|member|team|token`) refuse, so nothing writes them either. ----
 // Organisations, teams, users, memberships with a role, projects and their repositories, and API tokens. A token is stored only as the sha256 of its
 // secret; the secret is shown once at creation and never stored, logged or returned again.
 export const orgs = sqliteTable("orgs", {
