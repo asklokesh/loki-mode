@@ -114,7 +114,7 @@ export interface AuditRun { runId: string; runDir: string; commit: string; verdi
 export function auditVerifyScript(expected: number, rangeCommits: readonly string[], covered: number, receiptShas: readonly string[], attest = false): string {
   if (rangeCommits.some((c) => !/^[0-9a-f]{40,64}$/.test(c))) throw new Error("range commit list holds a non-hex entry");
   if (receiptShas.some((c) => !/^[0-9a-f]{64}$/.test(c))) throw new Error("receipt hash list holds a non-hex entry");
-  return AUDIT_VERIFY_TEMPLATE.replace("__SHAS__", () => `\n${[...receiptShas].sort().join("\n")}\n`).replace("__NSHAS__", () => String(receiptShas.length)).replace("__EXPECTED__", () => String(expected)).replace("__COVERED__", () => String(covered)).replace("__RANGE__", () => `\n${rangeCommits.join("\n")}\n`).replace("__ATTEST__", () => (attest ? `\n  [ -f "$d/attestation.dsse.json" ] || bad "$run_id: attestation.dsse.json missing (the archive was built with --attest)"` : ""));
+  return AUDIT_VERIFY_TEMPLATE.replace("__SHAS__", () => `\n${[...receiptShas].sort().join("\n")}\n`).replace("__NSHAS__", () => String(receiptShas.length)).replace("__EXPECTED__", () => String(expected)).replace("__COVERED__", () => String(covered)).replace("__RANGE__", () => `\n${rangeCommits.join("\n")}\n`).replace("__ATTEST__", () => (attest ? `\n  [ -f "$d/attestation.dsse.json" ] || bad "$run_id: attestation.dsse.json missing (the archive was built with --attest)"\n  [ -f "$d/${ATTEST_AI_BOM}" ] || bad "$run_id: ${ATTEST_AI_BOM} missing (the archive was built with --attest; no signed log records that a run produced none, so it cannot be told apart from one removed)"` : ""));
 }
 
 const AUDIT_VERIFY_TEMPLATE = String.raw`#!/bin/sh

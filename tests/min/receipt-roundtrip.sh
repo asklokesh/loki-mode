@@ -81,6 +81,8 @@
 #   M2a verifyAttestation: drop the generator.version shape test; C1-24 soc2-compliant reads VERIFIED.
 #   M2b verifyAttestation: drop the seal-bound loki_version equality; C1-24 9.9.9 on a seal-bound bundle reads VERIFIED.
 #   M2c buildAttestation: drop the version test; C1-24 unknown version builds.
+#   M3a verifyAttestation: say only "no AI-BOM" again; C1-25 wording and C1-13 fail.
+#   M3b receipt_bundle.ts auditVerifyScript: drop the AI-BOM file test; C1-25 archive without an AI-BOM reads RESULT: OK.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -745,7 +747,7 @@ r="$(summ "$(RD plain)/attestation.dsse.json")"
 case "$r" in *"; absent: no review, 0 policy decisions, 0 approvals; 0 change event(s) after its signed prefix listed, not counted; 0 more since the bundle was written, not counted"*) ok "C1-13 a run with no review, decision or approval: the summary says each is absent" ;; *) bad "C1-13 plain summary: $r" ;; esac
 c1copy s5; rm -f "$(RD s5)/ai-bom.cdx.json"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s5)/attestation.dsse.json" "$C1/k.pem" nobom)
 r="$(summ "$(RD s5)/attestation.dsse.json")"
-case "$r" in *"; absent: no AI-BOM;"*) ok "C1-13 the AI-BOM deleted and the bundle re-signed without it: verifies, and the summary says no AI-BOM" ;; *) bad "C1-13 no-AI-BOM summary: $r" ;; esac
+case "$r" in *"; absent: no AI-BOM (cannot be told apart from one removed after sealing);"*) ok "C1-13 the AI-BOM deleted and the bundle re-signed without it: verifies, and the summary says no AI-BOM" ;; *) bad "C1-13 no-AI-BOM summary: $r" ;; esac
 r="$(summ "$(RD late)/attestation.dsse.json")"
 case "$r" in *"; 1 change event(s) after its signed prefix listed, not counted; 0 more since the bundle was written, not counted"*) ok "C1-13 an event after the signed prefix: the summary counts it as listed, not counted" ;; *) bad "C1-13 late summary: $r" ;; esac
 r="$(summ "$A")"; case "$r" in *"; absent: nothing;"*) ok "C1-13 nothing absent is said too" ;; *) bad "C1-13 full summary: $r" ;; esac
@@ -862,5 +864,19 @@ r="$(summ "$C1/m2c/attestation.dsse.json")"
 case "$r" in "evidence bundle: VERIFIED (kid "*", made by Loki 9.9.9); "*) ok "C1-24 a bundle made after the fact by another Loki verifies and says which Loki made it" ;; *) bad "C1-24 after-the-fact made-by: $r" ;; esac
 r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"), b = d.buildAttestation(process.argv[1], "seal", "unknown"); console.log(b.ok ? "built" : b.error)' "$(RD plain)" 2>&1)"
 case "$r" in *"not a plain version"*) ok "C1-24 a Loki whose version is unknown writes no bundle (one that could never verify), and says why" ;; *) bad "C1-24 unknown version build: $r" ;; esac
+
+# C1-25 (re-review M3, lead ruling: a named limit, loud): nothing in the signed log records that an AI-BOM was written (seal.ts takes events_sha256
+# before the sealed hook writes it, and no event names it), so a bundle without one says it cannot be told apart from one removed after sealing,
+# and an --audit --attest archive's verify.sh fails on a run with no AI-BOM.
+r="$(summ "$(RD s5)/attestation.dsse.json")"
+case "$r" in *"; absent: no AI-BOM (cannot be told apart from one removed after sealing);"*) ok "C1-25 a bundle with no AI-BOM: VERIFIED, and the line says a removed AI-BOM looks the same" ;; *) bad "C1-25 no-AI-BOM wording: $r" ;; esac
+c1arch() { # c1arch <name> <run> : an --attest audit archive of one C1 run, verify.sh from auditVerifyScript; prints verify.sh's rc and FAIL/RESULT lines
+    local a="$C1/$1" d; rm -rf "${a:?}"; d="$a/receipts/c1-run"; mkdir -p "$d"; cp "$(RD "$2")"/* "$d/"; cp "$C1/k.jwk" "$d/pubkey.jwk"
+    (cd "$ROOT/loki-ts" && bun -e 'const b = await import("./src/util/receipt_bundle.ts"); const r = JSON.parse(await Bun.file(process.argv[1] + "/receipts/c1-run/receipt.json").text()); await Bun.write(process.argv[1] + "/index.csv", `run_id,commit,verdict,date\nc1-run,${r.head_sha},${r.verdict},2026-10-17\n`); await Bun.write(process.argv[1] + "/verify.sh", b.auditVerifyScript(1, [r.head_sha], 1, [r.receipt_sha256], true));' "$a") || bad "C1-25 fixture: archive $1 not written"
+    local out rc; out="$(cd "$a" && LOKI_AUDIT_VERIFIER="bash $ROOT/bin/loki verify" sh verify.sh 2>&1)"; rc=$?
+    printf '%s|%s\n' "$rc" "$(grep -E '^(FAIL|RESULT)' <<< "$out" | tr '\n' '|')"
+}
+r="$(c1arch arch-on on)"; case "$r" in "0|RESULT: OK|") ok "C1-25 an --attest archive of a run with its AI-BOM: verify.sh RESULT: OK" ;; *) bad "C1-25 archive with AI-BOM gave: $r" ;; esac
+r="$(c1arch arch-nobom s5)"; case "$r" in "1|FAIL c1-run: ai-bom.cdx.json missing (the archive was built with --attest; no signed log records that a run produced none, so it cannot be told apart from one removed)|RESULT: FAILED (tamper or inconsistency)|") ok "C1-25 an --attest archive whose run has no AI-BOM (deleted and the bundle re-signed without it): verify.sh FAILED rc 1, named" ;; *) bad "C1-25 archive without AI-BOM gave: $r" ;; esac
 
 finish
