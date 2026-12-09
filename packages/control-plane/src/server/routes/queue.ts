@@ -14,6 +14,7 @@ import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
+import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -202,6 +203,8 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
   let out: QueueResult = { status: 200, body: { item: null, reason: "empty" } };
   sqlite.transaction(() => {
     sweepExpired(sqlite, now);
+    // B2: top every running campaign up to its concurrency before the pick (a savepoint of its own; a failure changes nothing here)
+    campaignTick(sqlite, now, null, lim);
     const active = (sqlite.query("select count(*) n from queue_items where state = 'leased'").get() as { n: number }).n;
     if (active >= lim.maxActive) { out = { status: 200, body: { item: null, reason: "limit_total", active, max_active: lim.maxActive } }; return; }
     const full = (sqlite.query("select repo from queue_items where state = 'leased' and repo is not null group by repo having count(*) >= ?").all(lim.maxActivePerRepo) as { repo: string }[]).map((r) => r.repo);
@@ -268,6 +271,8 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
     sqlite.query(`update queue_items set state = ?, lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, result = ?, last_error = coalesce(?, last_error) where id = ?`)
       .run(how === "complete" ? "done" : "failed", now, now, resultText, err, id);
     record(sqlite, now, how, id, how === "complete" ? "done" : "failed", { owner: r.lease_owner, ...(err ? { error: err } : {}) });
+    // B2: a campaign's item records its end and its campaign is topped up (a savepoint of its own; a failure changes nothing here)
+    campaignTick(sqlite, now, id);
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
   return out;
@@ -308,6 +313,7 @@ export function cancel(sqlite: Database, id: string, o: { now?: Date } = {}): Qu
     if (r.state !== "queued" && r.state !== "leased") { out = { status: 409, body: { error: `item is already ${r.state}`, code: "item_finished", state: r.state } }; return; }
     sqlite.query("update queue_items set state = 'cancelled', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ? where id = ?").run(now, now, id);
     record(sqlite, now, "cancel", id, "cancelled", { was: r.state, owner: r.lease_owner });
+    campaignTick(sqlite, now, id);
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
   return out;
@@ -339,18 +345,18 @@ export function queueStats(sqlite: Database, lim: QueueLimits = queueLimits()): 
 }
 
 const MAX_BODY = 64_000;
-/** Mounted only when the server was started with LOKI_QUEUE=control (ctx.queue). A store whose queue table cannot be read answers 503 with one
- *  stderr line; the rest of the server is untouched (rule 2). */
-export function mount(ctx: RouteCtx): void {
-  if (!ctx.queue || !ctx.sqlite) return;
+type GuardC = { req: { text: () => Promise<string>; header: (n: string) => string | undefined; method: string } };
+/** The guard /v1/queue is mounted behind, for the queue and for B2's /v1/campaigns (routes/campaigns.ts): null when the routes must not be mounted
+ *  (the switch is off, no store, or a non-loopback bind without the owner token, which prints one stderr line naming `what`). */
+export function queueGuard(ctx: RouteCtx, what: string) {
+  if (!ctx.queue || !ctx.sqlite) return null;
   // Mounted as /v1/start is (review M1): on a loopback bind only loopback requests (the socket peer and the Host) from a loopback page or a
   // non-browser client, and a JSON body on every POST, so no web page open on this machine can queue work. On any other bind only with the owner
   // token (the bearer guard enforces it) and never from a browser (an Origin header is refused); with no token the queue is not mounted at all.
   const loopback = ctx.act === ctx.app;
-  if (!loopback && !ctx.token) { process.stderr.write("loki-control: the work queue is not mounted: a non-loopback bind needs LOKI_CONTROL_TOKEN\n"); return; }
-  const sqlite = ctx.sqlite, app = loopback ? ctx.act : ctx.app;
-  type C = { req: { text: () => Promise<string>; header: (n: string) => string | undefined; method: string } };
-  const refusal = (c: C): string | null => {
+  if (!loopback && !ctx.token) { process.stderr.write(`loki-control: the ${what} ${what === "work queue" ? "is" : "routes are"} not mounted: a non-loopback bind needs LOKI_CONTROL_TOKEN\n`); return null; }
+  const app = loopback ? ctx.act : ctx.app;
+  const refusal = (c: GuardC): string | null => {
     if (loopback && (!ctx.peerIsLoopback(c as never) || !isLoopbackHost(c.req.header("host")))) return "loopback requests only";
     const origin = c.req.header("origin");
     if (loopback ? !originOk(origin) : origin !== undefined) return "origin not allowed";
@@ -358,7 +364,7 @@ export function mount(ctx: RouteCtx): void {
     return null;
   };
   let warned = false;
-  const guard = async (c: C, f: (body: Record<string, unknown>) => QueueResult): Promise<QueueResult> => {
+  const guard = async (c: GuardC, f: (body: Record<string, unknown>) => QueueResult): Promise<QueueResult> => {
     const no = refusal(c);
     if (no) return { status: 403, body: { error: no, code: "refused" } };
     let body: Record<string, unknown> = {};
@@ -371,11 +377,20 @@ export function mount(ctx: RouteCtx): void {
     }
     try { return f(body); } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (!warned) { warned = true; process.stderr.write(`loki-control: work queue unavailable: ${msg}\n`); }
-      return { status: 503, body: { error: `work queue unavailable: ${clip(msg, 200)}`, code: "queue_unavailable" } };
+      if (!warned) { warned = true; process.stderr.write(`loki-control: ${what} unavailable: ${msg}\n`); }
+      return { status: 503, body: { error: `${what} unavailable: ${clip(msg, 200)}`, code: `${what === "work queue" ? "queue" : what}_unavailable` } };
     }
   };
   const send = (c: { json: (b: unknown, s: number) => Response }, r: QueueResult) => c.json(r.body, r.status);
+  return { app, guard, send };
+}
+
+/** Mounted only when the server was started with LOKI_QUEUE=control (ctx.queue). A store whose queue table cannot be read answers 503 with one
+ *  stderr line; the rest of the server is untouched (rule 2). */
+export function mount(ctx: RouteCtx): void {
+  const g = queueGuard(ctx, "work queue");
+  if (!g) return;
+  const { app, guard, send } = g, sqlite = ctx.sqlite!;
   app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => enqueue(sqlite, b))));
   app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {

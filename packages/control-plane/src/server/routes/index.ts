@@ -26,6 +26,7 @@ import { mount as mergeRisk } from "./merge_risk.ts";
 import { mount as notify } from "./notify.ts";
 import { mount as providers } from "./providers.ts";
 import { mount as queue } from "./queue.ts";
+import { mount as campaigns } from "./campaigns.ts";
 import { mount as start } from "./start.ts";
 import { mount as service } from "./service.ts";
 import { mount as stats } from "./stats.ts";
@@ -69,7 +70,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue, campaigns];
 
 export function registerRoutes(ctx: RouteCtx): void {
   mountRepos(ctx.act, ctx.db, ctx.peerIsLoopback, ctx.repoDir, ctx.ghImpl);

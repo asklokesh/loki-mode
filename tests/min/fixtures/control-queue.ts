@@ -761,6 +761,241 @@ await leg("C8 run with the switch on drains this repository's items through the 
   a.close();
 });
 
+// ---------- B2 campaigns (routes/campaigns.ts, migration 0012) ----------
+const K = await import(join(CP, "server/routes/campaigns.ts"));
+const KLIM = { maxActive: 50, maxActivePerRepo: 50, maxOpen: 100_000, retentionDays: 30 };
+const refsOf = (n: number, repo = "acme/api") => Array.from({ length: n }, (_, i) => `${repo}#${i + 1}`);
+/** A sealed campaign of refs in batches of 200, as the CLI sends it. */
+const camp = (db: unknown, name: string, refs: string[], o: Record<string, unknown> = {}) => {
+  const c = K.createCampaign(db, { name, spec_sha256: K.specSha256(refs), items_expected: refs.length, ...o }, { now: at(0) });
+  if (c.status !== 201 && c.status !== 200) throw new Error(`create ${c.status} ${JSON.stringify(c.body)}`);
+  const id = c.body.campaign.id as string;
+  for (let i = 0; i < refs.length; i += 200) { const r = K.addItems(db, id, { items: refs.slice(i, i + 200).map((ref, k) => ({ seq: i + k, ref })) }); if (r.status !== 200) throw new Error(`items ${r.status} ${JSON.stringify(r.body)}`); }
+  eq(K.sealCampaign(db, id).status, 200, "seal");
+  return id;
+};
+type DB = { query: (s: string) => { all: (...a: unknown[]) => unknown[]; get: (...a: unknown[]) => unknown } };
+const ci = (db: DB, id: string) => db.query("select seq, ref, state, queue_item_id, runs, last_error from campaign_items where campaign_id = ? order by seq").all(id) as { seq: number; ref: string; state: string; queue_item_id: string | null; runs: number; last_error: string | null }[];
+const openOf = (db: DB, id: string) => (db.query("select count(*) n from campaign_items ci join queue_items q on q.id = ci.queue_item_id where ci.campaign_id = ? and q.state in ('queued', 'leased')").get(id) as { n: number }).n;
+/** Lease and finish every item the queue hands out until nothing is left; returns the refs run, in order. fail(ref) true fails that one. */
+const drain = (db: unknown, o: { fail?: (ref: string) => boolean; maxOpen?: { id: string; cap: number }; t0?: number } = {}) => {
+  const ran: string[] = []; let s = o.t0 ?? 10;
+  for (let k = 0; k < 20_000; k++) {
+    const l = Q.lease(db, { owner: "w" }, { now: at(s++), limits: KLIM });
+    if (!l.body.item) break;
+    if (o.maxOpen) ok(openOf(db as DB, o.maxOpen.id) <= o.maxOpen.cap, `more than ${o.maxOpen.cap} open`);
+    ran.push(l.body.item.ref);
+    Q.finish(db, l.body.item.id, o.fail?.(l.body.item.ref) ? "fail" : "complete", { lease_token: l.body.lease_token, error: "tests red" }, { now: at(s++) });
+  }
+  return ran;
+};
+await leg("K1 create, seal, start: a sealed campaign starts and the pump queues its first items up to the concurrency, each with key camp:<id>:<seq>:0 and the issue's change id", () => {
+  const db = store(), id = camp(db, "deps-bump", refsOf(5), { concurrency: 2, pr: false });
+  const s = K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  eq([s.status, s.body.changed, s.body.campaign.state], [200, true, "running"], "start");
+  const rows = ci(db as DB, id);
+  eq(rows.map((r) => r.state), ["queued", "queued", "pending", "pending", "pending"], "two queued");
+  const qi = db.query("select ref, dedupe_key, change_id, request from queue_items order by rowid").all() as { ref: string; dedupe_key: string; change_id: string; request: string }[];
+  eq(qi.map((q) => [q.ref, q.dedupe_key]), [["acme/api#1", `camp:${id}:0:0`], ["acme/api#2", `camp:${id}:1:0`]], "queue items");
+  eq(JSON.parse(qi[0]!.request), { pr: false, campaign: id }, "request carries pr and the campaign id");
+  eq((db.query("select change_id from campaign_items where seq = 0").get() as { change_id: string }).change_id, qi[0]!.change_id, "change id copied");
+  eq(db.query("select kind from actions where kind like 'campaign.%' order by id").all().map((r) => (r as { kind: string }).kind), ["campaign.create", "campaign.seal", "campaign.start"], "campaign actions rows");
+});
+await leg("K2 idempotent create (kill-half-way at the store): a replayed create answers with the campaign, a replayed batch adds nothing, a cut create cannot start; conflicts and duplicates are 409 and say which", () => {
+  const db = store(), refs = refsOf(450);
+  const c1 = K.createCampaign(db, { name: "big", spec_sha256: K.specSha256(refs), items_expected: 450 }), id = c1.body.campaign.id;
+  K.addItems(db, id, { items: refs.slice(0, 200).map((ref, k) => ({ seq: k, ref })) });
+  eq(K.sealCampaign(db, id).body.code, "items_missing", "half stored: no seal");
+  eq(K.transition(db, id, "start").body.code, "not_sealed", "half stored: no start");
+  const c2 = K.createCampaign(db, { name: "big", spec_sha256: K.specSha256(refs), items_expected: 450 });
+  eq([c2.status, c2.body.existing, c2.body.campaign.id], [200, true, id], "replayed create");
+  for (let i = 0; i < 450; i += 200) K.addItems(db, id, { items: refs.slice(i, i + 200).map((ref, k) => ({ seq: i + k, ref })) });
+  eq(K.sealCampaign(db, id).status, 200, "sealed after the replay");
+  eq((db.query("select count(*) n from campaign_items where campaign_id = ?").get(id) as { n: number }).n, 450, "450 items, none doubled");
+  eq(K.createCampaign(db, { name: "big", spec_sha256: K.specSha256(refsOf(3)), items_expected: 3 }).body.code, "name_taken", "same name, other items");
+  const d = K.createCampaign(db, { name: "dup", spec_sha256: K.specSha256(["acme/a#1", "acme/a#1"]), items_expected: 2 }).body.campaign.id;
+  const dup = K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#1" }, { seq: 1, ref: "acme/a#1" }] });
+  eq([dup.status, dup.body.code, dup.body.error], [409, "duplicate_item", "acme/a#1 is listed twice (items 0 and 1)"], "duplicate");
+  eq((db.query("select count(*) n from campaign_items where campaign_id = ?").get(d) as { n: number }).n, 0, "the whole batch or nothing");
+  K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#1" }] });
+  eq(K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#2" }] }).body.code, "item_conflict", "another ref at a stored seq");
+  eq(K.transition(db, id, "start").body.changed, true, "start"); eq(K.transition(db, id, "start").body.changed, false, "a second start changes nothing");
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api#1" }] }).body.code, "campaign_sealed", "sealed items cannot change");
+});
+await leg("K3 item validation as the queue's: only owner/repo#N issues; flags, paths, text, bare #N, #0 and a secret-looking ref are refused (400 bad_ref) and nothing is stored", () => {
+  const db = store(), tok = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB";
+  for (const ref of ["--dangerously-skip-permissions", "./prd.md", "/etc/passwd", "fix the login bug", "#3", "acme/api#0", "acme/..#3", "acme/api#3 --pr", `acme/${tok}#1`, "ACME/Api#3"]) {
+    const id = K.createCampaign(db, { name: `v${Math.random().toString(36).slice(2, 8)}`, spec_sha256: K.specSha256([ref]), items_expected: 1 }).body.campaign.id;
+    eq(K.addItems(db, id, { items: [{ seq: 0, ref }] }).body.code, "bad_ref", JSON.stringify(ref));
+  }
+  eq((db.query("select count(*) n from campaign_items").get() as { n: number }).n, 0, "nothing stored");
+  eq(K.campaignRef("ACME/Api.git#3"), { ref: "acme/api#3", repo: "acme/api" }, "canonical form");
+  eq(K.createCampaign(db, { name: "-x", spec_sha256: "0".repeat(64), items_expected: 1 }).status, 400, "name");
+  eq(K.createCampaign(db, { name: "x", spec_sha256: "0".repeat(64), items_expected: 5001 }).status, 400, "5000 item cap");
+  eq(K.createCampaign(db, { name: "x", spec_sha256: "0".repeat(64), items_expected: 1, concurrency: 101 }).status, 400, "concurrency cap");
+});
+await leg("K4 workers alone drive it: leases and finishes run every item exactly once with never more than the concurrency open, then the campaign is done", () => {
+  const db = store(), id = camp(db, "all", refsOf(23), { concurrency: 3 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const ran = drain(db, { maxOpen: { id, cap: 3 } });
+  eq([...ran].sort(), [...refsOf(23)].sort(), "each once");
+  eq((K.campaignStatus(db, id).body.campaign as { state: string }).state, "done", "done");
+  eq(ci(db as DB, id).every((r) => r.state === "done" && r.runs === 1), true, "all done, one run each");
+});
+await leg("K5 pause lets running items finish and leases nothing new; resume continues with a new key generation and runs nothing twice", () => {
+  const db = store(), id = camp(db, "p", refsOf(6), { concurrency: 2 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const l = Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM });
+  eq(K.transition(db, id, "pause", {}, { now: at(3) }).body.campaign.state, "paused", "paused");
+  eq(ci(db as DB, id).map((r) => r.state), ["queued", "pending", "pending", "pending", "pending", "pending"], "the queued one is back to pending, the running one stays");
+  eq(K.campaignStatus(db, id).body.counts.cancelled, 0, "status never shows a paused item as cancelled");
+  eq(Q.lease(db, { owner: "w2" }, { now: at(4), limits: KLIM }).body.item, null, "nothing new is leased while paused");
+  Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(5) });
+  eq(ci(db as DB, id)[0]!.state, "done", "the running item finished and was recorded");
+  eq(K.transition(db, id, "resume", {}, { now: at(6), limits: KLIM }).body.campaign.generation, 1, "generation 1");
+  ok((db.query("select dedupe_key from queue_items where state = 'queued'").all() as { dedupe_key: string }[]).every((q) => q.dedupe_key.endsWith(":1")), "new keys");
+  const ran = drain(db, { t0: 20 });
+  eq([l.body.item.ref, ...ran].sort(), [...refsOf(6)].sort(), "every issue ran once");
+  eq(K.campaignStatus(db, id).body.campaign.state, "done", "done");
+});
+await leg("K6 stop cancels queued and pending items, lets a running one finish and status names it; stop with cancel_running also stops the running one (its heartbeat is 409)", () => {
+  const db = store(), id = camp(db, "s", refsOf(5), { concurrency: 2 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const l = Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM });
+  eq(K.transition(db, id, "stop", {}, { now: at(3) }).body.campaign.state, "stopped", "stopped");
+  const st = K.campaignStatus(db, id).body;
+  eq([st.counts.cancelled, st.counts.queued, st.running.length, st.running[0].ref], [4, 1, 1, l.body.item.ref], "four cancelled, one still running");
+  eq(Q.lease(db, { owner: "w" }, { now: at(4), limits: KLIM }).body.item, null, "nothing left to lease");
+  Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(5) });
+  eq(K.campaignStatus(db, id).body.counts.done, 1, "the running one finished and counts");
+  const db2 = store(), id2 = camp(db2, "s2", refsOf(3), { concurrency: 2 });
+  K.transition(db2, id2, "start", {}, { now: at(1), limits: KLIM });
+  const l2 = Q.lease(db2, { owner: "w" }, { now: at(2), limits: KLIM });
+  K.transition(db2, id2, "stop", { cancel_running: true }, { now: at(3) });
+  eq(Q.heartbeat(db2, l2.body.item.id, { lease_token: l2.body.lease_token }, { now: at(4) }).body.code, "lease_lost", "the worker learns at its heartbeat");
+  eq(K.campaignStatus(db2, id2).body.counts.cancelled, 3, "all three cancelled");
+});
+await leg("K7 stop conditions: stop_after_failures 2 stops the campaign at the second failure and cancels what was left; max_runs 3 starts three items and stops", () => {
+  const db = store(), id = camp(db, "f", refsOf(10), { concurrency: 1, stop_after_failures: 2 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const ran = drain(db, { fail: (r) => r === "acme/api#2" || r === "acme/api#4" });
+  eq(ran, refsOf(4), "four ran");
+  const st = K.campaignStatus(db, id).body;
+  eq([st.campaign.state, st.campaign.stop_reason, st.counts.failed, st.counts.cancelled], ["stopped", "stopped after 2 failed items (stop_after_failures 2)", 2, 6], "stopped");
+  eq(st.failed.items.map((f: { ref: string; why: string }) => `${f.ref}: ${f.why}`), ["acme/api#2: tests red", "acme/api#4: tests red"], "why, one line each");
+  const db2 = store(), id2 = camp(db2, "m", refsOf(10), { concurrency: 2, max_runs: 3 });
+  K.transition(db2, id2, "start", {}, { now: at(1), limits: KLIM });
+  eq(drain(db2).length, 3, "three ran");
+  const s2 = K.campaignStatus(db2, id2).body.campaign;
+  eq([s2.state, s2.stop_reason], ["stopped", "run cap reached (3 of max_runs 3 started)"], "run cap");
+});
+await leg("K8 an issue already open in the queue outside the campaign is skipped (named, never linked) and a stop never cancels it; a queue row gone by retention reads failed, never pending", () => {
+  const db = store();
+  const outside = add(db, "acme/api#2");
+  const id = camp(db, "x", refsOf(3), { concurrency: 3 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const r = ci(db as DB, id);
+  eq([r[1]!.state, r[1]!.queue_item_id], ["skipped", null], "skipped");
+  ok(r[1]!.last_error!.includes(outside.body.item.id), r[1]!.last_error!);
+  K.transition(db, id, "stop", {}, { now: at(2) });
+  eq((db.query("select state from queue_items where id = ?").get(outside.body.item.id) as { state: string }).state, "queued", "the outside item is untouched");
+  const db2 = store(), id2 = camp(db2, "g", refsOf(2), { concurrency: 2 });
+  K.transition(db2, id2, "start", {}, { now: at(1), limits: KLIM });
+  db2.exec("delete from queue_items where ref = 'acme/api#1'");
+  K.campaignTick(db2, at(2).toISOString(), null, KLIM);
+  eq(ci(db2 as DB, id2)[0]!.state, "failed", "gone reads failed");
+  ok(ci(db2 as DB, id2)[0]!.last_error!.includes("no longer in the store"), "says why");
+});
+const change = (db: DB & { exec: (s: string) => void }, ref: string, o: { cost?: number | null; verdict?: string; pr?: string | null; tampered?: number }) => {
+  const { changeIdFor } = { changeIdFor: (db.query("select change_id from queue_items where ref = ?").get(ref) as { change_id: string }).change_id } as never as { changeIdFor: string };
+  (db as unknown as { query: (s: string) => { run: (...a: unknown[]) => void } }).query(`insert into changes (change_id, request_ref, repo, status, pr_url, verdict, run_count, tampered, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, decision_count, approval_count)
+    values (?, ?, 'acme/api', 'completed', ?, ?, 1, ?, ?, ?, 1, 1, 100, 10, 0, 0, 0, 0)`).run(changeIdFor, ref, o.pr ?? null, o.verdict ?? "VERIFIED", o.tampered ?? 0, o.cost === undefined ? 1 : o.cost, o.cost === null ? 0.4 : 0);
+};
+await leg("K9 roll-up from the Changes: verdicts, PRs, tampered, waiting on a person (BLOCKED, SPEC_CONFLICT); the cost is a total only when every finished item has a known cost, else null with the known part", () => {
+  const db = store(), id = camp(db, "r", refsOf(4), { concurrency: 4 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  drain(db, { fail: (r) => r === "acme/api#3" });
+  const D = db as never as DB & { exec: (s: string) => void };
+  const before = K.campaignStatus(db, id).body.changes;
+  eq([before.cost_usd, before.cost_unknown_items, before.verdicts["unknown (no Change recorded yet)"]], [null, 4, 4], "no Change yet: cost and verdict unknown");
+  change(D, "acme/api#1", { cost: 1.5, pr: "https://github.com/acme/api/pull/9" });
+  change(D, "acme/api#2", { cost: 2, verdict: "BLOCKED" });
+  change(D, "acme/api#3", { cost: null, verdict: "FAILED" });
+  change(D, "acme/api#4", { cost: 0.5, tampered: 1 });
+  const s = K.campaignStatus(db, id).body;
+  eq([s.changes.cost_usd, s.changes.known_usd, s.changes.cost_unknown_items, s.changes.partial_usd], [null, 4, 1, 0.4], "one unpriced: no total");
+  eq([s.changes.verdicts.VERIFIED, s.changes.verdicts.BLOCKED, s.changes.verdicts.FAILED, s.changes.verdicts.TAMPERED, s.changes.pull_requests, s.changes.tampered], [1, 1, 1, 1, 1, 1], "verdicts");
+  eq([s.waiting_on_person.total, (s.waiting_on_person.items as { ref: string }[])[0]!.ref], [1, "acme/api#2"], "waiting on a person");
+  D.exec("update changes set cost_usd = 3 where request_ref = 'acme/api#3'");
+  eq(K.campaignStatus(db, id).body.changes.cost_usd, 7, "all known: the total");
+  const p = K.campaignItems(db, id, { limit: 2 }).body;
+  eq([p.items.length, p.total, p.next_cursor, p.items[0].pr_url], [2, 4, "2", "https://github.com/acme/api/pull/9"], "items page with the PR link");
+});
+await leg("K10 cost at 5000 items: create and seal, the pump inside a lease, status and an items page, each from bounded or indexed queries", () => {
+  const db = store(), refs = refsOf(5000, "acme/big");
+  let t = performance.now(); const id = camp(db, "huge", refs, { concurrency: 50 }); const createMs = performance.now() - t;
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  for (let i = 0; i < 4000; i++) db.query("update campaign_items set state = 'done', finished_at = ? where campaign_id = ? and seq = ?").run(at(2).toISOString(), id, 100 + i);
+  t = performance.now(); const l = Q.lease(db, { owner: "w" }, { now: at(3), limits: KLIM }); const leaseMs = performance.now() - t;
+  ok(!!l.body.item, "leased");
+  t = performance.now(); Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(4) }); const finMs = performance.now() - t;
+  t = performance.now(); const st = K.campaignStatus(db, id); const stMs = performance.now() - t;
+  t = performance.now(); const pg = K.campaignItems(db, id, { cursor: "4800", limit: 200 }); const pgMs = performance.now() - t;
+  eq([st.body.total, pg.body.items.length], [5000, 200], "sizes");
+  const plan = (sql: string) => JSON.stringify(db.query(`explain query plan ${sql}`).all());
+  ok(/campaign_items_state/.test(plan("select * from campaign_items where campaign_id = 'x' and state = 'pending' order by seq limit 50")), "pending pick uses campaign_items_state");
+  ok(/campaign_items_queue/.test(plan("select campaign_id from campaign_items where queue_item_id = 'q' limit 1")), "finish hook uses campaign_items_queue");
+  ok(leaseMs < 500 && finMs < 500 && stMs < 1000 && pgMs < 500, `too slow: lease ${leaseMs.toFixed(1)} finish ${finMs.toFixed(1)} status ${stMs.toFixed(1)} page ${pgMs.toFixed(1)}`);
+  out.push(`COST campaign of 5000 items: create and seal in 25 batches ${createMs.toFixed(0)} ms, lease with the pump ${leaseMs.toFixed(1)} ms, finish with the pump ${finMs.toFixed(1)} ms, status ${stMs.toFixed(1)} ms, items page ${pgMs.toFixed(1)} ms`);
+});
+await leg("K11 rule 2: with campaigns and campaign_items dropped, enqueue, lease, finish and cancel work as before, with one stderr line", () => {
+  const db = store(); db.exec("drop table campaign_items; drop table campaigns");
+  captured.length = 0;
+  add(db, "acme/api#1"); add(db, "acme/api#2");
+  const l = Q.lease(db, { owner: "w" }, { limits: LIM });
+  eq(Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }).body.item.state, "done", "finish");
+  const l2 = Q.lease(db, { owner: "w" }, { limits: LIM });
+  eq(Q.cancel(db, l2.body.item.id).body.item.state, "cancelled", "cancel");
+  ok(captured.filter((x) => x.includes("campaigns unavailable")).length <= 1, `stderr: ${captured.join("")}`);
+});
+const KROUTES: [string, string][] = [["GET", "/v1/campaigns"], ["POST", "/v1/campaigns"], ["GET", "/v1/campaigns/cmp-1"], ["GET", "/v1/campaigns/cmp-1/items"], ["POST", "/v1/campaigns/cmp-1/items"], ["POST", "/v1/campaigns/cmp-1/seal"], ["POST", "/v1/campaigns/cmp-1/start"], ["POST", "/v1/campaigns/cmp-1/pause"], ["POST", "/v1/campaigns/cmp-1/resume"], ["POST", "/v1/campaigns/cmp-1/stop"]];
+await leg("KR1 switch off: every /v1/campaigns route is 404 and nothing is written", async () => {
+  const a = mk();
+  for (const [m, p] of KROUTES) eq((await call(a, m, p, { body: m === "POST" ? {} : undefined })).status, 404, `${m} ${p}`);
+  eq((a.db as unknown as { $client: DB }).$client.query("select count(*) n from campaigns").get() as { n: number }, { n: 0 }, "empty");
+  a.close();
+});
+await leg("KR2 every campaign route is declared machine; a scoped token (admin role) gets 403 on each; loopback guard: a foreign Origin, a text/plain POST and a remote peer are 403", async () => {
+  for (const [m, p] of KROUTES) eq(auth.requiredScope(m, p), "machine", `${m} ${p}`);
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  ten.createOrg(a.db, { id: "acme" }); ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
+  const tok = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" }).token as string;
+  for (const [m, p] of KROUTES) eq((await call(a, m, p, { tok, body: m === "POST" ? { name: "x" } : undefined })).status, 403, `${m} ${p} scoped`);
+  a.close();
+  const b = mk({ queue: true }), body = { name: "g", spec_sha256: "0".repeat(64), items_expected: 1 };
+  eq((await call(b, "POST", "/v1/campaigns", { body, headers: { origin: "https://evil.example" } })).status, 403, "origin");
+  eq((await call(b, "POST", "/v1/campaigns", { body, headers: { "content-type": "text/plain" } })).status, 403, "text/plain");
+  eq((await call(b, "POST", "/v1/campaigns", { body, peer: "10.0.0.5" })).status, 403, "remote peer");
+  eq((await call(b, "POST", "/v1/campaigns", { body })).status, 201, "a loopback client passes");
+  b.close();
+});
+await leg("KR3 over HTTP: create, items, seal, start, status; two clients creating and starting one campaign at once make one campaign and one set of queue items", async () => {
+  const a = mk({ queue: true }), refs = refsOf(30), body = { name: "twin", spec_sha256: K.specSha256(refs), items_expected: 30, concurrency: 30 };
+  const client = async () => {
+    const c = await call(a, "POST", "/v1/campaigns", { body }); const id = (c.body.campaign as { id: string }).id;
+    for (let i = 0; i < 30; i += 10) await call(a, "POST", `/v1/campaigns/${id}/items`, { body: { items: refs.slice(i, i + 10).map((ref, k) => ({ seq: i + k, ref })) } });
+    await call(a, "POST", `/v1/campaigns/${id}/seal`, { body: {} });
+    return (await call(a, "POST", `/v1/campaigns/${id}/start`, { body: {} })).body;
+  };
+  const [x, y] = await Promise.all([client(), client()]);
+  eq([(x.campaign as { id: string }).id === (y.campaign as { id: string }).id, [x.changed, y.changed].sort()], [true, [false, true]], "one campaign, started once");
+  const S = (a.db as unknown as { $client: DB }).$client;
+  eq([(S.query("select count(*) n from campaigns").get() as { n: number }).n, (S.query("select count(*) n from campaign_items").get() as { n: number }).n, (S.query("select count(*) n from queue_items").get() as { n: number }).n], [1, 30, 30], "one set");
+  const st = await call(a, "GET", `/v1/campaigns/${(x.campaign as { id: string }).id}`);
+  eq([st.status, (st.body.counts as Record<string, number>).queued], [200, 30], "status");
+  a.close();
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);
