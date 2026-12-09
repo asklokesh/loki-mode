@@ -40,25 +40,24 @@ export function parseNumstat(out: string): DiffStat["files"] {
   return files;
 }
 
-function readReceipt(runDir: string): { base_sha?: unknown; head_sha?: unknown } | null {
+/** One JSON object file of a run directory, read through one descriptor and capped; null when absent, too large, not a file or not an object. */
+export function readRunJson(runDir: string, name: "receipt.json" | "merge-state.json"): Record<string, unknown> | null {
   let fd: number;
-  try { fd = openSync(join(runDir, "receipt.json"), "r"); } catch { return null; }
+  try { fd = openSync(join(runDir, name), "r"); } catch { return null; }
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > MAX_RECEIPT_BYTES) return null;
     const buf = Buffer.alloc(st.size);
     readSync(fd, buf, 0, st.size, 0);
     const j = JSON.parse(buf.toString("utf8"));
-    return j && typeof j === "object" ? j : null;
+    return j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : null;
   } catch { return null; } finally { closeSync(fd); }
 }
 
-/** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached for good (a finished run's range never changes); git failures are cached for FAIL_TTL_MS. */
-export function diffStatFor(db: Db, source: string, run: string): DiffStat | null {
+/** The run's discovered repository and its run directory <repo>/.loki/runs/<run>, both realpaths, the run directory contained under the runs root
+ *  (a symlinked run directory is refused). Null for an unsafe id, an undiscovered source or any path that does not resolve. */
+export function runDirFor(db: Db, source: string, run: string): { repoReal: string; runDir: string } | null {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return null;
-  const key = `${source}/${run}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
   const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(and(eq(localRepos.sourceId, source))).get();
   if (!repo) return null;
   let repoReal: string, runsRoot: string, runDir: string;
@@ -68,7 +67,19 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
     runDir = realpathSync(join(runsRoot, run));
   } catch { return null; }
   if (runDir !== join(runsRoot, run) || !runDir.startsWith(runsRoot + sep)) return null;
-  const r = readReceipt(runDir);
+  return { repoReal, runDir };
+}
+
+/** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached for good (a finished run's range never changes); git failures are cached for FAIL_TTL_MS. */
+export function diffStatFor(db: Db, source: string, run: string): DiffStat | null {
+  if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return null;
+  const key = `${source}/${run}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const loc = runDirFor(db, source, run);
+  if (!loc) return null;
+  const { repoReal, runDir } = loc;
+  const r = readRunJson(runDir, "receipt.json");
   const base = typeof r?.base_sha === "string" ? r.base_sha : "", head = typeof r?.head_sha === "string" ? r.head_sha : "";
   if (!SHA.test(base) || !SHA.test(head)) return null;
   const failKey = `${key}:${base}:${head}`;
@@ -82,4 +93,56 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
     cache.set(key, stat);
     return stat;
   } catch { failed.set(failKey, Date.now()); return null; }
+}
+
+/** Whether the run's branch merges into its target (lane F1's branch_merges fact): the run directory's merge-state.json first (the latest), else the
+ *  receipt's pr_base.branch_merges, else null. Display only; nothing that gates reads it. */
+export interface MergeFact { state: true | false | "unknown"; target: string; conflicts: string[]; behind: number | null }
+export function mergeFor(db: Db, source: string, run: string): MergeFact | null {
+  const loc = runDirFor(db, source, run);
+  if (!loc) return null;
+  const obj = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
+  const bm = obj(readRunJson(loc.runDir, "merge-state.json")?.["branch_merges"]) ?? obj(obj(readRunJson(loc.runDir, "receipt.json")?.["pr_base"])?.["branch_merges"]);
+  if (!bm) return null;
+  const conflicts = Array.isArray(bm.conflicts) ? bm.conflicts.filter((c): c is string => typeof c === "string").slice(0, 50).map((c) => c.slice(0, 300)) : [];
+  const behind = typeof bm.behind === "number" && Number.isFinite(bm.behind) && bm.behind >= 0 ? Math.floor(bm.behind) : null;
+  return { state: bm.state === true ? true : bm.state === false ? false : "unknown", target: typeof bm.target === "string" ? bm.target.slice(0, 200) : "", conflicts, behind };
+}
+
+/** One changed file's diff between the run's recorded base and head, for the checks view: at most DIFF_MAX_LINES lines and DIFF_MAX_BYTES bytes. */
+export interface FileDiff { added: number; removed: number; truncated: boolean; lines: string[] }
+export const DIFF_MAX_LINES = 200, DIFF_MAX_BYTES = 20_000;
+const fileDiffCache = new Map<string, FileDiff>();
+/** A path is read only when it is relative, has no `..` segment, NUL or backslash, is one of the files git itself lists as changed between the
+ *  receipt's base and head (diffStatFor), and, when it exists in the checkout, resolves inside the repository. Anything else is null (refused). */
+export function fileDiffFor(db: Db, source: string, run: string, file: string): FileDiff | null {
+  if (typeof file !== "string" || !file || file.length > 500 || file.startsWith("/") || /[\\\0]/.test(file) || file.split("/").some((p) => p === ".." || p === "")) return null;
+  const stat = diffStatFor(db, source, run);
+  const entry = stat?.files.find((f) => f.path === file);
+  if (!stat || !entry) return null;
+  const loc = runDirFor(db, source, run);
+  if (!loc) return null;
+  let onDisk: string | null = null;
+  try { onDisk = realpathSync(join(loc.repoReal, file)); } catch { /* deleted at head or never checked out: git reads its objects */ }
+  if (onDisk !== null && !onDisk.startsWith(loc.repoReal + sep)) return null;
+  const key = `${source}/${run}:${file}`;
+  const hit = fileDiffCache.get(key);
+  if (hit) return hit;
+  let out: string;
+  try { out = safeGit(loc.repoReal, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }); } catch { return null; }
+  const all = out.split("\n");
+  const from = all.findIndex((l) => l.startsWith("@@"));
+  const body = from < 0 ? [] : all.slice(from);
+  if (body.length && body[body.length - 1] === "") body.pop();
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const l of body) {
+    const size = Buffer.byteLength(l, "utf8") + 1;
+    if (lines.length >= DIFF_MAX_LINES || bytes + size > DIFF_MAX_BYTES) break;
+    lines.push(l); bytes += size;
+  }
+  const d: FileDiff = { added: entry.added ?? 0, removed: entry.removed ?? 0, truncated: lines.length < body.length, lines };
+  if (fileDiffCache.size >= 500) fileDiffCache.clear();
+  fileDiffCache.set(key, d);
+  return d;
 }

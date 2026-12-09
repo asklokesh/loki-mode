@@ -5,7 +5,7 @@ import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { displayFactsOf, displayLabel, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
-import { diffStatFor } from "./diffstat.ts";
+import { diffStatFor, mergeFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
@@ -95,13 +95,17 @@ export const parseRun = (r: typeof runs.$inferSelect) => ({
 /** The task title the intake stage recorded (its `title`, else the first line of `task`), for sidebar rows of runs that have no issue ref. Null when intake has not completed. */
 export function taskTitle(db: Db, sourceId: string, runId: string): string | null {
   const d = db.select({ data: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "stage.completed"), eq(events.stage, "intake"))).orderBy(asc(events.seq)).limit(1).get()?.data as Record<string, unknown> | undefined;
+  return titleOf(d);
+}
+/** taskTitle's rule on an intake stage.completed data object already read (GET /v1/work reads them in one query). */
+export function titleOf(d: Record<string, unknown> | undefined | null): string | null {
   const raw = str(d?.["title"]) ?? str(d?.["task"]);
   const t = raw?.split("\n")[0]?.trim();
   return t ? (t.length > 140 ? `${t.slice(0, 139)}...` : t) : null;
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
-const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened"];
+export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened"];
 /** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a PARTIAL
  *  verdict is looked at: one indexed query per PARTIAL row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
  *  gate reads it. A failure gives the verdict itself, never an error. */
@@ -261,5 +265,6 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
+    merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
   };
 }
