@@ -649,14 +649,14 @@ fi
 # Plant 7c: receipt_bundle.ts auditVerifyScript ignore attest (E5b: the deleted attestation passes RESULT: OK).
 # Plants: contrib/index.ts gate on LOKI_ATTEST === "2" (E-C1a: the attest-run legs fail); receipt_dsse.ts buildAttestation drop the
 # mode === "export" log.sealed branch (E-C1b: the bundle leg reads receipt.events_sha256).
-[ -n "$RUNDIR" ] && [ ! -e "$RUNDIR/attestation.dsse.json" ] && ! grep -q 'attestation' <<< "$OUT" && ok "C1 E1: LOKI_ATTEST unset, the done run writes no attestation and prints no attestation line" || bad "C1 E1: the default run wrote an attestation or printed one"
+[ -n "$RUNDIR" ] && [ ! -e "$RUNDIR/attestation.dsse.json" ] && ! grep -qE 'attestation|evidence bundle' <<< "$OUT" && ok "C1 E1: LOKI_ATTEST unset, the done run writes no attestation and prints no attestation line" || bad "C1 E1: the default run wrote an attestation or printed one"
 LOKI_ATTEST=1 run_engine done
 ATT="$RUNDIR/attestation.dsse.json"
 c1e_v() { (cd "$REPO" && LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" verify "$@" 2>&1); }
 c1e_bound() { python3 -I -c 'import base64, json, sys; p = json.loads(base64.b64decode(json.load(open(sys.argv[1]))["payload"]))["predicate"]; print(p["eventLog"]["annotations"]["boundBy"], p["changeId"] == p["runId"], [r["control"] for r in p["controls"]["rows"]])' "$1" 2>&1; }
 vout="$(c1e_v "$RUNDIR/receipt.json")"; vrc=$?
-[ "$RC" -eq 0 ] && [ -f "$ATT" ] && [ "$vrc" = 0 ] && grep -q '^  attestation: VERIFIED (kid ' <<< "$vout" && ! grep -q 'attestation skipped' <<< "$OUT" \
-    && ok "C1 E2: LOKI_ATTEST=1 on a real sealed run writes attestation.dsse.json; loki verify on the receipt checks it beside: VERIFIED rc 0" || bad "C1 E2: rc $RC file $([ -f "$ATT" ] && echo yes || echo no) verify rc $vrc: $(tr '\n' '|' <<< "${vout:0:400}") $(grep 'attestation' <<< "$OUT")"
+[ "$RC" -eq 0 ] && [ -f "$ATT" ] && [ "$vrc" = 0 ] && grep -q '^  evidence bundle: VERIFIED (kid ' <<< "$vout" && ! grep -q 'evidence bundle skipped' <<< "$OUT" \
+    && ok "C1 E2: LOKI_ATTEST=1 on a real sealed run writes attestation.dsse.json; loki verify on the receipt checks it beside: VERIFIED rc 0" || bad "C1 E2: rc $RC file $([ -f "$ATT" ] && echo yes || echo no) verify rc $vrc: $(tr '\n' '|' <<< "${vout:0:400}") $(grep -E 'attestation|evidence bundle' <<< "$OUT")"
 vout="$(c1e_v "$ATT")"; vrc=$?
 [ "$vrc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$vout" && [ "$(c1e_bound "$ATT")" = "receipt.events_sha256 True ['PO.3.3', 'PW.8.2']" ] \
     && ok "C1 E3: loki verify <attestation file> on the real run: VERIFIED rc 0; bound by the receipt's events_sha256, change id = run id, rows PO.3.3 PW.8.2" || bad "C1 E3: rc $vrc $(tr '\n' '|' <<< "${vout:0:300}") bound $(c1e_bound "$ATT")"

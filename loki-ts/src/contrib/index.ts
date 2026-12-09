@@ -31,7 +31,7 @@ export function registerContrib(): void {
     try { // loaded only with the switch on: unset, no new module loads at CLI start
       const { writeAttestation } = require("../features/receipt_dsse.ts") as typeof import("../features/receipt_dsse.ts");
       writeAttestation(runDir, (require("../version.ts") as typeof import("../version.ts")).getVersion());
-    } catch (e) { process.stderr.write(`attestation skipped: ${e instanceof Error ? e.message.split("\n")[0] : "error"}\n`); }
+    } catch (e) { process.stderr.write(`evidence bundle skipped: ${e instanceof Error ? e.message.split("\n")[0] : "error"}\n`); }
     if (bomErr) throw bomErr;
   };
   hooks.runtimeEvidence = (task) => extractRuntimeEvidence(task) as unknown as Record<string, unknown> | null;

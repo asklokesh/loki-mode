@@ -66,6 +66,7 @@
 #   K1 receipt_dsse.ts jwtKid: read the kid through idOf again (first character alphanumeric only); C1-17 says unsigned.
 #   X1 buildAttestation: copy the mapping rows whole again; C1-5 finds nistCrossReference in a signed row.
 #   7a buildAttestation: bind up to the last run.completed again; C1-18 binds the later prefix (lines differ).
+#   N1 verifyAttestation: summary starts with attestation: again; C1-19 fails.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -572,39 +573,39 @@ r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"
 r="$(c1v --pubkey "$C1/k.jwk" "$A")"
 case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0, and the verdict line says head drift was not checked (no checkout beside the file)" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); absent: nothing; 0 unsigned change event(s) listed, not counted; no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
+[ "$rc" = 0 ] && grep -q '^  evidence bundle: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); absent: nothing; 0 unsigned change event(s) listed, not counted; no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
 
 # C1-3: an altered or missing referenced file, or an altered bundle, fails closed with the reason.
 c1copy() { rm -rf "${C1:?}/$1"; cp -R "$C1/on" "$C1/$1"; }
 c1copy t1; printf '\n' >> "$(RD t1)/receipt.json" # same receipt_sha256 and signature, different bytes
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD t1)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: receipt.json changed after the attestation"*) ok "C1-3a receipt.json re-written after the attestation: TAMPERED rc 1, named" ;; *) bad "C1-3a altered receipt gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: receipt.json changed after the bundle was signed"*) ok "C1-3a receipt.json re-written after the attestation: TAMPERED rc 1, named" ;; *) bad "C1-3a altered receipt gave: $r" ;; esac
 c1copy t2; python3 -I -c 'import sys
 p = sys.argv[1]; t = open(p).read(); assert "\"type\":\"cost\"" in t; open(p, "w").write(t.replace("\"type\":\"cost\"", "\"type\":\"cost\" ", 1))' "$(RD t2)/events.jsonl"
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD t2)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: the receipt beside it is TAMPERED: events.jsonl"*) ok "C1-3b one line of the signed event log edited: TAMPERED rc 1, the event log named" ;; *) bad "C1-3b altered log gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: the receipt beside it is TAMPERED: events.jsonl"*) ok "C1-3b one line of the signed event log edited: TAMPERED rc 1, the event log named" ;; *) bad "C1-3b altered log gave: $r" ;; esac
 c1copy t3; python3 -I -c 'import sys
 p = sys.argv[1]; open(p, "w").write(open(p).read().replace("CycloneDX", "CycloneDx", 1))' "$(RD t3)/ai-bom.cdx.json"
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD t3)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: ai-bom.cdx.json changed after the attestation"*) ok "C1-3c the AI-BOM edited: TAMPERED rc 1, named" ;; *) bad "C1-3c altered AI-BOM gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: ai-bom.cdx.json changed after the bundle was signed"*) ok "C1-3c the AI-BOM edited: TAMPERED rc 1, named" ;; *) bad "C1-3c altered AI-BOM gave: $r" ;; esac
 c1copy t4; rm -f "$(RD t4)/ai-bom.cdx.json"
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD t4)/receipt.json")"
-case "$r" in "1 TAMPERED|attestation: ai-bom.cdx.json, which it references, is missing") ok "C1-3d the AI-BOM deleted: loki verify <receipt> fails closed, TAMPERED rc 1, named" ;; *) bad "C1-3d missing AI-BOM gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: ai-bom.cdx.json, which it references, is missing") ok "C1-3d the AI-BOM deleted: loki verify <receipt> fails closed, TAMPERED rc 1, named" ;; *) bad "C1-3d missing AI-BOM gave: $r" ;; esac
 c1copy t5; python3 -I -c 'import base64, json, sys
 p = sys.argv[1]; e = json.load(open(p)); b = base64.b64decode(e["payload"]).replace(b"\"require_approval\"", b"\"allow\"", 1)
 e["payload"] = base64.b64encode(b).decode(); json.dump(e, open(p, "w"))' "$(RD t5)/attestation.dsse.json"
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD t5)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: DSSE signature does not verify") ok "C1-3e the bundle itself edited (require_approval to allow): TAMPERED rc 1" ;; *) bad "C1-3e altered bundle gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: DSSE signature does not verify") ok "C1-3e the bundle itself edited (require_approval to allow): TAMPERED rc 1" ;; *) bad "C1-3e altered bundle gave: $r" ;; esac
 
 # C1-4: an unsigned bundle, or one signed by another key, never verifies.
 c1copy u1; python3 -I -c 'import json, sys; p = sys.argv[1]; e = json.load(open(p)); e["signatures"] = []; json.dump(e, open(p, "w"))' "$(RD u1)/attestation.dsse.json"
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD u1)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: DSSE signature does not verify") ok "C1-4a an unsigned attestation: TAMPERED rc 1" ;; *) bad "C1-4a unsigned bundle gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: DSSE signature does not verify") ok "C1-4a an unsigned attestation: TAMPERED rc 1" ;; *) bad "C1-4a unsigned bundle gave: $r" ;; esac
 c1copy u2; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD u2)/attestation.dsse.json" "$C1/k2.pem" none)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD u2)/attestation.dsse.json")"
-case "$r" in "2 UNCHECKED|attestation: no key for keyid"*) ok "C1-4b signed by a key the verifier does not hold: UNCHECKED rc 2, never VERIFIED" ;; *) bad "C1-4b other-key bundle gave: $r" ;; esac
+case "$r" in "2 UNCHECKED|evidence bundle: no key for keyid"*) ok "C1-4b signed by a key the verifier does not hold: UNCHECKED rc 2, never VERIFIED" ;; *) bad "C1-4b other-key bundle gave: $r" ;; esac
 r="$(cd "$C1" && LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" LOKI_RECEIPT_RETIRED_PUBKEYS="$C1/k2.pub.pem" bash "$ROOT/bin/loki" verify "$(RD u2)/attestation.dsse.json" 2>&1 | sed -n 's/^verdict: //p;s/^  //p' | tr '\n' '|')"
-case "$r" in "TAMPERED|attestation: it is signed by key "*", the receipt by key "*) ok "C1-4c signed by a second known key, not the receipt's: TAMPERED, both kids named" ;; *) bad "C1-4c second-key bundle gave: $r" ;; esac
+case "$r" in "TAMPERED|evidence bundle: it is signed by key "*", the receipt by key "*) ok "C1-4c signed by a second known key, not the receipt's: TAMPERED, both kids named" ;; *) bad "C1-4c second-key bundle gave: $r" ;; esac
 
 # C1-5: a control row appears only when its evidence is present; a decision outside the signed prefix is listed, never counted.
 c1mk plain; c1hook plain LOKI_ATTEST=1 >/dev/null; c1mk late C1_LATE=1; c1hook late LOKI_ATTEST=1 >/dev/null
@@ -618,13 +619,13 @@ r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receip
 [ "$r" = "soc2-tsc+iso27001-2022 0 0" ] && ok "C1-5 a framework with status 'source not read' (or one not listed) contributes no row to a bundle, even when a row for it is in the mapping and its evidence is present; the shipped file has 0 such rows" || bad "C1-5 source-not-read rows: $r"
 rm -rf "${C1:?}/f2"; cp -R "$C1/plain" "$C1/f2"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f2)/attestation.dsse.json" "$C1/k.pem" soc2row)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f2)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims a row from a 'source not read' framework: TAMPERED rc 1" ;; *) bad "C1-5 source-not-read row claim gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims a row from a 'source not read' framework: TAMPERED rc 1" ;; *) bad "C1-5 source-not-read row claim gave: $r" ;; esac
 r="$(c1pred "$A" '[any("nistCrossReference" in x for x in p["controls"]["rows"]), "crossReferenceNote" in p["controls"], "SP80053" in json.dumps(p)]')"
 m="$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print([x["nistCrossReference"][0] for x in d["rows"]], "subset of NIST" in d["crossReferenceNote"], [c["reason"] for c in d["consideredNotMapped"] if c["control"] == "approvals"])' "$ROOT/loki-ts/data/control-mapping.json")"
 [ "$r" = "[False, False, False]" ] && [ "$m" = "['SP80053: SA-15', 'SP80053: SA-15, SA-15(1), SA-15(11)', 'SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)', 'SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)'] True ['no SSDF task read here is an approval control']" ] && ok "C1-5 NIST's own cross-references stay in the mapping file, labelled a subset not verified by Loki, and never reach a signed row; the approvals note names no unread source" || bad "C1-5 cross-references: bundle $r, file $m"
 rm -rf "${C1:?}/f1"; cp -R "$C1/plain" "$C1/f1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f1)/attestation.dsse.json" "$C1/k.pem" addrow)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f1)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
 
 c1mk notrun C1_NOTRUN=1; c1hook notrun LOKI_ATTEST=1 >/dev/null
 [ "$(rows notrun)" = "PO.3.3" ] && [ "$(c1pred "$(RD notrun)/attestation.dsse.json" '[c["result"] for c in p["checks"]], "checks" in p["evidence"]')" = "(['not_run'], False)" ] && ok "C1-5 checks that never ran are listed but claim no testing row (no PW.8.2)" || bad "C1-5 not_run checks: rows $(rows notrun)"
@@ -638,10 +639,10 @@ n="$(cat "$(RD on)/receipt.json" "$(RD on)/events.jsonl" | grep -o "$CANARY" | g
 # C1-7: a failure to write the bundle never fails the hook, the receipt or the AI-BOM: one stderr line.
 c1mk nokey; before="$(shasum -a 256 "$(RD nokey)/receipt.json")"
 r="$(c1hook nokey LOKI_ATTEST=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/absent.pem")"
-[ "$r" = "HOOK returned" ] && [ "$(wc -l < "$C1/nokey.err" | tr -d ' ')" = 1 ] && grep -q '^attestation skipped: ' "$C1/nokey.err" && [ -f "$(RD nokey)/ai-bom.cdx.json" ] && [ ! -e "$(RD nokey)/attestation.dsse.json" ] && [ "$(shasum -a 256 "$(RD nokey)/receipt.json")" = "$before" ] \
+[ "$r" = "HOOK returned" ] && [ "$(wc -l < "$C1/nokey.err" | tr -d ' ')" = 1 ] && grep -q '^evidence bundle skipped: ' "$C1/nokey.err" && [ -f "$(RD nokey)/ai-bom.cdx.json" ] && [ ! -e "$(RD nokey)/attestation.dsse.json" ] && [ "$(shasum -a 256 "$(RD nokey)/receipt.json")" = "$before" ] \
     && ok "C1-7 no signing key: the hook returns, one stderr line, AI-BOM written, receipt unchanged, no attestation" || bad "C1-7 no key gave: $r | $(cat "$C1/nokey.err") | $(ls "$(RD nokey)" | tr '\n' ' ')"
 c1mk nolog; rm -f "$(RD nolog)/events.jsonl"; r="$(c1hook nolog LOKI_ATTEST=1)"
-[ "$r" = "HOOK returned" ] && [ "$(cat "$C1/nolog.err")" = "attestation skipped: events.jsonl is missing" ] && ok "C1-7 no event log: the hook returns and says why on one line" || bad "C1-7 no log gave: $r | $(cat "$C1/nolog.err")"
+[ "$r" = "HOOK returned" ] && [ "$(cat "$C1/nolog.err")" = "evidence bundle skipped: events.jsonl is missing" ] && ok "C1-7 no event log: the hook returns and says why on one line" || bad "C1-7 no log gave: $r | $(cat "$C1/nolog.err")"
 
 # C1-8: after the fact, loki proof bundle --attest writes the attestation and the AI-BOM it references into the bundle, and it verifies there;
 # without --attest the bundle holds exactly the files it did before.
@@ -666,20 +667,20 @@ case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|
 # C1-10 (review S1): an unreadable input is a verdict with the file named, never a stack trace; a signed null payload too.
 s1() { local out rc; out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$@" 2>&1)"; rc=$?; printf '%s %s|%s|%s\n' "$rc" "$(sed -n 's/^verdict: //p' <<< "$out" | head -1)" "$(sed -n 's/^  //p' <<< "$out" | head -1)" "$(grep -c '    at ' <<< "$out")"; }
 c1copy s1a; rm -f "$(RD s1a)/ai-bom.cdx.json"; mkdir "$(RD s1a)/ai-bom.cdx.json"
-r="$(s1 "$(RD s1a)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|attestation: ai-bom.cdx.json is not a regular file|0") ok "C1-10 the AI-BOM replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 AI-BOM directory gave: $r" ;; esac
+r="$(s1 "$(RD s1a)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|evidence bundle: ai-bom.cdx.json is not a regular file|0") ok "C1-10 the AI-BOM replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 AI-BOM directory gave: $r" ;; esac
 c1copy s1b; rm -f "$(RD s1b)/events.jsonl"; mkdir "$(RD s1b)/events.jsonl"
-r="$(s1 "$(RD s1b)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|attestation: events.jsonl is not a regular file|0") ok "C1-10 the event log replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 log directory gave: $r" ;; esac
+r="$(s1 "$(RD s1b)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|evidence bundle: events.jsonl is not a regular file|0") ok "C1-10 the event log replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 log directory gave: $r" ;; esac
 c1copy s1c; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s1c)/attestation.dsse.json" "$C1/k.pem" nullpayload)
 r="$(s1 "$(RD s1c)/attestation.dsse.json")"; j="$(cd "$C1" && bash "$ROOT/bin/loki" verify --json --pubkey "$C1/k.jwk" "$(RD s1c)/attestation.dsse.json" 2>/dev/null | grep -c '"verdict":"TAMPERED"')"
-case "$r" in "1 TAMPERED|attestation: payload is not an in-toto Statement v1|0") [ "$j" = 1 ] && ok "C1-10 a signed null payload: TAMPERED rc 1 with a verdict line and the --json object" || bad "C1-10 null payload --json: $j" ;; *) bad "C1-10 null payload gave: $r" ;; esac
+case "$r" in "1 TAMPERED|evidence bundle: payload is not an in-toto Statement v1|0") [ "$j" = 1 ] && ok "C1-10 a signed null payload: TAMPERED rc 1 with a verdict line and the --json object" || bad "C1-10 null payload --json: $j" ;; *) bad "C1-10 null payload gave: $r" ;; esac
 
 # C1-11 (review S2): a file named attestation.dsse.json is answered by the attestation verifier, whatever it holds, never by the receipt verifier.
 c1copy s2; S2F="$(RD s2)/attestation.dsse.json"
-: > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|attestation: the file is not valid JSON|0") ok "C1-11 an empty attestation file: TAMPERED, the attestation verifier says why" ;; *) bad "C1-11 empty gave: $r" ;; esac
-echo 'not json' > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|attestation: the file is not valid JSON|0") ok "C1-11 a non-JSON attestation file: TAMPERED" ;; *) bad "C1-11 non-JSON gave: $r" ;; esac
-rm -f "$S2F"; r="$(s1 "$S2F")"; case "$r" in "2 UNCHECKED|attestation: not found: "*"attestation.dsse.json|0") ok "C1-11 a deleted attestation file: UNCHECKED, named as the attestation, not as a receipt" ;; *) bad "C1-11 deleted gave: $r" ;; esac
+: > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|evidence bundle: the file is not valid JSON|0") ok "C1-11 an empty attestation file: TAMPERED, the attestation verifier says why" ;; *) bad "C1-11 empty gave: $r" ;; esac
+echo 'not json' > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|evidence bundle: the file is not valid JSON|0") ok "C1-11 a non-JSON attestation file: TAMPERED" ;; *) bad "C1-11 non-JSON gave: $r" ;; esac
+rm -f "$S2F"; r="$(s1 "$S2F")"; case "$r" in "2 UNCHECKED|evidence bundle: not found: "*"attestation.dsse.json|0") ok "C1-11 a deleted attestation file: UNCHECKED, named as the attestation, not as a receipt" ;; *) bad "C1-11 deleted gave: $r" ;; esac
 echo '{}' > "$S2F"; chmod 000 "$S2F"; r="$(s1 "$S2F")"; chmod 600 "$S2F"
-if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-11 unreadable file (running as root reads it anyway)"; else case "$r" in "2 UNCHECKED|attestation: "*"cannot be read (EACCES)|0") ok "C1-11 an unreadable attestation file: UNCHECKED, named" ;; *) bad "C1-11 unreadable gave: $r" ;; esac; fi
+if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-11 unreadable file (running as root reads it anyway)"; else case "$r" in "2 UNCHECKED|evidence bundle: "*"cannot be read (EACCES)|0") ok "C1-11 an unreadable attestation file: UNCHECKED, named" ;; *) bad "C1-11 unreadable gave: $r" ;; esac; fi
 
 # C1-12 (review S4, N2): the bundle names the shipped mapping file and how its digest is made, and `shasum -a 256` of that file reproduces it;
 # the mapping is read on first use, so no source file imports it and a missing file is a reason, not a crash.
@@ -691,7 +692,7 @@ n="$(grep -rlE 'control-mapping\.json"? with|from "[./]*data/control-mapping' "$
 [ "$r" = '{"error":"control-mapping.json cannot be read (ENOENT)"}' ] && [ "$n" = 0 ] && ok "C1-12 no source file imports the mapping (it is read on first use); a missing mapping is a reason, not a crash" || bad "C1-12 lazy mapping: $r, static imports $n"
 
 # C1-13 (review S5): the VERIFIED summary names what is absent, every time: an omitted AI-BOM, no review, no decision, no approval, unsigned events.
-summ() { (cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$1" 2>&1 | grep '^attestation: VERIFIED'); }
+summ() { (cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$1" 2>&1 | grep '^evidence bundle: VERIFIED'); }
 r="$(summ "$(RD plain)/attestation.dsse.json")"
 case "$r" in *"; absent: no review, 0 policy decisions, 0 approvals; 0 unsigned change event(s) listed, not counted"*) ok "C1-13 a run with no review, decision or approval: the summary says each is absent" ;; *) bad "C1-13 plain summary: $r" ;; esac
 c1copy s5; rm -f "$(RD s5)/ai-bom.cdx.json"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s5)/attestation.dsse.json" "$C1/k.pem" nobom)
@@ -746,5 +747,10 @@ lines.push(ev("run.completed", { cancelled: true })); const first = lines.length
 writeFileSync(dir + "/events.jsonl", lines.join("\n") + "\n");
 const b = d.buildAttestation(dir, "export", "0.0.0"); console.log(b.ok ? [b.statement.predicate.eventLog.annotations.boundBy, b.statement.predicate.eventLog.annotations.lines === first].join(",") : b.error);' "$(RD a7)" 2>&1)"
 [ "$r" = "log.sealed,true" ] && ok "C1-18 a cancelled-then-resumed log: the bundle binds the prefix of the first end seal, as the Control Plane counts it" || bad "C1-18 first end seal: $r"
+
+# C1-19 (review N1): the evidence bundle's line never starts with the word of the existing receipt "attestation: VERIFIED against ..." line.
+out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"
+[ "$(grep -cE '^ *attestation:' <<< "$out")" = 1 ] && grep -q '^attestation: VERIFIED against the supplied key' <<< "$out" && [ "$(grep -c '^  evidence bundle: VERIFIED' <<< "$out")" = 1 ] \
+    && ok "C1-19 verify output: one 'attestation:' line (the receipt key line) and one 'evidence bundle:' line" || bad "C1-19 output words: $(grep -nE 'attestation:|evidence bundle:' <<< "$out" | cut -c1-60 | tr '\n' '|')"
 
 finish

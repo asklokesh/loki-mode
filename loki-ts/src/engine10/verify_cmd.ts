@@ -187,7 +187,7 @@ async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, ma
   rec.verdict = a.verdict; rec.reasons = note ? [...a.reasons, note.slice(2, -1)] : a.reasons;
   if (a.verdict === "VERIFIED") {
     const outcome = (() => { try { return outcomeOf(JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8"))); } catch { return "UNREADABLE"; } })();
-    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; attestation integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; evidence bundle integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
   }
   process.stdout.write(`run: ${path}\nverdict: ${a.verdict}${note}\n`);
   for (const r of a.reasons) process.stdout.write(`  ${r}\n`);
@@ -262,7 +262,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   if (ma.raw !== null) result = applyMaxAge(result, receiptPath, ma.raw, ma.seconds, (deps.now ?? Date.now)());
   if ((result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") && existsSync(join(dirname(receiptPath), ATTEST_FILE))) { // C1: an attestation beside the receipt is checked; none present changes nothing
     const a = await verifyAttestation(join(dirname(receiptPath), ATTEST_FILE), attestDeps(deps));
-    result = a.verdict === "VERIFIED" ? { ...result, reasons: [...result.reasons, a.summary ?? "attestation: VERIFIED"] } : { verdict: a.verdict, reasons: a.reasons };
+    result = a.verdict === "VERIFIED" ? { ...result, reasons: [...result.reasons, a.summary ?? "evidence bundle: VERIFIED"] } : { verdict: a.verdict, reasons: a.reasons };
   }
   { // --json identity for the audit verify.sh: read from the same parse the signature covers, never a text scan
     const id = (() => { try { const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>; const j = (r["verification"] as { jwt?: unknown } | undefined)?.jwt; const k = result.verdict === "VERIFIED" && typeof j === "string" ? (JSON.parse(Buffer.from(j.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid : null; return { kid: typeof k === "string" ? k : null, head: typeof r["head_sha"] === "string" ? r["head_sha"] : null, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, run: typeof r["run_id"] === "string" ? r["run_id"] : null }; } catch { return { kid: null, head: null, verdict: null, run: null }; } })();

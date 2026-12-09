@@ -295,17 +295,17 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
 export function writeAttestation(runDir: string, version: string, err: (m: string) => void = (m) => { process.stderr.write(m); }): boolean {
   try {
     const key = loadSigningKey(false);
-    if (!key) { err("attestation skipped: no receipt signing key on this machine\n"); return false; }
+    if (!key) { err("evidence bundle skipped: no receipt signing key on this machine\n"); return false; }
     const b = buildAttestation(runDir, "seal", version);
-    if (!b.ok) { err(`attestation skipped: ${b.error}\n`); return false; }
+    if (!b.ok) { err(`evidence bundle skipped: ${b.error}\n`); return false; }
     const kid = kidOf(createPublicKey(key));
-    if (kid !== b.kid) { err(`attestation skipped: the receipt is signed by key ${b.kid}, the signing key here is ${kid}\n`); return false; }
+    if (kid !== b.kid) { err(`evidence bundle skipped: the receipt is signed by key ${b.kid}, the signing key here is ${kid}\n`); return false; }
     const path = join(runDir, ATTEST_FILE), tmp = `${path}.tmp-${process.pid}`;
     writeFileSync(tmp, `${JSON.stringify(signStatement(b.statement, key, kid))}\n`);
     renameSync(tmp, path);
     return true;
   } catch (e) {
-    err(`attestation skipped: ${e instanceof Error ? e.message.split("\n")[0] : "error"}\n`);
+    err(`evidence bundle skipped: ${e instanceof Error ? e.message.split("\n")[0] : "error"}\n`);
     return false;
   }
 }
@@ -329,11 +329,11 @@ const STATEMENT_KEYS = ["_type", "subject", "predicateType", "predicate"];
 /** Verifies an attestation and every file it names beside it. Fails closed: an unreadable, missing or altered file, a different signer, or a claim
  *  the files do not back is TAMPERED with the reason; an unknown signing key or a receipt that cannot be checked is UNCHECKED. */
 export async function verifyAttestation(path: string, d: AttestVerifyDeps): Promise<AttestVerdict> {
-  try { return await verifyAttestationInner(path, d); } catch (e) { return { verdict: "UNCHECKED", reasons: [`attestation: could not be checked: ${e instanceof Error ? e.message.split("\n")[0] : "error"}`] }; } // S1: never a stack trace
+  try { return await verifyAttestationInner(path, d); } catch (e) { return { verdict: "UNCHECKED", reasons: [`evidence bundle: could not be checked: ${e instanceof Error ? e.message.split("\n")[0] : "error"}`] }; } // S1: never a stack trace
 }
 async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promise<AttestVerdict> {
-  const T = (m: string): AttestVerdict => ({ verdict: "TAMPERED", reasons: [`attestation: ${m}`] });
-  const U = (m: string): AttestVerdict => ({ verdict: "UNCHECKED", reasons: [`attestation: ${m}`] });
+  const T = (m: string): AttestVerdict => ({ verdict: "TAMPERED", reasons: [`evidence bundle: ${m}`] });
+  const U = (m: string): AttestVerdict => ({ verdict: "UNCHECKED", reasons: [`evidence bundle: ${m}`] });
   const self = readRef(path, path);
   if ("missing" in self) return U(existsSync(path) ? `${path} is not a regular file` : `not found: ${path}`);
   if ("unreadable" in self) return U(self.unreadable);
@@ -341,10 +341,10 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   try { env = JSON.parse(self.bytes.toString("utf8")); } catch { return T("the file is not valid JSON"); }
   if (!isEnvelope(env)) return T("the file is not a DSSE envelope");
   const sc = verifyStatementSig(env, d.pubFor);
-  if (!sc.ok) return sc.unchecked ? { verdict: "UNCHECKED", reasons: [`attestation: ${sc.reason}`] } : T(sc.reason);
+  if (!sc.ok) return sc.unchecked ? { verdict: "UNCHECKED", reasons: [`evidence bundle: ${sc.reason}`] } : T(sc.reason);
   const st = sc.statement;
   if (st["predicateType"] !== ATTEST_PREDICATE_TYPE) return T(`unexpected predicateType: ${String(st["predicateType"])}`);
-  if (jsonTooDeep(st)) return { verdict: "UNCHECKED", reasons: ["attestation: payload cannot be read (nested too deeply)"] };
+  if (jsonTooDeep(st)) return { verdict: "UNCHECKED", reasons: ["evidence bundle: payload cannot be read (nested too deeply)"] };
   const extraTop = Object.keys(st).find((k) => !STATEMENT_KEYS.includes(k));
   if (extraTop !== undefined) return T(`unknown statement key ${JSON.stringify(extraTop)}`);
   const p = st["predicate"];
@@ -363,17 +363,17 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   const rref = readRef(rp, "receipt.json");
   if (!("bytes" in rref)) return fail(rref);
   const rsha = sha256Hex(rref.bytes);
-  if (want(pr) !== rsha) return T(`receipt.json changed after the attestation: attested sha256 ${String(want(pr))}, on disk ${rsha}`);
+  if (want(pr) !== rsha) return T(`receipt.json changed after the bundle was signed: attested sha256 ${String(want(pr))}, on disk ${rsha}`);
   const eref = readRef(ep, "events.jsonl");
   if (!("bytes" in eref)) return fail(eref);
   if (isRec(pb)) {
     const bref = readRef(bp, ATTEST_AI_BOM);
     if (!("bytes" in bref)) return fail(bref);
     const bsha = sha256Hex(bref.bytes);
-    if (want(pb) !== bsha) return T(`${ATTEST_AI_BOM} changed after the attestation: attested sha256 ${String(want(pb))}, on disk ${bsha}`);
+    if (want(pb) !== bsha) return T(`${ATTEST_AI_BOM} changed after the bundle was signed: attested sha256 ${String(want(pb))}, on disk ${bsha}`);
   }
   const rv = await d.verifyReceipt(rp); // signature, events_sha256 binding, the signed log.sealed chain, run id: the receipt verifier, not a second copy of it
-  if (rv.verdict !== "VERIFIED") return { verdict: rv.verdict === "TAMPERED" ? "TAMPERED" : "UNCHECKED", reasons: [`attestation: the receipt beside it is ${rv.verdict}${rv.reasons.length ? `: ${rv.reasons.join("; ")}` : ""}`] };
+  if (rv.verdict !== "VERIFIED") return { verdict: rv.verdict === "TAMPERED" ? "TAMPERED" : "UNCHECKED", reasons: [`evidence bundle: the receipt beside it is ${rv.verdict}${rv.reasons.length ? `: ${rv.reasons.join("; ")}` : ""}`] };
   let r: Rec;
   try { r = JSON.parse(rref.bytes.toString("utf8")) as Rec; } catch { return T("receipt.json is not valid JSON"); }
   const rkid = jwtKid((r["verification"] as Rec | undefined)?.["jwt"]);
@@ -401,10 +401,10 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   if (!isRec(g) || Object.keys(g).sort().join(",") !== "name,version" || g["name"] !== "loki-mode" || (g["version"] !== null && idOf(g["version"]) === null)) return T("its generator is not { name: loki-mode, version }");
   const pc = p["controls"] as Rec, qc = q["controls"] as Rec, fws = Array.isArray(pc["frameworks"]) ? (pc["frameworks"] as unknown[]) : [], rows = Array.isArray(pc["rows"]) ? (pc["rows"] as unknown[]) : [];
   const theirs = isRec(pc["mapping"]) && isRec(pc["mapping"]["digest"]) ? pc["mapping"]["digest"]["sha256"] : undefined, ours = ((qc["mapping"] as Rec)["digest"] as Rec)["sha256"];
-  if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`attestation: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (sha256 ${String(theirs)}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`.replace(/\(this Loki's is sha256 \)/, `(this verifier has no control mapping: ${"error" in lm ? lm.error : ""})`)] };
+  if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`evidence bundle: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (sha256 ${String(theirs)}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`.replace(/\(this Loki's is sha256 \)/, `(this verifier has no control mapping: ${"error" in lm ? lm.error : ""})`)] };
   for (const k of [...new Set([...Object.keys(pc), ...Object.keys(qc)])]) if (JSON.stringify(pc[k]) !== JSON.stringify(qc[k])) return T(`its controls.${k} does not match this verifier's control mapping`);
   const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
   const absent = [q["aiBom"] === null ? "no AI-BOM" : "", q["review"] === null ? "no review" : "", (q["evidence"] as string[]).includes("checks") ? "" : "no executed check", nd === 0 ? "0 policy decisions" : "", na === 0 ? "0 approvals" : ""].filter(Boolean);
   const nu = (q["unsignedChangeEvents"] as unknown[]).length; // S5: what is missing is said every time, not left to a missing word
-  return { verdict: "VERIFIED", reasons: [], summary: `attestation: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} unsigned change event(s) listed, not counted${notRead(fws)}` };
+  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} unsigned change event(s) listed, not counted${notRead(fws)}` };
 }
