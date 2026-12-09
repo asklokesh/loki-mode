@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, localRepos, prState, runs } from "../db/schema.ts";
@@ -99,26 +99,34 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
 }
 
 // C2 DELIVERY: the pipeline watch for deploys Loki did not perform. Runs after a refresh pass, only when ${LOKI_DATA_DIR:-~/.loki}/delivery.json
-// names the Change's repository (no file: no query and no gh call). For at most DELIVERY_PER_PASS merged Changes per pass, newest merge first,
+// names the Change's repository (no file: no query and no gh call). For at most DELIVERY_PER_PASS merged Changes per pass, in change id order from a keyset cursor,
 // that have no terminal observation yet: `gh pr view` for the merge commit and `gh run list --commit` for the configured workflow (two gh calls
 // each, so at most 20 per pass, whatever the number of Changes). The result is one deploy.recorded in the change stream change-observed of the
 // source "observed-delivery" through ingest(), source observed:github_actions, never signed and never counted. A gh failure or rate limit ends the
 // pass, writes nothing, keeps the previous value and prints one stderr line. Passes are at least DELIVERY_RETRY_MS apart.
 export const DELIVERY_PER_PASS = 10, DELIVERY_RETRY_MS = 60_000, OBSERVED_SOURCE_ID = "observed-delivery", OBSERVED_RUN = "change-observed";
-/** cursor: where the next pass starts in the candidate list (newest merge first), so a Change whose run is missing or still running does not hold
- *  the others back: every candidate is read within ceil(candidates / DELIVERY_PER_PASS) passes. The caller keeps it between passes. */
-export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEnv = process.env, cursor: { at: number } = { at: 0 }): Promise<number> {
+/** Watch candidates: merged, in a configured repository, with no terminal observation yet. */
+export function deliveryWhere(repoNames: string[]): SQL | undefined {
+  const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID} and json_extract(${events.data}, '$.status') in ('succeeded', 'failed'))`;
+  const repos = sql.join(repoNames.map((r) => sql`lower(${changes.prUrl}) like ${`https://github.com/${r}/pull/%`}`), sql` or `);
+  return and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`, sql`(${repos})`);
+}
+/** One page of watch candidates after a change id: the changes primary key from the cursor, joined to pr_state by its primary key. */
+export const deliveryPage = (db: Db, where: SQL | undefined, after: string) =>
+  db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).innerJoin(prState, eq(prState.prUrl, changes.prUrl))
+    .where(and(where, gt(changes.changeId, after))).orderBy(asc(changes.changeId)).limit(DELIVERY_PER_PASS);
+/** cursor: a keyset cursor, the last change id the previous pass read. A pass walks the changes primary key from there in change id order and
+ *  stops at DELIVERY_PER_PASS candidates, so a Change whose run is missing or still running does not hold the others back (every candidate is
+ *  read within ceil(candidates / DELIVERY_PER_PASS) passes) and no pass skips over the rows before the cursor. The caller keeps it between passes. */
+export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEnv = process.env, cursor: { after: string } = { after: "" }): Promise<number> {
   const { settings, problem } = loadDeliverySettings(env);
   if (problem) { process.stderr.write(`loki-control: delivery settings ignored: ${problem.slice(0, 300)}\n`); return 0; }
   if (!settings || Object.keys(settings.repos).length === 0) return 0;
-  const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID} and json_extract(${events.data}, '$.status') in ('succeeded', 'failed'))`;
-  const repos = sql.join(Object.keys(settings.repos).map((r) => sql`lower(${changes.prUrl}) like ${`https://github.com/${r}/pull/%`}`), sql` or `);
-  const where = and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`, sql`(${repos})`);
-  const page = () => db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).innerJoin(prState, eq(prState.prUrl, changes.prUrl))
-    .where(where).orderBy(desc(prState.mergedAt), changes.changeId).limit(DELIVERY_PER_PASS).offset(cursor.at).all();
+  const where = deliveryWhere(Object.keys(settings.repos));
+  const page = () => deliveryPage(db, where, cursor.after).all();
   let rows = page();
-  if (rows.length === 0 && cursor.at > 0) { cursor.at = 0; rows = page(); }
-  cursor.at = rows.length < DELIVERY_PER_PASS ? 0 : cursor.at + rows.length;
+  if (rows.length === 0 && cursor.after !== "") { cursor.after = ""; rows = page(); }
+  cursor.after = rows.length < DELIVERY_PER_PASS ? "" : rows[rows.length - 1]!.id;
   let written = 0, tried = 0;
   for (const r of rows) {
     const m = r.url ? PR_URL.exec(r.url) : null;
@@ -147,7 +155,7 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
 export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, gh: GhRunner = defaultGh, now: () => number = Date.now): void {
   const failed = new Map<string, number>();
   let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
-  const cursor = { at: 0 };
+  const cursor = { after: "" };
   act.get("/v1/pr-state", (c) => {
     if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
     const urls = [...new Set(db.select({ u: runs.prUrl }).from(runs).where(isNotNull(runs.prUrl)).orderBy(desc(runs.startedAt)).limit(PR_MAX_URLS * 2).all().map((r) => r.u!).filter((u) => PR_URL.test(u)))].slice(0, PR_MAX_URLS);

@@ -16,6 +16,8 @@
 #       records nothing and prints one line; exactly two gh calls per PR.
 #   D6. hostile input is inert: a workflow name with shell syntax is refused by the settings check (no gh call, no file written); a hostile
 #       run URL is dropped and a non-numeric run id is ignored.
+#   D8. no policy file and no LOKI_CHANGE_ID: a commit a sealed run produced is on that run's Change; a malformed override is not used.
+#   D9. a commit no run produced is not linked: no event, one stderr line naming why, the deploy unchanged.
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
 # Planted defects (each reverted; each turned the named legs red; rerun on the final HEAD):
 #   Q1 delivery.ts statusOfRecord: always "succeeded": the D3 failed, rolled back and health legs.
@@ -25,6 +27,8 @@
 #   Q7 delivery.ts observePr: drop the already-recorded check: the D5 not-recorded-twice leg.
 #   Q10 autonomy/loki _deploy_record_change: drop the SIGKILL after the bound: the D4 stuck-writer leg.
 #   Q11 run_status.ts: add the deploys key to --json even when none is recorded: the D7 unchanged leg.
+#   Q17 delivery.ts changeIdForDeploy: skip the receipt resolver: the D8 legs. Q18 delivery.ts changeIdForDeploy: when no receipt names the
+#   commit, fall back to the change on the deploy's policy decision (the pre-(a) rule): the D9 leg.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -153,8 +157,11 @@ R="$(mkrepo d8)"; sealrun "$R" chg-d8; run "$T/new.sh" "$R"; S="$(stream "$R")"
 [ ! -e "$R/.loki/policies.json" ] && [ "$(jf data.change_id <<< "$S")" = chg-d8 ] && ok "D8 no policy file and no LOKI_CHANGE_ID: the deploy of a commit a sealed run produced is on that run's Change" || bad "D8 receipt link: $(jf data <<< "$S") err $ERR"
 R="$(mkrepo d8b)"; sealrun "$R" chg-d8b; run "$T/new.sh" "$R" LOKI_CHANGE_ID='bad id!'; S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")" = chg-d8b ] && ok "D8 a LOKI_CHANGE_ID that fails the change id format is not used; the receipt's Change is" || bad "D8 bad override: $(jf data <<< "$S")"
-# D9: a commit no run produced (a deploy of something Loki did not build): nothing recorded, one line saying why, the deploy unchanged
-R="$(mkrepo d9)"; run "$T/new.sh" "$R"
+# D9: a commit no run produced (a deploy of something Loki did not build): nothing recorded, one line saying why, the deploy unchanged, even
+# when its policy decision names a change of its own (policy:deploy:...)
+R="$(mkrepo d9)"; mkdir -p "$R/.loki/policy"
+printf '{"v":1,"seq":0,"ts":"2026-12-09T10:00:00Z","run":"change-policy","type":"policy.decided","stage":null,"data":{"id":"%s","action":"deploy","decision":"allow","inputs":{"point":"pre_deployment","action":"deploy","subject":"%s"},"change_id":"policy:deploy:x"}}\n' "$(printf '%064d' 2)" "$(git -C "$R" rev-parse HEAD)" > "$R/.loki/policy/events.jsonl"
+run "$T/new.sh" "$R"
 [ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$RC" = 0 ] && [ "$(grep -c 'not linked to a Change: no Loki run receipt' <<< "$ERR")" = 1 ] && ok "D9 a commit no run sealed is not linked: no event, one stderr line naming why, exit 0" || bad "D9 unlinked: rc $RC err $ERR"
 # an unsigned record (the signing key is gone) gives an unsigned event
 R="$(mkrepo d2u)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d2u LOKI_RECEIPT_SIGNING_KEY="not a key"; S="$(stream "$R")"
@@ -241,12 +248,13 @@ o="$(ds https://github.com/acme/web/pull/7)"; S="$(stream "$R")"
 RS="$(mkrepo d7)"; RID=e10-20261209T120000Z-bbbb; mkdir -p "$RS/.loki/runs/$RID"
 printf '%s\n' "{\"v\":1,\"seq\":0,\"ts\":\"2026-12-09T12:00:00Z\",\"run\":\"$RID\",\"type\":\"run.started\",\"stage\":null,\"data\":{\"change_id\":\"chg-d7\"}}" \
     "{\"v\":1,\"seq\":1,\"ts\":\"2026-12-09T12:05:00Z\",\"run\":\"$RID\",\"type\":\"run.completed\",\"stage\":null,\"data\":{\"verdict\":\"VERIFIED\",\"not_proven\":[]}}" > "$RS/.loki/runs/$RID/events.jsonl"
-# elapsed and ago values move between reads, and a Control Plane another process runs may come and go: both are masked
-st() { (cd "$RS" && bun "$LOKI_TS_ENTRY" status "$@" 2>&1) | sed -E '/Control Plane/d; s/"control_plane_(url|run_url)":("[^"]*"|null),?//g; s/[0-9]+/N/g'; }
+# D7 has no wait: it compares reads of `loki status`. What can differ between two reads on a loaded machine is masked: elapsed and ago values,
+# and the Control Plane discovery probe (it can answer one read and time out on the next), its lines and its stderr. A mismatch prints the diff.
+st() { (cd "$RS" && bun "$LOKI_TS_ENTRY" status "$@" 2>/dev/null) | sed -E '/Control Plane/d; s/"control_plane_(url|run_url)":("[^"]*"|null),?//g; s/[0-9]+/N/g'; }
 s0="$(st)"; j0="$(st --json)"
 mkdir -p "$RS/.loki/delivery"; stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-other"/' > "$RS/.loki/delivery/events.jsonl"
 s0b="$(st)"; j0b="$(st --json)"
-[ "$s0b" = "$s0" ] && [ "$j0b" = "$j0" ] && case "$j0$s0" in *eploys*) false ;; esac && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy"
+[ "$s0b" = "$s0" ] && [ "$j0b" = "$j0" ] && case "$j0$s0" in *eploys*) false ;; esac && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy: text $(diff <(printf '%s\n' "$s0") <(printf '%s\n' "$s0b") | tr '\n' ' ') json $(diff <(printf '%s\n' "$j0") <(printf '%s\n' "$j0b") | tr '\n' ' ')"
 stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-d7"/' > "$RS/.loki/delivery/events.jsonl"
 s1="$(st)"
 has "D7 loki status lists the run's Change's deploy" "$s1" "Deploys:"

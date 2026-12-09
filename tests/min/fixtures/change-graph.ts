@@ -316,6 +316,8 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   Q5 changes.ts factsOf: count a change-stream deploy without checking its signature: C22, C23. Q6 changes.ts factsOf: drop the
 //   performed:loki source check: C23. Q8 repos.ts observeDeploys: drop the per-pass limit: C26. Q9 changes.ts factsOf: drop the repeated-signature
 //   check: C27. Q12 changes.ts foldChange: order deploys by the envelope ts: C27. Q13 repos.ts observeDeploys: never advance the cursor: C28.
+//   Q15 changes.ts factsOf: signed only from the run log (a verified stream deploy counted but signed false): C29. Q16 repos.ts deliveryPage:
+//   order by merged_at again (a scan of changes): C26 C28 query plan.
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -366,6 +368,18 @@ await leg("C27 a signed deploy copied into a later event (another source) counts
   const d = await detail("dlv-rp");
   eq([d.status, d.deploy?.at, d.deploys.map((f: any) => f.counted), d.unsigned_deploy_count], ["deploy_failed", "2026-11-26T09:30:00Z", [true, true, false], 1], "replay");
 });
+await leg("C29 every fact the fold counts is in a signed run log or carries a verified signature (all four kinds, every Change of this store)", async () => {
+  const list = (await getJ(cp.app, "/v1/changes?limit=200")).body.changes as { change_id: string }[];
+  let n = 0;
+  for (const c of list) {
+    const d = await detail(c.change_id);
+    for (const k of ["policy_decisions", "approvals", "deploys", "links"]) for (const f of d[k] as any[]) {
+      if (f.counted) { n++; ok(f.in_signed_log === true || f.signed === true, `${c.change_id} ${k} seq ${f.seq}: counted with in_signed_log ${f.in_signed_log} signed ${f.signed}`); }
+      if (f.in_signed_log) ok(f.signed === true, `${c.change_id} ${k} seq ${f.seq}: in a signed log but signed false`);
+    }
+  }
+  ok(n > 5, `only ${n} counted facts were checked`);
+});
 cp.close();
 
 // C26 (lane C2): the Control Plane pipeline watch. No settings file: no gh call. Configured: at most DELIVERY_PER_PASS Changes per pass, two gh
@@ -403,9 +417,14 @@ await leg("C26 C28 the Control Plane pipeline watch: zero gh calls unconfigured,
       for (let i = 0; i < 12; i++) { const r = new Run(rid(80 + i), 27).started({ origin_repo: "acme/web", change_id: `s-${i}` }).seal("VERIFIED", `https://github.com/acme/web/pull/${200 + i}`); eq((await ingest(w.app, r.id, r.evs)).status, 200, `ingest s${i}`);
         db.insert(prState).values({ prUrl: `https://github.com/acme/web/pull/${200 + i}`, state: "merged", mergedAt: `2026-11-27T${String(10 + i).padStart(2, "0")}:00:00Z`, checkedAt: "2026-11-27T23:00:00Z" }).run(); }
       const none = async (argv: string[]) => { calls.push(argv); return argv[0] === "pr" ? { code: 0, stdout: JSON.stringify({ state: "MERGED", mergeCommit: { oid: M } }), stderr: "" } : { code: 0, stdout: "[]", stderr: "" }; };
-      const cur = { at: 0 }, seen = new Set<string>();
+      const cur = { after: "" }, seen = new Set<string>();
       for (let pass = 0; pass < 2; pass++) { calls.length = 0; await observeDeploys(db, none, { LOKI_DATA_DIR: home }, cur); for (const c of calls) if (c[0] === "pr") seen.add(c[2]!); }
       eq([...seen].sort(), Array.from({ length: 12 }, (_, i) => String(200 + i)).sort(), "two passes reach all 12 pending Changes");
+      // the page is a keyset read: the changes primary key from the cursor and pr_state by its primary key, never a scan of changes
+      const { deliveryPage, deliveryWhere } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
+      const q = deliveryPage(db, deliveryWhere(["acme/web"]), "s-3").toSQL();
+      const plan = (sqlite.query(`explain query plan ${q.sql}`).all(...(q.params as never[])) as { detail: string }[]).map((r) => r.detail);
+      ok(plan.some((d) => /SEARCH changes USING INDEX sqlite_autoindex_changes_1 \(change_id>\?\)/.test(d)) && plan.some((d) => /SEARCH pr_state USING INDEX sqlite_autoindex_pr_state_1 \(pr_url=\?\)/.test(d)) && !plan.some((d) => /SCAN changes\b/.test(d)), `query plan: ${plan.join(" ; ")}`);
     } finally { sqlite.close(); }
   } finally { w.close(); }
 });
