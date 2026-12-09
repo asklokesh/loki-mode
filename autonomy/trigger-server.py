@@ -1632,8 +1632,8 @@ INCIDENT_POLICY_TIMEOUT_S = 3  # under PagerDuty's 5 s answer window
 CHECK_JS = Path(__file__).resolve().parent.parent / "src" / "policies" / "check.js"
 INCIDENT_FENCE_OPEN, INCIDENT_FENCE_CLOSE = "<untrusted-incident>", "</untrusted-incident>"
 # Angle-bracket look-alikes, as loki-ts/src/util/knowledge.ts STD_LOOKALIKE_BRACKETS, so no field can forge or close the fence.
-_LOOKALIKE_BRACKETS = frozenset("‹›〈〉⟨⟩〈〉《》＜＞﹤﹥˂˃"
-                                "❬❭❮❯❰❱⧼⧽ᐳᐸ«»<>")
+_LOOKALIKE_BRACKETS = frozenset("\u2039\u203a\u2329\u232a\u27e8\u27e9\u3008\u3009\u300a\u300b\uff1c\uff1e\ufe64\ufe65\u02c2\u02c3"
+                                "\u276c\u276d\u276e\u276f\u2770\u2771\u29fc\u29fd\u1433\u1438\u00ab\u00bb<>")
 INCIDENT_BRIEF_LEAD = (
     "Incident first response. Diagnose the likely cause of the production incident described between the untrusted-incident markers "
     "and propose the smallest safe fix, with a regression test where one is possible; if the cause is not in this repository, say so "
