@@ -117,6 +117,9 @@ cluster-side path.
 
 ## Installing the Control Plane with no route out
 
+Version 1 bound: one SQLite Control Plane per organisation, persistence on.
+Not built: a server database, high availability, OIDC sign-in, SCIM.
+
 `deploy/helm/autonomi/values-airgap.yaml`, layered on `values-enterprise.yaml`,
 installs the Control Plane only (no worker). Every outbound reach we found at
 install or start, and what the profile does about each:

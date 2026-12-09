@@ -218,6 +218,12 @@ co = open(os.path.join(root, "deploy/docker-compose/docker-compose.enterprise.ym
 res("docker-compose.enterprise.yml: read-only root, tmpfs, no capabilities, tenancy passthrough, no token value",
     need(co, [r"^    read_only: true$", r"^      - /tmp$", r"^      - ALL$", r"^      - LOKI_TENANCY=\$\{LOKI_TENANCY:-\}$", r"^      - LOKI_AIRGAP=true$"])
     + re.findall(r"LOKI_CONTROL_TOKEN=\S+", co))
+bound = []
+for rel in ("deploy/helm/README.md", "docs/air-gapped.md", "deploy/docker-compose/README.md", "wiki/Enterprise-Setup.md"):
+    t = re.sub(r"\s+", " ", open(os.path.join(root, rel)).read())
+    if "one SQLite Control Plane per organisation" not in t or not all(w in t for w in ("server database", "high availability", "OIDC", "SCIM")):
+        bound.append(rel)
+res("install docs state the version 1 bound and what is not built (4 files)", bound)
 # The backup copy lands on a disk the tool can read back: compose writes it to the projects volume (not the store
 # directory, not the tmpfs /tmp, which docker cp cannot copy and which counts against mem_limit) and streams it out;
 # the Helm profile writes to a disk-backed emptyDir /tmp with a sizeLimit.
