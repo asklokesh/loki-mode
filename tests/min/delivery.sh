@@ -36,6 +36,7 @@
 #   Q25 delivery.ts linkDeploy: honour any well-formed LOKI_CHANGE_ID: the D10 legs.
 #   Q26 delivery.ts verified: trust any receipt: the D11 hand and badsig legs.
 #   Q27 run_status.ts and backfill.ts: read and ship the stream without the settings check: the D12 legs.
+#   Q28 delivery.ts appendDeliveryEvent: next seq is the largest seq plus one: the D13 leg.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -248,6 +249,13 @@ R="$(mkrepo d10)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=victim
 [ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$(grep -c 'LOKI_CHANGE_ID=victim was ignored' <<< "$ERR")" = 1 ] && [ "$RC" = 0 ] && ok "D10 LOKI_CHANGE_ID=victim on a commit no run sealed: nothing recorded, one line says the override was ignored and why" || bad "D10 victim: rc $RC err $ERR stream $(stream "$R")"
 R="$(mkrepo d10b)"; sealrun "$R" chg-real10; run "$T/new.sh" "$R" LOKI_CHANGE_ID=victim; S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")" = chg-real10 ] && [ "$(jf data.run_id <<< "$S")" = e10-20261209T090000Z-chg-real10 ] && [ -n "$(jf data.receipt_sha256 <<< "$S" | tr -d '<>nul')" ] && ok "D10 LOKI_CHANGE_ID=victim on a commit chg-real10's run sealed: recorded on chg-real10 with that run's id and receipt digest" || bad "D10 override on a sealed commit: $(jf data <<< "$S")"
+
+# D13 (S4): a line with a huge seq does not choose the next seq: two deploys after it get distinct seqs (the line count)
+R="$(mkrepo d13)"; sealrun "$R" chg-d13; mkdir -p "$R/.loki/delivery"
+printf '{"v":1,"seq":9007199254740991,"ts":"2026-12-09T10:00:00Z","run":"change-delivery","type":"deploy.recorded","stage":null,"data":{"change_id":"x","environment":"p","status":"failed"}}\n' > "$R/.loki/delivery/events.jsonl"
+run "$T/new.sh" "$R"; git -C "$R" commit -q --allow-empty -m two; sealrun "$R" chg-d13b; run "$T/new.sh" "$R"
+seqs="$(node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(l=>JSON.parse(l).seq).join(","))' "$R/.loki/delivery/events.jsonl")"
+[ "$seqs" = "9007199254740991,1,2" ] && ok "D13 a hand-written seq 9007199254740991 does not choose the next seq: the two deploys after it are 1 and 2" || bad "D13 seqs: $seqs"
 
 # ---- D3. failed and rolled back ----
 R="$(mkrepo d3f)"; sealrun "$R" chg-d3f; run "$T/new.sh" "$R" STUB_RC=3; S="$(stream "$R")"

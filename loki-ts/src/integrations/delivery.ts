@@ -191,8 +191,9 @@ export function appendDeliveryEvent(repoDir: string, data: Obj, now: () => Date 
     }
     try {
       writeSync(fd, `${process.pid}`);
+      // S4: the next seq is the number of lines already in the file; no line's content (a hand-written seq) chooses it
       let seq = 0;
-      for (const e of readStream(repoDir)) if (Number.isInteger(e.seq) && (e.seq as number) >= seq) seq = (e.seq as number) + 1;
+      try { seq = readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "").length; } catch { seq = 0; }
       const env = { v: 1, seq, ts: now().toISOString().replace(/\.\d+Z$/, "Z"), run: DELIVERY_STREAM_RUN, type: "deploy.recorded", stage: null, data };
       const why = validateEnvelope(env);
       if (why) throw new Error(why);
