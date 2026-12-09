@@ -6,7 +6,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
-import { apiTokens, memberships, orgs, projectRepos, projects, scopedRuns, sourceOrgs, teamMembers, teams, users } from "./schema.ts";
+import { apiTokens, localRepos, memberships, orgs, projectRepos, projects, scopedRuns, sourceOrgs, teamMembers, teams, users } from "./schema.ts";
 import { removeRun } from "./prune.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
@@ -259,7 +259,9 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
   token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
   token revoke <id|name> [--org ORG]            Revoke a token (the record is kept)
   source list                                   Sources (run shippers) claimed by an organisation's token
-  source release <source id>                    Drop a claim, so the owner's shipper can use that source again
+  source release <source id>                    Drop a claim, so the owner's shipper can use that source again (removes runs
+                                                a token shipped there)
+  source assign <source id> <org>               Give a source to an organisation (a source from before tenancy, or released)
 
 Scopes: ${SCOPES.filter((s) => s !== "machine").join(", ")}. Roles allow: ${ROLES.map((r) => `${r} = ${ROLE_SCOPES[r].join(" ")}`).join("; ")}.
 The LOKI_CONTROL_TOKEN holder is the owner of the Control Plane and can do everything, including what no role allows (machine).
@@ -313,6 +315,12 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
         return 0;
       }
       case "source list": { const ss = db.select().from(sourceOrgs).orderBy(sourceOrgs.sourceId).all(); io.out(ss.length ? ss.map((x) => `${x.sourceId}  ${x.orgId}  ${x.claimedAt}\n`).join("") : "(no claimed sources)\n"); return 0; }
+      case "source assign": {
+        if (!pos[0] || !pos[1]) break; needOrg(db, pos[1]);
+        if (db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, pos[0])).get()) fail(`source ${pos[0]} is a checkout on the Control Plane's machine; its runs are shipped by the owner`);
+        db.insert(sourceOrgs).values({ sourceId: pos[0], orgId: pos[1], claimedAt: now(at) }).onConflictDoUpdate({ target: sourceOrgs.sourceId, set: { orgId: pos[1], claimedAt: now(at) } }).run();
+        io.out(`Assigned ${pos[0]} to ${pos[1]}\n`); return 0;
+      }
       case "source release": {
         // review 2 item 4: the runs an organisation's token shipped into the source go too (they could answer or collide under the real source)
         if (!pos[0]) break; const src = pos[0];

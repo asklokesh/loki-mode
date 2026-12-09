@@ -268,6 +268,19 @@ await leg("review 2 item 4: source release removes the runs an organisation's to
   const own = await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcREL", run_id: "rrel1", events: [started("rrel1", "beta/web"), ev("rrel1", 1, "stage.started", {})] } });
   eq(own.status, 200, `the owner's real run with that id lands: ${own.text.slice(0, 120)}`);
 });
+await leg("review 2 item 5: source assign gives a source to an organisation (command line only); not a checkout of this machine, not an unknown organisation", async () => {
+  const body = { source: "srcA", run_id: "rasg1", events: [started("rasg1", "acme/api")] };
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body })).json.code, "org_mismatch", "before: acme cannot ship into its own pre-tenancy source");
+  const lines: string[] = []; const io = { out: (x: string) => lines.push(x), err: (x: string) => lines.push(x) };
+  eq(ten.runTenancyCommand(t.db, ["source", "assign", "srcA", "acme"], io), 0, "assign");
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body })).status, 200, "after: acme ships into it");
+  eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rasg2", events: [started("rasg2", "acme/api")] } })).status, 423, "and the owner's shipper is refused there, as for any claim");
+  eq(ten.runTenancyCommand(t.db, ["source", "assign", "srcLA", "acme"], io), 1, "a checkout of this machine is refused");
+  eq(ten.runTenancyCommand(t.db, ["source", "assign", "srcZ", "nosuchorg"], io), 1, "an unknown organisation is refused");
+  eq(ten.runTenancyCommand(t.db, ["source", "assign", "srcA", "beta"], io), 0, "reassign to another organisation");
+  eq(t.db.$client.query("select org_id from source_orgs where source_id = 'srcA'").get(), { org_id: "beta" }, "reassigned");
+  ten.runTenancyCommand(t.db, ["source", "release", "srcA"], io);
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");
