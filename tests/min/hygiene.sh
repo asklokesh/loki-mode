@@ -402,4 +402,18 @@ for f in "--model x/y" "--parallel" "--isolation docker"; do # --isolation workt
 done
 [ -z "$fl_bad" ] && ok "SKILL.md flags: the $n_fl it lists route to engine10 and the three it calls refused exit as a usage error" || bad "SKILL.md flags:$fl_bad"
 
+# Code hidden behind a trailing comment: a `//` added in the middle of a packed line removes every field after it, and nothing fails.
+# fixtures/comment-swallow.ts reads comment ranges from the TypeScript parser. Planted defect (fails this leg, run 2026-12-09): moving
+# the `// review S4` comment in packages/control-plane/src/server/changes.ts back onto the line before `lastRunId:`.
+if [ -f "$ROOT/loki-ts/node_modules/typescript/lib/typescript.js" ]; then
+    # shellcheck disable=SC2046
+    sw="$(cd "$ROOT" && bun tests/min/fixtures/comment-swallow.ts "$ROOT" $(git ls-files loki-ts/src packages/control-plane/src packages/control-plane/ui/src | grep -E '\.tsx?$') 2>&1)"
+    case "$sw" in
+        *"hits 0 in "*) ok "no code sits behind a trailing comment (${sw##*hits 0 in })" ;;
+        *) bad "code hidden behind a trailing comment: $(printf '%s' "$sw" | head -5 | tr '\n' ' ')" ;;
+    esac
+else
+    echo "SKIP: comment-swallow check (typescript is not installed under loki-ts/node_modules)"
+fi
+
 finish

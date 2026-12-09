@@ -108,7 +108,9 @@ export const fixStage: Stage = {
       round,
       groups: groups.map((g) => ({ signature: g.signature, count: g.count, sample: g.sample })),
       model: actualModel,
-      escalated: (repeated && (!devPin || !!escPin)) || climbed !== null, // ROLE-MODELS: a dev pin with no escalate= stays on the pin, so a repeated round is not an escalation fix_resume: r.mode, cache_read_tokens: r.cacheRead,
+      // ROLE-MODELS: a dev pin with no escalate= stays on the pin, so a repeated round is not an escalation
+      escalated: (repeated && (!devPin || !!escPin)) || climbed !== null,
+      fix_resume: r.mode, cache_read_tokens: r.cacheRead,
       ...(downgrade && pinnedModel === downgrade.to ? { model_downgrade: downgrade.note } : {}),
       ...(repeated && (!devPin || escPin) ? { escalation_reason: reason, escalation_model: actualModel } : {}),
     });
