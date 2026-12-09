@@ -6,6 +6,7 @@ import { eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
 import { effectiveVerdict, pubkeysFromEnv } from "../integrity.ts";
+import { prKeyOf } from "../repos.ts";
 import type { Hono } from "hono";
 
 export interface Stats {
@@ -237,12 +238,15 @@ export const LEDGER_MIN_SAMPLE = 10;
 export type LedgerOutcome = "no_pr" | "pr_unknown" | "open" | "closed_unmerged" | "reverted" | "kept" | "merged_revert_unknown";
 export interface LedgerRow {
   change_id: string; repo: string; label: string; first_seen: string | null; pr_url: string | null; outcome: LedgerOutcome;
+  /** "owner/name#N" (lower case): one pull request under every URL variant; pr_changes lists every Change in the window on it */
+  pr_key: string | null; pr_changes: string[];
   pr_state: "merged" | "open" | "closed" | null; merged_at: string | null; merge_sha: string | null; merged_into_default: boolean | null;
   revert_rule: string | null; revert_ref: string | null; revert_at: string | null; observed_at: string | null; checked_at: string | null; source: "pr_outcomes" | "pr_state" | null;
 }
 export interface LedgerRate { value: number | null; n: number; label: "measured" | "below minimum sample" | "not measured"; text: string }
 export interface LedgerBucket {
-  changes: number; no_pr: number; with_pr: number; pr_unknown: number; open: number; closed_unmerged: number;
+  /** Changes; with_pr and no_pr count Changes. pull_requests and every outcome count below count each pull request once. */
+  changes: number; no_pr: number; with_pr: number; pull_requests: number; changes_sharing_a_pr: number; pr_unknown: number; open: number; closed_unmerged: number;
   merged: number; reverted: number; kept: number; revert_unknown: number; merge_rate: LedgerRate; revert_rate: LedgerRate;
 }
 export const LEDGER_DEFINITIONS = {
@@ -261,11 +265,16 @@ const ledgerRate = (num: number, known: number, unknown: number, extra = ""): Le
   text: `${num} of ${known} known, ${unknown} unknown${extra}`,
 });
 export function ledgerBucket(rows: readonly LedgerRow[]): LedgerBucket {
-  const c = (o: LedgerOutcome) => rows.filter((r) => r.outcome === o).length;
+  // a pull request counts once in every outcome count and rate, whatever number of Changes sit on it
+  const keyOf = (r: LedgerRow, i: number): string => r.pr_key ?? `change:${r.change_id ?? i}`;
+  const per = new Map<string, number>();
+  rows.forEach((r, i) => { if (r.outcome !== "no_pr") per.set(keyOf(r, i), (per.get(keyOf(r, i)) ?? 0) + 1); });
+  const prs = [...new Map(rows.map((r, i) => [keyOf(r, i), r] as const)).values()];
+  const c = (o: LedgerOutcome) => (o === "no_pr" ? rows : prs).filter((r) => r.outcome === o).length;
   const no_pr = c("no_pr"), pr_unknown = c("pr_unknown"), open = c("open"), closed = c("closed_unmerged"), reverted = c("reverted"), kept = c("kept"), ru = c("merged_revert_unknown");
   const merged = reverted + kept + ru;
   return {
-    changes: rows.length, no_pr, with_pr: rows.length - no_pr, pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, revert_unknown: ru,
+    changes: rows.length, no_pr, with_pr: rows.length - no_pr, pull_requests: per.size, changes_sharing_a_pr: [...per.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0), pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, revert_unknown: ru,
     merge_rate: ledgerRate(merged, merged + closed, pr_unknown, `, ${open} open`), revert_rate: ledgerRate(reverted, reverted + kept, ru),
   };
 }
@@ -275,7 +284,6 @@ const byLabel = (rows: readonly LedgerRow[]): Record<string, LedgerBucket> => {
   return Object.fromEntries([...m.keys()].sort().map((k) => [k, ledgerBucket(m.get(k)!)]));
 };
 
-const PR_URL_GH = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[0-9]{1,7}(?:[/?#].*)?$/;
 /** Every Change in the window, with its label and its pull request outcome. Reads the store only; never calls GitHub. */
 export function ledgerRows(db: Db, since: string | null, repo: string | null): LedgerRow[] {
   const ch = db.select({ id: changes.changeId, repo: changes.repo, pr: changes.prUrl, first: changes.firstSeen }).from(changes).all()
@@ -292,18 +300,21 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null): L
   }
   const outs = new Map(db.select().from(prOutcomes).all().map((r) => [r.prUrl, r]));
   const cache = new Map(db.select().from(prState).all().map((r) => [r.prUrl, r]));
+  const onPr = new Map<string, string[]>();
+  for (const c of ch) { const k = prKeyOf(c.pr); if (k) onPr.set(k.key, [...(onPr.get(k.key) ?? []), c.id].sort()); }
   return ch.map((c): LedgerRow => {
     const run = (c.pr ? latestPr.get(`${c.id}\u0000${c.pr}`) : undefined) ?? latest.get(c.id);
     const label = (run && displayVerdict(run)) ?? "(no verdict)";
-    const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: c.pr };
+    const k = prKeyOf(c.pr);
+    const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: c.pr, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [] };
     const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null } as const;
-    if (!c.pr || !PR_URL_GH.test(c.pr)) return { ...base, ...none, outcome: "no_pr" };
-    const o = outs.get(c.pr);
+    if (!c.pr || !k) return { ...base, ...none, outcome: "no_pr" };
+    const o = outs.get(k.url);
     if (o?.state === "merged" || o?.state === "open" || o?.state === "closed") {
       const outcome: LedgerOutcome = o.state === "open" ? "open" : o.state === "closed" ? "closed_unmerged" : o.revert === "reverted" ? "reverted" : o.revert === "none" ? "kept" : "merged_revert_unknown";
       return { ...base, outcome, pr_state: o.state, merged_at: o.mergedAt, merge_sha: o.mergeSha, merged_into_default: o.baseDefault === null ? null : o.baseDefault === 1, revert_rule: o.revertRule, revert_ref: o.revertRef, revert_at: o.revertAt, observed_at: o.observedAt, checked_at: o.checkedAt, source: "pr_outcomes" };
     }
-    const p = cache.get(c.pr);
+    const p = cache.get(c.pr) ?? cache.get(k.url);
     if (p?.state === "merged" || p?.state === "open" || p?.state === "closed") {
       const outcome: LedgerOutcome = p.state === "open" ? "open" : p.state === "closed" ? "closed_unmerged" : "merged_revert_unknown";
       return { ...base, ...none, outcome, pr_state: p.state, merged_at: p.mergedAt, checked_at: p.checkedAt, source: "pr_state" };

@@ -53,6 +53,14 @@ export function registeredOwnerName(db: Db, name: string): string | null {
 // PR state for the Spend merge rate and the Delivered merged mark. GitHub is read with gh (fixed argv, no shell), one `pr list` per repo, cached in pr_state.
 // The route answers from the cache at once and refreshes stale rows in the background, so a page never waits on GitHub. A failed lookup stores nothing.
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/([A-Za-z0-9._-]{1,100})\/pull\/([0-9]{1,7})(?:[/?#].*)?$/;
+/** One pull request under every URL variant (/files, ?diff=split, a fragment, owner or name case): its canonical URL (owner and name lower
+ *  case) and its key "owner/name#N". Null for anything that is not a GitHub pull request URL. pr_outcomes rows are keyed by the canonical URL. */
+export function prKeyOf(url: string | null | undefined): { url: string; key: string; repo: string; number: number } | null {
+  const m = url ? PR_URL.exec(url) : null;
+  if (!m) return null;
+  const repo = `${m[1]}/${m[2]}`.toLowerCase(), number = Number(m[3]);
+  return { url: `https://github.com/${repo}/pull/${number}`, key: `${repo}#${number}`, repo, number };
+}
 export const PR_TTL_MS = { open: 10 * 60_000, closed: 24 * 3_600_000 } as const; // a merged PR never changes back
 const PR_RETRY_MS = 60_000, PR_MAX_URLS = 300, PR_LIST_LIMIT = 200, PR_VIEW_MAX = 20;
 type PrKind = "merged" | "open" | "closed";
@@ -183,10 +191,9 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
   try {
     const byRepo = new Map<string, Map<number, string>>();
     for (const { u } of db.selectDistinct({ u: changes.prUrl }).from(changes).where(isNotNull(changes.prUrl)).all()) {
-      const m = u ? PR_URL.exec(u) : null;
-      if (!m) continue;
-      const repo = `${m[1]}/${m[2]}`.toLowerCase();
-      (byRepo.get(repo) ?? byRepo.set(repo, new Map()).get(repo)!).set(Number(m[3]), u!);
+      const k = prKeyOf(u);
+      if (!k) continue;
+      (byRepo.get(k.repo) ?? byRepo.set(k.repo, new Map()).get(k.repo)!).set(k.number, k.url);
     }
     const t0 = now(), since = (m: Map<string, number>, r: string): number => t0 - (m.get(r) ?? -Infinity);
     const last = (r: string): number => Math.min(st.lastList.get(r) ?? -Infinity, st.lastRevert.get(r) ?? -Infinity);
