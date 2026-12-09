@@ -34,6 +34,9 @@ export function tokenMatches(header: string | undefined | null, token: string): 
 export function bindRefusal(env: Record<string, string | undefined>): string | null {
   const host = env.LOKI_CONTROL_HOST;
   if (!host || LOOPBACK_BINDS.has(host.toLowerCase())) return null;
+  // tenancy (S2): with no owner token a request without a token is the owner, so a reachable server would hand anyone owner rights; the
+  // insecure-bind escape does not cover that combination
+  if (!env.LOKI_CONTROL_TOKEN && tenancyOn(env)) return `loki-control: refusing to listen on ${host} with LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN: anyone who reaches it without a token would be the owner. Set LOKI_CONTROL_TOKEN (LOKI_CONTROL_ALLOW_INSECURE_BIND does not cover tenancy).`;
   if (env.LOKI_CONTROL_TOKEN || env.LOKI_CONTROL_ALLOW_INSECURE_BIND === "1") return null;
   return `loki-control: refusing to listen on ${host} without LOKI_CONTROL_TOKEN. Set LOKI_CONTROL_TOKEN, or LOKI_CONTROL_ALLOW_INSECURE_BIND=1 to accept an unauthenticated non-loopback bind.`;
 }

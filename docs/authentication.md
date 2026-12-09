@@ -68,7 +68,8 @@ Audit: actions taken with a scoped token are recorded in the `actions` table (`G
 recorded as before (`local`, and `http` for run removal).
 
 Set `LOKI_CONTROL_TOKEN` on any server other people can reach. With tenancy on and no owner token, a scoped token limits whoever presents it,
-but a request with no token at all is still the owner; the server prints a warning at start.
+but a request with no token at all is still the owner; the server prints a warning at start, and it refuses to listen on anything but
+127.0.0.1 in that state, even with `LOKI_CONTROL_ALLOW_INSECURE_BIND=1`.
 
 Organisations and projects in the dashboard: with the switch off they come from `~/.loki/control/workspace.json`, as before. With it on they
 come from the store when it holds any organisation (else from the file), and saving the workspace in the UI writes both the file and the store.

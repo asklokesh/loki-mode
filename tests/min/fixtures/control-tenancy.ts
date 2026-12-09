@@ -338,6 +338,14 @@ await leg("tokenless server with the switch on: no token is the owner as before;
   eq([auth.tenancyOn({}), auth.tenancyOn({ LOKI_TENANCY: "0" }), auth.tenancyOn({ LOKI_TENANCY: "1" }), auth.tenancyOn({ LOKI_TENANCY: "true" })], [false, false, true, true], "the switch");
   u.close();
 });
+await leg("S2: a non-loopback bind with LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN is refused even with LOKI_CONTROL_ALLOW_INSECURE_BIND=1; without tenancy the old rules hold", () => {
+  const ins = { LOKI_CONTROL_HOST: "0.0.0.0", LOKI_CONTROL_ALLOW_INSECURE_BIND: "1" };
+  ok(/LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ ...ins, LOKI_TENANCY: "1" }))), "tenancy + insecure bind + no token: refused");
+  eq(auth.bindRefusal(ins), null, "insecure bind without tenancy: allowed as before");
+  eq(auth.bindRefusal({ ...ins, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "x" }), null, "tenancy with a token: allowed");
+  eq(auth.bindRefusal({ LOKI_CONTROL_HOST: "127.0.0.1", LOKI_TENANCY: "1" }), null, "loopback: allowed");
+  ok(/without LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0" }))), "no token, no escape: refused as before");
+});
 await leg("workspace: switch off reads only workspace.json; on, the store's organisations win when it has any, and a save writes both", async () => {
   writeFileSync(join(T, "workspace.json"), JSON.stringify({ account: { name: "me" }, orgs: [{ id: "filed", name: "From file", projects: [] }] }));
   const off = mk({ token: OWNER }); tenants(off.db);
