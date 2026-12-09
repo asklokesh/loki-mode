@@ -216,12 +216,12 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
         {shown === "promised" ? (
           <div className="card">
             <h3>What it promised, and whether it kept it</h3>
-            <p className="sub">{acc.length} line{acc.length === 1 ? "" : "s"}{d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. {acc.reduce((s, a) => s + (a.checks || 0), 0)} checks in all. {promisedText(proven, acc.length)}.</p>
+            <p className="sub">{acc.length} line{acc.length === 1 ? "" : "s"}{d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. {acc.some((a) => typeof a.checks === "number") ? `${acc.reduce((s, a) => s + (a.checks || 0), 0)} checks in all. ` : ""}{promisedText(proven, acc.length)}.</p>
             <ul className="checks">
               {acc.map((a, i) => (
                 <li key={i}>
                   {a.status === "met" ? <Icon id="done" /> : <span className={`st ${a.status === "unmet" ? "warn" : "idle"}`} />}
-                  <span>{a.line} <span className="dim">{a.checks} check{a.checks === 1 ? "" : "s"}{a.status === "met" ? "" : `, ${lineWord(a.status, running).toLowerCase()}`}</span>
+                  <span>{a.line} <span className="dim">{[typeof a.checks === "number" ? `${a.checks} check${a.checks === 1 ? "" : "s"}` : "", a.status === "met" ? "" : lineWord(a.status, running).toLowerCase()].filter(Boolean).join(", ")}</span>
                     {a.reason ? <> <ReasonLine reason={a.reason} /></> : null}</span>
                 </li>
               ))}
