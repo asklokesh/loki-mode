@@ -433,9 +433,13 @@ if [ -z "$CPU" ]; then bad "B1 restart: the Control Plane did not start: $(head 
     nb="$(grep -c 'start acme/calc#2$' "$T/calls.log")"
     [ "$after" = "acme/calc#1=done/1 acme/calc#2=done/0" ] && [ "$nb" = 1 ] \
         && ok "B1 restart: the restarted server ran job B once, and job A again after its lease expired (attempts 1)" || bad "B1 restart: after: '$after', job B started $nb time(s)"
-    st="$(curl -s -H 'Authorization: Bearer tq-token' "http://127.0.0.1:$P2/jobs/$JB")"
-    case "$st" in *'"status": "passed"'*|*'"status":"passed"'*) ok "B1 restart: GET /jobs/<id> on the new server answers for a job the old server accepted" ;; *) bad "B1 restart: /jobs/$JB on the new server: $st" ;; esac
     kill "$T2" 2>/dev/null; wait "$T2" 2>/dev/null
+    # a third server never saw job B in memory: its /jobs/<id> answer can only come from the store
+    P3="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+    tsrv "$P3" 0; T3="$TQ_PID"
+    st="$(curl -s -H 'Authorization: Bearer tq-token' "http://127.0.0.1:$P3/jobs/$JB")"
+    case "$st" in *'"status": "passed"'*|*'"status":"passed"'*) ok "B1 restart: GET /jobs/<id> on a server that never ran the job answers from the store" ;; *) bad "B1 restart: /jobs/$JB on a fresh server: $st" ;; esac
+    kill "$T3" 2>/dev/null; wait "$T3" 2>/dev/null
 fi
 kill "$CP_PID" 2>/dev/null; wait "$CP_PID" 2>/dev/null
 while read -r sp; do [ -n "$sp" ] && kill "$sp" 2>/dev/null; done < "$T/stub-pids"
