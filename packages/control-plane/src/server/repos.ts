@@ -196,7 +196,8 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
     const call = async (argv: string[]): Promise<{ ok: boolean; stdout: string }> => {
       pass.calls++;
       const r = await gh(argv);
-      if (r.code !== 0) { pass.failed++; pass.reason ??= `gh ${argv[0]} ${argv[1]} exited ${r.code}: ${r.stderr.trim().replace(/\s+/g, " ").slice(0, 160)}`; }
+      // the exit code and our own fixed argv words only: gh's stderr can carry GitHub text and never reaches the log
+      if (r.code !== 0) { pass.failed++; pass.reason ??= `gh ${argv[0]} ${argv[1]} exited ${r.code}`; }
       return { ok: r.code === 0, stdout: r.stdout };
     };
     const json = (s: string): unknown => { try { return JSON.parse(s) as unknown; } catch { pass.failed++; pass.reason ??= "gh returned unreadable JSON"; return undefined; } };

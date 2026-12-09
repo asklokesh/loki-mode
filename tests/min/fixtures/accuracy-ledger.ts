@@ -240,7 +240,7 @@ await leg("D7 a GitHub failure or rate limit leaves every previous value, prints
   world.fail = false;
   ok(p && p.failed > 0 && p.failed === p.calls, `pass: ${JSON.stringify(p)}`);
   eq(lines.length, 1, `stderr lines ${JSON.stringify(lines)}`);
-  ok(/accuracy ledger refresh: \d+ of \d+ GitHub call\(s\) failed, previous values kept \(gh .*rate limit/.test(lines[0]!), lines[0]!);
+  ok(/accuracy ledger refresh: \d+ of \d+ GitHub call\(s\) failed, previous values kept \(gh [a-z]+ [a-z]+ exited 1\)\n$/.test(lines[0]!), lines[0]!);
   eq(snap(), before, "pr_outcomes after the failing pass");
   // the search stops returning R1 (an index drop): the revert stays recorded
   t += repos.ACC.REPO_INTERVAL_MS + 1;
