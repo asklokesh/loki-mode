@@ -1,0 +1,394 @@
+{
+ "_note": "FireLater#101 run e10-20261209T153721Z-1a9c on 11.209.2 (PARTIAL, one hold: an edited existing test), reduced to the fields the display label reads; #760 F2 legs in engine10-e2e-stub.sh and control-ui.ts",
+ "run_usd": 2.0500309,
+ "events": [
+  {
+   "type": "stage.started",
+   "stage": "intake",
+   "ts": "2026-12-09T15:37:29.888Z",
+   "data": {}
+  },
+  {
+   "type": "stage.completed",
+   "stage": "intake",
+   "ts": "2026-12-09T15:37:33.146Z",
+   "data": {
+    "duration_s": 3.226
+   }
+  },
+  {
+   "type": "stage.started",
+   "stage": "plan",
+   "ts": "2026-12-09T15:37:33.147Z",
+   "data": {}
+  },
+  {
+   "type": "stage.started",
+   "stage": "wall",
+   "ts": "2026-12-09T15:37:33.485Z",
+   "data": {}
+  },
+  {
+   "type": "stage.skipped",
+   "stage": "plan",
+   "ts": "2026-12-09T15:37:33.794Z",
+   "data": {}
+  },
+  {
+   "type": "stage.skipped",
+   "stage": "wall",
+   "ts": "2026-12-09T15:37:33.794Z",
+   "data": {}
+  },
+  {
+   "type": "stage.started",
+   "stage": "implement",
+   "ts": "2026-12-09T15:37:33.794Z",
+   "data": {}
+  },
+  {
+   "type": "cost",
+   "stage": "intake",
+   "ts": "2026-12-09T15:37:43.289Z",
+   "data": {
+    "usd": 0.028569300000000002,
+    "session_id": "e10-20261209T153721Z-1a9c-already-done"
+   }
+  },
+  {
+   "type": "cost",
+   "stage": "implement",
+   "ts": "2026-12-09T15:38:51.763Z",
+   "data": {
+    "usd": 0.19146269999999999,
+    "session_id": "e10-20261209T153721Z-1a9c-impl"
+   }
+  },
+  {
+   "type": "cost",
+   "stage": "prove",
+   "ts": "2026-12-09T15:47:43.443Z",
+   "data": {
+    "usd": 1.3768143,
+    "session_id": "e10-20261209T153721Z-1a9c-prv"
+   }
+  },
+  {
+   "type": "proof.rerun",
+   "stage": "implement",
+   "ts": "2026-12-09T15:49:17.170Z",
+   "data": {
+    "exit": 0,
+    "proved": 97,
+    "failed": 0
+   }
+  },
+  {
+   "type": "stage.completed",
+   "stage": "implement",
+   "ts": "2026-12-09T15:49:21.737Z",
+   "data": {
+    "duration_s": 707.756
+   }
+  },
+  {
+   "type": "stage.started",
+   "stage": "verify",
+   "ts": "2026-12-09T15:49:21.799Z",
+   "data": {}
+  },
+  {
+   "type": "stage.completed",
+   "stage": "verify",
+   "ts": "2026-12-09T15:50:27.092Z",
+   "data": {
+    "checks": [
+     {
+      "name": "vitest:frontend/src/components/layout/__tests__/Header.test.tsx",
+      "result": "fail"
+     },
+     {
+      "name": "vitest:frontend/src/components/layout/__tests__/Sidebar.test.tsx",
+      "result": "fail"
+     },
+     {
+      "name": "vitest:backend/tests/integration/oncall-alerts.test.ts",
+      "result": "not_run"
+     },
+     {
+      "name": "vitest:backend/tests/unit/config/index.test.ts",
+      "result": "pass"
+     },
+     {
+      "name": "vitest:backend/tests/unit/jobs/index.test.ts",
+      "result": "pass"
+     },
+     {
+      "name": "vitest:backend/tests/unit/services/migration/index.test.ts",
+      "result": "pass"
+     }
+    ],
+    "pre_red_checks": [
+     "vitest:frontend/src/components/layout/__tests__/Sidebar.test.tsx",
+     "vitest:frontend/src/components/layout/__tests__/Header.test.tsx"
+    ],
+    "baseline_line": "relevant test already failing on base with the same errors in this run's base rerun, file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.tsx"
+   }
+  },
+  {
+   "type": "stage.started",
+   "stage": "commit",
+   "ts": "2026-12-09T15:50:27.092Z",
+   "data": {}
+  },
+  {
+   "type": "stage.completed",
+   "stage": "commit",
+   "ts": "2026-12-09T15:50:27.236Z",
+   "data": {
+    "duration_s": 0.149
+   }
+  },
+  {
+   "type": "stage.started",
+   "stage": "seal",
+   "ts": "2026-12-09T15:50:27.237Z",
+   "data": {}
+  },
+  {
+   "type": "receipt.sealed",
+   "stage": "seal",
+   "ts": "2026-12-09T15:50:37.943Z",
+   "data": {
+    "verdict": "PARTIAL",
+    "not_proven": [
+     "one reviewer",
+     "weakened test: backend/tests/unit/jobs/index.test.ts",
+     "ran no test in verify, runs in the proof script (a new test gated on the proof's environment; disclosed, does not cap): vitest:backend/tests/integration/oncall-alerts.test.ts",
+     "pre red: renders search input",
+     "pre red: search input has correct type",
+     "pre red: renders notifications bell button",
+     "relevant test already failing on base with the same errors in this run's base rerun, file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.tsx",
+     "visual evidence skipped: no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)"
+    ]
+   }
+  },
+  {
+   "type": "stage.completed",
+   "stage": "seal",
+   "ts": "2026-12-09T15:50:37.947Z",
+   "data": {
+    "verdict": "PARTIAL",
+    "not_proven": [
+     "one reviewer",
+     "weakened test: backend/tests/unit/jobs/index.test.ts",
+     "ran no test in verify, runs in the proof script (a new test gated on the proof's environment; disclosed, does not cap): vitest:backend/tests/integration/oncall-alerts.test.ts",
+     "pre red: renders search input",
+     "pre red: search input has correct type",
+     "pre red: renders notifications bell button",
+     "relevant test already failing on base with the same errors in this run's base rerun, file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.tsx",
+     "visual evidence skipped: no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)"
+    ],
+    "issue_acceptance": [
+     {
+      "line": "Creating a critical or high priority issue on an application",
+      "status": "met"
+     },
+     {
+      "line": "A low or medium priority issue creates no alert.",
+      "status": "met"
+     },
+     {
+      "line": "A schedule target resolves to the person on call at trigger ",
+      "status": "met"
+     },
+     {
+      "line": "If nobody acknowledges within the step's `delay_minutes`, th",
+      "status": "met"
+     },
+     {
+      "line": "After the last step the policy repeats after `repeat_delay_m",
+      "status": "met"
+     },
+     {
+      "line": "Acknowledging cancels all pending escalation jobs for that a",
+      "status": "met"
+     },
+     {
+      "line": "Acknowledging an alert that is already acknowledged or resol",
+      "status": "met"
+     },
+     {
+      "line": "A user who is not a target of any step and lacks `oncall:man",
+      "status": "met"
+     },
+     {
+      "line": "Resolving or closing the linked issue resolves the alert and",
+      "status": "met"
+     },
+     {
+      "line": "Restarting the backend with a pending escalation neither los",
+      "status": "met"
+     },
+     {
+      "line": "All alert queries and jobs run in the correct tenant schema.",
+      "status": "met"
+     },
+     {
+      "line": "Unit tests cover step progression, repeat and exhaustion, ac",
+      "status": "met"
+     },
+     {
+      "line": "The new endpoints appear in the API docs at `/docs`.",
+      "status": "met"
+     },
+     {
+      "line": "All acceptance criteria pass in CI.",
+      "status": "met"
+     },
+     {
+      "line": "The migration applies cleanly to a fresh tenant schema and t",
+      "status": "met"
+     },
+     {
+      "line": "The README on-call section mentions alerting and escalation.",
+      "status": "met"
+     },
+     {
+      "line": "Fresh install (added by Loki): after this change, an empty d",
+      "status": "met"
+     }
+    ]
+   }
+  },
+  {
+   "type": "pr.opened",
+   "stage": "pr",
+   "ts": "2026-12-09T15:50:59.997Z",
+   "data": {
+    "url": "https://github.com/o/r/pull/106",
+    "draft": true,
+    "existing": true
+   }
+  }
+ ],
+ "receipt": {
+  "verdict": "PARTIAL",
+  "held_by": [
+   {
+    "kind": "verify not proven",
+    "detail": "weakened test: backend/tests/unit/jobs/index.test.ts"
+   },
+   {
+    "kind": "weakened test",
+    "detail": "backend/tests/unit/jobs/index.test.ts"
+   }
+  ],
+  "not_proven": [
+   "one reviewer",
+   "weakened test: backend/tests/unit/jobs/index.test.ts",
+   "ran no test in verify, runs in the proof script (a new test gated on the proof's environment; disclosed, does not cap): vitest:backend/tests/integration/oncall-alerts.test.ts",
+   "pre red: renders search input",
+   "pre red: search input has correct type",
+   "pre red: renders notifications bell button",
+   "relevant test already failing on base with the same errors in this run's base rerun, file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.tsx",
+   "visual evidence skipped: no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)"
+  ],
+  "issue_acceptance": [
+   {
+    "line": "Creating a critical or high priority issue on an application",
+    "status": "met"
+   },
+   {
+    "line": "A low or medium priority issue creates no alert.",
+    "status": "met"
+   },
+   {
+    "line": "A schedule target resolves to the person on call at trigger ",
+    "status": "met"
+   },
+   {
+    "line": "If nobody acknowledges within the step's `delay_minutes`, th",
+    "status": "met"
+   },
+   {
+    "line": "After the last step the policy repeats after `repeat_delay_m",
+    "status": "met"
+   },
+   {
+    "line": "Acknowledging cancels all pending escalation jobs for that a",
+    "status": "met"
+   },
+   {
+    "line": "Acknowledging an alert that is already acknowledged or resol",
+    "status": "met"
+   },
+   {
+    "line": "A user who is not a target of any step and lacks `oncall:man",
+    "status": "met"
+   },
+   {
+    "line": "Resolving or closing the linked issue resolves the alert and",
+    "status": "met"
+   },
+   {
+    "line": "Restarting the backend with a pending escalation neither los",
+    "status": "met"
+   },
+   {
+    "line": "All alert queries and jobs run in the correct tenant schema.",
+    "status": "met"
+   },
+   {
+    "line": "Unit tests cover step progression, repeat and exhaustion, ac",
+    "status": "met"
+   },
+   {
+    "line": "The new endpoints appear in the API docs at `/docs`.",
+    "status": "met"
+   },
+   {
+    "line": "All acceptance criteria pass in CI.",
+    "status": "met"
+   },
+   {
+    "line": "The migration applies cleanly to a fresh tenant schema and t",
+    "status": "met"
+   },
+   {
+    "line": "The README on-call section mentions alerting and escalation.",
+    "status": "met"
+   },
+   {
+    "line": "Fresh install (added by Loki): after this change, an empty d",
+    "status": "met"
+   }
+  ],
+  "proof_rerun": {
+   "exit": 0
+  },
+  "checks": [
+   {
+    "name": "vitest:frontend/src/components/layout/__tests__/Header.test.tsx",
+    "result": "fail",
+    "pre_red": true
+   },
+   {
+    "name": "vitest:frontend/src/components/layout/__tests__/Sidebar.test.tsx",
+    "result": "fail",
+    "pre_red": true
+   },
+   {
+    "name": "vitest:backend/tests/integration/oncall-alerts.test.ts",
+    "result": "not_run"
+   },
+   {
+    "name": "vitest:backend/tests/integration/oncall-alerts.test.ts",
+    "result": "pass"
+   }
+  ],
+  "pr_base": {
+   "target": "origin/main"
+  }
+ }
+}

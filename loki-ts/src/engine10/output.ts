@@ -4,7 +4,7 @@ import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { registryLoader } from "./registry.ts";
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { itemLine, type DisplayLabel } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { holdsNothingText, itemLine, type DisplayLabel } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
@@ -172,7 +172,7 @@ export function formatSummary(input: SummaryInput): string {
   const notesText = notes.length ? `${notes.length} reviewer note${notes.length === 1 ? "" : "s"}: see .loki/review/HANDOFF.md` : "";
   const alsoBody2 = [alsoBody, notesText].filter(Boolean).join("; "), restBody2 = [restBody, notesText].filter(Boolean).join("; ");
   const dlLines = dl ? [...dl.items.slice(0, HOLD_LINES).map((i) => `${pad0}${itemLine(i)}`), ...(dl.items.length > HOLD_LINES ? [`${pad0}and ${dl.items.length - HOLD_LINES} more (listed in .loki/review/HANDOFF.md)`] : []),
-    ...((n, m) => (n + m ? [`${pad0}${[n ? `${n} reviewer note${n === 1 ? "" : "s"}` : "", m ? `${m} disclosure${m === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")} hold nothing: see .loki/review/HANDOFF.md`] : []))(dl.reviewerNotes, dl.disclosures + input.flaky.length)] : [];
+    ...((t) => (t ? [`${pad0}${t} hold nothing: see .loki/review/HANDOFF.md`] : []))(holdsNothingText([...dl.rest, ...input.flaky.map((f) => `flaky test: ${f}`)]))] : [];
   const npLines = dl ? [] : held.length > 0 ? [...held.map((l, i) => `${i === 0 ? labelCol("NOT PROVEN") : pad}${l}`), ...(alsoBody2 ? [`${pad}also: ${alsoBody2}`] : [])]
     : restBody2 ? [`${labelCol("NOT PROVEN")}${restBody2}`] : [];
   const costLine =

@@ -10,7 +10,7 @@ import { renderBrief, reviewerBriefEnabled } from "../../util/reviewer_brief.ts"
 import { hooks } from "../hooks.ts";
 import { renderReviewerBody } from "../../e10ext/reviewer_body.ts";
 import { withSealRoute } from "../../runner/router/route_block.ts"; import { aiMarkerLine, applyPrTemplate, draftReason, readPrTemplate, receiptProof, withAiMarker } from "../pr_body.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
-import { DISPLAY_READY, displayFactsOf, displayLabel, itemLine, type DisplayLabel } from "../hold_labels.ts";
+import { DISPLAY_READY, displayFactsOf, displayLabel, holdsNothingText, itemLine, type DisplayLabel } from "../hold_labels.ts";
 import { intentSection } from "../../util/intent_card.ts";
 import { specPrLine } from "../../util/spec_file.ts"; import { triagePrLine } from "../../features/triage.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
@@ -219,6 +219,14 @@ export function partialHead(verdict: Verdict, notProven: string[], prove?: unkno
   if (np.length === 0) return [`## Proven by running`, `Each ask the issue makes was run by a script a separate session wrote, against a fresh environment built by the repository's own setup path:`, ...table].join("\n") + "\n";
   return [`## Not proven`, `This run sealed PARTIAL: ${np.length} thing${np.length === 1 ? " is" : "s are"} not proven. Opened as a draft so the work is reviewable.`, ...(table.length ? ["", ...table] : []), ...np.slice(0, 10).map((r) => `- ${clip(r)}`), ...(np.length > 10 ? [`- (+${np.length - 10} more, total ${np.length}; the full list is in the receipt)`] : []), ""].join("\n") + "\n";
 }
+/** RECEIPT-STATUS (#760 F2 decision 4): the loki/receipt commit status. success only for a VERIFIED non-draft; pending for a PARTIAL receipt whose
+ *  display label is READY FOR REVIEW (pending never satisfies a required check and is not shown red); failure for everything else. */
+export function receiptStatusOf(verdict: Verdict, draft: boolean, dl: DisplayLabel | null, receiptSha: string | null): { state: "success" | "pending" | "failure"; description: string } {
+  const sha12 = (receiptSha ?? "").slice(0, 12);
+  if (verdict === "VERIFIED" && !draft) return { state: "success", description: `Loki run ${verdict}${sha12 ? `, receipt sha256:${sha12}` : ""}` };
+  if (verdict === "PARTIAL" && dl?.label === DISPLAY_READY) return { state: "pending", description: `ready for review: ${dl.items.length} item(s) to check` };
+  return { state: "failure", description: `Loki run ${verdict}${sha12 ? `, receipt sha256:${sha12}` : ""}` };
+}
 /** #760 F2: the head of a PARTIAL pull request: the display label and its reason, the items to check (one line each: what, file, the one thing
  *  to do), the prove table when there is one, then everything that holds nothing in a collapsed section. Replaces partialHead when a display label is set. */
 export function displayHead(dl: DisplayLabel, notProven: readonly string[], prove?: unknown): string {
@@ -227,7 +235,7 @@ export function displayHead(dl: DisplayLabel, notProven: readonly string[], prov
   const items = dl.items.slice(0, 10).map((i) => `- ${clip(quoteSafe(itemLine(i)))}`), more = dl.items.length > 10 ? [`- (+${dl.items.length - 10} more in the receipt)`] : [];
   const why = dl.reason ? `${dl.reason.charAt(0).toUpperCase()}${dl.reason.slice(1)}.` : "";
   return [`## Loki: ${dl.label}`, why, ...(items.length ? ["", dl.label === DISPLAY_READY ? "Check these before you merge:" : "What holds it:", ...items, ...more] : []), "", ...(table.length ? [...table, ""] : []),
-    ...(rest.length ? [`<details><summary>${rest.length} reviewer note${rest.length === 1 ? "" : "s"} and disclosure${rest.length === 1 ? "" : "s"} that hold nothing</summary>`, "", ...rest.slice(0, 40).map((l) => `- ${clip(quoteSafe(l))}`), ...(rest.length > 40 ? [`- (+${rest.length - 40} more in the receipt)`] : []), "", "</details>", ""] : [])].join("\n") + "\n";
+    ...(rest.length ? [`<details><summary>${holdsNothingText(rest)} that hold nothing</summary>`, "", ...rest.slice(0, 40).map((l) => `- ${clip(quoteSafe(l))}`), ...(rest.length > 40 ? [`- (+${rest.length - 40} more in the receipt)`] : []), "", "</details>", ""] : [])].join("\n") + "\n";
 }
 /** FAILED-PR: a FAILED PR leads with the blocking checks that still fail and what is unproven, above the reviewer body. Empty for every other verdict. */
 export function failedHead(verdict: Verdict, failing: readonly string[], notProven: string[]): string {
@@ -329,8 +337,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     notProvenOut.push("commit status loki/deep-verify not set (HEAD sha not resolvable)");
   }
   if (!localOk && !isGitlabOrigin(pinnedOrigin) && SHA_RE.test(headSha)) { // RECEIPT-STATUS: the sealed verdict as a commit status on this head, so a branch rule can require it; a later push by anyone has none
-    const green = verdict === "VERIFIED" && !draft, sha12 = (seal.receipt_sha256 ?? "").slice(0, 12), ready = !green && dl?.label === DISPLAY_READY; // #760 F2 decision 4: READY FOR REVIEW is pending (never success, never a red failure)
-    if (!runReceiptStatus({ repoDir: ctx.repoDir, sha: headSha, state: green ? "success" : ready ? "pending" : "failure", description: ready ? `ready for review: ${dl!.items.length} item(s) to check` : `Loki run ${verdict}${sha12 ? `, receipt sha256:${sha12}` : ""}`, pinnedOrigin, scriptPath, env })) notProvenOut.push("commit status loki/receipt not set"); // non-fatal, as the deep-verify status above
+    const st = receiptStatusOf(verdict, draft, dl, seal.receipt_sha256 ?? null);
+    if (!runReceiptStatus({ repoDir: ctx.repoDir, sha: headSha, state: st.state, description: st.description, pinnedOrigin, scriptPath, env })) notProvenOut.push("commit status loki/receipt not set"); // non-fatal, as the deep-verify status above
   }
   const receiptComment = renderReceiptComment({
     verdict, draft, draftReason: draftReason(verdict, capHit), notProven: [...notProven, ...notProvenOut],

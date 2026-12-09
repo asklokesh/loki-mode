@@ -733,4 +733,25 @@ while IFS= read -r l; do
 done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "metering driver: expected 11 legs, got $(grep -c '^PASS ' <<< "$res"): $(grep -v '^PASS ' <<< "$res" | head -3 | tr '\n' ' ')"
 
+# #760 (c), (a), (e), (d) on the FireLater#101 run (fixtures/display-label-run.json). Planted defects, each turned its leg red on the final F2 commit:
+# hostStage returns null (the "inside implement" leg); the other-sessions part dropped (the run-total leg); WIDE_RANGE check removed (the 1-999 leg);
+# carriedQuoteLine returns "" (the carried-estimate leg); improve.ts cost_usd back to runCostUsd only (the improve total leg).
+F2M="$(cd "$ROOT/loki-ts" && FX="$ROOT/tests/min/fixtures/display-label-run.json" bun -e '
+const cb = await import("./src/util/cost_breakdown.ts"), cp = await import("./src/runner/router/cost_preview.ts"), im = await import("./src/metrics/improve.ts");
+const fx = JSON.parse(require("node:fs").readFileSync(process.env.FX, "utf8"));
+console.log("spend=" + cb.stageShareText(fx.events, fx.run_usd).split(";").slice(0, 2).join(";"));
+console.log("stageonly=" + cb.stageShareText(fx.events.filter((e) => e.stage !== "prove" || e.type !== "cost")).split(";")[0]);
+const wide = { ok: true, est: { shape: "ts", runs: 5, usd: [0.1, 9], usd_mid: 0.88, wall_s: [30, 59940], wall_mid_s: 1140 } };
+console.log("wide=" + cp.startText(wide));
+console.log("carried=" + cp.carriedQuoteLine({}, false, JSON.stringify(wide)) + " | off=" + JSON.stringify(cp.carriedQuoteLine({ LOKI_COST_PREVIEW: "0" }, false, JSON.stringify(wide))) + " json=" + JSON.stringify(cp.carriedQuoteLine({}, true, JSON.stringify(wide))));
+const ev = (type, data, stage = null) => ({ v: 1, seq: 0, ts: "2026-12-09T15:51:06Z", run: "e10-x", type, stage, data });
+const rec = im.recordOf({ run_id: "e10-x", events: [ev("run.started", {}), ev("cost", { usd: 1.6 }, "implement"), ev("run.completed", { verdict: "PARTIAL", cost_usd: 2.05 })], receipt: null, applied: [], alive: false, discarded: false });
+console.log("improve=" + rec.cost_usd);
+' 2>&1)"
+has "#760 (c): Spend names the proof session as inside implement and counts child sessions in the run total" "$F2M" "spend=intake 2%, implement 9%, prove 67% (inside implement), other sessions 22%; top: prove"
+has "#760 (c): with no run total and no nested session the Spend line is as before" "$F2M" "stageonly=intake 13%, implement 87%"
+has "#760 (a): a range wider than 10x is dropped for dollars and minutes, the median kept" "$F2M" "wide=estimate: about \$0.88 (range too wide to quote), about 19 min (range too wide to quote), from 5 finished runs of shape ts"
+has "#760 (e): a run that never sizes prints the carried estimate once; nothing with the preview off or under --json" "$F2M" 'carried=estimate: about $0.88 (range too wide to quote), about 19 min (range too wide to quote), from 5 finished runs of shape ts; the run did not size its task | off="" json=""'
+has "#760 (d): loki improve reads a finished run's recorded total, not the stage events alone" "$F2M" "improve=2.05"
+
 finish

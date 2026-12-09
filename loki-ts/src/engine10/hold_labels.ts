@@ -202,3 +202,8 @@ export function readReceiptJson(path: unknown): Record<string, unknown> | null {
   if (typeof path !== "string" || path === "") return null;
   try { const r = JSON.parse(readFileSync(path, "utf8")) as unknown; return r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null; } catch { return null; }
 }
+/** "8 reviewer notes and 3 disclosures" (either part left out at zero; "" when both are zero): the one wording of what holds nothing. */
+export function holdsNothingText(lines: readonly string[]): string {
+  const n = lines.filter((l) => REVIEWER_NOTE.test(l)).length, m = lines.length - n;
+  return [n ? `${n} reviewer note${n === 1 ? "" : "s"}` : "", m ? `${m} disclosure${m === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+}
