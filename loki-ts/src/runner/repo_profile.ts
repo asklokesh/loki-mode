@@ -1137,15 +1137,33 @@ function redOnBaseProfile(p: CommandProfile, ids: readonly string[], errors: Map
 export const collateralBaselineOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_COLLATERAL_BASELINE"] ?? "").trim());
 export function collateralOnBaseline(repoDir: string, baseSha: string, test: string, c: { ids?: string[]; errors?: Map<string, string[]> }, changed: readonly string[], stem: string): boolean {
   if (!collateralBaselineOn() || changed.includes(test)) return false;
-  const td = test.includes("/") ? test.slice(0, test.lastIndexOf("/")) : ".", sd = /(?:^|\/)(?:__tests__|tests|test)$/.test(td) ? (td.includes("/") ? td.slice(0, td.lastIndexOf("/")) : ".") : td;
   // A changed paired source (x/page.ts beside x/__tests__/page.test.ts) is the likeliest way for the change to alter this test's failure, so with one the
   // excuse is taken from the error text alone and never from ids (not even under LOKI_E10_BASE_RED_BY_ID=1): every failing id must repeat its base error
   // lines. Until 2026-11-17 a changed paired source capped the test whatever its error; a run was reported to end in a spec conflict on it (its error
   // lines were not kept, so that is not measured). The stem is compared with case: "Header" (Header.test.tsx) does not pair with header.tsx.
-  const paired = changed.some((f) => { const fd = f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "."; return (fd === sd || fd === td) && f.slice(f.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "") === stem; });
+  const paired = pairedSourceChanged(test, changed, stem);
   const p = loadProfile(repoDir); if (!p || p.revision !== baseSha || !c.errors) return false;
   return redOnBaseProfile(p, comparableIds(c.ids ?? []), c.errors, paired);
 }
+/** True when the change edited the source a test file pairs with by path: the same stem, in the test's own directory or the one above a __tests__/tests/test dir. */
+export function pairedSourceChanged(test: string, changed: readonly string[], stem: string): boolean {
+  const td = test.includes("/") ? test.slice(0, test.lastIndexOf("/")) : ".", sd = /(?:^|\/)(?:__tests__|tests|test)$/.test(td) ? (td.includes("/") ? td.slice(0, td.lastIndexOf("/")) : ".") : td;
+  return changed.some((f) => { const fd = f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "."; return (fd === sd || fd === td) && f.slice(f.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "") === stem; });
+}
+/** COLLATERAL-RERUN (LOKI_E10_COLLATERAL_RERUN, default on, =0 opts out; FireLater#101 run e10-20261209T005638Z-3114 on 11.206.0): a collateral check is
+ *  pre-existing at once (no fix round, no COLLATERAL_RED cap, disclosed on the baseline line) when this verify's own base rerun of the identical command
+ *  measured it: its test file is unedited, every failing id was red on base (`knownRed`) and failed with the same error lines (`sameError`, sameFailures).
+ *  It is the same evidence collateralOnBaseline takes from the intake profile, measured minutes ago on this base commit instead of at intake. Before it,
+ *  a Header test red on base by all 24 ids with the same errors, in a package the change never touched, was excused by the baseline line ("1 pre-existing
+ *  failing check(s) (not blocking)") yet still blocked and started a fix round, because the intake profile's error lines for it did not match.
+ *  Never excused: an edited test file, a failing id that passed on base, another error on any id (`sameError` false), a text that differs only by noise
+ *  (`quiet`: listed NOT PROVEN, as before), and, when the paired source changed, ids that print no error line on either side (`silent`). */
+export const collateralRerunOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_COLLATERAL_RERUN"] ?? "").trim());
+export function collateralSameOnRerun(test: string, changed: readonly string[], stem: string, m: { knownRed: boolean; sameError: boolean; quiet: boolean; silent: boolean }): boolean {
+  if (!collateralRerunOn() || changed.includes(test) || !m.knownRed || !m.sameError || m.quiet) return false;
+  return !(m.silent && pairedSourceChanged(test, changed, stem));
+}
+export const COLLATERAL_RERUN_LINE = "relevant test already failing on base with the same errors in this run's base rerun, file not touched by the change (pre-existing, not blocking)";
 export const TOUCHED_RED = "edited test file red on base by every failing id with the same errors; the cases the change added or edited pass (excused, not blocking)";
 export function whyFullSuiteNotExcused(repoDir: string, baseSha: string, full: FullCheck[], changed: string[], excused: string[], blocked: readonly string[] = [], shownIds: ReadonlySet<string> = new Set()): string[] {
   const p = loadProfile(repoDir), out: string[] = [];

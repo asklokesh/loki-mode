@@ -12,6 +12,8 @@
 #                reaches the run branch commit, the receipt does not call it weakened, and the run is VERIFIED.
 #   setup:       an added vi.mock call or beforeEach hook in an existing test file (no assertion lost) is named weakened and caps the verdict.
 #   vitest edit: (real vitest 2.x and latest) an added test block stays uncapped and passes; a deleted assertion and an added hook are PARTIAL.
+#   pre-red untouched: (real vitest 2) a test red on base with the same errors in a file the change did not touch never blocks, starts no fix round and never
+#                lowers the label (FireLater#101); a quick re-verify that cannot read its ids reuses the earlier measurement; new breakage stays FAILED.
 #   conflict:    implement writes a wrong multiply(); the fix session answers LOKI_SPEC_CONFLICT without editing;
 #                no retry session starts (one fix session, no "-r" iteration) and the run ends BLOCKED. The code the
 #                run wrote stays on its loki/<id> branch (not only in a bundle), where the user looks.
@@ -3456,6 +3458,107 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "fl24 monorepo: vitest@2 could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: fl24 monorepo: vitest@2 could not be installed (offline?)"; fi
 fi
+# ---------------------------------------------------------------- PRE-RED-UNTOUCHED (FireLater#101 run e10-20261209T005638Z-3114 on 11.206.0: 17 of 17 acceptance lines met,
+# proof passed, sealed FAILED on frontend/.../Header.test.tsx, a test file the change never touched that already failed on base with the same errors).
+# The run's own events: verify 1 (complete) listed Header in base_compared, known_red_same_error, collateral_same_error and pre_red_checks, the baseline line read
+# "1 pre-existing failing check(s) (not blocking), 0 introduced", yet blocking_checks held Header and a fix round started on it (verify.ts: a collateral check failing
+# the same way feeds the first fix round unless the intake profile excuses it, and the profile did not). The fix round changed nothing (spec conflict); verify 2
+# (quick) ran Header alone, parsed ids [] (a per-file run keeps the last 64 KiB; 24 testing-library failures with DOM dumps are longer, so the first FAIL lines are
+# cut and failIds returns none), the no-id base comparison saw other lines (the tail starts elsewhere when the base path has another length), and Header became an
+# independent red: FAILED. Fixture: a backend plus frontend monorepo, real vitest 2. The task names frontend/src/lib/auth.ts as context; the change adds ping() to the
+# backend and one export to frontend/src/lib/nav.ts. Header.test.ts imports auth.ts (collateral) and prints 24 long failures with an absolute path; Sidebar.test.ts
+# imports nav.ts (impacted) and is red on base with one short failure, so the base rerun batches both (full ids) and Header alone blocks under the old rules.
+# LOKI_E10_COLLATERAL_BASELINE=0 in every engine leg stands for "the intake profile did not excuse Header", as on the run (why it did not is not measured: the
+# profile is not in the run's API record).
+#   before (LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_QUICK_PRE_RED_REUSE=0): FAILED, 1 fix round, Header blocks verify 1, Header ids 48 then 0, Header independent.
+#   after (COLLATERAL-RERUN, default on): VERIFIED, no fix round, one complete verify, the receipt names Header with COLLATERAL_RERUN_LINE.
+#   reuse (LOKI_E10_COLLATERAL_RERUN=0 only): the fix round runs, verify 2 reuses verify 1's measurement (quick_pre_red_reused), runs complete, no independent red,
+#     PARTIAL (the old COLLATERAL_RED cap), never FAILED; with a frontend file edited by the fix round (E2E_STUB_FIX=rank) nothing is reused and it is not delivered.
+#   safety (defaults): a frontend test green on base that the change breaks (Footer) is FAILED; the change breaks base-red Header with a NEW error (its message
+#     carries userName(), which the change edits) and Header blocks: FAILED.
+# Unit legs: collateralSameOnRerun (repo_profile.ts) and quickPreRedReuse (e10ext/select.ts), every guard and each knob.
+# Mutation rows (each reverted afterwards; the named leg fails on it):
+# 409. repo_profile.ts collateralSameOnRerun: drop `|| !m.sameError` (PRU1 reads true at the another-error case; the safety new-error leg excuses Header).
+# 410. repo_profile.ts collateralSameOnRerun: drop `changed.includes(test) ||` (PRU1 reads true at the edited-test case).
+# 411. verify.ts: drop `collateralBase.push(...collateralRerun);` (the after leg blocks Header and runs a fix round).
+# 412. select.ts quickPreRedReuse: drop the package guard `!since.some((f) => inPkg(f, c.pkgRoot))` (PRU2 reuses at the same-package case; the rank leg reuses).
+# 413. select.ts quickPreRedReuse: drop `c.failed <= n` (PRU2 reuses at the higher-count case).
+# 414. verify.ts: drop `!quickReused.includes(c.name) &&` from decisive (the reuse leg stays quick: its last verify is not complete).
+make_prered_repo() {
+    local r="$1" f="$1/frontend/src"
+    mkdir -p "$r/backend/src" "$f/lib/__tests__" "$f/components/layout/__tests__"
+    for d in backend frontend; do printf '{"name":"%s","private":true,"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"*"}}\n' "$d" > "$r/$d/package.json"; ln -s "$VT_NM" "$r/$d/node_modules"; done
+    printf 'node_modules\n' > "$r/.gitignore"
+    printf 'export const health = (): string => "ok";\n\n// LOKI_STUB_INSERT\n' > "$r/backend/src/health.ts"
+    printf 'import { expect, test } from "vitest";\nimport { health } from "./health";\n\ntest("health", () => {\n  expect(health()).toBe("ok");\n});\n' > "$r/backend/src/health.test.ts"
+    printf 'export const userName = (): string => "Ada";\nexport const footerText = (): string => "(c) Ada";\nexport const dom = (): string => Array.from({ length: 120 }, (_, i) => `  <div class="row-${i}">\\n    <span>item ${i}</span>\\n  </div>`).join("\\n");\n\n// LOKI_STUB_INSERT\n' > "$f/lib/auth.ts"
+    printf 'import { expect, test } from "vitest";\nimport { dom } from "../auth";\n\ntest("dom", () => {\n  expect(dom().length).toBeGreaterThan(0);\n});\n' > "$f/lib/__tests__/auth.test.ts"
+    python3 -I - "$f/components/layout/__tests__/Header.test.ts" <<'PY'
+import sys
+names = ["renders search input", "search input has correct type", "renders notifications bell button", "renders user avatar", "search input is focusable", "has search icon", "search input accepts text input", "shows notification indicator dot", "shows notifications panel when bell clicked", "hides notifications panel when bell clicked again", "shows No new notifications when empty", "has View all notifications link", "closes notifications panel when View all clicked", "displays user initial", "displays first letter of name in uppercase", "displays U when user has no name", "displays U when user is null", "has correct header height", "has white background", "Create button has blue background", "Create button has hover effect", "search input has correct focus styles", "notification button has hover effect", "all interactive elements are keyboard accessible"]
+out = ['import { describe, expect, test } from "vitest";', 'import { dom, userName } from "../../../lib/auth";', '', 'describe("Header Component", () => {']
+for n in names:
+    out.append('  test("%s", () => {\n    if (userName() !== "Old header") throw new Error("Unable to find an element with the text: %s (user " + userName() + ")\\n\\n    at " + new URL(import.meta.url).pathname + ":6:58\\n" + dom());\n    expect(userName()).toBe("Old header");\n  });' % (n, n))
+out.append("});")
+open(sys.argv[1], "w").write("\n".join(out) + "\n")
+PY
+    printf 'export const logoutLabel = (): string => "Sign out";\n' > "$f/lib/nav.ts"
+    mkdir -p "$f/hooks"; printf 'export const useApi = (): string => "api";\n' > "$f/hooks/useApi.ts" # no test imports it; E2E_STUB_FIX=rank appends to it
+    printf 'import { expect, test } from "vitest";\nimport { logoutLabel } from "../../../lib/nav";\n\ntest("renders logout button", () => {\n  expect(logoutLabel()).toBe("Log out");\n});\n' > "$f/components/layout/__tests__/Sidebar.test.ts"
+    printf 'import { expect, test } from "vitest";\nimport { footerText } from "../../../lib/auth";\n\ntest("shows the footer", () => {\n  expect(footerText()).toBe("(c) Ada");\n});\n' > "$f/components/layout/__tests__/Footer.test.ts"
+}
+PR_TASK=$'Add `ping()` to `backend/src/health.ts`; it returns "pong". Add its test `backend/src/ping.test.ts`.\n\nThe signed-in user comes from `frontend/src/lib/auth.ts`; the frontend is not modified.'
+PR_PING=$'import { expect, test } from "vitest";\nimport * as h from "./health";\n\ntest("ping returns pong", () => {\n  const p = (h as { ping?: () => string }).ping;\n  expect(p ? p() : "").toBe("pong");\n});'
+# The change adds ping() (backend), its new test, and one export to frontend/src/lib/nav.ts, which only Sidebar imports: Sidebar is selected as impacted (not relevant), so
+# Header is the only test that blocks under the old rules and the quick re-verify runs it alone, as on the founder's run. E2E_STUB_LOG= keeps the stub stage log out of frontend/ (it lands there, and a session appending to it is a frontend file changed since the last verify).
+pr_run() { MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/health.ts E2E_STUB_SNIPPET='export const ping = (): string => "pong";' \
+    E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
+    E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+# outcome|fix sessions|verify scopes|blocking names of the first verify|independent reds of the last verify|quick reuse marker
+pr_sig() { printf '%s|fix=%s|%s|block1=%s|indep=%s|reused=%s' "$(outcome)" "$(fix_sessions)" "$(ev '",".join(e["data"].get("verify_scope","") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify")')" \
+    "$(ev '";".join(n.rsplit("/",1)[-1] for n in ([e["data"].get("blocking_checks",[]) for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"] or [[]])[0])')" \
+    "$(ev '";".join(n.rsplit("/",1)[-1] for n in ([e["data"].get("independent_reds",[]) for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"] or [[]])[-1])')" \
+    "$(ev '";".join(n.rsplit("/",1)[-1] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" for n in e["data"].get("quick_pre_red_reused",[]))')"; }
+pr_ids() { ev '";".join(str(len(c.get("ids") or [])) for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" for c in e["data"].get("checks",[]) if c["name"].endswith("Header.test.ts"))'; }
+# Safety legs: the change edits auth.ts itself (E2E_STUB_REPLACE), adds greet() and its new passing test, and the nav.ts export (so Sidebar is selected and the base
+# rerun batches it with Header, which then has full ids on base and is compared by error); no ping. $1 is the text replaced, $2 its replacement.
+pr_safe() { local from="$1" to="$2"; shift 2; MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/auth.ts E2E_STUB_REPLACE="$from" E2E_STUB_SNIPPET="$to" \
+    E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=frontend/src/lib/__tests__/greet.test.ts E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as a from "../auth";\n\ntest("greet", () => {\n  const g = (a as { greet?: () => string }).greet;\n  expect(g ? g() : "").toBe("hi");\n});' \
+    E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+PR_ADA='export const userName = (): string => "Ada";'
+PR_FOOT='export const footerText = (): string => "(c) Ada";'
+PR_GREET=$'\nexport const greet = (): string => "hi";'
+PR_BEFORE="LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_QUICK_PRE_RED_REUSE=0 LOKI_E10_COLLATERAL_BASELINE=0"
+if [ -x "$FL_VT_NM/.bin/vitest" ]; then
+    VT_NM="$FL_VT_NM"; export VT_NM
+    # shellcheck disable=SC2086
+    pr_run $PR_BEFORE; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
+    [ "$PR_S" = "FAILED|fix=1|complete,quick|block1=Header.test.ts|indep=Header.test.ts|reused=" ] && [ "$PR_I" = "48;0" ] && ok "pre-red untouched before (both rules off): reproduces the founder's run: Header measured red on base with the same errors still blocks and starts a fix round; the quick re-verify reads no id and seals FAILED ($PR_S ids=$PR_I)" || { bad "pre-red untouched before: $PR_S ids=$PR_I"; dump; }
+    pr_run LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_N="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$RUNDIR/receipt.json" 2>/dev/null)"
+    [ "$PR_S" = "VERIFIED|fix=0|complete|block1=|indep=|reused=" ] && ok "pre-red untouched after (COLLATERAL-RERUN): VERIFIED with no fix round and one complete verify ($PR_S)" || { bad "pre-red untouched after: $PR_S"; dump; }
+    has "pre-red untouched after: the receipt discloses Header as pre-existing" "$PR_N" "file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.ts"
+    pr_run LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
+    [ "$PR_S" = "PARTIAL|fix=1|complete,complete|block1=Header.test.ts|indep=|reused=Header.test.ts" ] && [ "$PR_I" = "48;0" ] && ok "pre-red untouched reuse (QUICK-PRE-RED-REUSE alone): the re-verify reads no id, reuses the earlier measurement, runs complete and is PARTIAL with the old cap, not FAILED ($PR_S ids=$PR_I)" || { bad "pre-red untouched reuse: $PR_S ids=$PR_I"; dump; }
+    pr_run LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0 E2E_STUB_FIX=rank; PR_S="$(pr_sig)"
+    case "$PR_S" in VERIFIED*|PARTIAL*|*reused=Header*) bad "pre-red untouched reuse: a fix round that edited a frontend file still reused the earlier measurement ($PR_S)"; dump ;; *"indep=Header.test.ts"*) ok "pre-red untouched reuse: a fix round that edited a file in Header's package gets no reuse; Header stays an independent red ($PR_S)" ;; *) bad "pre-red untouched reuse guard: $PR_S"; dump ;; esac
+    pr_safe "$PR_FOOT" 'export const footerText = (): string => "(c) Bob";'"$PR_GREET" LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
+    case "$PR_S" in "FAILED|"*"block1=Footer.test.ts"*) ok "pre-red untouched safety: a frontend test green on base that the change breaks is still FAILED ($PR_S)" ;; *) bad "pre-red untouched safety green-on-base: $PR_S"; dump ;; esac
+    pr_safe "$PR_ADA" 'export const userName = (): string => "Bob";'"$PR_GREET" LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
+    case "$PR_S" in "FAILED|"*"block1=Header.test.ts"*) ok "pre-red untouched safety: base-red Header broken with a new error is still FAILED, Header blocks ($PR_S)" ;; *) bad "pre-red untouched safety new error: $PR_S"; dump ;; esac
+else
+    if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pre-red untouched: vitest@2 could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pre-red untouched: vitest@2 could not be installed (offline?)"; fi
+fi
+PRU1="$(cd "$ROOT/loki-ts" && bun -e '
+const rp = await import("./src/runner/repo_profile.ts"), T = "frontend/src/components/layout/__tests__/Header.test.ts", m = (o) => ({ knownRed: true, sameError: true, quiet: false, silent: false, ...o }), f = (ch, o) => rp.collateralSameOnRerun(T, ch, "Header", m(o));
+const r = [f(["backend/x.ts"], {}), f([T], {}), f([], { knownRed: false }), f([], { sameError: false }), f([], { quiet: true }), f(["frontend/src/components/layout/Header.tsx"], { silent: true }), f([], { silent: true }), f(["frontend/src/components/layout/Header.tsx"], {})];
+process.env.LOKI_E10_COLLATERAL_RERUN = "0"; r.push(f([], {})); console.log(r.join(","));' 2>&1)"
+[ "$PRU1" = "true,false,false,false,false,false,true,true,false" ] && ok "pre-red untouched unit: COLLATERAL-RERUN excuses only an unedited test red on base by every id with the same errors; an edited test, an id green on base, another error, a noise-only match, silent ids beside a changed paired source and =0 do not" || bad "pre-red untouched unit COLLATERAL-RERUN gave: $PRU1"
+PRU2="$(cd "$ROOT/loki-ts" && bun -e '
+const sel = await import("./src/e10ext/select.ts"), T = "frontend/src/components/layout/__tests__/Header.test.ts", N = "vitest:" + T, prev = { pre_red_measured: { [N]: 24 } }, cfg = (f) => /(^|\/)package\.json$|vitest\.config/.test(f);
+const q = (since, o = {}, cov = new Set(), p = prev) => sel.quickPreRedReuse(p, since, [{ name: N, path: T, pkgRoot: "frontend", failed: 24, ...o }], cov, cfg).length;
+const r = [q([]), q(["backend/src/a.ts"]), q(["frontend/src/lib/auth.ts"]), q([T]), q(["backend/package.json"]), q([], {}, new Set([N])), q([], { failed: 25 }), q([], { failed: null }), q([], { failed: 0 }), q([], {}, new Set(), {}), q([], { pkgRoot: "." }), q(["x.ts"], { pkgRoot: "." })];
+process.env.LOKI_E10_QUICK_PRE_RED_REUSE = "0"; r.push(q([])); console.log(r.join(","));' 2>&1)"
+[ "$PRU2" = "1,1,0,0,0,0,0,0,0,0,1,0,0" ] && ok "pre-red untouched unit: QUICK-PRE-RED-REUSE reuses only with nothing it covers changed since (other package fine; same package, the test, a manifest, a covering change, a higher, unknown or zero count, no earlier measurement, any change in a single-package repo and =0 refuse)" || bad "pre-red untouched unit QUICK-PRE-RED-REUSE gave: $PRU2"
 # Go base proof (rule 22, real go test -json through the real mutationProof and RealBaseTestRunner): a test red by assertion on the base and green on the head is a proof naming the file;
 # a test calling a function the base lacks (build failure), a panic on the base, a base version already red, and a file with no tests are not.
 if command -v go >/dev/null 2>&1; then
