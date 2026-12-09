@@ -81,8 +81,16 @@ cl="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" control tenancy org list
     && ok "LOKI_CONTROL=0: loki control tenancy still runs; a revoke of an unknown token exits 1" || bad "control tenancy under LOKI_CONTROL=0: revoke rc $cr_rc ($cr), list rc $cl_rc ($cl)"
 st="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
 s0="$(ent env -u LOKI_TENANCY bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
-grep -q 'Tenancy: *Enabled' <<< "$st" && grep -q 'Owner Token:' <<< "$st" && grep -q 'Token Auth: *Disabled' <<< "$s0" && ! grep -qE 'Tenancy|Owner Token|LOKI_TENANCY|LOKI_CONTROL_TOKEN' <<< "$s0" \
+grep -q 'Tenancy: *Enabled' <<< "$st" && grep -q 'Owner Token:' <<< "$st" && grep -q 'Token Auth: *Disabled' <<< "$s0" && ! grep -qE 'Tenancy|Owner Token|LOKI_TENANCY' <<< "$s0" \
     && ok "loki enterprise status shows the tenancy lines only with LOKI_TENANCY on; off it keeps the Token Auth line" || bad "status on: $(head -c 200 <<< "$st") / off: $(head -c 300 <<< "$s0")"
+th0="$(ent env -u LOKI_TENANCY bash "$ROOT/autonomy/loki" enterprise --help | sed 's/\x1b\[[0-9;]*m//g')"
+th1="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise --help | sed 's/\x1b\[[0-9;]*m//g')"
+tr0="$s0$th0" tr1="$st$th1"
+! grep -q 'LOKI_ENTERPRISE_AUTH=true' <<< "$tr0$tr1" && ! grep -q 'requires LOKI_ENTERPRISE_AUTH' <<< "$tr0$tr1" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$tr0$tr1" \
+    && grep -q 'export LOKI_CONTROL_TOKEN' <<< "$s0" && grep -q 'export LOKI_CONTROL_TOKEN' <<< "$st" && grep -q 'not read them' <<< "$th0" && ! grep -q 'LOKI_TENANCY' <<< "$tr0" \
+    && grep -q 'export LOKI_TENANCY=1' <<< "$th1" && grep -q 'org|user|member|team|source' <<< "$th1" \
+    && ok "truth fix: enterprise status and --help never say LOKI_ENTERPRISE_AUTH gives token auth or that OIDC works (switch off and on); tenancy text only when on" \
+    || bad "enterprise status/help: off $(head -c 300 <<< "$tr0") / on $(head -c 300 <<< "$tr1")"
 so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$so" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$so" \
     && ok "truth fix: loki enterprise status no longer reports OIDC as enabled or tells you to configure it" || bad "status with OIDC set: $(head -c 400 <<< "$so")"

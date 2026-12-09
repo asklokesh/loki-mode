@@ -28307,12 +28307,9 @@ cmd_enterprise() {
 
             echo ""
             echo "Configure with environment variables:"
-            if [ -n "$tenancy_on" ]; then
-                echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
-                echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
-            else
-                echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
-            fi
+            # truth fix: LOKI_ENTERPRISE_AUTH turns on no token authentication (nothing reads its tokens since #677); the owner token does
+            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
+            [ -n "$tenancy_on" ] && echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
@@ -28705,18 +28702,26 @@ for line in sys.stdin:
             echo ""
             echo "Commands:"
             echo "  status            Show which enterprise features are enabled"
-            echo "  token <cmd>       Manage API tokens (requires LOKI_ENTERPRISE_AUTH=true)"
+            # truth fix: token never needed LOKI_ENTERPRISE_AUTH to work, because nothing reads the file it writes; OIDC login does not exist
+            case "${LOKI_TENANCY:-}" in
+                1|true|TRUE|True)
+                    echo "  token <cmd>       Manage Control Plane API tokens (LOKI_TENANCY=1): create, list, revoke"
+                    echo "  org|user|member|team|source <cmd>"
+                    echo "                    Organisations, users, roles, teams and claimed sources (loki control tenancy help)"
+                    ;;
+                *)
+                    echo "  token <cmd>       Write tokens to ~/.loki/dashboard/tokens.json (the Control Plane does not read them)"
+                    ;;
+            esac
             echo "  audit <cmd>       Query audit logs (enabled by default)"
             echo ""
             echo "Configure enterprise features:"
-            echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
+            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
+            case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens" ;; esac
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
-            echo "OIDC/SSO (optional, works alongside token auth):"
-            echo "  export LOKI_OIDC_ISSUER=https://accounts.google.com"
-            echo "  export LOKI_OIDC_CLIENT_ID=your-client-id"
-            echo "  export LOKI_OIDC_AUDIENCE=your-audience    # Optional"
+            echo "OIDC/SSO login and SCIM are not implemented (see docs/authentication.md)."
             echo ""
             echo "Audit logging is enabled by default. Auth is optional."
             ;;
