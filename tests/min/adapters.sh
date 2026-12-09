@@ -62,6 +62,7 @@
 #   M2. writeback.ts ticketDeliverer: return any failed probe (drop `&& seen.retryable`); the M2 leg must fail (no PATCH).
 #   M3. adapter.ts httpFailure(): auth: false always; the M3 leg must fail (6 requests, all dead).
 #   S4. outbox.ts drainNow(): read only the first 500 names (listSpool(dir).slice(0, 500)); the S4 leg must fail.
+#   S5. outbox.ts stale(): drop the other-host line; the S5 leg must fail (a fresh foreign lock is taken).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -415,6 +416,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(notes[0] === "s4 older pending" && notes[1] === "Loki started work on this issue." && !fs.existsSync(path.join(dir, "e".repeat(32) + ".json")),
     `S4: past 500 names: older step first (${JSON.stringify(notes)}), old done pruned; one call over 522 entries took ${ms} ms`); }
 
+// S5: a lock written on another host (two containers on one volume) is judged by age alone: an absent pid there means nothing here
+{ const dir = T + "/spool-s5"; fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let dead = 999_999; for (; dead > 900_000; dead--) { try { process.kill(dead, 0); } catch (e: any) { if (e.code === "ESRCH") break; } }
+  const kF = ob.idempotencyKey("t", "s5", "fresh"), kO = ob.idempotencyKey("t", "s5", "old");
+  fs.writeFileSync(path.join(dir, kF + ".lock"), `${dead} ${Date.now()} abcd1234 other-host.example/boot-1`);
+  fs.writeFileSync(path.join(dir, kO + ".lock"), `${dead} ${Date.now() - 11 * 60_000} abcd1234 other-host.example/boot-1`);
+  const fresh = ob.claimLock(dir, kF), old = ob.claimLock(dir, kO); if (old) ob.releaseLock(dir, kO);
+  say(fresh === false && old === true, `S5: another host's fresh lock is kept (claimed ${fresh}), one past the age limit is taken (claimed ${old})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -435,7 +445,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 44 ] || bad "expected 44 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 45 ] || bad "expected 45 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

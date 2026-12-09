@@ -6,7 +6,7 @@
 // reuses an existing PR for the branch).
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname, uptime } from "node:os";
 import { join } from "node:path";
 import { atomicWriteJson } from "./atomic.ts";
 import { redactSecrets } from "./redact.ts";
@@ -162,16 +162,27 @@ const LOCK_GRACE_MS = 30_000;
  *  same pid left. */
 const held = new Map<string, string>();
 const nonce = (): string => Math.random().toString(16).slice(2, 10);
-function readLock(lock: string): { text: string; pid: number; ms: number } | null {
+/** Which machine (or container) wrote a lock: the hostname plus the Linux boot id where it is readable, else the boot time to the minute. A pid
+ *  means something only on the host that wrote it, so a lock from another host is judged by its age alone. A spool shared by several machines
+ *  (containers on one volume) is supported only on that rule: a holder elsewhere must finish within LOCK_TTL_MS. */
+let hostIdMemo: string | null = null;
+export function hostId(): string {
+  if (hostIdMemo !== null) return hostIdMemo;
+  let boot = "";
+  try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { boot = `bt${Math.round((Date.now() - uptime() * 1000) / 60_000)}`; }
+  return (hostIdMemo = `${hostname()}/${boot}`.replace(/[^A-Za-z0-9._/-]/g, "_"));
+}
+function readLock(lock: string): { text: string; pid: number; ms: number; host: string | null } | null {
   try {
-    const text = readFileSync(lock, "utf8"), [p, t] = text.trim().split(/\s+/), pid = Number(p);
+    const text = readFileSync(lock, "utf8"), [p, t, , h] = text.trim().split(/\s+/), pid = Number(p);
     const ms = t !== undefined && /^\d+$/.test(t) ? Number(t) : statSync(lock).mtimeMs; // a pid-only lock (pre-F4 format) is aged by its mtime
-    return { text, pid: Number.isInteger(pid) && pid > 0 ? pid : NaN, ms };
+    return { text, pid: Number.isInteger(pid) && pid > 0 ? pid : NaN, ms, host: h ?? null }; // no host field: written by this lane's earlier format, read as local
   } catch { return null; }
 }
-function stale(lock: string, l: { pid: number; ms: number }, now: number): boolean {
+function stale(lock: string, l: { pid: number; ms: number; host: string | null }, now: number): boolean {
   if (Number.isNaN(l.pid)) return now - l.ms > LOCK_GRACE_MS; // unreadable: give a writer time, then take it
   if (now - l.ms > LOCK_TTL_MS) return true;
+  if (l.host !== null && l.host !== hostId()) return false; // another host: its pid says nothing here, so only age decides
   if (l.pid === process.pid) return !held.has(lock); // our pid but not our lock: left by an earlier process that had this pid
   return !alive(l.pid);
 }
@@ -182,7 +193,7 @@ export function claimLock(dir: string, key: string, now: () => number = Date.now
   const lock = join(dir, `${key}.lock`);
   if (held.has(lock)) return false;
   for (let i = 0; i < 2; i++) {
-    const token = `${process.pid} ${now()} ${nonce()}`, tmp = `${lock}.${process.pid}.${nonce()}.tmp`;
+    const token = `${process.pid} ${now()} ${nonce()} ${hostId()}`, tmp = `${lock}.${process.pid}.${nonce()}.tmp`;
     try {
       writeFileSync(tmp, token, { mode: 0o600 });
       try { linkSync(tmp, lock); held.set(lock, token); return true; } catch (err) {
