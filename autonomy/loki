@@ -28219,6 +28219,40 @@ cmd_voice() {
 # Enterprise features (optional - requires env vars)
 cmd_enterprise() {
     local subcommand="${1:-status}"
+    # LOKI_TENANCY=1 (lane A4): org, user, member, team and token use the Control Plane store through `loki control tenancy`.
+    # Without it, `loki enterprise token` keeps writing ~/.loki/dashboard/tokens.json as before (no server reads that file).
+    case "${LOKI_TENANCY:-}" in
+        1|true|TRUE|True)
+            case "$subcommand" in
+                org|user|member|team|token)
+                    shift
+                    local _ten_args=()
+                    if [ "$subcommand" = "token" ]; then
+                        local _ten_cmd="${1:-list}"
+                        [ $# -gt 0 ] && shift
+                        if [ "$_ten_cmd" = "delete" ]; then
+                            echo "loki enterprise token delete: with LOKI_TENANCY=1 a token is revoked and its record kept: loki enterprise token revoke <id|name>" >&2
+                            exit 2
+                        fi
+                        _ten_args=(token "$_ten_cmd")
+                        while [ $# -gt 0 ]; do
+                            case "$1" in
+                                -s) _ten_args+=(--scopes) ;;
+                                -e) _ten_args+=(--expires) ;;
+                                --include-revoked) _ten_args+=(--all) ;;
+                                *) _ten_args+=("$1") ;;
+                            esac
+                            shift
+                        done
+                    else
+                        _ten_args=("$subcommand" "$@")
+                    fi
+                    _loki_control_cli tenancy "${_ten_args[@]}"
+                    exit $?
+                    ;;
+            esac
+            ;;
+    esac
     local token_dir="${HOME}/.loki/dashboard"
     local token_file="${token_dir}/tokens.json"
 
@@ -28245,6 +28279,10 @@ cmd_enterprise() {
             else
                 echo -e "  Token Auth:     ${DIM}Disabled${NC}"
             fi
+            case "${LOKI_TENANCY:-}" in
+                1|true|TRUE|True) echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)" ;;
+                *) echo -e "  Tenancy:        ${DIM}Disabled${NC} (LOKI_TENANCY=1 turns on organisations, roles and scoped tokens)" ;;
+            esac
 
             # OIDC/SSO status
             local oidc_issuer="${LOKI_OIDC_ISSUER:-}"
@@ -28299,14 +28337,10 @@ cmd_enterprise() {
                         exit 1
                     fi
 
-                    # Warn if enterprise auth is not enabled
-                    local auth_enabled="${LOKI_ENTERPRISE_AUTH:-false}"
-                    if [ "$auth_enabled" != "true" ] && [ "$auth_enabled" != "1" ]; then
-                        echo -e "${YELLOW}Warning: LOKI_ENTERPRISE_AUTH is not enabled${NC}"
-                        echo "Tokens can be generated but won't work for API authentication."
-                        echo "Enable with: export LOKI_ENTERPRISE_AUTH=true"
-                        echo ""
-                    fi
+                    # Nothing reads this file since the classic dashboard server was removed (#677); say so instead of suggesting a flag that does not help.
+                    echo -e "${YELLOW}Warning: tokens in ~/.loki/dashboard/tokens.json are not read by the Control Plane${NC}"
+                    echo "For Control Plane API tokens set LOKI_TENANCY=1 and see docs/authentication.md."
+                    echo ""
 
                     shift
 

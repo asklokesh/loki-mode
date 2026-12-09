@@ -1,0 +1,271 @@
+// Tenancy store (lane A4): organisations, teams, users, memberships with a role, project repositories, and API tokens with scopes.
+// New file: no existing db module owns these tables (prune.ts owns run removal, migrate.ts opening the store).
+// Dark: the server reads these tables only when LOKI_TENANCY=1 (server/auth.ts tenancyOn); `loki control tenancy` and, behind the same switch,
+// `loki enterprise token|org|user|member|team` write them. A token is stored only as the sha256 of its secret: the secret is printed once by
+// createToken's caller and is never stored, logged, returned by a list or written to an audit row.
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { and, eq, isNull } from "drizzle-orm";
+import type { Db } from "./migrate.ts";
+import { apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
+
+export const ROLES = ["owner", "admin", "member", "viewer"] as const;
+export type Role = (typeof ROLES)[number];
+/** What a scoped token can be granted. `machine` (this machine's settings, runs started here, cross-organisation views) is never granted to a
+ *  role: only the LOKI_CONTROL_TOKEN holder (the owner of this Control Plane) has it. */
+export const SCOPES = ["runs:read", "runs:write", "ingest", "org:read", "org:admin", "machine"] as const;
+export type Scope = (typeof SCOPES)[number];
+/** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
+export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
+  owner: ["runs:read", "runs:write", "ingest", "org:read", "org:admin"],
+  admin: ["runs:read", "runs:write", "ingest", "org:read", "org:admin"],
+  member: ["runs:read", "runs:write", "ingest", "org:read"],
+  viewer: ["runs:read", "org:read"],
+};
+export const isRole = (r: unknown): r is Role => typeof r === "string" && (ROLES as readonly string[]).includes(r);
+export const isScope = (s: unknown): s is Scope => typeof s === "string" && (SCOPES as readonly string[]).includes(s);
+
+/** Token text: lkt_<12 hex id>_<43 base64url secret>. The id finds the row; only the secret's sha256 is stored. */
+export const TOKEN_PREFIX = "lkt_";
+const TOKEN_RE = /^lkt_([0-9a-f]{12})_([A-Za-z0-9_-]{43})$/;
+const SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const USER_ID = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
+const REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const sha256hex = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+/** Constant-time comparison of two sha256 hex digests. Both sides are hashed again to a fixed length first, so unequal lengths are safe too. */
+export function digestEqual(a: string, b: string): boolean {
+  const x = createHash("sha256").update(a).digest(), y = createHash("sha256").update(b).digest();
+  return timingSafeEqual(x, y);
+}
+
+export class TenancyError extends Error {}
+const fail = (m: string): never => { throw new TenancyError(m); };
+const now = (d?: Date): string => (d ?? new Date()).toISOString();
+
+export function createOrg(db: Db, o: { id: string; name?: string; at?: Date }): void {
+  if (!SLUG.test(o.id)) fail(`organisation id '${o.id}' must be a lowercase slug (a-z 0-9 . _ -, at most 64)`);
+  if (db.select().from(orgs).where(eq(orgs.id, o.id)).get()) fail(`organisation ${o.id} already exists`);
+  db.insert(orgs).values({ id: o.id, name: (o.name ?? o.id).slice(0, 120), createdAt: now(o.at) }).run();
+}
+const needOrg = (db: Db, id: string): void => { if (!db.select().from(orgs).where(eq(orgs.id, id)).get()) fail(`no organisation ${id}`); };
+const needUser = (db: Db, id: string): void => { if (!db.select().from(users).where(eq(users.id, id)).get()) fail(`no user ${id}`); };
+
+export function createTeam(db: Db, o: { orgId: string; id: string; name?: string; at?: Date }): void {
+  needOrg(db, o.orgId);
+  if (!SLUG.test(o.id)) fail(`team id '${o.id}' must be a lowercase slug`);
+  if (db.select().from(teams).where(and(eq(teams.orgId, o.orgId), eq(teams.id, o.id))).get()) fail(`team ${o.orgId}/${o.id} already exists`);
+  db.insert(teams).values({ orgId: o.orgId, id: o.id, name: (o.name ?? o.id).slice(0, 120), createdAt: now(o.at) }).run();
+}
+export function addTeamMember(db: Db, o: { orgId: string; teamId: string; userId: string }): void {
+  if (!db.select().from(teams).where(and(eq(teams.orgId, o.orgId), eq(teams.id, o.teamId))).get()) fail(`no team ${o.orgId}/${o.teamId}`);
+  if (!db.select().from(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).get()) fail(`user ${o.userId} is not a member of ${o.orgId}`);
+  db.insert(teamMembers).values(o).onConflictDoNothing().run();
+}
+
+export function createUser(db: Db, o: { id: string; email?: string; name?: string; at?: Date }): void {
+  if (!USER_ID.test(o.id)) fail(`user id '${o.id}' must be 1 to 128 of A-Z a-z 0-9 . _ @ + -`);
+  if (db.select().from(users).where(eq(users.id, o.id)).get()) fail(`user ${o.id} already exists`);
+  db.insert(users).values({ id: o.id, email: o.email?.slice(0, 200) ?? null, name: o.name?.slice(0, 120) ?? null, createdAt: now(o.at) }).run();
+}
+
+/** Adds a user to an organisation or changes their role there. */
+export function setMembership(db: Db, o: { orgId: string; userId: string; role: string; at?: Date }): void {
+  needOrg(db, o.orgId); needUser(db, o.userId);
+  if (!isRole(o.role)) fail(`role must be one of ${ROLES.join(", ")}`);
+  db.insert(memberships).values({ orgId: o.orgId, userId: o.userId, role: o.role, createdAt: now(o.at) })
+    .onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: o.role } }).run();
+}
+/** Removes a membership. The user's tokens in that organisation stop working at once (resolveToken requires a live membership). */
+export function removeMembership(db: Db, o: { orgId: string; userId: string }): boolean {
+  db.delete(teamMembers).where(and(eq(teamMembers.orgId, o.orgId), eq(teamMembers.userId, o.userId))).run();
+  return db.delete(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).returning().all().length > 0;
+}
+export const listMembers = (db: Db, orgId: string) =>
+  db.select({ user_id: memberships.userId, role: memberships.role, email: users.email, name: users.name }).from(memberships)
+    .leftJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.orgId, orgId)).orderBy(memberships.userId).all();
+
+/** Puts repositories (owner/repo) into a project of an organisation, creating the project when needed. */
+export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; projectName?: string; repos: string[]; at?: Date }): void {
+  needOrg(db, o.orgId);
+  const pid = o.projectId ?? "default";
+  if (!SLUG.test(pid)) fail(`project id '${pid}' must be a lowercase slug`);
+  for (const r of o.repos) if (!REPO.test(r)) fail(`repository '${r}' must be owner/repo`);
+  db.transaction((tx) => {
+    tx.insert(projects).values({ orgId: o.orgId, id: pid, name: (o.projectName ?? pid).slice(0, 120), createdAt: now(o.at) }).onConflictDoNothing().run();
+    for (const r of o.repos) tx.insert(projectRepos).values({ orgId: o.orgId, projectId: pid, repo: r }).onConflictDoNothing().run();
+  });
+}
+/** The repositories (owner/repo, lower case) whose runs belong to an organisation. Entries without an owner are grouping only and grant nothing:
+ *  a short name like "api" would match every owner's "api". */
+export function orgRepos(db: Db, orgId: string): string[] {
+  const rows = db.select({ r: projectRepos.repo }).from(projectRepos).where(eq(projectRepos.orgId, orgId)).all();
+  return [...new Set(rows.map((x) => x.r.toLowerCase()).filter((r) => REPO.test(r)))].sort();
+}
+
+export interface CreatedToken { id: string; name: string; org_id: string; user_id: string | null; role: Role; scopes: Scope[]; expires_at: string | null; token: string }
+/** Creates a token and returns its text once. User token: o.userId (must be a member; scopes capped by the member's role). Service token:
+ *  o.role and no user. Scopes default to everything the role allows; asking for more than the role allows is refused, never silently cut. */
+export function createToken(db: Db, o: { orgId: string; name: string; userId?: string; role?: string; scopes?: string[]; expiresDays?: number; at?: Date }): CreatedToken {
+  needOrg(db, o.orgId);
+  if (!SLUG.test(o.name)) fail(`token name '${o.name}' must be a lowercase slug`);
+  let role: Role;
+  if (o.userId) {
+    if (o.role) fail("a user token takes its role from the membership; give --user or --role, not both");
+    const m = db.select().from(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).get();
+    if (!m || !isRole(m.role)) fail(`user ${o.userId} is not a member of ${o.orgId}`);
+    role = m!.role as Role;
+  } else {
+    if (!isRole(o.role)) fail(`a service token needs --role (${ROLES.join(", ")}) or a --user`);
+    role = o.role as Role;
+  }
+  const allowed = ROLE_SCOPES[role];
+  const scopes = o.scopes && o.scopes.length ? [...new Set(o.scopes)] : [...allowed];
+  for (const s of scopes) {
+    if (!isScope(s)) fail(`unknown scope '${s}' (known: ${SCOPES.join(", ")})`);
+    if (!allowed.includes(s as Scope)) fail(`scope ${s} is more than the ${role} role allows (${allowed.join(", ")})`);
+  }
+  if (o.expiresDays !== undefined && !(Number.isInteger(o.expiresDays) && o.expiresDays > 0 && o.expiresDays <= 3650)) fail("--expires must be a whole number of days from 1 to 3650");
+  if (db.select().from(apiTokens).where(and(eq(apiTokens.orgId, o.orgId), eq(apiTokens.name, o.name))).get()) fail(`a token named ${o.name} already exists in ${o.orgId}`);
+  const at = o.at ?? new Date();
+  const id = randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url");
+  const expires = o.expiresDays ? new Date(at.getTime() + o.expiresDays * 86_400_000).toISOString() : null;
+  db.insert(apiTokens).values({ id, name: o.name, orgId: o.orgId, userId: o.userId ?? null, role: o.userId ? null : role, scopes: JSON.stringify(scopes),
+    secretSha256: sha256hex(secret), createdAt: now(at), expiresAt: expires, revokedAt: null, lastUsedAt: null }).run();
+  return { id, name: o.name, org_id: o.orgId, user_id: o.userId ?? null, role, scopes: scopes as Scope[], expires_at: expires, token: `${TOKEN_PREFIX}${id}_${secret}` };
+}
+
+/** Token rows for display: never the hash, never the secret. */
+export function listTokens(db: Db, o: { orgId?: string; all?: boolean } = {}) {
+  const rows = db.select().from(apiTokens).where(and(o.orgId ? eq(apiTokens.orgId, o.orgId) : undefined, o.all ? undefined : isNull(apiTokens.revokedAt))).orderBy(apiTokens.orgId, apiTokens.name).all();
+  return rows.map((r) => ({ id: r.id, name: r.name, org_id: r.orgId, user_id: r.userId, role: r.role, scopes: JSON.parse(r.scopes) as string[], created_at: r.createdAt, expires_at: r.expiresAt, revoked_at: r.revokedAt, last_used_at: r.lastUsedAt }));
+}
+
+/** Revokes by id, or by name (with orgId when the name exists in more than one organisation). Returns the revoked id. */
+export function revokeToken(db: Db, o: { ref: string; orgId?: string; at?: Date }): string {
+  const byId = db.select().from(apiTokens).where(and(eq(apiTokens.id, o.ref), o.orgId ? eq(apiTokens.orgId, o.orgId) : undefined)).all();
+  const rows = byId.length ? byId : db.select().from(apiTokens).where(and(eq(apiTokens.name, o.ref), o.orgId ? eq(apiTokens.orgId, o.orgId) : undefined)).all();
+  if (rows.length === 0) fail(`no token ${o.ref}${o.orgId ? ` in ${o.orgId}` : ""}`);
+  if (rows.length > 1) fail(`${rows.length} tokens are named ${o.ref}; add --org`);
+  const t = rows[0]!;
+  if (!t.revokedAt) db.update(apiTokens).set({ revokedAt: now(o.at) }).where(eq(apiTokens.id, t.id)).run();
+  return t.id;
+}
+
+export interface ScopedActor { kind: "user" | "service"; label: string; orgId: string; tokenId: string; userId: string | null; role: Role; scopes: Scope[] }
+/** The actor a presented token stands for, or null (malformed, unknown, revoked, expired, or a user token whose membership is gone). The secret is
+ *  compared only through digestEqual (constant time); an unknown id still pays for one comparison. Never logs; the caller answers 401 with no reason. */
+export function resolveToken(db: Db, presented: string, at: Date = new Date(), equal: (a: string, b: string) => boolean = digestEqual): ScopedActor | null {
+  const m = TOKEN_RE.exec(presented);
+  const row = m ? db.select().from(apiTokens).where(eq(apiTokens.id, m[1]!)).get() : undefined;
+  const ok = equal(sha256hex(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
+  if (!m || !row || !ok) return null;
+  if (row.revokedAt) return null;
+  if (row.expiresAt && Date.parse(row.expiresAt) <= at.getTime()) return null;
+  let role: string | null = row.role;
+  if (row.userId) role = db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, row.orgId), eq(memberships.userId, row.userId))).get()?.role ?? null;
+  if (!isRole(role)) return null;
+  const allowed = ROLE_SCOPES[role];
+  const scopes = (JSON.parse(row.scopes) as unknown[]).filter((s): s is Scope => isScope(s) && allowed.includes(s));
+  // last_used_at at most once a minute, so a busy token does not write on every request
+  if (!row.lastUsedAt || at.getTime() - Date.parse(row.lastUsedAt) > 60_000) { try { db.update(apiTokens).set({ lastUsedAt: at.toISOString() }).where(eq(apiTokens.id, row.id)).run(); } catch { /* best effort */ } }
+  return { kind: row.userId ? "user" : "service", label: row.userId ? `user:${row.userId}@${row.orgId}` : `service:${row.name}@${row.orgId}`, orgId: row.orgId, tokenId: row.id, userId: row.userId, role, scopes };
+}
+
+/** Organisations and projects from the store, in the workspace.json shape, or null when the store holds no organisation. */
+export function storeWorkspaceOrgs(db: Db): { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[] | null {
+  const os = db.select().from(orgs).orderBy(orgs.id).all();
+  if (os.length === 0) return null;
+  const ps = db.select().from(projects).orderBy(projects.orgId, projects.id).all(), rs = db.select().from(projectRepos).orderBy(projectRepos.repo).all();
+  return os.map((o) => ({ id: o.id, name: o.name, projects: ps.filter((p) => p.orgId === o.id).map((p) => ({ id: p.id, name: p.name, repos: rs.filter((r) => r.orgId === o.id && r.projectId === p.id).map((r) => r.repo) })) }));
+}
+/** Saves the UI's workspace into the store: each organisation named is created or renamed and its projects replaced. An organisation the UI no
+ *  longer lists is kept (it may hold members and tokens); remove it with the CLI. */
+export function saveWorkspaceOrgs(db: Db, list: { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[], at?: Date): void {
+  db.transaction((tx) => {
+    for (const o of list) {
+      tx.insert(orgs).values({ id: o.id, name: o.name, createdAt: now(at) }).onConflictDoUpdate({ target: orgs.id, set: { name: o.name } }).run();
+      tx.delete(projectRepos).where(eq(projectRepos.orgId, o.id)).run();
+      tx.delete(projects).where(eq(projects.orgId, o.id)).run();
+      for (const p of o.projects) {
+        tx.insert(projects).values({ orgId: o.id, id: p.id, name: p.name, createdAt: now(at) }).run();
+        for (const r of new Set(p.repos)) tx.insert(projectRepos).values({ orgId: o.id, projectId: p.id, repo: r }).run();
+      }
+    }
+  });
+}
+
+// ---- `loki control tenancy ...` (and `loki enterprise ...` behind LOKI_TENANCY=1) ----
+export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH]   (the Control Plane reads these only when LOKI_TENANCY=1)
+
+  org create <id> [--name NAME]                 Create an organisation
+  org list                                      List organisations
+  org repos <org> --add OWNER/REPO[,..] [--project ID]
+                                                Put repositories in a project (default: default); runs of these
+                                                repositories belong to the organisation (owner/repo only)
+  team create <org> <id> [--name NAME]          Create a team
+  team add <org> <team> <user>                  Add a member to a team
+  user create <id> [--email E] [--name NAME]    Create a user
+  user list                                     List users
+  member add <org> <user> --role ROLE           Add a member or change their role (${ROLES.join(", ")})
+  member remove <org> <user>                    Remove a member (their tokens there stop working)
+  member list <org>                             List members
+  token create <name> --org ORG (--user USER | --role ROLE) [--scopes a,b] [--expires DAYS]
+                                                Create a token; it is printed once and stored only as a hash
+  token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
+  token revoke <id|name> [--org ORG]            Revoke a token (the record is kept)
+
+Scopes: ${SCOPES.filter((s) => s !== "machine").join(", ")}. Roles allow: ${ROLES.map((r) => `${r} = ${ROLE_SCOPES[r].join(" ")}`).join("; ")}.
+The LOKI_CONTROL_TOKEN holder is the owner of the Control Plane and can do everything, including what no role allows (machine).
+`;
+
+function opt(args: string[], name: string): string | undefined { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; }
+function positional(args: string[], valued: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) { const a = args[i]!; if (valued.includes(a)) { i++; continue; } if (!a.startsWith("--")) out.push(a); }
+  return out;
+}
+
+/** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. */
+export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
+  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--db"];
+  const [group, verb] = args;
+  const rest = args.slice(2);
+  for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
+  const pos = positional(rest, valued);
+  try {
+    switch (`${group ?? ""} ${verb ?? ""}`) {
+      case "org create": if (!pos[0]) break; createOrg(db, { id: pos[0], name: opt(rest, "--name"), at }); io.out(`Created organisation ${pos[0]}\n`); return 0;
+      case "org list": { const ws = storeWorkspaceOrgs(db) ?? []; io.out(ws.length ? ws.map((o) => `${o.id}  ${o.name}  ${o.projects.length} project(s)\n`).join("") : "(no organisations)\n"); return 0; }
+      case "org repos": { const add = opt(rest, "--add"); if (!pos[0] || !add) break; const repos = add.split(",").map((r) => r.trim()).filter(Boolean); addProjectRepos(db, { orgId: pos[0], projectId: opt(rest, "--project"), repos, at }); io.out(`Added ${repos.length} repository(s) to ${pos[0]}\n`); return 0; }
+      case "team create": if (!pos[0] || !pos[1]) break; createTeam(db, { orgId: pos[0], id: pos[1], name: opt(rest, "--name"), at }); io.out(`Created team ${pos[0]}/${pos[1]}\n`); return 0;
+      case "team add": if (!pos[0] || !pos[1] || !pos[2]) break; addTeamMember(db, { orgId: pos[0], teamId: pos[1], userId: pos[2] }); io.out(`Added ${pos[2]} to ${pos[0]}/${pos[1]}\n`); return 0;
+      case "user create": if (!pos[0]) break; createUser(db, { id: pos[0], email: opt(rest, "--email"), name: opt(rest, "--name"), at }); io.out(`Created user ${pos[0]}\n`); return 0;
+      case "user list": { const us = db.select().from(users).orderBy(users.id).all(); io.out(us.length ? us.map((u) => `${u.id}${u.email ? `  ${u.email}` : ""}\n`).join("") : "(no users)\n"); return 0; }
+      case "member add": { const role = opt(rest, "--role"); if (!pos[0] || !pos[1] || !role) break; setMembership(db, { orgId: pos[0], userId: pos[1], role, at }); io.out(`${pos[1]} is ${role} of ${pos[0]}\n`); return 0; }
+      case "member remove": if (!pos[0] || !pos[1]) break; io.out(removeMembership(db, { orgId: pos[0], userId: pos[1] }) ? `Removed ${pos[1]} from ${pos[0]}\n` : `${pos[1]} was not a member of ${pos[0]}\n`); return 0;
+      case "member list": { if (!pos[0]) break; const ms = listMembers(db, pos[0]); io.out(ms.length ? ms.map((m) => `${m.user_id}  ${m.role}\n`).join("") : "(no members)\n"); return 0; }
+      case "token create": case "token generate": case "token new": {
+        const org = opt(rest, "--org"); if (!pos[0] || !org) break;
+        const exp = opt(rest, "--expires"), sc = opt(rest, "--scopes");
+        if (exp !== undefined && !/^\d+$/.test(exp)) { io.err("loki tenancy: --expires must be a whole number of days\n"); return 2; }
+        const t = createToken(db, { orgId: org, name: pos[0], userId: opt(rest, "--user"), role: opt(rest, "--role"), scopes: sc === undefined || sc === "*" ? undefined : sc.split(",").map((s) => s.trim()).filter(Boolean), expiresDays: exp === undefined ? undefined : Number(exp), at });
+        io.out(`Token created: ${t.name} (id ${t.id}) in ${t.org_id}, ${t.user_id ? `user ${t.user_id}` : "service"}, role ${t.role}\nScopes: ${t.scopes.join(", ")}\n${t.expires_at ? `Expires: ${t.expires_at}\n` : ""}\nToken (shown only once; it is stored only as a hash):\n  ${t.token}\n`);
+        return 0;
+      }
+      case "token list": case "token ls": {
+        const ts = listTokens(db, { orgId: opt(rest, "--org"), all: rest.includes("--all") });
+        if (rest.includes("--json")) { io.out(JSON.stringify(ts) + "\n"); return 0; }
+        const t0 = (at ?? new Date()).getTime();
+        io.out(ts.length ? ts.map((t) => `${t.revoked_at ? "[REVOKED]" : t.expires_at && Date.parse(t.expires_at) <= t0 ? "[EXPIRED]" : "[OK]"} ${t.name} (${t.id}) org ${t.org_id} ${t.user_id ? `user ${t.user_id}` : `service ${t.role}`}\n    Scopes: ${t.scopes.join(", ")}${t.expires_at ? `\n    Expires: ${t.expires_at}` : ""}${t.last_used_at ? `\n    Last used: ${t.last_used_at}` : ""}\n`).join("") : "(no tokens)\n");
+        return 0;
+      }
+      case "token revoke": if (!pos[0]) break; io.out(`Revoked ${revokeToken(db, { ref: pos[0], orgId: opt(rest, "--org"), at })}\n`); return 0;
+      default: break;
+    }
+  } catch (e) {
+    if (e instanceof TenancyError) { io.err(`loki tenancy: ${e.message}\n`); return 1; }
+    throw e;
+  }
+  io.err(TENANCY_USAGE);
+  return 2;
+}

@@ -12,6 +12,7 @@ import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watc
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
 import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
 import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
+import { runTenancyCommand, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 
@@ -32,6 +33,8 @@ Commands:
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
                                  restarts (--json: one JSON object)
+  tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store (read only when
+                                 LOKI_TENANCY=1; \`loki control tenancy help\` lists the commands)
 
 The control plane URL comes from LOKI_CONTROL_URL, else http://127.0.0.1:\${LOKI_CONTROL_PORT:-${DEFAULT_PORT}}.
 Runs on this machine ship to a running control plane automatically (~/.loki/control/instance.json); LOKI_CONTROL_URL overrides.
@@ -775,6 +778,22 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   } finally { sqlite?.close(); }
 }
 
+// `loki control tenancy ...` (lane A4): the store path is the one serve and prune use. Exit 0 ok, 1 refused (with the reason), 2 usage.
+function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
+  if (args.length === 0 || ["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
+  if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
+  const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+  mkdirSync(dirname(db), { recursive: true, mode: 0o700 });
+  let opened: ReturnType<typeof openDb> | undefined;
+  try {
+    opened = openDb(db);
+    return runTenancyCommand(opened.db, args, { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) });
+  } catch (e) {
+    process.stderr.write(`loki control tenancy: ${(e as Error).message}\n`);
+    return 1;
+  } finally { opened?.sqlite.close(); }
+}
+
 // stop and status take no positional args; status takes only --json. Anything else is a typo, not something to ignore.
 function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   const bad = rest.find((a) => !(sub === "status" && a === "--json"));
@@ -787,6 +806,8 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   const [sub, ...rest] = args;
   if (!sub || sub === "--help" || sub === "-h" || sub === "help") { process.stdout.write(HELP); return 0; }
   if (sub === "open" && (rest.includes("--help") || rest.includes("-h"))) { process.stdout.write(OPEN_USAGE); return 0; }
+  // tenancy edits only the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an operator can prepare a store offline)
+  if (sub === "tenancy") return tenancy(rest, env);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);

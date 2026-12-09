@@ -2,6 +2,9 @@
 // Claude Code know about one repository (its instruction files and Loki's notes) and the one write the UI makes there (the repository's CLAUDE.md, the
 // file Claude Code itself reads, so instructions written in the UI work outside Loki too).
 // Storage: one JSON file, ~/.loki/control/workspace.json (LOKI_WORKSPACE_FILE overrides). Reads follow the probe rule; writes are loopback JSON only.
+// Tenancy (LOKI_TENANCY=1, lane A4): organisations and projects are read from the Control Plane store when it holds any (else the file, as before),
+// and a save writes the file as before and the store too. Off: the file only, unchanged. Also mounted only then: GET /v1/whoami, /v1/org/members
+// and /v1/org/tokens, which answer for the API token's own organisation.
 // (New file: repos.ts lists repository names, memory.ts serves the focused project's run memory; neither owns grouping or repository instructions.)
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -10,6 +13,8 @@ import type { Context } from "hono";
 import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
+import { currentActor } from "../auth.ts";
+import { listMembers, listTokens, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { repoNames } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -115,14 +120,25 @@ export function mount(ctx: RouteCtx): void {
     const t = await c.req.text(); if (t.length > MAX_BYTES + 2000) return { ok: false, res: c.json({ error: "body too large" }, 413) };
     try { return { ok: true, json: JSON.parse(t) }; } catch { return { ok: false, res: c.json({ error: "invalid JSON" }, 400) }; }
   };
-  app.get("/v1/workspace", (c) => { if (!probeAllowed(ctx, c)) return c.json(deny, 403); const active = reposWithRuns(db), ws = loadWorkspace(active); return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) }); });
+  // tenancy on and the store holds organisations: they replace the file's; the account name still comes from the file (or this machine's user)
+  const current = (active: string[]): Workspace => { const ws = loadWorkspace(active), so = ctx.tenancy ? storeWorkspaceOrgs(db) : null; return so ? { account: ws.account, orgs: so } : ws; };
+  app.get("/v1/workspace", (c) => { if (!probeAllowed(ctx, c)) return c.json(deny, 403); const active = reposWithRuns(db), ws = current(active); return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) }); });
   act.put("/v1/workspace", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }
-    try { saveWorkspace(p.ws); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }
+    try { saveWorkspace(p.ws); if (ctx.tenancy) saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }
     audit(db, { kind: "workspace.save", result: "saved", detail: `${p.ws.orgs.length} org(s), ${p.ws.orgs.reduce((a, o) => a + o.projects.length, 0)} project(s)` });
-    return c.json({ ...p.ws, repos: knownRepos(db), unassigned: unassigned(p.ws, reposWithRuns(db)) });
+    const active = reposWithRuns(db), ws = ctx.tenancy ? current(active) : p.ws;
+    return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) });
   });
+  if (ctx.tenancy) {
+    // The token's own organisation. The owner has no organisation: these answer 400 for it (it uses `loki control tenancy`).
+    const scoped = (c: Context) => { const a = currentActor(); return a && a.kind !== "owner" ? a : null; };
+    const ownerNote = { error: "the owner token belongs to no organisation; use loki control tenancy", code: "owner_no_org" };
+    app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner" }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId }); });
+    app.get("/v1/org/members", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, members: listMembers(db, a.orgId) }) : c.json(ownerNote, 400); });
+    app.get("/v1/org/tokens", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, tokens: listTokens(db, { orgId: a.orgId, all: true }) }) : c.json(ownerNote, 400); });
+  }
   app.get("/v1/repo/knowledge", (c) => {
     if (!probeAllowed(ctx, c)) return c.json(deny, 403);
     const name = c.req.query("repo") ?? "", dir = name ? repoDirOf(db, name) : null;

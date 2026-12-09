@@ -7,7 +7,8 @@ import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { hostGuard, isLoopbackHost, peerIsLoopback, tokenGuard } from "./auth.ts";
+import { actorLabel, currentActor, hostGuard, ingestRefusal, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
+import { orgRepos } from "../db/tenancy.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { removeRun } from "../db/prune.ts";
 import type { runCheck, spawnStart } from "./spawn.ts";
@@ -22,7 +23,7 @@ const MAX_BODY = 1_000_000;
 const defaultUiDir = () => [join(import.meta.dir, "../../ui/dist"), join(import.meta.dir, "../ui/dist")].find((d) => existsSync(join(d, "index.html")));
 
 /** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
-export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl }) {
+export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store; off = the single-token behaviour, unchanged */ tenancy?: boolean }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
   const { db, sqlite } = openDb(opts.dbPath);
   cleanupLeakedFixtures(sqlite);
@@ -36,7 +37,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const app = new Hono();
   // token: bearer required on /v1/*. loopbackOnly: reject a non-loopback Host (DNS rebinding). Both off by default; serve.ts sets them from env.
   if (opts.loopbackOnly) app.use("*", hostGuard());
-  if (opts.token) app.use("/v1/*", tokenGuard(opts.token));
+  // tenancy (LOKI_TENANCY=1): tenancyGuard replaces tokenGuard; the owner token still passes, scoped tokens are checked per route. Off: unchanged.
+  if (opts.tenancy) app.use("/v1/*", tenancyGuard({ db, ownerToken: opts.token }));
+  else if (opts.token) app.use("/v1/*", tokenGuard(opts.token));
   // Malformed percent-encoding is a client error on every route, not a 500 (or a misleading 404).
   app.use("*", async (c, next) => {
     try { decodeURIComponent(new URL(c.req.url).pathname); } catch { return c.json({ error: "malformed URL encoding" }, 400); }
@@ -59,13 +62,15 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > MAX_BODY) return c.json({ error: "body over 1 MB" }, 413);
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const refused = ingestRefusal(db, currentActor(), body); // tenancy: a scoped token ingests only its organisation's runs (null when off)
+    if (refused) return c.json({ error: refused, code: "org_mismatch" }, 403);
     const r = ingest(db, body);
     return c.json(r.body, r.status);
   });
 
   app.get("/v1/runs", (c) => {
-    const q = c.req.query();
-    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }));
+    const q = c.req.query(), actor = currentActor(); // tenancy: a scoped token sees only its organisation's repositories
+    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, repos: actor && actor.kind !== "owner" ? orgRepos(db, actor.orgId) : undefined }));
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);
@@ -114,14 +119,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
       if (!oh || oh !== (c.req.header("host") ?? "").toLowerCase()) return c.json({ error: "origin not allowed" }, 403);
     }
     const source = c.req.param("source"), run = c.req.param("run");
-    const r = removeRun(sqlite, source, run);
+    const r = removeRun(sqlite, source, run, actorLabel("http"));
     if (!r) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const left = (sqlite.query("select count(*) n from runs").get() as { n: number }).n;
     return c.json({ ok: true, removed: r, remaining_runs: left });
   });
   // Local discovery fills local_repos (never /v1/ingest). GET /v1/repos (names only, loopback guard) is mounted by routes/index.ts.
   syncLocalRepos(db, repoDir);
-  registerRoutes({ app, act, db, repoDir, token: opts.token, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled() }) });
+  registerRoutes({ app, act, db, repoDir, token: opts.token, tenancy: !!opts.tenancy, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled() }) });
   // :id is `source:run` (run ids never contain a colon)
   app.get("/v1/runs/:id", (c) => {
     const id = c.req.param("id");
