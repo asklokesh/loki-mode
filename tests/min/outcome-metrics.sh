@@ -639,4 +639,22 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "change graph driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# D3 ACCURACY LEDGER: the driver (tests/min/fixtures/accuracy-ledger.ts) holds D1 to D18 on its own file stores with a stub gh (no real GitHub
+# call): a reverted VERIFIED Change counted against the right Change (D1), a tampered VERIFIED run never VERIFIED (D2), unknown never success
+# (D3), a squash merge matched (D4), a three-run Change counted once (D5), rates withheld below the minimum sample (D6), a gh failure keeping
+# the old values (D7), no pass or gh call and unchanged CLI output with the switches off (D8), a dropped pr_outcomes table failing nothing (D9),
+# owner-only scope (D10), no GitHub text stored (D11), the per-pass bound at 5000 Changes (D12), and `loki trust` and `loki outcomes` with
+# LOKI_OUTCOMES_SOURCE=control (D13, D14; the real bin/loki, committed bundle), the 0013 migration (D15), a full revert pull
+# request page (D16), a pull request resolved by pr view (D17) and the gh jq filter run by the real jq (D18). Planted defects: the driver's header.
+mkdir -p "$T/accuracy-ledger"
+res="$(bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-ledger" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"; arc=$?
+# the driver's exit status follows its legs: non-zero with any FAIL line, and non-zero on its planted self-test leg
+if grep -q '^FAIL ' <<< "$res"; then [ "$arc" -ne 0 ] && ok "accuracy ledger driver exits $arc with a failing leg" || bad "accuracy ledger driver exits 0 with a failing leg"; else [ "$arc" -eq 0 ] && ok "accuracy ledger driver exits 0 with every leg passing" || bad "accuracy ledger driver exits $arc with no failing leg"; fi
+AL_SELFTEST_FAIL=1 bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-selftest" "$HOME/.loki/keys/receipt-ed25519.pem" >/dev/null 2>&1; src=$?
+[ "$src" -ne 0 ] && ok "accuracy ledger driver exits non-zero on its planted failing leg ($src)" || bad "accuracy ledger driver exits 0 on its planted failing leg"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "accuracy ledger ${l#PASS }" ;; FAIL\ *) bad "accuracy ledger ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "accuracy ledger driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 finish

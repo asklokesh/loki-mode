@@ -14,7 +14,7 @@ import { backfill } from "../shipper/backfill.ts";
 import { removeRun } from "../db/prune.ts";
 import type { runCheck, spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
-import { syncLocalRepos, type GhRunner } from "./repos.ts";
+import { accuracyState, accuracyTick, defaultGh, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { legacyShim } from "./legacy/shim.ts";
 
@@ -24,14 +24,21 @@ const MAX_BODY = 1_000_000;
 const defaultUiDir = () => [join(import.meta.dir, "../../ui/dist"), join(import.meta.dir, "../ui/dist")].find((d) => existsSync(join(d, "index.html")));
 
 /** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
-export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store; off = the single-token behaviour, unchanged */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean }) {
+export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store; off = the single-token behaviour, unchanged */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean; /** D3 LOKI_CP_ACCURACY=1 (serve.ts): the accuracy ledger refresh pass on the reconcile timer (loopback-bound servers only); off = no GitHub call */ accuracy?: boolean }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
   const { db, sqlite } = openDb(opts.dbPath);
   cleanupLeakedFixtures(sqlite);
   recomputeLegacy(db);
   try { syncChanges(db, fillRun); } catch (err) { process.stderr.write(`loki-control: change projection not rebuilt: ${err instanceof Error ? err.message : String(err)}\n`); } // A1: never blocks the server
   try { reconcileDeadRuns(db); } catch (err) { process.stderr.write(`loki-control: dead runs not reconciled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // review M1: the server always starts
-  const reconciler = setInterval(() => { try { reconcileDeadRuns(db); } catch { /* best effort */ } }, 60_000);
+  // D3 accuracy ledger (LOKI_CP_ACCURACY=1, serve.ts): one bounded GitHub refresh pass on the same 60 s timer, on a loopback-bound server only (gh
+  // runs on this machine, as /v1/pr-state does). Off: no pass, no gh call, nothing written to pr_outcomes.
+  const accState = opts.accuracy && opts.loopbackOnly ? accuracyState() : null;
+  const accTick = (): Promise<AccuracyPass | null> => (accState ? accuracyTick(db, opts.ghImpl ?? defaultGh, accState) : Promise.resolve(null));
+  const reconciler = setInterval(() => {
+    try { reconcileDeadRuns(db); } catch { /* best effort */ }
+    void accTick();
+  }, 60_000);
   reconciler.unref();
   let ready = true;
   const answerDir = opts.answerDir ?? defaultAnswerDir();
@@ -173,5 +180,5 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return new Response(Bun.file(join(root, "index.html")));
   });
 
-  return { app, db, close: () => { clearInterval(reconciler); sqlite.close(); } };
+  return { app, db, accuracyTick: accTick, close: () => { clearInterval(reconciler); sqlite.close(); } };
 }

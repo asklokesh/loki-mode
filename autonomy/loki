@@ -35602,6 +35602,23 @@ cmd_outcomes() {
             return 0
             ;;
     esac
+    # D3: LOKI_OUTCOMES_SOURCE=control reads the Control Plane accuracy ledger (loki-ts trust.ts runOutcomesControl) for a bare
+    # `loki outcomes` or `loki outcomes --json`. Exit 69 means no ledger (one stderr line), and the local ledger below runs exactly as
+    # without the switch. Unset, nothing here runs.
+    # `loki outcomes override ...` (an owner correction in the Control Plane ledger) goes the same way and never falls back to the local ledger.
+    if [ "${LOKI_OUTCOMES_SOURCE:-}" = "control" ] && { [ $# -eq 0 ] || [ "${1:-}" = "override" ] || { [ $# -eq 1 ] && [ "$1" = "--json" ]; }; }; then
+        local _oc_cli="$SKILL_DIR/loki-ts/dist/loki.js" _oc_rc=0
+        [ -f "$_oc_cli" ] || _oc_cli="$SKILL_DIR/loki-ts/src/cli.ts"
+        if command -v bun >/dev/null 2>&1; then
+            bun --no-env-file --config=/dev/null "$_oc_cli" outcomes "$@" || _oc_rc=$?
+            [ "$_oc_rc" -eq 69 ] && [ "${1:-}" != "override" ] || return "$_oc_rc"
+        elif [ "${1:-}" = "override" ]; then
+            echo "loki outcomes override: needs bun; nothing recorded" >&2
+            return 1
+        else
+            echo "loki outcomes: LOKI_OUTCOMES_SOURCE=control needs bun; printing the local ledger" >&2
+        fi
+    fi
     LOKI_DIR="${LOKI_DIR:-.loki}" python3 "$lib" "$@"
 }
 
