@@ -312,6 +312,9 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
   const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
   eq([d.approval_count, d.unsigned_approval_count, d.approvals.at(-1)?.data.approver, d.approvals.at(-1)?.in_signed_log], [before.approval_count, before.unsigned_approval_count + 1, "mallory", false], "counts");
 });
+// Planted defects for C21 to C26 (lane C2; each reverted, each turned the named legs red):
+//   Q5 changes.ts factsOf: count a change-stream deploy without checking its signature: C22, C23. Q6 changes.ts factsOf: drop the
+//   performed:loki source check: C23. Q8 repos.ts observeDeploys: drop the per-pass cap: C26.
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));

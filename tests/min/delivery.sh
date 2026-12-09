@@ -17,18 +17,24 @@
 #   D6. hostile input is inert: a workflow name with shell syntax is refused by the settings check (no gh call, no file written); a hostile
 #       run URL is dropped and a non-numeric run id is ignored.
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
-# Planted defects (each reverted; each turned the named legs red, rerun on the final HEAD):
-#   Q1 delivery.ts statusOfRecord: always "succeeded": D3 failed and rolled_back legs.
-#   Q2 delivery.ts recordPerformedDeploy: sign even when the record is unsigned: D2 unsigned-record leg.
-#   Q3 autonomy/loki _deploy_record_change: drop the settings-file check: D1 differential (bun runs, stderr line on no settings) legs.
-#   Q4 github.ts observe: keep any https URL: D6 hostile URL leg.
-#   Q5 changes.ts factsOf: count a stream deploy without checking the signature: outcome-metrics C22 and C23.
+# Planted defects (each reverted; each turned the named legs red; rerun on the final HEAD):
+#   Q1 delivery.ts statusOfRecord: always "succeeded": the D3 failed, rolled back and health legs.
+#   Q2 delivery.ts recordPerformedDeploy: sign whenever this machine holds a key: the D2 hand-written unsigned record leg.
+#   Q3 autonomy/loki _deploy_record_change: drop the settings-file check: the D1 writer-never-started leg.
+#   Q4 github.ts observe: keep any URL GitHub returns: the D6 hostile URL leg.
+#   Q7 delivery.ts observePr: drop the already-recorded check: the D5 not-recorded-twice leg.
+#   Q10 autonomy/loki _deploy_record_change: drop the SIGKILL after the bound: the D4 stuck-writer leg.
+#   Q11 run_status.ts: add the deploys key to --json even when none is recorded: the D7 unchanged leg.
+#   Fold and watch plants (Q5, Q6, Q8) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun; need git; need python3; need node
 
 echo "TEST: delivery stage (deploy on its Change, pipeline watch)"
-export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
-[ -f "$LOKI_TS_ENTRY" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
+[ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
+# every Bun entry the deploy block makes is logged, so "nothing configured" can show it never asks for the delivery writer
+export LOKI_TS_ENTRY="$T/entry.mjs" C2_ENTRY_LOG="$T/entry.log"
+printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + "\\n");\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
+: > "$C2_ENTRY_LOG"
 BASE=96264b299
 mkdir -p "$HOME/.loki/keys" && chmod 700 "$HOME/.loki/keys"
 node -e 'const c=require("crypto");require("fs").writeFileSync(process.argv[1],c.generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600})' "$HOME/.loki/keys/receipt-ed25519.pem"
@@ -110,6 +116,7 @@ for fns in old new; do
 done
 cmp -s "$T/status-old.txt" "$T/status-new.txt" && ok "D1 nothing configured: 'loki deploy status 12' prints what $BASE prints (the deploy advisory)" || bad "D1 deploy status differs: $(diff "$T/status-old.txt" "$T/status-new.txt" | sed -n '1,3p' | tr '\n' ' ')"
 [ "$(gh_calls)" = 0 ] && ok "D1 nothing configured: zero gh calls across 8 deploy and status invocations" || bad "D1 gh calls: $(gh_calls)"
+grep -q 'sign-deploy' "$C2_ENTRY_LOG" && ! grep -q 'internal delivery' "$C2_ENTRY_LOG" && ok "D1 nothing configured: the delivery writer is never started (the deploys still sign their records)" || bad "D1 bun entries: $(tr '\n' ';' < "$C2_ENTRY_LOG")"
 
 # ---- D2. record_deploys: a signed performed deploy on its Change ----
 printf '{"record_deploys": true}\n' > "$HOME/.loki/delivery.json"
@@ -132,6 +139,11 @@ R="$(mkrepo d2none)"; run "$T/new.sh" "$R"
 # an unsigned record (the signing key is gone) gives an unsigned event
 R="$(mkrepo d2u)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d2u LOKI_RECEIPT_SIGNING_KEY="not a key"; S="$(stream "$R")"
 [ "$(jf data.signature <<< "$S")" = "<absent>" ] && [ "$(jf data.change_id <<< "$S")" = chg-d2u ] && ok "D2 an unsigned deploy record gives an unsigned event (listed, never counted)" || bad "D2 unsigned record: $S"
+# a record with no signature while this machine has a key: the event is not signed either
+R="$(mkrepo d2h)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/deploys"
+printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":"unchecked","rollback_attempted":false}\n' "$H" > "$R/.loki/deploys/hand.json"
+(cd "$R" && LOKI_CHANGE_ID=chg-d2h bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/hand.json" >/dev/null 2>&1); S="$(stream "$R")"
+[ "$(jf data.change_id <<< "$S")|$(jf data.signature <<< "$S")" = "chg-d2h|<absent>" ] && ok "D2 an unsigned deploy record is not signed into an event even though this machine holds the key" || bad "D2 hand record: $S"
 # the Control Plane counts the real writer's event
 cat > "$T/cp.ts" <<'TS'
 import { readFileSync } from "node:fs";
@@ -206,7 +218,7 @@ printf '%s\n' "{\"v\":1,\"seq\":0,\"ts\":\"2026-12-09T12:00:00Z\",\"run\":\"$RID
 st() { (cd "$RS" && bun "$LOKI_TS_ENTRY" status "$@" 2>&1) | sed -E 's/[0-9]+/N/g'; } # elapsed and ago values move between reads
 s0="$(st)"; j0="$(st --json)"
 mkdir -p "$RS/.loki/delivery"; stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-other"/' > "$RS/.loki/delivery/events.jsonl"
-[ "$(st)" = "$s0" ] && [ "$(st --json)" = "$j0" ] && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy"
+[ "$(st)" = "$s0" ] && [ "$(st --json)" = "$j0" ] && case "$j0$s0" in *eploys*) false ;; esac && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy"
 stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-d7"/' > "$RS/.loki/delivery/events.jsonl"
 s1="$(st)"
 has "D7 loki status lists the run's Change's deploy" "$s1" "Deploys:"
