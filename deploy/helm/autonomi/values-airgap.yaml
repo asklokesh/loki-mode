@@ -11,7 +11,10 @@
 #     --set image.digest=sha256:<64 hex of the image you mirrored> \
 #     --set tests.image=registry.example.internal/loki/curl@sha256:<64 hex>
 #
-# `profile.airgap: true` refuses to render until airgap.registry is set and
+# `profile.airgap: true` refuses to render without the enterprise file, without
+# config.airgap, or with an OTEL, object-store or init-clone host that is not
+# in airgap.allowedHosts (recorded exceptions: profile.allow.nonessentialTraffic,
+# profile.allow.unlistedHosts). It also refuses until airgap.registry is set and
 # every image the chart renders is under it and pinned by digest (image, the
 # `helm test` probe, and workspace.initClone.image when the init clone is on).
 # The chart has no default for these on purpose: a profile that rendered with
@@ -26,6 +29,10 @@ profile:
 
 airgap:
   registry: ""
+  # Your in-network hosts the chart may point at: an OTEL collector, an object
+  # store endpoint, a git server for the init clone. An entry also allows every
+  # name below it (example.internal allows git.example.internal).
+  allowedHosts: []
 
 image:
   pullPolicy: IfNotPresent

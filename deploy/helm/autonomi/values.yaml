@@ -37,10 +37,15 @@ profile:
     runAsRoot: false
     loadBalancer: false
     nodePort: false
+    nonessentialTraffic: false
+    unlistedHosts: false
 
 # -- Air-gapped profile: the private registry every rendered image must be under.
 airgap:
   registry: ""
+  # Hosts the air-gapped profile lets the chart point at (config.otelEndpoint,
+  # storage.endpoint, workspace.initClone.repo): an entry or any name below it.
+  allowedHosts: []
 
 # -- `helm test` probe pod image (templates/tests/test-controlplane-health.yaml).
 tests:

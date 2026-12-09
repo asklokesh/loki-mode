@@ -156,6 +156,12 @@ enterprise:
   - the Service is not LoadBalancer (allow.loadBalancer) or NodePort
     (allow.nodePort).
 airgap (on top of enterprise):
+  - profile.enterprise is on too (the air-gapped file is layered on it; no
+    override), and with it the NetworkPolicy;
+  - config.airgap is true (allow.nonessentialTraffic);
+  - every outbound host the chart passes on (config.otelEndpoint,
+    storage.endpoint, workspace.initClone.repo when the init clone is on) is
+    an entry of airgap.allowedHosts or below one (allow.unlistedHosts);
   - airgap.registry is set and every image the chart renders is under it and
     pinned by digest: image.digest, tests.image, and workspace.initClone.image
     when the init clone is enabled.
@@ -163,6 +169,9 @@ airgap (on top of enterprise):
 {{- define "autonomi.profile.preflight" -}}
 {{- $ent := include "autonomi.on" (list .Values "profile" "enterprise") }}
 {{- $air := include "autonomi.on" (list .Values "profile" "airgap") }}
+{{- if and $air (not $ent) }}
+{{- fail "profile.airgap needs profile.enterprise: layer values-airgap.yaml on values-enterprise.yaml (-f values-enterprise.yaml -f values-airgap.yaml). Without it egress is allow-all and a worker Job renders. There is no override." }}
+{{- end }}
 {{- if or $ent $air }}
 {{- if not (and .Values.secrets.existingSecret .Values.secrets.controlTokenFromExistingSecret) }}
 {{- fail "profile: the Control Plane token must come from an existing Secret. Create it (kubectl create secret generic <name> --from-literal=LOKI_CONTROL_TOKEN=...) and set secrets.existingSecret=<name> and secrets.controlTokenFromExistingSecret=true." }}
@@ -225,6 +234,23 @@ airgap (on top of enterprise):
 {{- end }}
 {{- end }}
 {{- if $air }}
+{{- if and (not (include "autonomi.on" (list .Values "config" "airgap"))) (not (include "autonomi.on" (list .Values "profile" "allow" "nonessentialTraffic"))) }}
+{{- fail "profile.airgap: config.airgap must be true (it turns off telemetry, the update check and the Claude Code CLI's nonessential traffic). To leave that traffic on on purpose, set profile.allow.nonessentialTraffic=true." }}
+{{- end }}
+{{- $allowed := ternary .Values.airgap.allowedHosts (list) (and (kindIs "map" .Values.airgap) (kindIs "slice" (get .Values.airgap "allowedHosts"))) }}
+{{- $urls := list (list "config.otelEndpoint" (toString .Values.config.otelEndpoint)) (list "storage.endpoint" (toString .Values.storage.endpoint)) }}
+{{- if .Values.workspace.initClone.enabled }}{{ $urls = append $urls (list "workspace.initClone.repo" (toString .Values.workspace.initClone.repo)) }}{{ end }}
+{{- range $u := $urls }}
+{{- $url := index $u 1 }}
+{{- if $url }}
+{{- $host := lower (regexReplaceAll "^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/]*@)?(\\[[^\\]]*\\]|[^/:?#]*).*$" $url "${1}") }}
+{{- $ok := false }}
+{{- range $a := $allowed }}{{- $a = lower (trimPrefix "." (toString $a)) }}{{- if and $a (or (eq $host $a) (hasSuffix (printf ".%s" $a) $host)) }}{{- $ok = true }}{{- end }}{{- end }}
+{{- if and (not $ok) (not (include "autonomi.on" (list $.Values "profile" "allow" "unlistedHosts"))) }}
+{{- fail (printf "profile.airgap: %s points at %q, which is not in airgap.allowedHosts. Add your in-network host there, or set profile.allow.unlistedHosts=true on purpose." (index $u 0) $host) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $reg := trimSuffix "/" (include "autonomi.str" (list .Values "airgap" "registry")) }}
 {{- if not $reg }}
 {{- fail "profile.airgap: airgap.registry must name your private registry (for example registry.example.internal/loki)." }}

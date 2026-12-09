@@ -525,8 +525,12 @@ them without a refusal.
 The air-gapped profile refuses to render until `airgap.registry` is set and
 every image the chart renders (`image`, the `helm test` probe `tests.image`,
 and `workspace.initClone.image` when the init clone is on) is under it and
-pinned by digest (`image.digest`). It also sets every switch that turns off
-nonessential outbound traffic (`config.airgap`). [docs/air-gapped.md](../../docs/air-gapped.md)
+pinned by digest (`image.digest`). It also refuses to render without the
+enterprise file, without `config.airgap` (every switch that turns off
+nonessential outbound traffic; exception `profile.allow.nonessentialTraffic`),
+without the NetworkPolicy (`profile.allow.networkPolicyOff`), or with an
+`config.otelEndpoint`, `storage.endpoint` or init-clone repository whose host is
+not in `airgap.allowedHosts` or below an entry (`profile.allow.unlistedHosts`). [docs/air-gapped.md](../../docs/air-gapped.md)
 lists every outbound reach and what the profile does about each.
 
 What this is and is not:

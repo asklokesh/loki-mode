@@ -384,6 +384,28 @@ ALLOW
     else
         bad "air-gapped render failed: $(head -c 300 "$T/air.err")"
     fi
+    # The air-gapped profile is more than images: it needs the enterprise file and config.airgap, and every outbound
+    # host the chart passes on must be listed in airgap.allowedHosts (or allowed as a recorded exception).
+    t="$(helm template rel "$H" -f "$H/values-airgap.yaml" --set secrets.existingSecret=loki-control 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"needs profile.enterprise"*) true ;; *) false ;; esac; then ok "air-gapped without the enterprise file refuses to render"; else bad "air-gapped rendered without the enterprise file (rc=$rc)"; fi
+    while IFS='|' read -r setv want allow; do
+        read -r -a sv <<< "$setv"
+        t="$(helm template rel "$H" "${A[@]}" "${sv[@]}" 2>&1)"; rc=$?
+        if [ "$rc" -ne 0 ] && case "$t" in *"$want"*) true ;; *) false ;; esac; then
+            if helm template rel "$H" "${A[@]}" "${sv[@]}" --set "$allow=true" >/dev/null 2>&1; then ok "air-gapped refuses [$setv] and $allow allows it"; else bad "air-gapped [$setv] still refused with $allow=true"; fi
+        else
+            bad "air-gapped rendered [$setv] or gave another message (rc=$rc)"
+        fi
+    done <<'AIR'
+--set config.airgap=false|config.airgap must be true|profile.allow.nonessentialTraffic
+--set security.networkPolicy.enabled=false|networkPolicy.enabled must be true|profile.allow.networkPolicyOff
+--set config.otelEndpoint=https://otel.public.example.com:4318|"otel.public.example.com", which is not in airgap.allowedHosts|profile.allow.unlistedHosts
+--set config.otelEndpoint=https://user@otel.evil.example.com/x --set airgap.allowedHosts[0]=example.internal|"otel.evil.example.com"|profile.allow.unlistedHosts
+--set config.otelEndpoint=http://notexample.internal:4318 --set airgap.allowedHosts[0]=example.internal|"notexample.internal"|profile.allow.unlistedHosts
+--set storage.endpoint=https://s3.public.example.com|storage.endpoint points at|profile.allow.unlistedHosts
+--set workspace.initClone.enabled=true --set workspace.initClone.repo=https://github.example.com/o/r.git --set workspace.initClone.image=registry.example.internal/loki/git@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|workspace.initClone.repo points at|profile.allow.unlistedHosts
+AIR
+    if helm template rel "$H" "${A[@]}" --set config.otelEndpoint=http://otel.obs.example.internal:4318 --set 'airgap.allowedHosts[0]=example.internal' >/dev/null 2>&1; then ok "air-gapped renders an OTEL endpoint below an allowed host"; else bad "air-gapped refused an OTEL endpoint below an allowed host"; fi
     t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.repository=$REG/loki-mode" --set "tests.image=$REG/curl@sha256:$D64" 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *"image.digest must be"*) true ;; *) false ;; esac; then ok "air-gapped without an image digest refuses to render"; else bad "air-gapped rendered without an image digest (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.repository=$REG/loki-mode" --set "image.digest=sha256:$D64" 2>&1)"; rc=$?
