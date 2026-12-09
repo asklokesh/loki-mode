@@ -82,13 +82,39 @@ const CHANGE_STREAM_RUN = 'change-policy';
 const CHANGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /**
- * The Change a decision made outside a run belongs to: LOKI_CHANGE_ID when the
- * caller set a valid one, else policy:<action>:<subject> (the PR head or the
- * deployed commit), else policy:<action>:<first 16 of the decision id>.
+ * change_id of the Loki run that sealed `commit`: the newest .loki/runs/<id>
+ * whose receipt.json head_sha equals it and whose events.jsonl run.started
+ * carries a valid change_id. null when none does (lane A1: the run that made a
+ * PR or a commit is the record that links it to its Change).
  */
-function changeIdFor(action, subject, decisionId) {
+function runChangeIdForCommit(projectDir, commit) {
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(commit || ''))) return null;
+  const runsDir = path.join(projectDir, '.loki', 'runs');
+  let ids = [];
+  try { ids = fs.readdirSync(runsDir).sort().reverse(); } catch (_) { return null; }
+  for (let i = 0; i < ids.length; i++) {
+    let receipt = null;
+    try { receipt = JSON.parse(fs.readFileSync(path.join(runsDir, ids[i], 'receipt.json'), 'utf8')); } catch (_) { continue; }
+    if (!receipt || receipt.head_sha !== commit) continue;
+    const started = readJsonl(path.join(runsDir, ids[i], 'events.jsonl')).filter(function (e) { return e.type === 'run.started'; })[0];
+    const cid = started && started.data ? started.data.change_id : null;
+    if (typeof cid === 'string' && CHANGE_ID_RE.test(cid)) return cid;
+  }
+  return null;
+}
+
+/**
+ * The Change a decision made outside a run belongs to: LOKI_CHANGE_ID when the
+ * caller set a valid one; else the change_id of the run that sealed the subject
+ * commit (the PR head for merge, the deployed commit for deploy); else
+ * policy:<action>:<subject>, else policy:<action>:<first 16 of the decision id>
+ * (a Change of its own).
+ */
+function changeIdFor(projectDir, action, subject, decisionId) {
   const env = process.env.LOKI_CHANGE_ID || '';
   if (CHANGE_ID_RE.test(env)) return env;
+  const fromRun = runChangeIdForCommit(projectDir, subject);
+  if (fromRun) return fromRun;
   const tail = typeof subject === 'string' && subject ? subject.replace(/[^A-Za-z0-9._:-]+/g, '-') : String(decisionId || '').slice(0, 16);
   return ('policy:' + String(action || 'none').replace(/[^A-Za-z0-9._:-]+/g, '-') + ':' + tail).slice(0, 128);
 }
@@ -889,7 +915,7 @@ class PolicyEngine {
     const data = {
       action: approval.action || 'unknown', decision: 'approved', approver: approval.by, via: 'cli',
       decision_id: approval.decision_id, at: approval.at, policy_revision: approval.policy_revision,
-      change_id: typeof found.change_id === 'string' && CHANGE_ID_RE.test(found.change_id) ? found.change_id : changeIdFor(approval.action, subject, decisionId),
+      change_id: typeof found.change_id === 'string' && CHANGE_ID_RE.test(found.change_id) ? found.change_id : changeIdFor(dir, approval.action, subject, decisionId),
     };
     if (approval.note) data.reason = approval.note;
     appendPolicyEvent(dir, 'approval.recorded', data);
@@ -900,7 +926,7 @@ class PolicyEngine {
   recordDecision(record) {
     if (!record) return null;
     const subject = record.inputs && typeof record.inputs.subject === 'string' ? record.inputs.subject : '';
-    return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeIdFor(record.action, subject, record.id) }));
+    return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeIdFor(this._projectDir, record.action, subject, record.id) }));
   }
 
   /** sha256 of the loaded policy file bytes, or null when none is loaded. */

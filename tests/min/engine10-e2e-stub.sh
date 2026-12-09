@@ -1513,7 +1513,8 @@ print(len(pol), pol[0]["stage"] if pol else None, d.get("rule"), d.get("decision
 PY
 )"
 [ "$f" = "1 pr actions.pr require_approval True True True True True" ] && ok "A2: actions.pr require_approval: draft PR and one policy.decided (rule, result, run id subject, file revision) before pr.opened, inside the sealed log" || { bad "A2 policy PR run facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
-A2KEY="${KEY:-}"; KEY="$D/k.pem"; r="$(verify_run)"; KEY="$A2KEY" # verify_run reads the global KEY; later legs keep theirs
+A2KEY="${KEY:-}"; KEY="$D/k.pem"; git -C "$REPO" checkout -q --detach "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$RUNDIR/receipt.json" 2>/dev/null)" 2>/dev/null # a PR run ends on main; verify reads the sealed head
+r="$(verify_run)"; KEY="$A2KEY"; git -C "$REPO" checkout -q main 2>/dev/null # verify_run reads the global KEY; later legs keep theirs
 [ "$r" = "0 VERIFIED" ] && ok "A2: loki verify on the run with a policy.decided event: VERIFIED rc 0 (the event is inside the signed log)" || bad "A2: loki verify on the policy run gave '$r'"
 
 # FAILED-PR (2026-11-16, work-ps-1): a FAILED run with committed work opens a labelled draft PR instead of keeping its branch local,

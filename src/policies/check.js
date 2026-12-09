@@ -11,8 +11,9 @@
 //     scope?, rule, decision, reason, inputs, policy_revision, named, approval?). Exit 0 allow,
 //     2 require approval, 1 deny. No policy file: the output has no record key.
 //     LOKI_POLICY_RECORD=1 also appends a policy.decided event to
-//     .loki/policy/events.jsonl (a change stream, run change-policy, change_id from
-//     LOKI_CHANGE_ID or the action and subject) when the policy names the action.
+//     .loki/policy/events.jsonl (a change stream, run change-policy; change_id from
+//     LOKI_CHANGE_ID, else the run whose receipt head_sha is the subject commit,
+//     else policy:<action>:<subject>) when the policy names the action.
 //
 //   node check.js --approve <decision-id> [--by <name>] [--note <text>]
 //     records an approval for one require_approval decision (who defaults to

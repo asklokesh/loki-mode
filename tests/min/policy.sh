@@ -218,7 +218,11 @@ else
     bad "cannot read autonomy/loki at $BASE_SHA for the merge comparison"
 fi
 M="$(mrepo deny '{"actions":{"merge":"deny"}}')"
+mkdir -p "$M/.loki/runs/e10-1" # the run that sealed HEADA: its run.started change_id is the merge decision's Change (A1 lookup)
+printf '{"schema":"loki.v10.receipt/1","head_sha":"%s"}\n' "$HEADA" > "$M/.loki/runs/e10-1/receipt.json"
+printf '{"v":1,"seq":0,"ts":"2026-12-08T00:00:00.000Z","run":"e10-1","type":"run.started","stage":null,"data":{"change_id":"gh:acme:pay:7"}}\n' > "$M/.loki/runs/e10-1/events.jsonl"
 merge_run "$M" "$HEADA" "$ROOT"
+grep -q '"change_id":"gh:acme:pay:7"' "$M/.loki/policy/events.jsonl" 2>/dev/null && ok "a merge decision joins the Change of the run whose receipt sealed the PR head" || bad "merge change_id: $(tail -1 "$M/.loki/policy/events.jsonl" 2>/dev/null | head -c 300)"
 [ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "actions.merge deny: not merged, gate: policy names the rule" "$MOUT" "5: not merged, gate: policy (denied by actions.merge: actions.merge is deny; decision " \
     && grep -q '"decision":"deny"' "$M/.loki/policy/events.jsonl" && ok "the deny merge decision is recorded in .loki/policy/events.jsonl" || bad "merge deny: rc $MRC merges $(merges "$M") '$MOUT'"
 M="$(mrepo appr '{"rules":[{"name":"merge-review","action":"merge","result":"require_approval"}]}')"
