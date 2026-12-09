@@ -12,7 +12,7 @@ a reference redis/file consumer (autonomy/queue-consumer.sh); supply your own on
 for a different queue backend. This template forces it into one-shot mode so each
 Job processes exactly one item.
 */}}
-{{- if eq .Values.worker.mode "serverless" }}
+{{- if eq (include "autonomi.workerMode" .) "serverless" }}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledJob
 metadata:

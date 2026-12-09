@@ -10,7 +10,7 @@ the default loki image now ships a reference redis/file queue-consumer
 different backend. Replica count is managed by the worker.autoscaling HPA or the
 keda ScaledObject when either is enabled; otherwise it is the static worker.replicas.
 */}}
-{{- if eq .Values.worker.mode "deployment" }}
+{{- if eq (include "autonomi.workerMode" .) "deployment" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

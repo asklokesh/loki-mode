@@ -239,7 +239,7 @@ helm install autonomi ./deploy/helm/autonomi \
 ```
 
 Production values include:
-- 2 control plane replicas (the control plane is a Deployment and serves traffic)
+- 1 control plane replica (the Control Plane store is single-writer SQLite; see the profiles below)
 - Larger resource limits
 - Network policies enabled
 - Audit logging at WARNING level
@@ -263,7 +263,9 @@ helm install autonomi ./deploy/helm/autonomi \
 
 High availability applies to the control plane only. The control plane is a
 Deployment that serves the dashboard/API, so HA values add:
-- 3 control plane replicas with pod anti-affinity
+- pod anti-affinity for the control plane and a PodDisruptionBudget. It still
+  runs 1 replica: the store and the audit chain are single-writer, and high
+  availability is not built.
 
 The worker build is not made "highly available" by replicas: it is a single
 run-to-completion Job whose durability comes from the crash-resume + exit-code
@@ -432,6 +434,74 @@ running with no worker at all and no error anywhere.
 - `pdb` keeps a minimum available during voluntary disruptions such as node
   drains. It does not protect against a node failing outright.
 
+## Install profiles: enterprise and air-gapped
+
+Two values files sit beside `values-production.yaml` and `values-ha.yaml`. The
+default `values.yaml` is untouched: with neither file, `helm template` renders
+the same bytes as before these profiles existed.
+
+| File | For |
+| --- | --- |
+| `values-enterprise.yaml` | A Control Plane inside your own network that keeps its data and is not open |
+| `values-airgap.yaml` | Layered on the enterprise file, for a site with no route to the internet |
+
+```bash
+kubectl create secret generic loki-control -n loki \
+  --from-literal=LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+helm install loki ./deploy/helm/autonomi -n loki \
+  -f deploy/helm/autonomi/values-enterprise.yaml \
+  --set secrets.existingSecret=loki-control
+```
+
+What the enterprise profile gives you, each one refused at render time when a
+value breaks it (`autonomi.profile.preflight` in `templates/_helpers.tpl`):
+
+- The owner token comes from your existing Secret
+  (`secrets.controlTokenFromExistingSecret=true`). Setting `secrets.controlToken`
+  or any provider key as a value fails the render, so no token or key is in the
+  rendered manifests or the Helm release record.
+- Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
+  directory of `config.controlDb`.
+- One replica with the Recreate strategy. SQLite is single-writer; a render
+  with `controlplane.replicas` above 1 and persistence on fails with a message
+  saying so (in every profile, not only this one).
+- No Ingress. A NetworkPolicy admits only pods in the release namespace
+  (`security.networkPolicy.ingressFrom`) and lets the Control Plane reach only
+  DNS and that namespace.
+- Non-root, all capabilities dropped, seccomp RuntimeDefault, and a read-only
+  root filesystem for the Control Plane container only
+  (`controlplane.containerSecurityContext`), with emptyDir at `/tmp` and
+  `/home/loki` (`controlplane.writableDirs`).
+- Resource requests and limits, and liveness and readiness probes on the
+  Control Plane's own routes: `/health`, and `/ready`, which queries the store.
+- `LOKI_TENANCY` as a value (`controlplane.tenancy`), off unless you set it.
+- No worker (`worker.enabled=false`): runs are made where Loki runs and ship
+  here. The unused dashboard audit volume is off; the Control Plane's audit is
+  the `audit` table in the store.
+- A documented backup command (in `values-enterprise.yaml`) that uses SQLite's
+  online backup API through Python's `sqlite3`, never a raw copy of the open file.
+
+The air-gapped profile refuses to render until `airgap.registry` is set and
+every image the chart renders (`image`, the `helm test` probe `tests.image`,
+and `workspace.initClone.image` when the init clone is on) is under it and
+pinned by digest (`image.digest`). It also sets every switch that turns off
+nonessential outbound traffic (`config.airgap`). [docs/air-gapped.md](../../docs/air-gapped.md)
+lists every outbound reach and what the profile does about each.
+
+What this is and is not:
+
+- Version 1 bound: one SQLite Control Plane per organisation, persistence on.
+- Not built: a server database, high availability, OIDC sign-in, SCIM.
+- Rendered and linted (`helm lint`, `helm template`, the legs in
+  `tests/min/docker-and-zip-sources.sh`), not installed on a real cluster. The
+  read-only root filesystem was derived from what `loki control serve` writes
+  on a development machine, not from running this image read-only; if the pod
+  fails with a read-only file system error, set
+  `controlplane.containerSecurityContext.readOnlyRootFilesystem=false` and
+  report it.
+- `deploy/helm/control-plane` (the standalone Control Plane chart) has no
+  profile; these files are for `deploy/helm/autonomi`.
+
 ## Air-gapped and restricted-egress installs
 
 ### What is actually air-gappable
@@ -511,6 +581,8 @@ anything and the symptom looks like the provider being down.
 image:
   repository: registry.internal.example.com/autonomi/loki-mode
   tag: "8.5.2"
+  # or pin the exact image; when set the tag is ignored
+  # digest: "sha256:<64 hex>"
 imagePullSecrets:
   - name: internal-registry
 ```

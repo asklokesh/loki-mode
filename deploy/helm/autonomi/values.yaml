@@ -16,9 +16,28 @@ image:
   # the image tag can never drift stale again (it was pinned to 7.74.0 here while
   # the chart moved on). Set a literal only to pin a specific non-appVersion image.
   tag: ""
+  # sha256:<64 hex>. When set the image renders as repository@digest and tag is
+  # ignored. Required by values-airgap.yaml (a tag can be moved; a digest cannot).
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
+
+# -- Install profiles. Both false by default, and then nothing below checks
+# anything. values-enterprise.yaml sets profile.enterprise and values-airgap.yaml
+# sets profile.airgap; each then refuses to render a configuration that breaks
+# what it promises (autonomi.profile.preflight in templates/_helpers.tpl).
+profile:
+  enterprise: false
+  airgap: false
+
+# -- Air-gapped profile: the private registry every rendered image must be under.
+airgap:
+  registry: ""
+
+# -- `helm test` probe pod image (templates/tests/test-controlplane-health.yaml).
+tests:
+  image: "curlimages/curl:8.11.1"
 
 # -- Service account
 serviceAccount:
@@ -46,6 +65,19 @@ controlplane:
   # measured -- see the note there. Presenting an unmeasured number as a sizing
   # recommendation would be worse than admitting the gap.
   replicas: 1
+
+  # Organisations, roles and scoped API tokens in the Control Plane store
+  # (LOKI_TENANCY=1, docs/authentication.md). Off unless set.
+  tenancy: false
+
+  # Control-plane-only container securityContext. Empty = use
+  # security.containerSecurityContext (shared with the worker). Set it to give
+  # the Control Plane a read-only root filesystem without touching the worker.
+  containerSecurityContext: {}
+
+  # Directories mounted as emptyDir on the Control Plane container, for a
+  # read-only root filesystem (values-enterprise.yaml lists /tmp and /home/loki).
+  writableDirs: []
 
   resources:
     requests:
@@ -94,6 +126,9 @@ controlplane:
 # durable /workspace volume below plus the run.sh crash-resume + exit-code
 # contract (activated by LOKI_DURABLE_STATE=1).
 worker:
+  # false = a Control Plane only install: no worker Job, Deployment, ScaledJob,
+  # HPA, Service, PDB, NetworkPolicy or /workspace claim is rendered.
+  enabled: true
   # Seconds Kubernetes waits after SIGTERM before SIGKILL. The queue
   # consumer finishes the CURRENT build before exiting, so this must be
   # longer than a typical build or the pod is killed mid-work on every
@@ -485,6 +520,12 @@ persistence:
 # Configuration (non-secret environment)
 # ---------------------------------------------------------------------------
 config:
+  # true = set every switch that turns off nonessential outbound traffic on the
+  # control plane and worker (LOKI_AIRGAP, LOKI_TELEMETRY=off, DO_NOT_TRACK,
+  # LOKI_NO_UPDATE_CHECK, and the Claude Code CLI's
+  # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC and DISABLE_AUTOUPDATER). Off by
+  # default. Model inference is not covered: it is required egress.
+  airgap: false
   # OpenTelemetry collector endpoint
   otelEndpoint: ""
   # Enable audit logging
@@ -589,6 +630,12 @@ security:
     # `loki doctor --airgap` FIRST: it names every host the engine contacts,
     # which is exactly what these rules have to cover.
     egress: []
+    # Sources allowed to reach the control plane port. EMPTY = any source (the
+    # rule has no `from`). [{podSelector: {}}] admits only pods in this
+    # namespace; add a namespaceSelector entry for your ingress controller.
+    ingressFrom: []
+    # Egress rules for the worker. EMPTY = allow-all, as before.
+    workerEgress: []
 
 # ---------------------------------------------------------------------------
 # Pod Disruption Budget

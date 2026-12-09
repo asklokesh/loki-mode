@@ -15,6 +15,11 @@
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
         "tag": { "type": "string" },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[a-f0-9]{64})?$",
+          "description": "Empty, or the sha256:<64 hex> digest of the image. A malformed digest would render an image reference the runtime cannot pull."
+        },
         "pullPolicy": {
           "type": "string",
           "enum": ["Always", "IfNotPresent", "Never"],
@@ -24,6 +29,23 @@
     },
 
     "imagePullSecrets": { "type": "array", "items": { "type": "object" } },
+
+    "profile": {
+      "type": "object",
+      "description": "Install profiles. Set by values-enterprise.yaml and values-airgap.yaml; the checks they turn on are in autonomi.profile.preflight.",
+      "properties": {
+        "enterprise": { "type": "boolean" },
+        "airgap": { "type": "boolean" }
+      }
+    },
+    "airgap": {
+      "type": "object",
+      "properties": { "registry": { "type": "string" } }
+    },
+    "tests": {
+      "type": "object",
+      "properties": { "image": { "type": "string", "minLength": 1 } }
+    },
 
     "serviceAccount": {
       "type": "object",
@@ -38,6 +60,9 @@
       "type": "object",
       "properties": {
         "replicas": { "type": "integer", "minimum": 0 },
+        "tenancy": { "type": "boolean" },
+        "containerSecurityContext": { "type": "object" },
+        "writableDirs": { "type": "array", "items": { "type": "string", "pattern": "^/" } },
         "resources": { "type": "object" },
         "extraEnv": { "type": "array" },
         "nodeSelector": { "type": "object" },
@@ -51,6 +76,7 @@
     "worker": {
       "type": "object",
       "properties": {
+        "enabled": { "type": "boolean" },
         "mode": {
           "type": "string",
           "enum": ["job", "deployment", "serverless"],
@@ -118,7 +144,10 @@
     },
 
     "persistence": { "type": "object" },
-    "config": { "type": "object" },
+    "config": {
+      "type": "object",
+      "properties": { "airgap": { "type": "boolean" } }
+    },
     "secrets": { "type": "object" },
     "observability": { "type": "object" },
 

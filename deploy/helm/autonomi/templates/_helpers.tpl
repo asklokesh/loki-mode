@@ -82,8 +82,94 @@ Create the name of the service account to use
 Return the container image reference
 */}}
 {{- define "autonomi.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else -}}
 {{- $tag := default .Chart.AppVersion .Values.image.tag -}}
 {{- printf "%s:%s" .Values.image.repository $tag }}
+{{- end }}
+{{- end }}
+
+{{/*
+Image of the `helm test` probe pod. tests.image defaults to the reference that
+was hard-coded here before, so a default render is unchanged.
+*/}}
+{{- define "autonomi.testImage" -}}
+{{- .Values.tests.image | default "curlimages/curl:8.11.1" }}
+{{- end }}
+
+{{/*
+Worker mode as rendered: the configured worker.mode, or "none" when
+worker.enabled is false (a Control Plane only install: no Job, Deployment,
+ScaledJob, HPA, worker Service, worker PDB, worker NetworkPolicy or
+/workspace claim). worker.enabled defaults to true, so nothing changes unless
+it is set to false.
+*/}}
+{{- define "autonomi.workerMode" -}}
+{{- if eq (toString .Values.worker.enabled) "false" }}none{{ else }}{{ .Values.worker.mode }}{{ end }}
+{{- end }}
+
+{{/*
+Install profile preflight (values-enterprise.yaml sets profile.enterprise,
+values-airgap.yaml sets profile.airgap). Both default to false, and then this
+renders nothing and checks nothing. When set, a profile refuses to render a
+configuration that breaks what it promises, with a message naming the value.
+
+enterprise:
+  - the Control Plane token comes from an existing Secret the operator created
+    (secrets.existingSecret with secrets.controlTokenFromExistingSecret=true),
+    never from a value: secrets.controlToken and the provider key values must
+    be empty, so no token or key is ever in the rendered manifests;
+  - the SQLite store is persisted (persistence.controlDb.enabled=true) and has
+    exactly one writer (controlplane.replicas=1);
+  - no Ingress (ingress.enabled=false): exposure is the operator's decision.
+airgap (on top of enterprise):
+  - airgap.registry is set and every image the chart renders is under it and
+    pinned by digest: image.digest, tests.image, and workspace.initClone.image
+    when the init clone is enabled.
+*/}}
+{{- define "autonomi.profile.preflight" -}}
+{{- if or .Values.profile.enterprise .Values.profile.airgap }}
+{{- if not (and .Values.secrets.existingSecret .Values.secrets.controlTokenFromExistingSecret) }}
+{{- fail "profile: the Control Plane token must come from an existing Secret. Create it (kubectl create secret generic <name> --from-literal=LOKI_CONTROL_TOKEN=...) and set secrets.existingSecret=<name> and secrets.controlTokenFromExistingSecret=true." }}
+{{- end }}
+{{- range $k := list "controlToken" "anthropicApiKey" "openaiApiKey" "googleApiKey" "slackBotToken" "githubToken" }}
+{{- if get $.Values.secrets $k }}
+{{- fail (printf "profile: secrets.%s is set as a plain value, which would put it in the rendered manifests and the Helm release record. Put it in the Secret named by secrets.existingSecret and leave secrets.%s empty." $k $k) }}
+{{- end }}
+{{- end }}
+{{- if not .Values.persistence.controlDb.enabled }}
+{{- fail "profile: persistence.controlDb.enabled must be true. Without it the Control Plane SQLite store lives in the pod filesystem and is lost on every restart." }}
+{{- end }}
+{{- if ne (int .Values.controlplane.replicas) 1 }}
+{{- fail (printf "profile: controlplane.replicas must be 1, got %d. The Control Plane store is one SQLite file with a single writer; a second replica cannot share it. High availability is not built." (int .Values.controlplane.replicas)) }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+{{- fail "profile: ingress.enabled must be false. The profile renders no Ingress; expose the Service through your own gateway and add it to security.networkPolicy.ingressFrom." }}
+{{- end }}
+{{- end }}
+{{- if .Values.profile.airgap }}
+{{- $reg := trimSuffix "/" (.Values.airgap.registry | default "") }}
+{{- if not $reg }}
+{{- fail "profile.airgap: airgap.registry must name your private registry (for example registry.example.internal/loki)." }}
+{{- end }}
+{{- if not (hasPrefix (printf "%s/" $reg) .Values.image.repository) }}
+{{- fail (printf "profile.airgap: image.repository %q is not under airgap.registry %q." .Values.image.repository $reg) }}
+{{- end }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (.Values.image.digest | default "")) }}
+{{- fail "profile.airgap: image.digest must be the sha256:<64 hex> digest of the image in your registry (a tag can be moved; a digest cannot)." }}
+{{- end }}
+{{- $images := list (include "autonomi.testImage" .) }}
+{{- if .Values.workspace.initClone.enabled }}{{ $images = append $images .Values.workspace.initClone.image }}{{ end }}
+{{- range $img := $images }}
+{{- if not (hasPrefix (printf "%s/" $reg) $img) }}
+{{- fail (printf "profile.airgap: image %q is not under airgap.registry %q (tests.image, workspace.initClone.image)." $img $reg) }}
+{{- end }}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $img) }}
+{{- fail (printf "profile.airgap: image %q is not pinned by digest; use <registry>/<name>@sha256:<64 hex>." $img) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -145,6 +231,10 @@ silently-corrupt audit log. Included once by the control-plane Deployment.
       out of band.
 */}}
 {{- define "autonomi.controlplane.preflight" -}}
+{{- /* Checked first so this, not the audit message below, is what a persisted store with more than one replica prints. */}}
+{{- if and .Values.persistence.controlDb.enabled (gt (int .Values.controlplane.replicas) 1) }}
+{{- fail (printf "controlplane.replicas=%d with persistence.controlDb.enabled: the Control Plane store is one SQLite file with a single writer on a ReadWriteOnce volume, so it runs exactly one replica. Set controlplane.replicas=1. High availability is not built." (int .Values.controlplane.replicas)) }}
+{{- end }}
 {{- if and (gt (int .Values.controlplane.replicas) 1) .Values.persistence.auditLogs.enabled (not .Values.persistence.auditLogs.existingClaim) (eq .Values.persistence.auditLogs.accessMode "ReadWriteOnce") }}
 {{- fail (printf "controlplane.replicas=%d with the chart-created ReadWriteOnce audit volume cannot run HA: a RWO volume attaches to one node, so extra replicas hang Pending (Multi-Attach), and the hash-chain audit log is single-writer (sharing it RWM corrupts the chain). Set controlplane.replicas=1, or supply persistence.auditLogs.existingClaim with an independent per-replica chain, or set persistence.auditLogs.enabled=false." (int .Values.controlplane.replicas)) }}
 {{- end }}

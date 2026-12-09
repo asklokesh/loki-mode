@@ -42,13 +42,14 @@ docker compose --profile observability up -d
 
 All enterprise features are opt-in via environment variables in `.env`.
 
-### Authentication (OIDC)
+### Authentication
 
-```
-LOKI_ENTERPRISE_AUTH=true
-LOKI_OIDC_ISSUER=https://accounts.google.com
-LOKI_OIDC_CLIENT_ID=your-client-id
-```
+The Control Plane is protected by the owner token (`LOKI_CONTROL_TOKEN`).
+Organisations, roles and scoped API tokens are off unless `LOKI_TENANCY=1`
+(see [docs/authentication.md](../../docs/authentication.md)). OIDC sign-in is
+not built: `LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_ENTERPRISE_AUTH`
+in this file sign nobody in (on a Control Plane without a token they only make
+the legacy `/api/*` routes refuse every request).
 
 ### Slack Integration
 
@@ -76,15 +77,37 @@ without the `email` and `apiToken` it requires, so Jira auto-sync from these
 variables does not start. Construct `JiraApiClient({ baseUrl, email, apiToken })`
 in code until that is fixed.
 
+## Enterprise override
+
+`docker-compose.enterprise.yml` hardens the same `autonomi` service without
+changing the base file:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.enterprise.yml up -d
+```
+
+It adds a read-only root filesystem (tmpfs at `/tmp` and `/home/loki`; the store
+stays on the `projects` volume), no new privileges, every capability dropped,
+uid 1000, CPU and memory caps, `LOKI_TENANCY` from `.env` (off unless `1`),
+every switch that turns off nonessential outbound traffic, and `LOKI_IMAGE` to
+run an image from your own registry by digest. The token still comes from
+`.env` (keep it `chmod 600`). The backup command is in the file: it uses
+SQLite's online backup API, never a raw copy of the open database.
+
+Version 1 bound: one SQLite Control Plane per organisation; one container
+writes the store. Not built: a server database, high availability, OIDC sign-in,
+SCIM. The override has been checked with `docker compose config` only, not
+started.
+
 ## Persistent Data
 
 Data is stored in Docker named volumes and survives `docker compose down`:
 
 | Volume        | Container Path       | Contents                     |
 |---------------|----------------------|------------------------------|
-| `checkpoints` | `/app/.loki/state`   | Agent state and checkpoints  |
-| `audit`       | `/app/.loki/audit`   | Audit logs                   |
-| `projects`    | `/workspace`         | Project workspaces           |
+| `checkpoints` | `/workspace/.loki/state` | Agent state and checkpoints  |
+| `audit`       | `/workspace/.loki/audit` | Audit logs                   |
+| `projects`    | `/workspace`         | Project workspaces, and the Control Plane store at `/workspace/.loki/control/control.db` |
 
 To fully reset all data:
 

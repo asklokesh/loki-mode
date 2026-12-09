@@ -14,7 +14,7 @@ have wrongly rendered alongside the serverless ScaledJob.
 {{- if and (eq (default "" .Values.worker.engine) "v10") (ne .Values.worker.mode "job") }}
 {{- fail (printf "worker.engine=v10 runs one modernize unit and needs worker.mode=job, got %q" .Values.worker.mode) }}
 {{- end }}
-{{- if eq .Values.worker.mode "job" }}
+{{- if eq (include "autonomi.workerMode" .) "job" }}
 apiVersion: batch/v1
 kind: Job
 metadata:

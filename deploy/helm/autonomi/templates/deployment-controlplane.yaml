@@ -1,4 +1,5 @@
 {{- include "autonomi.controlplane.preflight" . }}
+{{- include "autonomi.profile.preflight" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -89,14 +90,24 @@ spec:
             - name: LOKI_CONTROL_DB
               value: {{ .Values.config.controlDb | quote }}
             {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
+            {{- if .Values.controlplane.tenancy }}
+            # Organisations, roles and scoped API tokens (docs/authentication.md).
+            - name: LOKI_TENANCY
+              value: "1"
+            {{- end }}
             {{- with .Values.controlplane.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           resources:
             {{- toYaml .Values.controlplane.resources | nindent 12 }}
           securityContext:
-            {{- toYaml .Values.security.containerSecurityContext | nindent 12 }}
+            {{- toYaml (.Values.controlplane.containerSecurityContext | default .Values.security.containerSecurityContext) | nindent 12 }}
           volumeMounts:
+            {{- /* writableDirs first: a parent directory (e.g. /home/loki) is listed before the volumes mounted inside it. */}}
+            {{- range $i, $d := .Values.controlplane.writableDirs }}
+            - name: writable-{{ $i }}
+              mountPath: {{ $d }}
+            {{- end }}
             {{- if .Values.persistence.auditLogs.enabled }}
             # Mount at the exact directory dashboard/audit.py writes to
             # ($HOME/.loki/dashboard/audit; HOME=/home/loki), so the
@@ -121,6 +132,10 @@ spec:
         - name: audit-logs
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.auditLogs.existingClaim | default (printf "%s-audit-logs" (include "autonomi.fullname" .)) }}
+        {{- end }}
+        {{- range $i, $d := .Values.controlplane.writableDirs }}
+        - name: writable-{{ $i }}
+          emptyDir: {}
         {{- end }}
       {{- with .Values.controlplane.nodeSelector }}
       nodeSelector:
