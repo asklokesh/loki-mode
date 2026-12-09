@@ -1,10 +1,10 @@
-// Driver for the D3 accuracy ledger checks (D1 to D12), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// Driver for the D3 accuracy ledger checks (D1 to D18), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the accuracy ledger (pr_outcomes, migration 0013, the refresh pass in server/repos.ts, the accuracy block of
 // GET /v1/stats/outcomes, GET /v1/stats/accuracy, and LOKI_OUTCOMES_SOURCE=control in `loki trust` and `loki outcomes`). No model and no real
 // GitHub call: every gh call goes to the stub below, which records its argv. The CLI legs run the real bin/loki against this process's server.
 // Usage: bun accuracy-ledger.ts <temp dir> <signing key pem>
 //
-// Fixture (repo lk/svc, default branch main; repo lk/big, default branch trunk). PR = pull request, M = its merge commit, H = its head commit.
+// Fixture (repos lk/svc and lk/prs, default branch main; repo lk/big, default branch trunk). PR = pull request, M = its merge commit, H = its head commit.
 //   chg-a  VERIFIED          lk/svc#1 merged, squash: M1 differs from the run's work; commit R1 "This reverts commit M1"   -> reverted (trailer)
 //   chg-b  VERIFIED          lk/svc#2 merged, newer than #1, nothing reverts it                                         -> kept
 //   chg-c  VERIFIED, log tampered after the seal: TAMPERED; lk/svc#3 merged; merged PR #9 says "Reverts lk/svc#3"     -> reverted (revert_pr)
@@ -14,21 +14,26 @@
 //   chg-n  VERIFIED          no pull request                                                                            -> no_pr
 //   chg-g  VERIFIED          lk/big#7 merged 2026-01-01; the revert search returns a full page, oldest hit 2026-06-01   -> merged, revert unknown
 //   chg-h  VERIFIED          lk/big#8 merged 2026-11-01, inside the searched window, no revert                          -> kept
+//   chg-v  FAILED            lk/svc#10, outside the list window: resolved by pr view; commit R10 reverts M10           -> reverted (trailer)
+//   chg-p1 FAILED            lk/prs#11 merged 2026-07-01; a full page of revert pull requests created back to 2026-08  -> merged, revert unknown
+//   chg-p2 FAILED            lk/prs#12 merged 2026-09-01, inside that page, no revert                                   -> kept
 // Hand count, label VERIFIED: 8 Changes (a b d e f n g h); no_pr 1; pr_unknown 1; closed 1; merged 5 (a b f g h); reverted 1; kept 3;
 // revert unknown 1. merge rate 5 of 6 known, 1 unknown, 0 open; revert rate 1 of 4 known, 1 unknown; both below the minimum sample of 10.
 //
-// Planted defects (each run against this driver on 2026-12-09 and restored; the legs that went red):
-//   D1 repos.ts: trailers keyed by the reverting commit (trailers.set(x.sha, ...)) instead of the commit it names: D1, D4.
-//   D2 stats.ts ledgerRows: label from the stored verdict (run.verdict) instead of displayVerdict(run): D2.
-//   D3 repos.ts: the coverage check always true (a full search page treated as all history): D3.
-//   D4 repos.ts: match the PR head commit only (drop trailers.get(r.mergeSha!)): D1, D4.
-//   D5a stats.ts ledgerRows: rows from runs instead of changes: D5. D5b stats.ts: label from the latest finished run of the Change: D5.
-//   D6 stats.ts ledgerRate: withhold only when known is 0: D6.
-//   D7a repos.ts: a failed search reads as an empty one: D7. D7b repos.ts: drop the never-downgrade guard on the "none" update: D7.
-//   D8a app.ts: run the pass without LOKI_CP_ACCURACY (opts.loopbackOnly only): D8. D8b cli.ts: runTrustControl without the switch: D8.
-//   D9 stats.ts safeAccuracy: no try/catch: D9. D10 auth.ts: drop the /v1/stats/accuracy scope line: D10.
-//   D11 repos.ts: store the reverting commit's message as revert_ref: D11. D12 repos.ts: REPOS_PER_PASS 3 -> 50: D12.
-//   D15 _journal.json: 0013 when set to 0011's plus one minute: D15.
+// Planted defects (each applied alone to the committed tree on 2026-12-09, the driver rerun, the file restored; the legs that went red):
+//   D1 repos.ts: trailers keyed by the reverting commit (trailers.set(x.sha, ...)): D1 D3 D4 D7 D13 D17.
+//   D2 stats.ts ledgerRows: label from the stored verdict (run.verdict), not displayVerdict(run): D1 D2 D3 D13.
+//   D3 repos.ts: the coverage check always true: D3 D13 D16.
+//   D4 repos.ts: match the head commit only (drop trailers.get(r.mergeSha!)): D1 D3 D4 D7 D13 D17.
+//   D5a stats.ts ledgerRows: rows from runs instead of changes: D5 D12. D5b stats.ts: label from the latest finished run of the Change: D3 D5 D13.
+//   D6 stats.ts ledgerRate: withhold only when nothing is known: D6 D13.
+//   D7a repos.ts: a failed search reads as an empty one: D7 D13. D7b repos.ts: no never-downgrade guard on the "none" update: D7 D13.
+//   D8a app.ts: the pass without LOKI_CP_ACCURACY: D8. D8b cli.ts: runTrustControl without the switch: D8 CLI.
+//   D9 stats.ts safeAccuracy: no try/catch: D9. D10 auth.ts: no /v1/stats/accuracy scope line: D10.
+//   D11 repos.ts: the reverting commit's message as revert_ref: D1 D11 D17. D12 repos.ts: REPOS_PER_PASS 3 -> 50: D12.
+//   D12b repos.ts: no backoff after a failed pr view: D12. D15 _journal.json: 0013 when one minute after 0011: D15.
+//   D16a repos.ts: a full revert pull request page treated as complete: D16. D16b repos.ts: no sort:created-desc: D16.
+//   D17 repos.ts: no pr view calls: D12 D17. D18 repos.ts: REVERT_PR_JQ without the capture group: D18.
 import { Database } from "bun:sqlite";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -292,11 +297,21 @@ await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${BOUND.r
   const cst = repos.accuracyState(), n1 = calls.length;
   await repos.refreshAccuracy(c.db, gh, cst, now);
   const isView = (a: string[]) => a[0] === "pr" && a[1] === "view", repoOf = (a: string[]) => a[a.indexOf("--repo") + 1];
-  const first = calls.slice(n1), listed1 = new Set(first.filter((a) => a[1] === "list").map(repoOf)), viewed1 = first.filter(isView).map((a) => `${repoOf(a)}#${a[2]}`), n2 = calls.length;
+  const first = calls.slice(n1), listed1 = new Set(first.filter((a) => a[1] === "list").map(repoOf)), n2 = calls.length;
   const p2 = await repos.refreshAccuracy(c.db, gh, cst, now);
-  const second = calls.slice(n2), viewed2 = second.filter(isView).map((a) => `${repoOf(a)}#${a[2]}`);
+  const second = calls.slice(n2), viewed2 = second.filter(isView);
   eq([second.filter((a) => a[1] === "list" && listed1.has(repoOf(a))).length, viewed2.length, p2.repos], [0, BOUND.views, BOUND.repos], "second pass: no repo listed again within the interval, a full view budget");
-  ok(!viewed2.some((v) => viewed1.includes(v)), `a pull request whose view failed was viewed again within the interval: ${viewed2.filter((v) => viewed1.includes(v))}`);
+  // one repo with a backlog of 100 whose views fail: the next pass views the next 20, never the 20 that just failed
+  const one = createApp({ dbPath: join(TMP, "one.db"), loopbackOnly: true, accuracy: true, ghImpl: gh, repoDir: TMP });
+  one.db.insert(changes).values(Array.from({ length: 100 }, (_, i) => ({ ...base, changeId: `one-${i}`, repo: "lk/one", prUrl: PR("lk/one", i + 1) }))).run();
+  const ost = repos.accuracyState(), o1 = calls.length;
+  await repos.refreshAccuracy(one.db, gh, ost, now);
+  const ov1 = calls.slice(o1).filter(isView).map((a) => a[2]), o2 = calls.length;
+  await repos.refreshAccuracy(one.db, gh, ost, now);
+  const ov2 = calls.slice(o2).filter(isView).map((a) => a[2]);
+  eq([ov1.length, ov2.length], [BOUND.views, BOUND.views], "views per pass on one backlogged repo");
+  ok(!ov2.some((v) => ov1.includes(v)), `a pull request whose view failed was viewed again within the interval: ${ov2.filter((v) => ov1.includes(v))}`);
+  one.close();
   const t1 = performance.now(), led = stats.accuracyReport(c.db, null, null), readMs = performance.now() - t1;
   eq(led.changes, 5000, "ledger rows");
   ok(readMs < 3000, `ledger read took ${readMs.toFixed(0)} ms`);
