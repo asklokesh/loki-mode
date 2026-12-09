@@ -647,7 +647,11 @@ case "$res" in *PASS*) ;; *) bad "change graph driver printed no legs: $(head -3
 # LOKI_OUTCOMES_SOURCE=control (D13, D14; the real bin/loki, committed bundle), the 0013 migration (D15), a full revert pull
 # request page (D16), a pull request resolved by pr view (D17) and the gh jq filter run by the real jq (D18). Planted defects: the driver's header.
 mkdir -p "$T/accuracy-ledger"
-res="$(bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-ledger" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"
+res="$(bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-ledger" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"; arc=$?
+# the driver's exit status follows its legs: non-zero with any FAIL line, and non-zero on its planted self-test leg
+if grep -q '^FAIL ' <<< "$res"; then [ "$arc" -ne 0 ] && ok "accuracy ledger driver exits $arc with a failing leg" || bad "accuracy ledger driver exits 0 with a failing leg"; else [ "$arc" -eq 0 ] && ok "accuracy ledger driver exits 0 with every leg passing" || bad "accuracy ledger driver exits $arc with no failing leg"; fi
+AL_SELFTEST_FAIL=1 bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-selftest" "$HOME/.loki/keys/receipt-ed25519.pem" >/dev/null 2>&1; src=$?
+[ "$src" -ne 0 ] && ok "accuracy ledger driver exits non-zero on its planted failing leg ($src)" || bad "accuracy ledger driver exits 0 on its planted failing leg"
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "accuracy ledger ${l#PASS }" ;; FAIL\ *) bad "accuracy ledger ${l#FAIL }" ;; esac
 done <<< "$res"

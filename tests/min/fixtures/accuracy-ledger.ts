@@ -55,6 +55,9 @@ const out: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+// the exit status follows the legs: any FAIL exits 1. AL_SELFTEST_FAIL=1 runs one planted failing leg and nothing else, so the suite can prove it.
+const finishOut = (): void => { console.log(out.join("\n")); process.exitCode = out.some((l) => l.startsWith("FAIL ")) ? 1 : 0; };
+if (process.env.AL_SELFTEST_FAIL === "1") { await leg("selftest a planted failing leg", () => ok(false, "planted")); finishOut(); process.exit(); }
 
 // ---- signed engine-shaped event logs (as tests/min/fixtures/change-graph.ts writes them)
 const KEY = createPrivateKey(readFileSync(KEYFILE));
@@ -637,5 +640,5 @@ await leg("R3c loki outcomes override records an owner correction through the CL
 });
 srv.stop(true);
 cp.close();
-console.log(out.join("\n"));
 writeFileSync(join(TMP, "calls.json"), JSON.stringify(calls));
+finishOut();
