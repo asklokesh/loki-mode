@@ -229,7 +229,8 @@ o="$(ds https://github.com/acme/web/pull/7)"; S="$(stream "$R")"
 RS="$(mkrepo d7)"; RID=e10-20261209T120000Z-bbbb; mkdir -p "$RS/.loki/runs/$RID"
 printf '%s\n' "{\"v\":1,\"seq\":0,\"ts\":\"2026-12-09T12:00:00Z\",\"run\":\"$RID\",\"type\":\"run.started\",\"stage\":null,\"data\":{\"change_id\":\"chg-d7\"}}" \
     "{\"v\":1,\"seq\":1,\"ts\":\"2026-12-09T12:05:00Z\",\"run\":\"$RID\",\"type\":\"run.completed\",\"stage\":null,\"data\":{\"verdict\":\"VERIFIED\",\"not_proven\":[]}}" > "$RS/.loki/runs/$RID/events.jsonl"
-st() { (cd "$RS" && bun "$LOKI_TS_ENTRY" status "$@" 2>&1) | sed -E 's/[0-9]+/N/g'; } # elapsed and ago values move between reads
+# elapsed and ago values move between reads, and a Control Plane another process runs may come and go: both are masked
+st() { (cd "$RS" && bun "$LOKI_TS_ENTRY" status "$@" 2>&1) | sed -E '/Control Plane/d; s/"control_plane_(url|run_url)":("[^"]*"|null),?//g; s/[0-9]+/N/g'; }
 s0="$(st)"; j0="$(st --json)"
 mkdir -p "$RS/.loki/delivery"; stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-other"/' > "$RS/.loki/delivery/events.jsonl"
 [ "$(st)" = "$s0" ] && [ "$(st --json)" = "$j0" ] && case "$j0$s0" in *eploys*) false ;; esac && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy"
