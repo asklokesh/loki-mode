@@ -39,6 +39,16 @@
 #  13. packages/control-plane/ui/index.html: add a fonts.googleapis.com stylesheet link: the UI leg fails.
 #  14. autonomy/loki _loki_airgap_profile_checks: always print ok for the token check: the doctor token leg fails.
 #  15. docker-compose.enterprise.yml: drop read_only: the static and compose legs fail.
+#  16. _helpers.tpl: delete the existing-Secret refusal: the "without an existing Secret" leg fails.
+#  17. _helpers.tpl: delete the ingress refusal: the ingress.enabled=true leg fails.
+#  18. deployment-controlplane.yaml: delete the LOKI_TENANCY block: the tenancy leg fails.
+#  19. values-enterprise.yaml: readiness path /v1/runs: the probes leg fails.
+#  20. _helpers.tpl: delete the image.repository registry-prefix check: the public image.repository leg fails.
+#  21. configmap.yaml: drop CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: the ConfigMap switches leg fails.
+#  22. autonomy/loki: clear the required-egress verdict when LOKI_AIRGAP=true: the doctor exit-code leg fails.
+#  23. autonomy/loki: drop network_policy_enforcement from not_audited: the could-not-check leg fails.
+#  24. values-enterprise.yaml: swap the backup for shutil.copyfile: the backup leg fails.
+# The doctor tmpfs-store leg runs on Linux only (it reads /proc/self/mountinfo); it was not run or planted on macOS.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need python3
