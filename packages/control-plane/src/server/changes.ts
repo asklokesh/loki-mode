@@ -16,7 +16,7 @@ import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
 import { effectiveVerdict, pubkeysFromEnv, type KeyResolver } from "./integrity.ts";
-import { PERFORMED_SOURCE, signatureHolds } from "../../../../loki-ts/src/integrations/delivery.ts";
+import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
 
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
 const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
@@ -61,7 +61,8 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
   const sigs = new Set<string>();
   for (const f of out) {
     if (!f.from_stream || !f.counted) continue;
-    const sig = String((f.data.signature as Obj | undefined)?.sig ?? "");
+    // M1: the signed bytes, never the signature string (it has more than one spelling)
+    const sig = signedBodyHash(f.data);
     if (sigs.has(sig)) { f.counted = false; f.signed = false; } else sigs.add(sig);
   }
   return out;

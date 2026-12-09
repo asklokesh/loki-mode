@@ -73,10 +73,17 @@ export const environmentOfRecord = (rec: Obj): string => str(rec.destination) ??
 /** The signature body of an event: every data key but signature. */
 const body = (d: Obj): Obj => Object.fromEntries(Object.entries(d).filter(([k]) => k !== "signature"));
 
-/** Whether a signed object (the loki.deploy/1 signature shape) verifies with the key a resolver gives for its kid. */
+/** sha256 of the exact bytes a signature covers (the canonical body): one deploy is one hash however its signature string was re-encoded. */
+export const signedBodyHash = (d: Obj): string => createHash("sha256").update(canonicalJson(body(d))).digest("hex");
+
+/** Whether a signed object (the loki.deploy/1 signature shape) verifies with the key a resolver gives for its kid. The signature must be in the one
+ *  encoding the signer writes (unpadded base64url of 64 bytes, decoded and re-encoded to the same string): padding, the other alphabet or flipped
+ *  unused bits decode to the same bytes and would otherwise pass as a different event. */
 export function signatureHolds(d: Obj, keyFor: (kid: string) => ReturnType<typeof pubFor>): boolean {
   const s = d.signature as { alg?: unknown; kid?: unknown; sig?: unknown } | undefined;
   if (!s || typeof s !== "object" || s.alg !== "EdDSA" || typeof s.kid !== "string" || typeof s.sig !== "string") return false;
+  const raw = Buffer.from(s.sig, "base64url");
+  if (raw.length !== 64 || raw.toString("base64url") !== s.sig) return false;
   const pub = keyFor(s.kid);
   if (!pub) return false;
   try { return verify(null, Buffer.from(canonicalJson(body(d))), pub, Buffer.from(s.sig, "base64url")); } catch { return false; }

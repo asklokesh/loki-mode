@@ -317,7 +317,8 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   performed:loki source check: C23. Q8 repos.ts observeDeploys: drop the per-pass limit: C26. Q9 changes.ts factsOf: drop the repeated-signature
 //   check: C27. Q12 changes.ts foldChange: order deploys by the envelope ts: C27. Q13 repos.ts observeDeploys: never advance the cursor: C28.
 //   Q15 changes.ts factsOf: signed only from the run log (a verified stream deploy counted but signed false): C29. Q16 repos.ts deliveryPage:
-//   order by merged_at again (a scan of changes): C26 C28 query plan.
+//   order by merged_at again (a scan of changes): C26 C28 query plan. Q19 delivery.ts signatureHolds: accept any encoding of the signature bytes,
+//   and changes.ts dedupe on the signature string: C30.
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -367,6 +368,19 @@ await leg("C27 a signed deploy copied into a later event (another source) counts
   await dstream(first); await dstream(second); await dstream(first, "replay-src");
   const d = await detail("dlv-rp");
   eq([d.status, d.deploy?.at, d.deploys.map((f: any) => f.counted), d.unsigned_deploy_count], ["deploy_failed", "2026-11-26T09:30:00Z", [true, true, false], 1], "replay");
+});
+await leg("C30 one signed deploy sent again with its signature re-encoded (padding, two pads, flipped unused bits, the standard alphabet) is listed, never counted again", async () => {
+  let ev: Record<string, unknown> & { signature: { sig: string } };
+  let i = 0;
+  do ev = signed(dep("dlv-enc", "failed", { finished_at: "2026-11-26T08:00:00Z", n: i++ })) as typeof ev; while (!/[-_]/.test(ev.signature.sig));
+  const s = ev.signature.sig, A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const flip = s.slice(0, -1) + A[A.indexOf(s.at(-1)!) ^ 1];
+  const variants = [s + "=", s + "==", flip, s.replace(/-/g, "+").replace(/_/g, "/")];
+  ok(variants.every((v) => v !== s && Buffer.from(v, "base64url").equals(Buffer.from(s, "base64url")) || Buffer.from(v, "base64").equals(Buffer.from(s, "base64url"))), "every variant decodes to the same bytes");
+  await dstream(ev);
+  for (const v of variants) await dstream({ ...ev, signature: { ...ev.signature, sig: v } }, `enc-${v.length}-${v.at(-1)}`);
+  const d = await detail("dlv-enc");
+  eq([d.deploys.length, d.deploys.filter((f: any) => f.counted).length, d.deploys.filter((f: any) => f.signed).length, d.status], [5, 1, 1, "deploy_failed"], "one counted of five");
 });
 await leg("C29 every fact the fold counts is in a signed run log or carries a verified signature (all four kinds, every Change of this store)", async () => {
   const list = (await getJ(cp.app, "/v1/changes?limit=200")).body.changes as { change_id: string }[];
