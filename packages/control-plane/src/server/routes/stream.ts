@@ -4,6 +4,9 @@
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { events, runs } from "../../db/schema.ts";
 import type { RouteCtx } from "./index.ts";
+import { currentActor } from "../actor.ts";
+import { tokenScopesNow } from "../../db/tenancy.ts";
+import { runInOrg } from "../auth.ts";
 
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
@@ -60,12 +63,18 @@ export function mount(ctx: RouteCtx): void {
     const given = c.req.header("last-event-id") ?? c.req.query("after");
     const parsed = given === undefined || given === "" ? NaN : Number(given);
     let cursor = Number.isInteger(parsed) ? parsed : maxSeq(source, run);
-    const tick = (): string[] => {
+    // tenancy (S5): a stream opened with a scoped token re-checks it on every tick; revoked, expired, demoted below runs:read, or the run no
+    // longer in its organisation ends the stream before anything else is sent. Tenancy off or the owner: no check, as before.
+    const actor = currentActor(), scoped = actor && actor.kind !== "owner" ? actor : null;
+    const end = { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true as const };
+    const tick = (): string[] | typeof end => {
+      if (scoped && (!tokenScopesNow(db, scoped.tokenId)?.includes("runs:read") || !runInOrg(db, source, run, scoped.orgId))) return end;
       const rows = db.select().from(events).where(and(eq(events.sourceId, source), eq(events.runId, run), gt(events.seq, cursor))).orderBy(asc(events.seq)).limit(200).all();
       if (rows.length) cursor = rows[rows.length - 1]!.seq;
       return rows.map((e) => `id: ${e.seq}\nevent: event\ndata: ${JSON.stringify({ run: e.runId, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data })}\n\n`);
     };
     const first = tick(); // replay for a resuming client is flushed with the hello
+    if (!Array.isArray(first)) return c.json({ error: "unauthorized" }, 401);
     return sse(c.req.raw.signal, `retry: 3000\n: connected\n\n${first.join("")}`, tick);
   });
 

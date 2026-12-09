@@ -176,6 +176,17 @@ export function resolveToken(db: Db, presented: string, at: Date = new Date(), e
   return { kind: row.userId ? "user" : "service", label: row.userId ? `user:${row.userId}@${row.orgId}` : `service:${row.name}@${row.orgId}`, orgId: row.orgId, tokenId: row.id, userId: row.userId, role, scopes };
 }
 
+/** A token's scopes right now (revoked, expired or a user token whose membership is gone: null). For a request that outlives its check, such as
+ *  an open stream, which re-asks on every tick. Never compares a secret: the token id is not one. */
+export function tokenScopesNow(db: Db, tokenId: string, at: Date = new Date()): Scope[] | null {
+  const row = db.select().from(apiTokens).where(eq(apiTokens.id, tokenId)).get();
+  if (!row || row.revokedAt) return null;
+  if (row.expiresAt && !(Date.parse(row.expiresAt) > at.getTime())) return null;
+  const role = row.userId ? db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, row.orgId), eq(memberships.userId, row.userId))).get()?.role ?? null : row.role;
+  if (!isRole(role)) return null;
+  return (JSON.parse(row.scopes) as unknown[]).filter((s): s is Scope => isScope(s) && ROLE_SCOPES[role].includes(s));
+}
+
 /** Organisations and projects from the store, in the workspace.json shape, or null when the store holds no organisation. */
 export function storeWorkspaceOrgs(db: Db): { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[] | null {
   const os = db.select().from(orgs).orderBy(orgs.id).all();

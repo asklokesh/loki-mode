@@ -259,6 +259,27 @@ await leg("threat: a revoked token, an expired token and a removed member's toke
   const forged = tk.alice.token.slice(0, -1) + (tk.alice.token.endsWith("A") ? "B" : "A");
   eq((await call(t, "GET", "/v1/runs", { tok: forged })).status, 401, "right id, wrong secret");
 });
+await leg("threat (S5): a stream opened before a revoke stops delivering at the next tick; an untouched one keeps delivering", async () => {
+  process.env.LOKI_CONTROL_STREAM_POLL_MS = "30";
+  const u = mk({ token: OWNER, tenancy: true }); delete process.env.LOKI_CONTROL_STREAM_POLL_MS;
+  await seed(u, OWNER); const k = tenants(u.db);
+  const keep = ten.createToken(u.db, { orgId: "acme", name: "keep", userId: "vic" });
+  const open = async (tok: string) => {
+    const r = await u.app.fetch(new Request("http://127.0.0.1/v1/runs/srcA/ra1/stream", { headers: { host: "127.0.0.1", authorization: `Bearer ${tok}` } }), LOOP);
+    eq(r.status, 200, "stream opens");
+    const rd = r.body!.getReader(), dec = new TextDecoder(); let got = "", closed = false;
+    let pending: Promise<ReadableStreamReadResult<Uint8Array>> | null = null; // one read at a time: a timed-out read keeps its place, so no chunk is lost
+    return { read: async (ms: number) => { const until = Date.now() + ms; while (!closed && Date.now() < until) { pending ??= rd.read(); const x = await Promise.race([pending, new Promise<null>((res) => setTimeout(() => res(null), Math.max(1, until - Date.now())))]); if (!x) break; pending = null; if (x.done) { got += "<closed>"; closed = true; break; } got += dec.decode(x.value); } return got; }, cancel: () => rd.cancel().catch(() => {}) };
+  };
+  const revoked = await open(k.alice.token), kept = await open(keep.token);
+  await revoked.read(80); await kept.read(80);
+  ten.revokeToken(u.db, { ref: k.alice.tokenId ?? k.alice.id });
+  await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "ra1", events: [ev("ra1", 2, "stage.started", { marker: "after-revoke" })] } });
+  const a = await revoked.read(400), b = await kept.read(400);
+  ok(a.includes("access ended") && a.includes("<closed>") && !a.includes("after-revoke"), `revoked stream: ${a.slice(-160)}`);
+  ok(b.includes("after-revoke") && !b.includes("access ended"), `kept stream: ${b.slice(-160)}`);
+  revoked.cancel(); kept.cancel(); u.close();
+});
 await leg("threat: the secret is compared in constant time (every lookup goes through digestEqual, which uses timingSafeEqual)", () => {
   let calls = 0;
   const spy = (a: string, b: string) => { calls++; return ten.digestEqual(a, b); };
@@ -414,3 +435,4 @@ await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fr
 t.close();
 process.stdout.write = realOut;
 for (const l of out) realOut(`${l}\n`);
+process.exit(0); // open timers (stream polls, reconcilers) must not keep the driver alive once every leg has printed

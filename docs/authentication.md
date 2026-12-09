@@ -50,7 +50,8 @@ Tokens:
 - A user token takes its role from the user's membership at the moment of each request: demote the member and their tokens narrow at once;
   remove the membership and they are revoked (adding the user back does not revive them). A service token has a role of its own.
 - `--scopes` narrows a token below its role; asking for more than the role allows is refused. `--expires N` makes it expire after N days.
-  `token revoke` stops it at once and keeps the record.
+  `token revoke` stops it at once and keeps the record: new requests get a 401, and a run's live stream opened with it ends at its next
+  poll (about a second) without sending anything further. The same holds for expiry, demotion below `runs:read` and membership removal.
 - A revoked, expired, unknown or malformed token is a bare 401 with no reason given.
 
 Organisation isolation: a run belongs to an organisation when its `origin_repo` (the GitHub `owner/repo` recorded at run start) is one of the
