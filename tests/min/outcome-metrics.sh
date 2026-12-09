@@ -42,6 +42,12 @@
 #   2. packages/control-plane/src/server/routes/stats.ts costPerVerified: count ALREADY_SATISFIED as verified.
 #   3. packages/control-plane/src/server/routes/stats.ts pct: Math.ceil the rank instead of round half to even.
 #   4. packages/control-plane/src/server/routes/stats.ts computeOutcomes: first pass ignores fix rounds.
+#   A1 change graph (each run against tests/min/fixtures/change-graph.ts on 2026-12-08 and restored; the legs that failed):
+#   P1 runs.ts projectRun: changeId ignores run.started change_id: C6, C7, C8, C9, C10. P2 changes.ts syncChanges: skip filling the rows an
+#   older Loki wrote: C5. P3 changes.ts factsOf: an event after the end seal counts: C7. P4 events.ts validateEnvelope: skip the change event
+#   check: C1, C8. P5 db/prune.ts: no re-fold after a delete: C10. P6 runs.ts rebuildRun: a change stream gets a runs row: C8, C9. P7 changes.ts
+#   foldChange: cost sums the priced runs only: C6, C10. P8 reconcile.ts: no re-fold after stopping a run: C10. P9 events.ts changeIdFor:
+#   hash the issue ref as given: C2.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
