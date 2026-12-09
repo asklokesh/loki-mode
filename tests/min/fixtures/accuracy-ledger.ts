@@ -62,10 +62,11 @@ const KID = createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${cre
 type E = { v: 1; seq: number; ts: string; run: string; type: string; stage: string | null; data: Record<string, unknown> };
 class Run {
   evs: E[] = [];
-  constructor(readonly id: string, readonly day: number) {}
+  // runs finish in December 2025, before every merge the stub reports, unless a month is given (a run that finished after a merge)
+  constructor(readonly id: string, readonly day: number, readonly month = "2025-12") {}
   add(type: string, data: Record<string, unknown> = {}, stage: string | null = null): this {
     const n = this.evs.length;
-    this.evs.push({ v: 1, seq: n, ts: `2026-11-${String(this.day).padStart(2, "0")}T10:00:${String(n).padStart(2, "0")}.000Z`, run: this.id, type, stage, data });
+    this.evs.push({ v: 1, seq: n, ts: `${this.month}-${String(this.day).padStart(2, "0")}T10:00:${String(n).padStart(2, "0")}.000Z`, run: this.id, type, stage, data });
     return this;
   }
   seal(verdict: string, prUrl: string | null): this {
@@ -86,7 +87,7 @@ const getJ = async (app: App, p: string) => { const r = await app.request(p, { h
 const rid = (n: number) => `e10-20261120T1000${String(n).padStart(2, "0")}Z-al${String(n).padStart(2, "0")}`;
 const sha = (s: string) => createHash("sha1").update(s).digest("hex");
 const PR = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
-const NS = [1, 2, 3, 6, 7, 8, 10, 11, 12, 21, 22, 23, 24, 25, 26, 27, 28, 29];
+const NS = [1, 2, 3, 6, 7, 8, 10, 11, 12, 21, 22, 23, 24, 25, 26, 27, 28, 29, 34, 36];
 const M = Object.fromEntries(NS.map((n) => [n, sha(`merge-${n}`)])), HD = Object.fromEntries(NS.map((n) => [n, sha(`head-${n}`)]));
 const R1 = sha("revert-1"), R10 = sha("revert-10");
 
@@ -109,7 +110,7 @@ const gh = async (argv: string[]): Promise<{ code: number; stdout: string; stder
     if (repo === "lk/svc") return j([merged(1, "2026-11-10T00:00:00Z", "main"), merged(2, "2026-11-12T00:00:00Z", "main"), merged(3, "2026-11-11T00:00:00Z", "main"), { number: 4, state: "CLOSED", mergedAt: null, mergeCommit: null, headRefOid: sha("head-4"), baseRefName: "main" }, merged(6, "2026-11-13T00:00:00Z", "main"), { number: 9, state: "MERGED", mergedAt: "2026-11-14T00:00:00Z", mergeCommit: { oid: sha("m9") }, headRefOid: sha("h9"), baseRefName: "main" }]);
     if (repo === "lk/big") return j([merged(7, "2026-01-01T00:00:00Z", "trunk"), merged(8, "2026-11-01T00:00:00Z", "trunk")]);
     if (repo === "lk/prs") return j([merged(11, "2026-07-01T00:00:00Z", "main"), merged(12, "2026-09-01T00:00:00Z", "main")]);
-    if (repo === "lk/rev") return j([...[21, 22, 23, 24, 25, 26, 28, 29].map((n) => merged(n, `2026-10-${String(n - 20).padStart(2, "0")}T00:00:00Z`, "main")), merged(27, new Date(Date.parse(world.rvNow) - 60_000).toISOString(), "main")]);
+    if (repo === "lk/rev") return j([...[21, 22, 23, 24, 25, 26, 28, 29].map((n) => merged(n, `2026-10-${String(n - 20).padStart(2, "0")}T00:00:00Z`, "main")), merged(27, new Date(Date.parse(world.rvNow) - 60_000).toISOString(), "main"), merged(34, "2026-10-14T00:00:00Z", "main"), { number: 35, state: "OPEN", mergedAt: null, mergeCommit: null, headRefOid: sha("head-35"), baseRefName: "main" }, merged(36, "2026-10-16T00:00:00Z", "main")]);
     return j([]);
   }
   if (argv[0] === "pr" && argv[1] === "view") return repo === "lk/svc" && argv[2] === "10" ? j(merged(10, "2026-11-16T00:00:00Z", "main")) : { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a PullRequest" };
@@ -382,11 +383,22 @@ const rmk = (n: number, change: string, pr: string, verdict = "VERIFIED") => { c
 [[21, "rv-1"], [22, "rv-2"], [23, "rv-3"], [24, "rv-4"], [25, "rv-5"], [26, "rv-6"], [27, "rv-7"], [29, "rv-9"]].forEach(([n, c], i) => rmk(40 + i, c as string, PR("lk/rev", n as number)));
 rmk(50, "rv-8a", "https://github.com/LK/Rev/pull/28/files");
 rmk(51, "rv-8b", "https://github.com/lk/rev/pull/28?diff=split");
+// rv-r: VERIFIED opens #34 (merged), then a FAILED run opens #35 (open). rv-s: VERIFIED opens #36 (merged), then a FAILED run carrying #36
+// finishes after the merge (October 2026)
+rvRuns.push(new Run(rid(52), 1).add("run.started", { task_source: "text", provider: "claude", model: "sonnet", change_id: "rv-r", origin_repo: "lk/rev" }).seal("VERIFIED", PR("lk/rev", 34)));
+rvRuns.push(new Run(rid(53), 2).add("run.started", { task_source: "text", provider: "claude", model: "sonnet", change_id: "rv-r", origin_repo: "lk/rev" }).seal("FAILED", PR("lk/rev", 35)));
+rvRuns.push(new Run(rid(54), 3).add("run.started", { task_source: "text", provider: "claude", model: "sonnet", change_id: "rv-s", origin_repo: "lk/rev" }).seal("VERIFIED", PR("lk/rev", 36)));
+rvRuns.push(new Run(rid(55), 20, "2026-10").add("run.started", { task_source: "text", provider: "claude", model: "sonnet", change_id: "rv-s", origin_repo: "lk/rev" }).seal("FAILED", PR("lk/rev", 36)));
 for (const r of rvRuns) await ingest(rvApp, r);
 const rvPass = async () => repos.refreshAccuracy(rv.db, gh, rst, rnow);
 await rvPass();
-const rvRows = () => Object.fromEntries(stats.ledgerRows(rv.db, null, null, tr).map((r: any) => [r.change_id, r]));
+const rvRows = () => Object.fromEntries(stats.ledgerRows(rv.db, null, null, tr).filter((r: any) => r.change_id !== "rv-r").map((r: any) => [r.change_id, r]));
 const RV = rvRows(), RVA = stats.accuracyReport(rv.db, null, null, tr);
+await leg("A a Change keeps a row for every pull request its runs opened, each labelled by the latest run carrying it that finished by its merge", () => {
+  const rows = stats.ledgerRows(rv.db, null, null, tr).filter((r: any) => r.change_id === "rv-r" || r.change_id === "rv-s").map((r: any) => [r.change_id, r.pr_key, r.label, r.outcome]);
+  eq(rows.sort(), [["rv-r", "lk/rev#34", "VERIFIED", "kept"], ["rv-r", "lk/rev#35", "FAILED", "open"], ["rv-s", "lk/rev#36", "VERIFIED", "kept"]], "rows");
+  eq([RVA.by_label.FAILED?.changes, RVA.by_label.FAILED?.open], [1, 1], "the FAILED attempt is its own row");
+});
 await leg("R1 only git's own trailer line counts: a changelog or quoted line naming the merge commit is not a revert; git's merge form (\", reversing\") is", () => {
   eq(RV["rv-1"]?.outcome, "kept", "rv-1 (changelog and quoted lines)");
   eq([RV["rv-9"]?.outcome, RV["rv-9"]?.revert_ref], ["reverted", sha("r29")], "rv-9 (git revert -m 1 of a merge commit)");
@@ -410,7 +422,7 @@ await leg("R7 one pull request under URL variants is one outcome: every Change o
   eq([RV["rv-8a"]?.outcome, RV["rv-8b"]?.outcome, RV["rv-8a"]?.pr_key], ["kept", "kept", "lk/rev#28"], "rv-8a, rv-8b");
   eq(RV["rv-8a"]?.pr_changes, ["rv-8a", "rv-8b"], "the detail lists the Changes that share it");
   const v = RVA.by_label.VERIFIED;
-  eq([v.changes, v.pull_requests, v.changes_sharing_a_pr, v.merged], [10, 9, 2, 9], "Changes 10, pull requests 9");
+  eq([v.changes, v.pull_requests, v.changes_sharing_a_pr, v.merged], [12, 11, 2, 11], "Changes 12, pull requests 11");
 });
 await leg("R4 a merge younger than the minimum age is \"too recent\", in no rate; kept means no revert found within N days of the merge", () => {
   eq([RV["rv-7"]?.outcome, RVA.min_age_days], ["merged_too_recent", 7], "rv-7 merged a minute before the scan");

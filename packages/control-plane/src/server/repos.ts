@@ -190,7 +190,9 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
   st.inflight = true;
   try {
     const byRepo = new Map<string, Map<number, string>>();
-    for (const { u } of db.selectDistinct({ u: changes.prUrl }).from(changes).where(isNotNull(changes.prUrl)).all()) {
+    // every pull request a Change's runs ever opened (runs.pr_url of rows with a change id), and the changes row's own for a Change whose runs are gone
+    const urls = [...db.selectDistinct({ u: runs.prUrl }).from(runs).where(and(isNotNull(runs.prUrl), isNotNull(runs.changeId))).all(), ...db.selectDistinct({ u: changes.prUrl }).from(changes).where(isNotNull(changes.prUrl)).all()];
+    for (const { u } of urls) {
       const k = prKeyOf(u);
       if (!k) continue;
       (byRepo.get(k.repo) ?? byRepo.set(k.repo, new Map()).get(k.repo)!).set(k.number, k.url);
