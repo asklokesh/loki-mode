@@ -280,3 +280,8 @@ em.a,em.d{font-style:normal;font-variant-numeric:tabular-nums}em.a{color:var(--o
 
 .cmd{font:12.5px var(--mono);background:var(--sunk);border:1px solid var(--line);border-radius:6px;padding:1px 6px;user-select:all}
 @media (min-width:1900px){.dwrap{max-width:1240px}.body{grid-template-columns:minmax(360px,440px) minmax(0,1fr)}}
+/* lane E1/E2: a Change's unsigned entries sit in a quieter, dashed group apart from the signed record (they count for nothing) */
+.grp.unsigned{background:var(--bg);border-style:dashed}
+.grp.unsigned .gt{font-weight:500;color:var(--fg2)}
+.grp.unsigned .ln .why{grid-column:2/-1;overflow-wrap:anywhere}
+.filter select{border:1px solid var(--line2);border-radius:8px;padding:3px 6px;background:var(--panel);margin-left:6px;max-width:220px}

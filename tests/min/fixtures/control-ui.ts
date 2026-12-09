@@ -585,5 +585,126 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+// Lane E1/E2: the Changes list, a Change's page, the overview and the Organisation area (components/Changes.tsx, components/Org.tsx), drawn from
+// props with no fetch, and the tenancy probe read against a real createApp with the switch off and on.
+{
+  const router = await import(join(ui, "lib/router.ts"));
+  const ch = await import(join(ui, "components/Changes.tsx"));
+  const og = await import(join(ui, "components/Org.tsx"));
+  const sh = await import(join(ui, "components/Shell.tsx"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const draw = (c: unknown, p: Record<string, unknown>): string => renderToStaticMarkup(createElement(c, p));
+  const chg = (o: Record<string, unknown>) => ({ change_id: "chg-1", request_ref: "acme/api#12", repo: "acme/api", status: "completed", pr_url: null, pr_state: null, verdict: "VERIFIED", last_run: null, run_count: 1,
+    tampered: false, cost_usd: 1.25, partial_usd: 0, measured_sessions: 1, total_sessions: 1, decision_count: 0, approval_count: 0, deploy: null, first_seen: "2026-12-01T00:00:00Z", last_seen: "2026-12-01T00:00:00Z", ...o });
+  const st = { status: "", repo: "", q: "", cursors: [null] };
+  const list = (changes: unknown[]) => draw(ch.ChangeList, { page: { changes, total: changes.length, next_cursor: null }, err: null, loading: false, st, set: () => {}, repos: [], selected: null });
+  const fact = (ts: string, data: Record<string, unknown>, signed: boolean | undefined) => ({ ts, source_id: "s", run_id: "r", seq: 1, from_stream: false, counted: signed === true, ...(signed === undefined ? {} : { in_signed_log: signed }), data });
+  const detail = (o: Record<string, unknown>) => ({ ...chg({}), runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0,
+    policy_decisions: [], approvals: [], deploys: [], links: [], ...o });
+
+  await leg("changes (E2): a Change whose cost the server gave as null reads unknown, never $0 or a sum", () => {
+    eq(model.changeCost({ cost_usd: null }), "unknown", "null");
+    eq(model.changeCost({ cost_usd: 0 }), "$0.00", "a measured zero is a zero");
+    const html = list([chg({ change_id: "chg-u", cost_usd: null, partial_usd: 3.5 })]);
+    if (!/<small>unknown<\/small>/.test(html)) throw new Error("the list row does not say unknown");
+    if (html.includes("$0.00") || html.includes("$3.50")) throw new Error("the list row shows a sum the server did not give");
+  });
+  await leg("changes (E2): a tampered Change reads TAMPERED in red even when its last run says VERIFIED", () => {
+    const t = chg({ change_id: "chg-t", verdict: "VERIFIED", tampered: true });
+    eq(model.changeVerdict(t), "TAMPERED", "label"); eq(model.changeTone(t), "bad", "tone");
+    const html = list([t]);
+    if (!html.includes('class="chip bad">TAMPERED<')) throw new Error("the list row does not show a red TAMPERED chip");
+    if (html.includes(">VERIFIED<")) throw new Error("the tampered Change shows VERIFIED");
+    const page = draw(ch.ChangePage, { c: detail({ verdict: "VERIFIED", tampered: true }), err: null, section: "overview", back: null });
+    if (!page.includes('class="chip bad">TAMPERED<') || !page.includes("cannot be trusted")) throw new Error("the Change page does not say tampered");
+  });
+  await leg("changes (E2): unsigned events never appear in the signed group, and an event with no in_signed_log field is unsigned", () => {
+    const d = detail({ approval_count: 1, unsigned_approval_count: 2,
+      approvals: [fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "alice-signed" }, true), fact("2026-12-01T02:00:00Z", { action: "merge", decision: "approved", approver: "mallory-unsigned" }, false),
+        fact("2026-12-01T03:00:00Z", { action: "deploy", decision: "approved", approver: "oldserver-nofield" }, undefined)] });
+    const sp = model.splitFacts(d);
+    eq([sp.signed.length, sp.unsigned.length], [1, 2], "split");
+    const html = draw(ch.ChangePage, { c: d, err: null, section: "record", back: null });
+    const signed = /data-group="signed">([\s\S]*?)<\/div><\/div>/.exec(html)?.[1] ?? html.slice(0, html.indexOf("Not part of the signed record"));
+    if (!signed.includes("alice-signed")) throw new Error("the signed approval is missing from the signed group");
+    if (signed.includes("mallory") || signed.includes("oldserver")) throw new Error("an unsigned entry is in the signed group");
+    const uns = html.slice(html.indexOf("Not part of the signed record"));
+    if (!/<details class="grp unsigned">/.test(html) || /<details class="grp unsigned" open/.test(html)) throw new Error("the unsigned group is not a separate closed group");
+    if (!uns.includes("mallory-unsigned") || !uns.includes("Unsigned approval claim") || /st ok|Approved by|approved by mallory/i.test(uns)) throw new Error("an unsigned item is shown as an approval");
+    const over = draw(ch.ChangePage, { c: d, err: null, section: "overview", back: null });
+    if (!over.includes("<b>1</b><span>0 decisions, 1 approval</span>")) throw new Error("the signed record tile does not use the server's signed counts");
+  });
+  await leg("router (E1/E2): the new addresses round-trip and every older hash parses as before", () => {
+    const id = "CHG 0030/01?x";
+    eq(router.parse(router.href.change(id, "runs")), { view: "changes", run: null, change: { id, section: "runs" } }, "change with a section");
+    eq(router.parse(router.href.change("chg-1")), { view: "changes", run: null, change: { id: "chg-1", section: "overview" } }, "change overview");
+    eq(router.parse("#change/chg-1/nonsense").change, { id: "chg-1", section: "overview" }, "an unknown section falls back");
+    eq(router.parse(router.href.org("tokens")), { view: "org", run: null, org: "tokens" }, "org tab");
+    eq(router.parse("#org").org, "members", "org default tab");
+    eq([router.parse("#changes").view, router.parse("#overview").view], ["changes", "overview"], "views");
+    const old: [string, unknown][] = [["#needs", { view: "needs", run: null }], ["#all", { view: "all", run: null }], ["#spend", { view: "spend", run: null }], ["#causes", { view: "causes", run: null }],
+      ["#settings", { view: "setup", run: null }], ["#setup", { view: "setup", run: null }], ["", { view: "needs", run: null }], ["#junk", { view: "needs", run: null }],
+      ["#run/s/r/promised", { view: "all", run: { source: "s", run: "r", section: "promised" } }], ["#runs/s/r", { view: "all", run: { source: "s", run: "r", section: "overview" } }],
+      ["#run/s/r/change", { view: "all", run: { source: "s", run: "r", section: "change" } }]];
+    for (const [h, want] of old) eq(router.parse(h), want, `old hash ${h || "(empty)"}`);
+    eq(router.href.run("a b", "r/1", "cost"), "#run/a%20b/r%2F1/cost", "run links unchanged");
+  });
+  await leg("organisation (E1): tenancy off (route not mounted, or a host-guard 403) hides Organisation; on, the owner and a scoped token without org:read both show it", async () => {
+    const ten = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
+    const ask = async (t: { app: { request: (u: string, i: RequestInit, e: unknown) => Promise<Response> } }, h: Record<string, string> = {}) => {
+      const r = await t.app.request("http://127.0.0.1/v1/whoami", { headers: { host: "127.0.0.1", ...h } }, peer); return model.tenancyFrom(r.status, await r.json().catch(() => null));
+    };
+    const off = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true }), offTok = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, token: "e12-owner" });
+    eq(await ask(off), false, "switch off: /v1/whoami is not mounted");
+    eq(await ask(off, { host: "evil.example" }), false, "a host-guard 403 is not tenancy");
+    eq(await ask(offTok), false, "switch off with a token, none sent: 401");
+    eq(await ask(offTok, { authorization: "Bearer e12-owner" }), false, "switch off, owner token: 404");
+    const on = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, token: "e12-owner", tenancy: true });
+    ten.createOrg(on.db, { id: "acme", name: "Acme" }); ten.createUser(on.db, { id: "rita" }); ten.setMembership(on.db, { orgId: "acme", userId: "rita", role: "viewer" });
+    const narrow = ten.createToken(on.db, { orgId: "acme", name: "runs-only", userId: "rita", scopes: ["runs:read"] });
+    eq(await ask(on, { authorization: "Bearer e12-owner" }), true, "switch on, owner");
+    eq(await ask(on, { authorization: `Bearer ${narrow.token}` }), true, "switch on, a token without org:read (403 scope_missing)");
+    const shell = (org: boolean) => draw(sh.Shell, { view: "needs", counts: {}, repos: [], repo: null, onRepo: () => {}, open: false, navOpen: false, setNavOpen: () => {}, onNew: () => {}, onToggleTheme: () => {}, theme: null, org, children: null });
+    if (shell(false).includes("Organisation") || shell(false).includes("#org")) throw new Error("tenancy off: Organisation appears in the sidebar");
+    if (!shell(true).includes('href="#org/members"')) throw new Error("tenancy on: no Organisation link");
+    if (!shell(false).includes('href="#changes"') || !shell(false).includes('href="#overview"')) throw new Error("the Changes area is missing from the sidebar");
+  });
+  await leg("organisation (E1): a 403 on members says what this token may not see and how to do it from the terminal; the owner's 400 is explained", () => {
+    const view = (err: unknown, tab = "members") => draw(og.OrgView, { tab, who: { kind: "user", actor: "user:rita@acme", role: "viewer", scopes: ["runs:read"] }, data: { err }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const html = view({ status: 403, code: "scope_missing", message: "this token lacks the org:read scope" });
+    if (!html.includes("The signed-in token may not see the member list. It is open to tokens with the org:read scope.")) throw new Error("no plain 403 sentence");
+    if (html.includes("Loading") || !html.includes("loki control tenancy member add")) throw new Error("a spinner, or no terminal command");
+    const owner = view({ status: 400, code: "owner_no_org" }, "tokens");
+    if (!owner.includes("You are signed in as the owner of this Control Plane. The owner belongs to no organisation") || !owner.includes("loki control tenancy token create")) throw new Error("the owner's 400 is not explained");
+    const a401 = view({ status: 401 }, "audit"), a404 = view({ status: 404 }, "audit");
+    if (!a401.includes("Sign in to see the audit list") || !a404.includes("does not serve the audit list")) throw new Error("401 or 404 not worded");
+  });
+  await leg("hostile text (E1/E2): names, refs and audit details render as text; a pull request links only as an https pull request URL", () => {
+    const bad = '<img src=x onerror=alert(1)><script>alert(2)</script><a href="javascript:alert(3)">x</a>';
+    eq([model.safePrHref("javascript:alert(1)"), model.safePrHref("acme/api#12"), model.safePrHref("/acme/api/pull/1"), model.safePrHref("http://github.com/a/b/pull/1"), model.safePrHref("https://u:p@github.com/a/b/pull/1")], [null, null, null, null, null], "refused");
+    eq(model.safePrHref("https://github.com/acme/api/pull/12"), "https://github.com/acme/api/pull/12", "a real pull request URL");
+    const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { actions: [{ id: 1, ts: "2026-12-01T00:00:00Z", actor: bad, kind: bad, target: bad, result: "ok", detail: bad }], total: 1, next_cursor: null } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const changeList = list([chg({ request_ref: bad, repo: bad })]);
+    const page = (pr: string) => draw(ch.ChangePage, { c: detail({ request_ref: bad, pr_url: pr, approvals: [fact("2026-12-01T01:00:00Z", { approver: bad, decision: bad }, true), fact("2026-12-01T01:00:00Z", { approver: bad }, false)] }), err: null, section: "record", back: null });
+    for (const [w, h] of [["members", members], ["tokens", tokens], ["audit", audit], ["change list", changeList], ["change page", page("javascript:alert(1)")], ["change page with a ref", page("acme/api#12")]] as const) {
+      if (/<img|<script|href="javascript|<[^>]*\sonerror=/i.test(h) || !h.includes("&lt;img src=x onerror=alert(1)&gt;")) throw new Error(`${w}: server text became markup or a link, or was not shown as text`);
+    }
+    if (/<a [^>]*href="acme/.test(page("acme/api#12"))) throw new Error("a bare ref became a relative link");
+    if (!draw(ch.ChangePage, { c: detail({ pr_url: "https://github.com/acme/api/pull/12" }), err: null, section: "overview", back: null }).includes('href="https://github.com/acme/api/pull/12"')) throw new Error("a real pull request is not linked");
+  });
+  await leg("overview (E2): tiles are the server's numbers; a 403 on changes says so and the run tiles still show; cost per change is not shown", () => {
+    const stats = { since: null, runs_total: 9, runs_finished: 8, runs_running: 1, blocked_waiting: 2, verified_rate: 0.5, breakdown: { verified: 4, failed: 3, already_satisfied: 0, other: 1 }, verified_unchecked: 0, cost: { measured_usd: 12.5, measured_runs: 6, partial_usd: 1, partial_runs: 2, label: "partial" } };
+    const html = draw(ch.OverviewView, { days: 30, setDays: () => {}, d: { active: null, deployed: null, prOpen: null, stats, changesErr: { status: 403, code: "scope_missing" }, statsErr: null } });
+    if (!html.includes("The signed-in token may not see changes.")) throw new Error("no 403 sentence for changes");
+    if (!html.includes("<b>4</b><span>of 8 finished runs</span>") || !html.includes("<b>2</b><span>stopped on a question") || !html.includes("$12.50")) throw new Error("the run tiles do not show the server's numbers");
+    const ok = draw(ch.OverviewView, { days: 7, setDays: () => {}, d: { active: { changes: [chg({})], total: 17, next_cursor: "5" }, deployed: 3, prOpen: 4, stats, changesErr: null, statsErr: null } });
+    if (!ok.includes("<b>17</b>") || !ok.includes("<b>3</b>") || !ok.includes("<b>4</b>")) throw new Error("the change totals are not the server's totals");
+    if (/Cost per change<\/small>/.test(ok)) throw new Error("a cost per change tile was invented");
+  });
+}
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

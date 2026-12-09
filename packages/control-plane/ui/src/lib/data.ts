@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getPrState, getRunDetail, getWorkspace, listAllRuns, watchRuns, type RunRow } from "../api";
-import { isRunning, runKey, repoName, type PrView } from "./model";
+import { getPrState, getRunDetail, getWorkspace, listAllRuns, probeWhoami, watchRuns, type RunRow, type WhoAmI } from "../api";
+import { isRunning, runKey, repoName, tenancyFrom, type PrView } from "./model";
 
 export interface Data { runs: RunRow[]; repos: string[]; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
 
@@ -81,4 +81,16 @@ export function useTheme(): [Theme, () => void] {
     });
   }, []);
   return [t, toggle];
+}
+
+/** Lane E1: whether the server reports tenancy on, asked once per page load (GET /v1/whoami, a plain fetch). who is the signed-in token when the
+ *  server said who it is (null on a 403: tenancy is on but this token may not ask). Off until the answer comes, so nothing flickers in. */
+export function useTenancy(): { on: boolean; who: WhoAmI | null } {
+  const [t, setT] = useState<{ on: boolean; who: WhoAmI | null }>({ on: false, who: null });
+  useEffect(() => {
+    let alive = true;
+    void probeWhoami().then(({ status, body }) => { if (alive && tenancyFrom(status, body)) setT({ on: true, who: status === 200 ? (body as WhoAmI) : null }); });
+    return () => { alive = false; };
+  }, []);
+  return t;
 }

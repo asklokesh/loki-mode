@@ -1,5 +1,5 @@
 // Icons as one SVG sprite (from the v7 design); Icon draws one by id. No icon font, no network.
-export type IconId = "inbox" | "run" | "done" | "all" | "why" | "coin" | "gear" | "plus" | "back" | "menu" | "x" | "pause" | "moon" | "ext";
+export type IconId = "inbox" | "run" | "done" | "all" | "why" | "coin" | "gear" | "plus" | "back" | "menu" | "x" | "pause" | "moon" | "ext" | "chart" | "change" | "org";
 
 export function Sprite() {
   return (
@@ -17,6 +17,9 @@ export function Sprite() {
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
       <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+      <symbol id="i-change" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V14a4 4 0 0 0 4 4h5.5"/></symbol>
+      <symbol id="i-org" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6"/></symbol>
       <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
     </svg>
   );
