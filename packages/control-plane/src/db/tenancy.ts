@@ -10,7 +10,8 @@ import { apiTokens, localRepos, memberships, orgs, projectRepos, projects, scope
 import { removeRun } from "./prune.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
-export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true"].includes((env.LOKI_TENANCY ?? "").toLowerCase());
+// Exactly the values autonomy/loki _loki_tenancy_on accepts, so the two never disagree (LOKI_TENANCY=tRuE is off in both).
+export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true", "TRUE", "True"].includes(env.LOKI_TENANCY ?? "");
 
 export const ROLES = ["owner", "admin", "member", "viewer"] as const;
 export type Role = (typeof ROLES)[number];

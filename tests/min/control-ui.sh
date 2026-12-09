@@ -91,6 +91,12 @@ tr0="$s0$th0" tr1="$st$th1"
     && grep -q 'export LOKI_TENANCY=1' <<< "$th1" && grep -q 'org|user|member|team|source' <<< "$th1" \
     && ok "truth fix: enterprise status and --help never say LOKI_ENTERPRISE_AUTH gives token auth or that OIDC works (switch off and on); tenancy text only when on" \
     || bad "enterprise status/help: off $(head -c 300 <<< "$tr0") / on $(head -c 300 <<< "$tr1")"
+agree=1; for v in 1 true TRUE True tRuE yes 0 on; do
+    ts="$(env LOKI_TENANCY="$v" bun -e 'const m = await import(process.argv[1]); console.log(m.tenancyOn(process.env) ? "on" : "off")' "$ROOT/packages/control-plane/src/db/tenancy.ts" 2>&1)"
+    bs="$(ent env LOKI_TENANCY="$v" bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g' | grep -q 'Tenancy: *Enabled' && echo on || echo off)"
+    [ "$ts" = "$bs" ] || { agree=0; bad "LOKI_TENANCY=$v: TypeScript $ts, bash $bs"; }
+done
+[ "$agree" = 1 ] && ok "LOKI_TENANCY means the same in TypeScript and bash for 1 true TRUE True tRuE yes 0 on"
 so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$so" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$so" \
     && ok "truth fix: loki enterprise status no longer reports OIDC as enabled or tells you to configure it" || bad "status with OIDC set: $(head -c 400 <<< "$so")"

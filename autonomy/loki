@@ -28216,13 +28216,19 @@ cmd_voice() {
     return 0
 }
 
+# LOKI_TENANCY is on for exactly 1, true, TRUE or True, here and in TypeScript (packages/control-plane/src/db/tenancy.ts tenancyOn).
+_loki_tenancy_on() {
+    case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) return 0 ;; esac
+    return 1
+}
+
 # Enterprise features (optional - requires env vars)
 cmd_enterprise() {
     local subcommand="${1:-status}"
     # LOKI_TENANCY=1 (lane A4): org, user, member, team and token use the Control Plane store through `loki control tenancy`.
     # Without it, `loki enterprise token` keeps writing ~/.loki/dashboard/tokens.json as before (no server reads that file).
-    case "${LOKI_TENANCY:-}" in
-        1|true|TRUE|True)
+    case "$(_loki_tenancy_on && echo on)" in
+        on)
             case "$subcommand" in
                 org|user|member|team|token|source)
                     shift
@@ -28275,7 +28281,7 @@ cmd_enterprise() {
             local audit_force_on="${LOKI_ENTERPRISE_AUDIT:-false}"
             # Tenancy lines only with LOKI_TENANCY on; off, this output is the 11.208.0 text (plus the truth fixes below)
             local tenancy_on=""
-            case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) tenancy_on=1 ;; esac
+            _loki_tenancy_on && tenancy_on=1
 
             if [ -n "$tenancy_on" ]; then
                 if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
@@ -28703,8 +28709,8 @@ for line in sys.stdin:
             echo "Commands:"
             echo "  status            Show which enterprise features are enabled"
             # truth fix: token never needed LOKI_ENTERPRISE_AUTH to work, because nothing reads the file it writes; OIDC login does not exist
-            case "${LOKI_TENANCY:-}" in
-                1|true|TRUE|True)
+            case "$(_loki_tenancy_on && echo on)" in
+                on)
                     echo "  token <cmd>       Manage Control Plane API tokens (LOKI_TENANCY=1): create, list, revoke"
                     echo "  org|user|member|team|source <cmd>"
                     echo "                    Organisations, users, roles, teams and claimed sources (loki control tenancy help)"
@@ -28717,7 +28723,7 @@ for line in sys.stdin:
             echo ""
             echo "Configure enterprise features:"
             echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
-            case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens" ;; esac
+            _loki_tenancy_on && echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
