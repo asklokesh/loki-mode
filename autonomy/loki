@@ -28230,7 +28230,7 @@ cmd_enterprise() {
     case "$(_loki_tenancy_on && echo on)" in
         on)
             case "$subcommand" in
-                org|user|member|team|token|source)
+                org|user|member|team|token)
                     shift
                     local _ten_args=()
                     if [ "$subcommand" = "token" ]; then
@@ -28712,8 +28712,8 @@ for line in sys.stdin:
             case "$(_loki_tenancy_on && echo on)" in
                 on)
                     echo "  token <cmd>       Manage Control Plane API tokens (LOKI_TENANCY=1): create, list, revoke"
-                    echo "  org|user|member|team|source <cmd>"
-                    echo "                    Organisations, users, roles, teams and claimed sources (loki control tenancy help)"
+                    echo "  org|user|member|team <cmd>"
+                    echo "                    Organisations, users, roles and teams (loki control tenancy help)"
                     ;;
                 *)
                     echo "  token <cmd>       Write tokens to ~/.loki/dashboard/tokens.json (the Control Plane does not read them)"

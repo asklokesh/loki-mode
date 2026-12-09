@@ -16,9 +16,7 @@ export type IngestResult =
   | { status: 409; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; error: string } };
 
 /** Body: {source, run_id, events: EventEnvelope[]}. Event id = source:run:seq; same id and same hash is a no-op, a different hash is a 409 that flags the run and never overwrites. */
-/** onAccepted (tenancy): runs inside the ingest transaction when at least one event was stored, whatever the final status (a 409 batch can
- *  store events too), so nothing a caller records about the stored events can be skipped or split from them. */
-export function ingest(db: Db, body: unknown, opts: { onAccepted?: (tx: Db, source: string, run: string, accepted: number, isNew: boolean) => void } = {}): IngestResult {
+export function ingest(db: Db, body: unknown): IngestResult {
   const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
   const sourceId = b?.source ?? b?.source_id;
   if (typeof sourceId !== "string" || !sourceId || typeof b?.run_id !== "string" || !b.run_id) return { status: 400, body: { error: "source and run_id required" } };
@@ -42,7 +40,6 @@ export function ingest(db: Db, body: unknown, opts: { onAccepted?: (tx: Db, sour
   const now = new Date().toISOString();
   let accepted = 0, duplicate = 0, conflict = 0;
   db.transaction((tx) => {
-    const isNew = !tx.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
     tx.insert(sources).values({ id: sourceId, firstSeen: now, lastSeen: now }).onConflictDoUpdate({ target: sources.id, set: { lastSeen: now } }).run();
     for (const { e, sha } of rows) {
       const prior = tx.select({ sha: events.lineSha256 }).from(events)
@@ -53,7 +50,6 @@ export function ingest(db: Db, body: unknown, opts: { onAccepted?: (tx: Db, sour
     }
     if (accepted > 0) rebuildRun(tx as unknown as Db, sourceId, runId);
     if (conflict > 0) tx.update(runs).set({ conflict: 1 }).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).run();
-    if (accepted > 0) opts.onAccepted?.(tx as unknown as Db, sourceId, runId, accepted, isNew);
   });
   const last = db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).get()?.m ?? -1;
   const out = { accepted, duplicate, conflict, last_seq: last };

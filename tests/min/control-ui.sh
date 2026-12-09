@@ -91,7 +91,7 @@ th1="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise --help | sed
 tr0="$s0$th0" tr1="$st$th1"
 ! grep -q 'LOKI_ENTERPRISE_AUTH=true' <<< "$tr0$tr1" && ! grep -q 'requires LOKI_ENTERPRISE_AUTH' <<< "$tr0$tr1" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$tr0$tr1" \
     && grep -q 'export LOKI_CONTROL_TOKEN' <<< "$s0" && grep -q 'export LOKI_CONTROL_TOKEN' <<< "$st" && grep -q 'not read them' <<< "$th0" && ! grep -q 'LOKI_TENANCY' <<< "$tr0" \
-    && grep -q 'export LOKI_TENANCY=1' <<< "$th1" && grep -q 'org|user|member|team|source' <<< "$th1" \
+    && grep -q 'export LOKI_TENANCY=1' <<< "$th1" && grep -q 'org|user|member|team <cmd>' <<< "$th1" \
     && ok "truth fix: enterprise status and --help never say LOKI_ENTERPRISE_AUTH gives token auth or that OIDC works (switch off and on); tenancy text only when on" \
     || bad "enterprise status/help: off $(head -c 300 <<< "$tr0") / on $(head -c 300 <<< "$tr1")"
 agree=1; for v in 1 true TRUE True tRuE yes 0 on; do

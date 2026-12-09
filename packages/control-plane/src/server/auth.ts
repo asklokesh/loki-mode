@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { actorStore, type Actor } from "./actor.ts";
-import { apiTokens, localRepos, runs, scopedRuns, sourceOrgs } from "../db/schema.ts";
+import { apiTokens, runs } from "../db/schema.ts";
 import { orgRepos, resolveToken, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
@@ -87,7 +87,6 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
-  ["POST", "/v1/ingest", "ingest"],
   // the token's own organisation
   ["GET", "/v1/whoami", "org:read"],
   ["GET", "/v1/org/members", "org:read"],
@@ -99,6 +98,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
   ["POST", "/v1/runs/:source/:run/verify", "machine"],
+  // ingest is the owner's in this release (lead decision after review 3): runs reach the store only through the owner token; scoped tokens
+  // read and answer. A scoped token is refused here before the body is read.
+  ["POST", "/v1/ingest", "machine"],
   ["DELETE", "/v1/runs/:source/:run", "machine"],
   ["POST", "/v1/runs", "machine"],
   ["POST", "/v1/import", "machine"],
@@ -167,7 +169,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/repo/knowledge", "machine"],
   ["PUT", "/v1/repo/instructions", "machine"],
 ];
-const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "runs:read": 2, ingest: 3, "runs:write": 4, "org:admin": 5, machine: 6 };
+const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "runs:read": 2, "runs:write": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
 const COMPILED = ROUTE_SCOPES.map(([m, p, s]) => ({ m, re: toRe(p), s }));
 /** The scope a request needs, or null when no route declares it. Where several declarations match, the strictest wins. HEAD is GET. */
@@ -191,51 +193,6 @@ export function runOfPath(path: string): { source: string; run: string } | null 
 export function runInOrg(db: Db, source: string, run: string, orgId: string): boolean {
   const r = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   return !!r?.repo && orgRepos(db, orgId).includes(r.repo.toLowerCase());
-}
-export type IngestRefusal = { status: 403 | 423; code: "org_mismatch" | "source_claimed"; error: string };
-/** The organisation that claimed a source (its first ingest was made with a scoped token), or null. */
-export const sourceClaim = (db: Db, source: string): string | null => db.select({ o: sourceOrgs.orgId }).from(sourceOrgs).where(eq(sourceOrgs.sourceId, source)).get()?.o ?? null;
-/** Records that a scoped token's organisation owns a source and shipped this run (every accepted scoped batch, inside the ingest transaction).
- *  Never replaces another claim. */
-export const claimSource = (db: Db, source: string, run: string, orgId: string): void => {
-  const at = new Date().toISOString();
-  db.insert(sourceOrgs).values({ sourceId: source, orgId, claimedAt: at }).onConflictDoNothing().run();
-  db.insert(scopedRuns).values({ sourceId: source, runId: run, orgId, firstAt: at }).onConflictDoNothing().run();
-};
-/** True when a scoped token shipped this run. */
-export const scopedShipped = (db: Db, source: string, run: string): boolean => !!db.select({ r: scopedRuns.runId }).from(scopedRuns).where(and(eq(scopedRuns.sourceId, source), eq(scopedRuns.runId, run))).get();
-/** Why a request may not ingest this body, or null. The run must belong to the token's organisation: by its stored origin_repo, else by the
- *  origin_repo of the run.started or run.resumed events in the batch (every one of them). The source id is chosen by the client, and some routes
- *  map it to a checkout on this machine, so a scoped token may not ship into a source that is a repository discovered on this machine or that
- *  already holds a run outside its organisation, and the first source it ships into is claimed for its organisation (source_orgs): another
- *  organisation, or a source that already holds runs no token of this organisation shipped, is refused. The owner (tenancy on) may not ship into
- *  a claimed source: refused 423 source_claimed (retried by the shipper, never marked delivered), never landing on a row another organisation owns; `loki control tenancy source release`
- *  drops a wrong claim. Tenancy off (actor null): always null. */
-export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: { refreshLocal?: () => void } = {}): IngestRefusal | null {
-  if (!actor) return null;
-  const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
-  const source = b?.source ?? b?.source_id, run = b?.run_id;
-  if (typeof source !== "string" || typeof run !== "string") return null; // ingest itself answers 400
-  // rule 3 (fail open to today): the owner never fails because the tenancy tables cannot be read (treated as no claim); a scoped caller does
-  let claim: string | null;
-  try { claim = sourceClaim(db, source); } catch (e) { if (actor.kind === "owner") return null; throw e; }
-  // 423, not 409: the shipper treats a 409 as delivered and would mark the run shipped; a 423 is retried until the claim is released
-  if (actor.kind === "owner") return claim ? { status: 423, code: "source_claimed", error: `this source was claimed by organisation ${claim} (a scoped token shipped to it first); if that is wrong, run loki control tenancy source release ${source}` } : null;
-  const no = (error: string): IngestRefusal => ({ status: 403, code: "org_mismatch", error });
-  if (claim && claim !== actor.orgId) return no("this source belongs to another organisation");
-  if (!claim && db.select({ r: runs.runId }).from(runs).where(eq(runs.sourceId, source)).limit(1).get()) return no("this source already holds runs this organisation did not ship");
-  const repos = orgRepos(db, actor.orgId);
-  const isLocal = () => !!db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
-  // a checkout first used after the server started is not in local_repos yet: refresh discovery before a scoped token may take a new source
-  if (!claim && !isLocal()) { try { opts.refreshLocal?.(); } catch { /* discovery is best effort; the checks below still run */ } }
-  if (isLocal()) return no("this source is a repository on the Control Plane's machine; only the owner token ships its runs");
-  if (db.select({ repo: runs.originRepo }).from(runs).where(eq(runs.sourceId, source)).all().some((r) => !(r.repo && repos.includes(r.repo.toLowerCase())))) return no("this source holds runs of another organisation");
-  const row = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
-  if (row && !(row.repo && repos.includes(row.repo.toLowerCase()))) return no("this run does not belong to the token's organisation");
-  const starts = (Array.isArray(b?.events) ? b!.events : []).filter((e): e is { type: string; data?: { origin_repo?: unknown } } => !!e && typeof e === "object" && ["run.started", "run.resumed"].includes((e as { type?: unknown }).type as string));
-  for (const e of starts) { const r = e.data?.origin_repo; if (typeof r !== "string" || !repos.includes(r.toLowerCase())) return no("this run does not belong to the token's organisation"); }
-  if (!row && starts.length === 0) return no("the first batch of a run must carry its run.started event so its organisation is known");
-  return null;
 }
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none (rule 3: a tokenless server then answers as

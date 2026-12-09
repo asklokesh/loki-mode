@@ -7,7 +7,7 @@ import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, anyToken, claimSource, currentActor, hostGuard, tokenMatches, ingestRefusal, scopedShipped, sourceClaim, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
+import { actorLabel, anyToken, currentActor, hostGuard, tokenMatches, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
@@ -52,9 +52,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const startVersion = process.env.LOKI_CONTROL_VERSION || readInstalled();
   // ui: whether the dashboard page this server answers "/" with is on disk now (false once the install it was started from was removed).
   // keeper_pid: the `loki control serve` wrapper that owns this server (null when not started by loki); a stop checks it equals the recorded PID.
-  // tenancy: install_path helps compute a checkout's source id (sha256 of host and path), which a scoped token could squat; so once the store
-  // holds an API token (LOKI_TENANCY on) only the owner gets it: the owner token holder, or on a server with no token anyone without an API
-  // token. Tenancy off, or no token created yet: /health is unchanged.
+  // tenancy: install_path is this machine's layout (and part of a checkout's source id), so once the store holds an API token (LOKI_TENANCY
+  // on) only the owner gets it: the owner token holder, or on a server with no token anyone without an API token. Tenancy off, or no token
+  // created yet: /health is unchanged (keying it on the switch alone would change a tokenless server with nothing created, against 11.208.0).
   const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (opts.token ? tokenMatches(c.req.header("authorization"), opts.token) : !/^Bearer lkt_/i.test(c.req.header("authorization") ?? ""));
   app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
   app.get("/ready", (c) => {
@@ -67,17 +67,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > MAX_BODY) return c.json({ error: "body over 1 MB" }, 413);
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
-    // tenancy: a scoped token ingests only its organisation's runs, and its refusals and new runs are audited (all null or skipped when off)
-    const actor = currentActor(), scoped = !!actor && actor.kind !== "owner", b = body as { source?: unknown; source_id?: unknown; run_id?: unknown } | null;
-    const target = `${String(b?.source ?? b?.source_id ?? "")}/${String(b?.run_id ?? "")}`.slice(0, 300);
-    const refused = ingestRefusal(db, actor, body, { refreshLocal: () => syncLocalRepos(db, repoDir) });
-    if (refused) { audit(db, { kind: "ingest", target, result: "refused", detail: refused.error }); return c.json({ error: refused.error, code: refused.code }, refused.status); }
-    // review 2 item 1: the claim, the shipped-run record and the audit row are written inside the ingest transaction whenever an event was
-    // stored, whatever the status (a 409 batch can store events), so no response code skips them
-    const r = ingest(db, body, scoped ? { onAccepted: (tx, source, run, accepted, isNew) => {
-      claimSource(tx, source, run, (actor as { orgId: string }).orgId);
-      if (isNew) audit(tx, { kind: "ingest", target, result: "new run", detail: `${accepted} event(s)` });
-    } } : {});
+    const r = ingest(db, body);
     return c.json(r.body, r.status);
   });
 
@@ -104,11 +94,11 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
     let body: { answer?: unknown; decide?: unknown } | null;
     try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
-    // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run whose source
-    // is a repository discovered here and claimed by no organisation (a source a token chose or claimed is never read as anyone's answer); the
-    // reply carries no server path for it.
+    // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run of its
+    // organisation (the guard checks that) whose source is a repository discovered here; the reply carries no server path for it. Every run
+    // was shipped by the owner (no scoped ingest in this release), so no other check is needed.
     const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
-    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source) || sourceClaim(db, source) || scopedShipped(db, source, run))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
+    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);

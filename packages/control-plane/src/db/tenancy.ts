@@ -6,8 +6,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
-import { apiTokens, localRepos, memberships, orgs, projectRepos, projects, scopedRuns, sourceOrgs, teamMembers, teams, users } from "./schema.ts";
-import { removeRun } from "./prune.ts";
+import { apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
 // Exactly the values autonomy/loki _loki_tenancy_on accepts, so the two never disagree (LOKI_TENANCY=tRuE is off in both).
@@ -17,13 +16,14 @@ export const ROLES = ["owner", "admin", "member", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
 /** What a scoped token can be granted. `machine` (this machine's settings, runs started here, cross-organisation views) is never granted to a
  *  role: only the LOKI_CONTROL_TOKEN holder (the owner of this Control Plane) has it. */
-export const SCOPES = ["runs:read", "runs:write", "ingest", "org:read", "org:admin", "machine"] as const;
+// No ingest scope in this release (lead decision after review 3): runs reach the store only through the owner token (machine).
+export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "machine"] as const;
 export type Scope = (typeof SCOPES)[number];
 /** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
 export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
-  owner: ["runs:read", "runs:write", "ingest", "org:read", "org:admin"],
-  admin: ["runs:read", "runs:write", "ingest", "org:read", "org:admin"],
-  member: ["runs:read", "runs:write", "ingest", "org:read"],
+  owner: ["runs:read", "runs:write", "org:read", "org:admin"],
+  admin: ["runs:read", "runs:write", "org:read", "org:admin"],
+  member: ["runs:read", "runs:write", "org:read"],
   viewer: ["runs:read", "org:read"],
 };
 export const isRole = (r: unknown): r is Role => typeof r === "string" && (ROLES as readonly string[]).includes(r);
@@ -259,10 +259,6 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
                                                 Create a token; it is printed once and stored only as a hash
   token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
   token revoke <id|name> [--org ORG]            Revoke a token (the record is kept)
-  source list                                   Sources (run shippers) claimed by an organisation's token
-  source release <source id>                    Drop a claim, so the owner's shipper can use that source again (removes runs
-                                                a token shipped there)
-  source assign <source id> <org>               Give a source to an organisation (a source from before tenancy, or released)
 
 Scopes: ${SCOPES.filter((s) => s !== "machine").join(", ")}. Roles allow: ${ROLES.map((r) => `${r} = ${ROLE_SCOPES[r].join(" ")}`).join("; ")}.
 The LOKI_CONTROL_TOKEN holder is the owner of the Control Plane and can do everything, including what no role allows (machine).
@@ -321,24 +317,6 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
         if (rest.includes("--json")) { io.out(JSON.stringify(ts) + "\n"); return 0; }
         const t0 = (at ?? new Date()).getTime();
         io.out(ts.length ? ts.map((t) => `${t.revoked_at ? "[REVOKED]" : t.expires_at && Date.parse(t.expires_at) <= t0 ? "[EXPIRED]" : "[OK]"} ${t.name} (${t.id}) org ${t.org_id} ${t.user_id ? `user ${t.user_id}` : `service ${t.role}`}\n    Scopes: ${t.scopes.join(", ")}${t.expires_at ? `\n    Expires: ${t.expires_at}` : ""}${t.last_used_at ? `\n    Last used: ${t.last_used_at}` : ""}\n`).join("") : "(no tokens)\n");
-        return 0;
-      }
-      case "source list": { const ss = db.select().from(sourceOrgs).orderBy(sourceOrgs.sourceId).all(); io.out(ss.length ? ss.map((x) => `${x.sourceId}  ${x.orgId}  ${x.claimedAt}\n`).join("") : "(no claimed sources)\n"); return 0; }
-      case "source assign": {
-        if (!pos[0] || !pos[1]) break; needOrg(db, pos[1]);
-        if (db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, pos[0])).get()) fail(`source ${pos[0]} is a checkout on the Control Plane's machine; its runs are shipped by the owner`);
-        db.insert(sourceOrgs).values({ sourceId: pos[0], orgId: pos[1], claimedAt: now(at) }).onConflictDoUpdate({ target: sourceOrgs.sourceId, set: { orgId: pos[1], claimedAt: now(at) } }).run();
-        io.out(`Assigned ${pos[0]} to ${pos[1]}\n`); return 0;
-      }
-      case "source release": {
-        // review 2 item 4: the runs an organisation's token shipped into the source go too (they could answer or collide under the real source)
-        if (!pos[0]) break; const src = pos[0];
-        const shipped = db.select({ r: scopedRuns.runId }).from(scopedRuns).where(eq(scopedRuns.sourceId, src)).all().map((x) => x.r);
-        const n = db.delete(sourceOrgs).where(eq(sourceOrgs.sourceId, src)).returning().all().length;
-        if (!n && !shipped.length) { io.err(`loki tenancy: source ${src} is not claimed\n`); return 1; }
-        const removed = shipped.filter((run) => removeRun(db.$client, src, run, "cli") !== null);
-        db.delete(scopedRuns).where(eq(scopedRuns.sourceId, src)).run();
-        io.out(`Released ${src}; removed ${removed.length} run(s) a token had shipped there${removed.length ? `: ${removed.join(", ")}` : ""}\n`);
         return 0;
       }
       case "token revoke": if (!pos[0]) break; io.out(`Revoked ${revokeToken(db, { ref: pos[0], orgId: opt(rest, "--org"), at })}\n`); return 0;

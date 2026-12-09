@@ -7,7 +7,6 @@ import { join, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/migrate.ts";
 import { localRepos } from "../db/schema.ts";
-import { currentActor } from "./actor.ts";
 
 export interface DiffStat {
   base: string;
@@ -57,7 +56,6 @@ function readReceipt(runDir: string): { base_sha?: unknown; head_sha?: unknown }
 /** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached for good (a finished run's range never changes); git failures are cached for FAIL_TTL_MS. */
 export function diffStatFor(db: Db, source: string, run: string): DiffStat | null {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return null;
-  const actor = currentActor(); if (actor && actor.kind !== "owner") return null; // tenancy (S1): a scoped caller never gets a checkout read by source id
   const key = `${source}/${run}`;
   const hit = cache.get(key);
   if (hit) return hit;

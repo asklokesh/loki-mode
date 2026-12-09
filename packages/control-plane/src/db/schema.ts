@@ -249,18 +249,3 @@ export const apiTokens = sqliteTable("api_tokens", {
   lastUsedAt: text("last_used_at"),
 }, (t) => [uniqueIndex("api_tokens_org_name").on(t.orgId, t.name)]);
 
-// Which organisation a source id belongs to: recorded at the first ingest a scoped token makes into it (auth.ts ingestRefusal). A source id is
-// chosen by the client, so without this an organisation could ship into a source id another checkout will use later (squatting).
-export const sourceOrgs = sqliteTable("source_orgs", {
-  sourceId: text("source_id").primaryKey(),
-  orgId: text("org_id").notNull().references(() => orgs.id),
-  claimedAt: text("claimed_at").notNull(),
-});
-
-// Runs a scoped token shipped (first accepted batch). A scoped answer is refused for any of them, whatever the source's claim says later.
-export const scopedRuns = sqliteTable("scoped_runs", {
-  sourceId: text("source_id").notNull(),
-  runId: text("run_id").notNull(),
-  orgId: text("org_id").notNull(),
-  firstAt: text("first_at").notNull(),
-}, (t) => [primaryKey({ columns: [t.sourceId, t.runId] })]);
