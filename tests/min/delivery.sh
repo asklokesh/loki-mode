@@ -18,6 +18,7 @@
 #       run URL is dropped and a non-numeric run id is ignored.
 #   D8. no policy file and no LOKI_CHANGE_ID: a commit a sealed run produced is on that run's Change; a malformed override is not used.
 #   D9. a commit no run produced is not linked: no event, one stderr line naming why, the deploy unchanged.
+#   D12. with no settings file, loki status and the shipper ignore a stream (S1).
 #   D11. a hand-written or badly signed receipt never links a deploy; a VERIFIED one does.
 #   D10. LOKI_CHANGE_ID is honoured only when a run of that Change sealed the commit; otherwise ignored with one line and the receipt rule applies.
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
@@ -34,6 +35,7 @@
 #   Q23 delivery.ts recordPerformedDeploy: sign an event with no finished_at: the D2 no-finished_at leg.
 #   Q25 delivery.ts linkDeploy: honour any well-formed LOKI_CHANGE_ID: the D10 legs.
 #   Q26 delivery.ts verified: trust any receipt: the D11 hand and badsig legs.
+#   Q27 run_status.ts and backfill.ts: read and ship the stream without the settings check: the D12 legs.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -312,5 +314,12 @@ has "D7 a deploy whose signed data was edited (the change id) reads UNSIGNED" "$
 stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-d7"/' > /dev/null
 cp "$T/repo-d2/.loki/delivery/events.jsonl" "$RS/.loki/delivery/events.jsonl"; sed -i.bak "s/\"change_id\":\"chg-d7\"/\"change_id\":\"chg-d2\"/" "$RS/.loki/runs/$RID/events.jsonl"
 has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "performed by Loki, signed"
+
+# ---- D12 (S1): with no settings file every reader and the shipper ignore a stream, even a hand-written one ----
+rm -f "$HOME/.loki/delivery.json"
+s12="$(st)"; j12="$(st --json)"
+case "$s12$j12" in *eploys*) bad "D12 loki status read the stream with no settings file: $s12" ;; *) ok "D12 no settings file: loki status (text and --json) shows no deploys although the stream names this run's Change" ;; esac
+b12="$(cd "$T" && bun -e 'const { backfill } = await import(process.argv[1] + "/packages/control-plane/src/shipper/backfill.ts"); let posts = 0; const r = await backfill({ repoDir: process.argv[2], env: { LOKI_CONTROL_URL: "http://cp.invalid", HOME: process.env.HOME }, attempts: 1, fetchImpl: (async () => { posts++; return new Response("{}"); }) as any }); console.log(`${r.runs}|${posts}`);' "$ROOT" "$NR" 2>&1)"
+[ "$b12" = "0|0" ] && ok "D12 no settings file: backfill ships nothing from .loki/delivery (0 runs, 0 posts)" || bad "D12 backfill: $b12"
 
 finish

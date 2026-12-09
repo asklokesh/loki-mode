@@ -1,6 +1,7 @@
 // CP-02 backfill: ship every .loki/runs/*/events.jsonl of a repo through the same shipRun path as the live hook.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { loadDeliverySettings } from "../../../../loki-ts/src/integrations/delivery.ts";
 import { backoffMs, hasSpool, shipEnabled, shipRun, sourceId, type ShipResult } from "./ship.ts";
 
 export interface BackfillOpts {
@@ -19,12 +20,13 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
   const attempts = o.attempts ?? 3;
   const root = join(o.repoDir, ".loki", "runs");
   let ids: string[] = [];
-  const delivery = join(o.repoDir, ".loki", "delivery"); // C2: the delivery change stream (deploy.recorded), when one exists
-  try { ids = readdirSync(root).sort(); } catch { if (!hasSpool(delivery)) return { runs: 0, sent: 0, failed: [] }; }
+  // C2: the delivery change stream (deploy.recorded), shipped only while the delivery settings file is present and valid (S1)
+  const delivery = join(o.repoDir, ".loki", "delivery"), shipDelivery = loadDeliverySettings(env).settings !== null && hasSpool(delivery);
+  try { ids = readdirSync(root).sort(); } catch { if (!shipDelivery) return { runs: 0, sent: 0, failed: [] }; }
   const source = sourceId(o.repoDir);
   let runs = 0, sent = 0;
   const failed: string[] = [];
-  for (const id of hasSpool(delivery) ? [...ids, ""] : ids) {
+  for (const id of shipDelivery ? [...ids, ""] : ids) {
     const runDir = id === "" ? delivery : join(root, id);
     if (!hasSpool(runDir)) continue;
     runs++;
