@@ -1,7 +1,7 @@
 // The run page: the big picture first (Overview), then one section at a time. Each section has its own address, #run/<source>/<run>/<section>.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getRunDetail, stopRun, type RunDetail, type RunRow } from "../api";
-import { ago, canContinue, duration, groupHolds, holdCounts, isRunning, money, promisedText, repoName, runKey, runTitle, SECTIONS, STAGES, stageNow, tone, verdictOf, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
+import { ago, canContinue, duration, groupHolds, holdCounts, hostOf, safeHttpsHref, isRunning, money, promisedText, repoName, runKey, runTitle, SECTIONS, STAGES, stageNow, tone, verdictOf, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
 import { Chip } from "./WorkList";
 import { Icon } from "./Icon";
@@ -65,7 +65,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone }:
             <div className="meta">
               <span>{repoName(r)}</span>{r.issue_ref ? <span>{r.issue_ref}</span> : null}<span>{ago(r.started_at ?? r.last_event_at)}</span>
               {running && typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} elapsed</span> : null}
-              {r.pr_url ? <a href={r.pr_url} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}</a> : null}
+              {r.pr_url ? (safeHttpsHref(r.pr_url) ? <a href={safeHttpsHref(r.pr_url)!} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"} on {hostOf(safeHttpsHref(r.pr_url)!)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
             </div>
           </div>
           <div className="stages" aria-label="Stages">
@@ -207,7 +207,7 @@ function Actions({ r, d, running, bucket, reason, onDismiss, onGone }: { reason:
         {running ? (confirm === "stop"
           ? <><button className="btn bad" disabled={busy} onClick={() => void act(() => stopRun(r.source_id, r.run_id), "Stop requested.")}>Stop this run</button><button className="btn" onClick={() => setConfirm(null)}>Keep running</button></>
           : <button className="btn" onClick={() => setConfirm("stop")}><Icon id="pause" />Stop</button>) : null}
-        {r.pr_url ? <a className="btn pri" href={r.pr_url} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open pull request</a> : null}
+        {safeHttpsHref(r.pr_url) ? <a className="btn pri" href={safeHttpsHref(r.pr_url)!} target="_blank" rel="noopener noreferrer" title={safeHttpsHref(r.pr_url)!}><Icon id="ext" />Open pull request on {hostOf(safeHttpsHref(r.pr_url)!)}</a> : null}
         {canContinue(r) ? <button className="btn" disabled={busy} title="Runs loki start on the issue again: it builds on this draft's branch, takes its open holds as the task and updates the same pull request" onClick={() => void act(() => continueRun(r.source_id, r.run_id), "Continuing the draft: a new run started on its branch.")}>Continue draft</button> : null}
         {bucket === "needs" && !q ? <button className="btn" onClick={() => onDismiss(key)}>Mark as seen</button> : null}
         {!running ? (confirm === "delete"

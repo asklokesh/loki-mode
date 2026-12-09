@@ -288,6 +288,13 @@ export const UNSIGNED_KIND: Record<FactKind, string> = { decision: "Unsigned pol
 export const factFields = (d: Record<string, unknown> | null | undefined): [string, string][] =>
   Object.entries(d ?? {}).filter(([k]) => k !== "change_id").slice(0, 8).map(([k, v]) => [clipText(k, 40), clipText(v)]);
 
+/** A link target taken from stored run data: only an https URL with no credentials in it, else null. Used where the URL may be any forge's
+ *  pull or merge request page, so the path is not judged; the caller shows the host beside the link. */
+export function safeHttpsHref(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { const u = new URL(url); return u.protocol === "https:" && !u.username && !u.password && u.host !== "" ? u.href : null; } catch { return null; }
+}
+export const hostOf = (href: string): string => { try { return new URL(href).host; } catch { return ""; } };
 /** A pull request link only for an https URL whose path is a pull request (owner/repo/pull/N); anything else (a bare ref, javascript:, a relative path) is text. */
 export function safePrHref(url: string | null | undefined): string | null {
   if (!url) return null;

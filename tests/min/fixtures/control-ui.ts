@@ -741,6 +741,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq([sp.signed.length, sp.unsigned.length], [0, 1], "counted false is never signed");
     const page = draw(ch.ChangePage, { c: detail({ pr_url: "https://github.com.evil.example/a/b/pull/2" }), err: null, section: "overview", back: null });
     if (!page.includes("on github.com.evil.example")) throw new Error("the pull request link does not show its host");
+    // the run page links any forge's https pull or merge request and nothing else
+    eq([model.safeHttpsHref("https://gitlab.example/g/p/-/merge_requests/4"), model.safeHttpsHref("javascript:alert(1)"), model.safeHttpsHref("http://github.com/a/b/pull/1"), model.safeHttpsHref("https://u:p@github.com/a/b/pull/1"), model.safeHttpsHref("//evil.example/x"), model.safeHttpsHref("local:///tmp/o.git#b")],
+      ["https://gitlab.example/g/p/-/merge_requests/4", null, null, null, null, null], "run page link targets");
   });
 }
 
