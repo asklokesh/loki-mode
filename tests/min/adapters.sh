@@ -34,6 +34,7 @@
 #   7. util/outbox.ts clean(): run every payload value through redaction and append a character to correlation_id (redaction
 #      alone left a 32-hex id intact; the plant stands in for a rule that would not); the spooled ServiceNow assertion must fail.
 #   8. util/outbox.ts drain(): sort pending entries by key only; the spooled Jira order assertion fails in most runs (4 of 6).
+#   F1. util/outbox.ts claim(): drop the `held` check; the F1 leg must fail (the started note posts twice).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -62,6 +63,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
   if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number(mode.jira ?? 201) });
   if (u.pathname === "/graphql") return j(200, { data: { [body?.query?.includes("commentCreate") ? "commentCreate" : "issueUpdate"]: { success: mode.linear !== "false" } } });
   if (u.pathname.startsWith("/api/now/table/")) {
+    if (mode.slow) await Bun.sleep(Number(mode.slow));
     if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
     const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
     if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2" }] : [] });
@@ -180,6 +182,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const log = fs.readFileSync(T + "/push.log", "utf8");
   say(pr.ok && pr.value.url === "https://github.com/o/r/pull/5" && pr.value.existing === false && !st.ok && log.includes("push-pr https://github.com/o/r.git"), "github: PR through the push script, failed status is ok:false, pinned origin passed"); }
 
+// F1: two writeBacks in one process overlap (the supervisor fires "started" without await); the first note is posted once
+{ const dir = T + "/spool-f1"; mode = { slow: 1500 }; reqs = [];
+  const env = { ...base, ...SPOOL, LOKI_OUTBOX_DIR: dir };
+  const a = wb.writeBack({ phase: "started", verdict: "", prUrl: null, receiptSha256: null, task: "" }, env);
+  await Bun.sleep(300);
+  await wb.writeBack({ phase: "failed", reason: "r", verdict: "FAILED", prUrl: null, receiptSha256: null, task: "" }, env); await a; mode = {}; keep(stderr);
+  const notes = reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]);
+  say(notes.filter((n) => n.startsWith("Loki started")).length === 1 && notes.filter((n) => n.startsWith("Loki run failed")).length === 1, `F1: overlapping writeBacks in one process post each note once (${JSON.stringify(notes)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -200,7 +211,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 21 ] || bad "expected 21 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 22 ] || bad "expected 22 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

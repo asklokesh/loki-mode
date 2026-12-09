@@ -115,13 +115,18 @@ export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key:
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
 }
-/** Take the entry's lock. A lock left by a process that is gone (a crash) is taken over. */
+/** Locks this process holds right now. Two drains in one process (the supervisor fires the "started" writeBack without await, so a later
+ *  writeBack overlaps it) share the pid, so the pid alone cannot tell a held lock from one an earlier process with the same pid left. */
+const held = new Set<string>();
+/** Take the entry's lock. A lock left by a process that is gone (a crash) is taken over; a lock with our own pid is held unless it is not ours. */
 function claim(dir: string, key: string): boolean {
   const lock = join(dir, `${key}.lock`);
+  if (held.has(lock)) return false;
   for (let i = 0; i < 2; i++) {
     try {
       const fd = openSync(lock, "wx", 0o600);
       try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
+      held.add(lock);
       return true;
     } catch {
       let pid = NaN;
@@ -132,7 +137,7 @@ function claim(dir: string, key: string): boolean {
   }
   return false;
 }
-const release = (dir: string, key: string): void => { try { unlinkSync(join(dir, `${key}.lock`)); } catch { /* gone */ } };
+const release = (dir: string, key: string): void => { const lock = join(dir, `${key}.lock`); held.delete(lock); try { unlinkSync(lock); } catch { /* gone */ } };
 
 export interface DrainResult { done: number; retry: number; dead: number; busy: number }
 /** Deliver due pending entries. deliverFor returns null for a target that is not configured now: its entries wait.
