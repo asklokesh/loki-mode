@@ -30,7 +30,7 @@ const childProcess = require('child_process');
 const { Decision, evaluateRule, scanContent, validatePreExecution,
   validatePreDeployment, validateResource, validateData,
   validateApprovalGate, validateAutonomy, validateRule, allowedActions, RULE_EVALUATORS,
-  NAMED_ONLY_ACTIONS, SCOPE_KEYS, AUTONOMY_ACTION_KEYS } = require('./types');
+  NAMED_ONLY_ACTIONS, SCOPE_KEYS, AUTONOMY_ACTION_KEYS, SECRET_PATTERNS } = require('./types');
 
 const RESULT_OF = { ALLOW: 'allow', DENY: 'deny', REQUIRE_APPROVAL: 'require_approval' };
 const RANK = { allow: 0, require_approval: 1, deny: 2 };
@@ -75,6 +75,58 @@ function repoFromRemote(url) {
   return host + '/' + p;
 }
 
+// -------------------------------------------------------------------
+// Signed approvals (review M1): the receipt's Ed25519 key, no second scheme
+// -------------------------------------------------------------------
+
+/** Same key file name and precedence as loki-ts util/receipt_signer.ts loadSigningKey (inline PEM, then KEY_FILE, then
+ *  ~/.loki/keys/receipt-ed25519.pem). Never generates a key: an approval made without the receipt key is refused. */
+const RECEIPT_KEY_BASENAME = 'receipt-ed25519.pem';
+function loadReceiptKey() {
+  try {
+    const inline = (process.env.LOKI_RECEIPT_SIGNING_KEY || '').trim();
+    let pem = inline;
+    if (!inline) {
+      const given = (process.env.LOKI_RECEIPT_SIGNING_KEY_FILE || '').trim();
+      pem = fs.readFileSync(given || path.join(process.env.HOME || os.homedir(), '.loki', 'keys', RECEIPT_KEY_BASENAME));
+    }
+    const k = crypto.createPrivateKey(pem);
+    return k.asymmetricKeyType === 'ed25519' ? k : null;
+  } catch (_) { return null; }
+}
+/** RFC 7638 thumbprint, the kid receipt_signer.ts kidOf derives. */
+function kidOf(pub) {
+  return crypto.createHash('sha256').update('{"crv":"Ed25519","kty":"OKP","x":"' + pub.export({ format: 'jwk' }).x + '"}').digest().toString('base64url');
+}
+/** canonicalJson with non-ASCII escaped as receipt_signer.ts canonicalJson does, the bytes a signature covers. */
+function signingBytes(body) {
+  return Buffer.from(canonicalJson(body).replace(/[\u0080-\uffff]/g, function (c) { return '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'); }));
+}
+/** { ...body, signature: { alg: "EdDSA", kid, sig } }, the shape receipt_signer.ts gives a signed deploy record. */
+function signRecord(body, key) {
+  return Object.assign({}, body, { signature: { alg: 'EdDSA', kid: kidOf(crypto.createPublicKey(key)), sig: crypto.sign(null, signingBytes(body), key).toString('base64url') } });
+}
+/** Why a signed record does not verify against `key`, or null when it does. */
+function signatureProblem(rec, key) {
+  const sg = rec && rec.signature;
+  if (!sg || typeof sg !== 'object' || typeof sg.sig !== 'string' || typeof sg.kid !== 'string') return 'it is not signed';
+  if (!key) return 'no receipt signing key on this machine to check its signature';
+  const pub = crypto.createPublicKey(key);
+  if (sg.kid !== kidOf(pub)) return 'it is signed by another key (kid ' + sg.kid.slice(0, 12) + ')';
+  const body = Object.assign({}, rec); delete body.signature;
+  let ok = false;
+  try { ok = crypto.verify(null, signingBytes(body), pub, Buffer.from(sg.sig, 'base64url')); } catch (_) { ok = false; }
+  return ok ? null : 'its signature does not verify';
+}
+/** Secret-shaped text (types.js SECRET_PATTERNS, the data-policy scanner's list) masked before a note is stored. */
+function redactNote(text) {
+  let t = String(text);
+  SECRET_PATTERNS.forEach(function (re) { t = t.replace(new RegExp(re.source, re.flags.indexOf('g') === -1 ? re.flags + 'g' : re.flags), '[REDACTED]'); });
+  return t;
+}
+/** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
+const SESSION_MARKER = 'LOKI_E10_STAGE';
+
 /** The append-only file for decisions and approvals made outside a run (merge, deploy, approve). */
 function policyLogPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'events.jsonl'); }
 function approvalsPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'approvals.jsonl'); }
@@ -109,6 +161,7 @@ function runChangeIdForCommit(projectDir, commit) {
   let ids = [];
   try { ids = fs.readdirSync(runsDir).sort().reverse(); } catch (_) { return null; }
   for (let i = 0; i < ids.length; i++) {
+    try { if (fs.lstatSync(path.join(runsDir, ids[i])).isSymbolicLink()) continue; } catch (_) { continue; } // a linked run dir is not this repo's record
     let receipt = null;
     try { receipt = JSON.parse(fs.readFileSync(path.join(runsDir, ids[i], 'receipt.json'), 'utf8')); } catch (_) { continue; }
     if (!receipt || receipt.head_sha !== commit) continue;
@@ -1002,6 +1055,7 @@ class PolicyEngine {
     let result = ev.result;
     if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
       const a = this.findApproval(id);
+      if (this.approvalProblems && this.approvalProblems.length) record.approval_ignored = this.approvalProblems.slice();
       if (a) {
         // The approval answers the action gate only. Everything else at this point (the pre_deployment gates) decides
         // again with that gate as allow, so an approval never lifts more than an allow would (review M2).
@@ -1026,13 +1080,54 @@ class PolicyEngine {
     return { result: result, record: record };
   }
 
-  /** The approval recorded for a decision id under the current policy revision, or null. */
+  /**
+   * The valid approval for a decision id, or null. Valid means: signed by this
+   * machine's receipt key (kid and signature), a non-empty approver and time,
+   * the current policy revision (and global revision), a require_approval
+   * decision recorded under that id, and an approval.recorded event with the
+   * same approver and time. Every line that fails is ignored and its reason is
+   * kept in this.approvalProblems (decide() reports it).
+   */
   findApproval(decisionId) {
-    const rev = this._revision;
-    const hits = readJsonl(approvalsPath(this._projectDir)).filter(function (a) {
-      return a.decision_id === decisionId && a.policy_revision === rev && typeof a.by === 'string' && typeof a.at === 'string';
+    this.approvalProblems = [];
+    const lines = readJsonl(approvalsPath(this._projectDir)).filter(function (a) { return a.decision_id === decisionId; });
+    if (!lines.length) return null;
+    const key = loadReceiptKey();
+    const self = this;
+    let decided = null, events = null;
+    for (let i = 0; i < lines.length; i++) {
+      const a = lines[i];
+      const why = (function () {
+        if (typeof a.by !== 'string' || !a.by.trim() || typeof a.at !== 'string' || !a.at.trim()) return 'it has no approver or no time';
+        const sp = signatureProblem(a, key); if (sp) return sp;
+        if (a.policy_revision !== self._revision || (a.global_policy_revision || null) !== (self._globalRevision || null)) return 'it was made under another policy revision';
+        if (decided === null) decided = self._recordedDecision(decisionId);
+        if (!decided || decided.decision !== 'require_approval') return 'no require_approval decision is recorded under its id';
+        if (events === null) events = readJsonl(policyLogPath(self._projectDir)).filter(function (e) { return e.type === 'approval.recorded' && e.data; });
+        if (!events.some(function (e) { return e.data.decision_id === decisionId && e.data.approver === a.by && e.data.at === a.at; })) return 'no matching approval.recorded event';
+        return null;
+      })();
+      if (!why) return a;
+      this.approvalProblems.push('approval by ' + String(a.by || '?').slice(0, 80) + ' ignored: ' + why);
+    }
+    return null;
+  }
+
+  /** The last policy.decided record with this id, from the repo change stream or a run log; null when none. */
+  _recordedDecision(decisionId) {
+    const dir = this._projectDir;
+    const files = [policyLogPath(dir)];
+    const runsDir = path.join(dir, '.loki', 'runs');
+    try {
+      fs.readdirSync(runsDir).sort().forEach(function (r) {
+        try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
+      });
+    } catch (_) { /* no runs */ }
+    let found = null;
+    files.forEach(function (f) {
+      readJsonl(f).forEach(function (e) { if (e.type === 'policy.decided' && e.data && e.data.id === decisionId) found = e.data; });
     });
-    return hits.length ? hits[0] : null;
+    return found;
   }
 
   /**
@@ -1043,39 +1138,52 @@ class PolicyEngine {
    * .loki/policy/events.jsonl. Returns { ok, approval, existing } or { ok: false, error }.
    */
   approve(decisionId, by, note) {
+    if (process.env[SESSION_MARKER]) return { ok: false, error: 'refused: this shell is inside a Loki build session (' + SESSION_MARKER + ' is set); a build session must not approve a policy decision' };
     if (!/^[0-9a-f]{64}$/.test(String(decisionId || ''))) return { ok: false, error: 'decision id must be 64 lowercase hex characters' };
     const who = String(by || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
     if (!who) return { ok: false, error: 'who approves is unknown: pass --by <name> or set LOKI_ACTOR' };
     if (!this._policies) return { ok: false, error: 'no policy file is loaded, so there is nothing to approve' };
     const dir = this._projectDir;
-    const files = [policyLogPath(dir)];
-    const runsDir = path.join(dir, '.loki', 'runs');
-    try { fs.readdirSync(runsDir).sort().forEach(function (r) { files.push(path.join(runsDir, r, 'events.jsonl')); }); } catch (_) { /* no runs */ }
-    let found = null;
-    files.forEach(function (f) {
-      readJsonl(f).forEach(function (e) {
-        if (e.type === 'policy.decided' && e.data && e.data.id === decisionId) found = e.data;
-      });
-    });
+    const found = this._recordedDecision(decisionId);
     if (!found) return { ok: false, error: 'no recorded policy decision has id ' + decisionId };
+    const key = loadReceiptKey();
+    if (!key) return { ok: false, error: 'no receipt signing key: approvals are signed with the receipt key (LOKI_RECEIPT_SIGNING_KEY_FILE or ~/.loki/keys/' + RECEIPT_KEY_BASENAME + '); run loki start once to create it' };
     if (found.decision !== 'require_approval') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' is ' + found.decision + '; only a require_approval decision can be approved' };
     if (found.policy_revision !== this._revision) return { ok: false, error: 'the policies file changed since decision ' + decisionId.slice(0, 12) + ' was made; run the command again for a new decision' };
     const prior = this.findApproval(decisionId);
     if (prior) return { ok: true, approval: prior, existing: true };
-    const approval = {
+    const subject = found.inputs && typeof found.inputs.subject === 'string' ? found.inputs.subject : '';
+    const gitOut = function (args) { try { const r = childProcess.spawnSync('git', ['-C', dir].concat(args), { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : ''; } catch (_) { return ''; } };
+    let osUser = null; try { osUser = os.userInfo().username || null; } catch (_) { osUser = null; }
+    const gitEmail = gitOut(['config', 'user.email']) || null;
+    // Is the approver the author of the change? Known when the decision names the pull request's author (merge), or when the
+    // subject is a commit this checkout has (its author email against the approver's git email); null when it cannot be known.
+    let isAuthor = null;
+    const prAuthor = found.inputs && typeof found.inputs.pr_author === 'string' ? found.inputs.pr_author.trim().toLowerCase() : '';
+    if (prAuthor) isAuthor = prAuthor === who.toLowerCase();
+    if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(subject) && gitEmail) {
+      const ae = gitOut(['log', '-1', '--format=%ae', subject]).toLowerCase();
+      if (ae) isAuthor = isAuthor === true || ae === gitEmail.toLowerCase();
+    }
+    const body = {
       v: 1,
       decision_id: decisionId,
       action: typeof found.action === 'string' ? found.action : null,
       policy_revision: this._revision,
       by: who,
+      os_user: osUser,
+      git_email: gitEmail,
+      approver_is_author: isAuthor,
+      source: 'local',
       at: new Date().toISOString(),
-      note: typeof note === 'string' && note ? note.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 500) : null,
+      note: typeof note === 'string' && note ? redactNote(note.replace(/[\x00-\x1f\x7f]+/g, ' ')).slice(0, 500) : null,
     };
+    if (this._globalRevision) body.global_policy_revision = this._globalRevision;
+    const approval = signRecord(body, key);
     fs.mkdirSync(path.dirname(approvalsPath(dir)), { recursive: true });
     fs.appendFileSync(approvalsPath(dir), JSON.stringify(approval) + '\n');
-    const subject = found.inputs && typeof found.inputs.subject === 'string' ? found.inputs.subject : '';
     const data = {
-      action: approval.action || 'unknown', decision: 'approved', approver: approval.by, via: 'cli',
+      action: approval.action || 'unknown', decision: 'approved', approver: approval.by, via: 'cli', os_user: approval.os_user, git_email: approval.git_email, approver_is_author: approval.approver_is_author,
       decision_id: approval.decision_id, at: approval.at, policy_revision: approval.policy_revision,
       change_id: typeof found.change_id === 'string' && CHANGE_ID_RE.test(found.change_id) ? found.change_id : changeIdFor(dir, approval.action, subject, decisionId),
     };

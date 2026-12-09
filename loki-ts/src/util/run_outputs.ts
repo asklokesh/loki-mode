@@ -699,7 +699,8 @@ export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessE
   if (policyFile(repoDir, env) === null) return { decision: "allow", reason: "no policy file" };
   if (env.LOKI_POLICY_REQUIRE_NODE === "0" && spawnSync("node", ["--version"], { env: { PATH: env.PATH }, encoding: "utf8" }).status !== 0) return { decision: "allow", reason: "policy NOT evaluated: node unavailable, enforcement skipped (LOKI_POLICY_REQUIRE_NODE=0)" };
   if (!existsSync(checkJs)) return { decision: "deny", reason: "policy file present but check.js is missing (fail-closed)" };
-  const scoped: NodeJS.ProcessEnv = { PATH: env.PATH, HOME: env.HOME, LOKI_PROJECT_DIR: repoDir, ...(env.LOKI_DATA_DIR ? { LOKI_DATA_DIR: env.LOKI_DATA_DIR } : {}) };
+  const scoped: NodeJS.ProcessEnv = { PATH: env.PATH, HOME: env.HOME, LOKI_PROJECT_DIR: repoDir, ...(env.LOKI_DATA_DIR ? { LOKI_DATA_DIR: env.LOKI_DATA_DIR } : {}),
+    ...(env.LOKI_RECEIPT_SIGNING_KEY_FILE ? { LOKI_RECEIPT_SIGNING_KEY_FILE: env.LOKI_RECEIPT_SIGNING_KEY_FILE } : {}), ...(env.LOKI_RECEIPT_SIGNING_KEY ? { LOKI_RECEIPT_SIGNING_KEY: env.LOKI_RECEIPT_SIGNING_KEY } : {}) }; // the receipt key verifies a signed approval
   const r = spawnSync("node", [checkJs, "pre_deployment", JSON.stringify(subject ? { action, subject } : { action })], { env: scoped, encoding: "utf8", timeout: timeoutMs });
   if (r.error) return (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? { decision: "deny", reason: `policy check timed out after ${timeoutMs}ms: cannot evaluate policy (fail-closed)` } : { decision: "deny", reason: `policy file present but node is unavailable: cannot evaluate policy (fail-closed)` };
   let why = "", record: PolicyDecision | undefined; try { const j = JSON.parse(r.stdout || "{}") as { reason?: string; record?: unknown }; why = String(j.reason ?? ""); record = decisionRecord(j.record); } catch { /* keep empty */ }

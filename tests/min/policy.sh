@@ -29,12 +29,17 @@
 #   P5. check.js: always add the record key: the no-file byte-identical leg fails.
 #   P6 (M3). engine.js structuralErrors: return [] at once: the flow-list, actions-flow-map, json-rules-object and unknown-actions-key legs fail.
 #   P7 (M6). engine.js _evaluateRules: an unresolved scope key skips the rule again: the no-git, no-origin and no-scope-block legs fail.
+#   P10 (M1a). engine.js findApproval: skip the signature check: the hand-written, edited and other-key legs fail.
+#   P11 (M1b). engine.js approve: drop the build-session refusal: the check.js --approve in a session leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
 echo "TEST: policy engine"
+# approvals are signed with the receipt key; the throwaway HOME gets one where receipt_signer.ts keeps it
+mkdir -p "$HOME/.loki/keys" && chmod 700 "$HOME/.loki/keys"
+node -e 'const c=require("crypto");require("fs").writeFileSync(process.argv[1],c.generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600})' "$HOME/.loki/keys/receipt-ed25519.pem"
 CHECK="$ROOT/src/policies/check.js"
 BASE_SHA=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a
 sha_file() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1"; }
@@ -248,6 +253,64 @@ o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by alic
 cat "$AP/.loki/policy/events.jsonl" > "$T/stream.jsonl"
 v="$(cd "$ROOT/loki-ts" && bun -e 'const { validateEnvelope } = await import("./src/engine10/events.ts"); const fs = await import("node:fs"); const bad = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => validateEnvelope(JSON.parse(l))).filter((r) => r !== null); console.log(bad.length ? bad.join("; ") : "ok")' "$T/stream.jsonl" 2>&1)"
 [ "$v" = ok ] && ok "every policy.decided and approval.recorded line passes A1 validateEnvelope ($(grep -c . "$T/stream.jsonl") lines)" || bad "change stream lines refused by validateEnvelope: $v"
+
+# ---- 5a. review M1 (a, b): an approval is a signed record nobody can write by hand ----
+F1="$(mkfx m1 policies.json '{"actions":{"merge":"require_approval"}}')"
+chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}' LOKI_POLICY_RECORD=1
+FID="$(field "$OUT" record.id)"; FREV="$(field "$OUT" record.policy_revision)"
+mkdir -p "$F1/.loki/policy"
+printf '{"decision_id":"%s","policy_revision":"%s","by":"x","at":"y"}\n' "$FID" "$FREV" >> "$F1/.loki/policy/approvals.jsonl"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 2 ] && has "M1a: a hand-written approval line is ignored (exit 2) and reported" "$o" "approval by x ignored: it is not signed" || bad "M1a forged line: rc $RC '$o'"
+[ "$(field "$OUT" record.approval_ignored)" != '<absent>' ] && ok "M1a: the decision record lists the ignored approval" || bad "M1a: record has no approval_ignored"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" --approve "$FID" --by "The CISO" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(field "$o" signature.alg)" = EdDSA ] && [ "$(field "$o" os_user)" != '<null>' ] && [ "$(field "$o" source)" = local ] && ok "M1a/b: loki policy approve signs the approval (EdDSA, receipt key) and records the OS user beside --by" || bad "M1a sign: rc $rc $o"
+chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = "The CISO" ] && ok "M1a: the signed approval is honoured; the forged line beside it is still ignored" || bad "M1a signed honoured: rc $RC"
+cp "$F1/.loki/policy/approvals.jsonl" "$T/m1-approvals.bak"
+node -e 'const fs=require("fs"),f=process.argv[1];const l=fs.readFileSync(f,"utf8").trim().split("\n").map(JSON.parse);const a=l[l.length-1];a.by="Mallory";fs.writeFileSync(f,l.map(x=>JSON.stringify(x)).join("\n")+"\n")' "$F1/.loki/policy/approvals.jsonl"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 2 ] && has "M1a: a signed approval edited after signing is ignored" "$o" "its signature does not verify" || bad "M1a tamper: rc $RC '$o'"
+cp "$T/m1-approvals.bak" "$F1/.loki/policy/approvals.jsonl"
+# another key: the approval stays as signed; the machine key is swapped below
+mv "$HOME/.loki/keys/receipt-ed25519.pem" "$T/key.bak"
+node -e 'const c=require("crypto");require("fs").writeFileSync(process.argv[1],c.generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600})' "$HOME/.loki/keys/receipt-ed25519.pem"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 2 ] && has "M1a: an approval signed by another key is ignored" "$o" "it is signed by another key" || bad "M1a other key: rc $RC '$o'"
+rm -f "$HOME/.loki/keys/receipt-ed25519.pem"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 2 ] && has "M1a: with no signing key nothing can be verified, so no approval counts" "$o" "no receipt signing key on this machine" || bad "M1a no key check: rc $RC '$o'"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" --approve "$FID" --by bob 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "M1a: approve without the receipt key is refused" "$o" "no receipt signing key" || bad "M1a approve no key: rc $rc $o"
+mv "$T/key.bak" "$HOME/.loki/keys/receipt-ed25519.pem"
+cp "$F1/.loki/policy/events.jsonl" "$T/m1-events.bak"
+grep -v '"approval.recorded"' "$T/m1-events.bak" > "$F1/.loki/policy/events.jsonl"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 2 ] && has "M1a: a signed approval with no approval.recorded event is ignored" "$o" "no matching approval.recorded event" || bad "M1a no event: rc $RC '$o'"
+grep -v '"policy.decided"' "$T/m1-events.bak" > "$F1/.loki/policy/events.jsonl"
+o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 2 ] && has "M1a: a signed approval for a decision never recorded is ignored" "$o" "no require_approval decision is recorded under its id" || bad "M1a no decision: rc $RC '$o'"
+cp "$T/m1-events.bak" "$F1/.loki/policy/events.jsonl"
+chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
+[ "$RC" = 0 ] && ok "M1a: with the event log restored the signed approval counts again" || bad "M1a restore: rc $RC"
+F2="$(mkfx m1b policies.json '{"actions":{"merge":"require_approval"}}')"
+chk "$F2" pre_deployment '{"action":"merge","subject":"head-g"}' LOKI_POLICY_RECORD=1
+GID="$(field "$OUT" record.id)"
+o="$(cd "$F2" && LOKI_E10_STAGE=implement LOKI_PROJECT_DIR="$F2" node "$CHECK" --approve "$GID" --by agent 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "M1b: check.js --approve refuses inside a build session (LOKI_E10_STAGE)" "$o" "inside a Loki build session" || bad "M1b engine session: rc $rc $o"
+o="$(cd "$F2" && LOKI_E10_STAGE=verify SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy approve "$GID" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "M1b: loki policy approve refuses inside a build session" "$o" "LOKI_E10_STAGE is set" || bad "M1b cli session: rc $rc $o"
+[ ! -s "$F2/.loki/policy/approvals.jsonl" ] && ok "M1b: nothing was written by the refused approvals" || bad "M1b: an approval was written in a session"
+o="$(cd "$F2" && LOKI_PROJECT_DIR="$F2" node "$CHECK" --approve "$GID" --by alice --note "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 release window" 2>&1)"
+has "nit: the note is redacted before it is stored" "$(cat "$F2/.loki/policy/approvals.jsonl")" "[REDACTED]"
+case "$(cat "$F2/.loki/policy/approvals.jsonl")" in *ghp_abcdef*) bad "nit: the token reached approvals.jsonl" ;; *) ok "nit: the token never reaches approvals.jsonl" ;; esac
+AU="$T/m1-author"; mkdir -p "$AU/.loki"; git -C "$AU" init -q; git -C "$AU" config user.email dev@acme.example; git -C "$AU" config user.name dev
+printf 'x\n' > "$AU/f"; git -C "$AU" add f; git -C "$AU" commit -q -m c; AUSHA="$(git -C "$AU" rev-parse HEAD)"
+printf '%s' '{"actions":{"deploy":"require_approval"}}' > "$AU/.loki/policies.json"
+chk "$AU" pre_deployment "{\"action\":\"deploy\",\"subject\":\"$AUSHA\"}" LOKI_POLICY_RECORD=1
+o="$(cd "$AU" && LOKI_PROJECT_DIR="$AU" node "$CHECK" --approve "$(field "$OUT" record.id)" --by dev 2>&1)"
+[ "$(field "$o" git_email)" = dev@acme.example ] && [ "$(field "$o" approver_is_author)" = true ] && grep -q '"approver_is_author":true' "$AU/.loki/policy/events.jsonl" \
+    && ok "M1b: the approval records the git email and that the approver is the author of the change (self-approval is visible)" || bad "M1b author: $o"
 
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"
