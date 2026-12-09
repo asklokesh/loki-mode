@@ -7,11 +7,11 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 ## Counts
 
 - KEEP: 12
-- HIDE: 51
+- HIDE: 52
 - FOLD: 58
 - REMOVED: 29
-- Total rows: 150
-- Registry paths (commands and nested subcommands): 240
+- Total rows: 151
+- Registry paths (commands and nested subcommands): 245
 
 ## Commands
 
@@ -44,6 +44,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | start | bun route, bash fallthrough | KEEP | One engine (engine10); flags still legacy-shaped |  |
 | slack | loki-ts/src/cli.ts | HIDE | Bun-native integration |  |
 | queue | loki-ts/src/cli.ts | FOLD | Governor-aware batch of issue-mode runs | loki start owner/repo#1 owner/repo#2 |
+| outbox | loki-ts/src/cli.ts | HIDE | Operator view of ticket and change-record deliveries |  |
 | issues | loki-ts/src/cli.ts | FOLD | Mass issue pickup on the T7 queue | loki start owner/repo --label L --limit N --parallel K |
 | undo | loki-ts/src/cli.ts | KEEP | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
 | verify-pr | loki-ts/src/cli.ts | FOLD | VPR-2: fail-to-pass check, LOKI_VERIFY_PR=1 | loki verify <PR url> |

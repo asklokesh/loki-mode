@@ -7,6 +7,182 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.210.0 (2026-12-09)
+
+Everything new in this release is a PREVIEW. Each capability is off by default, was stub-tested and independently code-reviewed, and has never been run against a real outside system (no real ServiceNow, Jira, Linear, GitHub review, PagerDuty account, Kubernetes cluster or deploy target). With nothing switched on, existing behavior changes only as listed under "What changes with nothing switched on".
+
+### Added
+
+- Change graph: every run records a `change_id`, and the Control Plane groups runs, decisions, approvals, deploys and links into Changes (`GET /v1/changes`, `GET /v1/changes/:id`). Switch: none, always on, additive.
+- Policy decisions for pr, deploy and merge, each recorded with its inputs, with signed local approvals (`loki policy approve`) and a GitHub review approval source (`approval_source: github_review`). Switch: a policies file that names the action.
+- Adapters with a durable outbox and a ServiceNow adapter (work notes, state changes, change records); `loki outbox list|drain|clear`. Switch: `LOKI_OUTBOX=1` and the `LOKI_SERVICENOW_*` settings.
+- Tenancy: organisations, users, roles (owner, admin, member, viewer) and scoped API tokens in the Control Plane store, managed with `loki enterprise` or `loki control tenancy`. Switch: `LOKI_TENANCY=1`.
+- Durable work queue in the Control Plane store and `loki queue work`, a worker that leases one item at a time. Switch: `LOKI_QUEUE=control`.
+- Campaigns: a named list of GitHub issues, or one instruction applied across a list of repositories, worked through the queue with a concurrency limit, optional stop conditions and one status view (`loki queue campaign create|start|pause|resume|stop|status`; migration 0012). Switch: `LOKI_QUEUE=control`.
+- Signed attestation bundle (`attestation.dsse.json` beside each sealed receipt, checked by `loki verify`; `loki proof bundle --attest` after the fact) with a NIST SSDF control mapping. Switch: `LOKI_ATTEST=1`.
+- Standards packs: an organisation's rules added to the build brief, and read-only file and pattern checks reported in the handoff and pull request body. Switch: `LOKI_STANDARDS=1` with `LOKI_STANDARDS_PACKS`, plus `LOKI_STANDARDS_REPO=1` for packs committed under `.github/loki-standards/`.
+- Delivery record: deploys that `loki deploy --execute` performs are recorded on their Change, signed and counted; GitHub Actions deploys of a merged Change are observed with `gh` and shown, never signed and never counted. Switch: a `delivery.json` settings file (`LOKI_DATA_DIR`, else `~/.loki`) with `record_deploys` and per-repository `repos` entries.
+- PagerDuty incident intake: `POST /pagerduty` on the trigger server takes signed PagerDuty webhooks v3, and an incident for a mapped service can start a draft pull request run in that service's checkout, bounded by default to 10 dollars and 30 minutes. Switch: `LOKI_PAGERDUTY_WEBHOOK_SECRET` (route exists) plus `LOKI_INCIDENT_AUTOSTART=1`, a `LOKI_PAGERDUTY_SERVICE_MAP` entry and a policy allow for `incident` (runs start).
+- Accuracy ledger: the Control Plane follows merged Loki changes on GitHub and records whether each was kept or reverted, and `loki outcomes` and `loki trust` can read it (migration 0013). Switch: `LOKI_CP_ACCURACY=1` on the server, `LOKI_OUTCOMES_SOURCE=control` in the CLI.
+- Budgets and metering: budgets declared in a policies file, checked at run start against usage read from the Control Plane, with team repositories and `loki stats --metering` (migration 0014). Switch: a budget in a policies file; `LOKI_BUDGET_OFFLINE=1` starts without reading usage.
+- Dashboard: a Changes list and Change page, a leader Overview, and a read-only Organisation area. Switch: Changes and Overview always shown; Organisation only when the server reports tenancy on.
+- Install profiles: enterprise and air-gapped Helm values (`deploy/helm/autonomi/values-enterprise.yaml`, `values-airgap.yaml`), a Compose override (`deploy/docker-compose/docker-compose.enterprise.yml`) and `loki doctor --airgap`. Switch: you choose the values file.
+
+### What changes with nothing switched on
+
+- Run events gain `change_id` on `run.started`, and Control Plane run bodies gain `change_id`.
+- `GET /v1/changes` and `GET /v1/changes/:id` exist.
+- `fix.round` events gain `fix_resume` and `cache_read_tokens`, which were always meant to be there (see Fixed).
+- `loki help all` lists `outbox` and `policy`.
+- `loki verify --help` gains a line for `attestation.dsse.json`, and `loki proof --help` gains `--attest`.
+- A build session may no longer write under `.loki/policy` or the policies files, or run `loki policy approve`; reads are allowed.
+- `loki verify <run-id>` on an event log it cannot read prints UNCHECKED with the reason instead of a stack trace.
+- The run page's pull request link names its host and is followed only when it is https with no credentials; anything else is shown as text.
+- The dashboard sidebar gains Changes and Overview.
+- The Control Plane applies migrations 0009 to 0014 the first time it opens the store. An older Loki can still open the store.
+- `loki stats` gains `--metering`.
+- `loki queue campaign` prints a usage line naming `LOKI_QUEUE=control` and exits 2 without sending a request.
+- `pagerduty` joins the trigger server's known job sources.
+- The session guard script now runs under the macOS system bash 3.2.
+- A policies file is read more strictly (see the next section).
+- Two run-safety tests were updated for the 11.209.0 pre-red rule.
+- A new hygiene check fails when code sits behind a trailing `//` comment on the same line.
+
+### Changed
+
+- Recording a policy decision reads only the last 8 KB of `.loki/policy/events.jsonl` to find the next sequence number, so its cost no longer grows with the log. It reads the whole file only when those 8 KB hold no line with a sequence number.
+
+### If you already have a policies file
+
+Compared with 11.209.2, these change what an existing `.loki/policies.yaml` or `.json` (or the global one) decides:
+
+- Files that loaded before and now deny every action: a `rules` value that is not a list, a rule that does not validate (an unknown action or result), an `actions` value that is not a map or that names an unknown action, a `scope` that is not a map, or git conflict markers in the file. Before, `rules` and `scope` were not read, and an `actions` value that was not a map or named an unknown action was ignored.
+- Global deny rules now apply under a project file. With both a project and a global file (`LOKI_DATA_DIR` or `~/.loki`), the global file's deny and require_approval rules and actions still apply (named `global:<rule>`), and the strictest decision wins. Before, the global file was read only when the project had none. Global allow rules are not inherited, and a global file that cannot be loaded denies.
+- Merge is decided by the policy when the file names it (`actions.merge` or a rule with `action: merge`). Before, `loki merge` did not ask the policy at all.
+- Merge is refused when the file cannot be evaluated (it does not load, node or `check.js` is missing, the check runs past 30 s), as the pull request and deploy gates already did. `LOKI_POLICY_REQUIRE_NODE=0` skips enforcement with a note when node is missing.
+- A trailing ` #` comment is dropped from unquoted values. Before, it stayed part of the value, so `deploy: allow # note` was an unknown value and denied; it now reads allow. The reader also reads a list at its key's own indent and a lone `-` item.
+- `actions` keys, action names and results are matched case-insensitively, so `Deploy: deny` now applies.
+- Scoped rules for a repository on another host need the host (`gitlab.com/group/app`); a bare `owner/repo` matches github.com only. Rules are new in this release, so this affects only rules written for it.
+- A build session's shell is refused writes under `.loki/policy` and to the policies files, and `loki policy approve`; reads are allowed.
+- The reader is stricter. A YAML form it does not support (an anchor, alias or merge key, a multi-line scalar, an unexpected deeper indent, a second document) is now a load error that refuses the action and names the line; before, the rest of the file was silently dropped. An unknown or duplicate top-level key is refused. JSON is always accepted.
+- A rule that needs a GitHub review is no longer satisfied by a local approval, and a project file cannot weaken a global requirement.
+- A linked git worktree is governed by the main checkout's policies file.
+
+### Security notes
+
+- A local signed approval (`loki policy approve`) is evidence that this machine's signing key signed it. It does not prove who approved or that a second person did, so it is not a second-person control. A build session running as the same OS user can defeat the guard that stops it from approving. For a rule that must not be self-approved, set `approval_source: github_review`.
+- Scoped API tokens read their organisation's runs and answer its blocked runs, but cannot ship runs: runs reach the store only through the owner token. Per-organisation runner tokens are not built.
+- With tenancy on and no owner token (`LOKI_CONTROL_TOKEN`), a request with no token at all is still the owner. The server warns at start and listens only on 127.0.0.1 in that state. Set `LOKI_CONTROL_TOKEN` on any server other people can reach.
+- A missing AI-BOM cannot be told apart from one removed after sealing, outside an audit archive built with `--audit ... --attest`.
+- Standards packs cannot run commands in this release.
+
+### Fixed
+
+- The session guard script now parses under the macOS system bash 3.2. Since at least v11.200.0, on a Mac without a newer bash, some commands were refused with "hook execution failed".
+- Control Plane start-up cost no longer grows with history: start no longer folds every Change again.
+- `GET /v1/changes` returned `last_run` null for every Change: the assignment sat behind a trailing `//` comment on the same line.
+- `fix.round` events never carried `fix_resume` and `cache_read_tokens` since 2026-11-19: the fields sat behind a trailing comment. A new hygiene check fails on this pattern.
+
+### Known open review findings (not fixed in this release)
+
+Policy
+- A build session that sets out to defeat the approval guard can (same OS user, can read the signing key); a local approval is same-machine evidence, not a second-person control.
+- The GitHub review source was tested against a stub only.
+- A used approval is spent even if the merge then fails.
+- Notes and approver names are stored unredacted.
+
+Adapters and outbox
+- Never run against a real Jira, Linear or ServiceNow.
+- Four ServiceNow behaviors are not confirmed by its documentation.
+- Jira and Linear can receive a duplicate comment after a crash.
+
+Tenancy
+- Scoped tokens cannot ship runs (owner token only).
+- An unauthenticated caller can tell whether any API token exists.
+- No user delete command.
+
+Work queue
+- Limits cover only work leased from the store.
+- A worker killed outright leaves its run going, and the item runs again after the lease expires.
+- One store must be served from one machine.
+
+Campaigns
+- A paused or stopped campaign's running item can be leased again after its lease expires.
+- max_runs counts items started, and a pause consumes it.
+- The full instruction text is returned by status.
+- The limit of 1000 campaigns counts every campaign ever created.
+- With 100 large running campaigns a lease takes about 70 ms.
+- Instruction campaigns need local checkouts, no cloning, and are created only on a loopback bind.
+- Two clients creating the same campaign at the same moment can see one of them exit non-zero while the campaign is created correctly (seen once in three runs).
+
+Attestation
+- A missing AI-BOM cannot be told apart from one removed after sealing.
+- Deleting an attestation outside an audit archive is not detected.
+- A bundle re-signed in an earlier shape verifies, with the line naming what it leaves out.
+- The AICPA Trust Services Criteria and ISO/IEC 27001 Annex A have no rows (sources not read).
+
+Standards packs
+- No command checks in this release; read-only file and pattern checks, reported only.
+
+Delivery record
+- Any process running as the same OS user can produce a counted deploy line.
+- A Control Plane without the machine's public key lists performed deploys as not counted.
+- Only the final status is recorded.
+- Harness and Jenkins are not built.
+
+Incident intake
+- Never run against a real PagerDuty account.
+- Seven points are not confirmed by its documentation.
+- The replay guard can allow one extra run if its cache file is lost (bounded at 72 hours after the incident).
+- Storm limits are per process and reset on restart.
+- Setting both the cost and the time limit to 0 removes all bounds.
+
+Accuracy ledger
+- Never run against real GitHub.
+- A revert by an edited message, a later fix or a force-push is not detected and reads as kept.
+- Refresh state is per process.
+
+Budgets
+- Checked at run start only; running work is never stopped.
+- Several runs starting at once can each pass the check.
+- A run with no git origin is refused when any budget is declared.
+- Metering reads are owner-only.
+
+Change graph
+- Ingest and prune get slower as signed change events accumulate (measured 44 ms per batch at 100,000 events).
+- A second source can attach an unsigned run to a Change's id, which changes its displayed status and repository but never its counted evidence.
+
+Dashboard
+- The Organisation area is read-only; no cost-per-change figure.
+
+Install profiles
+- Rendered and linted only, never installed on a cluster; restore procedures written but not exercised.
+
+### Not built
+
+- OIDC login, SCIM, a server database, high availability, per-team permissions, and Harness and Jenkins adapters.
+
+### Issues partly addressed
+
+None of these is closed by this release.
+
+- Tenancy: #651, #188 (partly addressed).
+- Work queue and campaigns: #648, #644 (partly addressed).
+- Attestation bundle: #435 (partly addressed).
+- Standards packs: #429 (partly addressed: reported only, not a gate).
+- Dashboard Overview: #371 (partly addressed: no cost per change).
+
+Filed during this work: #759, #760, #761.
+
+### Checked, and not checked
+
+- Each capability was checked with stub tests and, except budgets and metering, was independently code-reviewed before merge. Budgets and metering were not independently reviewed. Several reviews ended with findings that are not fixed; they are listed above.
+- The full local gate ran once on the merged tree: 33 of 36 suites passed, including the engine end-to-end suite and run-safety. The three that did not: scope-and-fix (5 legs) and h2h-harness (2 legs), which fail the same way on 11.209.2, and one control-ui leg (two clients creating the same campaign at the same moment), which fails about one run in three and is listed above. After that run the last policy and lock follow-ups were merged and the suites they touch passed again (policy, host-guard, adapters, cli-entrypoints and the fast checks).
+- Three of the new capabilities have no wiki page yet: PagerDuty incident intake, the accuracy ledger, and budgets and metering. Their switches are in these notes and in the code comments.
+- No label rule changed, so no calibration run applies.
+- Two run-safety tests were updated for the 11.209.0 pre-red rule.
+- Not run: any real ServiceNow, Jira, Linear, GitHub review, PagerDuty account, Kubernetes cluster, deploy target or disconnected build; any real model run with a switch on.
+
 ## v11.209.2 (2026-12-09)
 
 ### Fixed
