@@ -189,6 +189,23 @@ await leg("threat (M2): a scoped token cannot answer a run whose source is not a
   eq(existsSync(mark), true, "the marker is untouched");
   eq((await call(t, "POST", "/v1/runs/srcLA/rq3/answer", { tok: OWNER, body: { answer: "owner changes mind" } })).status, 200, "the owner may still replace it, as before");
 });
+await leg("review 4 item 7: every tenancy command that changes something writes one actions row (OS user, what, target, ok or refused), never a token or hash", async () => {
+  const u = mk({ token: OWNER, tenancy: true }); const io = { out: (_: string) => {}, err: (_: string) => {} };
+  let printed = ""; const ioT = { out: (x: string) => { printed += x; }, err: (_: string) => {} };
+  const run = (...a: string[]) => ten.runTenancyCommand(u.db, a, a[0] === "token" && a[1] === "create" ? ioT : io);
+  run("org", "create", "acme"); run("org", "repos", "acme", "--add", "acme/api"); run("team", "create", "acme", "core"); run("user", "create", "alice");
+  run("member", "add", "acme", "alice", "--role", "member"); run("team", "add", "acme", "core", "alice"); run("member", "add", "acme", "alice", "--role", "viewer");
+  run("token", "create", "lap", "--org", "acme", "--user", "alice"); run("token", "revoke", "lap", "--org", "acme"); run("org", "repos", "acme", "--remove", "acme/api");
+  run("member", "remove", "acme", "alice"); run("member", "remove", "acme", "nobody"); run("org", "list"); run("token", "list");
+  const rows = u.db.$client.query("select actor, kind, target, result, detail from actions order by id").all() as { actor: string; kind: string; target: string; result: string; detail: string }[];
+  eq(rows.map((r) => `${r.kind} ${r.result}`), ["tenancy.org.create ok", "tenancy.org.repos ok", "tenancy.team.create ok", "tenancy.user.create ok", "tenancy.member.add ok", "tenancy.team.add ok", "tenancy.member.add ok", "tenancy.token.create ok", "tenancy.token.revoke ok", "tenancy.org.repos ok", "tenancy.member.remove ok", "tenancy.member.remove refused"], "one row per changing command, none for lists");
+  const { userInfo } = await import("node:os");
+  ok(rows.every((r) => r.actor === `cli:${userInfo().username}`), `actor is the OS user: ${rows[0]?.actor}`);
+  eq(rows[7]!.target, "lap", "the token row names the token");
+  const tok = /lkt_[0-9a-f]{12}_[A-Za-z0-9_-]{43}/.exec(printed)?.[0] ?? "", hash = (u.db.$client.query("select secret_sha256 h from api_tokens").get() as { h: string }).h;
+  ok(tok && !JSON.stringify(rows).includes(tok) && !JSON.stringify(rows).includes(tok.slice(17)) && !JSON.stringify(rows).includes(hash), "no token, secret or hash in the rows");
+  u.close();
+});
 await leg("review 2 item 6: removal matches case the way access does, and a removal that changed nothing exits non-zero", async () => {
   const io = { out: () => {}, err: () => {} };
   ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--add", "Acme/Case-Test"], io); // stored mixed case: both sides must be lower-cased

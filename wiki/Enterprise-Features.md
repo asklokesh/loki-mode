@@ -87,17 +87,29 @@ Logs are stored in JSONL format at `~/.loki/dashboard/audit/`:
 
 ### Tracked Actions
 
-| Action | Description |
-|--------|-------------|
-| `session.start` | Session started |
-| `session.stop` | Session stopped |
-| `session.pause` | Session paused |
-| `token.generate` | Token created |
-| `token.revoke` | Token revoked |
-| `config.change` | Configuration changed |
-| `project.register` | Project registered |
-| `task.create` | Task created |
-| `task.update` | Task modified |
+`GET /v1/audit` returns the Control Plane's `actions` table. These are the kinds it writes (each row: time, actor, kind, target, result,
+detail; never a token or its hash). The actor is `local` for the owner, `user:<id>@<org>` or `service:<name>@<org>` for an API token
+(LOKI_TENANCY=1), and `cli:<OS user>` for `loki control tenancy` / `loki enterprise` commands.
+
+| Kind | Written when |
+|------|--------------|
+| `run.start`, `run.check` | a run is started, or a start is checked, from the dashboard |
+| `run.stop`, `run.retry`, `run.resume` | a run is stopped, retried or resumed from the dashboard |
+| `run.answer` | an API token answers a blocked run (the owner's answers are not recorded) |
+| `session.pause`, `session.resume`, `session.stop`, `session.council-review` | a session control from the dashboard |
+| `receipt.verify` | a receipt is verified from the dashboard |
+| `checkpoint.create`, `checkpoint.rollback` | a checkpoint is created or rolled back |
+| `config.update` | loki.yaml is saved from the dashboard |
+| `keys.read` | the signing keys are listed |
+| `workspace.save` | the workspace (organisations and projects) is saved, or the save is refused |
+| `repo.instructions` | a repository's CLAUDE.md is written from the dashboard |
+| `merge.add`, `merge.list`, `merge.run`, `merge.dry_run`, `merge.pr_merged`, `risk.read` | merge queue and review-risk actions |
+| `ask.start`, `ask.cancel` | an Ask question is started or cancelled |
+| `service.restart`, `service.stop` | the Control Plane is restarted or stopped from the dashboard |
+| `tenancy.org.create`, `tenancy.org.repos`, `tenancy.team.create`, `tenancy.team.add`, `tenancy.user.create`, `tenancy.member.add`, `tenancy.member.remove`, `tenancy.token.create`, `tenancy.token.revoke` | a tenancy command changed (or was refused to change) the store |
+
+Run removal (`run.remove`), `loki control prune` and the start-up fixture cleanup are recorded in a separate `audit` table, which
+`GET /v1/audit` does not return.
 
 ### API Access
 

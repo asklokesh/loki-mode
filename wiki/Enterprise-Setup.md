@@ -93,7 +93,9 @@ export LOKI_AUDIT_MAX_FILES="10"
 
 **Verify:**
 ```bash
-# Recent actions recorded by the Control Plane (start, stop, answers, settings; with LOKI_TENANCY=1 also the token holder)
+# Recent actions recorded by the Control Plane: dashboard actions (start, stop, retry, resume, settings, workspace, merge, checkpoints),
+# answers given with an API token, and every tenancy command that changes the store (organisations, teams, users, members, tokens);
+# the full list of kinds is in Enterprise-Features, Tracked Actions
 curl "http://127.0.0.1:47821/v1/audit?limit=5"
 
 # There is no HTTP route that verifies the hash chain: that chain is written only on the legacy engine route

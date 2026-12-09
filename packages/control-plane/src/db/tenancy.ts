@@ -6,7 +6,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
-import { apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
+import { userInfo } from "node:os";
+import { actions, apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
 // Exactly the values autonomy/loki _loki_tenancy_on accepts, so the two never disagree (LOKI_TENANCY=tRuE is off in both).
@@ -271,8 +272,28 @@ function positional(args: string[], valued: string[]): string[] {
   return out;
 }
 
-/** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. */
+// review 4 item 7: the commands that change the store, each recorded as one actions row (GET /v1/audit). Lists are not recorded.
+const CHANGING = new Set(["org create", "org repos", "team create", "team add", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke"]);
+const osUser = (): string => { try { return userInfo().username || "unknown"; } catch { return "unknown"; } };
+
+/** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. A command that changes the store
+ *  writes one actions row: actor cli:<OS user>, kind tenancy.<group>.<verb>, the target, ok or refused, and the arguments as given (they
+ *  never hold a token: tokens are generated, never passed in; the command's output, which holds a new token once, is not recorded). */
 export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
+  let errText = "";
+  const code = runTenancyInner(db, args, { out: io.out, err: (s) => { errText += s; io.err(s); } }, at);
+  const key = `${args[0] ?? ""} ${args[1] ?? ""}`;
+  if (CHANGING.has(key) && (code === 0 || code === 1)) {
+    const target = args.slice(2).filter((a, i, all) => !a.startsWith("--") && !all[i - 1]?.startsWith("--")).join("/").slice(0, 500);
+    try {
+      db.insert(actions).values({ ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
+        detail: (code === 0 ? args.join(" ") : errText.trim()).slice(0, 2000) }).run();
+    } catch { /* an audit failure never changes the command's result */ }
+  }
+  return code;
+}
+
+function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
   const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db"];
   const [group, verb] = args;
   const rest = args.slice(2);
