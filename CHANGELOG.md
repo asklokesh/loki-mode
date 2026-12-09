@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.209.2 (2026-12-09)
+
+### Fixed
+
+- A run prints one cost and time estimate, not two that contradict each other. Before, the start of a run could say "estimate: about $0.15, about 1 min, first run in this repo" and, a line later, "sized large: about $0.88, about 19 min, from 5 finished large runs in this repository". Now:
+  - In a repository with no finished run, the start line gives the estimate and says it is a prior and what history it found. It never says "first run in this repo" when that is not true.
+  - In a repository with finished runs, the estimate is held until the run has sized its task and is then given once, from the finished runs of that size (median and range). With fewer than three runs of that size it gives the carried estimate and says how many runs of that size exist.
+  - `LOKI_COST_CONFIRM=1` still quotes at the start, because its question needs a number before any spend.
+
+### Checked, and not checked
+
+- The fast checks, the outcome-metrics suite, the CLI suite and the engine end-to-end suite pass.
+- Not checked: how close the single estimate is to what runs really cost. On the run that showed the two lines, the real cost was $6.08 and 42 minutes against a range that topped out at $10.41; this release makes the estimate consistent, not more accurate.
+
 ## v11.209.1 (2026-12-09)
 
 ### Fixed
