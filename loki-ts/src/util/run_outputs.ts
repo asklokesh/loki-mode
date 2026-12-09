@@ -111,6 +111,11 @@ function readText(path: string): string | null {
   try { return existsSync(path) ? readFileSync(path, "utf8") : null; } catch { return null; }
 }
 /** Rebuilds stage outputs for a finished run. Never throws; an absent source stays absent so the producer prints "not recorded". */
+/** BASE-SYNC (#762): the base the worker measured from when implement undid a merge with the target (implement.base_merge.base_sha), else null. */
+export function runBaseOverride(events: readonly EventEnvelope[]): string | null {
+  const b = (events.findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data["base_merge"] as { state?: unknown; base_sha?: unknown } | undefined);
+  return b && b.state === "aborted" && typeof b.base_sha === "string" && /^[0-9a-f]{40}$/.test(b.base_sha) ? b.base_sha : null;
+}
 export function loadRunOutputs(runDir: string, events: readonly EventEnvelope[]): StageOutputs {
   const out = outputsFromEvents(events);
   // the commit stage reverts unrelated edits (scope_notes "unrelated edit reverted: PATH"); they are not part of the change
@@ -118,6 +123,7 @@ export function loadRunOutputs(runDir: string, events: readonly EventEnvelope[])
   const verify = out["verify"];
   if (verify && Array.isArray(verify["changed_files"]) && reverted.size > 0) out["verify"] = { ...verify, changed_files: (verify["changed_files"] as unknown[]).filter((f) => !reverted.has(String(f))) };
   const intake = { ...(out["intake"] ?? {}) };
+  const ab = runBaseOverride(events); if (ab) intake["base_sha"] = ab; // BASE-SYNC (#762): a merge undone after the session measures from the draft's own base again, as the worker did
   if (typeof intake["task"] !== "string" || !(intake["task"] as string).trim()) {
     const raw = readText(join(runDir, "issue.json"));
     if (raw) {
