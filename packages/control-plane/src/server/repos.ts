@@ -311,10 +311,10 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             const rp = (revertPrs.get(self) ?? []).filter((h) => h.number !== self && after(h.at)).sort((a, b) => a.at!.localeCompare(b.at!))[0];
             const hit = tr ? { rule: "trailer", ...tr } : rp ? { rule: "revert_pr", ...rp } : null;
             if (hit) {
-              db.update(prOutcomes).set({ revert: "reverted", revertRule: hit.rule, revertRef: hit.ref, revertAt: hit.at, observedAt: stamp, checkedAt: stamp })
+              db.update(prOutcomes).set({ revert: "reverted", revertRule: hit.rule, revertRef: hit.ref, revertAt: hit.at, observedAt: stamp, revertCheckedAt: stamp, checkedAt: stamp })
                 .where(and(eq(prOutcomes.prUrl, r.prUrl), sql`coalesce(${prOutcomes.revert}, '') <> 'reverted'`)).run();
             } else if (r.baseDefault === 1 && (cut === null || (r.mergedAt !== null && r.mergedAt >= cut))) {
-              db.update(prOutcomes).set({ revert: "none", revertRule: null, revertRef: null, revertAt: null, observedAt: sql`case when ${prOutcomes.revert} = 'none' then ${prOutcomes.observedAt} else ${stamp} end`, checkedAt: stamp })
+              db.update(prOutcomes).set({ revert: "none", revertRule: null, revertRef: null, revertAt: null, observedAt: sql`case when ${prOutcomes.revert} = 'none' then ${prOutcomes.observedAt} else ${stamp} end`, revertCheckedAt: stamp, checkedAt: stamp })
                 .where(and(eq(prOutcomes.prUrl, r.prUrl), sql`coalesce(${prOutcomes.revert}, '') <> 'reverted'`)).run();
             }
           }

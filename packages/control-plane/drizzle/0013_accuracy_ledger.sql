@@ -11,6 +11,7 @@ CREATE TABLE `pr_outcomes` (
 	`revert_ref` text,
 	`revert_at` text,
 	`observed_at` text,
+	`revert_checked_at` text,
 	`checked_at` text NOT NULL
 );
 --> statement-breakpoint

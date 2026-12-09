@@ -199,6 +199,7 @@ export const prOutcomes = sqliteTable("pr_outcomes", {
   revertRef: text("revert_ref"), // the reverting commit sha, or the reverting pull request number
   revertAt: text("revert_at"), // when the reverting commit was committed or the reverting pull request merged
   observedAt: text("observed_at"), // when the current revert value was first observed
+  revertCheckedAt: text("revert_checked_at"), // the last revert scan that covered this merge and confirmed the current value (kept needs it N days after the merge)
   checkedAt: text("checked_at").notNull(), // the last refresh that wrote this row
 }, (t) => [index("pr_outcomes_repo").on(t.repo)]);
 

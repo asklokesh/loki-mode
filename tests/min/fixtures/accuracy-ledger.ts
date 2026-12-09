@@ -189,7 +189,7 @@ await leg("D3 an unknown pull request or an unscanned merge reads unknown, never
   eq([R["chg-g"]?.outcome, R["chg-h"]?.outcome], ["merged_revert_unknown", "kept"], "lk/big: the merge before the full search page is unknown, the one inside it kept");
   const v = A.by_label.VERIFIED;
   eq([v.changes, v.no_pr, v.with_pr, v.pr_unknown, v.open, v.closed_unmerged, v.merged, v.reverted, v.kept, v.revert_unknown], [8, 1, 7, 1, 0, 1, 5, 1, 3, 1], "VERIFIED bucket");
-  eq([v.merge_rate.text, v.revert_rate.text], ["5 of 6 known, 1 unknown, 0 open, 1 with no pull request", "1 of 4 known, 1 unknown"], "rate texts name the unknowns");
+  eq([v.merge_rate.text, v.revert_rate.text], ["5 of 6 known, 1 unknown, 0 open, 1 with no pull request", `1 of 4 known, 1 unknown, 0 too recent; kept = no revert found within 7 days of merge as of ${A.refresh.last_checked_at}`], "rate texts name the unknowns");
   eq(R["chg-d"]?.outcome, "closed_unmerged", "a closed pull request is not a success");
 });
 await leg("D4 a squash merge (merged commit differs from the run's work) is matched through the pull request's merge commit", () => {
@@ -206,7 +206,7 @@ await leg(`D6 a rate below the minimum sample (${stats.LEDGER_MIN_SAMPLE}) is wi
   eq([A.min_sample, A.by_label.VERIFIED.merge_rate.value, A.by_label.VERIFIED.merge_rate.label], [10, null, "below minimum sample"], "fixture merge rate");
   const row = (o: string) => ({ outcome: o }) as never;
   const nine = stats.ledgerBucket([...Array(8).fill(row("kept")), row("reverted")]), ten = stats.ledgerBucket([...Array(9).fill(row("kept")), row("reverted")]);
-  eq([nine.revert_rate.value, nine.revert_rate.label, nine.revert_rate.text], [null, "below minimum sample", "1 of 9 known, 0 unknown"], "9 known");
+  eq([nine.revert_rate.value, nine.revert_rate.label, nine.revert_rate.text], [null, "below minimum sample", "1 of 9 known, 0 unknown, 0 too recent; kept = no revert found within 7 days of merge as of (never checked)"], "9 known");
   eq([ten.revert_rate.value, ten.revert_rate.label, ten.merge_rate.value], [0.1, "measured", 1], "10 known");
   eq(stats.ledgerBucket([]).merge_rate.label, "not measured", "0 known");
 });
@@ -515,7 +515,7 @@ await leg("D13 switch on: loki trust appends the ledger, --json adds accuracy_le
   const on = { LOKI_CONTROL_URL: url, LOKI_OUTCOMES_SOURCE: "control" };
   const tt = await sh(["trust"], on);
   ok(tt.rc === 0 && norm(tt.o).startsWith(norm(off["trust"]!.o)) && /Accuracy ledger \(Control Plane http:\/\/127\.0\.0\.1:\d+\)/.test(tt.o), `trust text: ${tt.o.slice(-600)} ${tt.e}`);
-  ok(tt.o.includes("VERIFIED: 8 Changes, 1 with no pull request; merged below minimum sample (5 of 6 known, 1 unknown, 0 open, 1 with no pull request); reverted below minimum sample (1 of 4 known, 1 unknown)"), `trust VERIFIED line: ${tt.o.slice(-900)}`);
+  ok(tt.o.includes("VERIFIED: 8 Changes, 1 with no pull request; merged below minimum sample (5 of 6 known, 1 unknown, 0 open, 1 with no pull request); reverted below minimum sample (1 of 4 known, 1 unknown, 0 too recent; kept = no revert found within 7 days of merge as of "), `trust VERIFIED line: ${tt.o.slice(-900)}`);
   const tj = JSON.parse((await sh(["trust", "--json"], on)).o);
   eq([tj.accuracy_ledger?.by_label?.VERIFIED?.reverted, tj.accuracy_ledger?.control_url], [1, url], "trust --json accuracy_ledger");
   const oj = await sh(["outcomes", "--json"], on);
