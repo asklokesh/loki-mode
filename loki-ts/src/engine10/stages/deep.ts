@@ -1,4 +1,4 @@
-// loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite (minus failures already red on base) or a secret match is failure. Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
+// loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite (minus failures already red on base) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
 import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { appProbe, type AppProbeResult } from "../../util/app_probe.ts";
 import { secureScanChanged } from "../../util/secure_scan.ts";
-import { postDeepResults } from "../../util/receipt_surface.ts";
+import { postDeepResults, type DeepCommentFacts } from "../../util/receipt_surface.ts";
+import { branchMergesOf, readMergeState, readReceiptJson } from "../hold_labels.ts";
 import { run } from "../../util/shell.ts";
 import { harnessLoad } from "../../runner/load_owner.ts";
 import { assertWorkerEnv } from "../worker.ts";
@@ -24,6 +25,7 @@ export type DeepContext = RunContext & {
 };
 /** ReceiptCheck (types.ts) plus a `reason` field the contract does not carry,  the same disclosed-extra-field pattern testmap.ts's EngineTestMap and  verify.ts's VerifyCheck already use. */
 export interface DeepCheck extends ReceiptCheck {
+  base_matches?: string[]; // #765 (deep only, attributeBase): "<file>:<head line>" of secret-like lines already on the base that the change did not add; a disclosure, never a failure
   secret_matches?: string[]; // SECRET-PUSH: set on every security scan fail: "<file>:<head line>" per secret hit ([] when only a secure-scan HIGH finding failed it); never the matched text
   load_external?: string[]; // UNRUNNABLE-EXTERNAL: the external modules a harness-owned load error misses on base and head alike (load_owner.ts harnessLoad)
   load_note?: string; // UNRUNNABLE-EXTERNAL: the exact NOT PROVEN line that load error produced, so verify can list it as a could-not-run note
@@ -37,6 +39,7 @@ export interface DeepOptions {
   appProbe?: (repoDir: string, lokiDir: string) => Promise<AppProbeResult>; // TEN-GATES-06: defaults to util/app_probe.ts appProbe (boots via app-runner.sh, always stops)
   secureScanPath?: string; // secure-scan.py override, tests only
   changed?: string[]; symbols?: readonly string[]; proofFiles?: string[]; wallBaseRed?: boolean; targetPassed?: boolean; /* a Wall or task-named check already passed with n>0 */ // FC-SEAL-NA-AS-UNPROVEN: the diff and the Wall verdict decide whether a package without tests is N/A
+  attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure)
   scanAddedSince?: string; // PR-FIRST-4 (verify only): scan just the lines added since this commit, and the path of a file new since it, so a match already on base never fails the run
   fullSuiteTimeoutMs?: number;
   ownedOnly?: boolean; // NTF (verify only): run only the package suites that own a changed file
@@ -132,7 +135,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
     outs.push({ code: s.exitCode ?? -1, hits: s.stdout.split("\n").map((l) => l.trim()).filter(Boolean), mode });
   };
   // SECRET-PUSH: where each secret hit is, as "<file>:<head line>" (never the matched text). `lineOf` maps a scanned line index to its head line.
-  const located = new Map<string, string[]>();
+  const located = new Map<string, string[]>(), baseMatches: string[] = [];
   const locate = async (cwd: string, lineOf: (f: string, i: number) => number | null): Promise<void> => {
     for (const f of new Set(outs.filter((o) => o.mode !== "path" && o.code !== 3).flatMap((o) => o.hits))) {
       const idx = await secretLines(scriptPath, cwd, f);
@@ -141,7 +144,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   };
   let sec: Awaited<ReturnType<typeof secureScanChanged>>;
   if (opts.scanAddedSince) {
-    const base = opts.scanAddedSince, root = mkdtempSync(join(tmpdir(), "loki-verify-secscan-")), fresh: string[] = [], copied: string[] = [], unread: string[] = [], headLines = new Map<string, number[]>();
+    const base = opts.scanAddedSince, root = mkdtempSync(join(tmpdir(), "loki-verify-secscan-")), fresh: string[] = [], copied: string[] = [], unread: string[] = [], headLines = new Map<string, number[]>(), hadBase: string[] = [];
     try {
       for (const f of changed) {
         if (!existsSync(join(ctx.repoDir, f))) continue; // deleted: nothing added
@@ -151,6 +154,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
           // --text: a modified binary shows its added bytes, never a bare "Binary files differ" that reads as nothing added.
           const d = await safeGitRun(ctx.repoDir, ["diff", "--no-color", "--text", "--no-renames", "-U0", base, "--", f], { timeoutMs: 20_000 });
           if (d.exitCode !== 0) { unread.push(f); continue; } // a failed or killed diff is unread, never an empty (clean) file
+          hadBase.push(f);
           added = d.stdout.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n");
           if (!added) continue; // nothing added to this file
           headLines.set(f, addedLineNumbers(d.stdout));
@@ -164,6 +168,13 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
       await scan("path", ctx.repoDir, fresh);
       await locate(root, (f, i) => { const m = headLines.get(f); return m ? (m[i] ?? null) : i + 1; }); // a fresh file was copied whole
       sec = await secureScanChanged(root, copied, opts.secureScanPath);
+      if (opts.attributeBase && hadBase.length > 0) { // #765: the lines the base already had are attributed to it; a scan that cannot finish here leaves no disclosure and changes nothing
+        const b = await run(["bash", "-c", inline, "_", scriptPath, "content", ...hadBase], { cwd: ctx.repoDir, timeoutMs: 30_000 });
+        if (b.exitCode === 1) for (const f of b.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
+          const idx = await secretLines(scriptPath, ctx.repoDir, f, 20), mine = new Set(headLines.get(f) ?? []);
+          for (const i of idx ?? []) if (!mine.has(i + 1)) baseMatches.push(`${f}:${i + 1}`);
+        }
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   } else {
     await scan("both", ctx.repoDir, changed);
@@ -179,8 +190,18 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   if (hits.length > 0) reasons.push(`secret match: ${matches.join(", ")}`);
   if (high.length > 0) reasons.push(`secure-scan: ${high.map((f) => `${f.rule}: ${f.file}:${f.line}`).join(", ")}`);
   const result = reasons.length > 0 ? "fail" : gaps.length > 0 ? "not_run" : "pass";
-  checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}) });
+  checks.push({ name, cmd, result, duration_s: (Date.now() - started) / 1000, ...(result === "pass" ? {} : { reason: (result === "fail" ? reasons : gaps).join("; ") }), ...(result === "fail" ? { secret_matches: matches } : {}), ...(baseMatches.length ? { base_matches: baseMatches } : {}) });
   if (result === "not_run") notProven.add(`not run: ${name} (${gaps.join("; ")})`);
+}
+/** #765, display only: how the base reads in the deep comment ("main (d00e244)", from the merge fact's or the receipt's target and the base sha) and
+ *  the label the pull request body shows (its "## Loki: <label>" line in pr-body.md). Either is null when the run directory does not hold it. */
+export function deepCommentFacts(runDir: string, baseSha: string | null): DeepCommentFacts {
+  const receipt = readReceiptJson(join(runDir, "receipt.json")), tgt0 = branchMergesOf(readMergeState(runDir), receipt).target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
+  const target = typeof tgt0 === "string" && /^[\w./-]{1,80}$/.test(tgt0) ? tgt0.replace(/^origin\//, "") : null;
+  const sha0 = baseSha ?? receipt?.["base_sha"], sha = typeof sha0 === "string" && /^[0-9a-f]{7,40}$/.test(sha0) ? sha0.slice(0, 7) : null;
+  let label: string | null = null;
+  try { label = /^## Loki: ([A-Z][A-Z _]{2,30})$/m.exec(readFileSync(join(runDir, "pr-body.md"), "utf8").slice(0, 4000))?.[1] ?? null; } catch { /* no body: the label is not named */ }
+  return { base: target && sha ? `${target} (${sha})` : target ?? (sha ? `base ${sha}` : null), label };
 }
 export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before deep verify started" };
@@ -193,7 +214,7 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   const fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, checks, [], changed); // L003: the same base attribution verify uses, so a suite already red on base never marks the PR red
   for (const c of checks) if (fa.preExistingChecks.includes(c.name)) Object.assign(c, { base_red: true, reason: `every failing test id already failed on base ${ctx.baseSha.slice(0, 12)}` });
   await runAppBoot(ctx, opts, checks, notProven);
-  await runSecretScan(ctx, changed, opts, checks, notProven);
+  await runSecretScan(ctx, changed, { ...opts, scanAddedSince: ctx.baseSha, attributeBase: true }, checks, notProven); // #765: only lines the change added or modified can fail; a match already on the base is base_matches
   const statusState: "success" | "failure" = checks.some((c) => c.result === "fail" && !c.base_red) ? "failure" : "success";
   const notProvenList = [...notProven].filter((n) => !naNote(n)), notApplicable = [...notProven].filter(naNote).map(naText);
   const seal = ctx.outputs().seal as { receipt_sha256?: string } | undefined;
@@ -214,7 +235,7 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   const headSha = (await safeGitRun(ctx.repoDir, ["rev-parse", "HEAD"], { timeoutMs: 10_000 })).stdout.trim();
   const pushNotProven = await postDeepResults({
     scriptPath: opts.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: opts.pushExtraEnv, pinnedOrigin: ctx.pinnedOrigin, prUrl: (ctx.outputs().pr as { pr_url?: string } | undefined)?.pr_url,
-    headSha: SHA_RE.test(headSha) ? headSha : "", repoDir: ctx.repoDir, runDir: ctx.runDir, checks, notProven: notProvenList, statusState,
+    headSha: SHA_RE.test(headSha) ? headSha : "", repoDir: ctx.repoDir, runDir: ctx.runDir, checks, notProven: notProvenList, statusState, facts: deepCommentFacts(ctx.runDir, ctx.baseSha),
   });
   const allNotProven = [...notProvenList, ...pushNotProven];
   ctx.emit("deep.completed", "deep", { checks, status_state: statusState, addendum_sha256: addendumSha256 });
@@ -279,9 +300,9 @@ export async function deepPost(args: string[], deps: { pushScriptPath?: string; 
   try { for (const l of readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n")) { if (!l.includes('"pr.opened"')) continue; const u = (JSON.parse(l) as { data?: { url?: unknown } }).data?.url; if (typeof u === "string") prUrl = u; } } catch { /* no events: no comment */ }
   const add = read("receipt-addendum-1.json"), ok = add !== null && add.run_id === runId && (add.status_state === "success" || add.status_state === "failure");
   const still = alive(), state: "success" | "failure" | "error" = ok ? (add!.status_state as "success" | "failure") : "error";
-  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string }[]) : [];
+  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string }[]) : [];
   const notProven = ok && Array.isArray(add!.not_proven) ? (add!.not_proven as unknown[]).map(String) : [still ? "deep verify still running after its time limit; no result recorded" : "deep verify ended without writing its addendum; no result recorded"];
-  const out = await postDeepResults({ scriptPath: deps.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: deps.pushExtraEnv, pinnedOrigin: origin || undefined, prUrl, headSha, repoDir, runDir, checks, notProven, statusState: state });
+  const out = await postDeepResults({ scriptPath: deps.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: deps.pushExtraEnv, pinnedOrigin: origin || undefined, prUrl, headSha, repoDir, runDir, checks, notProven, statusState: state, facts: deepCommentFacts(runDir, null) });
   for (const n of out) process.stderr.write(`engine10 deep-post: ${n}\n`);
   return out.some((n) => n.startsWith("loki/deep-verify status not set") || n.startsWith("push refused")) ? 1 : 0;
 }

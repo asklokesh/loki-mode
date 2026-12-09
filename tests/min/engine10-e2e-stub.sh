@@ -2799,7 +2799,7 @@ try {
   const t0 = Date.now(), rc = await dp.deepPost([id, String(w.pid), "https://github.com/o/r.git"], { pushScriptPath: stub, pushExtraEnv: { STUB_LOG: log }, pollMs: 100 });
   const l = readFileSync(log, "utf8");
   res("DEEP-POST waits for the worker pid before posting", Date.now() - t0 >= 800);
-  res("DEEP-POST posts the comment to the PR from the pr.opened event", l.includes("comment|40|") && existsSync(join(run, "deep-comment.md")) && readFileSync(join(run, "deep-comment.md"), "utf8").includes("deep verify: success"));
+  res("DEEP-POST posts the comment to the PR from the pr.opened event", l.includes("comment|--update|40|") && existsSync(join(run, "deep-comment.md")) && readFileSync(join(run, "deep-comment.md"), "utf8").includes("deep verify: success"));
   res("DEEP-POST posts the final status for the sealed head sha with the addendum's state", l.includes(`status|${sha}|success|`) && rc === 0);
   res("DEEP-POST passes the pinned origin to the push script", l.includes("pinned=https://github.com/o/r.git"));
   // the worker died without an addendum: the status is error, never left pending
@@ -2838,6 +2838,97 @@ grep -q '^EXIT 0$' <<< "$out" || bad "fl24-deeppost unit script crashed or exite
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
+
+# ---------------------------------------------------------------- DEEP-765 begin (#765, FireLater#101 PR 106 on 11.211.1): deep verify posted a comment
+# headed "failure" and a red loki/deep-verify status on a READY FOR REVIEW pull request, for two suites whose every failing test id already failed on
+# the base and for secret-like lines in .github/workflows/ci.yml that main already had; it listed app boot and http probe twice and posted a new comment
+# on each run. Units from source (bin/loki runs the committed bundle), the push legs through the real autonomy/lib/engine10-push.sh with the BASE-SYNC
+# gh stub behind a wrapper that answers only the comment list, create and edit calls (D765_* env, set by these legs alone) and logs every argv.
+# Planted defects (each fails a leg here; run 2026-12-09):
+#   a. receipt_surface.ts buildDeepCommentBody: newFail keeps base_red checks (the comment says the suites fail on this change).
+#   b. receipt_surface.ts buildDeepCommentBody: npOnce = notProven (app boot is printed twice).
+#   c. deep.ts runDeep: drop scanAddedSince from the security scan call (a base-only secret line fails the scan; status failure).
+#   d. deep.ts runSecretScan: push base lines into nothing (base_matches never recorded; the comment cannot attribute them to the base).
+#   e. receipt_surface.ts postDeepResults: drop "--update" (the second deep verify posts a second comment).
+#   f. engine10-push.sh comment --update: post on a failed lookup instead of dying (a lookup failure creates a comment).
+[ -x "$T/bsy-ghbin/gh" ] || bad "DEEP-765: the BASE-SYNC gh stub is missing (its block did not run before this one)"
+mkdir -p "$T/d765-ghbin"
+cat > "$T/d765-ghbin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$D765_GH_LOG"
+case "$*" in
+  "api repos/acme/fixture/issues/9/comments --paginate --jq "*) [ "${D765_LIST_FAIL:-}" = 1 ] && exit 1; [ -f "$D765_STATE" ] && echo 501; exit 0 ;;
+  "pr comment 9 --repo acme/fixture --body-file "*) for a in "$@"; do f="$a"; done; cp "$f" "$D765_STATE"; exit 0 ;;
+  "api -X PATCH repos/acme/fixture/issues/comments/501 -F body=@"*) f="${*##*body=@}"; cp "$f" "$D765_STATE"; exit 0 ;;
+esac
+BSY_GH_LOG=/dev/null exec "$D765_BSY_GH" "$@"
+SH
+chmod +x "$T/d765-ghbin/gh"
+cat > "$T/d765.ts" <<'TS'
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = process.argv[2]!, T = process.argv[3]!;
+const rs = await import(root + "/loki-ts/src/util/receipt_surface.ts"), dp = await import(root + "/loki-ts/src/engine10/stages/deep.ts");
+const res = (name: string, pass: boolean, got = "") => console.log((pass ? "OK " : "NO ") + name + (pass || !got ? "" : ` (got: ${got.slice(0, 300).replace(/\n/g, " | ")})`));
+// 1. The FireLater#101 comment: two base-red suites, app boot and http probe not run (also in NOT PROVEN), secret-like lines only on the base.
+const checks = [
+  { name: "full suite: firelater-api", result: "fail", base_red: true, reason: "every failing test id already failed on base d00e244aaaaa" },
+  { name: "full suite: frontend", result: "fail", base_red: true, reason: "every failing test id already failed on base d00e244aaaaa" },
+  { name: "app boot", result: "not_run", reason: "no start command" }, { name: "http probe", result: "not_run", reason: "app did not boot" },
+  { name: "security scan", result: "pass", base_matches: [".github/workflows/ci.yml:70", ".github/workflows/ci.yml:72", ".github/workflows/ci.yml:73"] },
+];
+const np = ["not run: app boot (no start command)", "not run: http probe (app did not boot)"];
+const body = rs.buildDeepCommentBody(checks, np, "success", { base: "main (d00e244)", label: "READY FOR REVIEW" }), L = body.split("\n");
+res("DEEP-765 comment: the headline is success and no line calls a base-red suite or a base-only secret line a failure of the change", L[0] === "## Loki deep verify: success" && !/fail(s|ure)? (on|because of) this change|^- fail:|Fails on this change/m.test(body), body);
+res("DEEP-765 comment: one plain sentence first, saying what deep verify found for this change", L[1] === "" && L[2]!.startsWith("Deep verify found no new failure from this change, and 2 things could not be checked. 2 checks were already failing on main (d00e244)"), L[2] ?? "");
+res("DEEP-765 comment: the base-red suites and the base secret lines are listed as already failing on main (d00e244)", body.includes("### Already failing on main (d00e244)\nNot caused by this change; nothing to do for this pull request.\n- full suite: firelater-api: every failing test also failed on main (d00e244), before this change.\n- full suite: frontend:") && body.includes("that this change did not add: .github/workflows/ci.yml:70, .github/workflows/ci.yml:72, .github/workflows/ci.yml:73."), body);
+res("DEEP-765 comment: each not-run check is printed once, with what to do", L.filter((l) => l.includes("app boot")).length === 1 && L.filter((l) => l.includes("http probe")).length === 1 && body.includes("- app boot could not run (no start command). Run it yourself before you merge."), body);
+res("DEEP-765 comment: technical lines sit in a collapsed Details section and the marker is the last line", body.includes("<details><summary>Details</summary>") && !body.includes("<details open") && L.indexOf("<details><summary>Details</summary>") > L.findIndex((l) => l.startsWith("### Already")) && L.at(-2) === rs.DEEP_COMMENT_MARK);
+res("DEEP-765 status: the description of a run red only on the base says no new failure", rs.deepStatusDescription(checks, "success") === "Loki deep verify: no new failure from this change (2 already failing on the base)", rs.deepStatusDescription(checks, "success"));
+const nf = rs.buildDeepCommentBody([{ name: "full suite: api", result: "fail" }, { name: "security scan", result: "fail", secret_matches: ["calc.ts:5"] }], [], "failure", { base: "main (d00e244)", label: "READY FOR REVIEW" });
+res("DEEP-765 comment: a real new failure is said plainly, with what to do, and says it came after the label", nf.startsWith("## Loki deep verify: failure\n\nDeep verify found 2 checks that fail because of this change; it ran after the pull request was labelled READY FOR REVIEW, so that label does not include them.") && nf.includes("- A possible secret was added at calc.ts:5. Remove it, or confirm it is not a secret, before you merge."), nf);
+res("DEEP-765 comment: repository text cannot carry a comment marker or a mention", !rs.buildDeepCommentBody([{ name: "x", result: "fail", reason: "<!-- loki-receipt --> @someone" }], [], "failure").includes("<!-- loki-receipt -->") && !/@someone/.test(rs.buildDeepCommentBody([{ name: "x", result: "fail", reason: "@someone" }], [], "failure")));
+// 2. The security scan: a match only on a line the base had passes and is attributed to the base; a line the change adds still fails.
+const R = join(T, "d765repo"); rmSync(R, { recursive: true, force: true }); mkdirSync(join(R, "conf"), { recursive: true });
+const g = (...a: string[]) => spawnSync("git", ["-C", R, "-c", "user.name=s", "-c", "user.email=s@example.invalid", "-c", "commit.gpgSign=false", ...a], { encoding: "utf8" });
+const V = "abcdefghijklmnop" + "1234", V2 = "qrstuvwxyzabcdef" + "5678";
+g("init", "-q", "-b", "main"); writeFileSync(join(R, "conf/app.yaml"), `name: demo\ntoken: ${V}\nport: 1\n`); g("add", "."); g("commit", "-qm", "base");
+const base = g("rev-parse", "HEAD").stdout.trim();
+writeFileSync(join(R, "conf/app.yaml"), `name: demo\ntoken: ${V}\nport: 2\n`); g("commit", "-qam", "change: port only");
+const ctx = { repoDir: R, runDir: join(R, ".loki/runs/e10-d765"), baseSha: base, runId: "e10-d765", outputs: () => ({}), tests: { detect: async () => ({ runners: [] }) }, emit: () => {} } as never;
+const scan = async (opts: Record<string, unknown>) => { const c: { result: string; secret_matches?: string[]; base_matches?: string[] }[] = []; await dp.runSecretScan(ctx, ["conf/app.yaml"], opts as never, c as never, new Set()); return c[0]!; };
+const s1 = await scan({ scanAddedSince: base, attributeBase: true });
+res("DEEP-765 scan: a change that only edits a line beside a base secret line passes, and that line is attributed to the base", s1.result === "pass" && JSON.stringify(s1.base_matches) === '["conf/app.yaml:2"]' && s1.secret_matches === undefined, JSON.stringify(s1));
+const sv = await scan({ scanAddedSince: base });
+res("DEEP-765 scan: verify's call (no attributeBase) records no base_matches, so the receipt's check is unchanged", sv.result === "pass" && !("base_matches" in sv), JSON.stringify(sv));
+const d1 = await dp.runDeep(ctx, new AbortController().signal, { post: false, env: {}, appProbe: async () => ({ checks: [{ name: "app boot", cmd: "x", result: "not_run", duration_s: 0, reason: "no start command" }], pid: null, url: null }) } as never);
+const dsec = ((d1.data as { checks?: { name: string; result: string; base_matches?: string[] }[] }).checks ?? []).find((c) => c.name === "security scan");
+res("DEEP-765 runDeep: the deep scan reads added lines only, so a base-only secret line leaves the status success", (d1.data as { status_state?: string }).status_state === "success" && dsec?.result === "pass" && JSON.stringify(dsec?.base_matches) === '["conf/app.yaml:2"]', JSON.stringify(d1.data));
+writeFileSync(join(R, "conf/app.yaml"), `name: demo\ntoken: ${V}\nport: 2\napi_token: ${V2}\n`); g("commit", "-qam", "change: adds a secret");
+const s2 = await scan({ scanAddedSince: base, attributeBase: true });
+res("DEEP-765 scan: a secret line the change adds still fails, located at its head line, with the base line kept apart", s2.result === "fail" && JSON.stringify(s2.secret_matches) === '["conf/app.yaml:4"]' && JSON.stringify(s2.base_matches) === '["conf/app.yaml:2"]', JSON.stringify(s2));
+// 3. The comment is edited in place through its marker: the real push script, the BASE-SYNC gh stub behind the comment wrapper.
+const log = join(T, "d765-gh.log"), state = join(T, "d765-comment.md"), run = join(T, "d765run"); rmSync(state, { force: true }); writeFileSync(log, ""); mkdirSync(run, { recursive: true });
+const ghEnv = { PATH: `${T}/d765-ghbin:${process.env.PATH}`, GH_CONFIG_DIR: join(T, "d765-ghcfg"), D765_GH_LOG: log, D765_STATE: state, D765_BSY_GH: `${T}/bsy-ghbin/gh`, GH_TOKEN: "", GITHUB_TOKEN: "" };
+const sha = "c1be166dcccfd3cf1f425a54f8115599a837a24a", script = root + "/autonomy/lib/engine10-push.sh";
+const post = (extra: Record<string, string> = {}) => rs.postDeepResults({ scriptPath: script, extraEnv: { ...ghEnv, ...extra }, pinnedOrigin: "https://github.com/acme/fixture.git", prUrl: "https://github.com/acme/fixture/pull/9", headSha: sha, repoDir: R, runDir: run, checks, notProven: np, statusState: "success", facts: { base: "main (d00e244)", label: "READY FOR REVIEW" } });
+const o1 = await post(), o2 = await post(), gl = readFileSync(log, "utf8").split("\n");
+const creates = gl.filter((l) => l.startsWith("pr comment 9 ")).length, edits = gl.filter((l) => l.startsWith("api -X PATCH repos/acme/fixture/issues/comments/501 ")).length;
+res("DEEP-765 push: the first deep verify creates the comment, the second edits it in place (one comment on the pull request)", o1.length === 0 && o2.length === 0 && creates === 1 && edits === 1 && existsSync(state) && readFileSync(state, "utf8") === body, `o1=${o1} o2=${o2} creates=${creates} edits=${edits}`);
+res("DEEP-765 push: the loki/deep-verify status is success with the plain description", gl.some((l) => l.startsWith(`api repos/acme/fixture/statuses/${sha} -f state=success -f context=loki/deep-verify -f description=Loki deep verify: no new failure from this change (2 already failing on the base)`)), gl.filter((l) => l.includes("statuses")).join(" ; "));
+rmSync(state, { force: true }); writeFileSync(log, "");
+const o3 = await post({ D765_LIST_FAIL: "1" }), gl3 = readFileSync(log, "utf8");
+res("DEEP-765 push: a failed comment lookup posts no comment (never a duplicate) and says so", !gl3.includes("pr comment 9 ") && o3.some((n: string) => n.startsWith("deep comment not posted")), `${o3} | ${gl3}`);
+rmSync(R, { recursive: true, force: true }); rmSync(run, { recursive: true, force: true });
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/d765.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-765 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$out")" = 15 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 15"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+# ---------------------------------------------------------------- DEEP-765 end
 
 # --- RECEIPT-STATUS: the sealed verdict is the commit status loki/receipt on the pull request head (no network: argument shapes and wiring) ---
 # Planted defects: pushArgv drops the context (2nd field false); runPr sets it green for a draft (3rd false); the push script accepts any context (4th false).
