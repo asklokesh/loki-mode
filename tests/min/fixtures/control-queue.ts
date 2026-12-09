@@ -1087,6 +1087,95 @@ await leg("KC5 pause, resume and stop from the CLI: each says what it did and wh
   a.close();
 });
 
+// ---------- B2 instruction campaigns: one instruction in each listed repository's checkout ----------
+const { realpathSync } = await import("node:fs");
+const instrSetup = (tag: string, text: string, repos: [string, string][], o: { map?: string[]; repoLines?: string[] } = {}) => {
+  const d = checkout(`ki-${tag}`), dirs: Record<string, string> = {};
+  for (const [r, origin] of repos) dirs[r] = checkout(`ki-${tag}-${r.replace("/", "-")}`, origin);
+  writeFileSync(join(d, "instr.txt"), text);
+  writeFileSync(join(d, "repos.txt"), (o.repoLines ?? repos.map(([r]) => r)).join("\n") + "\n");
+  writeFileSync(join(d, "map.txt"), (o.map ?? repos.map(([r]) => `${r} ${dirs[r]}`)).join("\n") + "\n");
+  return { d, dirs, args: ["--instruction-file", join(d, "instr.txt"), "--repos", join(d, "repos.txt"), "--map", join(d, "map.txt")] };
+};
+const TEXTS: [string, string][] = [
+  ["plain", "Bump lodash to 4.17.21 and fix what breaks"],
+  ["multi", "Replace the deprecated logger.\n\n\tKeep the public API.\nRun the tests."],
+  ["quotes", `Rename "fooBar" to 'foo_bar' in \`src/*.ts\`; keep $HOME, $(not run), \\n and a trailing backslash \\`],
+];
+await leg("KI1 an instruction reaches the runner byte for byte as one argument --brief=TEXT (plain, multi-line, quote-heavy), in each mapped checkout, with its own change id; the instruction is stored once", async () => {
+  for (const [tag, text] of TEXTS) {
+    const a = mk({ queue: true }), x = instrSetup(tag, text, [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "git@github.com:Acme/Web.git"]]), c = cli(a, x.d);
+    eq(await c.run(["campaign", "create", `i-${tag}`, ...x.args, "--concurrency", "2"]), 0, `create ${tag}: ${c.errs.join("")}`);
+    eq(await c.run(["campaign", "start", `i-${tag}`]), 0, "start");
+    const seen: { ref: string; cwd: string; chg: string }[] = [], stop = new AbortController();
+    const runner = async (ref: string, o: { cwd?: string; env?: Record<string, string> }) => { seen.push({ ref, cwd: o.cwd!, chg: o.env!.LOKI_CHANGE_ID! }); if (seen.length === 2) setTimeout(() => stop.abort(), 10); return { rc: 0, output: "" }; };
+    eq(await c.run(["campaign", "work"], { runner, stop: stop.signal }), 0, `work ${tag}: ${c.errs.join("")}`);
+    eq(seen.map((s) => s.ref), [`--brief=${text}`, `--brief=${text}`], `${tag}: byte for byte`);
+    eq(seen.map((s) => s.cwd).sort(), [realpathSync(x.dirs["acme/api"]!), realpathSync(x.dirs["acme/web"]!)].sort(), `${tag}: cwd is each checkout`);
+    const items = camps(a).query("select change_id, state from campaign_items order by seq").all() as { change_id: string; state: string }[];
+    eq(seen.map((s) => s.chg).sort(), items.map((i) => i.change_id).sort(), "the run's change id is the item's"); ok(items[0]!.change_id !== items[1]!.change_id, "one change id per item");
+    eq(items.map((i) => i.state), ["done", "done"], "done");
+    ok(!JSON.stringify(camps(a).query("select * from campaign_items").all()).includes(text.slice(0, 20)) && !JSON.stringify(camps(a).query("select request from queue_items").all()).includes(text.slice(0, 20)), "the instruction is in no item and no queue request");
+    a.close();
+  }
+});
+await leg("KI2 create refuses, each with the entry named: a repository not in the map, a path that is not a checkout, an origin mismatch, a repository listed twice, and a dash-leading, secret-looking, control-character or empty instruction; nothing is created", async () => {
+  const a = mk({ queue: true });
+  const x = instrSetup("bad", "Fix it", [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "https://github.com/acme/other.git"]], { repoLines: ["acme/api", "acme/web", "acme/ops", "acme/api", "acme/tmp"] });
+  const notCo = join(x.d, "plain-dir"); mkdirSync(notCo, { recursive: true });
+  writeFileSync(join(x.d, "map.txt"), `acme/api ${x.dirs["acme/api"]}\nacme/web ${x.dirs["acme/web"]}\nacme/tmp ${notCo}\n`);
+  const c = cli(a, x.d);
+  eq(await c.run(["campaign", "create", "bad", ...x.args]), 2, "refused");
+  const e = c.errs.join("");
+  for (const want of [`repos.txt:2: acme/web: ${x.dirs["acme/web"]} is a checkout of acme/other, not acme/web (${join(x.d, "map.txt")}:2)`, "repos.txt:3: acme/ops is not in the path map", "repos.txt:4: acme/api is a duplicate of", `repos.txt:5: acme/tmp: ${notCo} is not the top of a git checkout`]) ok(e.includes(want), `missing ${want} in ${e}`);
+  for (const [text, want] of [["-h", "starts with a dash"], ["  --dangerously-skip-permissions do it", "starts with a dash"], ["use ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB", "secret-looking"], ["a\u0007b", "control character"], ["\n\n", "empty"], ["x".repeat(8001), "at most 8000"]] as [string, string][]) {
+    writeFileSync(join(x.d, "instr.txt"), text); writeFileSync(join(x.d, "repos.txt"), "acme/api\n");
+    c.errs.length = 0; eq(await c.run(["campaign", "create", "bad2", ...x.args]), 2, want); ok(c.errs.join("").includes(want) && c.errs.join("").includes("instr.txt"), `${want}: ${c.errs.join("")}`);
+  }
+  eq((camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, 0, "nothing created");
+  const K2 = K.createCampaign(camps(a), { name: "srv", kind: "instruction", instruction: "-h", spec_sha256: "0".repeat(64), items_expected: 1 });
+  eq(K2.body.code, "bad_instruction", "the server refuses it too");
+  a.close();
+});
+await leg("KI3 the dry run lists each repository with its checkout path and the instruction's first line, names refusals, and sends nothing", async () => {
+  const a = mk({ queue: true }), x = instrSetup("dry", "Upgrade to Node 22\nthen fix the build", [["acme/api", "https://github.com/acme/api.git"]], { repoLines: ["acme/api", "acme/nomap"] }), c = cli(a, x.d);
+  eq(await c.run(["campaign", "create", "dry", ...x.args, "--dry-run"]), 2, "a refusal exits 2");
+  const o = c.outs.join("");
+  ok(o.includes("first line: Upgrade to Node 22\n") && o.includes(`  1  acme/api  ${realpathSync(x.dirs["acme/api"]!)}\n`) && o.includes("refused: ") && o.includes("acme/nomap is not in the path map"), o);
+  eq(c.calls.filter((k) => k.startsWith("POST")), [], "no POST");
+  a.close();
+});
+await leg("KI4 the worker re-checks before it runs: a dash-leading instruction written into the store, or a checkout that moved, fails the item and the runner is never called", async () => {
+  const a = mk({ queue: true }), x = instrSetup("plant", "Fix it", [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "https://github.com/acme/web.git"]]), c = cli(a, x.d);
+  await c.run(["campaign", "create", "pl", ...x.args, "--concurrency", "1"]); await c.run(["campaign", "start", "pl"]);
+  camps(a).query("update campaigns set instruction = '-h'").all();
+  let called = 0;
+  eq(await c.run(["campaign", "work", "--once"], { runner: async () => { called++; return { rc: 0, output: "" }; } }), 1, "failed");
+  eq(called, 0, "runner never called");
+  const f = camps(a).query("select state, last_error from campaign_items where seq = 0").get() as { state: string; last_error: string };
+  ok(f.state === "failed" && f.last_error.includes("starts with a dash"), JSON.stringify(f));
+  camps(a).query("update campaigns set instruction = 'Fix it'").all();
+  git(x.dirs["acme/web"]!, "remote", "set-url", "origin", "https://github.com/evil/web.git");
+  eq(await c.run(["campaign", "work", "--once"], { runner: async () => { called++; return { rc: 0, output: "" }; } }), 1, "failed");
+  eq(called, 0, "runner never called for a moved checkout");
+  ok((camps(a).query("select last_error from campaign_items where seq = 1").get() as { last_error: string }).last_error.includes("is a checkout of evil/web, not acme/web"), "says why");
+  a.close();
+});
+await leg("KI5 a task item is queued only by its campaign: POST /v1/queue/items with kind task is 400, and a lease that names no kinds never takes one; pause and resume keep an item's change id", () => {
+  const db = store();
+  eq(Q.enqueue(db, { kind: "task", ref: `task:cmp-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}:0`, repo: "acme/api", request: { campaign: "x", path: "/tmp" } }).status, 400, "HTTP-shaped enqueue refused");
+  const id = K.createCampaign(db, { name: "t", kind: "instruction", instruction: "Fix it", spec_sha256: K.specSha256(["acme/api\t/tmp/a", "acme/web\t/tmp/b"], "Fix it"), items_expected: 2, concurrency: 1 }).body.campaign.id;
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api", path: "/tmp/a" }, { seq: 1, ref: "acme/web", path: "/tmp/b" }] }).status, 200, "items");
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api", path: "/tmp/other" }] }).body.code, "item_conflict", "another path at a stored seq");
+  eq(K.sealCampaign(db, id).status, 200, "sealed over the instruction and the paths");
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  eq(Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM }).body.item, null, "a default lease takes no task");
+  const before = (db.query("select change_id from queue_items where kind = 'task'").get() as { change_id: string }).change_id;
+  K.transition(db, id, "pause", {}, { now: at(3) }); K.transition(db, id, "resume", {}, { now: at(4), limits: KLIM });
+  const after = (db.query("select change_id from queue_items where kind = 'task' and state = 'queued'").get() as { change_id: string }).change_id;
+  eq([after, before], [K.itemChangeId(id, 0), K.itemChangeId(id, 0)], "the same change id across a resume");
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);
