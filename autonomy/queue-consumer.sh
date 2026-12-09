@@ -21,6 +21,12 @@
 #             queue before the build runs, so a crashed build does NOT requeue
 #             automatically (this is a reference consumer, not a broker with
 #             visibility timeouts -- see HONESTY below).
+#   control -- the Control Plane work queue (lane B1). Only with LOKI_QUEUE=control
+#             set as well; it is never chosen by default. Hands over to
+#             `loki queue work` (`--once` in one-shot mode), which leases from
+#             the store, heartbeats, and completes or fails each item. A TERM
+#             there stops the current build and leaves its item leased until
+#             the lease expires, then it returns to the queue (at-least-once).
 #   file   -- REAL. Always-available fallback for testing / airgapped clusters.
 #             Pops the OLDEST file from LOKI_QUEUE_DIR/pending atomically (mv to
 #             LOKI_QUEUE_DIR/processing), runs it, then moves it to done/ on
@@ -301,6 +307,18 @@ main() {
     if [ "$backend" = "redis" ] && ! command -v redis-cli >/dev/null 2>&1; then
         log "ERROR: LOKI_QUEUE_BACKEND=redis but redis-cli is not on PATH"
         return 2
+    fi
+    if [ "$backend" = "control" ]; then
+        if [ "${LOKI_QUEUE:-}" != "control" ]; then
+            log "ERROR: LOKI_QUEUE_BACKEND=control needs LOKI_QUEUE=control (the Control Plane work queue is off)"
+            return 2
+        fi
+        if [ "$ONESHOT" = "1" ]; then
+            log "mode=oneshot backend=control (loki queue work --once)"
+            exec "$LOKI_BIN" queue work --once
+        fi
+        log "mode=loop backend=control (loki queue work until SIGTERM)"
+        exec "$LOKI_BIN" queue work
     fi
     if [ "$backend" != "redis" ] && [ "$backend" != "file" ]; then
         log "ERROR: unknown LOKI_QUEUE_BACKEND='$backend' (supported: redis, file)"
