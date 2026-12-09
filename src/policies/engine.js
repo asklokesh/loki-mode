@@ -655,12 +655,13 @@ class PolicyEngine {
    * this action) and meta.inputScope (the scope values the rules were matched
    * against).
    */
-  _evaluate(enforcementPoint, context) {
+  _evaluate(enforcementPoint, context, opts) {
     const meta = { rule: null, scope: null, named: false, inputScope: {} };
-    return { result: this._evaluateWith(enforcementPoint, context, meta), meta: meta };
+    return { result: this._evaluateWith(enforcementPoint, context, meta, opts || {}), meta: meta };
   }
 
-  _evaluateWith(enforcementPoint, context, meta) {
+  /** opts.approvedAction: the action gate's require_approval has a valid approval, so it counts as allow; the rest of the point still decides. */
+  _evaluateWith(enforcementPoint, context, meta, opts) {
     // No policies loaded: instant ALLOW
     if (!this._policies) {
       return {
@@ -683,10 +684,15 @@ class PolicyEngine {
     // Autonomy ladder, actions.<a> and scoped rules: only consulted for a pre_deployment check that names an action.
     if (enforcementPoint === 'pre_deployment' && context && context.action) {
       const gate = this._decideAction(policies, context, meta);
-      if (gate) return gate;
+      if (gate && !(opts && opts.approvedAction && gate.decision === Decision.REQUIRE_APPROVAL)) return gate;
     }
 
     const entries = policies[enforcementPoint];
+    // pre_deployment gates (passed_gates) judge pr, push and deploy. merge, run, spend and incident are not deployments and
+    // send no passed_gates, so a gate list must not deny every one of them (review S1).
+    if (enforcementPoint === 'pre_deployment' && context && NAMED_ONLY_ACTIONS.indexOf(context.action) !== -1 && Array.isArray(entries) && entries.length) {
+      return { allowed: true, decision: Decision.ALLOW, reason: 'pre_deployment gates do not apply to ' + context.action, requiresApproval: false, violations: [] };
+    }
 
     if (!entries || !Array.isArray(entries) || entries.length === 0) {
       return {
@@ -997,15 +1003,23 @@ class PolicyEngine {
     if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
       const a = this.findApproval(id);
       if (a) {
-        record.decision = 'allow';
+        // The approval answers the action gate only. Everything else at this point (the pre_deployment gates) decides
+        // again with that gate as allow, so an approval never lifts more than an allow would (review M2).
+        const ev2 = this._evaluate(enforcementPoint, ctx, { approvedAction: true });
         record.approval = { id: id, by: a.by, at: a.at };
-        result = {
-          allowed: true,
-          decision: Decision.ALLOW,
-          reason: 'approved by ' + a.by + ' at ' + a.at + ' (decision ' + id.slice(0, 12) + ')',
-          requiresApproval: false,
-          violations: [],
-        };
+        record.decision = RESULT_OF[ev2.result.decision] || 'deny';
+        if (ev2.result.allowed) {
+          result = {
+            allowed: true,
+            decision: Decision.ALLOW,
+            reason: 'approved by ' + a.by + ' at ' + a.at + ' (decision ' + id.slice(0, 12) + ')',
+            requiresApproval: false,
+            violations: [],
+          };
+        } else {
+          result = Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the approval for decision ' + id.slice(0, 12) + ' covers only ' + record.rule + ')' });
+          record.rule = ev2.meta.rule;
+        }
         record.reason = result.reason;
       }
     }

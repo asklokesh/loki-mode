@@ -29,6 +29,8 @@
 #   P5. check.js: always add the record key: the no-file byte-identical leg fails.
 #   P6 (M3). engine.js structuralErrors: return [] at once: the flow-list, actions-flow-map, json-rules-object and unknown-actions-key legs fail.
 #   P7 (M6). engine.js _evaluateRules: an unresolved scope key skips the rule again: the no-git, no-origin and no-scope-block legs fail.
+#   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
+#   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -246,6 +248,26 @@ o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by alic
 cat "$AP/.loki/policy/events.jsonl" > "$T/stream.jsonl"
 v="$(cd "$ROOT/loki-ts" && bun -e 'const { validateEnvelope } = await import("./src/engine10/events.ts"); const fs = await import("node:fs"); const bad = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => validateEnvelope(JSON.parse(l))).filter((r) => r !== null); console.log(bad.length ? bad.join("; ") : "ok")' "$T/stream.jsonl" 2>&1)"
 [ "$v" = ok ] && ok "every policy.decided and approval.recorded line passes A1 validateEnvelope ($(grep -c . "$T/stream.jsonl") lines)" || bad "change stream lines refused by validateEnvelope: $v"
+
+# ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
+M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"
+chk "$M2D" pre_deployment '{"action":"deploy","subject":"c1"}' LOKI_POLICY_RECORD=1
+M2ID="$(field "$OUT" record.id)"
+(cd "$M2D" && LOKI_PROJECT_DIR="$M2D" node "$CHECK" --approve "$M2ID" --by alice >/dev/null 2>&1)
+chk "$M2D" pre_deployment '{"action":"deploy","subject":"c1"}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = ci ] && [ "$(field "$OUT" record.approval.by)" = alice ] && has "M2: an approved deploy is still denied by a failing deployment gate (as allow would be)" "$OUT" "covers only actions.deploy" || bad "M2 approved gate: rc $RC $(field "$OUT" reason)"
+chk "$M2D" pre_deployment '{"action":"deploy","subject":"c2","passed_gates":["unit"]}' LOKI_POLICY_RECORD=1 # an approval binds to the exact inputs, so this decision carries the passed gate from the start
+(cd "$M2D" && LOKI_PROJECT_DIR="$M2D" node "$CHECK" --approve "$(field "$OUT" record.id)" --by alice >/dev/null 2>&1)
+chk "$M2D" pre_deployment '{"action":"deploy","subject":"c2","passed_gates":["unit"]}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = alice ] && ok "M2: with the gate passed, the approval lets the deploy through" || bad "M2 gate passed: rc $RC $(field "$OUT" reason)"
+M2A="$(mkfx m2allow policies.json '{"actions":{"deploy":"allow"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"
+chk "$M2A" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 1 ] && ok "M2: the same file with actions.deploy allow is denied by the gate (the bar the approval now meets)" || bad "M2 allow baseline: rc $RC"
+S1G="$(mkfx s1gates policies.json '{"actions":{"merge":"allow"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"
+chk "$S1G" pre_deployment '{"action":"merge"}'
+[ "$RC" = 0 ] && has "S1: a pre_deployment gate list does not deny merge (merge is not a deployment)" "$OUT" "pre_deployment gates do not apply to merge" || bad "S1 gates on merge: rc $RC $(field "$OUT" reason)"
+chk "$S1G" pre_deployment '{"action":"pr"}'
+[ "$RC" = 1 ] && ok "S1: the same gate list still judges pr" || bad "S1 gates on pr: rc $RC"
 
 # ---- 6. loki merge through bin/loki ----
 GHB="$T/ghbin"; mkdir -p "$GHB"
