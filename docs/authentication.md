@@ -20,7 +20,10 @@ This is unchanged by tenancy.
 ## Tenancy: organisations, roles and scoped API tokens (off by default)
 
 New in this release, off unless `LOKI_TENANCY=1` is set on the Control Plane process. With the switch off, nothing below is read and every
-request is answered exactly as before. With the switch on and no token created yet, every request is also answered as before.
+request is answered exactly as before. With the switch on and no token created yet, the routes that existed before answer as before, with
+two differences: a workspace save also writes the store, so a save that would drop an organisation's `owner/repo` entry or give one
+repository to two organisations is refused (409); and the new routes `/v1/whoami`, `/v1/org/members`, `/v1/org/tokens` and `/v1/tenancy`
+answer.
 
 The store (the Control Plane's SQLite file, `~/.loki/control/control.db` by default, `LOKI_CONTROL_DB` or `--db` to change it) holds
 organisations, teams, users, memberships with a role (owner, admin, member, viewer), projects with their repositories, and API tokens.
