@@ -5,9 +5,12 @@
 // With no probe, replay re-posts, so the poster itself must tolerate duplicates (pr.ts push-pr
 // reuses an existing PR for the branch).
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { atomicWriteJson } from "./atomic.ts";
+import { redactSecrets } from "./redact.ts";
+import type { AdapterResult } from "../integrations/adapter.ts";
 
 /** Stable across resume: same kind, run and discriminator always give the same key. */
 export function idempotencyKey(kind: string, runId: string, discriminator: string): string {
@@ -41,4 +44,129 @@ export function runOnce<T>(a: { dir: string; key: string; post: (key: string) =>
   a.afterPost?.();
   if (a.keep?.(result) !== false) atomicWriteJson(file, { key: a.key, state: "done", result }); // keep=false: a failed post stays pending so replay retries
   return result;
+}
+
+// A3: the durable outbound spool, beside runOnce (which keeps its per-run file and single attempt for the PR create).
+// One JSON file per delivery under LOKI_OUTBOX_DIR (default ~/.loki/outbox), so it outlives the run and the process.
+// An entry holds intent only: kind, target adapter, ticket ref and text. Never a header, a token or a URL built from
+// one: the adapter reads its credentials from the environment when it delivers. Text and errors are redacted before
+// they are written. Delivery is at least once, the shipper's pattern (packages/control-plane/src/shipper/ship.ts):
+// an entry is marked done only on the adapter's parsed confirmation; a retryable failure backs off 1, 2, 4 ... 60 s
+// with jitter; a final failure or MAX_ATTEMPTS marks it dead (kept for inspection). A per-entry lock file holding the
+// drainer's pid stops two processes posting the same entry; a lock whose pid is gone is taken over. Off unless
+// LOKI_OUTBOX=1: with it unset nothing is written here and callers make the one attempt they made before.
+
+export type OutboxKind = "ticket.comment" | "ticket.status" | "ticket.note_status" | "ticket.change" | "scm.pr" | "scm.status" | "paging" | "pipeline";
+export interface SpoolEntry {
+  v: 1;
+  kind: OutboxKind;
+  /** The adapter that delivers it ("jira", "linear", "servicenow", "github"). */
+  target: string;
+  key: string;
+  /** Intent only, redacted. Never a credential. */
+  payload: Record<string, string>;
+  state: "pending" | "done" | "dead";
+  attempts: number;
+  next_at: number;
+  created_at: number;
+  last_error?: string;
+  result?: Record<string, string>;
+}
+export type Deliver = (e: SpoolEntry) => Promise<AdapterResult<Record<string, string> | undefined>>;
+export const MAX_ATTEMPTS = 8;
+const KEY_OK = /^[0-9a-f]{32}$/;
+
+export const outboxOn = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_OUTBOX"] === "1";
+export function spoolDir(env: NodeJS.ProcessEnv = process.env): string {
+  const d = (env["LOKI_OUTBOX_DIR"] ?? "").trim();
+  return d !== "" ? d : join(env["HOME"] || homedir(), ".loki", "outbox");
+}
+/** Backoff 1, 2, 4 ... 60 s with up to 25% jitter: the shipper's schedule (ship.ts backoffMs). */
+export const spoolBackoffMs = (failures: number, rnd: () => number = Math.random): number =>
+  Math.min(60_000, 1000 * 2 ** Math.max(0, failures - 1)) * (1 + 0.25 * rnd());
+
+const entryFile = (dir: string, key: string): string => join(dir, `${key}.json`);
+function readEntry(file: string): SpoolEntry | null {
+  try {
+    const e = JSON.parse(readFileSync(file, "utf8")) as SpoolEntry;
+    return e && e.v === 1 && typeof e.key === "string" && KEY_OK.test(e.key) ? e : null;
+  } catch { return null; }
+}
+const clean = (p: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, redactSecrets(String(v))]));
+
+/** Record a delivery. Idempotent on key: an existing entry (any state) is kept and returned. Never throws; null when the spool cannot be written. */
+export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string> }, now = Date.now()): SpoolEntry | null {
+  if (!KEY_OK.test(e.key)) return null;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const f = entryFile(dir, e.key), had = existsSync(f) ? readEntry(f) : null;
+    if (had) return had;
+    const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now };
+    atomicWriteJson(f, rec);
+    return rec;
+  } catch { return null; }
+}
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
+}
+/** Take the entry's lock. A lock left by a process that is gone (a crash) is taken over. */
+function claim(dir: string, key: string): boolean {
+  const lock = join(dir, `${key}.lock`);
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = openSync(lock, "wx", 0o600);
+      try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
+      return true;
+    } catch {
+      let pid = NaN;
+      try { pid = Number(readFileSync(lock, "utf8").trim()); } catch { /* vanished: retry */ }
+      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid)) return false;
+      try { unlinkSync(lock); } catch { /* raced: retry once */ }
+    }
+  }
+  return false;
+}
+const release = (dir: string, key: string): void => { try { unlinkSync(join(dir, `${key}.lock`)); } catch { /* gone */ } };
+
+export interface DrainResult { done: number; retry: number; dead: number; busy: number }
+/** Deliver due pending entries. deliverFor returns null for a target that is not configured now: its entries wait.
+ *  only: restrict to these keys. deadlineMs: start no new delivery after it (a stage has a time limit). Never throws. */
+export async function drain(dir: string, deliverFor: (target: string) => Deliver | null, o: { now?: () => number; only?: string[]; deadlineMs?: number; max?: number } = {}): Promise<DrainResult> {
+  const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort(); } catch { return res; }
+  const want = o.only ? new Set(o.only) : null;
+  let tried = 0;
+  for (const n of names) {
+    const key = n.slice(0, -5);
+    if (!KEY_OK.test(key) || (want && !want.has(key))) continue;
+    if (o.deadlineMs !== undefined && now() - started >= o.deadlineMs) break;
+    if (o.max !== undefined && tried >= o.max) break;
+    const f = entryFile(dir, key), e0 = readEntry(f);
+    if (!e0 || e0.state !== "pending" || e0.next_at > now()) continue;
+    const deliver = deliverFor(e0.target);
+    if (!deliver) continue;
+    if (!claim(dir, key)) { res.busy++; continue; }
+    tried++;
+    try {
+      const e = readEntry(f); // re-read under the lock: another drainer may have finished it
+      if (!e || e.state !== "pending") continue;
+      let r: AdapterResult<Record<string, string> | undefined>;
+      try { r = await deliver(e); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
+      e.attempts++;
+      if (r.ok) { e.state = "done"; if (r.value) e.result = clean(r.value); delete e.last_error; res.done++; }
+      else {
+        e.last_error = redactSecrets(r.reason);
+        if (!r.retryable || e.attempts >= MAX_ATTEMPTS) { e.state = "dead"; res.dead++; }
+        else { e.next_at = now() + spoolBackoffMs(e.attempts); res.retry++; }
+      }
+      try { atomicWriteJson(f, e); } catch { /* the entry stays as it was: delivered again later (at least once) */ }
+    } finally { release(dir, key); }
+  }
+  return res;
+}
+/** The entries as stored (for status and tests). */
+export function listSpool(dir: string): SpoolEntry[] {
+  try { return readdirSync(dir).filter((n) => n.endsWith(".json")).sort().map((n) => readEntry(join(dir, n))).filter((e): e is SpoolEntry => e !== null); } catch { return []; }
 }
