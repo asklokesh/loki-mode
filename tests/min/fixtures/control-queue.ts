@@ -209,6 +209,20 @@ await leg("Q7 expiry: an expired lease returns the item to queued with attempts 
   eq([r.state, r.attempts], ["failed", 2], "failed at max"); ok(r.last_error.includes("expired"), r.last_error);
   eq(actions(db).filter((a) => a.kind === "queue.expire").map((a) => a.result), ["requeued", "failed"], "expire rows");
 });
+await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in between), heartbeat and release are 409 and the item is queued with attempts 1; complete by that last holder is still taken", () => {
+  for (const how of ["heartbeat", "release", "complete"] as const) {
+    const db = store(); add(db, "acme/api#1");
+    const l = Q.lease(db, { owner: "w", lease_seconds: 10 }, { now: at(0), limits: LIM }), id = l.body.item.id, late = { now: at(3600) };
+    const r = how === "heartbeat" ? Q.heartbeat(db, id, { lease_token: l.body.lease_token }, late) : how === "release" ? Q.release(db, id, { lease_token: l.body.lease_token }, late) : Q.finish(db, id, "complete", { lease_token: l.body.lease_token }, late);
+    const row = db.query("select state, attempts from queue_items").get() as { state: string; attempts: number };
+    if (how === "complete") eq([r.status, row.state], [200, "done"], how);
+    else eq([r.status, r.body.code, row.state, row.attempts], [409, "lease_lost", "queued", 1], how);
+  }
+  const db = store(); add(db, "acme/api#1"); add(db, "acme/api#2");
+  const a = Q.lease(db, { owner: "w1", lease_seconds: 10 }, { now: at(0), limits: LIM }), b = Q.lease(db, { owner: "w2", lease_seconds: 600 }, { now: at(0), limits: LIM });
+  Q.finish(db, b.body.item.id, "complete", { lease_token: b.body.lease_token }, { now: at(60) });
+  eq((db.query("select state from queue_items where id = ?").get(a.body.item.id) as { state: string }).state, "queued", "a complete sweeps the other expired leases first");
+});
 await leg("Q8 list: filters by state, kind, repo, ref and dedupe key; pages of at most 200 with an offset cursor and the total", () => {
   const db = store();
   for (let i = 1; i <= 205; i++) add(db, `acme/api#${i}`, {}, i);

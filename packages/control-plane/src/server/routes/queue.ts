@@ -167,8 +167,8 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
 }
 
 /** Returns expired leases to queued (attempts + 1), or fails them once attempts reach max_attempts. Called inside the lease transaction only. */
-function sweepExpired(sqlite: Database, now: string): void {
-  const expired = sqlite.query(`select id, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ?`).all(now) as Pick<Row, "id" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
+function sweepExpired(sqlite: Database, now: string, except: string | null = null): void {
+  const expired = sqlite.query(`select id, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ? and id is not ?`).all(now, except) as Pick<Row, "id" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
   for (const e of expired) {
     const attempts = e.attempts + 1, give = attempts >= e.max_attempts;
     sqlite.query(`update queue_items set state = ?, attempts = ?, lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, updated_at = ?,
@@ -235,6 +235,7 @@ export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unkno
   const t = o.now ?? new Date();
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
+    sweepExpired(sqlite, t.toISOString()); // review 2 item 4: an expired lease is swept first, so it cannot be renewed (409)
     const r = held(sqlite, id, b.lease_token);
     if (isResult(r)) { out = r; return; }
     const expires = new Date(t.getTime() + secs * 1000).toISOString();
@@ -253,6 +254,9 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
   const now = (o.now ?? new Date()).toISOString();
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
+    // review 2 item 4: every other expired lease is swept first. This item's own lease, expired but not yet swept, still lets its last holder
+    // complete or fail it: nobody else has held the item since (a sweep would have cleared the token), so the result is the only one there is.
+    sweepExpired(sqlite, now, id);
     const r = held(sqlite, id, b.lease_token);
     if (isResult(r)) { out = r; return; }
     sqlite.query(`update queue_items set state = ?, lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, result = ?, last_error = coalesce(?, last_error) where id = ?`)
@@ -268,6 +272,7 @@ export function release(sqlite: Database, id: string, b: { lease_token?: unknown
   const now = (o.now ?? new Date()).toISOString();
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
+    sweepExpired(sqlite, now); // review 2 item 4: an expired lease is swept first, so it cannot be handed back without its attempt (409)
     const r = held(sqlite, id, b.lease_token);
     if (isResult(r)) { out = r; return; }
     sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, leased_at = null, updated_at = ? where id = ?").run(now, id);
