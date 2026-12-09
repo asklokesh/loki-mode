@@ -273,7 +273,7 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
   const predicate = {
     runId: id(r["run_id"]), changeId, verdict: id(r["verdict"]), baseSha: typeof r["base_sha"] === "string" && HEX.test(r["base_sha"]) ? r["base_sha"] : null,
     receipt: { name: "receipt.json", digest: { sha256: sha256Hex(rbytes) }, annotations: { receiptSha256: rsha, kid } },
-    eventLog: { name: "events.jsonl", digest: { sha256: digest }, annotations: { lines: n, linesSeen: seen, boundBy } },
+    eventLog: { name: `events.jsonl#lines=1-${n}`, digest: { sha256: digest }, annotations: { lines: n, linesSeen: seen, boundBy, digestOf: "sha256 of lines 1 to N of events.jsonl, each with its newline; not the whole file, which may grow after the seal" } }, // S7: in-toto defines digest as of the resource, so the resource named is the prefix
     aiBom, checks, review, policyDecisions: decisions, approvals, unsignedChangeEvents: unsigned, redacted,
     evidence: [...present].sort(),
     controls: {
@@ -352,7 +352,7 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   if (!isRec(p["receipt"]) || !isRec(p["eventLog"]) || !isRec(p["controls"])) return T("the statement has no usable predicate");
   const pr = p["receipt"] as Rec, pe = p["eventLog"] as Rec, pb = p["aiBom"];
   // The files are fixed names beside the attestation, never paths taken from the statement.
-  if (pr["name"] !== "receipt.json" || pe["name"] !== "events.jsonl" || (pb !== null && (!isRec(pb) || pb["name"] !== ATTEST_AI_BOM))) return T("it names a file other than receipt.json, events.jsonl and ai-bom.cdx.json");
+  if (pr["name"] !== "receipt.json" || typeof pe["name"] !== "string" || !/^events\.jsonl#lines=1-\d+$/.test(pe["name"]) || (pb !== null && (!isRec(pb) || pb["name"] !== ATTEST_AI_BOM))) return T("it names a file other than receipt.json, events.jsonl and ai-bom.cdx.json");
   const dir = dirname(path), rp = join(dir, "receipt.json"), ep = join(dir, "events.jsonl"), bp = join(dir, ATTEST_AI_BOM);
   const want = (x: Rec): unknown => (isRec(x["digest"]) ? x["digest"]["sha256"] : undefined);
   const fail = (x: { missing: string } | { unreadable: string }): AttestVerdict => ("missing" in x ? T(x.missing) : U(x.unreadable));

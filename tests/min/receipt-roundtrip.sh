@@ -61,6 +61,7 @@
 #   N2 receipt_dsse.ts: import the mapping statically again; C1-12 lazy-mapping leg fails.
 #   S5 verifyAttestation: drop the absent list from the summary; the four C1-13 legs fail.
 #   S6 buildAttestation: mask returns its input unchanged; C1-14 finds the raw tokens and home path.
+#   S7 buildAttestation: name the event log events.jsonl again; C1-15 fails (and verify refuses its own bundles' name check).
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -702,5 +703,9 @@ raw="$(python3 -I -c 'import base64, json, sys; print(base64.b64decode(json.load
 v="$(c1v --pubkey "$C1/k.jwk" "$(RD leaky)/attestation.dsse.json")"
 [ "$r" = "[3, '[REDACTED:ANTHROPIC_KEY]', '[REDACTED:GITHUB_TOKEN]', 'run ~/work/secret.test.ts', 'alice@example.com']" ] && ! grep -qE 'sk-ant-api03|ghp_A1b2|/Users/bob' <<< "$raw" && case "$v" in "0 VERIFIED"*) true ;; *) false ;; esac \
     && ok "C1-14 a token-shaped change id and action and a home path in a check name are redacted (3 counted, rebuilt by verify); the approver email is kept as recorded" || bad "C1-14 redaction: $r | verify $v"
+
+# C1-15 (review S7): the event log descriptor names the prefix its digest covers, and the mapping says Loki does not retain the log.
+r="$(c1pred "$A" '[p["eventLog"]["name"], p["eventLog"]["annotations"]["lines"], "not the whole file" in p["eventLog"]["annotations"]["digestOf"], [x["doesNotShow"] for x in p["controls"]["rows"] if x["control"] == "PO.4.2"][0].endswith("keeping it is the organization" + chr(39) + "s job.")]')"
+[ "$r" = "['events.jsonl#lines=1-24', 24, True, True]" ] && ok "C1-15 eventLog is named events.jsonl#lines=1-24 (the prefix its digest covers), and PO.4.2 says Loki does not retain the log" || bad "C1-15 eventLog name: $r"
 
 finish

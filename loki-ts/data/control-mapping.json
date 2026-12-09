@@ -61,7 +61,7 @@
         "eventLog"
       ],
       "supports": "The policy decisions for this change are recorded, with the action and the policy revision, inside a signed event log.",
-      "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki.",
+      "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki. Loki does not retain the event log or protect it from deletion; keeping it is the organization's job.",
       "nistCrossReference": [
         "SP80053: SA-15, SA-15(1), SA-15(11)",
         "EO14028: 4e(iv), 4e(v), 4e(ix)"
