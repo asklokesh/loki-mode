@@ -140,6 +140,9 @@ install or start, and what the profile does about each:
 | OTEL (`config.otelEndpoint`) and object-store sync (`storage.endpoint`) | only when configured | the render refuses a host not in `airgap.allowedHosts` (exception: `profile.allow.unlistedHosts`) |
 | Slack, Teams, Jira, syslog, webhooks | only when configured through `extraEnv` | not checked by the render (env names vary); `loki doctor --airgap` names each one that is set |
 | Delegate PR, issue mode, app runner, quality-gate `npx`, dashboard venv | worker builds | not in this profile (no worker); switches as listed above: `LOKI_DELEGATE_PR=0`, `LOKI_APP_RUNNER=false`, `LOKI_DASHBOARD=false`. Issue mode (`owner/repo#N`) needs GitHub |
+| Compose: the `autonomi` image `${LOKI_IMAGE:-asklokesh/loki-mode:latest}` | `docker compose up` | pulled from Docker Hub by the `latest` tag unless `LOKI_IMAGE` names your registry image by digest |
+| Compose: the base file's `build:` section (context `../..`, `docker/Dockerfile`) | `docker compose up` when the image is not present, or `docker compose build` | builds the image, which fetches from the hosts in the next row; pull or load the mirrored image first so no build runs |
+| Compose: the `observability` profile images `otel/opentelemetry-collector-contrib:0.96.0` and `jaegertracing/all-in-one:1.54` | `docker compose --profile observability up` | pulled from Docker Hub; not used by the enterprise override. Mirror them or leave the profile off |
 | Image build (`docker/Dockerfile` fetches from NodeSource, GitHub, bun.sh, claude.ai, PyPI, npm) | build, not install or start | build the image where it can reach those, then mirror it into your registry |
 
 Inside the running Control Plane, `loki doctor --airgap` adds an "Install

@@ -450,9 +450,11 @@ running with no worker at all and no error anywhere.
 
 ## Install profiles: enterprise and air-gapped
 
-Two values files sit beside `values-production.yaml` and `values-ha.yaml`. The
-default `values.yaml` is untouched: with neither file, `helm template` renders
-the same bytes as before these profiles existed.
+Two values files sit beside `values-production.yaml` and `values-ha.yaml`.
+`values.yaml` gained new keys, all off or empty by default, and the default
+render is unchanged: with neither file, `helm template` renders the same bytes
+as before these profiles existed (also with `values-production.yaml` and
+`values-ha.yaml`).
 
 | File | For |
 | --- | --- |

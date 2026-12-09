@@ -173,7 +173,8 @@ security:
   networkPolicy:
     enabled: true
     # Only pods in this release's namespace may connect to the Control Plane.
-    # To admit an ingress controller in another namespace, add for example:
+    # A Prometheus that scrapes /metrics from another namespace needs its own
+    # entry here too, as does an ingress controller. For example:
     #   - namespaceSelector:
     #       matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
     ingressFrom:
