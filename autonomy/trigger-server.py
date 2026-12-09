@@ -1985,10 +1985,12 @@ class ControlQueue:
         """"ok", "full" (the store's open-item cap: 429), or "error" (the caller keeps the job in memory)."""
         spec = job.get("spec") or ""
         m = _CP_REPO_RE.fullmatch(spec.strip())
+        # review S3: the repository as the store compares it (lower case, no .git); a job naming none is capped per trigger server checkout
+        repo = re.sub(r"\.git$", "", m.group(1).lower()) if m else self.local_repo()
         request = {k: job[k] for k in ("spec", "job_id", "source", "pr", "unit_job") if k in job}
         status, _ = self._call("POST", "/v1/queue/items", {
             "kind": CP_QUEUE_KIND, "ref": spec.strip()[:2000] or job.get("job_id", "?"),
-            "repo": m.group(1) if m else None, "request": request, "dedupe_key": "trigger:%s" % job.get("job_id", ""),
+            "repo": repo, "request": request, "dedupe_key": "trigger:%s" % job.get("job_id", ""),
         })
         if status in (200, 201):
             return "ok"
@@ -2002,6 +2004,11 @@ class ControlQueue:
                 return "ok"
         logging.warning("Control Plane work queue refused a job (HTTP %s); keeping it in memory", status or "no answer")
         return "error"
+
+    @staticmethod
+    def local_repo():
+        """checkout.local/<sha256 of host and the server's real working directory>, as `loki queue` names a checkout with no GitHub origin."""
+        return "checkout.local/" + hashlib.sha256(("%s:%s" % (socket.gethostname(), os.path.realpath(os.getcwd()))).encode("utf-8")).hexdigest()[:24]
 
     def lease(self, owner):
         status, body = self._call("POST", "/v1/queue/lease", {"owner": owner[:200], "kinds": [CP_QUEUE_KIND], "lease_seconds": self.lease_seconds})

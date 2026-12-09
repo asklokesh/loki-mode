@@ -69,6 +69,10 @@ function secretKey(v: unknown, depth = 0): string | null {
 }
 
 /** The issue forms a start item may hold: owner/repo#N or #N (N from 1). The owner starts with a letter or digit; no part is "." or "..". */
+/** review S3: a repository name as the queue compares it: lower case, no .git suffix. */
+export const normRepo = (r: string): string => r.toLowerCase().replace(/\.git$/, "");
+const canonicalStartRef = (ref: string): string => { const m = /^([^#]+)#(.+)$/.exec(ref); return m ? `${normRepo(m[1]!)}#${m[2]}` : ref; };
+
 export function startRefOk(ref: string): boolean {
   const m = /^(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})\/([A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}))?#([1-9][0-9]{0,9})$/.exec(ref);
   return !!m && m[2] !== "." && m[2] !== "..";
@@ -90,7 +94,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   const lim = o.limits ?? queueLimits();
   if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind)) return bad(`kind must be one of ${KINDS.join(", ")}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
-  const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? b.repo.toLowerCase() : undefined;
+  const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (repo === undefined) return bad("repo must be owner/repo or null");
   const request = b.request === undefined ? {} : b.request;
   if (request === null || typeof request !== "object" || Array.isArray(request)) return bad("request must be a JSON object");
@@ -104,7 +108,9 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (Number.isNaN(priority)) return bad("priority must be an integer from -100 to 100");
   const maxAttempts = b.max_attempts === undefined ? 3 : Number.isInteger(b.max_attempts) && (b.max_attempts as number) >= 1 && (b.max_attempts as number) <= 10 ? (b.max_attempts as number) : NaN;
   if (Number.isNaN(maxAttempts)) return bad("max_attempts must be an integer from 1 to 10");
-  const ref = b.ref.trim(), kind = b.kind, now = (o.now ?? new Date()).toISOString();
+  const kind = b.kind, now = (o.now ?? new Date()).toISOString();
+  // review S3: one issue is one item however its repository was spelled (case, a .git suffix): owner/repo#N is stored as the normalized repository.
+  const ref = kind === "start" ? canonicalStartRef(b.ref.trim()) : b.ref.trim();
   // review M2: what reaches a command line. kind start: the worker runs `loki start <ref>`, so the ref is an issue (owner/repo#N or #N, the forms
   // `loki queue add` accepts), never a flag, a path or free text. kind trigger.job: the trigger server runs request.spec through its own
   // valid_spec and handle_job_event (one argv element); it is refused here too when it could not pass there (dash-leading, control characters).
@@ -112,7 +118,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   // review S2: an owner/repo#N item belongs to that repository; a bare #N item to one checkout with no GitHub origin (checkout.local/<hash>, set by
   // `loki queue`), so a bare issue number is never shared between checkouts.
   if (kind === "start") {
-    const named = /^([^#]+)#/.exec(ref)?.[1]?.toLowerCase().replace(/\.git$/, "") ?? null;
+    const named = /^([^#]+)#/.exec(ref)?.[1] ?? null;
     if (named ? repo !== named : !(repo ?? "").startsWith("checkout.local/")) return bad(named ? `a start item for ${named} must have repo ${named}` : "a bare #N start item needs the repo of its checkout (checkout.local/<id>)", "bad_repo");
   }
   if (kind === "trigger.job") {
@@ -173,7 +179,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
   const kinds = b.kinds === undefined ? [...KINDS] : Array.isArray(b.kinds) && b.kinds.length > 0 && b.kinds.every((k) => (KINDS as readonly string[]).includes(k as string)) ? (b.kinds as string[]) : null;
   if (!kinds) return bad(`kinds must be a non-empty list of ${KINDS.join(", ")}`);
   const hasRepo = Object.prototype.hasOwnProperty.call(b, "repo");
-  const repo = !hasRepo || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? b.repo.toLowerCase() : undefined;
+  const repo = !hasRepo || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (repo === undefined) return bad("repo must be owner/repo or null");
   const secs = b.lease_seconds === undefined ? 300 : Number.isInteger(b.lease_seconds) && (b.lease_seconds as number) >= 1 && (b.lease_seconds as number) <= 3600 ? (b.lease_seconds as number) : NaN;
   if (Number.isNaN(secs)) return bad("lease_seconds must be an integer from 1 to 3600");
@@ -273,7 +279,7 @@ export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const where: string[] = [], args: (string | number)[] = [];
   if (states.length) { where.push(`state in (${states.map(() => "?").join(", ")})`); args.push(...states); }
   if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
-  if (q.repo) { where.push("repo = ?"); args.push(q.repo.toLowerCase()); }
+  if (q.repo) { where.push("repo = ?"); args.push(normRepo(q.repo)); }
   if (q.ref) { where.push("ref = ?"); args.push(q.ref); }
   if (q.dedupe_key) { where.push("dedupe_key = ?"); args.push(q.dedupe_key); }
   const w = where.length ? `where ${where.join(" and ")}` : "";

@@ -128,6 +128,16 @@ await leg("Q11 review M2: a start item's ref is an issue (owner/repo#N or #N); f
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "x", request: {} }).body.code, "bad_spec", "no spec");
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it" } }).status, 201, "trigger brief");
 });
+await leg("Q12 review S3: a repository spelled in another case or with .git is the same repository: one item, one cap, one lease filter", () => {
+  const db = store(), lim = { ...LIM, maxActivePerRepo: 1 };
+  const a = Q.enqueue(db, { kind: "start", ref: "ACME/Api.git#3", repo: "Acme/API.git" }, { limits: lim });
+  eq([a.body.item.ref, a.body.item.repo], ["acme/api#3", "acme/api"], "normalized");
+  eq(Q.enqueue(db, { kind: "start", ref: "acme/api#3", repo: "acme/api" }, { limits: lim }).body.deduped, true, "same issue");
+  Q.enqueue(db, { kind: "start", ref: "acme/api#4", repo: "ACME/api" }, { limits: lim });
+  eq(Q.lease(db, { owner: "w", repo: "ACME/Api.git" }, { limits: lim }).body.item.ref, "acme/api#3", "filter");
+  eq(Q.lease(db, { owner: "w", repo: "acme/api" }, { limits: lim }).body.reason, "limit_repo", "one cap");
+  eq(Q.listItems(db, { repo: "Acme/Api.git" }).body.total, 2, "list filter");
+});
 await leg("Q4 lease takes the highest priority, then the oldest; returns a token once; the item is leased with an expiry; one queue.lease row", () => {
   const db = store();
   const a = add(db, "acme/api#1", {}, 0), b = add(db, "acme/api#2", {}, 1), c = add(db, "acme/web#3", { priority: 5 }, 2);

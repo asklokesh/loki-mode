@@ -599,7 +599,7 @@ function foreignRepo(ref: string, repo: string | null): string | null {
 /** A normalized ref qualified with the checkout's repository (#12 in acme/api is acme/api#12), and the repository it belongs to. */
 function qualify(ref: string, repo: string | null): { ref: string; repo: string | null } {
   const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/.exec(ref);
-  if (m) return { ref, repo: m[1]!.toLowerCase() };
+  if (m) { const r = m[1]!.toLowerCase().replace(/\.git$/, ""); return { ref: `${r}#${m[2]}`, repo: r }; } // review S3: as the store spells it
   const n = ref.replace(/^#/, "");
   return repo && !isLocalRepo(repo) ? { ref: `${repo}#${n}`, repo } : { ref: `#${n}`, repo };
 }

@@ -475,6 +475,18 @@ PY
 )"
 [ "$m3c" = "ok error" ] && ok "B1 review M3c: a lost answer is checked by key: stored means not kept in memory; not stored means kept in memory" || bad "B1 review M3c: $m3c"
 
+# B1 review S3: the trigger server sends the repository normalized, and a job naming none under its own checkout key (capped per checkout).
+s3="$(python3 -I - "$SRV" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ts", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+sent = []
+q = m.ControlQueue("http://127.0.0.1:9"); q._call = lambda method, path, body=None: (sent.append(body), (201, {}))[1]
+q.enqueue({"spec": "ACME/Calc.git#4", "job_id": "a"}); q.enqueue({"spec": "fix the login page", "job_id": "b"})
+print(sent[0]["repo"], sent[1]["repo"].startswith("checkout.local/") and len(sent[1]["repo"]) == 39)
+PY
+)"
+[ "$s3" = "acme/calc True" ] && ok "B1 review S3: the trigger server normalizes the repository and keys a job naming none by its checkout" || bad "B1 review S3: $s3"
+
 # B1 queue consumer: LOKI_QUEUE_BACKEND=control hands over to `loki queue work` only with LOKI_QUEUE=control; without it, the old error.
 : > "$T/calls.log"
 co="$(env -u LOKI_QUEUE LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" 2>&1)"; co_rc=$?
