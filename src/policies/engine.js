@@ -146,6 +146,33 @@ function readUsedSignatures() {
   return out;
 }
 
+/**
+ * The checkout whose .loki holds the policy for `dir` (review A2 item 3): the main worktree. Loki writes
+ * .loki/.gitignore with `*`, so the policies file is untracked and absent in a linked worktree; reading there
+ * found no policy and allowed everything. The main worktree is the directory above the common git dir
+ * (`git rev-parse --path-format=absolute --git-common-dir`, git 2.31+; older git: --git-dir plus its commondir
+ * file, resolved here). A subdirectory resolves to its checkout's top. Not in git, a bare common dir or a
+ * submodule: the worktree top, else dir itself (as before).
+ */
+function policyRoot(dir) {
+  const d = path.resolve(dir || process.cwd());
+  const git = function (args) {
+    try { const r = childProcess.spawnSync('git', ['-C', d].concat(args), { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, '') : null; } catch (_) { return null; }
+  };
+  let common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!common || common.indexOf('\n') !== -1 || !path.isAbsolute(common)) { // an older git echoes the unknown flag on a line of its own
+    const gd = git(['rev-parse', '--git-dir']);
+    if (!gd || gd.indexOf('\n') !== -1) return d;
+    const gdir = path.resolve(d, gd);
+    let rel = null;
+    try { rel = fs.readFileSync(path.join(gdir, 'commondir'), 'utf8').trim(); } catch (_) { rel = null; }
+    common = rel ? path.resolve(gdir, rel) : gdir;
+  }
+  if (path.basename(common) === '.git') return path.dirname(common);
+  const top = git(['rev-parse', '--show-toplevel']);
+  return top && top.indexOf('\n') === -1 && path.isAbsolute(top) ? top : d;
+}
+
 /** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
 const SESSION_MARKER = 'LOKI_E10_STAGE';
 
@@ -294,18 +321,131 @@ function withLock(lockFile, fn) {
 }
 
 // -------------------------------------------------------------------
-// Minimal YAML parser for policy files
+// Policy YAML: a strict subset (review A2 item 1)
 // -------------------------------------------------------------------
 
 /**
- * Parse a subset of YAML sufficient for the policy format.
- * Handles: scalars, arrays (both inline and - item), nested objects via indentation.
- * Does NOT handle: multi-line strings, anchors/aliases, complex types.
+ * Parse the YAML subset a policy file may use, and refuse everything else with
+ * the line number and the reason, so a form the reader does not understand is a
+ * load error (fail-closed) and never silently ends the parse early.
+ * Supported: block maps (`key: value`, quoted keys), block lists (`- item`,
+ * `- key: value` items holding a map, a lone `-` above an indented map, a list at
+ * its key's own indent), one-line scalars (plain, "double" or 'single' quoted,
+ * true/false/null/~, numbers), one-line flow lists of scalars (`[a, b]`), full-line
+ * and trailing ` #` comments, one leading `---`.
+ * Refused: an unexpected deeper line (a multi-line plain scalar, a continuation),
+ * a block scalar (| or >), a flow map ({...}), a nested flow list, an anchor (&),
+ * alias (*), merge key (<<) or tag (!), a key with no value, a line that is not
+ * `key: value` or a list item where one is expected, a tab in indentation, a
+ * duplicate key, a second document (--- or ... after content), an unclosed quote.
+ * JSON (policies.json) is read by JSON.parse and is always accepted.
  */
 function parseSimpleYaml(text) {
-  if (!text || typeof text !== 'string') return null;
-  const lines = text.split('\n');
-  return _parseBlock(lines, 0, 0).value;
+  if (typeof text !== 'string') return null;
+  const lines = text.replace(/^﻿/, '').split('\n').map(function (l) { return l.replace(/\r$/, ''); });
+  let i = 0, seenDoc = false;
+  for (; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t || t.startsWith('#')) continue;
+    if (t === '---' && !seenDoc) { seenDoc = true; continue; }
+    break;
+  }
+  for (let k = i; k < lines.length; k++) {
+    const ln = lines[k];
+    const lead = /^[ \t]*/.exec(ln)[0];
+    if (lead.indexOf('\t') !== -1 && ln.trim() && !ln.trim().startsWith('#')) yamlFail(k, 'a tab in the indentation (indent with spaces)');
+    if (/^(---|\.\.\.)(\s|$)/.test(ln)) yamlFail(k, 'a second YAML document or a document end marker');
+  }
+  if (i >= lines.length) return {};
+  const first = _indentOf(lines[i]);
+  if (first !== 0) yamlFail(i, 'the first key is indented');
+  const out = _parseBlock(lines, i, 0);
+  const rest = _nextContent(lines, out.endIdx);
+  if (rest < lines.length) yamlFail(rest, 'a line indented less than its block or outside any key');
+  return out.value;
+}
+
+function yamlFail(idx, why) { throw new Error('line ' + (idx + 1) + ': ' + why + ' is not supported (supported YAML: block maps and lists, one-line scalars, one-line [a, b] lists, comments; JSON is always accepted)'); }
+
+function _indentOf(line) { return line.length - line.replace(/^ +/, '').length; }
+
+/** Index of the next line that is not blank and not a full-line comment. */
+function _nextContent(lines, from) {
+  let j = from;
+  while (j < lines.length && (!lines[j].trim() || lines[j].trim().startsWith('#'))) j++;
+  return j;
+}
+
+/** Split `key: rest` (a quoted key may hold a colon); null when the line is not a key. */
+function _splitKey(trimmed, idx) {
+  let key, after;
+  if (trimmed[0] === '"' || trimmed[0] === "'") {
+    const q = trimmed[0], end = trimmed.indexOf(q, 1);
+    if (end === -1) yamlFail(idx, 'an unclosed quoted key');
+    key = trimmed.slice(1, end); after = trimmed.slice(end + 1);
+    if (!/^\s*:(\s|$)/.test(after)) return null;
+    after = after.replace(/^\s*:/, '');
+  } else {
+    const m = /:(\s|$)/.exec(trimmed);
+    if (!m) return null;
+    key = trimmed.slice(0, m.index).trim(); after = trimmed.slice(m.index + 1);
+    if (key === '<<') yamlFail(idx, 'a merge key (<<)');
+    if (/^[&*!?|>{[\-]/.test(key) || key === '') yamlFail(idx, 'this key form');
+  }
+  return { key: key, rest: after.trim() };
+}
+
+/**
+ * One value written on its line: '' when the value is empty (only a comment),
+ * else { v } for a scalar or a one-line flow list. Refuses the forms the reader does not parse.
+ */
+function _lineValue(raw, idx) {
+  const s = raw.trim();
+  if (s === '' || s.startsWith('#')) return '';
+  const c = s[0];
+  if (c === '|' || c === '>') yamlFail(idx, 'a block scalar (| or >)');
+  if (c === '&') yamlFail(idx, 'an anchor (&)');
+  if (c === '*') yamlFail(idx, 'an alias (*)');
+  if (c === '!') yamlFail(idx, 'a tag (!)');
+  if (c === '{') yamlFail(idx, 'a flow map ({...}); write the map as indented key: value lines');
+  if (c === '@' || c === '`') yamlFail(idx, 'a value starting with ' + c);
+  if (c === '"' || c === "'") {
+    const q = _quoted(s, idx);
+    if (!/^(\s+#.*)?$/.test(q.rest)) yamlFail(idx, 'text after a quoted value');
+    return { v: q.v };
+  }
+  if (c === '[') {
+    const body = _stripComment(s);
+    if (!body.endsWith(']')) yamlFail(idx, 'a flow list that does not close on its line');
+    const inner = body.slice(1, -1).trim();
+    if (inner === '') return { v: [] };
+    if (/[[\]{}]/.test(inner)) yamlFail(idx, 'a flow map or a nested list inside a flow list');
+    return { v: inner.split(',').map(function (part) {
+      const p = part.trim();
+      if (p === '') yamlFail(idx, 'an empty item in a flow list');
+      if (/^[&*!|>@`]/.test(p)) yamlFail(idx, 'this flow list item');
+      if (p[0] === '"' || p[0] === "'") { const q = _quoted(p, idx); if (q.rest.trim()) yamlFail(idx, 'a comma inside a quoted flow list item'); return q.v; }
+      return _parseScalar(p);
+    }) };
+  }
+  return { v: _parseScalar(_stripComment(s)) };
+}
+
+/** A quoted scalar at the start of s: { v, rest }. Double quotes take \" and \\ escapes. */
+function _quoted(s, idx) {
+  const q = s[0];
+  let v = '', j = 1;
+  for (; j < s.length; j++) {
+    const ch = s[j];
+    if (q === "'" && ch === "'" && s[j + 1] === "'") { v += "'"; j++; continue; }
+    if (q === '"' && ch === '\\' && j + 1 < s.length) {
+      const nx = s[j + 1];
+      v += nx === 'n' ? '\n' : nx === 't' ? '\t' : nx; j++; continue;
+    }
+    if (ch === q) return { v: v, rest: s.slice(j + 1) };
+    v += ch;
+  }
+  yamlFail(idx, 'an unclosed quote (a quoted value must end on its line)');
 }
 
 /** A git conflict marker at the start of a line: a file mid-merge is refused, never half-read. */
@@ -313,192 +453,96 @@ const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
 
 /** An unquoted scalar loses a trailing " #" comment; a value that is only a comment is empty. */
 function _stripComment(v) {
-  if (v.startsWith('"') || v.startsWith("'")) return v;
   if (v.startsWith('#')) return '';
   const m = /\s#/.exec(v);
   return m ? v.slice(0, m.index).trimEnd() : v;
 }
 
+function _setKey(obj, key, value, idx) {
+  if (Object.prototype.hasOwnProperty.call(obj, key)) yamlFail(idx, 'a duplicate key "' + key + '"');
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') yamlFail(idx, 'the key "' + key + '"');
+  obj[key] = value;
+}
+
+/** A block map whose keys sit at exactly baseIndent. */
 function _parseBlock(lines, startIdx, baseIndent) {
   const result = {};
   let i = startIdx;
-
   while (i < lines.length) {
     const line = lines[i];
-    const trimmed = line.trimStart();
-
-    // skip empty lines and comments
-    if (!trimmed || trimmed.startsWith('#')) {
-      i++;
-      continue;
-    }
-
-    const indent = line.length - trimmed.length;
-    if (indent < baseIndent) break; // dedent - return to parent
-    if (indent > baseIndent && i > startIdx) break; // deeper than expected
-
-    // key: value
-    const colonIdx = trimmed.indexOf(':');
-    if (colonIdx === -1) {
-      i++;
-      continue;
-    }
-
-    const key = trimmed.substring(0, colonIdx).trim();
-    const rawValue = _stripComment(trimmed.substring(colonIdx + 1).trim());
-
-    if (rawValue === '' || rawValue === '|' || rawValue === '>') {
-      // Could be nested object or array
-      // Peek at next non-empty line to determine
-      let nextIdx = i + 1;
-      while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++;
-
-      if (nextIdx < lines.length) {
-        const nextTrimmed = lines[nextIdx].trimStart();
-        const nextIndent = lines[nextIdx].length - nextTrimmed.length;
-
-        if (nextIndent >= indent && (nextTrimmed.startsWith('- ') || nextTrimmed === '-')) { // a list may sit at the key's own indent
-          // Array of items
-          const arr = _parseArray(lines, nextIdx, nextIndent);
-          result[key] = arr.value;
-          i = arr.endIdx;
-          continue;
-        } else if (nextIndent > indent) {
-          // Nested object
-          const nested = _parseBlock(lines, nextIdx, nextIndent);
-          result[key] = nested.value;
-          i = nested.endIdx;
-          continue;
-        }
-      }
-      result[key] = rawValue || null;
-      i++;
-    } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
-      // Inline array: [a, b, c]
-      const inner = rawValue.substring(1, rawValue.length - 1);
-      result[key] = inner.split(',').map(function (s) {
-        const v = s.trim();
-        // Strip quotes
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-          return v.substring(1, v.length - 1);
-        }
-        // Number?
-        const n = Number(v);
-        if (!isNaN(n) && v !== '') return n;
-        return v;
-      });
-      i++;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
+    const indent = _indentOf(line);
+    if (indent < baseIndent) break; // dedent: back to the parent
+    if (indent > baseIndent) yamlFail(i, 'a line indented deeper than its block (a multi-line value or a continuation line)');
+    if (trimmed === '-' || trimmed.startsWith('- ')) yamlFail(i, 'a list item where a "key: value" line is expected');
+    if (/^[{[]/.test(trimmed)) yamlFail(i, 'a flow map or list where a "key: value" line is expected');
+    const kv = _splitKey(trimmed, i);
+    if (!kv) yamlFail(i, 'a line that is not "key: value"');
+    const val = _lineValue(kv.rest, i);
+    if (val !== '') { _setKey(result, kv.key, val.v, i); i++; continue; }
+    const n = _nextContent(lines, i + 1);
+    const nIndent = n < lines.length ? _indentOf(lines[n]) : -1;
+    const nTrim = n < lines.length ? lines[n].trim() : '';
+    const isItem = nTrim === '-' || nTrim.startsWith('- ');
+    if (n < lines.length && isItem && nIndent >= indent) { // a list may sit at the key's own indent
+      const arr = _parseArray(lines, n, nIndent);
+      _setKey(result, kv.key, arr.value, i);
+      i = arr.endIdx;
+    } else if (n < lines.length && nIndent > indent) {
+      const nested = _parseBlock(lines, n, nIndent);
+      _setKey(result, kv.key, nested.value, i);
+      i = nested.endIdx;
     } else {
-      // Scalar value
-      result[key] = _parseScalar(rawValue);
-      i++;
+      yamlFail(i, 'a key with no value ("' + kv.key + ':" with nothing under it; write null or [] if that is meant)');
     }
   }
-
   return { value: result, endIdx: i };
 }
 
+/** A block list whose dashes sit at exactly baseIndent. An item holding a map is parsed as a block at the item's text column. */
 function _parseArray(lines, startIdx, baseIndent) {
   const result = [];
   let i = startIdx;
-
   while (i < lines.length) {
     const line = lines[i];
-    const trimmed = line.trimStart();
-
-    if (!trimmed || trimmed.startsWith('#')) {
-      i++;
-      continue;
-    }
-
-    const indent = line.length - trimmed.length;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
+    const indent = _indentOf(line);
     if (indent < baseIndent) break;
-
-    if (trimmed === '-') { // a lone "-": the item is the indented block below it
-      let j = i + 1;
-      while (j < lines.length && (!lines[j].trim() || lines[j].trimStart().startsWith('#'))) j++;
-      const ji = j < lines.length ? lines[j].length - lines[j].trimStart().length : -1;
-      if (ji > indent) {
-        const nested = _parseBlock(lines, j, ji);
-        result.push(nested.value);
-        i = nested.endIdx;
-      } else {
-        result.push(null);
-        i++;
-      }
+    if (indent > baseIndent) yamlFail(i, 'a line indented deeper than its list item');
+    if (!(trimmed === '-' || trimmed.startsWith('- '))) break; // a key at the list's indent: the parent map goes on
+    if (trimmed === '-') { // a lone "-": the item is the indented map below it
+      const j = _nextContent(lines, i + 1);
+      const ji = j < lines.length ? _indentOf(lines[j]) : -1;
+      if (ji <= indent) yamlFail(i, 'an empty list item');
+      const t = lines[j].trim();
+      if (t === '-' || t.startsWith('- ')) yamlFail(j, 'a list nested directly in a list');
+      const nested = _parseBlock(lines, j, ji);
+      result.push(nested.value);
+      i = nested.endIdx;
       continue;
     }
-    if (!trimmed.startsWith('- ')) {
-      break;
-    }
-
-    const itemContent = _stripComment(trimmed.substring(2).trim());
-    const colonIdx = itemContent.indexOf(':');
-
-    if (colonIdx === -1) {
-      // Simple scalar array item
-      result.push(_parseScalar(itemContent));
+    const content = trimmed.slice(1).replace(/^ +/, '');
+    const col = indent + (trimmed.length - content.length);
+    if (content.startsWith('- ') || content === '-') yamlFail(i, 'a list nested directly in a list');
+    if (/^[{[&*!|>@`]/.test(content)) { const fv = _lineValue(content, i); result.push(fv.v); i++; continue; } // refuses all but a one-line [a, b]
+    const kv = (content[0] === '"' || content[0] === "'") ? (/^(["'])[^]*?\1\s*:(\s|$)/.test(content) ? _splitKey(content, i) : null) : _splitKey(content, i);
+    if (!kv) {
+      const v = _lineValue(content, i);
+      if (v === '') yamlFail(i, 'an empty list item');
+      result.push(v.v);
       i++;
-    } else {
-      // Object array item -- first key:value is on the "- " line
-      const firstKey = itemContent.substring(0, colonIdx).trim();
-      const firstVal = _stripComment(itemContent.substring(colonIdx + 1).trim());
-      const obj = {};
-      if (firstVal.startsWith('[') && firstVal.endsWith(']')) {
-        const inner = firstVal.substring(1, firstVal.length - 1);
-        obj[firstKey] = inner.split(',').map(function (s) {
-          const v = s.trim();
-          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-            return v.substring(1, v.length - 1);
-          }
-          const n = Number(v);
-          if (!isNaN(n) && v !== '') return n;
-          return v;
-        });
-      } else {
-        obj[firstKey] = _parseScalar(firstVal);
-      }
-      i++;
-
-      // Continuation lines for this object item (indented beyond the "- ")
-      const itemIndent = indent + 2;
-      while (i < lines.length) {
-        const subLine = lines[i];
-        const subTrimmed = subLine.trimStart();
-        if (!subTrimmed || subTrimmed.startsWith('#')) {
-          i++;
-          continue;
-        }
-        const subIndent = subLine.length - subTrimmed.length;
-        if (subIndent < itemIndent) break;
-
-        const subColonIdx = subTrimmed.indexOf(':');
-        if (subColonIdx === -1) {
-          i++;
-          continue;
-        }
-        const subKey = subTrimmed.substring(0, subColonIdx).trim();
-        const subVal = _stripComment(subTrimmed.substring(subColonIdx + 1).trim());
-        if (subVal.startsWith('[') && subVal.endsWith(']')) {
-          const inner2 = subVal.substring(1, subVal.length - 1);
-          obj[subKey] = inner2.split(',').map(function (s) {
-            const v = s.trim();
-            if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-              return v.substring(1, v.length - 1);
-            }
-            const n = Number(v);
-            if (!isNaN(n) && v !== '') return n;
-            return v;
-          });
-        } else {
-          obj[subKey] = _parseScalar(subVal);
-        }
-        i++;
-      }
-      result.push(obj);
+      continue;
     }
+    // "- key: value": the item is a map whose keys sit at col; parse it as a block with the dash blanked
+    const saved = lines[i];
+    lines[i] = ' '.repeat(col) + content;
+    const nested = _parseBlock(lines, i, col);
+    lines[i] = saved;
+    result.push(nested.value);
+    i = nested.endIdx;
   }
-
   return { value: result, endIdx: i };
 }
 
@@ -520,10 +564,40 @@ function readPolicyFile(file) {
   const bytes = fs.readFileSync(file);
   const content = bytes.toString('utf8');
   if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
-  const parsed = file.endsWith('.json') ? JSON.parse(content) : parseSimpleYaml(content);
+  let parsed;
+  if (file.endsWith('.json')) { parsed = JSON.parse(content); jsonDuplicateKey(content); } else {
+    try { parsed = parseSimpleYaml(content); } catch (e) { throw new Error(file + ': ' + e.message); }
+  }
   normalizePolicies(parsed);
   return { parsed: parsed, revision: sha256(bytes) };
 }
+
+/** Throws on the first object key repeated in one JSON object (JSON.parse would keep the last one silently). */
+function jsonDuplicateKey(text) {
+  const stack = [];
+  let i = 0, expectKey = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1, str = '';
+      for (; j < text.length && text[j] !== '"'; j++) { if (text[j] === '\\') { str += text[j] + text[j + 1]; j++; } else str += text[j]; }
+      const top = stack[stack.length - 1];
+      if (top && top.obj && expectKey) {
+        if (top.keys.has(str)) throw new Error('duplicate key "' + JSON.parse('"' + str + '"') + '" in one JSON object (a duplicate key is refused, not silently replaced)');
+        top.keys.add(str); expectKey = false;
+      }
+      i = j + 1; continue;
+    }
+    if (c === '{') { stack.push({ obj: true, keys: new Set() }); expectKey = true; }
+    else if (c === '[') { stack.push({ obj: false }); }
+    else if (c === '}' || c === ']') { stack.pop(); }
+    else if (c === ',') { const top = stack[stack.length - 1]; expectKey = !!(top && top.obj); }
+    i++;
+  }
+}
+
+/** Top-level keys of a policies file: what engine.js, types.js and claude_permissions.js read, and the documented legacy sections. */
+const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions', 'budgets'];
 
 /**
  * Lower-case (and trim) what names an action or a result, so "Merge" and
@@ -559,6 +633,12 @@ function structuralErrors(parsed) {
   const errors = [];
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ['the policy file is not a map'];
   const p = parsed.policies || parsed;
+  const allowed = 'allowed: ' + TOP_LEVEL_KEYS.join(', ') + ', or all of them under one policies key';
+  if (parsed.policies !== undefined) {
+    if (!parsed.policies || typeof parsed.policies !== 'object' || Array.isArray(parsed.policies)) return ['policies must be a map'];
+    Object.keys(parsed).forEach(function (k) { if (k !== 'policies') errors.push('unknown top-level key "' + k + '" beside policies (' + allowed + ')'); });
+  }
+  Object.keys(p).forEach(function (k) { if (TOP_LEVEL_KEYS.indexOf(k) === -1) errors.push('unknown top-level key "' + k + '" (' + allowed + ')'); });
   if (p.rules !== undefined) {
     if (!Array.isArray(p.rules)) errors.push('rules must be a list');
     else p.rules.forEach(function (r, i) { const v = validateRule(r); if (!v.valid) errors.push('rules[' + i + ']: ' + v.errors.join(', ')); });
@@ -633,7 +713,8 @@ class PolicyEngine {
    * @param {boolean} [options.watch=false] - Watch policy file for changes
    */
   constructor(projectDir, options) {
-    this._projectDir = projectDir || process.cwd();
+    this._workDir = path.resolve(projectDir || process.cwd()); // where the command runs (its origin; a linked worktree's runs)
+    this._projectDir = policyRoot(this._workDir); // the main checkout: its policies file, approvals and decision log govern every worktree
     this._options = options || {};
     this._policies = null;       // parsed policy object (cached)
     this._policyPath = null;     // resolved path to policy file
@@ -1036,6 +1117,11 @@ class PolicyEngine {
       if (bud && (!ruled.block || RANK[RESULT_OF[bud.decision]] > RANK[RESULT_OF[ruled.block.decision]])) { ruled.block = bud; ruled.rule = meta.budgetRule; ruled.scope = meta.budgetScope; ruled.allowRule = null; }
     }
     const rank = function (r) { return r ? RANK[RESULT_OF[r.decision]] : -1; };
+    // review A2 item 4: every matching require_approval rule and the action gate is a requirement of its own, each answered by its own source
+    const reqs = [];
+    if (gate && gate.decision === Decision.REQUIRE_APPROVAL) reqs.push({ rule: override !== undefined ? 'actions.' + action : 'autonomy', source: 'local' });
+    ruled.matches.forEach(function (m) { if (m.res === 'require_approval' && !reqs.some(function (q) { return q.rule === m.name; })) reqs.push({ rule: m.name, source: m.source }); });
+    meta.requirements = reqs;
     if (gate && rank(gate) >= rank(ruled.block)) {
       const badLevel = !namedOnly && policies.autonomy !== undefined && !allowedActions(policies.autonomy);
       meta.rule = !badLevel && override !== undefined ? 'actions.' + action : 'autonomy';
@@ -1060,11 +1146,11 @@ class PolicyEngine {
     if (!g) return [];
     const out = [];
     (Array.isArray(g.rules) ? g.rules : []).forEach(function (r, i) {
-      if (r && typeof r === 'object' && r.result !== 'allow') out.push(Object.assign({}, r, { name: 'global:' + (typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']') }));
+      if (r && typeof r === 'object' && r.result !== 'allow') out.push(Object.assign({}, r, { name: 'global:' + (typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']'), _inherited: true }));
     });
     const acts = g.actions && typeof g.actions === 'object' && !Array.isArray(g.actions) ? g.actions : {};
     Object.keys(acts).forEach(function (a) {
-      if (acts[a] === 'deny' || acts[a] === 'require_approval') out.push({ name: 'global:actions.' + a, action: a, result: acts[a] });
+      if (acts[a] === 'deny' || acts[a] === 'require_approval') out.push({ name: 'global:actions.' + a, action: a, result: acts[a], _inherited: true });
     });
     return out;
   }
@@ -1077,6 +1163,9 @@ class PolicyEngine {
    */
   _evaluateRules(rules, context, scope) {
     let best = null;
+    const matches = [];
+    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : {};
+    const gScope = g.scope && typeof g.scope === 'object' && !Array.isArray(g.scope) ? g.scope : {};
     rules.forEach(function (r, i) {
       if (!r || typeof r !== 'object' || r.action !== context.action) return;
       let spec = 0;
@@ -1090,7 +1179,10 @@ class PolicyEngine {
           unresolved.push(key); spec++; continue;
         }
         const pats = Array.isArray(r[key]) ? r[key] : [r[key]];
-        if (!pats.some(function (p) { return scopeValueMatches(p, scope[key]); })) return;
+        // a project file's scope block cannot move an inherited global rule out of scope: the global file's own value still counts
+        const vals = [scope[key]];
+        if (restrictive && r._inherited && typeof gScope[key] === 'string' && gScope[key].trim()) vals.push(gScope[key]);
+        if (!pats.some(function (p) { return vals.some(function (v) { return scopeValueMatches(p, v); }); })) return;
         spec++;
       }
       if (r.max_usd !== undefined || r.max_tokens !== undefined) {
@@ -1100,15 +1192,16 @@ class PolicyEngine {
       }
       const known = r.result === 'allow' || r.result === 'deny' || r.result === 'require_approval';
       const res = known ? r.result : 'deny';
+      matches.push({ name: typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']', res: res, source: r.approval_source === 'github_review' ? 'github_review' : 'local' });
       if (!best || RANK[res] > RANK[best.res] || (RANK[res] === RANK[best.res] && spec > best.spec)) {
         best = { r: r, res: res, spec: spec, known: known, unresolved: unresolved, name: typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']' };
       }
     });
-    if (!best) return { block: null, rule: null, scope: null, allowRule: null };
+    if (!best) return { block: null, rule: null, scope: null, allowRule: null, matches: matches };
     const matched = {};
     SCOPE_KEYS.forEach(function (k) { if (best.r[k] !== undefined) matched[k] = best.r[k]; });
     const scopeOut = Object.keys(matched).length ? matched : null;
-    if (best.res === 'allow') return { block: null, rule: best.name, scope: scopeOut, allowRule: best.r };
+    if (best.res === 'allow') return { block: null, rule: best.name, scope: scopeOut, allowRule: best.r, matches: matches };
     const approvalSource = best.res === 'require_approval' && best.r.approval_source === 'github_review' ? 'github_review' : 'local';
     const reason = (!best.known ? 'rule ' + best.name + ' has an unknown result (fail-closed)'
       : best.res === 'deny' ? 'rule ' + best.name + ' denies ' + context.action
@@ -1127,6 +1220,7 @@ class PolicyEngine {
       scope: scopeOut,
       allowRule: null,
       approvalSource: approvalSource,
+      matches: matches,
     };
   }
 
@@ -1148,7 +1242,11 @@ class PolicyEngine {
       if (k === 'repo' && /^[a-z][a-z0-9+.-]*:\/\/|^[^@/\s]+@[^:/\s]+:/i.test(v)) v = repoFromRemote(v) || ''; // a url (the pull request's, from loki merge) becomes the canonical repo
       if (v) s[k] = v;
     });
-    if (s.repo === undefined && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
+    // review A2 item 6: a caller that could not read the repository (loki merge when gh cannot read the pull request) says so; the
+    // checkout's origin is then not a stand-in (a fork origin would dodge a repo rule), so a scoped deny or require_approval applies
+    const unresolved = Array.isArray(context.scope_unresolved) ? context.scope_unresolved : [];
+    unresolved.forEach(function (k) { delete s[k]; });
+    if (s.repo === undefined && unresolved.indexOf('repo') === -1 && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
       const o = this._gitOriginRepo();
       if (o) s.repo = o;
     }
@@ -1260,7 +1358,7 @@ class PolicyEngine {
     if (this._originRepo !== undefined) return this._originRepo;
     this._originRepo = null;
     try {
-      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
+      const r = childProcess.spawnSync('git', ['-C', this._workDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
       if (r.status === 0) this._originRepo = repoFromRemote(r.stdout);
     } catch (_) { /* no git: repo stays unknown, so no repo-scoped rule matches */ }
     return this._originRepo;
@@ -1302,49 +1400,73 @@ class PolicyEngine {
     record.named = ev.meta.named;
     if (ev.meta.budgets) record.budgets = ev.meta.budgets;
     let result = ev.meta.budgets ? Object.assign({}, ev.result, { budgets: ev.meta.budgets }) : ev.result;
-    const viaGithub = record.decision === 'require_approval' && ev.meta.approvalSource === 'github_review';
-    if (record.decision === 'require_approval' && !viaGithub && (action === 'merge' || action === 'deploy')) record.approval_note = LOCAL_APPROVAL_NOTE; // review: the safe default is visible at decision time
-    if (viaGithub) record.approval_source = 'github_review';
-    if (viaGithub && typeof ctx.subject === 'string' && ctx.subject !== '') {
-      // review M1d: only an approving GitHub review on this head by someone other than the pull request's author answers
-      // this rule (the caller, loki merge, reads it through gh); a local approval does not count.
-      const gr = ctx.github_review && typeof ctx.github_review === 'object' ? ctx.github_review : null;
-      const by = gr && typeof gr.by === 'string' ? gr.by.trim() : '';
-      const author = typeof ctx.pr_author === 'string' ? ctx.pr_author.trim() : '';
-      const why = !gr ? null : !by ? 'it names no reviewer' : gr.head !== ctx.subject ? 'it reviewed another head' : !author ? 'the pull request author is unknown' : by.toLowerCase() === author.toLowerCase() ? 'the reviewer is the pull request author' : null;
-      if (gr && why) record.approval_ignored = ['GitHub review by ' + (by || '?').slice(0, 80) + ' ignored: ' + why];
-      if (gr && !why) {
-        const ev2 = this._evaluate(enforcementPoint, ctx, { approvedAction: true });
-        record.approval = { id: id, source: 'github_review', by: by, head: gr.head };
-        record.decision = RESULT_OF[ev2.result.decision] || 'deny';
-        result = ev2.result.allowed
-          ? { allowed: true, decision: Decision.ALLOW, reason: 'approved by GitHub review from ' + by + ' on head ' + String(gr.head).slice(0, 12) + ' (decision ' + id.slice(0, 12) + ')', requiresApproval: false, violations: [] }
-          : Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the GitHub review covers only ' + record.rule + ')' });
-        if (!ev2.result.allowed) record.rule = ev2.meta.rule;
-        record.reason = result.reason;
+    if (record.decision === 'require_approval') {
+      // review A2 item 4: every matching require_approval rule and action gate is answered separately, each by its own source;
+      // the decision is allow only when all are. A local approval answers only the requirement whose id it signed.
+      const self = this;
+      const reqs = (ev.meta.requirements || []).slice();
+      if (!reqs.length) reqs.push({ rule: ev.meta.rule, source: ev.meta.approvalSource === 'github_review' ? 'github_review' : 'local' });
+      const idFor = function (rule) {
+        return rule === ev.meta.rule ? id : sha256(canonicalJson(self._globalRevision ? [action, rule, inputs, self._revision, self._globalRevision] : [action, rule, inputs, self._revision]));
+      };
+      record.requirements = reqs.map(function (q) { return { rule: q.rule, source: q.source, id: idFor(q.rule), answered: false }; });
+      const anyGh = reqs.some(function (q) { return q.source === 'github_review'; });
+      if (reqs.some(function (q) { return q.source === 'local'; }) && (action === 'merge' || action === 'deploy')) record.approval_note = LOCAL_APPROVAL_NOTE; // review: the safe default is visible at decision time
+      if (anyGh) record.approval_source = 'github_review';
+      const subject = typeof ctx.subject === 'string' && ctx.subject !== '' ? ctx.subject : null;
+      const ignored = [], approvals = [];
+      let gh = null;
+      if (subject && anyGh) {
+        // review M1d: only an approving GitHub review on this head by someone other than the pull request's author answers
+        // a github_review rule (the caller, loki merge, reads it through gh); a local approval does not count.
+        const gr = ctx.github_review && typeof ctx.github_review === 'object' ? ctx.github_review : null;
+        const by = gr && typeof gr.by === 'string' ? gr.by.trim() : '';
+        const author = typeof ctx.pr_author === 'string' ? ctx.pr_author.trim() : '';
+        const why = !gr ? null : !by ? 'it names no reviewer' : gr.head !== subject ? 'it reviewed another head' : !author ? 'the pull request author is unknown' : by.toLowerCase() === author.toLowerCase() ? 'the reviewer is the pull request author' : null;
+        if (gr && why) ignored.push('GitHub review by ' + (by || '?').slice(0, 80) + ' ignored: ' + why);
+        if (gr && !why) gh = { by: by, head: gr.head };
       }
-    } else if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
-      const a = this.findApproval(id);
-      this._lastApproval = a; // consumeApproval marks this one used
-      if (this.approvalProblems && this.approvalProblems.length) record.approval_ignored = this.approvalProblems.slice();
-      if (a) {
-        // The approval answers the action gate only. Everything else at this point (the pre_deployment gates) decides
-        // again with that gate as allow, so an approval never lifts more than an allow would (review M2).
+      if (subject) {
+        record.requirements.forEach(function (q) {
+          if (q.source === 'github_review') { if (gh) { q.answered = true; q.by = gh.by; } return; }
+          const a = self.findApproval(q.id);
+          if (self.approvalProblems && self.approvalProblems.length) self.approvalProblems.forEach(function (w) { ignored.push(w); });
+          if (a) { q.answered = true; q.by = a.by; approvals.push({ q: q, a: a }); }
+        });
+      }
+      if (ignored.length) record.approval_ignored = ignored;
+      this._lastApprovals = approvals.map(function (x) { return x.a; }); // consumeApproval marks each of these used
+      this._lastApproval = approvals.length ? approvals[0].a : null;
+      const open = record.requirements.filter(function (q) { return !q.answered; });
+      const multi = record.requirements.length > 1;
+      if (subject && !open.length) {
+        // Answered: everything else at this point (the pre_deployment gates) decides again with the action as allow,
+        // so an approval never lifts more than an allow would (review M2).
         const ev2 = this._evaluate(enforcementPoint, ctx, { approvedAction: true });
-        record.approval = { id: id, by: a.by, at: a.at };
+        const main = record.requirements.filter(function (q) { return q.rule === ev.meta.rule; })[0] || record.requirements[0];
+        const mainA = approvals.filter(function (x) { return x.q === main; })[0];
+        record.approval = main.source === 'github_review' ? { id: id, source: 'github_review', by: gh.by, head: gh.head } : { id: main.id, by: mainA.a.by, at: mainA.a.at };
+        if (multi) record.approvals = record.requirements.map(function (q) { return { rule: q.rule, source: q.source, id: q.id, by: q.by }; });
         record.decision = RESULT_OF[ev2.result.decision] || 'deny';
+        const what = multi ? 'approvals for ' + record.requirements.map(function (q) { return q.rule; }).join(', ') : main.source === 'github_review' ? 'GitHub review' : 'approval for decision ' + id.slice(0, 12);
         if (ev2.result.allowed) {
           result = {
             allowed: true,
             decision: Decision.ALLOW,
-            reason: 'approved by ' + a.by + ' at ' + a.at + ' (decision ' + id.slice(0, 12) + ')',
+            reason: multi ? 'approved: ' + record.requirements.map(function (q) { return q.rule + ' by ' + q.by; }).join('; ') + ' (decision ' + id.slice(0, 12) + ')'
+              : main.source === 'github_review' ? 'approved by GitHub review from ' + gh.by + ' on head ' + String(gh.head).slice(0, 12) + ' (decision ' + id.slice(0, 12) + ')'
+                : 'approved by ' + mainA.a.by + ' at ' + mainA.a.at + ' (decision ' + id.slice(0, 12) + ')',
             requiresApproval: false,
             violations: [],
           };
         } else {
-          result = Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the approval for decision ' + id.slice(0, 12) + ' covers only ' + record.rule + ')' });
+          result = Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the ' + what + ' covers only ' + (multi ? 'those rules' : record.rule) + ')' });
           record.rule = ev2.meta.rule;
         }
+        record.reason = result.reason;
+      } else if (multi) {
+        const how = function (q) { return q.source === 'github_review' ? 'an approving GitHub review of the pull request head by someone other than its author' : 'record it with: loki policy approve ' + q.id; };
+        result = Object.assign({}, result, { reason: 'approval required by each of ' + record.requirements.length + ' rules, each answered on its own; unanswered: ' + open.map(function (q) { return q.rule + ' (' + how(q) + ')'; }).join('; ') });
         record.reason = result.reason;
       }
     }
@@ -1397,8 +1519,9 @@ class PolicyEngine {
   _approvalTtlHours() {
     const p = this._policies ? (this._policies.policies || this._policies) : {};
     const g = this._globalPolicies ? (this._globalPolicies.policies || this._globalPolicies) : {};
-    const v = p.approval_ttl_hours !== undefined ? p.approval_ttl_hours : g.approval_ttl_hours;
-    return typeof v === 'number' && v > 0 ? v : null;
+    const ok = function (x) { return typeof x === 'number' && x > 0 ? x : null; };
+    const a = ok(p.approval_ttl_hours), b = ok(g.approval_ttl_hours);
+    return a !== null && b !== null ? Math.min(a, b) : a !== null ? a : b; // a project file can shorten the global ttl, never lengthen it
   }
 
   /**
@@ -1409,14 +1532,18 @@ class PolicyEngine {
    * refuses the action (fail closed).
    */
   consumeApproval(record) {
-    if (!record || !record.approval || record.decision !== 'allow' || record.approval.source === 'github_review') return false; // a GitHub review is read from GitHub each time
-    const a = this._lastApproval;
-    if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
+    if (!record || !record.approval || record.decision !== 'allow') return false;
+    const list = (this._lastApprovals || []).slice(); // a GitHub review is read from GitHub each time; only local approvals are marked
+    if (!list.length) { if (record.approval.source === 'github_review') return false; throw new Error('the approval to mark is unknown'); }
     const store = usedStorePath();
     fs.mkdirSync(path.dirname(store), { recursive: true, mode: 0o700 });
-    const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: record.id, approval_at: a.at, at: new Date().toISOString(), project_dir: this._projectDir }) + '\n';
-    withLock(store + '.lock', function () { fs.appendFileSync(store, line, { mode: 0o600 }); });
-    try { fs.appendFileSync(approvalsPath(this._projectDir), JSON.stringify({ v: 1, used: record.id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
+    const dir = this._projectDir;
+    list.forEach(function (a) {
+      if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
+      const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: a.decision_id, approval_at: a.at, at: new Date().toISOString(), project_dir: dir }) + '\n';
+      withLock(store + '.lock', function () { fs.appendFileSync(store, line, { mode: 0o600 }); });
+      try { fs.appendFileSync(approvalsPath(dir), JSON.stringify({ v: 1, used: a.decision_id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
+    });
     return true;
   }
 
@@ -1424,21 +1551,39 @@ class PolicyEngine {
   _recordedDecision(decisionId) {
     const dir = this._projectDir;
     const files = [policyLogPath(dir)];
-    const runsDir = path.join(dir, '.loki', 'runs');
-    try {
-      fs.readdirSync(runsDir).sort().forEach(function (r) {
-        try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
-      });
-    } catch (_) { /* no runs */ }
+    this._checkouts().forEach(function (top) {
+      const runsDir = path.join(top, '.loki', 'runs');
+      try {
+        fs.readdirSync(runsDir).sort().forEach(function (r) {
+          try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
+        });
+      } catch (_) { /* no runs */ }
+    });
     let found = null, asked = null;
     files.forEach(function (f) {
       readJsonl(f).forEach(function (e) {
-        if (e.type !== 'policy.decided' || !e.data || e.data.id !== decisionId) return;
-        found = e.data;
-        if (e.data.decision === 'require_approval') asked = e.data;
+        if (e.type !== 'policy.decided' || !e.data) return;
+        const req = Array.isArray(e.data.requirements) ? e.data.requirements.filter(function (q) { return q && q.id === decisionId; })[0] : null;
+        if (e.data.id !== decisionId && !req) return;
+        // review A2 item 4: the view of one requirement: its rule and its own approval source
+        const view = req ? Object.assign({}, e.data, { id: decisionId, rule: req.rule, approval_source: req.source === 'github_review' ? 'github_review' : undefined }) : e.data;
+        found = view;
+        if (e.data.decision === 'require_approval') asked = view;
       });
     });
     return asked || found; // the decision as it was asked: a later allow (an approval used) or deny (a use that could not be marked) under the same id does not hide it
+  }
+
+  /** The main checkout, the directory the command runs in, and every linked worktree (a run in a linked worktree writes its run log there). */
+  _checkouts() {
+    const out = [this._projectDir];
+    const add = function (p) { if (p && out.indexOf(p) === -1) out.push(p); };
+    add(this._workDir);
+    try {
+      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', timeout: 5000 });
+      if (r.status === 0) r.stdout.split('\n').forEach(function (l) { if (l.indexOf('worktree ') === 0) add(l.slice(9)); });
+    } catch (_) { /* no git */ }
+    return out;
   }
 
   /**
@@ -1540,10 +1685,11 @@ class PolicyEngine {
     if (!record) return null;
     const subject = record.inputs && typeof record.inputs.subject === 'string' ? record.inputs.subject : '';
     const changeId = changeIdFor(this._projectDir, record.action, subject, record.id);
-    if (record.approval && record.approval.source === 'github_review') {
+    const ghq = Array.isArray(record.requirements) ? record.requirements.filter(function (q) { return q.source === 'github_review' && q.answered; })[0] : null;
+    if (record.decision === 'allow' && record.approval && (record.approval.source === 'github_review' || ghq)) {
       appendPolicyEvent(this._projectDir, 'approval.recorded', {
-        action: record.action || 'unknown', decision: 'approved', approver: record.approval.by, via: 'github',
-        decision_id: record.id, head: record.approval.head, at: new Date().toISOString(), policy_revision: this._revision, change_id: changeId,
+        action: record.action || 'unknown', decision: 'approved', approver: ghq ? ghq.by : record.approval.by, via: 'github',
+        decision_id: ghq ? ghq.id : record.id, head: subject, at: new Date().toISOString(), policy_revision: this._revision, change_id: changeId,
       });
     }
     return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeId }));
@@ -1672,6 +1818,9 @@ class PolicyEngine {
     this._loadPolicies();
   }
 }
+
+/** policyRoot as a static (the exports list is left as it was): `node -e` callers in autonomy/loki and tests resolve the same checkout. */
+PolicyEngine.policyRoot = policyRoot;
 
 // -------------------------------------------------------------------
 // Exports

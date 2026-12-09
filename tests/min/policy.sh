@@ -48,6 +48,17 @@
 #   P24 (guard review 4, item 7 docs). wiki/Enterprise.md: drop the confirmed-bypass sentence: the wiki bypass leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
+#   P25 (A2 item 1). engine.js _parseBlock: break on a line deeper than its block instead of refusing it (the old reader): the plain-two-line and version-block legs fail.
+#   P26 (A2 item 1). engine.js _lineValue: drop the anchor (&) refusal: the anchor-map leg fails.
+#   P27 (A2 item 2). engine.js structuralErrors: drop the unknown top-level key check: the four unknown-key legs fail.
+#   P28 (A2 item 2). engine.js readPolicyFile: drop jsonDuplicateKey: the JSON duplicate key leg fails.
+#   P32 (A2 item 4). engine.js decide(): answer every local requirement with the approval of the decision id (the old single lookup): the B and E legs allow.
+#   P33 (A2 item 4). engine.js _decideAction: drop the gate from the requirements: the C leg allows on the local approval alone.
+#   P34 (A2 item 4). engine.js _evaluateRules: drop the global scope value for an inherited rule: the C scope leg allows.
+#   P35 (A2 item 6). autonomy/loki _merge_policy_refusal: drop scope_unresolved from the context: the fork-origin unreadable-PR leg merges.
+#   P29 (A2 item 3). autonomy/loki _merge_pr_gated: pol_top from git rev-parse --show-toplevel again: the linked worktree merge legs merge.
+#   P30 (A2 item 3). engine.js constructor: _projectDir = the given dir (no policyRoot): the linked worktree deploy and pull request gate legs allow.
+#   P31 (A2 item 3). autonomy/loki _policy_root: drop the --git-dir/commondir fallback: the old-git leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -177,17 +188,68 @@ m3() { # m3 <label> <file> <content> <want-rule>: merge is refused (exit 1) by <
     fi
 }
 m3 col0-list policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny' r
-m3 flow-list policies.yaml 'rules: [{name: r, action: merge, result: deny}]' policy-file
+m3 flow-list policies.yaml 'rules: [{name: r, action: merge, result: deny}]' load
 m3 trailing-comment policies.yaml $'rules:\n  - name: r\n    action: merge # the merge rule\n    result: deny' r
 m3 capital-Merge policies.yaml $'rules:\n  - name: r\n    action: Merge\n    result: deny' r
 m3 upper-MERGE policies.yaml $'rules:\n  - name: r\n    action: MERGE\n    result: deny' r
 m3 lone-dash policies.yaml $'rules:\n  -\n    name: r\n    action: merge\n    result: deny' r
-m3 actions-flow-map policies.yaml 'actions: {merge: deny}' policy-file
+m3 actions-flow-map policies.yaml 'actions: {merge: deny}' load
 m3 json-rules-object policies.json '{"rules":{"name":"r","action":"merge","result":"deny"}}' policy-file
 m3 conflict-markers policies.yaml $'<<<<<<< HEAD\nautonomy: execute\n=======\nrules:\n  - name: r\n    action: merge\n    result: deny\n>>>>>>> theirs' load
 m3 unknown-actions-key policies.json '{"actions":{"mergee":"deny"}}' policy-file
 chk "$(mkfx m3-ok policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny\nautonomy: execute # level')" pre_deployment '{"action":"pr"}'
 [ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "M3: a same-indent list and a trailing comment parse; the rest of the file still decides (pr allowed by autonomy execute)" || bad "M3 parse of the rest: rc $RC $(field "$OUT" reason)"
+
+# ---- 4b2. review A2 items 1, 2, 12: the reader accepts exactly the subset it parses; anything else is a load error naming the line ----
+y1() { # y1 <label> <content> <reason substring>: merge is refused (exit 1) with a load error that names the line and the reason
+    local d; d="$(mkfx "y1-$1" policies.yaml "$2")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    if [ "$RC" = 1 ] && [ "$(field "$OUT" record)" = '<absent>' ]; then has "item 1 $1: refused as a load error ($3)" "$OUT" "$3"; else bad "item 1 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"; fi
+}
+TAILD=$'\nactions:\n  merge: deny'
+y1 plain-two-line $'description: merges are locked until the audit\n  is finished'"$TAILD" "line 2: a line indented deeper than its block"
+y1 anchor-map $'defaults: &d\n  team: payments'"$TAILD" "line 1: an anchor (&)"
+y1 version-block $'version: 1\n  extra: x'"$TAILD" "line 2: a line indented deeper than its block"
+y1 merge-key $'base:\n  team: payments\nother:\n  <<: *d'"$TAILD" "line 4: a merge key (<<)"
+y1 alias $'other: *d'"$TAILD" "line 1: an alias (*)"
+y1 block-literal $'note: |\n  hold merges'"$TAILD" "line 1: a block scalar (| or >)"
+y1 block-folded $'note: >\n  hold merges'"$TAILD" "line 1: a block scalar (| or >)"
+y1 flow-map-in-list $'rules:\n  - {name: r, action: merge, result: deny}' "line 2: a flow map"
+y1 key-no-value $'autonomy:'"$TAILD" "line 1: a key with no value"
+y1 trailing-content "${TAILD#$'\n'}"$'\nthis line is not a key' "line 3: a line that is not"
+y1 tab-indent $'actions:\n\tmerge: deny' "line 2: a tab in the indentation"
+y1 second-document $'actions:\n  merge: allow\n---\nactions:\n  merge: deny' "line 3: a second YAML document"
+y1 duplicate-top $'actions:\n  merge: deny\nactions:\n  merge: allow' "line 3: a duplicate key \\\"actions"
+y1 duplicate-nested $'actions:\n  merge: deny\n  merge: allow' "line 3: a duplicate key \\\"merge"
+y1 unclosed-quote $'actions:\n  merge: "deny' "line 2: an unclosed quote"
+d="$(mkfx y1-json-dup policies.json '{"actions":{"merge":"deny","merge":"allow"}}')"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+[ "$RC" = 1 ] && has "item 2: a duplicate key in JSON is a load error, not a silent replace" "$OUT" 'duplicate key \"merge' || bad "item 2 json dup: rc $RC $OUT"
+d="$(mkfx y2-quoted policies.yaml $'"actions":\n  "merge": "deny"')"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = actions.merge ] && ok "item 2: quoted keys are read (\"actions\": \"merge\": \"deny\" denies merge)" || bad "item 2 quoted keys: rc $RC $(field "$OUT" reason)"
+y2() { # y2 <label> <file> <content> <unknown key>: every action is denied naming the unknown top-level key and the allowed keys
+    local d; d="$(mkfx "y2-$1" "$2" "$3")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = policy-file ] && has "item 2 $1: unknown top-level key \"$4\" denies, naming the allowed keys" "$OUT" "unknown top-level key \\\"$4\\\"" && has "item 2 $1: names the allowed keys" "$OUT" "allowed: autonomy, actions, rules" || bad "item 2 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"
+}
+y2 capital-Actions policies.yaml $'Actions:\n  merge: deny' Actions
+y2 policy-wrapper policies.yaml $'policy:\n  actions:\n    merge: deny' policy
+y2 json-typo policies.json '{"action":{"merge":"deny"}}' action
+y2 beside-wrapper policies.json '{"policies":{"actions":{"merge":"deny"}},"autonomy":"operate"}' autonomy
+d="$(mkfx y12-level-comment policies.yaml 'autonomy: operate # full')"; chk "$d" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "item 12: autonomy: operate # full reads operate (deploy allowed)" || bad "item 12 level comment: rc $RC $(field "$OUT" reason)"
+d="$(mkfx y12-gates-comment policies.yaml $'pre_deployment:\n  - name: ci\n    gates: [tests] # unit only')"; chk "$d" pre_deployment '{"action":"pr"}'
+[ "$RC" = 1 ] && has "item 12: gates: [tests] # unit only is the list [tests] (pr without the tests gate is denied)" "$OUT" "Required gate not passed: tests" || bad "item 12 gates comment: rc $RC $(field "$OUT" reason)"
+# every policies file example in wiki/, docs/, skills/ and references/ still loads and names no unknown key
+node -e '
+const fs=require("fs"),path=require("path"),root=process.argv[1],out=process.argv[2];let n=0;
+const walk=d=>{let r=[];try{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())r=r.concat(walk(p));else if(p.endsWith(".md"))r.push(p)}}catch(_){}return r};
+for(const f of ["wiki","docs","skills","references"].flatMap(d=>walk(path.join(root,d)))){const L=fs.readFileSync(f,"utf8").split("\n");
+for(let i=0;i<L.length;i++){const m=/^\s*```(yaml|yml|json)\s*$/.exec(L[i]);if(!m)continue;let j=i+1;while(j<L.length&&!/^\s*```/.test(L[j]))j++;const body=L.slice(i+1,j).join("\n");const ctx=L.slice(Math.max(0,i-4),i).join(" ")+" "+body.slice(0,200);
+if(/policies\.(ya?ml|json)|policy file|\.loki\/polic/i.test(ctx)&&/^\s*(policies|autonomy|rules|actions|pre_execution|pre_deployment|scope)\s*:|"(policies|autonomy|rules|actions|pre_execution)"\s*:/m.test(body)){const d=path.join(out,"doc"+n);fs.mkdirSync(path.join(d,".loki"),{recursive:true});fs.writeFileSync(path.join(d,".loki","policies."+(m[1]==="json"?"json":"yaml")),body);fs.appendFileSync(path.join(out,"list"),d+"\t"+path.relative(root,f)+":"+(i+1)+"\n");n++}i=j}}' "$ROOT" "$T/docex"
+dn=0; dbad=""
+while IFS=$'\t' read -r d where; do
+    dn=$((dn + 1)); chk "$d" pre_deployment '{"action":"merge"}'
+    case "$OUT" in *"could not be loaded"*|*"policy file is invalid"*) dbad="$dbad $where" ;; esac
+done < "$T/docex/list"
+[ "$dn" -ge 2 ] && [ -z "$dbad" ] && ok "item 2: all $dn documented policies file examples still load with no unknown key" || bad "item 2 documented examples ($dn): refused:$dbad"
 
 # ---- 4c. review M6: a scope the engine cannot resolve never opens a scoped deny ----
 m6() { # m6 <label> <want rc> <policy json> [git setup words...]: decide merge in a fresh dir after the setup
@@ -407,6 +469,47 @@ ls5="$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim(
 case "$rb" in ''|*[!0-9]*) rbok=0 ;; *) [ "$rb" -le 65536 ] && rbok=1 || rbok=0 ;; esac
 [ "$rbok" = 1 ] && [ "$ls5" = "5001 5000 policy:merge:tail1" ] && ok "S3 tail: with 5000 lines ($SZ bytes) the append reads $rb bytes of the log and records seq 5000" || bad "S3 tail: read $rb of $SZ bytes, last line '$ls5'"
 
+# ---- 5a4. review A2 item 4: every require_approval rule and action gate is answered separately, each by its own source ----
+reqid() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const q=(JSON.parse(s).record.requirements||[]).find(x=>x.rule===process.argv[1]);process.stdout.write(q?q.id:"")}catch(e){}})' "$2"; }
+apv() { (cd "$1" && LOKI_PROJECT_DIR="$1" node "$CHECK" --approve "$2" --by "$3" 2>&1); }
+GHX='"pr_author":"octo","github_review":{"by":"rev2","head":"hb"}' # pr_author is an input of the decision (as loki merge sends it); github_review is not
+# (B) a github_review rule plus a more specific local rule: one local approval answered both
+B4="$(mkfx a4b policies.json '{"rules":[{"name":"needs-gh-review","action":"merge","result":"require_approval","approval_source":"github_review"},{"name":"pay-local","action":"merge","repo":"acme/pay","result":"require_approval"}]}')"
+chk "$B4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo","scope":{"repo":"acme/pay"}}' LOKI_POLICY_RECORD=1
+B4L="$(reqid "$OUT" pay-local)"; B4G="$(reqid "$OUT" needs-gh-review)"
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.requirements.length)" = 2 ] && [ -n "$B4L" ] && [ -n "$B4G" ] && [ "$B4L" != "$B4G" ] && ok "item 4 B: two requirements, each with its own id" || bad "item 4 B setup: rc $RC $(field "$OUT" record.requirements)"
+o="$(apv "$B4" "$B4L" alice)"; chk "$B4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo","scope":{"repo":"acme/pay"}}'
+[ "$RC" = 2 ] && has "item 4 B: a local approval of the local rule does not answer the github_review rule (still refused, naming it)" "$OUT" "unanswered: needs-gh-review (an approving GitHub review" || bad "item 4 B: rc $RC $(field "$OUT" reason)"
+case "$(field "$OUT" reason)" in *"unanswered: needs-gh-review"*pay-local*) bad "item 4 B: the answered local rule is still listed" ;; *) ok "item 4 B: the answered local rule is not listed" ;; esac
+o="$(apv "$B4" "$B4G" alice)"; rc=$?
+[ "$rc" = 1 ] && has "item 4 B: approving the github_review requirement locally is refused" "$o" "a local approval does not count" || bad "item 4 B local for gh: rc $rc $o"
+chk "$B4" pre_deployment "{\"action\":\"merge\",\"subject\":\"hb\",\"scope\":{\"repo\":\"acme/pay\"},$GHX}"
+[ "$RC" = 0 ] && has "item 4 B honest: the GitHub review plus the local approval allow" "$OUT" "approved: needs-gh-review by rev2; pay-local by alice" || bad "item 4 B honest: rc $RC $(field "$OUT" reason)"
+# (C) a global github_review rule plus a project actions.merge require_approval: a repository cannot drop the second-person rule
+mkdir -p "$HOME/.loki"; printf '%s' '{"rules":[{"name":"two-person","action":"merge","result":"require_approval","approval_source":"github_review"}]}' > "$HOME/.loki/policies.json"
+C4="$(mkfx a4c policies.json '{"actions":{"merge":"require_approval"}}')"
+chk "$C4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}' LOKI_POLICY_RECORD=1
+C4A="$(reqid "$OUT" actions.merge)"; o="$(apv "$C4" "$C4A" alice)"
+chk "$C4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}'
+[ "$RC" = 2 ] && has "item 4 C: a local approval of the project gate does not answer the global github_review rule" "$OUT" "unanswered: global:two-person (an approving GitHub review" || bad "item 4 C: rc $RC $(field "$OUT" reason)"
+chk "$C4" pre_deployment "{\"action\":\"merge\",\"subject\":\"hb\",$GHX}"
+[ "$RC" = 0 ] && ok "item 4 C honest: the GitHub review plus the local approval allow" || bad "item 4 C honest: rc $RC $(field "$OUT" reason)"
+printf '%s' '{"rules":[{"name":"two-person","action":"merge","result":"require_approval","approval_source":"github_review","risk_tier":"high"}],"scope":{"risk_tier":"high"}}' > "$HOME/.loki/policies.json"
+C5="$(mkfx a4c-scope policies.json '{"scope":{"risk_tier":"low"},"actions":{"merge":"allow"}}')"
+chk "$C5" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}'
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.rule)" = global:two-person ] && ok "item 4 C: a project scope block cannot move a global rule out of its scope (risk_tier low over the global high)" || bad "item 4 C scope: rc $RC $(field "$OUT" reason)"
+rm -f "$HOME/.loki/policies.json"
+# (E) two local require_approval rules: one approval covered both
+E4="$(mkfx a4e policies.json '{"rules":[{"name":"r1","action":"deploy","result":"require_approval"},{"name":"r2","action":"deploy","result":"require_approval"}]}')"
+chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}' LOKI_POLICY_RECORD=1
+E1="$(reqid "$OUT" r1)"; E2="$(reqid "$OUT" r2)"; o="$(apv "$E4" "$E1" alice)"
+chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}'
+[ "$RC" = 2 ] && has "item 4 E: one approval answers one rule; the other is named with its own approve command" "$OUT" "unanswered: r2 (record it with: loki policy approve $E2)" || bad "item 4 E: rc $RC $(field "$OUT" reason)"
+o="$(apv "$E4" "$E2" bob)"; chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}' LOKI_POLICY_RECORD=1
+[ "$RC" = 0 ] && has "item 4 E honest: each rule approved on its own allows" "$OUT" "approved: r1 by alice; r2 by bob" || bad "item 4 E honest: rc $RC $(field "$OUT" reason)"
+chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}'
+[ "$RC" = 2 ] && ok "item 4 E: both approvals were marked used by the gate that acted" || bad "item 4 E used: rc $RC"
+
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"
 chk "$M2D" pre_deployment '{"action":"deploy","subject":"c1"}' LOKI_POLICY_RECORD=1
@@ -440,6 +543,9 @@ case "$1 $2" in
 esac
 EOF
 chmod +x "$GHB/gh"
+awk '/^_policy_root\(\) \{/,/^}/' "$ROOT/autonomy/loki" > "$T/root-fn.sh"
+mkdir -p "$T/oldgit" # a git older than 2.31: rev-parse echoes --path-format=absolute instead of honouring it
+printf '#!/usr/bin/env bash\nif [ "$3 $4" = "rev-parse --path-format=absolute" ]; then d="$2"; echo "$4"; shift 4; exec %s -C "$d" rev-parse "$@"; fi\nexec %s "$@"\n' "$(command -v git)" "$(command -v git)" > "$T/oldgit/git"; chmod +x "$T/oldgit/git"
 OLD="$T/old"; mkdir -p "$OLD" # autonomy/ and src/policies/ as they were before lane A2, to compare outputs
 git -C "$ROOT" archive "$BASE_SHA" autonomy providers src/policies 2>/dev/null | tar -x -C "$OLD" 2>/dev/null
 HEADA=1111111111111111111111111111111111111111; HEADB=2222222222222222222222222222222222222222
@@ -499,6 +605,11 @@ MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL=
 M="$(mrepo nofacts '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
 MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
 [ "$MRC" = 1 ] && has "M6: when gh cannot name the pull request's repository, a repo deny still applies" "$MOUT" "could not be resolved" || bad "M6 no facts: rc $MRC '$MOUT'"
+
+M="$(mrepo forkfail '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
+git -C "$M" remote add origin https://github.com/me/pay.git
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "item 6: gh cannot read the pull request and the origin is a fork: the repo deny still applies (unresolved, not the origin)" "$MOUT" "could not be resolved" || bad "item 6 fork with unreadable PR: rc $MRC '$MOUT'"
 
 # guard review 4: a merge or deploy decision a local approval can answer says, when it is made, that a local approval is same-machine evidence
 M="$(mrepo note '{"actions":{"merge":"require_approval"}}')"
@@ -574,7 +685,7 @@ has "S2: the wiki says run, spend and incident are evaluated on request only" "$
 grep -q 'token-budget' "$ROOT/wiki/Enterprise-Setup.md" && bad "nit: wiki/Enterprise-Setup.md still shows a token-budget entry no caller evaluates" || ok "nit: no token-budget example that nothing evaluates"
 
 # ---- 7. deploy refusal ----
-fnx() { awk '/^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }
+fnx() { awk '/^_policy_root\(\) \{/,/^}/; /^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }
 fnx "$ROOT/autonomy/loki" > "$T/deploy-new.sh"; fnx "$OLD/autonomy/loki" > "$T/deploy-old.sh"
 dep() { bash -c '. "$1"; SKILL_DIR="$2"; _deploy_policy_refusal "$3"' _ "$1" "${3:-$ROOT}" "$2" 2>/dev/null; } # dep <functions> <repo> [skill dir]
 same=0; total=0
@@ -720,6 +831,28 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "budget driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 [ "$(grep -c '^PASS ' <<< "$res")" = 19 ] || bad "budget driver: expected 19 legs, got $(grep -c '^PASS ' <<< "$res") passes"
+
+# review A2 item 3: .loki is gitignored, so a linked worktree has no policies file of its own; the main checkout's policy governs it
+M="$(mrepo wtmain '{"actions":{"merge":"deny","deploy":"deny","pr":"deny"}}')"
+git -C "$M" -c user.email=t@e -c user.name=t commit -q --allow-empty -m base && printf '*\n' > "$M/.loki/.gitignore"
+WT="$T/merge/wt-linked"; git -C "$M" worktree add -q -b wt-linked "$WT" 2>/dev/null; mkdir -p "$WT/sub/deeper"
+[ ! -e "$WT/.loki/policies.json" ] && ok "item 3 setup: the linked worktree has no policies file of its own" || bad "item 3 setup: $WT/.loki/policies.json exists"
+for where in "$WT" "$WT/sub/deeper"; do
+    lab="${where#"$T/merge/"}"
+    MOUT="$(cd "$where" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+    [ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "item 3: loki merge pr from $lab is refused by the main checkout's actions.merge deny" "$MOUT" "gate: policy (denied by actions.merge" || bad "item 3 merge from $lab: rc $MRC '$MOUT'"
+    o="$(cd "$where" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
+    [ "$rc" = 1 ] && has "item 3: loki policy check merge from $lab reads the main checkout's policy" "$o" "rule: actions.merge" || bad "item 3 policy check from $lab: rc $rc $o"
+    o="$(dep "$T/deploy-new.sh" "$where")"
+    has "item 3: the deploy refusal from $lab reads the main checkout's policy" "$o" "policy denied deploy: actions.deploy is deny"
+    o="$(cd "$where" && bun "$T/gate.ts" "$ROOT" "$where" run-wt 2>/dev/null)"
+    has "item 3: the pull request gate from $lab is denied by the main checkout's actions.pr deny" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
+done
+[ -s "$M/.loki/policy/events.jsonl" ] && [ ! -e "$WT/.loki/policy/events.jsonl" ] && ok "item 3: decisions made in the linked worktree are recorded in the main checkout" || bad "item 3: decision log location"
+o="$(cd "$M" && node -e 'process.stdout.write(require(process.argv[1]).PolicyEngine.policyRoot(process.argv[2]))' "$ROOT/src/policies/engine.js" "$WT/sub" 2>&1)"
+[ "$(cd "$o" 2>/dev/null && pwd -P)" = "$(cd "$M" && pwd -P)" ] && ok "item 3: engine policyRoot of a linked worktree subdirectory is the main checkout" || bad "item 3 policyRoot: '$o'"
+o="$(cd "$WT" && PATH="$T/oldgit:$PATH" bash -c '. "$1"; _policy_root "$2"' _ "$T/root-fn.sh" "$WT/sub" 2>&1)"
+[ "$(cd "$o" 2>/dev/null && pwd -P)" = "$(cd "$M" && pwd -P)" ] && ok "item 3: _policy_root on a git without --path-format (it echoes the flag) still finds the main checkout by hand" || bad "item 3 old git root: '$o'"
 
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done

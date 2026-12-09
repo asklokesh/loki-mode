@@ -9391,6 +9391,31 @@ _deploy_probe_live_binding() {
     return 2
 }
 
+# _policy_root <dir>: the checkout whose .loki holds the policy for <dir>: the main worktree (as engine.js
+# policyRoot). Loki's .loki/.gitignore holds `*`, so a linked worktree has no policies file of its own and reading
+# there allowed everything (review A2 item 3). The directory above the common git dir; git older than 2.31 (no
+# --path-format) resolves --git-dir and its commondir file by hand. Not in git or a bare common dir: the worktree
+# top, else <dir>.
+_policy_root() {
+    local d="${1:-$PWD}" common="" gd="" rel="" top=""
+    common="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+    case "$common" in /*) case "$common" in *$'\n'*) common="" ;; esac ;; *) common="" ;; esac
+    if [ -z "$common" ]; then
+        gd="$(git -C "$d" rev-parse --git-dir 2>/dev/null)" || gd=""
+        case "$gd" in ''|*$'\n'*) gd="" ;; /*) ;; *) gd="$(cd "$d" && cd "$gd" 2>/dev/null && pwd -P)" || gd="" ;; esac
+        if [ -n "$gd" ]; then
+            rel=""; [ -f "$gd/commondir" ] && IFS= read -r rel < "$gd/commondir"
+            case "$rel" in '') common="$gd" ;; /*) common="$rel" ;; *) common="$(cd "$gd" && cd "$rel" 2>/dev/null && pwd -P)" || common="" ;; esac
+        fi
+    fi
+    case "$common" in
+        */.git) top="${common%/.git}" ;;
+        *) top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" || top="" ;;
+    esac
+    [ -n "$top" ] && [ -d "$top" ] || top="$(cd "$d" 2>/dev/null && pwd)" || top="$d"
+    printf '%s' "$top"
+}
+
 # _policy_files_present <dir>: 0 when a policies file exists where src/policies/engine.js
 # looks (<dir>/.loki first, then LOKI_DATA_DIR or ~/.loki; json before yaml).
 _policy_files_present() {
@@ -9446,8 +9471,9 @@ _policy_ctx() {
 # unavailable: refuse (fail-closed, mirrors run.sh check_policy). Exit 0 allows;
 # 2 (approval needed) and anything else refuse. Scoped env, no secrets forwarded.
 _deploy_policy_refusal() {
-    local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}"
-    if [ ! -f "$dir/.loki/policies.json" ] && [ ! -f "$dir/.loki/policies.yaml" ] \
+    local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}" pdir=""
+    pdir="$(_policy_root "$dir")" # the main checkout's policy governs a linked worktree (review A2 item 3)
+    if [ ! -f "$pdir/.loki/policies.json" ] && [ ! -f "$pdir/.loki/policies.yaml" ] \
        && [ ! -f "$gdir/policies.json" ] && [ ! -f "$gdir/policies.yaml" ]; then
         printf '%s' ""
         return 0
@@ -27266,7 +27292,8 @@ _merge_policy_refusal() {
     local facts="" prurl="" prauthor=""
     facts="$(gh pr view "$pr" --json url,author -q '.url + "\t" + .author.login' 2>/dev/null)" || facts=""
     case "$facts" in *$'\t'*) prurl="${facts%%$'\t'*}"; prauthor="${facts#*$'\t'}" ;; esac
-    ctx="$(node -e 'const [h,p,u,a]=process.argv.slice(1);const c={action:"merge",subject:h,pr:p};if(u)c.scope={repo:u};if(a)c.pr_author=a;process.stdout.write(JSON.stringify(c))' "$head" "$pr" "$prurl" "$prauthor")" \
+    # review A2 item 6: an unreadable pull request is an unresolved repository, never the checkout's origin
+    ctx="$(node -e 'const [h,p,u,a]=process.argv.slice(1);const c={action:"merge",subject:h,pr:p};if(u)c.scope={repo:u};else c.scope_unresolved=["repo"];if(a)c.pr_author=a;process.stdout.write(JSON.stringify(c))' "$head" "$pr" "$prurl" "$prauthor")" \
         || { printf '%s' "policies file cannot be evaluated: the merge context could not be built"; return 1; }
     out="$(_policy_node "$top" 1 pre_deployment "$ctx" 2>/dev/null)" || rc=$?
     local src=""
@@ -27291,8 +27318,13 @@ _merge_policy_refusal() {
             IFS=$'\x1f' read -r id named rule reason src <<< "$(_policy_out_fields "$out" record.id record.named record.rule reason record.approval_source)"
             [ "$rc" = 2 ] || { printf 'denied by %s: %s; decision %s' "${rule:-policy}" "$reason" "${id:0:12}"; return 1; }
         fi
+        # review A2 item 4: with more than one requirement the engine's reason names each one still unanswered and what answers it
+        if [ "$(_policy_out_field "$out" record.requirements.length)" -gt 1 ] 2>/dev/null; then printf '%s; decision %s' "$reason" "${id:0:12}"; return 1; fi
         printf 'approval required by %s: an approving GitHub review of head %s by someone other than the pull request author; decision %s' "${rule:-policy}" "${head:0:12}" "${id:0:12}"
         return 1
+    fi
+    if [ "$rc" = 2 ] && [ "$(_policy_out_field "$out" record.requirements.length)" -gt 1 ] 2>/dev/null; then
+        printf '%s; decision %s (%s)' "$reason" "${id:0:12}" "$(_policy_out_field "$out" record.approval_note)"; return 1
     fi
     case "$rc" in
         0) return 0 ;;
@@ -27420,8 +27452,7 @@ _merge_pr_gated() {
         return 1
     fi
     local pol_why="" pol_top=""
-    pol_top="$(git rev-parse --show-toplevel 2>/dev/null)" || pol_top="" # review M5: the policy lives at the repository top, whatever directory merge runs from
-    [ -n "$pol_top" ] || pol_top="$(pwd)"
+    pol_top="$(_policy_root "$PWD")" # review M5 and A2 item 3: the main checkout's policy, from any subdirectory or linked worktree
     pol_why="$(_merge_policy_refusal "$pr" "$head" "$pol_top")" || {
         echo "$pr: not merged, gate: policy ($pol_why); PR left open" >&2
         _pr_record_merge "$pr" "blocked:policy" "policy" "passing"
@@ -27546,8 +27577,7 @@ cmd_merge() {
 cmd_policy() {
     local sub="${1:-help}" checkjs="" out="" rc=0 ctx="" a="" subject="" who="" top=""
     shift 2>/dev/null || true
-    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="" # review M5: one lookup at the repository top, from any subdirectory
-    [ -n "$top" ] || top="$(pwd)"
+    top="$(_policy_root "$PWD")" # review M5 and A2 item 3: one lookup in the main checkout, from any subdirectory or linked worktree
     case "$sub" in
         check)
             a="${1:-}"; shift 2>/dev/null || true

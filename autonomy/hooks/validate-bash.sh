@@ -134,7 +134,10 @@ CWD="${CWD:-${LOKI_TARGET_DIR:-$PWD}}"
 # separate container or microVM with no host Docker socket, restricted
 # credentials, and network policy. This parser only inspects text.
 if "$HOST_GUARD"; then
-    HOST_GUARD_REASON=$(_LOKI_GUARD_COMMAND="$COMMAND" _LOKI_GUARD_INPUT="$INPUT" python3 - <<'PY'
+    # The Python runs from a function, not a heredoc inside $( ): bash 3.2 (/bin/bash on macOS) scans a $( )
+    # body for its closing paren without reading the heredoc, so a quote in the Python broke the whole file.
+    _host_guard_classify() {
+        python3 - <<'PY'
 import os
 import re
 import shlex
@@ -457,7 +460,8 @@ if reason == STASH_REASON:
 elif reason:
     print("LOKI_HOST_GUARD: refusing " + reason + ". Use the platform sandbox and lifecycle APIs instead.")
 PY
-    )
+    }
+    HOST_GUARD_REASON=$(_LOKI_GUARD_COMMAND="$COMMAND" _LOKI_GUARD_INPUT="$INPUT" _host_guard_classify)
     if [ -n "$HOST_GUARD_REASON" ]; then
         deny "$HOST_GUARD_REASON"
     fi
@@ -1310,7 +1314,7 @@ _segment_rm_hits_temp_root() {
     [[ "$seg" == *'`'* ]] && seg="${seg//\`/ \$( }"
     seg="${seg//[()\`]/ }"
     read -r -a words <<< "$seg"
-    for tok in "${words[@]}"; do
+    for tok in ${words[@]+"${words[@]}"}; do
         if ! $seen_rm; then
             _is_rm_token "$tok" && seen_rm=true
             continue
@@ -1322,7 +1326,7 @@ _segment_rm_hits_temp_root() {
     done
     $seen_rm && $recursive || return 1
     seen_rm=false
-    for tok in "${words[@]}"; do
+    for tok in ${words[@]+"${words[@]}"}; do
         if ! $seen_rm; then
             _is_rm_token "$tok" && seen_rm=true
             continue
@@ -1344,7 +1348,8 @@ case "$_RM_BUDGET" in ""|*[!0-9]*) _RM_BUDGET=20 ;; esac
 # P12-26g-d: inspect only real command words. Quoted data of a final-in-pipeline
 # printf/echo/cat (and a cat heredoc body) is masked; any construct that can run
 # data as code (eval, shells, $( ), backticks, pipes into them) disables masking.
-_INSPECT=$(_LOKI_MASK_CMD="$COMMAND" python3 - <<'PY'
+_inspect_mask() { # a function, not a heredoc inside $( ): see _host_guard_classify (bash 3.2)
+    python3 - <<'PY'
 import os
 import re
 import sys
@@ -1466,7 +1471,8 @@ while i < n:
 end_unit(n, False)
 emit("".join(out))
 PY
-) || _INSPECT="$COMMAND"
+}
+_INSPECT=$(_LOKI_MASK_CMD="$COMMAND" _inspect_mask) || _INSPECT="$COMMAND"
 [ -n "$_INSPECT" ] || _INSPECT="$COMMAND"
 _flat_for_temp_root=$(printf '%s' "$_INSPECT" | sed -E 's/[0-9]*>&[0-9]+//g' | tr ';&|\r' '\n')
 while IFS= read -r _seg; do
