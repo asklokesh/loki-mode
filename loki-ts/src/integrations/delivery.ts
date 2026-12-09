@@ -200,7 +200,8 @@ export function recordPerformedDeploy(repoDir: string, recordPath: string, env: 
     };
     // signed only when the record it cites is signed by the local key and still verifies: a deploy with unsigned evidence never counts
     const key = loadSigningKey(false);
-    if (key && signatureHolds(rec, (kid) => pubFor(kid)) && (rec.signature as Obj).kid === kidOf(createPublicKey(key))) {
+    if (!str(data.finished_at) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(String(data.finished_at))) say("loki deploy: the deploy record has no finished_at, so the event is written unsigned (a Change orders deploys by their signed finish time; this one is listed, not counted)");
+    else if (key && signatureHolds(rec, (kid) => pubFor(kid)) && (rec.signature as Obj).kid === kidOf(createPublicKey(key))) {
       data.signature = { alg: "EdDSA", kid: kidOf(createPublicKey(key)), sig: Buffer.from(sign(null, Buffer.from(canonicalJson(data)), key)).toString("base64url") };
     } else say("loki deploy: the deploy record is not signed by this machine's receipt key, so its Change lists the deploy as unsigned (not counted)");
     appendDeliveryEvent(repoDir, data);

@@ -318,7 +318,9 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   check: C27. Q12 changes.ts foldChange: order deploys by the envelope ts: C27. Q13 repos.ts observeDeploys: never advance the cursor: C28.
 //   Q15 changes.ts factsOf: signed only from the run log (a verified stream deploy counted but signed false): C29. Q16 repos.ts deliveryPage:
 //   order by merged_at again (a scan of changes): C26 C28 query plan. Q19 delivery.ts signatureHolds: accept any encoding of the signature bytes,
-//   and changes.ts dedupe on the signature string: C30.
+//   and changes.ts dedupe on the signature string: C30. Q20 changes.ts: order a stream deploy by started_at, then the envelope ts, when it has no
+//   finished_at, and count it: C31. Q21 changes.ts laterDeploy: break a finish-time tie by arrival order: C31. Q22 changes.ts signedTimeOk: no
+//   future bound: C31.
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -327,7 +329,7 @@ const signed = (d: Record<string, unknown>, key = KEY) => {
   const kid = createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${createPublicKey(key).export({ format: "jwk" }).x}"}`).digest("base64url");
   return { ...d, signature: { alg: "EdDSA", kid, sig: sign(null, Buffer.from(canonicalJson(d)), key).toString("base64url") } };
 };
-const dep = (cid: string, status: string, extra: Record<string, unknown> = {}) => ({ change_id: cid, environment: "production", status, commit: "a".repeat(40), source: "performed:loki", record_sha256: "b".repeat(64), decision_id: null, ...extra });
+const dep = (cid: string, status: string, extra: Record<string, unknown> = {}) => ({ change_id: cid, environment: "production", status, commit: "a".repeat(40), source: "performed:loki", record_sha256: "b".repeat(64), decision_id: null, finished_at: "2026-11-26T07:00:00Z", ...extra });
 let dseq = 0;
 const dstream = async (data: Record<string, unknown>, src = "cg-src") => { const r = await ingest(cp.app, "change-delivery", [{ v: 1, seq: dseq++, ts: `2026-11-26T10:00:${String(dseq).padStart(2, "0")}.000Z`, run: "change-delivery", type: "deploy.recorded", stage: null, data }], src); eq(r.status, 200, `ingest ${JSON.stringify(data).slice(0, 60)}`); };
 const detail = async (id: string) => (await getJ(cp.app, `/v1/changes/${id}`)).body;
@@ -381,6 +383,18 @@ await leg("C30 one signed deploy sent again with its signature re-encoded (paddi
   for (const v of variants) await dstream({ ...ev, signature: { ...ev.signature, sig: v } }, `enc-${v.length}-${v.at(-1)}`);
   const d = await detail("dlv-enc");
   eq([d.deploys.length, d.deploys.filter((f: any) => f.counted).length, d.deploys.filter((f: any) => f.signed).length, d.status], [5, 1, 1, "deploy_failed"], "one counted of five");
+});
+await leg("C31 time: a signed deploy with no finished_at or one in the future is listed, not counted; at one finish time a failure outranks a success in either arrival order", async () => {
+  await dstream(signed(dep("dlv-nt", "failed")));
+  const noTime = { ...dep("dlv-nt", "succeeded") } as Record<string, unknown>; delete noTime.finished_at;
+  await dstream(signed(noTime));
+  await dstream(signed(dep("dlv-nt", "succeeded", { finished_at: new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, "Z") })));
+  const d = await detail("dlv-nt");
+  eq([d.status, d.deploys.map((f: any) => f.counted)], ["deploy_failed", [true, false, false]], "no time and a future time are not counted");
+  for (const [id, order] of [["dlv-tie1", ["failed", "succeeded"]], ["dlv-tie2", ["succeeded", "failed"]]] as const) {
+    for (const st of order) await dstream(signed(dep(id, st, { finished_at: "2026-11-26T06:00:00Z" })));
+    eq((await detail(id)).status, "deploy_failed", `${id}: a failure and a success at one finish time`);
+  }
 });
 await leg("C29 every fact the fold counts is in a signed run log or carries a verified signature (all four kinds, every Change of this store)", async () => {
   const list = (await getJ(cp.app, "/v1/changes?limit=200")).body.changes as { change_id: string }[];

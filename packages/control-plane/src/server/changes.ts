@@ -21,13 +21,13 @@ import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../lo
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
 const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
 type RunRow = typeof runs.$inferSelect;
-type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown };
+type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown; receivedAt?: string };
 export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean; source: string; signed: boolean }
 
 const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
 const key = (s: string, r: string): string => `${s}\u0000${r}`;
 const objOf = (x: unknown): Obj => (typeof x === "object" && x !== null && !Array.isArray(x) ? (x as Obj) : {});
-const evCols = { sourceId: events.sourceId, runId: events.runId, seq: events.seq, ts: events.ts, type: events.type, data: events.data };
+const evCols = { sourceId: events.sourceId, runId: events.runId, seq: events.seq, ts: events.ts, type: events.type, data: events.data, receivedAt: events.receivedAt };
 const typesIn = (ts: readonly string[]): SQL => sql.join(ts.map((t) => sql`${t}`), sql`, `);
 
 /** The seq of each run's end seal (a log.sealed whose previous line is not receipt.sealed, integrity.ts isCheckpoint); a run without one is absent. */
@@ -52,7 +52,8 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     if (!changeId) continue;
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
-    const delivered = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE && signatureHolds(data, keys); // C2: a signed performed deploy
+    // C2: a signed performed deploy, with a signed finished_at no later than its arrival plus FUTURE_SKEW_MS (M2: an unsigned time never orders it)
+    const delivered = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE && signedTimeOk(data, e.receivedAt) && signatureHolds(data, keys);
     const source = str(data.source) ?? (stream ? "change_stream" : "run_log");
     out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || delivered });
   }
@@ -67,8 +68,28 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
   }
   return out;
 }
-/** C2: when a counted deploy happened. A run log line by its ts; a signed stream deploy by its signed finished_at (an envelope ts is not signed). */
-const deployAt = (f: ChangeFact): string => (f.from_stream ? (str(f.data.finished_at) ?? str(f.data.started_at) ?? f.ts) : f.ts);
+/** C2: when a counted deploy happened. A run log line by its ts (inside the signed log); a stream deploy by its signed finished_at, which it must
+ *  carry to count (signedTimeOk). Never an envelope ts, which is not signed. */
+const deployAt = (f: ChangeFact): string => (f.from_stream ? String(f.data.finished_at) : f.ts);
+/** A signed finished_at may be at most this far past the time the server received the event (clock skew between the deploying machine and the server). */
+export const FUTURE_SKEW_MS = 5 * 60_000;
+const ISO_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+function signedTimeOk(d: Obj, receivedAt: string | undefined): boolean {
+  const f = str(d.finished_at);
+  if (!f || !ISO_Z.test(f) || !Number.isFinite(Date.parse(f))) return false;
+  const got = receivedAt ? Date.parse(receivedAt) : Date.now();
+  return Date.parse(f) <= (Number.isFinite(got) ? got : Date.now()) + FUTURE_SKEW_MS;
+}
+/** M2: at one finish time a failure outranks a rollback, and a rollback a success, so a failure is never hidden behind a success that ends at the same
+ *  second; the same status at the same time is ordered by the signed body's hash, never by arrival order. */
+const STATUS_RANK: Record<string, number> = { succeeded: 0, rolled_back: 1, failed: 2 };
+const laterDeploy = (a: ChangeFact, b: ChangeFact): boolean => {
+  const ta = Date.parse(deployAt(a)), tb = Date.parse(deployAt(b));
+  if (ta !== tb) return ta > tb;
+  const ra = STATUS_RANK[String(a.data.status)] ?? 3, rb = STATUS_RANK[String(b.data.status)] ?? 3;
+  if (ra !== rb) return ra > rb;
+  return signedBodyHash(a.data) > signedBodyHash(b.data);
+};
 let keyMemo: { at: number; fn: KeyResolver } | null = null;
 /** The receipt key set, read at most every 5 s (a boot sync folds every Change). */
 const receiptKeys = (): KeyResolver => { const now = Date.now(); if (!keyMemo || now - keyMemo.at > 5000) keyMemo = { at: now, fn: pubkeysFromEnv() }; return keyMemo.fn; };
@@ -103,7 +124,7 @@ const DEPLOY_STATUS = (s: string): string => (s === "succeeded" ? "deployed" : `
 export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]): typeof changes.$inferInsert | null {
   if (m.n === 0 && facts.length === 0) return null;
   const counted = facts.filter((f) => f.counted), link = (rel: string) => counted.findLast((f) => f.type === "change.linked" && f.data.rel === rel);
-  const pr = link("pr"), deploy = counted.filter((f) => f.type === "deploy.recorded").reduce<ChangeFact | undefined>((a, f) => (a === undefined || deployAt(f) >= deployAt(a) ? f : a), undefined);
+  const pr = link("pr"), deploy = counted.filter((f) => f.type === "deploy.recorded").reduce<ChangeFact | undefined>((a, f) => (a === undefined || laterDeploy(f, a) ? f : a), undefined);
   const prUrl = m.prUrl ?? (pr ? (str(pr.data.url) ?? str(pr.data.ref)) : null);
   const status = m.running > 0 ? "running" : deploy ? DEPLOY_STATUS(String(deploy.data.status)) : prUrl ? "pr_opened" : m.n ? "completed" : "recorded";
   const seen = [m.firstSeen, m.lastSeen, ...facts.map((f) => f.ts)].filter((t): t is string => !!t).sort();

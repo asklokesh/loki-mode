@@ -29,6 +29,7 @@
 #   Q11 run_status.ts: add the deploys key to --json even when none is recorded: the D7 unchanged leg.
 #   Q17 delivery.ts changeIdForDeploy: skip the receipt resolver: the D8 legs. Q18 delivery.ts changeIdForDeploy: when no receipt names the
 #   commit, fall back to the change on the deploy's policy decision (the pre-(a) rule): the D9 leg.
+#   Q23 delivery.ts recordPerformedDeploy: sign an event with no finished_at: the D2 no-finished_at leg.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -171,6 +172,12 @@ R="$(mkrepo d2h)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/deploys
 printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":"unchecked","rollback_attempted":false}\n' "$H" > "$R/.loki/deploys/hand.json"
 (cd "$R" && LOKI_CHANGE_ID=chg-d2h bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/hand.json" >/dev/null 2>&1); S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")|$(jf data.signature <<< "$S")" = "chg-d2h|<absent>" ] && ok "D2 an unsigned deploy record is not signed into an event even though this machine holds the key" || bad "D2 hand record: $S"
+# a signed record with no finished_at: the event is written unsigned with one line (the Control Plane never orders by an unsigned time)
+R="$(mkrepo d2t)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/deploys"
+printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":"unchecked","rollback_attempted":false}\n' "$H" > "$R/.loki/deploys/nt.json"
+(cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify --sign-deploy "$R/.loki/deploys/nt.json" >/dev/null 2>&1)
+e="$(cd "$R" && LOKI_CHANGE_ID=chg-d2t bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/nt.json" 2>&1 >/dev/null)"; S="$(stream "$R")"
+grep -q '"signature"' "$R/.loki/deploys/nt.json" && [ "$(jf data.signature <<< "$S")" = "<absent>" ] && [ "$(grep -c 'no finished_at' <<< "$e")" = 1 ] && ok "D2 a signed deploy record with no finished_at gives an unsigned event and one line" || bad "D2 no finished_at: $e $S"
 # the Control Plane counts the real writer's event
 cat > "$T/cp.ts" <<'TS'
 import { readFileSync } from "node:fs";
