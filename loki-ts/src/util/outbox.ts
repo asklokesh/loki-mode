@@ -57,7 +57,8 @@ export function runOnce<T>(a: { dir: string; key: string; post: (key: string) =>
 // Linear comments are not probed: at least once, so a duplicate comment is possible after a crash; a retryable failure backs off 1, 2, 4 ... 60 s
 // with jitter; a final failure or MAX_ATTEMPTS marks it dead (kept for inspection). A per-entry lock file (claimLock) stops two
 // drainers posting the same entry; a lock whose pid is gone, or older than LOCK_TTL_MS, is taken over. Off unless
-// LOKI_OUTBOX=1: with it unset nothing is written here and callers make the one attempt they made before.
+// LOKI_OUTBOX=1: with it unset callers make the one attempt they made before and nothing is written here, with one
+// exception: a ServiceNow change record (LOKI_SERVICENOW_CHANGE=1) always takes the spool's lock, so it writes an entry.
 
 export type OutboxKind = "ticket.comment" | "ticket.status" | "ticket.note_status" | "ticket.change" | "scm.pr" | "scm.status" | "paging" | "pipeline";
 export interface SpoolEntry {
@@ -123,16 +124,26 @@ function privateDir(dir: string): boolean {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const st = statSync(dir);
   if (st.isDirectory() && (st.mode & 0o077) === 0) return true;
-  if (!warnedOpen.has(dir)) { warnedOpen.add(dir); process.stderr.write(`writeback: outbox directory ${dir} is open to group or other users; not spooling there (chmod 700 it)\n`); }
+  warnOpen(dir);
   return false;
+}
+function warnOpen(dir: string): void {
+  if (!warnedOpen.has(dir)) { warnedOpen.add(dir); process.stderr.write(`writeback: outbox directory ${dir} is open to group or other users; not using it (chmod 700 it)\n`); }
+}
+/** Drain side of privateDir: never creates the directory, and refuses one open to group or other, whose entries anyone could have placed. */
+function drainableDir(dir: string): boolean {
+  try { const st = statSync(dir); if (st.isDirectory() && (st.mode & 0o077) === 0) return true; if (st.isDirectory()) warnOpen(dir); return false; } catch { return false; }
 }
 
 /** Record a delivery. Idempotent on key: an existing entry (any state) is kept and returned. Never throws; null when the spool cannot be written. */
-export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string>; instance?: string }, now = Date.now()): SpoolEntry | null {
+/** rearm: a dead entry under this key becomes pending again (a stable-key step, such as a change record, that failed for good once must not be
+ *  silenced for every later run; the cause may since have been fixed). */
+export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string>; instance?: string; rearm?: boolean }, now = Date.now()): SpoolEntry | null {
   if (!KEY_OK.test(e.key)) return null;
   try {
     if (!privateDir(dir)) return null;
     const f = entryFile(dir, e.key), had = existsSync(f) ? readEntry(f) : null;
+    if (had && e.rearm && had.state === "dead") { const back: SpoolEntry = { ...had, state: "pending", attempts: 0, next_at: now }; writeEntry(f, back); return back; }
     if (had) return had;
     const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, ...(e.instance ? { instance: e.instance } : {}), key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now, seq: seqNext++ };
     writeEntry(f, rec);
@@ -176,7 +187,11 @@ export function claimLock(dir: string, key: string, now: () => number = Date.now
     const token = `${process.pid} ${now()} ${nonce()}`, tmp = `${lock}.${process.pid}.${nonce()}.tmp`;
     try {
       writeFileSync(tmp, token, { mode: 0o600 });
-      try { linkSync(tmp, lock); held.set(lock, token); return true; } catch { /* exists: judge it below */ } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+      try { linkSync(tmp, lock); held.set(lock, token); return true; } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") { // a filesystem without hard links: an exclusive create (the content lands just after)
+          try { writeFileSync(lock, token, { flag: "wx", mode: 0o600 }); held.set(lock, token); return true; } catch { /* exists, or unwritable: judge below */ }
+        }
+      } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
     } catch { return false; }
     const l = readLock(lock);
     if (l === null) continue; // vanished between the link and the read: try again
@@ -218,10 +233,12 @@ export function drain(dir: string, deliverFor: DeliverFor, o: DrainOpts = {}): P
 }
 async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Promise<DrainResult> {
   const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
+  if (!drainableDir(dir)) return res;
   const want = o.only ? new Set(o.only) : null, firstKeys = new Set(o.first ?? []);
   const all = listSpool(dir, { max: MAX_SCAN, include: [...firstKeys, ...(o.only ?? [])] }), t = now();
-  for (const e of all) { // prune: a delivered entry after a week, a dead one after a month
+  for (const e of all) { // prune: a delivered entry after a week, a dead one after a month; a pending one undelivered for a month is given up
     if ((e.state === "done" && t - (e.done_at ?? e.created_at) > KEEP_DONE_MS) || (e.state === "dead" && t - e.created_at > KEEP_DEAD_MS)) { try { unlinkSync(entryFile(dir, e.key)); } catch { /* gone */ } }
+    else if (e.state === "pending" && t - e.created_at > KEEP_DEAD_MS) { e.state = "dead"; e.last_error = "expired: undelivered for 30 days"; try { writeEntry(entryFile(dir, e.key), e); } catch { /* left pending */ } }
   }
   const pending = all.filter((e) => e.state === "pending" && (!want || want.has(e.key)));
   const firstTickets = new Set(pending.filter((e) => firstKeys.has(e.key)).map(ticketOf));

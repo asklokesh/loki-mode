@@ -121,7 +121,11 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
       if (e.kind === "ticket.status" && a.setStatus) return a.setStatus(ref, e.payload["status"] ?? "");
       if (e.kind === "ticket.note_status" && a.system === "servicenow") { // the marker line lets a replay find a note that landed before a crash
         const s = serviceNowAdapter(env), marker = `[loki-delivery ${e.key.slice(0, 16)}]`, internal = e.payload["internal"] !== "0";
-        if (ctx.replay) { const seen = await s.hasNote(ref, marker); if (seen.ok && seen.value) return { ok: true, value: { probe: "found" } }; }
+        if (ctx.replay || e.attempts > 0) { // a kill mid-call, or an earlier attempt that may have landed before its error (a timeout, a 5xx)
+          const seen = await s.hasNote(ref, marker);
+          if (!seen.ok) return seen; // cannot tell: retry later rather than risk a second note
+          if (seen.value) return { ok: true, value: { probe: "found" } };
+        }
         return s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
       }
       if (e.kind === "ticket.change" && a.createChangeRecord) {
@@ -150,13 +154,16 @@ async function perform(steps: Step[], env: Env): Promise<void> {
   for (const s of steps) {
     if (!spool && !s.durable) { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); continue; }
     const key = s.key ?? idempotencyKey(s.kind, `${s.target}:${s.payload["ref"] ?? ""}`, `${NONCE}\0${JSON.stringify(s.payload)}`);
-    if (s.instance && enqueue(dir, { kind: s.kind, target: s.target, instance: s.instance, key, payload: s.payload })) keys.push(key);
+    if (s.instance && enqueue(dir, { kind: s.kind, target: s.target, instance: s.instance, key, payload: s.payload, ...(s.durable ? { rearm: true } : {}) })) keys.push(key);
     else { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); } // spool not writable: the one attempt, as before
   }
   const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20, first: keys, ...(spool ? {} : { only: keys }) });
-  if (r.retry || r.dead) { // name each of this call's failures, as the single attempt always did
-    const mine = new Set(keys);
-    for (const e of listSpool(dir)) if (mine.has(e.key) && e.last_error && e.state !== "done") process.stderr.write(`writeback: ${e.last_error}; ${e.state === "dead" ? "given up" : `queued for retry (spool ${dir})`}\n`);
+  void r;
+  const mine = new Set(keys); // name each of this call's steps that did not go out, as the single attempt always did; a deferred one is never silent
+  for (const e of listSpool(dir, { include: keys })) {
+    if (!mine.has(e.key) || e.state === "done") continue;
+    if (e.last_error) process.stderr.write(`writeback: ${e.last_error}; ${e.state === "dead" ? "given up" : `queued for retry (spool ${dir})`}\n`);
+    else process.stderr.write(`writeback: ${e.kind} for ${e.payload["ref"] ?? "?"} deferred (behind an earlier step on it, busy, or out of time); queued (spool ${dir})\n`);
   }
 }
 

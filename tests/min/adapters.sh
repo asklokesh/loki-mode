@@ -53,6 +53,11 @@
 #   F11a. integrations/servicenow.ts createChangeRecord: drop the 404 branch; the F11 leg must fail (the entry stays pending).
 #   F11b. util/outbox.ts drainNow(): drop `unwritable.has(f)`; the F11 leg must fail (2 sends).
 #   L1. integrations/writeback.ts linearAdapter: drop the `if (!outboxOn(env)) return ok` line; the linear body leg must fail (10 s, a warning).
+#   R1. writeback.ts ticketDeliverer: probe only on ctx.replay (drop `|| e.attempts > 0`); the F5 landed-then-503 leg must fail.
+#   R2. writeback.ts perform: drop `rearm: true`; the F3 dead-entry leg must fail.
+#   R3. outbox.ts drainNow(): drop the drainableDir check; the F6 drain-side leg must fail.
+#   R4. writeback.ts perform: drop the deferred line; the deferral leg must fail.
+#   R5. outbox.ts drainNow(): drop the pending expiry branch; the F9 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -90,6 +95,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? ""), comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
+    if (r.method === "PATCH" && mode.landed503) { mode.notes = String(mode.notes ?? "") + String(body?.work_notes ?? "") + "\n"; return j(503, { error: { message: "stub: landed, then 503" } }); }
     if (r.method === "PATCH" && body?.state === "99") return j(400, { error: { message: "Invalid state" } });
     if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5], state: body?.state === "98" || body?.state === undefined ? "2" : body.state } });
     if (r.method === "POST" && table === "change_request" && mode.post404) return j(404, { error: { message: "No such table" } });
@@ -303,10 +309,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 { const dir = T + "/spool-f9", inst = new URL(B).host, day = 86_400_000;
   const k = (n: string) => ob.idempotencyKey("t", "f9", n), put = (n: string, extra: any) => { ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k(n), payload: { ref: "INC0010001", text: "f9 " + n, status: "", internal: "1" } });
     const f = path.join(dir, k(n) + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), ...extra }), { mode: 0o600 }); };
-  put("due", {}); put("olddone", { state: "done", done_at: Date.now() - 8 * day }); put("newdone", { state: "done", done_at: Date.now() - day }); put("olddead", { state: "dead", created_at: Date.now() - 31 * day });
+  put("due", {}); put("olddone", { state: "done", done_at: Date.now() - 8 * day }); put("newdone", { state: "done", done_at: Date.now() - day }); put("olddead", { state: "dead", created_at: Date.now() - 31 * day }); put("oldpending", { instance: "gone.example", created_at: Date.now() - 31 * day });
   const r = await run({ ...SPOOL, LOKI_WRITEBACK_ISSUE: undefined, LOKI_OUTBOX_DIR: dir }, { phase: "started" });
   const left = new Set(fs.readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)));
-  say(r.reqs.some((q) => q.method === "PATCH" && String(q.body.work_notes).startsWith("f9 due")) && !left.has(k("olddone")) && !left.has(k("olddead")) && left.has(k("newdone")) && left.has(k("due")),
+  const op = ob.listSpool(dir).find((e) => e.key === k("oldpending"));
+  say(r.reqs.some((q) => q.method === "PATCH" && String(q.body.work_notes).startsWith("f9 due")) && !left.has(k("olddone")) && !left.has(k("olddead")) && left.has(k("newdone")) && left.has(k("due")) && op?.state === "dead" && /expired/.test(op.last_error ?? ""),
     `F9: start drain sent the due entry (${r.reqs.length} requests); pruned old done and dead, kept recent (${[...left].length} left)`); }
 
 // F10: a refused state does not lose the note; an ignored state is not reported as applied
@@ -334,6 +341,29 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   t = Date.now(); const on = await run({ ...L, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-lin" }, { phase: "started", origin: { kind: "linear", ref: "ENG-9" } }); const onMs = Date.now() - t; mode = {};
   say(offMs < 1500 && off.err === "" && onMs < 4500 && /Linear comment/.test(on.err), `linear body: off ${offMs} ms (${JSON.stringify(off.err)}), outbox ${onMs} ms (${JSON.stringify(on.err)})`); }
 
+// F5 (common case): a note PATCH that landed but answered 503 is probed on the retry, not posted again
+{ const dir = T + "/spool-f5b"; mode = { landed503: 1, notes: "" };
+  const r = await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir }, { phase: "started" }); delete mode.landed503; reqs = [];
+  await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL, LOKI_OUTBOX_DIR: dir }), { now: () => Date.now() + 120_000 }); mode = {};
+  const e = ob.listSpool(dir)[0];
+  say(r.reqs.filter((q) => q.method === "PATCH").length === 1 && reqs.filter((q) => q.method === "PATCH").length === 0 && e?.state === "done", `F5: a landed-then-503 note is found by the probe on retry (${reqs.filter((q) => q.method === "PATCH").length} PATCH, ${e?.state})`); }
+
+// F3 (dead durable entry): a change record that failed for good is tried again by a later run, not silenced for 30 days
+{ const d = T + "/spool-f3d", env3 = { ...SN, LOKI_JIRA_URL: undefined, LOKI_OUTBOX_DIR: d }, pr = "https://github.com/o/r/pull/121";
+  mode = { post404: 1 }; await run(env3, { phase: "done", prUrl: pr }); mode = {};
+  const again = await run(env3, { phase: "done", prUrl: pr });
+  say(again.reqs.some((q) => q.method === "POST") && ob.listSpool(d).find((e) => e.kind === "ticket.change")?.state === "done", `F3: a dead change entry is re-armed by a later run (${JSON.stringify(again.reqs.map((q) => q.method))})`); }
+
+// F6 (drain side): entries in a spool directory open to group or other are not delivered with this user's credentials
+{ const dir = T + "/spool-f6b"; fs.mkdirSync(dir, { mode: 0o700 }); const k = ob.idempotencyKey("t", "f6", "planted");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: new URL(B).host, key: k, payload: { ref: "INC0010001", text: "planted by someone else", status: "", internal: "1" } });
+  fs.chmodSync(dir, 0o777); reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); fs.chmodSync(dir, 0o700); keep(stderr);
+  say(reqs.length === 0 && ob.listSpool(dir)[0]?.state === "pending", `F6: drain refuses an open spool directory (${reqs.length} requests)`); }
+
+// deferral: a step of this call left pending without an attempt (held behind an earlier step) is named, never silent
+{ mode = { jiraComment: 503 }; const r = await run({ ...JIRA, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-defer" }, { phase: "done", origin: { kind: "jira", ref: "OPS-81" } }); mode = {};
+  say(/Jira comment failed \(HTTP 503\); queued for retry/.test(r.err) && /ticket\.status for OPS-81 deferred/.test(r.err), `deferral: the held-back transition is named (${JSON.stringify(r.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -354,7 +384,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 36 ] || bad "expected 36 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 40 ] || bad "expected 40 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
