@@ -320,6 +320,7 @@ await leg("C7 a lease lost while running (the item was cancelled) aborts the run
   const stop = new AbortController(); let aborted = false;
   const runner = (_r: string, o: { signal?: AbortSignal }) => new Promise((res) => {
     o.signal?.addEventListener("abort", () => { aborted = true; res({ rc: 1, output: "" }); setTimeout(() => stop.abort(), 10); });
+    setTimeout(() => { res({ rc: 0, output: "" }); stop.abort(); }, 9000); // a run that is never stopped still ends, so the leg fails instead of hanging
     setTimeout(async () => { const it = ((await call(a, "GET", "/v1/queue/items")).body.items as { id: string }[])[0]!; await call(a, "POST", `/v1/queue/items/${it.id}/cancel`, { body: {} }); }, 50);
   });
   const t0 = Date.now();
