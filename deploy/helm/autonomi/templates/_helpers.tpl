@@ -162,6 +162,21 @@ airgap (on top of enterprise):
 {{- fail (printf "profile: secrets.%s is set as a plain value, which would put it in the rendered manifests and the Helm release record. Put it in the Secret named by secrets.existingSecret and leave secrets.%s empty." $k $k) }}
 {{- end }}
 {{- end }}
+{{- /* A literal in an env list would put the token in the manifests and, for the control token key, override the secretKeyRef. valueFrom is allowed. */}}
+{{- $tokKey := upper (.Values.secrets.controlTokenKey | default "LOKI_CONTROL_TOKEN") }}
+{{- range $src := list (list "controlplane.extraEnv" .Values.controlplane.extraEnv) (list "worker.extraEnv" .Values.worker.extraEnv) (list "queue.extraEnv" .Values.queue.extraEnv) (list "workspace.initClone.extraEnv" .Values.workspace.initClone.extraEnv) }}
+{{- $env := index $src 1 }}
+{{- if kindIs "slice" $env }}
+{{- range $e := $env }}
+{{- if and (kindIs "map" $e) (hasKey $e "value") }}
+{{- $n := upper (toString (get $e "name")) }}
+{{- if or (eq $n $tokKey) (regexMatch "(_TOKEN|_API_KEY|_SECRET|_PASSWORD|_KEY)$" $n) }}
+{{- fail (printf "profile: %s sets %s with a plain value, which would put a credential in the rendered manifests. Use valueFrom.secretKeyRef to read it from a Secret." (index $src 0) (get $e "name")) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if not .Values.persistence.controlDb.enabled }}
 {{- fail "profile: persistence.controlDb.enabled must be true. Without it the Control Plane SQLite store lives in the pod filesystem and is lost on every restart." }}
 {{- end }}

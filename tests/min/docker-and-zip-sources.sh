@@ -319,6 +319,16 @@ PY
     if [ "$rc" -ne 0 ] && case "$t" in *"must come from an existing Secret"*) true ;; *) false ;; esac; then ok "enterprise without an existing Secret refuses to render"; else bad "enterprise without an existing Secret rendered or gave another message (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" --set secrets.controlToken=E3PLANTEDTOKEN 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *E3PLANTEDTOKEN*) false ;; *"set as a plain value"*) true ;; *) false ;; esac; then ok "enterprise refuses a plain token value and never prints it"; else bad "enterprise accepted or echoed a plain token value (rc=$rc)"; fi
+    # Every env list the chart renders: a literal credential is refused, and the planted literal appears nowhere in the output.
+    for route in controlplane.extraEnv worker.extraEnv queue.extraEnv workspace.initClone.extraEnv; do
+        for nm in LOKI_CONTROL_TOKEN GITHUB_TOKEN OPENAI_API_KEY WEBHOOK_SECRET DB_PASSWORD SIGNING_KEY; do
+            t="$(helm template rel "$H" "${E[@]}" --set worker.enabled=true --set "$route[0].name=$nm" --set "$route[0].value=E3PLANTLITERAL" 2>&1)"; rc=$?
+            case "$t" in *E3PLANTLITERAL*) bad "enterprise: $route $nm literal appears in the output (rc=$rc)"; continue ;; esac
+            [ "$rc" -ne 0 ] || bad "enterprise: $route $nm with a literal value rendered"
+        done
+    done
+    t="$(helm template rel "$H" "${E[@]}" --set 'controlplane.extraEnv[0].name=LOKI_CONTROL_TOKEN' --set 'controlplane.extraEnv[0].valueFrom.secretKeyRef.name=other' --set 'controlplane.extraEnv[0].valueFrom.secretKeyRef.key=k' 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ]; then ok "enterprise: env lists refuse every literal credential (4 routes x 6 names, literal never printed) and allow valueFrom"; else bad "enterprise: a valueFrom entry was refused (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" --set secrets.anthropicApiKey=E3PLANTEDKEY 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *E3PLANTEDKEY*) false ;; *"set as a plain value"*) true ;; *) false ;; esac; then ok "enterprise refuses a plain provider key value"; else bad "enterprise accepted a plain provider key (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" --set controlplane.replicas=2 2>&1)"; rc=$?

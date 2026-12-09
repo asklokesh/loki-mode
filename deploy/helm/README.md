@@ -458,8 +458,12 @@ value breaks it (`autonomi.profile.preflight` in `templates/_helpers.tpl`):
 
 - The owner token comes from your existing Secret
   (`secrets.controlTokenFromExistingSecret=true`). Setting `secrets.controlToken`
-  or any provider key as a value fails the render, so no token or key is in the
-  rendered manifests or the Helm release record.
+  or any provider key as a value fails the render, and so does an entry in
+  `controlplane.extraEnv`, `worker.extraEnv`, `queue.extraEnv` or
+  `workspace.initClone.extraEnv` that carries a literal `value` and is named the
+  control token key or ends in `_TOKEN`, `_API_KEY`, `_SECRET`, `_PASSWORD` or
+  `_KEY` (`valueFrom` is allowed). Free text the chart passes through (pod
+  annotations, `queue.command`) is not inspected: do not put a credential there.
 - Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
   directory of `config.controlDb`.
 - One replica with the Recreate strategy. SQLite is single-writer; a render
