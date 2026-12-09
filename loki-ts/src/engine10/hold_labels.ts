@@ -103,7 +103,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "acceptance check did not answer": "proof", "fails the same way on base (environment)": "proof", "no runner or no test command": "proof", "runner config": "proof",
   "harness-owned failure": "proof", "system interpreter": "proof", "Wall test not executed or discarded": "proof", "review did not run": "proof", "check not run": "proof",
   "app boot": "proof",
-  "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "config in commit": "decision",
+  "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
   "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
   "conflict claimed, not measured": "disclosure", "disclosure": "disclosure",
 };
@@ -130,6 +130,7 @@ const lower1 = (t: string): string => t.replace(/\.$/, "").replace(/^(?!Loki\b)[
 /** Kinds whose held_by detail is the file or check name itself. */
 const NAME_DETAIL = new Set(["check fails", "check not run", "weakened test", "Wall test fails at its committed path", "changed symbol not referenced", "public function not exercised", "spec site uncovered"]);
 function itemOf(kind0: string, detail: string): DisplayItem {
+  if (detail.startsWith(NO_MERGE_NOTE)) return { kind: "branch does not merge", class: "work", what: detail.slice(0, detail.indexOf(":") > 0 ? detail.indexOf(":") : undefined).trim(), file: detail.includes(": ") ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: detail };
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
   const file = ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
@@ -170,11 +171,22 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
 export const itemLine = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
 /** Lane F1's fact: does the run's branch merge cleanly into its target. null (unknown) until F1 records it; unknown never demotes a label. */
-export function branchMergesOf(_events: readonly { type: string; data: Record<string, unknown> }[]): boolean | null { return null; }
+/** Lane F1's fact branch_merges = { state: true | false | "unknown", target, target_sha, conflicts, behind }. Read order: the run directory file
+ *  merge-state.json (latest; written at start, at seal and before the pull request is opened or updated), else the receipt at pr_base.branch_merges,
+ *  else unknown. Only state false demotes; absent or "unknown" never does. */
+export function branchMergesOf(mergeState: unknown, receipt: Record<string, unknown> | null): { state: boolean | null; target: string | null } {
+  const pick = (x: unknown): { state?: unknown; target?: unknown } | null => (x && typeof x === "object" ? (x as { state?: unknown; target?: unknown }) : null);
+  const bm = pick(pick(mergeState) ? (mergeState as Record<string, unknown>)["branch_merges"] : null) ?? pick((receipt?.["pr_base"] as Record<string, unknown> | undefined)?.["branch_merges"]);
+  return { state: bm?.state === true ? true : bm?.state === false ? false : null, target: typeof bm?.target === "string" ? bm.target : null };
+}
+/** merge-state.json of a run directory, or null when absent or unreadable. */
+export function readMergeState(runDir: string): unknown { return readReceiptJson(`${runDir}/merge-state.json`); }
+/** F1's open note when the branch conflicts with its target ("does not merge into main: conflicts in a.ts, b.ts"): work incomplete, matched before the open-note rule. */
+export const NO_MERGE_NOTE = "does not merge into ";
 type Ev = { type: string; stage?: string | null; data: Record<string, unknown> };
 /** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
  *  the terminal, the pull request and the dashboard, so they cannot disagree. The receipt's verdict wins over the events' when both exist. */
-export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null): DisplayFacts {
+export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null, mergeState: unknown = null): DisplayFacts {
   const done = (s: string): Record<string, unknown> | undefined => events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data;
   const v = done("verify"), seal = done("seal"), pr = done("pr"), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data;
   const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
@@ -187,13 +199,13 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const verdict = typeof receipt?.["verdict"] === "string" ? (receipt["verdict"] as string) : typeof sealed?.["verdict"] === "string" ? (sealed["verdict"] as string) : null;
   const np = receipt && Array.isArray(receipt["not_proven"]) ? receipt["not_proven"] : Array.isArray(seal?.["not_proven"]) ? seal!["not_proven"] : arr(sealed?.["not_proven"]);
   const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
-  const target = (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
+  const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
   return {
     verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: (np as unknown[]).filter((x): x is string => typeof x === "string"),
     heldBy: receipt && Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
     acceptance: acc as { status?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
-    prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: branchMergesOf(events), target: typeof target === "string" ? target : null,
+    prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null,
   };
 }
