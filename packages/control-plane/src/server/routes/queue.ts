@@ -23,7 +23,7 @@ export const KINDS = ["start", "trigger.job"] as const;
 export const STATES = ["queued", "leased", "done", "failed", "cancelled"] as const;
 const OPEN = "('queued', 'leased')", TERMINAL = "('done', 'failed', 'cancelled')";
 
-export interface QueueLimits { maxActive: number; maxActivePerRepo: number; maxOpen: number; retentionDays: number }
+export interface QueueLimits { maxActive: number; maxActivePerRepo: number; maxOpen: number; retentionDays: number; maxReleases?: number }
 const int = (raw: string | undefined, dflt: number, lo: number, hi: number): number => {
   const n = raw !== undefined && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
   return Number.isFinite(n) && n >= lo && n <= hi ? n : dflt;
@@ -36,6 +36,7 @@ export function queueLimits(env: Record<string, string | undefined> = process.en
     maxActivePerRepo: int(env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO, 1, 1, 1000), // review S4: one run per repository unless the operator raises it
     maxOpen: int(env.LOKI_QUEUE_MAX_OPEN, 10_000, 1, 1_000_000),
     retentionDays: int(env.LOKI_QUEUE_RETENTION_DAYS, 30, 1, 3650),
+    maxReleases: int(env.LOKI_QUEUE_MAX_RELEASES, 20, 1, 1000), // review 2 item 1: hand-backs of one item before it fails
   };
 }
 
@@ -268,13 +269,23 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
 }
 
 /** review S4: hand a held item back (another run is active in the worker's checkout): queued again, no attempt counted, one queue.release row. */
-export function release(sqlite: Database, id: string, b: { lease_token?: unknown; reason?: unknown }, o: { now?: Date } = {}): QueueResult {
-  const now = (o.now ?? new Date()).toISOString();
+export function release(sqlite: Database, id: string, b: { lease_token?: unknown; reason?: unknown }, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
+  const now = (o.now ?? new Date()).toISOString(), maxReleases = (o.limits ?? queueLimits()).maxReleases ?? 20;
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
     sweepExpired(sqlite, now); // review 2 item 4: an expired lease is swept first, so it cannot be handed back without its attempt (409)
     const r = held(sqlite, id, b.lease_token);
     if (isResult(r)) { out = r; return; }
+    // review 2 item 1: hand-backs are counted from this item's queue.release actions rows (no schema change; the rows are kept for the retention).
+    // At LOKI_QUEUE_MAX_RELEASES (20) the item fails with the reason instead of going back once more.
+    const released = (sqlite.query("select count(*) n from actions where kind = 'queue.release' and target = ?").get(id) as { n: number }).n;
+    if (released >= maxReleases) {
+      const err = `handed back ${released} times because another loki run was active in its checkout; failed`;
+      sqlite.query("update queue_items set state = 'failed', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, last_error = ? where id = ?").run(now, now, err, id);
+      record(sqlite, now, "fail", id, "failed", { owner: r.lease_owner, error: err });
+      out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+      return;
+    }
     sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, leased_at = null, updated_at = ? where id = ?").run(now, id);
     record(sqlite, now, "release", id, "requeued", { owner: r.lease_owner, reason: typeof b.reason === "string" ? clip(b.reason, 300) : null });
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };

@@ -82,6 +82,7 @@ const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const captured: string[] = [];
 process.stderr.write = ((s: string | Uint8Array) => { captured.push(String(s)); return true; }) as typeof process.stderr.write;
 
+const GUARD_STDERR = (pid: number, dir: string) => `\x1b[0;31mError: another loki run (pid ${pid}) is active in this checkout (${dir}).\x1b[0m\n\x1b[1;33mRunning several issues at once from ONE checkout + shared .loki/ collides on worktrees and branches.\x1b[0m\n\x1b[1;33mGive each issue its own worktree AND state dir, e.g.:\x1b[0m\n\x1b[1;33m  git worktree add ../repo-issue-N -b loki/issue-N && (cd ../repo-issue-N && LOKI_DIR="$PWD/.loki" loki start owner/repo#N --pr --detach)\x1b[0m\n\x1b[1;33mSee 'skills/github-integration.md' (Multiple issues at once). Override with LOKI_ALLOW_SHARED_CHECKOUT=1.\x1b[0m\n`;
 let n = 0;
 const store = () => { const dir = join(T, `s-${++n}`); mkdirSync(dir, { recursive: true }); return openDb(join(dir, "control.db")).sqlite; };
 const at = (s: number) => new Date(Date.UTC(2026, 11, 9, 10, 0, 0) + s * 1000);
@@ -223,6 +224,13 @@ await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in b
   Q.finish(db, b.body.item.id, "complete", { lease_token: b.body.lease_token }, { now: at(60) });
   eq((db.query("select state from queue_items where id = ?").get(a.body.item.id) as { state: string }).state, "queued", "a complete sweeps the other expired leases first");
 });
+await leg("Q15 review 2 item 1: an item handed back LOKI_QUEUE_MAX_RELEASES times fails with the reason instead of going back again", () => {
+  const db = store(), lim = { ...LIM, maxReleases: 3 }; add(db, "acme/api#1");
+  for (let i = 0; i < 3; i++) { const l = Q.lease(db, { owner: "w" }, { limits: lim }); eq(Q.release(db, l.body.item.id, { lease_token: l.body.lease_token }, { limits: lim }).body.item.state, "queued", `release ${i + 1}`); }
+  const l = Q.lease(db, { owner: "w" }, { limits: lim }), r = Q.release(db, l.body.item.id, { lease_token: l.body.lease_token }, { limits: lim });
+  eq(r.body.item.state, "failed", "fourth"); ok(String(r.body.item.last_error).includes("handed back 3 times"), String(r.body.item.last_error));
+  eq(Q.queueLimits({}).maxReleases, 20, "default 20");
+});
 await leg("Q8 list: filters by state, kind, repo, ref and dedupe key; pages of at most 200 with an offset cursor and the total", () => {
   const db = store();
   for (let i = 1; i <= 205; i++) add(db, `acme/api#${i}`, {}, i);
@@ -251,7 +259,7 @@ await leg("Q9 bounds: enqueue past LOKI_QUEUE_MAX_OPEN is 429 queue_full; finish
   eq(Q.enqueue(db2, { kind: "start", ref: "#3", repo: "checkout.local/t" }, { now: at(3 * 86_400), limits: l2 }).body.code, "queue_full", "refused");
   ok(!db2.query("select 1 from queue_items where id = ?").get(k.body.item.id), "the old finished item went with a refused enqueue");
   eq((db2.query("select count(*) n from actions where kind like 'queue.%' and ts < ?").get(at(86_400).toISOString()) as { n: number }).n, 0, "old queue actions rows pruned");
-  eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 1, maxOpen: 10000, retentionDays: 30 }, "bad env keeps defaults (one run per repository: review S4)");
+  eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 1, maxOpen: 10000, retentionDays: 30, maxReleases: 20 }, "bad env keeps defaults (one run per repository: review S4)");
 });
 await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated repository with one eligible item at the end, list, enqueue, key lookup; each uses its index", () => {
   const db = store(), lim = { ...LIM, maxActive: 10, maxActivePerRepo: 1, maxOpen: 10_000 };
@@ -508,7 +516,7 @@ await leg("C16 review S4: two workers in one checkout never run at once; a run r
   await c.run(["add", "#1", "#2", "#3", "#4"]);
   let now = 0, top = 0, refused = 0; const ran: string[] = [];
   const runner = async (ref: string) => {
-    if (ref.endsWith("#2") && refused++ === 0) return { rc: 1, output: "Error: another loki run (pid 4242) is active in this checkout (/x)." };
+    if (ref.endsWith("#2") && refused++ === 0) { const e = GUARD_STDERR(4242, d); return { rc: 1, output: e, stderr: e }; }
     now++; top = Math.max(top, now); await new Promise((r) => setTimeout(r, 30)); now--; ran.push(ref); return { rc: 0, output: "" };
   };
   const stop = new AbortController();
@@ -594,6 +602,18 @@ await leg("C20 review 2 item 5: the store took #5 but the answer was lost, so #5
   ok(errs.join("").includes("cancelled acme/api#5") && errs.join("").includes("already ran from the file queue"), errs.join(""));
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[]).map((i) => i.state), ["cancelled"], "cancelled in the store");
   ok(!existsSync(join(d, ".loki/queue-ran-offline.json")) || JSON.parse(readFileSync(join(d, ".loki/queue-ran-offline.json"), "utf8")).items.length === 0, "the record is cleared");
+  a.close();
+});
+await leg("C21 review 2 item 1: a run that fails while quoting the guard's sentence is a failed run (not handed back); the guard's own block after a run directory was made is a run too", async () => {
+  const a = mk({ queue: true }), d = checkout("c21"), c = cli(a, d);
+  await c.run(["add", "#1", "#2"]);
+  const quote = `building...\nlog: Error: another loki run (pid 4242) is active in this checkout (${d}).\ntests failed\n`;
+  eq(await c.run(["work", "--once"], { runner: async () => ({ rc: 1, output: quote, stderr: quote }) }), 1, "a failed run");
+  eq(await c.run(["work", "--once"], { runner: async () => { mkdirSync(join(d, ".loki/runs/e10-x"), { recursive: true }); const e = GUARD_STDERR(4242, d); return { rc: 1, output: e, stderr: e }; } }), 1, "a run that made its run directory");
+  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[]).map((i) => i.state), ["failed", "failed"], "both failed, none released");
+  const sqlite = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  eq((sqlite.query("select count(*) n from actions where kind = 'queue.release'").get() as { n: number }).n, 0, "no hand-back");
+  ok(queueCmd.isGuardRefusal({ rc: 1, stderr: GUARD_STDERR(7, "/r") }, false) && !queueCmd.isGuardRefusal({ rc: 2, stderr: GUARD_STDERR(7, "/r") }, false), "the guard block itself, exit 1 only");
   a.close();
 });
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {

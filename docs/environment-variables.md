@@ -405,6 +405,7 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_QUEUE_MAX_ACTIVE_PER_REPO` | `1` | Server side: items of one repository leased at once. Raise it only when each worker of that repository runs in its own checkout. |
 | `LOKI_QUEUE_MAX_OPEN` | `10000` | Server side: queued plus leased items; an enqueue past it is refused (429). |
 | `LOKI_QUEUE_RETENTION_DAYS` | `30` | Server side: finished items and the queue's actions rows are removed after this many days (also the window in which a replayed enqueue is recognised). |
+| `LOKI_QUEUE_MAX_RELEASES` | `20` | Server side: how many times one item may be handed back because another loki run was active in its worker's checkout; after that it fails with that reason. |
 | `LOKI_QUEUE_LEASE_SEC` | `300` (`loki queue work`), `120` (trigger server) | A worker's lease, renewed by a heartbeat every third of it. 10 to 3600. |
 | `LOKI_QUEUE_POLL_SEC` | `5` (`loki queue work`), `2` (trigger server) | How often an idle worker asks the store for work. |
 | `LOKI_AI_MARKING` | unset (off) | `1` (exactly) adds machine-readable trailers to the Loki commit (`AI-Generated: true`, `AI-Provider`, `AI-Model`, `Loki-Receipt`, after `Loki-Run`) and one `AI-Generated: true (...)` marker line under the verdict in the PR body. Values are single-line and bounded. Off, the commit and PR body are byte-identical to before. |

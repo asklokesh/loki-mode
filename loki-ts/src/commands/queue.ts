@@ -30,6 +30,7 @@ export interface RunResult {
   costUsd?: number | null;
   partial?: { usd: number; measured: number; total: number } | null; // receipt cost.usd is null but some sessions priced (E-69): the known dollars, never dropped
   didWork?: boolean | null; // the sealed receipt's head_sha differs from its base_sha: the run committed a change; null when no receipt says
+  stderr?: string; // B1 review 2 item 1: the run's stderr alone (the default runner sets it), so the queue worker can tell the shared-checkout guard's refusal from a run
   runId?: string | null; // the engine10 run id (.loki/runs/<id>), so `loki issues run` can stack on loki/<id> (MASS-2)
 }
 
@@ -520,7 +521,7 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
       /* log is best effort */
     }
     const proof = newestRecord(runLoki, since);
-    return { rc, output, verdict: proof.verdict, costUsd: proof.costUsd, partial: proof.partial ?? null, runId: proof.runId ?? null, didWork: proof.didWork ?? null };
+    return { rc, output, stderr: se, verdict: proof.verdict, costUsd: proof.costUsd, partial: proof.partial ?? null, runId: proof.runId ?? null, didWork: proof.didWork ?? null };
   };
 }
 
@@ -901,7 +902,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         break;
       }
       if (lost) { d.err(cutOff ? `loki queue ${name}: no heartbeat for ${item.ref} (${item.id}) was answered for a whole lease; its run was stopped (the item returns to the queue when its lease expires)\n` : `loki queue ${name}: the lease on ${item.ref} (${item.id}) was lost (cancelled, or expired and taken); its run was stopped\n`); held = null; continue; }
-      if (res.rc !== 0 && ACTIVE_RUN_RE.test(res.output)) {
+      if (isGuardRefusal(res, runDirSince(d.lokiDir, t0))) {
         // review S4: another run is active in this checkout (one this worker did not start): hand the item back and wait, with a growing pause
         try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/release`, { lease_token: token, reason: "another loki run is active in this checkout" }); } catch { /* the lease expires */ }
         held = null;
@@ -950,8 +951,21 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   return once ? last : 0;
 }
 
-/** review S4: the shared-checkout guard's refusal (autonomy/loki cmd_start): another loki run is active in this checkout. Not a failure of the item. */
-export const ACTIVE_RUN_RE = /another loki run \(pid \d+\) is active in this checkout/;
+/** review S4 and review 2 item 1: the shared-checkout guard's refusal (autonomy/loki cmd_start, about line 3999): another loki run is active in this
+ *  checkout. The guard has no exit code of its own (it exits 1, as any failed run may), so only its whole stderr block counts: the stderr of an
+ *  exit-1 run that created no run directory ends with the guard's five lines, the first naming the active run and the last its override. A run
+ *  that merely prints the sentence (a log line, a quoted error) is a run, and fails or passes as one. */
+export const ACTIVE_RUN_RE = /^Error: another loki run \(pid \d+\) is active in this checkout \(.*\)\.$/;
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+export function isGuardRefusal(res: { rc: number; stderr?: string }, createdRun: boolean): boolean {
+  if (res.rc !== 1 || createdRun || typeof res.stderr !== "string") return false;
+  const lines = res.stderr.replace(ANSI_RE, "").split("\n").map((l) => l.trimEnd()).filter((l) => l !== "");
+  return lines.length >= 5 && ACTIVE_RUN_RE.test(lines[lines.length - 5]!) && lines[lines.length - 1]!.endsWith("Override with LOKI_ALLOW_SHARED_CHECKOUT=1.");
+}
+/** True when a run directory under <lokiDir>/runs was created or touched at or after t0 (a run started, so it was not a guard refusal). */
+function runDirSince(lokiDir: string, t0: number): boolean {
+  try { return readdirSync(join(lokiDir, "runs")).some((n) => { try { return statSync(join(lokiDir, "runs", n)).mtimeMs >= t0 - 1000; } catch { return false; } }); } catch { return false; }
+}
 
 /** review S4: one queue worker runs an item in a checkout at a time. The lock file holds the owner (pid, host) and when it was taken; a lock of a
  *  dead process on this host is taken over; a lock of another host (a shared volume) is respected. Null when taken, else who holds it. */
