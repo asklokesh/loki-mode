@@ -204,6 +204,7 @@ function appendPolicyEvent(projectDir, type, data) {
   return env;
 }
 
+
 // -------------------------------------------------------------------
 // Minimal YAML parser for policy files
 // -------------------------------------------------------------------
@@ -479,6 +480,7 @@ function structuralErrors(parsed) {
     else Object.keys(p.actions).forEach(function (k) { if (AUTONOMY_ACTION_KEYS.indexOf(k) === -1) errors.push('actions.' + k + ': unknown action'); });
   }
   if (p.scope !== undefined && (!p.scope || typeof p.scope !== 'object' || Array.isArray(p.scope))) errors.push('scope must be a map');
+  if (p.approval_ttl_hours !== undefined && !(typeof p.approval_ttl_hours === 'number' && p.approval_ttl_hours > 0)) errors.push('approval_ttl_hours must be a positive number');
   return errors;
 }
 
@@ -1090,17 +1092,21 @@ class PolicyEngine {
    */
   findApproval(decisionId) {
     this.approvalProblems = [];
-    const lines = readJsonl(approvalsPath(this._projectDir)).filter(function (a) { return a.decision_id === decisionId; });
+    const lines = readJsonl(approvalsPath(this._projectDir)).filter(function (a) { return a.decision_id === decisionId && a.used === undefined; });
     if (!lines.length) return null;
     const key = loadReceiptKey();
     const self = this;
-    let decided = null, events = null;
+    let decided = null, events = null, used = null;
     for (let i = 0; i < lines.length; i++) {
       const a = lines[i];
       const why = (function () {
         if (typeof a.by !== 'string' || !a.by.trim() || typeof a.at !== 'string' || !a.at.trim()) return 'it has no approver or no time';
         const sp = signatureProblem(a, key); if (sp) return sp;
         if (a.policy_revision !== self._revision || (a.global_policy_revision || null) !== (self._globalRevision || null)) return 'it was made under another policy revision';
+        if (used === null) used = readJsonl(approvalsPath(self._projectDir)).filter(function (u) { return u.used === decisionId; });
+        if (used.some(function (u) { return u.approval_at === a.at; })) return 'it was already used once (an approval is good for one decision)';
+        const ttl = self._approvalTtlHours();
+        if (ttl !== null && !(Date.now() - Date.parse(a.at) <= ttl * 3600000)) return 'it expired (approval_ttl_hours ' + ttl + ')';
         if (decided === null) decided = self._recordedDecision(decisionId);
         if (!decided || decided.decision !== 'require_approval') return 'no require_approval decision is recorded under its id';
         if (events === null) events = readJsonl(policyLogPath(self._projectDir)).filter(function (e) { return e.type === 'approval.recorded' && e.data; });
@@ -1111,6 +1117,27 @@ class PolicyEngine {
       this.approvalProblems.push('approval by ' + String(a.by || '?').slice(0, 80) + ' ignored: ' + why);
     }
     return null;
+  }
+
+  /** approval_ttl_hours from the project file, else the global file; null when neither sets a positive number. */
+  _approvalTtlHours() {
+    const p = this._policies ? (this._policies.policies || this._policies) : {};
+    const g = this._globalPolicies ? (this._globalPolicies.policies || this._globalPolicies) : {};
+    const v = p.approval_ttl_hours !== undefined ? p.approval_ttl_hours : g.approval_ttl_hours;
+    return typeof v === 'number' && v > 0 ? v : null;
+  }
+
+  /**
+   * Mark the approval that lifted a decision as used (review S5): one approval answers one decision, once. Called by
+   * check.js when the gate acts on the decision (LOKI_POLICY_RECORD=1), never by a probe. Appends
+   * {v, used: <decision id>, approval_at, at} to approvals.jsonl; a forged used line can only take an approval away.
+   */
+  consumeApproval(record) {
+    if (!record || !record.approval || record.decision !== 'allow') return false;
+    const ap = approvalsPath(this._projectDir);
+    fs.mkdirSync(path.dirname(ap), { recursive: true });
+    fs.appendFileSync(ap, JSON.stringify({ v: 1, used: record.id, approval_at: record.approval.at, at: new Date().toISOString() }) + '\n');
+    return true;
   }
 
   /** The last policy.decided record with this id, from the repo change stream or a run log; null when none. */

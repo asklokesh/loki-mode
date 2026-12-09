@@ -9442,7 +9442,9 @@ _deploy_policy_refusal() {
     local why
     why="$(printf '%s' "$out" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("reason",""),end="")' 2>/dev/null || printf '')"
     if [ "$rc" -eq 2 ]; then
-        printf '%s' "policy requires approval for deploy: ${why:-no reason given}"
+        local did=""
+        did="$(_policy_out_field "$out" record.id)"
+        printf '%s' "policy requires approval for deploy: ${why:-no reason given}${did:+; decision ${did:0:12}; record it with: loki policy approve $did}"
     else
         printf '%s' "policy denied deploy: ${why:-policy check failed (fail-closed)}"
     fi

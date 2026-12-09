@@ -103,6 +103,7 @@ if (decided.record && decided.record.approval_ignored) {
 if (decided.record) {
     if (process.env.LOKI_POLICY_RECORD === '1' && decided.record.named) {
         try { engine.recordDecision(decided.record); } catch (e) { process.stderr.write('policy decision not recorded: ' + e.message + '\n'); }
+        try { engine.consumeApproval(decided.record); } catch (e) { process.stderr.write('approval not marked used: ' + e.message + '\n'); }
     }
     result = Object.assign({}, result, { record: decided.record });
 }

@@ -32,6 +32,7 @@
 #   P10 (M1a). engine.js findApproval: skip the signature check: the hand-written, edited and other-key legs fail.
 #   P11 (M1b). engine.js approve: drop the build-session refusal: the check.js --approve in a session leg fails.
 #   P12 (S4). engine.js approve: drop the truncate after a failed event: the read-only-event-log leg fails.
+#   P13 (S5). engine.js findApproval: ignore the used markers: the single-use leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -322,6 +323,21 @@ chmod 644 "$S4D/.loki/policy/events.jsonl"
 [ "$rc" = 1 ] && [ ! -s "$S4D/.loki/policy/approvals.jsonl" ] && has "S4: a read-only event log: the approval is refused with a plain error and nothing is kept" "$o" "nothing was kept" || bad "S4: rc $rc approvals '$(cat "$S4D/.loki/policy/approvals.jsonl" 2>/dev/null | head -c 80)' out $o"
 case "$o" in *"    at "*) bad "S4: the refusal printed a stack trace" ;; *) ok "S4: no stack trace" ;; esac
 
+# ---- 5a3. review S5: an approval answers one decision once, and can expire ----
+S5D="$(mkfx s5 policies.json '{"actions":{"deploy":"require_approval"}}')"
+chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}' LOKI_POLICY_RECORD=1
+(cd "$S5D" && LOKI_PROJECT_DIR="$S5D" node "$CHECK" --approve "$(field "$OUT" record.id)" --by alice >/dev/null 2>&1)
+chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}'; r1="$RC"
+chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}' LOKI_POLICY_RECORD=1; r2="$RC"
+o="$(cd "$S5D" && LOKI_PROJECT_DIR="$S5D" node "$CHECK" pre_deployment '{"action":"deploy","subject":"c5"}' 2>&1 >/dev/null)"; chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}'
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$RC" = 2 ] && has "S5: an approval lifts the decision the gate acts on once; a probe does not use it up; the next deploy needs a new approval" "$o" "already used once" || bad "S5 single use: probe $r1 act $r2 then $RC '$o'"
+S5T="$(mkfx s5ttl policies.json '{"approval_ttl_hours":0.00001,"actions":{"deploy":"require_approval"}}')"
+chk "$S5T" pre_deployment '{"action":"deploy","subject":"c6"}' LOKI_POLICY_RECORD=1
+(cd "$S5T" && LOKI_PROJECT_DIR="$S5T" node "$CHECK" --approve "$(field "$OUT" record.id)" --by alice >/dev/null 2>&1)
+node -e 'setTimeout(()=>{},120)'
+o="$(cd "$S5T" && LOKI_PROJECT_DIR="$S5T" node "$CHECK" pre_deployment '{"action":"deploy","subject":"c6"}' 2>&1 >/dev/null)"; chk "$S5T" pre_deployment '{"action":"deploy","subject":"c6"}'
+[ "$RC" = 2 ] && has "S5: approval_ttl_hours expires an approval" "$o" "it expired (approval_ttl_hours" || bad "S5 ttl: rc $RC '$o'"
+
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"
 chk "$M2D" pre_deployment '{"action":"deploy","subject":"c1"}' LOKI_POLICY_RECORD=1
@@ -410,9 +426,12 @@ same=0; total=0
 for name in none propose execute operate prdeny prappr depallow badval badlevel broken yaml preexec mergename; do
     d="$T/fx/$name"; git -C "$d" init -q 2>/dev/null
     n="$(dep "$T/deploy-new.sh" "$d")"; o="$(dep "$T/deploy-old.sh" "$d" "$OLD")"; total=$((total + 1))
+    # review S5: an approval refusal now ends with the decision id and the approve command; everything before it is unchanged
+    case "$o" in "policy requires approval for deploy:"*) n="$(printf '%s' "$n" | sed -E 's/; decision [0-9a-f]{12}; record it with: loki policy approve [0-9a-f]{64}$//')" ;; esac
     if [ "$n" = "$o" ]; then same=$((same + 1)); else bad "deploy refusal for $name differs: new '$n' old '$o'"; fi
 done
-[ "$same" = "$total" ] && ok "deploy refusal text equals $BASE_SHA for all $total policy file shapes"
+[ "$same" = "$total" ] && ok "deploy refusal text equals $BASE_SHA for all $total policy file shapes (an approval refusal adds only the decision id and approve command)"
+has "S5: a deploy that needs approval prints the decision id and the approve command" "$(dep "$T/deploy-new.sh" "$T/fx/yaml")" "; record it with: loki policy approve "
 grep -q '"action":"deploy"' "$T/fx/depallow/.loki/policy/events.jsonl" 2>/dev/null && ! [ -e "$T/fx/none/.loki/policy" ] \
     && ok "deploy records its named decision; with no file nothing is recorded" || bad "deploy decision recording"
 DR="$(mkfx deployrule policies.json '{"rules":[{"name":"pay-deploys","action":"deploy","repo":"acme/*","result":"allow"}]}')"
