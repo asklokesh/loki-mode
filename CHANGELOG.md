@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.211.1 (2026-12-09)
+
+Fixes for one case in 11.211.0: a continued draft pull request whose merge conflicts the build session leaves unresolved. Runs that merge cleanly or resolve their conflicts were not affected.
+
+### Fixed
+
+- The session's work is no longer lost. When the merge is undone, the session's version of the tree is saved first and the result says where: "your session's attempt is saved at refs/loki/merge-attempt/<run>". In 11.211.0 the save silently failed in any repository with an ignored `.loki` directory, which is every real run.
+- The pull request body and the "Continues this draft" line name the draft's own base. In 11.211.0 they named the target's tip, while the label and the receipt were already correct (PARTIAL, does not merge into the target).
+- The review handoff reports the draft's real change. In 11.211.0 it said "0 files (+0 -0)".
+- When the branch merges, "Merges into main: yes" is part of the Next line, so the default summary stays within its line limit.
+- The continue-a-draft path now has permanent end-to-end tests against a stand-in for GitHub: conflicts resolved, conflicts left, behind but clean, and the setting off.
+
+### Still open
+
+- the live "Candidate diff" line printed during such a run is measured against the target's tip. Extra build attempts started while a merge is in progress are untested.
+
+### Checked and not checked
+
+- Checked: the merge tests run directly, 47 passed and 0 failed; a planted defect that restores the old save turned two of them red; typecheck and the fast checks.
+- Not checked: the full end-to-end suite on this tree before release, and no run against a real repository or the real GitHub.
+
 ## v11.211.0 (2026-12-09)
 
 Three fixes from a real run that continued a draft pull request: the run met all 17 acceptance lines and passed its own proof, yet the pull request had merge conflicts, was titled PARTIAL and showed a red failing check.
