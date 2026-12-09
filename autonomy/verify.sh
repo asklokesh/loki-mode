@@ -2649,6 +2649,12 @@ OPTIONS:
                        no agent-independent passing check or no recorded
                        provenance (or set LOKI_VERIFY_REQUIRE_EXOGENOUS=1).
                        Routed to the engine10 verifier.
+    attestation.dsse.json
+                       An evidence bundle, written with LOKI_ATTEST=1 or
+                       `loki proof bundle --attest`: `loki verify <that file>`
+                       checks it and every file it references, and one beside
+                       a run receipt is checked with the receipt. Routed to
+                       the engine10 verifier.
     -h, --help         Show this help.
 
 GATES (deterministic, reproducible by construction):

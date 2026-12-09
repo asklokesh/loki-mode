@@ -23,7 +23,18 @@ export function registerContrib(): void {
   hooks.wall = { snapshotTree: (d, s) => snapshotTree(d, s), changedSinceBase, manifests: MANIFESTS };
   hooks.briefFacts = briefFacts;
   hooks.stageCapability = (stage, env, argv) => stageCapability(stage, env, argv);
-  hooks.sealed = writeAiBom;
+  // C1: LOKI_ATTEST=1 adds the attestation after the AI-BOM it references. Unset, the slot is exactly writeAiBom (same throw, same seal message);
+  // set, an AI-BOM failure still reaches seal's catch after the attestation was tried, and the attestation reports its own failure on one line.
+  hooks.sealed = (runDir, r) => {
+    if (process.env["LOKI_ATTEST"] !== "1") return writeAiBom(runDir, r);
+    let bomErr: unknown = null;
+    try { writeAiBom(runDir, r); } catch (e) { bomErr = e; }
+    try { // loaded only with the switch on: unset, no new module loads at CLI start
+      const { writeAttestation } = require("../features/receipt_dsse.ts") as typeof import("../features/receipt_dsse.ts");
+      writeAttestation(runDir, (require("../version.ts") as typeof import("../version.ts")).getVersion());
+    } catch (e) { process.stderr.write(`evidence bundle skipped: ${e instanceof Error ? e.message.split("\n")[0] : "error"}\n`); }
+    if (bomErr) throw bomErr;
+  };
   hooks.runtimeEvidence = (task) => extractRuntimeEvidence(task) as unknown as Record<string, unknown> | null;
   hooks.sysEdit = (repoDir, baseSha) => { if (!sysEditEnabled()) return null; const rep = repairRewrites(repoDir, baseSha); return rep.rewrites.length ? { rewrites: rep.rewrites as unknown as Record<string, unknown>[], undo: () => { restoreRewrites(repoDir, rep); } } : null; };
   hooks.scaffold = (repoDir, baseSha, task, summary) => { if (!fragmentWriterOn()) return null; const r = writeReleaseNoteFragment(repoDir, changedFiles(repoDir, baseSha), task, summary, { base: baseSha }); return scaffoldRecord(r); }; // TR: a skip reason comes back as { skipped }

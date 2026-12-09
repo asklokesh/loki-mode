@@ -70,6 +70,9 @@ Subcommands:
                        (pin with --expect-kid)
                        [--out <file.tgz>] (default ./loki-audit-<from>..<to>.tgz). Evidence
                        export only; it makes no certification claim.
+                       [--attest] (either form) adds attestation.dsse.json and the AI-BOM it
+                       references per run: one signed evidence bundle over the sealed log; with
+                       --audit, verify.sh then requires one for every run it lists
 
 For a 'loki start' run with no .loki/proofs/<id>, badge, bundle and share read
 .loki/runs/<id>/receipt.json. badge prints only when the signature verifies and
@@ -84,6 +87,7 @@ Options for 'share':
                        nothing. Exit 0 clean, 1 when the scan blocks
 
 Proofs are generated automatically at run completion (LOKI_PROOF=0 to opt out).
+LOKI_ATTEST=1 writes attestation.dsse.json beside each sealed run's receipt (off by default).
 `;
 
 type ProofJson = Record<string, unknown>;
@@ -616,9 +620,11 @@ async function bundleProof(argv: readonly string[]): Promise<number> {
   let id = "";
   let out = "";
   let audit = "";
+  let attest = false; // C1: --attest adds attestation.dsse.json (and the AI-BOM it references) per run
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (a === "--audit") {
+    if (a === "--attest") attest = true;
+    else if (a === "--audit") {
       audit = argv[++i] ?? "";
       if (!audit) {
         process.stderr.write(`${RED}--audit needs <from>..<to>.${NC}\n`);
@@ -651,7 +657,7 @@ async function bundleProof(argv: readonly string[]): Promise<number> {
       process.stderr.write(`${RED}Audit bundle refused:${NC} ${unreadable.length} run receipt(s) cannot be read or mapped to a commit, so the archive would silently omit them:\n${unreadable.map((u) => `  ${u.runId}: ${u.reason}`).join("\n")}\nFix or move those run directories, then retry.\n`);
       return 1;
     }
-    const r = await buildAuditBundle(runs, range.commits, outFile);
+    const r = await buildAuditBundle(runs, range.commits, outFile, { attest });
     if (!r.ok) {
       process.stderr.write(`${RED}Audit bundle refused:${NC} ${r.error}\n`);
       return 1;
@@ -669,7 +675,7 @@ async function bundleProof(argv: readonly string[]): Promise<number> {
     return 1;
   }
   const outDir = resolve(out || join(process.cwd(), `loki-bundle-${id}`));
-  const r = await buildReceiptBundle(dirname(rp), outDir);
+  const r = await buildReceiptBundle(dirname(rp), outDir, { attest });
   if (!r.ok) {
     process.stderr.write(`${RED}Bundle refused:${NC} ${r.error}\n`);
     return 1;

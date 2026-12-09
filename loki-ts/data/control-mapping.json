@@ -1,0 +1,122 @@
+{
+  "schema": "loki.control-mapping/1",
+  "statement": "Each row names a piece of evidence a Loki run produced and a control it can support, quoting the control text from the framework's official source. It is not a claim of compliance, an audit opinion or a certification. Every row says what the evidence does not show.",
+  "evidence": {
+    "signedReceipt": "receipt.json for the change, its receipt_sha256 signed with the receipt key (Ed25519); names the commit, tree and diff sha256 it covers",
+    "eventLog": "the prefix of events.jsonl that the signed receipt (events_sha256) or the signed log.sealed line binds",
+    "checks": "at least one check the run executed on the change (result pass or fail; not_run does not count), each result recorded in the signed receipt",
+    "codeReview": "a review of the change that ran (a model reviewer or a deterministic check), recorded in the signed receipt",
+    "aiBom": "ai-bom.cdx.json: a CycloneDX list of the models and tools that built the change",
+    "policyDecisions": "policy.decided events inside the signed event log prefix",
+    "approvals": "approval.recorded events inside the signed event log prefix"
+  },
+  "frameworks": [
+    {
+      "id": "nist-ssdf",
+      "name": "NIST SP 800-218, Secure Software Development Framework (SSDF) Version 1.1",
+      "published": "February 2022",
+      "source": "https://doi.org/10.6028/NIST.SP.800-218",
+      "readFrom": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-218.pdf",
+      "status": "mapped"
+    },
+    {
+      "id": "soc2-tsc",
+      "name": "AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022)",
+      "source": "https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022",
+      "status": "source not read",
+      "reason": "the official criteria text is a download behind an AICPA account and was not read; this framework contributes no row and no coverage is implied"
+    },
+    {
+      "id": "iso27001-2022",
+      "name": "ISO/IEC 27001:2022 Annex A",
+      "source": "https://www.iso.org/standard/27001",
+      "status": "source not read",
+      "reason": "the official control text is sold by ISO and was not readable (iso.org returned 403); this framework contributes no row and no coverage is implied"
+    }
+  ],
+  "rows": [
+    {
+      "id": "nist-ssdf:PO.3.3",
+      "framework": "nist-ssdf",
+      "control": "PO.3.3",
+      "controlText": "Configure tools to generate artifacts of their support of secure software development practices as defined by the organization.",
+      "evidence": [
+        "signedReceipt",
+        "eventLog"
+      ],
+      "supports": "Loki generated a signed receipt and a signed event log for this change: artifacts of the checks and decisions it ran.",
+      "doesNotShow": "That the organization defined the practices these artifacts support, or that Loki was configured to that definition.",
+      "nistCrossReference": [
+        "SP80053: SA-15",
+        "EO14028: 4e(i)(F), 4e(ii), 4e(v), 4e(ix)"
+      ]
+    },
+    {
+      "id": "nist-ssdf:PO.4.2",
+      "framework": "nist-ssdf",
+      "control": "PO.4.2",
+      "controlText": "Implement processes, mechanisms, etc. to gather and safeguard the necessary information in support of the criteria.",
+      "evidence": [
+        "policyDecisions",
+        "eventLog"
+      ],
+      "supports": "The policy decisions for this change are recorded, with the action and the policy revision, inside a signed event log.",
+      "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki. Loki does not retain the event log or protect it from deletion; keeping it is the organization's job.",
+      "nistCrossReference": [
+        "SP80053: SA-15, SA-15(1), SA-15(11)",
+        "EO14028: 4e(iv), 4e(v), 4e(ix)"
+      ]
+    },
+    {
+      "id": "nist-ssdf:PW.7.2",
+      "framework": "nist-ssdf",
+      "control": "PW.7.2",
+      "controlText": "Perform the code review and/or code analysis based on the organization’s secure coding standards, and record and triage all discovered issues and recommended remediations in the development team’s workflow or issue tracking system.",
+      "evidence": [
+        "codeReview"
+      ],
+      "supports": "A review of the change ran and is recorded, with any findings, in the signed receipt.",
+      "doesNotShow": "That the review followed the organization's secure coding standards, that a person reviewed the change, or that findings were triaged in the team's issue tracker.",
+      "nistCrossReference": [
+        "SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)",
+        "ISO27034: 7.3.6",
+        "EO14028: 4e(iv), 4e(v), 4e(ix)"
+      ]
+    },
+    {
+      "id": "nist-ssdf:PW.8.2",
+      "framework": "nist-ssdf",
+      "control": "PW.8.2",
+      "controlText": "Scope the testing, design the tests, perform the testing, and document the results, including recording and triaging all discovered issues and recommended remediations in the development team’s workflow or issue tracking system.",
+      "evidence": [
+        "checks"
+      ],
+      "supports": "The checks run on the change and the result of each are recorded in the signed receipt.",
+      "doesNotShow": "That the test scope is adequate, that the tests cover the software's security, or that failures were triaged in the team's issue tracker.",
+      "nistCrossReference": [
+        "SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)",
+        "ISO27034: 7.3.6",
+        "EO14028: 4e(iv), 4e(v), 4e(ix)"
+      ]
+    }
+  ],
+  "consideredNotMapped": [
+    {
+      "control": "nist-ssdf:PS.2.1",
+      "reason": "the task is making release integrity information available to software acquirers; Loki attests a change, not a release, and publishes nothing to acquirers"
+    },
+    {
+      "control": "nist-ssdf:PS.3.1",
+      "reason": "the task is securely archiving and retaining the files and data of each software release; the attestation is data such an archive would hold, but Loki neither archives nor retains it, and it attests a change, not a release"
+    },
+    {
+      "control": "nist-ssdf:PS.3.2",
+      "reason": "the task is provenance for all components of a release (e.g. an SBOM); the AI-BOM lists only the models and tools that built the change, not the software's components (#384)"
+    },
+    {
+      "control": "approvals",
+      "reason": "no SSDF task read here is an approval control"
+    }
+  ],
+  "crossReferenceNote": "nistCrossReference on a row is a subset of NIST's own references for that task (NIST lists 11 to 19 sources per task in the References column of SP 800-218 Table 1; only the entries checked against the PDF text of that task are kept here), copied as printed and not verified by Loki. It stays in this file: it is not Loki's mapping, it is not copied into any attestation, and loki verify does not print it."
+}

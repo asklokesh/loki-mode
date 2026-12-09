@@ -10,7 +10,7 @@ import { latestRunId } from "../commands/run_status.ts"; import { answeredBlocke
 import { readEvents } from "./events.ts"; import type { EventEnvelope } from "./types.ts";
 import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain, type ExplainRec } from "../util/check_result.ts";
 import { kidOf, loadSigningKey, receiptSha256, signReceipt } from "./stages/seal.ts";
-import { exportDsseReceipt, isEnvelope, outcomeOf, runIdGuard, verifyDsseReceipt } from "../features/receipt_dsse.ts";
+import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
 import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { receiptScreensProblem } from "../features/visual_evidence.ts";
 export type Verdict = "VERIFIED" | "UNSIGNED" | "TAMPERED" | "UNCHECKED";
 export interface VerifyResult { verdict: Verdict; reasons: string[]; receiptSha256?: string }
@@ -122,7 +122,9 @@ export function verifyEnvelopeWith(env: Parameters<typeof verifyDsseReceipt>[0],
 export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}): Promise<VerifyResult> {
   if (!existsSync(receiptPath)) return { verdict: "UNCHECKED", reasons: [`receipt not found: ${receiptPath}`] };
   let receipt: Record<string, unknown>;
-  try { receipt = JSON.parse((deps.read ?? ((p) => readFileSync(p, "utf8")))(receiptPath)); } catch { return { verdict: "UNCHECKED", reasons: ["receipt.json is not valid JSON"] }; }
+  let text: string;
+  try { text = (deps.read ?? ((p) => readFileSync(p, "utf8")))(receiptPath); } catch (e) { return { verdict: "UNCHECKED", reasons: [`receipt.json cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // N2 (re-review): unreadable is not invalid JSON
+  try { receipt = JSON.parse(text); } catch { return { verdict: "UNCHECKED", reasons: ["receipt.json is not valid JSON"] }; }
   const shape = receiptShapeProblem(receipt); if (shape) return { verdict: "UNCHECKED", reasons: [shape] }; // one gate before any kind dispatch (envelope, composite, plain, group)
   if (isEnvelope(receipt)) return verifyEnvelopeWith(receipt, deps.pubkey); // INTEL-1: DSSE envelope
   if (isComposite(receipt)) return verifyCompositeFile(receiptPath, receipt, deps);
@@ -132,7 +134,8 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   if (typeof recorded !== "string" || recorded !== computed) return { verdict: "TAMPERED", reasons: [`receipt_sha256 mismatch: recorded ${JSON.stringify(recorded)}, computed ${computed}`] };
   if (receipt["schema"] !== "loki.v10.receipt/1" && receipt["schema"] !== "loki.v10.group/1") return { verdict: "TAMPERED", reasons: [`unrecognized receipt schema ${JSON.stringify(receipt["schema"] ?? null)}; a renamed or removed schema would downgrade the receipt past its checks`] }; // P12-01d
   if (receipt["schema"] === "loki.v10.group/1" && !isPlain(receipt["group"])) return { verdict: "TAMPERED", reasons: ["a loki.v10.group/1 receipt has no group section, which composeGroupReceipt always writes; it was edited or renamed from another schema"] }; // P12-01d
-  const logProblem = checkEventLog(receiptPath, receipt);
+  let logProblem: string | null;
+  try { logProblem = checkEventLog(receiptPath, receipt); } catch (e) { return { verdict: "UNCHECKED", reasons: [`events.jsonl cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // S1 (re-review): an unreadable log was a stack trace with no verdict; it cannot be checked, which is not evidence of tampering
   if (logProblem) return { verdict: "TAMPERED", reasons: [logProblem] };
   const wallProblem = receipt["schema"] === "loki.v10.receipt/1" ? wallTamperProblem(receiptPath, receipt) : null;
   if (wallProblem) return { verdict: "TAMPERED", reasons: [wallProblem] };
@@ -172,6 +175,35 @@ async function verifyCompositeFile(receiptPath: string, receipt: Record<string, 
   if (c.problem) return { verdict: c.problem.verdict, reasons: [c.problem.reason] };
   return { verdict: "VERIFIED", reasons: [], receiptSha256: computed };
 }
+const attestDeps = (deps: VerifyDeps): Parameters<typeof verifyAttestation>[1] => ({ pubFor: (k) => pubFor(k, deps.pubkey), verifyReceipt: (p) => verifyReceipt(p, deps) });
+/** C1 `loki verify <attestation file>`: the attestation, every file it names beside it, and the receipt through verifyReceipt. An intact attestation of a run that did not verify exits 4, as a receipt does. */
+async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, maxAge: boolean): Promise<number> {
+  if (maxAge) return (process.stderr.write("loki verify: --max-age is not supported for an attestation file; freshness was not checked\n"), 2);
+  let a: { verdict: Verdict; reasons: string[]; summary?: string } = await verifyAttestation(path, attestDeps(deps));
+  let note = "";
+  if (a.verdict === "VERIFIED") { // S3: the same seal-drift check verify by run id and by receipt make; with no checkout beside the file, say it was not made
+    const rp = join(dirname(path), "receipt.json");
+    const drift = (() => { try { return sealDrift(rp, JSON.parse(readFileSync(rp, "utf8"))); } catch { return null; } })();
+    if (drift) a = { verdict: drift.verdict, reasons: [drift.reason] };
+    else if (!checkoutOf(rp)) note = " (head drift not checked: no checkout beside this file)";
+  }
+  rec.verdict = a.verdict; rec.reasons = note ? [...a.reasons, note.slice(2, -1)] : a.reasons;
+  if (a.verdict === "VERIFIED") {
+    const outcome = (() => { try { return outcomeOf(JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8"))); } catch { return "UNREADABLE"; } })();
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; evidence bundle integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
+  }
+  process.stdout.write(`run: ${path}\nverdict: ${a.verdict}${note}\n`);
+  for (const r of a.reasons) process.stdout.write(`  ${r}\n`);
+  if (a.summary) process.stdout.write(`${a.summary}\n`);
+  return EXIT_BY_VERDICT[a.verdict];
+}
+/** The checkout a run's receipt sits in (<repo>/.loki/runs/<id>/receipt.json with <repo>/.git present), or null: where seal drift can be compared. */
+function checkoutOf(receiptPath: string): string | null {
+  const runs = dirname(dirname(receiptPath));
+  if (basename(runs) !== "runs" || basename(dirname(runs)) !== ".loki") return null;
+  const repo = dirname(dirname(runs));
+  return existsSync(join(repo, ".git")) ? repo : null;
+}
 /** `loki verify --seal-composite <run_dir>`: writes a signed composite.json, refusing unless every child repo has a receipt. */
 function sealCompositeCmd(runDir: string): number {
   let body;
@@ -208,7 +240,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   if (ma.error) return (process.stderr.write(`loki verify: ${ma.error}\n`), 2);
   args = ma.args;
   if (args[0] === "--help" || args[0] === "-h") {
-    process.stdout.write("Usage: loki verify [run-id]\nVerify .loki/runs/<run-id>/receipt.json (default: latest run).\nExit: 0 verified, 1 tampered, 2 unchecked, 3 unsigned (refused), 4 run outcome not verified, 66 no runs.\nOptions: --allow-unsigned (or LOKI_VERIFY_ALLOW_UNSIGNED=1) accepts an UNSIGNED receipt; never changes tampered/unchecked.\n         --pubkey FILE (or --pubkey=FILE, once) checks the signature against that Ed25519 JWK/PEM public key only, never the local JWKS.\n         --seal-composite RUN_DIR signs <RUN_DIR>/composite.json over every child repo receipt of a workspace run (refuses unless each has one); verify RUN_DIR/composite.json re-checks it offline.\n         --max-age DUR (or --max-age=DUR; Ns, Nm, Nh, Nd or seconds) rejects a receipt whose signed JWT iat is older than DUR, in the future, or absent: UNCHECKED, exit 2. Checked after integrity; tampered stays tampered.\n         --export-dsse prints a VERIFIED or ALREADY_SATISFIED run receipt as an in-toto Statement v1 in a DSSE envelope (Ed25519 over PAE); verify accepts that file too.\n         --sign-deploy FILE signs a loki.deploy/1 deploy record in place; verify FILE (add --receipt FILE when the cited receipt is not beside it) re-checks it offline and is VERIFIED only when the signature and the cited receipt both are.\n         --sign-provenance FILE signs a loki.provenance/1 doc (head_sha, tree_sha, receipt_sha256, run_id, built_at) in place; --url https://host [--expect-sha SHA] [--receipt FILE] [--pubkey FILE] fetches <host>/.well-known/loki-provenance.json (5s timeout, 64KB cap) and is VERIFIED only when the signature and any cited receipt both are; fetch failure or unknown kid is UNCHECKED. With --url, --max-age checks the signed built_at (stale, future, missing or unparseable: UNCHECKED, exit 2); --seal-composite and --export-dsse refuse --max-age (exit 2).\n         --require-exogenous (or LOKI_VERIFY_REQUIRE_EXOGENOUS=1) exits 4 when a VERIFIED receipt has no agent-independent passing check (see the agent-independent line) or no recorded provenance.\n         --explain lists each gate after the verdict as exogenous, agent-influenced or unrecorded, with its provenance, result and the evidence command it read; --json prints {run_id, run, verdict, exit_code, receipt_sha256, reasons, agent_independent:{k,of}, gates, signing_kid, key_kid, head_sha, receipt_verdict, signed_run_id, signed_sha256} on stdout (human lines on stderr; agent_independent and gates are null when TAMPERED; signing_kid is the JWT header kid of a VERIFIED receipt, key_kid the --pubkey thumbprint, signed_run_id the run_id inside the receipt, signed_sha256 its recomputed hash). Neither changes the verdict or exit code.\nUnknown flags and more than one run-id exit 2.\n");
+    process.stdout.write("Usage: loki verify [run-id]\nVerify .loki/runs/<run-id>/receipt.json (default: latest run).\nExit: 0 verified, 1 tampered, 2 unchecked, 3 unsigned (refused), 4 run outcome not verified, 66 no runs.\nOptions: --allow-unsigned (or LOKI_VERIFY_ALLOW_UNSIGNED=1) accepts an UNSIGNED receipt; never changes tampered/unchecked.\n         --pubkey FILE (or --pubkey=FILE, once) checks the signature against that Ed25519 JWK/PEM public key only, never the local JWKS.\n         --seal-composite RUN_DIR signs <RUN_DIR>/composite.json over every child repo receipt of a workspace run (refuses unless each has one); verify RUN_DIR/composite.json re-checks it offline.\n         --max-age DUR (or --max-age=DUR; Ns, Nm, Nh, Nd or seconds) rejects a receipt whose signed JWT iat is older than DUR, in the future, or absent: UNCHECKED, exit 2. Checked after integrity; tampered stays tampered.\n         --export-dsse prints a VERIFIED or ALREADY_SATISFIED run receipt as an in-toto Statement v1 in a DSSE envelope (Ed25519 over PAE); verify accepts that file too.\n         --sign-deploy FILE signs a loki.deploy/1 deploy record in place; verify FILE (add --receipt FILE when the cited receipt is not beside it) re-checks it offline and is VERIFIED only when the signature and the cited receipt both are.\n         --sign-provenance FILE signs a loki.provenance/1 doc (head_sha, tree_sha, receipt_sha256, run_id, built_at) in place; --url https://host [--expect-sha SHA] [--receipt FILE] [--pubkey FILE] fetches <host>/.well-known/loki-provenance.json (5s timeout, 64KB cap) and is VERIFIED only when the signature and any cited receipt both are; fetch failure or unknown kid is UNCHECKED. With --url, --max-age checks the signed built_at (stale, future, missing or unparseable: UNCHECKED, exit 2); --seal-composite and --export-dsse refuse --max-age (exit 2).\n         --require-exogenous (or LOKI_VERIFY_REQUIRE_EXOGENOUS=1) exits 4 when a VERIFIED receipt has no agent-independent passing check (see the agent-independent line) or no recorded provenance.\n         --explain lists each gate after the verdict as exogenous, agent-influenced or unrecorded, with its provenance, result and the evidence command it read; --json prints {run_id, run, verdict, exit_code, receipt_sha256, reasons, agent_independent:{k,of}, gates, signing_kid, key_kid, head_sha, receipt_verdict, signed_run_id, signed_sha256} on stdout (human lines on stderr; agent_independent and gates are null when TAMPERED; signing_kid is the JWT header kid of a VERIFIED receipt, key_kid the --pubkey thumbprint, signed_run_id the run_id inside the receipt, signed_sha256 its recomputed hash). Neither changes the verdict or exit code.\n         An attestation.dsse.json beside the receipt (written with LOKI_ATTEST=1 or loki proof bundle --attest) is verified too, and verify attestation.dsse.json checks it as the file: TAMPERED (1) when it or a file it references was altered, UNCHECKED (2) when its control mapping is unknown to this Loki.\nUnknown flags and more than one run-id exit 2.\n");
     return 0;
   }
   const sc = args.indexOf("--seal-composite");
@@ -226,10 +258,15 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   const receiptPath = isPath ? runId : join(runsRoot, runId, "receipt.json"); // a receipt file path works directly
   const byRunId = !isPath; rec.runId = runId; rec.receiptPath = receiptPath; // TEN-GATES-14
   if (exportDsse) return exportDsseReceipt({ receiptPath, runId: byRunId ? runId : null, deps, verify: verifyReceipt, key: loadSigningKey(false), kidOf }); // INTEL-1 / INTEL-1b
+  if (isPath && (basename(receiptPath) === ATTEST_FILE || (basename(receiptPath) !== "receipt.json" && isAttestationFile(receiptPath)))) return attestFileCmd(receiptPath, deps, rec, ma.raw !== null); // C1: an attestation given as the file; that name is always the attestation verifier's, whatever it holds (S2)
   const bad = byRunId ? (runIdGuard(receiptPath, runId) ?? signedRunIdProblem(receiptPath, runId)) : null; // INTEL-1b: an envelope found under a run id must be for that run; a receipt must carry the run id it is found under
   if (bad) return (rec.verdict = "TAMPERED", rec.reasons = [bad], process.stdout.write(`run: ${runId}\nverdict: TAMPERED\n  ${bad}\n`), 1);
   let result = await verifyReceipt(receiptPath, deps); if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") { const d = (() => { try { return sealDrift(receiptPath, JSON.parse(readFileSync(receiptPath, "utf8"))); } catch { return null; } })(); if (d) result = { verdict: d.verdict, reasons: [d.reason] }; } // P12-01
   if (ma.raw !== null) result = applyMaxAge(result, receiptPath, ma.raw, ma.seconds, (deps.now ?? Date.now)());
+  if ((result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") && existsSync(join(dirname(receiptPath), ATTEST_FILE))) { // C1: an attestation beside the receipt is checked; none present changes nothing
+    const a = await verifyAttestation(join(dirname(receiptPath), ATTEST_FILE), attestDeps(deps));
+    result = a.verdict === "VERIFIED" ? { ...result, reasons: [...result.reasons, a.summary ?? "evidence bundle: VERIFIED"] } : { verdict: a.verdict, reasons: a.reasons };
+  }
   { // --json identity for the audit verify.sh: read from the same parse the signature covers, never a text scan
     const id = (() => { try { const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>; const j = (r["verification"] as { jwt?: unknown } | undefined)?.jwt; const k = result.verdict === "VERIFIED" && typeof j === "string" ? (JSON.parse(Buffer.from(j.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid : null; return { kid: typeof k === "string" ? k : null, head: typeof r["head_sha"] === "string" ? r["head_sha"] : null, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, run: typeof r["run_id"] === "string" ? r["run_id"] : null }; } catch { return { kid: null, head: null, verdict: null, run: null }; } })();
     rec.signingKid = id.kid; rec.keyKid = deps.pubkey ? kidOf(deps.pubkey) : null; rec.headSha = id.head; rec.receiptVerdict = id.verdict; rec.signedRunId = id.run; rec.signedSha = result.receiptSha256 ?? null;
