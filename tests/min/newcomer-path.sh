@@ -63,6 +63,7 @@
 #   26. autonomy/lib/help-core.sh: add a `quick` row to help_core_commands: the first-screen rows check fails.
 #   27. autonomy/lib/help-core.sh: drop the `loki doctor --fix` hint: the first-screen hint check fails.
 #   28. bin/loki: make `edit` exit 2: the old-names-still-run check fails.
+#   29. bin/loki (#759): drop the `--` stop from the --verbose banner scan: the start --brief=--verbose route check fails.
 # No network, no model, no real key: the fake key never leaves the machine (stubs answer every call).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

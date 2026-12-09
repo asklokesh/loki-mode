@@ -82,6 +82,7 @@
 #  45. route.sh (#759): drop the --brief type override (DASH brief-words legs: issue, issue, prd, PRD file not found).
 #  46. supervisor.ts (#759): drop the `if (eoo)` guard (DASH engine leg: `-- --json` reads as the flag, "no goal given").
 #  47. start.ts engineArgv (#759): drop the `--` separator (DASH twin leg). 48. start.ts: drop the brief marker (DASH twin leg: brief=undefined).
+#  49. route.sh (#759): decide the bare verb on the --brief type instead of the classified one (DASH brief words: the flag-first --brief acme/x#5 is no longer run).
 #   Equivalent, not killable here: childEnv sending a role pin through routerSessionPin (it differs only with the router on and the advisor
 #   unavailable, which the stub does not produce); the run() cap guard (childEnv pins opts.roleModel either way).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
