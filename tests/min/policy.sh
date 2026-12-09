@@ -12,7 +12,7 @@
 #      an autonomy level alone leaves merge unnamed; spend thresholds; the YAML worked example parses.
 #   5. approvals: recorded only for a recorded require_approval decision under the same revision; lift that
 #      decision for the same subject only; never for another subject, an edited file, or a deny.
-#   6. loki merge pr (autonomy/loki) with a stub gh: no file and a file that does not name merge print
+#   6. loki merge pr (autonomy/loki) with a stub gh: no file and two files that do not name merge print
 #      exactly what they print at 67eaf6a71 and merge; actions.merge deny refuses with gate: policy and does
 #      not merge; require_approval refuses, `loki policy approve` records, the same head then merges, a new head
 #      is refused again; a broken file merges with one note.
@@ -23,9 +23,9 @@
 #   9. src/policies/index.js, approval.js and cost.js are gone and nothing requires them.
 # Planted defects (each reverted, each turns a leg red):
 #   P1. types.js NAMED_ONLY_ACTIONS: drop 'merge' (the level decides merge again): golden rows and leg 4 fail.
-#   P2. engine.js decide(): honour an approval without comparing revision: the edited-file leg fails.
-#   P3. engine.js decide(): honour an approval for a deny too: the approve-a-deny leg fails.
-#   P4. autonomy/loki _merge_policy_refusal: drop the named check: the "does not name merge" leg prints a decision.
+#   P2. engine.js: drop the revision from the decision id AND from findApproval (each alone still binds it): the edited-file leg fails.
+#   P3. engine.js approve(): drop the require_approval check (a deny could be approved): the approve-a-deny leg fails.
+#   P4. autonomy/loki _merge_policy_refusal: drop the named check: the gates file (does not name merge) refuses the merge.
 #   P5. check.js: always add the record key: the no-file byte-identical leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
@@ -200,8 +200,8 @@ merge_run() { # merge_run <repo> <head> <tree> -> MOUT (stdout+stderr), MRC; mer
 mrepo() { local d="$T/merge/$1"; mkdir -p "$d/.loki"; git -C "$d" init -q; [ -z "${2:-}" ] || printf '%s' "$2" > "$d/.loki/policies.json"; printf '%s' "$d"; }
 merges() { grep -c '^merge' "$1/gh.log" 2>/dev/null || echo 0; }
 if [ -s "$OLD/autonomy/loki" ]; then
-    for shape in none level; do
-        pol=""; [ "$shape" = level ] && pol='{"autonomy":"execute","actions":{"pr":"allow"}}'
+    for shape in none level gates; do # gates: a pre_deployment gate list denies any action it is asked about, merge included, yet does not name merge
+        pol=""; [ "$shape" = level ] && pol='{"autonomy":"execute","actions":{"pr":"allow"}}'; [ "$shape" = gates ] && pol='{"pre_deployment":[{"name":"ci","gates":["unit"]}]}'
         M="$(mrepo "new-$shape" "$pol")"; MO="$(mrepo "old-$shape" "$pol")"
         merge_run "$M" "$HEADA" "$ROOT"; NOUT="$MOUT"; NRC="$MRC"
         merge_run "$MO" "$HEADA" "$OLD"
