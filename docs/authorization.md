@@ -31,7 +31,7 @@ A token's scopes are always intersected with its role's at the moment of the req
 
 | Scope | Allows |
 |---|---|
-| `runs:read` | list the organisation's runs; read one run, its events and its live stream |
+| `runs:read` | list the organisation's runs; read one run, its events and its live stream. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
 | `runs:write` | answer a blocked question of a run of its organisation whose source is a repository on the Control Plane's machine |
 | `org:read` | `GET /v1/whoami`, `GET /v1/org/members` |
 | `org:admin` | `GET /v1/org/tokens` (never the token or its hash) |
