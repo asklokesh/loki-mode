@@ -133,7 +133,7 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
           const seen = await s.hasNote(ref, marker);
           if (!seen.ok && seen.retryable) return seen; // cannot tell yet: retry later rather than risk a second note
           if (!seen.ok) process.stderr.write(`writeback: ServiceNow duplicate check for ${ref.key} ${seen.reason.replace(/^ServiceNow note probe /, "")}; posted the note anyway (at least once beats never; it may appear twice)\n`);
-          else if (seen.value) { // the note landed earlier; the state it carried must still be checked, or a refused state would vanish
+          else if (seen.value === "found") { // the note landed earlier; the state it carried must still be checked, or a refused state would vanish
             const want = e.payload["status"] || null;
             if (want) {
               const rec = await s.read!(ref); // the raw state (the probe reads display values)
@@ -147,8 +147,13 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
         if (!sent.ok) return sent;
         // The PATCH response carries sys_id and state only, so a 200 that dropped the note would pass: read the marker back. A failed read is not
         // proof either way and the PATCH was accepted, so the entry stands as delivered.
+        // At most one re-send: absent after the first send retries once; absent after that, or "unknown" (the instance returns no journal text) at
+        // any point, stops with the note sent but unconfirmed, so an instance that hides journal fields never gets eight copies.
         const back = await s.hasNote(ref, marker);
-        return back.ok && !back.value ? { ok: false, reason: `ServiceNow note for ${ref.key} not confirmed (the record does not show it)`, retryable: true } : sent;
+        if (!back.ok || back.value === "found") return sent;
+        if (back.value === "absent" && e.attempts === 0) return { ok: false, reason: `ServiceNow note for ${ref.key} not confirmed (the record does not show it)`, retryable: true };
+        process.stderr.write(`writeback: ServiceNow note for ${ref.key} sent ${e.attempts === 0 ? "once" : "twice at most"} and not confirmed by read-back (${back.value === "unknown" ? "the instance returns no journal text to check" : "the record does not show it"})\n`);
+        return { ok: true, value: { confirm: "sent, not confirmed by read-back" } };
       }
       if (e.kind === "ticket.change" && a.createChangeRecord) {
         const r = await a.createChangeRecord({ correlationId: e.payload["correlation_id"] ?? "", title: e.payload["title"] ?? "", description: e.payload["text"] ?? "", request: ref.key ? ref : undefined });

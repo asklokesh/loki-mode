@@ -45,8 +45,9 @@ export function serviceNowKeyOf(env: Env = process.env, _origin?: unknown): stri
 const tableOf = (key: string): "incident" | "change_request" => TABLE[key.slice(0, 3)]!;
 
 export type ServiceNowAdapter = TicketingAdapter & {
-  /** Whether the record's work notes or comments contain this text. Read with sysparm_display_value=true, which returns the full journal text (KB0860915). */
-  hasNote(ref: TicketRef, text: string): Promise<AdapterResult<boolean>>;
+  /** Whether the record's work notes or comments contain this text, read with sysparm_display_value=true (which returns the full journal text,
+   *  KB0860915): "found", "absent", or "unknown" when the instance returned no journal field or the body passed the read cap without the text. */
+  hasNote(ref: TicketRef, text: string): Promise<AdapterResult<"found" | "absent" | "unknown">>;
   /** One PATCH carrying the note and, when given, the state: a single update so a phase is one write. */
   noteAndState(ref: TicketRef, text: string, state: string | null, internal?: boolean): Promise<AdapterResult>;
 };
@@ -153,11 +154,12 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
       // PROBE_MAX_BYTES: past that, the text read so far is searched as is (a marker beyond it is missed, and the note may then be posted twice).
       const r = await req("GET", `/api/now/table/${tableOf(ref.key)}?${q.toString()}`, "ServiceNow note probe", undefined, PROBE_MAX_BYTES);
       if (!r.ok) return r;
-      if (r.value.truncated) return { ok: true, value: (r.value.text ?? "").includes(text) };
+      if (r.value.truncated) return { ok: true, value: (r.value.text ?? "").includes(text) ? "found" : "unknown" };
       const list = (r.value.json as { result?: unknown } | null)?.result;
       if (!Array.isArray(list)) return { ok: false, reason: "ServiceNow note probe unreadable", retryable: true };
-      const row = (list[0] ?? {}) as Row, s = (k: string): string => (typeof row[k] === "string" ? (row[k] as string) : "");
-      return { ok: true, value: s("work_notes").includes(text) || s("comments").includes(text) };
+      const row = (list[0] ?? {}) as Row;
+      if (typeof row["work_notes"] !== "string" && typeof row["comments"] !== "string") return { ok: true, value: list.length === 0 ? "absent" : "unknown" }; // no journal returned: cannot tell
+      return { ok: true, value: [row["work_notes"], row["comments"]].some((v) => typeof v === "string" && v.includes(text)) ? "found" : "absent" };
     },
     comment: (ref, text, o) => patch(ref, { [noteField(o?.internal)]: text }, "ServiceNow note"),
     async setStatus(ref, state) {

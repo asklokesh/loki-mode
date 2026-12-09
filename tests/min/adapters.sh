@@ -75,6 +75,7 @@
 #   N16. servicenow.ts hasNote: on a truncated body return false instead of searching the text read; the N16 leg must fail (the note is posted again).
 #   TB. outbox.ts drainNow(): never call stop.abort() (drop the timer); the TB leg must fail (about 9 s).
 #   S8. commands/outbox.ts list: print e.payload.text in each row; the S8 leg must fail (a payload body shown).
+#   A1. writeback.ts ticketDeliverer: drop `&& e.attempts === 0` from the read-back retry; the A1 leg must fail (8 PATCH).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -112,9 +113,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
     const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
     if (r.method === "GET" && q.startsWith("number=") && mode.probe403 && u.searchParams.get("sysparm_display_value") === "true") return j(403, { error: { message: "ACL" } });
-    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? "") + snNotes + (mode.bigNotes ? "x".repeat(1_000_000) : ""), comments: "" } : {}) }] : [] });
+    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" && !mode.hideJournal ? { work_notes: String(mode.notes ?? "") + snNotes + (mode.bigNotes ? "x".repeat(1_000_000) : ""), comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
+    if (r.method === "PATCH" && mode.patch403) return j(403, { error: { message: "ACL" } });
+    if (r.method === "PATCH" && mode.landed503Once && body?.state !== undefined && body?.work_notes !== undefined) { delete mode.landed503Once; snNotes += body.work_notes + "\n"; return j(503, { error: { message: "stub: landed, then 503" } }); }
     if (r.method === "PATCH" && mode.landed503) { mode.notes = String(mode.notes ?? "") + String(body?.work_notes ?? "") + "\n"; return j(503, { error: { message: "stub: landed, then 503" } }); }
     if (r.method === "PATCH" && mode.state503 && body?.state !== undefined && body?.work_notes !== undefined) return j(503, { error: { message: "stub: busy" } });
     if (r.method === "PATCH" && !mode.dropNote && typeof body?.work_notes === "string") snNotes += body.work_notes + "\n";
@@ -527,6 +530,14 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(l === 0 && lj === 0 && o.includes(kP) && o.includes("INC0010001") && o.includes("HTTP 400") && !o.includes("SECRET-BODY-TEXT") && refuse === 1 && clr === 0 && !fs.existsSync(fD) && dr === 0 && /delivered 1/.test(o),
     `S8: outbox list, clear and drain (exit ${l},${lj},${refuse},${clr},${dr}; ${JSON.stringify(e2)})`); }
 
+// A1: the read-back never posts one note more than twice: "not there" re-sends once, "cannot tell" (no journal fields returned) does not re-send
+{ const go = async (m: any, tag: string) => { const dir = T + "/spool-a1" + tag; mode = { ...m }; reqs = [];
+    await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir }, { phase: "blocked", reason: "a1 " + tag });
+    for (let i = 1; i <= 8; i++) await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { now: () => Date.now() + i * 120_000 });
+    mode = {}; return { patches: reqs.filter((q) => q.method === "PATCH").length, st: ob.listSpool(dir)[0]?.state }; };
+  const dropped = await go({ dropNote: 1 }, "drop"), hidden = await go({ hideJournal: 1 }, "hide");
+  say(dropped.patches === 2 && dropped.st === "done" && hidden.patches === 1 && hidden.st === "done", `A1: read-back re-sends at most once (not there: ${dropped.patches} PATCH ${dropped.st}; cannot tell: ${hidden.patches} PATCH ${hidden.st})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -547,7 +558,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 57 ] || bad "expected 57 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 58 ] || bad "expected 58 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
