@@ -13,7 +13,7 @@ import { withSealRoute } from "../../runner/router/route_block.ts"; import { aiM
 import { intentSection } from "../../util/intent_card.ts";
 import { specPrLine } from "../../util/spec_file.ts"; import { triagePrLine } from "../../features/triage.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
-import { type PrScope, prScope, prScopeLine, prTargetRef } from "../../util/base_guard.ts";
+import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine } from "../../util/term_width.ts";
 import { parseSliceHead, sealAccuracyOfFile, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
 import { postReceiptComment, renderReceiptComment } from "../../util/receipt_surface.ts";
@@ -240,14 +240,26 @@ export function prScopeGate(ctx: PrContext, sealed: Verdict, sealedNotes: readon
   const reason = after ? `${scope.reason!}; the receipt was sealed before the target or the branch changed, so the label is not carried and this is a draft` : scope.reason!;
   return { verdict: capped ? "PARTIAL" : sealed, notProven: sealedNotes.includes(scope.reason!) ? [] : [reason], line: after ? `${line}The receipt was sealed before the pull request's target or branch changed: its label describes ${scope.measured_files ?? "an unknown number of"} files, not what this pull request would merge.\n` : line, scope };
 }
+/** BASE-SYNC (#762) step 5, just before the pull request is opened or updated: does the branch still merge into its target? A conflict holds the label
+ *  (never VERIFIED), leads the not-proven list and is the body's first line. Unknown (target unreadable) is recorded and said nowhere else. Never throws. */
+export function prMergeGate(repoDir: string, runDir: string, head: string, target: string, sealed: readonly string[]): { hold: boolean; notProven: string[]; bodyLead: string; line: string | null } {
+  try {
+    if (!target || target === "unresolved") return { hold: false, notProven: [], bodyLead: "", line: null };
+    const ms = mergeState(repoDir, head, target); writeMergeFact(runDir, ms, "pr");
+    if (ms.state !== false) return { hold: false, notProven: [], bodyLead: "", line: mergeLine(ms) };
+    const note = mergeHoldNote(ms);
+    return { hold: true, notProven: sealed.includes(note) ? [] : [note], bodyLead: `**${mergeLine(ms)}.** This branch does not merge into its target; resolve the conflicts before anything else.\n\n`, line: mergeLine(ms) };
+  } catch { return { hold: false, notProven: [], bodyLead: "", line: null }; }
+}
 export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before pr started" };
   const pinnedOrigin = ctx.pinnedOrigin;
   if (!pinnedOrigin) return { status: "failed", data: {}, reason: "no pinned origin: refusing to push (Rule of Two)" };
   const seal = (ctx.outputs().seal ?? {}) as { verdict?: Verdict; not_proven?: string[]; receipt_path?: string; receipt_sha256?: string; signed?: boolean; route_line?: string; mutation_line?: string };
   const scopeGate = prScopeGate(ctx, seal.verdict ?? "PARTIAL", seal.not_proven ?? [], (() => { try { return !!seal.receipt_path && "pr_base" in (JSON.parse(readFileSync(seal.receipt_path, "utf8")) as object); } catch { return false; } })()); // PR-BASE: the one call of the pre-open check; an unknown verdict is never treated as VERIFIED (fail-safe)
-  const verdict = scopeGate.verdict;
-  const notProven = collapseNotProven([...scopeGate.notProven, ...(seal.not_proven ?? [])]); // FC-OUTCOME-FLOOD: display only; receipt.json keeps the full list
+  const mg = prMergeGate(ctx.repoDir, ctx.runDir, `refs/heads/${ctx.branch}`, scopeGate.scope.target, seal.not_proven ?? []); // BASE-SYNC (#762): the target may have moved during the run; prScopeGate fetched it
+  const verdict: Verdict = mg.hold && scopeGate.verdict === "VERIFIED" ? "PARTIAL" : scopeGate.verdict;
+  const notProven = collapseNotProven([...mg.notProven, ...scopeGate.notProven, ...(seal.not_proven ?? [])]); // FC-OUTCOME-FLOOD: display only; receipt.json keeps the full list
   const capHit = ctx.capHit?.() ?? false;
   const draft = verdict !== "VERIFIED" || capHit || process.env.LOKI_PR_DRAFT === "1" || (ctx as PrContext).draft === true; // MASS-1: `loki issues run --draft` asks for drafts only; it never un-drafts
   const base = stackBase(process.env);
@@ -290,7 +302,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const stopNote = stopSection(verdict, sealedOk, capHit, `if the cost cap was hit, loki start --max-cost <higher>, then ${rerun}; if the time cap, ${rerun} with more time`);
   const reviewerBody = lead + decidedSection(ctx.outputs().implement as Record<string, unknown> | undefined) + acceptanceHead(verdict, sealedReceipt) + partialHead(verdict, notProven, sealedReceipt?.["prove"]) + (lead ? "" : failedHead(verdict, failing, notProven)) + reviewFindingsSection(sealedReceipt) + driftSection(sealedReceipt) + stopNote + renderReviewerBody({ verdict, draftReason: draftReason(verdict, capHit), notProven, receiptPath: seal.receipt_path ?? null, receiptSha256: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, runId: ctx.runId, outputs: ctx.outputs(), sealAccuracy: sealAccuracyOfFile(seal.receipt_path ?? null), receipt: sealedReceipt }); // AWE-3: proof, conventions and cost sections read the sealed receipt
   const tpl = readPrTemplate(ctx.repoDir), shaped = tpl === null ? reviewerBody : applyPrTemplate(reviewerBody, tpl, receiptProof(verdict, ctx.outputs(), seal.receipt_sha256 ?? null)); // no template: today's body, byte-identical
-  writeFileSync(bodyFile, withAiMarker(withSealRoute(shaped, process.env, seal), aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model })) + intentSection(ctx.outputs().plan) + specPrLine(process.env) + triagePrLine(ctx.outputs().intake) + preflightPrSection(ctx.outputs().intake) + scopeGate.line +evidenceSection(seal.receipt_path) + briefSection(ctx) + beforeAfter + (seal.mutation_line ? `\n${seal.mutation_line}\n` : "") + link + stackSection(process.env, base, link !== "", ctx.repoDir) + (ctx.handoffMd ?? ""), "utf8");
+  writeFileSync(bodyFile, mg.bodyLead + withAiMarker(withSealRoute(shaped, process.env, seal), aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model })) + intentSection(ctx.outputs().plan) + specPrLine(process.env) + triagePrLine(ctx.outputs().intake) + preflightPrSection(ctx.outputs().intake) + scopeGate.line +evidenceSection(seal.receipt_path) + briefSection(ctx) + beforeAfter + (seal.mutation_line ? `\n${seal.mutation_line}\n` : "") + link + stackSection(process.env, base, link !== "", ctx.repoDir) + (ctx.handoffMd ?? ""), "utf8");
   const title = prTitle(verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin); opts.onSpawnEnv?.(env);

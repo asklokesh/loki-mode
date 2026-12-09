@@ -236,7 +236,7 @@ export function openLokiPrGuard(o: { repoDir: string; slug: string; number: numb
 }
 
 /** #687 continue: what a continued run carries from the supervisor to intake (the start and the holds) and to the pr stage (the branch to update). */
-export interface ContinueRecord { pr_url: string; branch: string; head_sha: string; base_sha: string; holds: string[]; holds_from: string }
+export interface ContinueRecord { pr_url: string; branch: string; head_sha: string; base_sha: string; holds: string[]; holds_from: string; base_merge?: import("../util/base_guard.ts").BaseMerge } // BASE-SYNC (#762): set when the draft is merged with its moved target before the build
 export const CONTINUE_FILE = "continue.json";
 export function readContinue(runDir: string): ContinueRecord | null {
   try {

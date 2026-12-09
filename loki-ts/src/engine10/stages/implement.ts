@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join, relative } from "node:path";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
 import { knowledgeOn, knowledgePack, loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { learningsBlock, lessonsForBrief, orgKnowledgeBlock } from "../../util/pr_lessons.ts"; export { learningsBlock }; // learningsBlock lives with the other brief-note helpers
-import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { bareImplementBrief, CONTRACT_LEAD_BARE, FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
+import { baseMergeBriefBlock, finishBaseMerge } from "../../util/base_guard.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { bareImplementBrief, CONTRACT_LEAD_BARE, FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts"; import { noteRoleSkip, resolveClaudeModel, roleModel } from "../../util/claude_model.ts";
 import { cascadeDowngrade, loadRepoMap, namedFiles, sizeTask } from "../sizing.ts";
 import { attemptModels, attemptsK, type ExtraAttemptsDeps } from "../../features/attempts.ts";
@@ -404,8 +404,8 @@ export const implementStage: Stage = {
     const card = issue ? envCard(ctx) : null; // the small environment card (util/stack_tools.ts envCard): server binaries off PATH that the repository needs
     const contractAsks = issueAcceptanceOf(prior.intake).length > 0 && issue ? (kitAsks.length ? kitAsks : issueAcceptanceOf(prior.intake)) : [], contract = contractBlock(contractAsks, process.env, bare ? CONTRACT_LEAD_BARE : undefined); // E10 FROZEN CONTRACT (LOKI_E10_CONTRACT=0 opts out): the same lines acceptance.txt numbers
     if (contract) ctx.emit("contract.frozen", "implement", { lines: Math.min(contractAsks.filter((a) => a.trim()).length, CONTRACT_MAX_LINES), total: contractAsks.filter((a) => a.trim()).length, thin, chars: contract.length });
-    const fullBrief = bare ? bareImplementBrief({ quotedTask: taskBlock(task).join("\n\n"), preflight: preflightBriefBlock(prior.intake, process.env, true), contract, route: thin ? "thin" : "full", specBlocks: [specBriefBlock(spec), execSpecBriefOf(ctx.runDir), ...assumptionsBlock(prior.intake?.assumptions)].filter((b): b is string => !!b), repoCard: known?.text ?? null, cardLine: card?.line ?? null, ...(stdBrief ? { standards: stdBrief } : {}), finish: prior.intake?.source === "text" ? TEXT_FINISH_LINE : ISSUE_FINISH_LINE }) // BARE-SESSION D5
-      : thin ? thinImplementBrief([...taskBlock(task), ...preflightBriefBlock(prior.intake)].join("\n\n") + (kp?.text.trimEnd() ?? "") + (stdBrief ? `\n\n${stdBrief}` : ""), card?.line ?? null, contract) : buildImplementBrief(task, plan, impacted, known ? `${repoMap}${repoMap ? "\n\n" : ""}${known.text}` : repoMap, [...preflightBriefBlock(prior.intake), specBriefBlock(spec), execSpecBriefOf(ctx.runDir), ...adviceBlock(choiceAdvice), stdBrief, proveByRunningBlock(ctx.provider, prior.intake?.source, process.env, card?.line ?? null)].filter(Boolean).join("\n\n") || null, prior.intake?.assumptions, rankedRemedyEnabled() ? prior.intake?.ranked_remedy : undefined, issue && prior.intake?.source === "text" ? "text" : issue, contract); // the advice joins the per-task part of the brief, never the cache-stable prefix // LOKI_E10_EXEC_SPEC: the binding and advisory spec cases the lean Wall stage left
+    const fullBrief = withMergeTask(bare ? bareImplementBrief({ quotedTask: taskBlock(task).join("\n\n"), preflight: preflightBriefBlock(prior.intake, process.env, true), contract, route: thin ? "thin" : "full", specBlocks: [specBriefBlock(spec), execSpecBriefOf(ctx.runDir), ...assumptionsBlock(prior.intake?.assumptions)].filter((b): b is string => !!b), repoCard: known?.text ?? null, cardLine: card?.line ?? null, ...(stdBrief ? { standards: stdBrief } : {}), finish: prior.intake?.source === "text" ? TEXT_FINISH_LINE : ISSUE_FINISH_LINE }) // BARE-SESSION D5
+      : thin ? thinImplementBrief([...taskBlock(task), ...preflightBriefBlock(prior.intake)].join("\n\n") + (kp?.text.trimEnd() ?? "") + (stdBrief ? `\n\n${stdBrief}` : ""), card?.line ?? null, contract) : buildImplementBrief(task, plan, impacted, known ? `${repoMap}${repoMap ? "\n\n" : ""}${known.text}` : repoMap, [...preflightBriefBlock(prior.intake), specBriefBlock(spec), execSpecBriefOf(ctx.runDir), ...adviceBlock(choiceAdvice), stdBrief, proveByRunningBlock(ctx.provider, prior.intake?.source, process.env, card?.line ?? null)].filter(Boolean).join("\n\n") || null, prior.intake?.assumptions, rankedRemedyEnabled() ? prior.intake?.ranked_remedy : undefined, issue && prior.intake?.source === "text" ? "text" : issue, contract), baseMergeBriefBlock(prior.intake)); // BASE-SYNC (#762): the conflict task is the first task, after the fixed rules // the advice joins the per-task part of the brief, never the cache-stable prefix // LOKI_E10_EXEC_SPEC: the binding and advisory spec cases the lean Wall stage left
     try { mkdirSync(ctx.runDir, { recursive: true }); writeFileSync(join(ctx.runDir, ATTEMPT_BRIEF_FILE), fullBrief, "utf8"); } catch { /* best effort: without it the machine starts no extra attempt */ } // EXP-0010: the extra attempts after a red verify start from this exact brief
     const first: SessionRunOptions = {
       stage: "implement",
@@ -683,4 +683,22 @@ export const implementStage: Stage = {
     return { status: "failed", reason: classifyExitCause(session.exit, false, undefined, stderrTail, ctx.provider), data };
   },
 };
+/** BASE-SYNC (#762): the merge's first task goes right before the quoted task (after the cache-stable rules), or first when no task block is found. */
+export function withMergeTask(brief: string, block: string | null): string {
+  if (!block) return brief;
+  const at = brief.indexOf(TASK_LEAD);
+  return at < 0 ? `${block}\n\n${brief}` : `${brief.slice(0, at)}${block}\n\n${brief.slice(at)}`;
+}
+const TASK_LEAD = taskBlock("")[0]!;
+{ // BASE-SYNC (#762): after the session, whatever path the stage returned by, the merge intake left in progress is finished or undone before verify
+  const runSession = implementStage.run.bind(implementStage);
+  implementStage.run = async (ctx: RunContext, signal: AbortSignal): Promise<StageResult> => {
+    const r = await runSession(ctx, signal), intake = ctx.outputs?.().intake as Record<string, unknown> | undefined;
+    let fin: ReturnType<typeof finishBaseMerge> = null; try { fin = finishBaseMerge(ctx.repoDir, ctx.runId, intake); } catch (e) { process.stderr.write(`loki: base merge not finished: ${e instanceof Error ? e.message : String(e)}\n`); }
+    if (!fin) return r;
+    if (fin.state === "aborted" && fin.base_sha) ctx.baseSha = fin.base_sha; // the branch is back on the draft head: the change is measured from the draft's own base again
+    if (fin.note) process.stderr.write(`loki: ${fin.note}\n`);
+    return { ...r, data: { ...(r.data ?? {}), base_merge: { state: fin.state, files: fin.files, left: fin.left, ...(fin.base_sha && fin.state === "aborted" ? { base_sha: fin.base_sha } : {}), ...(fin.saved ? { saved: fin.saved } : {}) } } };
+  };
+}
 export const stage = implementStage;
