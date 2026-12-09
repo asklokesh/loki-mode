@@ -487,6 +487,17 @@ PY
 )"
 [ "$s3" = "acme/calc True" ] && ok "B1 review S3: the trigger server normalizes the repository and keys a job naming none by its checkout" || bad "B1 review S3: $s3"
 
+# B1 review N4: a store that did not answer a job lookup is not asked again for 30 s.
+n4="$(python3 -I - "$SRV" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ts", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+calls = []
+q = m.ControlQueue("http://127.0.0.1:9"); q._call = lambda method, path, body=None: (calls.append(path), (0, {}))[1]
+print(q.job_status("a"), q.job_status("b"), q.job_status("c"), len(calls))
+PY
+)"
+[ "$n4" = "None None None 1" ] && ok "B1 review N4: after one unanswered job lookup the store is not asked again for 30 s" || bad "B1 review N4: $n4"
+
 # B1 queue consumer: LOKI_QUEUE_BACKEND=control hands over to `loki queue work` only with LOKI_QUEUE=control; without it, the old error.
 : > "$T/calls.log"
 co="$(env -u LOKI_QUEUE LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" 2>&1)"; co_rc=$?

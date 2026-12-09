@@ -1935,6 +1935,7 @@ class ControlQueue:
         self.lease_seconds = lease_seconds
         self.poll_seconds = poll_seconds
         self._warned = False
+        self._down_until = 0.0
 
     @staticmethod
     def from_env(env=None):
@@ -2033,8 +2034,13 @@ class ControlQueue:
 
     def job_status(self, job_id):
         """A job this store holds, as GET /jobs/<id> shows one, or None. Used for a job id this process does not know (accepted before a restart)."""
+        # review N4: a store that did not answer is not asked again for 30 s, so unknown job ids never each wait out a timeout
+        if time.monotonic() < self._down_until:
+            return None
         q = urllib.parse.urlencode({"kind": CP_QUEUE_KIND, "dedupe_key": "trigger:%s" % job_id, "limit": "1"})
         status, body = self._call("GET", "/v1/queue/items?" + q)
+        if status == 0:
+            self._down_until = time.monotonic() + 30
         items = body.get("items") if status == 200 else None
         if not items:
             return None
