@@ -31,6 +31,7 @@
 #   P7 (M6). engine.js _evaluateRules: an unresolved scope key skips the rule again: the no-git, no-origin and no-scope-block legs fail.
 #   P10 (M1a). engine.js findApproval: skip the signature check: the hand-written, edited and other-key legs fail.
 #   P11 (M1b). engine.js approve: drop the build-session refusal: the check.js --approve in a session leg fails.
+#   P12 (S4). engine.js approve: drop the truncate after a failed event: the read-only-event-log leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -311,6 +312,15 @@ chk "$AU" pre_deployment "{\"action\":\"deploy\",\"subject\":\"$AUSHA\"}" LOKI_P
 o="$(cd "$AU" && LOKI_PROJECT_DIR="$AU" node "$CHECK" --approve "$(field "$OUT" record.id)" --by dev 2>&1)"
 [ "$(field "$o" git_email)" = dev@acme.example ] && [ "$(field "$o" approver_is_author)" = true ] && grep -q '"approver_is_author":true' "$AU/.loki/policy/events.jsonl" \
     && ok "M1b: the approval records the git email and that the approver is the author of the change (self-approval is visible)" || bad "M1b author: $o"
+
+# ---- 5a2. review S4: an approval is written with its event or not at all ----
+S4D="$(mkfx s4 policies.json '{"actions":{"merge":"require_approval"}}')"
+chk "$S4D" pre_deployment '{"action":"merge","subject":"head-s4"}' LOKI_POLICY_RECORD=1
+S4ID="$(field "$OUT" record.id)"; chmod 444 "$S4D/.loki/policy/events.jsonl"
+o="$(cd "$S4D" && LOKI_PROJECT_DIR="$S4D" node "$CHECK" --approve "$S4ID" --by alice 2>&1)"; rc=$?
+chmod 644 "$S4D/.loki/policy/events.jsonl"
+[ "$rc" = 1 ] && [ ! -s "$S4D/.loki/policy/approvals.jsonl" ] && has "S4: a read-only event log: the approval is refused with a plain error and nothing is kept" "$o" "nothing was kept" || bad "S4: rc $rc approvals '$(cat "$S4D/.loki/policy/approvals.jsonl" 2>/dev/null | head -c 80)' out $o"
+case "$o" in *"    at "*) bad "S4: the refusal printed a stack trace" ;; *) ok "S4: no stack trace" ;; esac
 
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"

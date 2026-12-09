@@ -1180,15 +1180,30 @@ class PolicyEngine {
     };
     if (this._globalRevision) body.global_policy_revision = this._globalRevision;
     const approval = signRecord(body, key);
-    fs.mkdirSync(path.dirname(approvalsPath(dir)), { recursive: true });
-    fs.appendFileSync(approvalsPath(dir), JSON.stringify(approval) + '\n');
+    // Both or neither (review S4): the approval line goes first; if its approval.recorded event cannot be written the
+    // approvals file is cut back to its old size, and the caller gets an error, never a half-recorded approval.
+    const ap = approvalsPath(dir);
+    let before = 0;
+    try {
+      fs.mkdirSync(path.dirname(ap), { recursive: true });
+      try { before = fs.statSync(ap).size; } catch (_) { before = 0; }
+      fs.appendFileSync(ap, JSON.stringify(approval) + '\n');
+    } catch (e) {
+      return { ok: false, error: 'approval not recorded: ' + e.message };
+    }
     const data = {
       action: approval.action || 'unknown', decision: 'approved', approver: approval.by, via: 'cli', os_user: approval.os_user, git_email: approval.git_email, approver_is_author: approval.approver_is_author,
       decision_id: approval.decision_id, at: approval.at, policy_revision: approval.policy_revision,
       change_id: typeof found.change_id === 'string' && CHANGE_ID_RE.test(found.change_id) ? found.change_id : changeIdFor(dir, approval.action, subject, decisionId),
     };
     if (approval.note) data.reason = approval.note;
-    appendPolicyEvent(dir, 'approval.recorded', data);
+    try {
+      appendPolicyEvent(dir, 'approval.recorded', data);
+    } catch (e) {
+      let kept = false;
+      try { fs.truncateSync(ap, before); } catch (_) { kept = true; }
+      return { ok: false, error: 'approval not recorded: its approval.recorded event could not be written (' + e.message + ')' + (kept ? '; the approval line could not be removed and is ignored, because it has no event' : '; nothing was kept') };
+    }
     return { ok: true, approval: approval, existing: false };
   }
 
