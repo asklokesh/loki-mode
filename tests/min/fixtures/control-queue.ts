@@ -21,7 +21,7 @@
 //   held twice. P1 lease without a transaction stays GREEN at normal speed (the count-to-update window is a few microseconds of synchronous
 //   code); P1b the same with a 2 ms pause between the cap count and the update: the proof sees 4 leased against a cap of 3 (red); P1c the
 //   transaction kept with the same pause: green. Trigger server (trigger-server.sh): see its header.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
@@ -337,7 +337,9 @@ await leg("C10 an idle worker never asks the usage governor; it asks once an ite
   const p = queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: async () => { asked++; return { ok: true, hold: false, reason: "ok" }; }, out: () => {}, err: () => {}, runner: async () => { stop.abort(); return { rc: 0, output: "" }; },
     control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, owner: "w" } });
   await new Promise((r) => setTimeout(r, 400));
-  eq(asked, 0, "idle polls");
+  const idleAsked = asked;
+  if (idleAsked !== 0) { stop.abort(); await p; }
+  eq(idleAsked, 0, "idle polls");
   await c.run(["add", "#1"]);
   setTimeout(() => stop.abort(), 3000);
   await p;
@@ -410,4 +412,4 @@ await leg("C8 run with the switch on drains this repository's items through the 
 });
 
 for (const l of out) console.log(l);
-rmSync(join(T, "unused"), { recursive: true, force: true });
+process.exit(0); // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here
