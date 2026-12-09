@@ -97,6 +97,16 @@ await leg("C3 recordChangeEvent never throws: a bad shape is not appended, a thr
   eq(got, [["approval.recorded", { action: "merge", decision: "approved", approver: "octocat" }]], "appended as given");
 });
 
+// C13 (review S5): a pull request URL and owner/repo#N are one id; a bare number with no repository is never a shared id.
+await leg("C13 a pull request URL, its owner/repo#N and its files tab give one id; a bare 12 or #12 with no origin repo gives the run's own id", () => {
+  const id = (r: string, origin: string | null, run = "rX") => ev.changeIdFor({ env: env0(), issueRef: r, originRepo: origin, runId: run });
+  const ways = ["https://github.com/acme/api/pull/7", "acme/api#7", "https://github.com/Acme/Api/pull/7/files", "https://github.com/acme/api/issues/7", "7"];
+  eq(new Set(ways.map((w) => id(w, "acme/api"))).size, 1, `one id for ${ways.join(", ")}`);
+  eq(id("12", null, "run-a"), "run-a", "bare 12, no origin");
+  eq(id("#12", null, "run-b"), "run-b", "bare #12, no origin");
+  eq(ev.canonicalIssueRef("12", null), null, "canonical form of a bare number with no repository");
+});
+
 // C12 (review S2): null data and an unknown type are reported, never thrown.
 await leg("C12 recordChangeEvent never throws on null data, a non-object or an unknown type", () => {
   const log = { append: () => { throw new Error("must not be reached"); } };

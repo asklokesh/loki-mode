@@ -55,14 +55,15 @@ export function recordChangeEvent<T extends ChangeEventType>(log: { append(type:
   }
 }
 
-/** A1: the issue reference in one spelling, so one issue is one Change however it was named (a GitHub issue URL or owner/repo#N, any case; jira:KEY or
- *  a Jira browse URL; linear:KEY or a Linear issue URL). A bare #N or N is qualified with the origin repo when it is known. */
-export function canonicalIssueRef(ref: string, originRepo: string | null = null): string {
+/** A1: the issue reference in one spelling, so one issue is one Change however it was named (a GitHub issue or pull request URL or owner/repo#N, any
+ *  case: GitHub numbers issues and pull requests from one sequence; jira:KEY or a Jira browse URL; linear:KEY or a Linear issue URL). A bare #N or N is
+ *  qualified with the origin repo; with no origin repo it names no issue anyone else can share, so the result is null (the caller uses the run id). */
+export function canonicalIssueRef(ref: string, originRepo: string | null = null): string | null {
   const s = ref.trim();
-  let m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?(?:[?#].*)?$/i.exec(s) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s);
+  let m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:\/[^?#]*)?(?:[?#].*)?$/i.exec(s) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s);
   if (m) return `${m[1]!.toLowerCase()}#${m[2]}`;
   m = /^#?(\d+)$/.exec(s);
-  if (m && originRepo) return `${originRepo.toLowerCase()}#${m[1]}`;
+  if (m) return originRepo ? `${originRepo.toLowerCase()}#${m[1]}` : null;
   m = /^jira:([A-Za-z][A-Za-z0-9_]*-\d+)$/i.exec(s) ?? /^https?:\/\/[^/\s]+\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)\/?(?:[?#].*)?$/i.exec(s);
   if (m) return `jira:${m[1]!.toUpperCase()}`;
   m = /^linear:([A-Za-z][A-Za-z0-9]*-\d+)$/i.exec(s) ?? /^https?:\/\/linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]*-\d+)(?:[/?#].*)?$/i.exec(s);
@@ -79,7 +80,8 @@ export function changeIdFor(o: { env?: NodeJS.ProcessEnv; issueRef?: string | nu
       if (CHANGE_ID_RE.test(set)) return set;
       process.stderr.write(`loki: ignoring LOKI_CHANGE_ID (need 1 to 128 of A-Z a-z 0-9 . _ : -); this run records its own change id\n`);
     }
-    if (o.issueRef) return `chg-${createHash("sha256").update(canonicalIssueRef(o.issueRef, o.originRepo ?? null)).digest("hex").slice(0, 20)}`;
+    const canon = o.issueRef ? canonicalIssueRef(o.issueRef, o.originRepo ?? null) : null;
+    if (canon) return `chg-${createHash("sha256").update(canon).digest("hex").slice(0, 20)}`;
   } catch { /* fall through to the run id */ }
   return o.runId;
 }
