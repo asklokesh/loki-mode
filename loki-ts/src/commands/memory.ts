@@ -376,12 +376,12 @@ export async function runMemory(argv: readonly string[]): Promise<number> {
 
 const STANDARDS_USAGE = `Usage: loki knowledge standards validate [--pack <file|dir>]... [--json]
        loki knowledge standards list [--paths a,b,...] [--pack <file|dir>]... [--json]
-       loki knowledge standards check [--base <ref>] [--paths a,b,...] [--no-commands] [--pack <file|dir>]... [--json]
+       loki knowledge standards check [--base <ref>] [--paths a,b,...] [--pack <file|dir>]... [--json]
 Packs come from LOKI_STANDARDS_PACKS (files or directories, separated like PATH) and ${STANDARDS_REPO_DIR}/*.json; --pack reads only the packs named.
 validate: each pack's schema check (exit 1 when any pack is rejected or none is configured).
 list:     the rules that apply to --paths (default: every tracked file), as the implement brief would carry them, and the checks.
 check:    the checks on the files changed from --base (default HEAD, the working tree included) or on --paths; exit 1 when a check fails.
-          A command check runs the repository's own discovered command of that kind; --no-commands skips them.
+          Checks only read files; nothing is run.
 ${STANDARDS_REPORTED_ONLY}.
 `;
 /** `loki knowledge standards`: try a pack without a run. */
@@ -389,11 +389,10 @@ async function runStandards(argv: readonly string[]): Promise<number> {
   const sub = argv[0], rest = argv.slice(1), packs: string[] = [], json = rest.includes("--json");
   if (!sub || sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { process.stdout.write(STANDARDS_USAGE); return sub ? 0 : 2; }
   if (!["validate", "list", "check"].includes(sub)) { process.stderr.write(`Error: unknown subcommand '${sub}' for 'knowledge standards'\n${STANDARDS_USAGE}`); return 2; }
-  let paths: string[] | null = null, base = "HEAD", commands = true;
+  let paths: string[] | null = null, base = "HEAD";
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!, v = rest[i + 1];
     if (a === "--json") continue;
-    if (a === "--no-commands" && sub === "check") { commands = false; continue; }
     if ((a === "--pack" || (a === "--paths" && sub !== "validate") || (a === "--base" && sub === "check")) && v !== undefined && !v.startsWith("--")) {
       if (a === "--pack") packs.push(v); else if (a === "--paths") paths = v.split(",").map((x) => x.trim().replace(/^\.\//, "")).filter(Boolean); else base = v;
       i++; continue;
@@ -414,7 +413,7 @@ async function runStandards(argv: readonly string[]): Promise<number> {
   }
   let changed: string[];
   try { changed = paths ?? changedFiles(repoDir, base); } catch (e) { process.stderr.write(`Error: cannot list the files changed from ${base}: ${stdText((e as Error).message, 160)}\n`); return 2; }
-  const results = await evaluateStandards(repoDir, load, { changed, budgetS: 360, runCommands: commands, whyNoCommands: "--no-commands was given" });
+  const results = await evaluateStandards(repoDir, load, { changed, budgetS: 20 });
   const label: Record<string, string> = { pass: "PASS", fail: "FAIL", could_not_run: "COULD NOT RUN" };
   out({ changed: changed.length, results, rejected: load.rejected, note: STANDARDS_REPORTED_ONLY }, `${head}\n${results.map((r) => `${label[r.result]}: ${r.pack}/${r.check} (${r.kind}): ${r.evidence}`).join("\n") || "(no checks)"}\n${STANDARDS_REPORTED_ONLY} (this command's exit code is its own: 1 when a check fails).\n`);
   return results.some((r) => r.result === "fail") ? 1 : 0;

@@ -9,8 +9,6 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { inScope, loadStandardsPacks, readPackSnapshot, safeRelative, standardsConfigured, STANDARDS_REPORTED_ONLY, stdText, STD_LIMITS, type PackLoad } from "./knowledge.ts";
 import { standardsEventError } from "../engine10/events.ts";
-import { safeGit } from "./safe_git.ts";
-import { discoverCommands, rmNewUntracked, untracked } from "../runner/repo_profile.ts";
 import { hardenCredentialEnv } from "./credential_env.ts";
 import { readStreamCapped } from "./shell.ts";
 import { killGroup } from "../runner/worker_proc.ts";
@@ -125,12 +123,12 @@ export async function runSkillChecks(cwd: string, timeoutMs = DEFAULT_TIMEOUT_MS
 // ONLY: the result is returned and recorded as events; nothing here reads or writes a stage output, the verdict, the label or the not-proven list.
 // Each check answers pass, fail or could_not_run with evidence (file:line, never the matched text). Bounds: at most STD_EVAL.files changed files,
 // each a regular file inside the repository (no symlink, realpath checked) of at most STD_EVAL.fileBytes, STD_EVAL.totalBytes read in all; a
-// pattern is literal text matched with indexOf; a command check runs the repository's own discovered command of the named kind (never pack text)
-// with this file's allowlisted environment, in its own process group, under the time the caller grants, and any file it leaves is put back.
+// pattern is literal text matched with indexOf. Read-only: no process is spawned and nothing in the tree is written (command checks were removed:
+// a repository command run in the live tree before seal could change what seal reads).
 export type StdResult = "pass" | "fail" | "could_not_run";
 export interface StdCheckOutcome { pack: string; version: string; check: string; kind: string; rule?: string; result: StdResult; evidence: string }
-export const STD_EVAL = { files: 500, fileBytes: 1_048_576, totalBytes: 33_554_432, commandS: 120, commands: 3, evidenceHits: 5 } as const;
-export interface StdEvalOpts { changed: string[]; budgetS: number; runCommands: boolean; whyNoCommands?: string; commandFor?: (kind: string) => string | null; runCommand?: (cmd: string, timeoutMs: number) => Promise<string | null> }
+export const STD_EVAL = { files: 500, fileBytes: 1_048_576, totalBytes: 33_554_432, evidenceHits: 5 } as const;
+export interface StdEvalOpts { changed: string[]; budgetS: number }
 
 /** Inside the repository after resolving symlinks, not itself a symlink, a regular file: the absolute path, or why not. */
 function repoFile(repoDir: string, rel: string): { abs: string; size: number } | { why: string } {
@@ -156,7 +154,7 @@ const lineOf = (text: string, at: number): number => { let n = 1; for (let i = t
 
 export async function evaluateStandards(repoDir: string, load: PackLoad, o: StdEvalOpts): Promise<StdCheckOutcome[]> {
   const out: StdCheckOutcome[] = [], budget = { steps: 0 }, t0 = Date.now(), changed = [...new Set(o.changed)].filter((f) => safeRelative(f));
-  const cache = new Map<string, { text: string } | { why: string }>(); let bytes = 0, commandsRun = 0;
+  const cache = new Map<string, { text: string } | { why: string }>(); let bytes = 0;
   const read = (rel: string): { text: string } | { why: string } => {
     const hit = cache.get(rel); if (hit) return hit;
     const f = repoFile(repoDir, rel); let r: { text: string } | { why: string };
@@ -164,8 +162,6 @@ export async function evaluateStandards(repoDir: string, load: PackLoad, o: StdE
     else { try { r = { text: readFileSync(f.abs, "utf8") }; bytes += f.size; } catch { r = { why: "cannot be read" }; } }
     cache.set(rel, r); return r;
   };
-  const commandFor = o.commandFor ?? ((kind: string): string | null => discoverCommands(repoDir).find((c) => c.kind === kind)?.cmd ?? null);
-  const runCommand = o.runCommand ?? (async (cmd: string, timeoutMs: number) => runOne({ skill: "standards", name: "command", run: cmd }, repoDir, timeoutMs));
   for (const pack of load.packs) for (const c of pack.checks) {
     const res = (result: StdResult, evidence: string): void => { out.push({ pack: pack.name, version: pack.version, check: c.id, kind: c.kind, ...(c.rule ? { rule: c.rule } : {}), result, evidence: stdText(evidence, 400) }); };
     try {
@@ -193,31 +189,10 @@ export async function evaluateStandards(repoDir: string, load: PackLoad, o: StdE
         } else if (missing.length) res("fail", `missing from ${missing.length} changed file${missing.length === 1 ? "" : "s"} in scope: ${missing.slice(0, STD_EVAL.evidenceHits).join(", ")}${more}`);
         else if (unread.length || more) res("could_not_run", `present in the ${hits.length} file(s) read${more}${ur}`);
         else res("pass", `present in ${hits.length} changed file${hits.length === 1 ? "" : "s"} in scope: ${hits.slice(0, STD_EVAL.evidenceHits).join(", ")}`);
-      } else {
-        const cmd = commandFor(c.command!), left = o.budgetS - (Date.now() - t0) / 1000;
-        if (!o.runCommands) res("could_not_run", o.whyNoCommands ?? "commands are not run here");
-        else if (!cmd) res("could_not_run", `the repository has no discovered ${c.command} command`);
-        else if (commandsRun >= STD_EVAL.commands) res("could_not_run", `at most ${STD_EVAL.commands} command checks run per evaluation`);
-        else if (left < Math.min(10, stdCommandS())) res("could_not_run", `not enough run time left (${Math.max(0, Math.floor(left))}s)`);
-        else {
-          commandsRun++;
-          const before = new Set(untracked(repoDir)), dirty = new Set(trackedChanges(repoDir)), limitMs = Math.floor(Math.min(stdCommandS(), left) * 1000);
-          const why = await runCommand(cmd, limitMs);
-          const put = restoreAfterCommand(repoDir, before, dirty);
-          res(why === null ? "pass" : /^timed out/.test(why) || /^spawn error/.test(why) ? "could_not_run" : "fail", `${cmd}: ${why === null ? "exit 0" : why}${put ? `; ${put}` : ""}`);
-        }
       }
     } catch (e) { res("could_not_run", `internal error: ${(e as Error).message}`); }
   }
   return out;
-}
-const trackedChanges = (repoDir: string): string[] => { try { return safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", "-z", "HEAD"]).split("\0").filter(Boolean); } catch { return []; } };
-/** A command check must leave the tree as it found it: new untracked files are removed and tracked files it changed are checked out again. */
-function restoreAfterCommand(repoDir: string, before: Set<string>, dirty: Set<string>): string {
-  const notes: string[] = [];
-  try { const added = untracked(repoDir).filter((f) => !before.has(f)); if (added.length) { rmNewUntracked(repoDir, before); notes.push(`removed ${added.length} new untracked file(s) it wrote`); } } catch { /* best effort */ }
-  try { const touched = trackedChanges(repoDir).filter((f) => !dirty.has(f)); if (touched.length) { safeGit(repoDir, ["checkout", "--", ...touched]); notes.push(`restored ${touched.length} tracked file(s) it changed`); } } catch { /* best effort */ }
-  return notes.join("; ");
 }
 
 /** The events of one evaluation: one standards.check per check, then one standards.checked summary. Each is validated with the event log's own
@@ -234,14 +209,12 @@ export function standardsEvents(load: PackLoad, results: StdCheckOutcome[]): { t
  *  (the run-directory snapshot) or, with none, as configured now; evaluates them on the change (base..working tree); emits the events. Never throws
  *  and never touches a stage output: a failure prints one stderr line and the run seals exactly as it would have. */
 export function standardsHook(p: Parameters<typeof observeStandards>[0], env: NodeJS.ProcessEnv = process.env): Promise<void> | null { try { return standardsConfigured(p.repoDir, env) ? observeStandards(p, env) : null; } catch { return null; } }
-/** LOKI_STANDARDS_COMMAND_S: a shorter per-command limit than the default 120 s (1 to 120); a longer value is ignored. */
-export const stdCommandS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_STANDARDS_COMMAND_S"] ?? "").trim()); return Number.isFinite(n) && n >= 1 && n < STD_EVAL.commandS ? n : STD_EVAL.commandS; };
-export async function observeStandards(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; runCommands: boolean; whyNoCommands?: string; changed: () => string[]; emit: (type: string, data: Record<string, unknown>) => void }, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function observeStandards(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; changed: () => string[]; emit: (type: string, data: Record<string, unknown>) => void }, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   try {
     if (!standardsConfigured(p.repoDir, env)) return;
     const load = readPackSnapshot(p.runDir) ?? loadStandardsPacks(p.repoDir, env);
     if (load.packs.length === 0 && load.rejected.length === 0) return;
-    const results = await evaluateStandards(p.repoDir, load, { changed: p.changed(), budgetS: p.budgetS, runCommands: p.runCommands, ...(p.whyNoCommands ? { whyNoCommands: p.whyNoCommands } : {}) });
+    const results = await evaluateStandards(p.repoDir, load, { changed: p.changed(), budgetS: p.budgetS });
     for (const e of standardsEvents(load, results)) { const bad = standardsEventError(e.type, e.data); if (bad) process.stderr.write(`loki: standards event dropped: ${bad}\n`); else p.emit(e.type, e.data); }
   } catch (e) { process.stderr.write(`loki: standards checks skipped: ${stdText((e as Error).message, 200)}\n`); }
 }

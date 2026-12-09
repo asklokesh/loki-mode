@@ -53,12 +53,12 @@
 #  21. engine10/stages/implement.ts: put preflightBriefBlock before taskBlock in the thin brief and prepend it to the task in the full one (rebuild dist); the order assertion must fail.
 #  Standards packs (D1), the pure cells near the end; each turned the named cells red and was reverted:
 #  S1. knowledge.ts validatePack: drop the per-kind onlyKeys check; bad_regex_key and bad_command_key are accepted.
-#  S2. validatePack: accept any command string; bad_command_line is accepted.  S3. drop safeRelative on a file check path; bad_escape is accepted.
+#  S2. validatePack: drop the command-kind refusal; bad_command_line reads VALID.  S3. drop safeRelative on a file check path; bad_escape is accepted.
 #  S4. standardsBlock: never cut at the cap; cap.  S5. stdText: drop fence(); hostile_fenced.  S6. skill_checks.ts repoFile: drop the symlink and
 #  realpath refusals; escape.  S6b. entryExists: drop the parent realpath check; escape.  S7. globMatch: drop the step budget; glob_budget_stops.
-#  S8. inScope returns true; applies, applies_none.  S9. restoreAfterCommand: keep new untracked files; cmd_fail.  S10. events.ts standardsEventError:
-#  allow verdict and not_proven keys; events_refuse.  S11. run_summary.ts composeHandoff: always set standards; report_none.  S12. evaluateStandards:
-#  run a command with too little time left; cmd_no_time.  S13. loadStandardsPacks throws on a pack; load_counts.
+#  S8. inScope returns true; applies, applies_none.  S10. events.ts standardsEventError:
+#  allow verdict and not_proven keys; events_refuse.  S11. run_summary.ts composeHandoff: always set standards; report_none.
+#  (S9 and S12 covered the command check kind, removed in this release.)  S13. loadStandardsPacks throws on a pack; load_counts.
 #  S14. hooks.ts settleWithin: drop the timer from the race; settle hangs (the cell times out).  S15. standardsHook: skip standardsConfigured; hook_null.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -583,7 +583,7 @@ out("bad_rule_ref", err({ ...base, rules: [{ id: "r", text: "t" }], checks: [{ i
 const sch = JSON.parse(readFileSync(R + "/schemas/standards-pack.schema.json", "utf8"));
 const kinds = sch.$defs.check.oneOf.flatMap((b: { properties: { kind: { enum?: string[]; const?: string } } }) => b.properties.kind.enum ?? [b.properties.kind.const]);
 out("schema_agrees", sch.properties.schema.const === K.STANDARDS_SCHEMA && JSON.stringify(sch.$defs.language.enum) === JSON.stringify(Object.keys(K.STD_LANGUAGES)) && JSON.stringify([...kinds].sort()) === JSON.stringify([...K.STD_CHECK_KINDS].sort())
-  && JSON.stringify(sch.$defs.check.oneOf[2].properties.command.enum) === JSON.stringify(K.STD_COMMAND_KINDS) && sch.properties.rules.maxItems === K.STD_LIMITS.rules && sch.properties.checks.maxItems === K.STD_LIMITS.checks
+  && sch.$defs.check.oneOf.length === 2 && sch.properties.rules.maxItems === K.STD_LIMITS.rules && sch.properties.checks.maxItems === K.STD_LIMITS.checks
   && sch.$defs.rule.properties.text.maxLength === K.STD_LIMITS.ruleText && sch.$defs.globs.maxItems === K.STD_LIMITS.globs && sch.$defs.check.oneOf[1].properties.pattern.maxLength === K.STD_LIMITS.pattern && sch.additionalProperties === false);
 // 3 loading: one valid, one invalid JSON, one invalid shape, one missing: the valid one loads, the rest are listed with reasons, nothing throws
 const pd = join(T, "packs"); mkdirSync(pd, { recursive: true });
@@ -616,7 +616,7 @@ out("hostile_fenced", hb.text.split(K.STD_CLOSE_TAG).length === 2 && hb.text.spl
 // 8 hostile matching: a regex built to hang is literal text; a glob of 8 stars on a 4000-character path ends inside the step budget
 const rH = repo("std-h", { "src/a.ts": "x\n" }); writeFileSync(join(rH, "src/a.ts"), "a".repeat(900_000) + "!\n");
 let t0 = Date.now();
-const hr = await S.evaluateStandards(rH, { packs: [{ ...base, rules: [], checks: [{ id: "redos", kind: "pattern_absent", pattern: "(a+)+$" }, { id: "redos2", kind: "pattern_present", pattern: "^(a|aa)*$" }], source: "x" }], rejected: [] }, { changed: ["src/a.ts"], budgetS: 0, runCommands: false });
+const hr = await S.evaluateStandards(rH, { packs: [{ ...base, rules: [], checks: [{ id: "redos", kind: "pattern_absent", pattern: "(a+)+$" }, { id: "redos2", kind: "pattern_present", pattern: "^(a|aa)*$" }], source: "x" }], rejected: [] }, { changed: ["src/a.ts"], budgetS: 20 });
 out("redos", `${hr.map((r: { result: string }) => r.result).join(",")} ${Date.now() - t0 < 2000}`);
 t0 = Date.now(); const bud = { steps: 0 }; const gm = K.globMatch("**/*a*a*a*a*a*a*a*b", "a/".repeat(2000), bud);
 out("glob_bounded", `${gm} ${Date.now() - t0 < 2000} ${bud.steps <= K.STD_LIMITS.matchSteps + 4001}`);
@@ -625,7 +625,7 @@ out("glob_cases", [K.globMatch("src/**", "src/a/b.ts"), K.globMatch("src/*.ts", 
 // 9 path and symlink escape: a file_exists through a symlinked directory that points outside, and a changed file that is a symlink, are never read
 const outside = join(T, "outside"); mkdirSync(outside, { recursive: true }); writeFileSync(join(outside, "secret.txt"), "TOPSECRET\n");
 const rE = repo("std-e", { "a.ts": "1\n" }); symlinkSync(outside, join(rE, "lnk")); symlinkSync(join(outside, "secret.txt"), join(rE, "s.ts"));
-const er = await S.evaluateStandards(rE, { packs: [{ ...base, rules: [], checks: [{ id: "ex", kind: "file_exists", path: "lnk/secret.txt" }, { id: "pa", kind: "pattern_present", pattern: "TOPSECRET" }], source: "x" }], rejected: [] }, { changed: ["s.ts", "lnk/secret.txt"], budgetS: 0, runCommands: false });
+const er = await S.evaluateStandards(rE, { packs: [{ ...base, rules: [], checks: [{ id: "ex", kind: "file_exists", path: "lnk/secret.txt" }, { id: "pa", kind: "pattern_present", pattern: "TOPSECRET" }], source: "x" }], rejected: [] }, { changed: ["s.ts", "lnk/secret.txt"], budgetS: 20 });
 out("escape", er.map((r: { check: string; result: string }) => `${r.check}:${r.result}`).join(","));
 out("escape_no_leak", !JSON.stringify(er).includes("TOPSECRET"));
 // 10 each check kind passes and fails, on a real repository and its own discovered command
@@ -635,17 +635,11 @@ const kindsPack = { ...base, rules: [], source: "x", checks: [
   { id: "fe-pass", kind: "file_exists", path: "package.json" }, { id: "fe-fail", kind: "file_exists", path: "CODEOWNERS" },
   { id: "fa-pass", kind: "file_absent", path: ".env" }, { id: "fa-fail", kind: "file_absent", path: "package.json" },
   { id: "pa-fail", kind: "pattern_absent", pattern: "console.log(", paths: ["src/**"] }, { id: "pa-pass", kind: "pattern_absent", pattern: "debugger" },
-  { id: "pp-fail", kind: "pattern_present", pattern: "DOWN", paths: ["migrations/**"] }, { id: "pp-pass", kind: "pattern_present", pattern: "-- UP", paths: ["migrations/**"], ignore_case: true },
-  { id: "cmd-pass", kind: "command", command: "lint" }, { id: "cmd-none", kind: "command", command: "typecheck" } ] };
+  { id: "pp-fail", kind: "pattern_present", pattern: "DOWN", paths: ["migrations/**"] }, { id: "pp-pass", kind: "pattern_present", pattern: "-- UP", paths: ["migrations/**"], ignore_case: true } ] };
 const changedC = git(rC, "diff", "--name-only", "HEAD").split("\n").filter(Boolean);
-const kr = await S.evaluateStandards(rC, { packs: [kindsPack], rejected: [] }, { changed: changedC, budgetS: 120, runCommands: true });
+const kr = await S.evaluateStandards(rC, { packs: [kindsPack], rejected: [] }, { changed: changedC, budgetS: 20 });
 out("kinds", kr.map((r: { check: string; result: string }) => `${r.check}:${r.result}`).join(","));
 out("evidence_line", kr.find((r: { check: string }) => r.check === "pa-fail")?.evidence ?? "");
-writeFileSync(join(rC, "package.json"), JSON.stringify({ name: "x", scripts: { lint: "echo made > junk.txt; exit 3" } }));
-const kf = await S.evaluateStandards(rC, { packs: [{ ...base, rules: [], source: "x", checks: [{ id: "cmd-fail", kind: "command", command: "lint" }] }], rejected: [] }, { changed: [], budgetS: 120, runCommands: true });
-out("cmd_fail", `${kf[0]?.result} ${(kf[0]?.evidence ?? "").includes("exit 3")} ${git(rC, "status", "--porcelain").includes("junk.txt")}`);
-const kn = await S.evaluateStandards(rC, { packs: [{ ...base, rules: [], source: "x", checks: [{ id: "cmd-time", kind: "command", command: "lint" }] }], rejected: [] }, { changed: [], budgetS: 3, runCommands: true });
-out("cmd_no_time", kn[0]?.result ?? "");
 // 11 events: every evaluation event passes the event log's own validation; a verdict, label or not_proven key is refused
 const evs = S.standardsEvents({ packs: [kindsPack], rejected: [] }, kr);
 out("events_valid", evs.every((e: { type: string; data: Record<string, unknown> }) => E.validateEnvelope({ v: 1, seq: 0, ts: "2026-12-09T00:00:00.000Z", run: "r", type: e.type, stage: null, data: e.data }) === null));
@@ -662,7 +656,7 @@ const HK = await import(R + "/loki-ts/src/engine10/hooks.ts");
 t0 = Date.now(); const hang = await HK.settleWithin(new Promise(() => {}), 300), hangMs = Date.now() - t0;
 const thr = await HK.settleWithin((async () => { throw new Error("boom"); })(), 300);
 out("settle", `${hang} ${hangMs >= 250 && hangMs < 1500} ${thr} ${await HK.settleWithin(Promise.resolve(), 300)}`);
-const hookArgs = (d: string) => ({ repoDir: d, runDir: join(d, ".loki", "runs", "x"), baseSha: "HEAD", budgetS: 5, runCommands: false, changed: () => [], emit: () => { throw new Error("no event expected"); } });
+const hookArgs = (d: string) => ({ repoDir: d, runDir: join(d, ".loki", "runs", "x"), baseSha: "HEAD", budgetS: 5, changed: () => [], emit: () => { throw new Error("no event expected"); } });
 const nullHook = S.standardsHook(hookArgs(rA), {});
 out("hook_null", `${nullHook === null} ${require("node:fs").existsSync(join(rA, ".loki"))}`);
 const liveHook = S.standardsHook({ ...hookArgs(rB), emit: () => {} }, {}); await liveHook;
@@ -676,10 +670,11 @@ std_is example_valid VALID "the shipped example pack validates"
 for k in bad_schema bad_regex_key bad_command_line bad_command_key bad_escape bad_abs_glob bad_huge_pattern bad_many_stars bad_empty bad_rule_ref; do
     v="$(sv "$k")"; [ -n "$v" ] && [ "$v" != VALID ] && ok "standards: $k is refused with a reason ($(printf '%s' "$v" | cut -c1-80))" || bad "standards: $k was accepted: $v"
 done
+case "$(sv bad_command_line)" in *"command checks are not available in this release"*) ok "standards: a pack declaring a command check is invalid: command checks are not available in this release" ;; *) bad "standards: command refusal reason: $(sv bad_command_line)" ;; esac
 case "$(sv bad_regex_key)" in *"regular expressions are not supported"*) ok "standards: a regex key is refused as unsupported (patterns are literal)" ;; *) bad "standards: regex refusal reason: $(sv bad_regex_key)" ;; esac
 std_is schema_agrees true "schemas/standards-pack.schema.json and validatePack agree on the schema id, kinds, commands, languages and limits"
 std_is load_counts "1 3" "one valid pack loads beside a broken, an invalid and a missing one"
-std_is load_reasons 'bad.json:checks[0]: command must|broken.json:is not valid|missing.json:no such file' "each rejected pack is listed with its reason"
+std_is load_reasons 'bad.json:checks[0]: command checks|broken.json:is not valid|missing.json:no such file' "each rejected pack is listed with its reason"
 std_is configured_none false "no LOKI_STANDARDS_PACKS and no .github/loki-standards: not configured"
 std_is configured_repo "true 1" "a pack in .github/loki-standards is found and loaded"
 std_is applies true "rules scoped to src/** and to typescript, and an unscoped rule, apply to src/app.ts; the migrations rule does not"
@@ -694,10 +689,8 @@ std_is glob_budget_stops "false true" "a match past the step budget answers fals
 std_is glob_cases 'true,false,true,true,true,true,false' "globMatch: **, * stops at /, **/ matches zero or more directories, ? is one character"
 std_is escape 'ex:could_not_run,pa:could_not_run' "a symlinked directory and a symlinked file pointing outside the repository are never read"
 std_is escape_no_leak true "no evidence carries the outside file's text"
-std_is kinds 'fe-pass:pass,fe-fail:fail,fa-pass:pass,fa-fail:fail,pa-fail:fail,pa-pass:pass,pp-fail:fail,pp-pass:pass,cmd-pass:pass,cmd-none:could_not_run' "each check kind passes and fails; a command kind with no discovered command could not run"
+std_is kinds 'fe-pass:pass,fe-fail:fail,fa-pass:pass,fa-fail:fail,pa-fail:fail,pa-pass:pass,pp-fail:fail,pp-pass:pass' "each check kind passes and fails"
 std_is evidence_line 'found in 1 file: src/a.ts:2' "pattern evidence is file:line, never the matched text"
-std_is cmd_fail 'fail true false' "a failing discovered command fails, and the file it wrote is removed"
-std_is cmd_no_time could_not_run "a command check with too little run time left could not run (never pass)"
 std_is events_valid true "every standards event passes the event log's validateEnvelope"
 std_is events_refuse true "a standards event carrying verdict or not_proven, or an unknown result, is refused"
 std_is report_none true "with no standards events the handoff has no Standards section and no standards key"

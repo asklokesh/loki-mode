@@ -190,8 +190,7 @@ export function answerFrom(repoDir: string, question: string, env: NodeJS.Proces
 // The rules that apply to the task's files reach the implement brief as per-task UNTRUSTED DATA (after the task block, never in the cache-stable
 // prefix); the checks are evaluated after the build by skill_checks.ts evaluateStandards and are REPORTED ONLY: they never touch the verdict, the
 // label, the not-proven list or the exit code. A pack is data written by someone else, so: no pack text is ever compiled into a RegExp (globs run
-// through globMatch, a linear DP with a step budget; check patterns are literal text), no pack text is ever run (a command check names a kind the
-// repository's own discovered commands resolve), every size is capped, and every file read stays inside the repository with no symlink.
+// through globMatch, a linear DP with a step budget; check patterns are literal text), nothing is ever run (checks only read), every size is capped, and every file read stays inside the repository with no symlink.
 // With LOKI_STANDARDS_PACKS unset and no .github/loki-standards/ directory, standardsConfigured does one existence check and nothing else runs.
 export const STANDARDS_SCHEMA = "loki.standards-pack/1";
 export const STANDARDS_REPO_DIR = ".github/loki-standards";
@@ -204,11 +203,12 @@ export const STD_LANGUAGES: Record<string, RegExp> = {
   ruby: /\.rb$/i, rust: /\.rs$/i, csharp: /\.cs$/i, php: /\.php$/i, swift: /\.swift$/i, scala: /\.scala$/i, c: /\.(c|h)$/i, cpp: /\.(cc|cpp|cxx|hpp|hh)$/i,
   shell: /\.(sh|bash)$/i, sql: /\.sql$/i, terraform: /\.(tf|tfvars)$/i, yaml: /\.(ya?ml)$/i, markdown: /\.(md|mdx)$/i,
 };
-export const STD_CHECK_KINDS = ["file_exists", "file_absent", "pattern_present", "pattern_absent", "command"] as const;
-export const STD_COMMAND_KINDS = ["test", "lint", "typecheck", "build"] as const;
+export const STD_CHECK_KINDS = ["file_exists", "file_absent", "pattern_present", "pattern_absent"] as const;
+/** Removed in this release (lead decision on D1 review M1): a pack that declares it is invalid with this reason. */
+export const STD_COMMAND_REMOVED = "command checks are not available in this release";
 export type StdCheckKind = (typeof STD_CHECK_KINDS)[number];
 export interface StdRule { id: string; text: string; paths?: string[]; languages?: string[] }
-export interface StdCheck { id: string; kind: StdCheckKind; rule?: string; path?: string; paths?: string[]; pattern?: string; ignore_case?: boolean; command?: (typeof STD_COMMAND_KINDS)[number] }
+export interface StdCheck { id: string; kind: StdCheckKind; rule?: string; path?: string; paths?: string[]; pattern?: string; ignore_case?: boolean }
 export interface StdPack { schema: string; name: string; version: string; description?: string; rules: StdRule[]; checks: StdCheck[] }
 export interface LoadedPack extends StdPack { source: string }
 export interface PackLoad { packs: LoadedPack[]; rejected: { source: string; reason: string }[] }
@@ -256,9 +256,10 @@ export function validatePack(x: unknown): { pack: StdPack } | { error: string } 
   for (const [i, c] of checks.entries()) {
     const w = `checks[${i}]`;
     if (!isObj(c)) return { error: `${w}: a check is an object` };
+    if (c.kind === "command") return { error: `${w}: ${STD_COMMAND_REMOVED}` };
     if (typeof c.kind !== "string" || !(STD_CHECK_KINDS as readonly string[]).includes(c.kind)) return { error: `${w}: kind must be one of ${STD_CHECK_KINDS.join(", ")}` };
     const kind = c.kind as StdCheckKind, file = kind === "file_exists" || kind === "file_absent", pat = kind === "pattern_present" || kind === "pattern_absent";
-    const ck = onlyKeys(c, ["id", "kind", "rule", ...(file ? ["path"] : pat ? ["pattern", "paths", "ignore_case"] : ["command"])], `${w} (${kind})`); if (ck) return { error: ck };
+    const ck = onlyKeys(c, ["id", "kind", "rule", ...(file ? ["path"] : ["pattern", "paths", "ignore_case"])], `${w} (${kind})`); if (ck) return { error: ck };
     if (typeof c.id !== "string" || !ID_RE.test(c.id)) return { error: `${w}: id must be 1 to 64 of A-Z a-z 0-9 . _ -` };
     if (checkIds.has(c.id)) return { error: `${w}: duplicate check id "${c.id}"` };
     if (c.rule !== undefined && (typeof c.rule !== "string" || !ruleIds.has(c.rule))) return { error: `${w}: rule must name a rule id of this pack` };
@@ -266,9 +267,8 @@ export function validatePack(x: unknown): { pack: StdPack } | { error: string } 
     if (pat && (typeof c.pattern !== "string" || c.pattern.length === 0 || c.pattern.length > STD_LIMITS.pattern || /[\r\n]/.test(c.pattern))) return { error: `${w}: pattern must be literal text of 1 to ${STD_LIMITS.pattern} characters on one line` };
     if (pat && c.paths !== undefined) { const e = globsError(c.paths, w); if (e) return { error: e }; }
     if (pat && c.ignore_case !== undefined && typeof c.ignore_case !== "boolean") return { error: `${w}: ignore_case must be true or false` };
-    if (kind === "command" && (typeof c.command !== "string" || !(STD_COMMAND_KINDS as readonly string[]).includes(c.command))) return { error: `${w}: command must be one of ${STD_COMMAND_KINDS.join(", ")} (the repository's own discovered command of that kind runs; a pack never supplies a command line)` };
     checkIds.add(c.id);
-    out.checks.push({ id: c.id, kind, ...(typeof c.rule === "string" ? { rule: c.rule } : {}), ...(file ? { path: c.path as string } : {}), ...(pat ? { pattern: c.pattern as string, ...(c.paths ? { paths: c.paths as string[] } : {}), ...(c.ignore_case === true ? { ignore_case: true } : {}) } : {}), ...(kind === "command" ? { command: c.command as StdCheck["command"] } : {}) });
+    out.checks.push({ id: c.id, kind, ...(typeof c.rule === "string" ? { rule: c.rule } : {}), ...(file ? { path: c.path as string } : {}), ...(pat ? { pattern: c.pattern as string, ...(c.paths ? { paths: c.paths as string[] } : {}), ...(c.ignore_case === true ? { ignore_case: true } : {}) } : {}) });
   }
   return { pack: out };
 }

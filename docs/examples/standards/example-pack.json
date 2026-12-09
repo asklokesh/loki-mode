@@ -14,7 +14,6 @@
     { "id": "migration-has-down", "kind": "pattern_present", "rule": "migrations-reversible", "pattern": "down", "paths": ["migrations/**"], "ignore_case": true },
     { "id": "no-moment-import", "kind": "pattern_absent", "rule": "no-moment", "pattern": "from \"moment\"" },
     { "id": "has-codeowners", "kind": "file_exists", "path": ".github/CODEOWNERS" },
-    { "id": "no-env-file", "kind": "file_absent", "path": ".env" },
-    { "id": "lint-passes", "kind": "command", "command": "lint" }
+    { "id": "no-env-file", "kind": "file_absent", "path": ".env" }
   ]
 }

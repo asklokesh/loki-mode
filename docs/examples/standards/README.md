@@ -19,15 +19,14 @@ What a pack does in a run:
 - Checks: after the build, before the receipt is sealed, each check is evaluated on the change and recorded as a `standards.check`
   event (pass, fail or could_not_run, with file:line evidence, never the matched text) and in the Standards section of
   `.loki/review/HANDOFF.md` and the pull request body. Standards checks are reported only; they do not affect the label in this release.
-  A command check runs at most 120 seconds and none runs when the run was cut short or made no change.
+  Checks only read files: no process is spawned and nothing in the tree is written.
 
 Check kinds: `file_exists` and `file_absent` (a path inside the repository), `pattern_present` (every changed file in scope contains
-the text) and `pattern_absent` (no changed file in scope contains it), where the pattern is literal text, never a regular expression,
-and `command` (`test`, `lint`, `typecheck` or `build`: the repository's own discovered command of that kind runs; a pack never supplies
-a command line). An invalid pack is rejected with its reason and the run continues without it.
+the text) and `pattern_absent` (no changed file in scope contains it), where the pattern is literal text, never a regular expression. Command checks are not available in this release: a pack that
+declares one is invalid. An invalid pack is rejected with its reason and the run continues without it.
 
 Try a pack without a run:
 
     loki knowledge standards validate --pack docs/examples/standards/example-pack.json
     loki knowledge standards list --pack docs/examples/standards/example-pack.json --paths src/app.ts
-    loki knowledge standards check --pack docs/examples/standards/example-pack.json --no-commands
+    loki knowledge standards check --pack docs/examples/standards/example-pack.json
