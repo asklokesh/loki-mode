@@ -67,6 +67,7 @@
 #   S7. servicenow.ts noteAndState: drop the 5xx branch; the S7 leg must fail (one PATCH, 503).
 #   S9. outbox.ts enqueue(): rearm without resetting created_at; the S9 leg must fail (expired at once).
 #   S10. writeback.ts ticketDeliverer: on a found marker return done without the state check; the S10 leg must fail (done).
+#   S11. writeback.ts writeBack: drop the "update went to ServiceNow" line; the S11 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -459,6 +460,10 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const e = ob.listSpool(dir)[0];
   say(!reqs.some((q) => q.method === "PATCH") && e?.state === "dead" && /state 6 not applied/.test(e.last_error ?? ""), `S10: found by marker, state still reported (${e?.state}, ${JSON.stringify(e?.last_error)})`); }
 
+// S11: with ServiceNow on, a Jira-origin run says which system got the update and why Jira did not
+{ const r = await run({ ...SN, LOKI_SERVICENOW_CHANGE: "0" }, { phase: "started", origin: { kind: "jira", ref: "OPS-12" } });
+  say(!r.reqs.some((q) => q.path.includes("/rest/api/3/")) && r.reqs.some((q) => q.method === "PATCH") && /update went to ServiceNow INC0010001 \(LOKI_WRITEBACK_ISSUE\); Jira OPS-12 not updated/.test(r.err), `S11: the skipped Jira issue is named (${JSON.stringify(r.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -479,7 +484,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 49 ] || bad "expected 49 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 50 ] || bad "expected 50 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

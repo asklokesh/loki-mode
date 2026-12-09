@@ -206,7 +206,12 @@ export async function writeBack(i: WritebackInput, env: Env = process.env): Prom
         }
       }
     }
-    if (snOn && sn !== null) steps.push(...serviceNowWriteback(sn, i, commentText(i), env));
+    if (snOn && sn !== null) {
+      steps.push(...serviceNowWriteback(sn, i, commentText(i), env));
+      const ek = env.LOKI_WRITEBACK_KIND, other = i.origin?.kind === "jira" || i.origin?.kind === "linear" ? i.origin : ek === "jira" || ek === "linear" ? { kind: ek, ref: env.LOKI_WRITEBACK_ISSUE ?? "" } : null;
+      const otherOn = other?.kind === "jira" ? jiraOn : other?.kind === "linear" ? linearOn : false;
+      if (other && otherOn) process.stderr.write(`writeback: update went to ServiceNow ${sn} (LOKI_WRITEBACK_ISSUE); ${other.kind === "jira" ? "Jira" : "Linear"} ${other.ref.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 40)} not updated: a run reports to one system, and ServiceNow is configured for this one\n`);
+    }
     if (steps.length || outboxOn(env as NodeJS.ProcessEnv)) await perform(steps, env); // with LOKI_OUTBOX=1 every call drains (the run-start "started" call included)
   } catch {
     process.stderr.write("writeback: skipped (unexpected error)\n");
