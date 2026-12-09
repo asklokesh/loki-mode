@@ -239,7 +239,7 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
             <div className="tiles">
               <a className="tile" href={href.view("changes")}><small>Changes</small><b>{d.active ? d.active.total : "..."}</b><span>with activity in the period</span></a>
               <a className="tile ok" href={href.view("changes")}><small>Deployed</small><b>{d.deployed ?? "..."}</b><span>a signed deploy succeeded</span></a>
-              <a className="tile" href={href.view("changes")}><small>Pull request open</small><b>{d.prOpen ?? "..."}</b><span>waiting on review or merge</span></a>
+              <a className="tile" href={href.view("changes")}><small>Pull request opened</small><b>{d.prOpen ?? "..."}</b><span>no signed deploy yet</span></a>
             </div>
           )}
         </div>

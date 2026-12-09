@@ -76,7 +76,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, audit
             </div>
           </> : null}
 
-          {tab === "audit" ? <p className="note">The Control Plane writes one entry for each action taken through it, including each <code className="cmd">loki control tenancy</code> command that changes the store. Nothing here can edit or remove an entry.</p>
+          {tab === "audit" ? <p className="note">The Control Plane records actions taken through it, such as runs started or stopped, saved settings, checkpoints and merges, answers sent with an API token, and each <code className="cmd">loki control tenancy</code> command that changes the store. Reading a page is not recorded, and nothing here can edit or remove an entry.</p>
             : <p className="note">{tab === "tokens" ? "To create a token, run" : "To add a member or change a role, run"} <code className="cmd">{ORG_CLI[tab]}</code> on the Control Plane's machine with LOKI_TENANCY=1.{tab === "tokens" ? <> To revoke one, run <code className="cmd">loki control tenancy token revoke &lt;id|name&gt;</code>.</> : <> To remove one, run <code className="cmd">loki control tenancy member remove &lt;org&gt; &lt;user&gt;</code>.</>}</p>}
         </div>
       </div>

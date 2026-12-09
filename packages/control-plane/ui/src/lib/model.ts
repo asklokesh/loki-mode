@@ -234,21 +234,24 @@ export function matchesFilter(r: RunRow, f: ListFilter, q: string): boolean {
 /** The label a Change shows. A tampered Change reads TAMPERED whatever its last run's verdict: the server's verdict is the last finished run's, its
  *  tampered flag covers every run. Null while no run has finished. */
 export const changeVerdict = (c: Pick<ChangeRow, "verdict" | "tampered">): string | null => (c.tampered ? "TAMPERED" : c.verdict);
+/** The colour of a Change's label: its verdict alone (TAMPERED first). A deploy's outcome is said in the status words, never by colouring the label:
+ *  the server writes deploy_<status> for any status but "succeeded", and "started" is not a failure. */
 export function changeTone(c: Pick<ChangeRow, "verdict" | "tampered" | "status">): Tone {
   const v = String(changeVerdict(c) ?? "").toUpperCase();
-  if (/^(FAILED|TAMPERED)/.test(v) || c.status.startsWith("deploy_")) return "bad";
-  if (c.status === "running" && !v) return "run";
+  if (!v) return c.status === "running" ? "run" : "idle";
+  if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
   if (v === "VERIFIED") return "ok";
   if (/^(PARTIAL|SPEC_CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
-  return c.status === "running" ? "run" : "idle";
+  return "idle";
 }
 export const changeChip = (c: Pick<ChangeRow, "verdict" | "tampered" | "status">): string => String(changeVerdict(c) ?? (c.status === "running" ? "running" : "no label")).toUpperCase().replace(/_/g, " ");
 /** A Change's cost: the server's sum when every run was priced, else "unknown" (never $0, never a sum the server did not give). */
 export const changeCost = (c: Pick<ChangeRow, "cost_usd">): string => (typeof c.cost_usd === "number" ? `$${c.cost_usd.toFixed(2)}` : "unknown");
-const STATUS_WORDS: Record<string, string> = { running: "Running", pr_opened: "Pull request open", completed: "Finished, no pull request", recorded: "Recorded, no run yet", deployed: "Deployed" };
-/** The status in words. deploy_<x> is a deploy that did not succeed; an unknown status is shown as the server sent it. */
+const STATUS_WORDS: Record<string, string> = { running: "Running", pr_opened: "Pull request opened", completed: "Finished, no pull request", recorded: "Recorded, no run yet", deployed: "Deployed" };
+/** The status in words. pr_opened means a pull request was opened and no signed deploy is recorded (the pull request may since be merged or
+ *  closed); deploy_<x> is the last signed deploy's status when it is not "succeeded". An unknown status is shown as the server sent it. */
 export const changeStatusText = (s: string): string => STATUS_WORDS[s] ?? (s.startsWith("deploy_") ? `Deploy ${s.slice(7).replace(/_/g, " ")}` : s.replace(/_/g, " "));
-export const CHANGE_STATUSES: [string, string][] = [["", "All"], ["running", "Running"], ["pr_opened", "Pull request open"], ["deployed", "Deployed"], ["completed", "No pull request"]];
+export const CHANGE_STATUSES: [string, string][] = [["", "All"], ["running", "Running"], ["pr_opened", "Pull request opened"], ["deployed", "Deployed"], ["completed", "No pull request"]];
 export const changeTitle = (c: Pick<ChangeRow, "request_ref" | "change_id">): string => c.request_ref || c.change_id;
 /** Client search over the changes already on the page (the route has no text filter). */
 export const changeMatches = (c: ChangeRow, q: string): boolean => { const s = q.trim().toLowerCase(); return !s || `${c.request_ref ?? ""} ${c.repo ?? ""} ${c.change_id} ${c.status}`.toLowerCase().includes(s); };

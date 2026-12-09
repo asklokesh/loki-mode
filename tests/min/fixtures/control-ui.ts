@@ -695,6 +695,32 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (/<a [^>]*href="acme/.test(page("acme/api#12"))) throw new Error("a bare ref became a relative link");
     if (!draw(ch.ChangePage, { c: detail({ pr_url: "https://github.com/acme/api/pull/12" }), err: null, section: "overview", back: null }).includes('href="https://github.com/acme/api/pull/12"')) throw new Error("a real pull request is not linked");
   });
+  await leg("changes (E2): a deploy that is not 'succeeded' never colours the label red; a merged pull request is never called open or waiting", () => {
+    for (const status of ["deploy_started", "deploy_failed", "deploy_brand_new_status"]) eq(model.changeTone(chg({ verdict: "VERIFIED", status })), "ok", `VERIFIED with ${status}`);
+    eq(model.changeStatusText("deploy_started"), "Deploy started", "deploy words");
+    eq(model.changeStatusText("pr_opened"), "Pull request opened", "pr_opened words");
+    const html = list([chg({ verdict: "VERIFIED", status: "deploy_started" }), chg({ change_id: "chg-m", status: "pr_opened", pr_state: { state: "merged", merged_at: null, checked_at: "2026-12-01T00:00:00Z" } })]);
+    if (html.includes('class="chip bad">VERIFIED')) throw new Error("a started deploy turned the VERIFIED label red");
+    const ov = draw(ch.OverviewView, { days: 7, setDays: () => {}, d: { active: { changes: [], total: 0, next_cursor: null }, deployed: 0, prOpen: 1, stats: null, changesErr: null, statsErr: null } });
+    if (/Pull request open[^e]|waiting on review/.test(html + ov)) throw new Error("pr_opened is worded as an open or waiting pull request");
+  });
+  await leg("stream (E1): a tenancy-guard 403 on /v1/stream stops the stream and never shows the service as down; a 403 with no code still counts", async () => {
+    const api = await import(join(ui, "api.ts"));
+    const real = globalThis.fetch;
+    const run = async (body: string): Promise<{ calls: number; down: number }> => {
+      let calls = 0, down = 0;
+      globalThis.fetch = (async () => { calls++; return new Response(body, { status: 403, headers: { "content-type": "application/json" } }); }) as typeof fetch;
+      const stop = api.watchRuns(() => {}, 5, { onDown: () => { down++; } });
+      await new Promise((r) => setTimeout(r, 80)); stop(); await new Promise((r) => setTimeout(r, 10));
+      return { calls, down };
+    };
+    try {
+      const scoped = await run('{"error":"this token lacks the machine scope","code":"scope_missing"}');
+      eq([scoped.calls, scoped.down], [1, 0], "scoped token: one request, never down");
+      const host = await run('{"error":"host not allowed"}');
+      if (host.down !== 1 || host.calls < 2) throw new Error(`a 403 with no tenancy code must still count as a miss: ${JSON.stringify(host)}`);
+    } finally { globalThis.fetch = real; }
+  });
   await leg("overview (E2): tiles are the server's numbers; a 403 on changes says so and the run tiles still show; cost per change is not shown", () => {
     const stats = { since: null, runs_total: 9, runs_finished: 8, runs_running: 1, blocked_waiting: 2, verified_rate: 0.5, breakdown: { verified: 4, failed: 3, already_satisfied: 0, other: 1 }, verified_unchecked: 0, cost: { measured_usd: 12.5, measured_runs: 6, partial_usd: 1, partial_runs: 2, label: "partial" } };
     const html = draw(ch.OverviewView, { days: 30, setDays: () => {}, d: { active: null, deployed: null, prOpen: null, stats, changesErr: { status: 403, code: "scope_missing" }, statsErr: null } });

@@ -192,6 +192,9 @@ export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown
     while (!ctl.signal.aborted) {
       try {
         const res = await fetch(`${base()}/v1/stream`, { headers: authHeaders({ accept: "text/event-stream" }), signal: ctl.signal });
+        // lane E1: with tenancy on, an API token without the machine scope gets a 403 the tenancy guard writes (code scope_*). The service is up; this
+        // token may not follow the stream. Stop asking, and never report the service down. (Tenancy off sends no such code, so nothing changes there.)
+        if (res.status === 403 && /^scope_/.test(String(((await res.clone().json().catch(() => ({}))) as { code?: unknown }).code ?? ""))) return;
         if (!res.ok) miss();
         if (res.ok && res.body) {
           misses = 0;
