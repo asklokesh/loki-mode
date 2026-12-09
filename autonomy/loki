@@ -35260,7 +35260,9 @@ cmd_control() {
             return 0
             ;;
     esac
-    if [ "${LOKI_CONTROL:-}" = "0" ]; then
+    # tenancy only edits the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an "off" line with exit 0 would make a
+    # revoke that did nothing look like it worked)
+    if [ "${LOKI_CONTROL:-}" = "0" ] && [ "${1:-}" != "tenancy" ]; then
         echo "loki control is off (LOKI_CONTROL=0). Unset it to turn the Control Plane back on."
         return 0
     fi

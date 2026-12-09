@@ -75,6 +75,10 @@ if [ -n "$tok" ]; then
     grep -q '^Revoked' <<< "$rv" && ! grep -q 'laptop' <<< "$tl2" && grep -q 'REVOKED. laptop' <<< "$ta2" && [ "$d_rc" = 2 ] \
         && ok "token revoke keeps the record (listed with --include-revoked), and delete is refused under LOKI_TENANCY=1" || bad "revoke: $rv / $tl2 / $ta2 / delete rc $d_rc"
 fi
+cr="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" control tenancy token revoke no-such-token)"; cr_rc=$?
+cl="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" control tenancy org list)"; cl_rc=$?
+[ "$cr_rc" = 1 ] && grep -q 'no token no-such-token' <<< "$cr" && [ "$cl_rc" = 0 ] && grep -q '^acme' <<< "$cl" \
+    && ok "LOKI_CONTROL=0: loki control tenancy still runs; a revoke of an unknown token exits 1" || bad "control tenancy under LOKI_CONTROL=0: revoke rc $cr_rc ($cr), list rc $cl_rc ($cl)"
 st="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'Tenancy: *Enabled' <<< "$st" && ok "loki enterprise status reports the tenancy switch" || bad "status: $(head -c 300 <<< "$st")"
 so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
