@@ -2,9 +2,9 @@
 // Ed25519 receipt key (the key type DSSE expresses natively: PureEdDSA over the PAE bytes). Reads seal.ts only.
 import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
-import controlMapping from "../../data/control-mapping.json" with { type: "json" };
 
 export const DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json";
 export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
@@ -147,7 +147,33 @@ export const ATTEST_AI_BOM = "ai-bom.cdx.json"; // contrib/ai_bom.ts AI_BOM_FILE
 type Rec = Record<string, unknown>;
 interface MappingRow { id: string; framework: string; control: string; controlText: string; evidence: string[]; supports: string; doesNotShow: string }
 export interface ControlMapping { schema: string; statement: string; crossReferenceNote?: string; frameworks: { id: string; name: string; status: string; source: string; reason?: string }[]; rows: MappingRow[] }
-const MAPPING = controlMapping as unknown as ControlMapping;
+export const MAPPING_FILE = "control-mapping.json";
+/** Where the mapping is shipped and how its digest is made, as the bundle states it (S4): an auditor reproduces the digest with this command. */
+export const MAPPING_SHIPPED_AS = "loki-ts/data/control-mapping.json";
+export const MAPPING_DIGEST_OF = "sha256 of the file's bytes as shipped: shasum -a 256 loki-ts/data/control-mapping.json";
+export type LoadedMapping = { mapping: ControlMapping; sha256: string } | { error: string };
+/** The mapping file and the sha256 of its bytes, or why not. Read on first use only (N2): with LOKI_ATTEST unset nothing reads it, so a source tree
+ *  missing the file breaks no command. */
+export function readControlMapping(path: string): LoadedMapping {
+  let bytes: Buffer;
+  try { bytes = readFileSync(path); } catch (e) { return { error: `${MAPPING_FILE} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})` }; }
+  try {
+    const m = JSON.parse(bytes.toString("utf8")) as ControlMapping;
+    if (!m || typeof m.schema !== "string" || typeof m.statement !== "string" || !Array.isArray(m.frameworks) || !Array.isArray(m.rows)) return { error: `${MAPPING_FILE} is not a control mapping` };
+    return { mapping: m, sha256: sha256Hex(bytes) };
+  } catch { return { error: `${MAPPING_FILE} is not valid JSON` }; }
+}
+// The same candidates as council/finding_schema.ts SCHEMA_DATA_DIR_CANDIDATES (src, dist, the Control Plane bundle); that module reads its own schema
+// when imported, so it is not imported here.
+const DATA_DIR_CANDIDATES: readonly (readonly string[])[] = [["..", "..", "data"], ["..", "data"], ["..", "..", "..", "loki-ts", "data"]];
+let mappingCache: LoadedMapping | null = null;
+export function loadControlMapping(): LoadedMapping {
+  if (mappingCache) return mappingCache;
+  const here = dirname(fileURLToPath(import.meta.url));
+  const path = DATA_DIR_CANDIDATES.map((rel) => resolve(here, ...rel, MAPPING_FILE)).find((p) => existsSync(p));
+  mappingCache = path ? readControlMapping(path) : { error: `${MAPPING_FILE} is not shipped next to this Loki` };
+  return mappingCache;
+}
 /** The only framework status that may contribute rows. "source not read" (and any other or unknown status) contributes none: fail closed. */
 export const MAPPED = "mapped";
 const sha256Hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
@@ -169,7 +195,7 @@ export type AttestBuild = { ok: true; statement: Rec; kid: string } | { ok: fals
 /** The attestation Statement for the sealed run in runDir. mode "seal" binds the prefix the signed receipt hashes (events_sha256): the hook runs before
  *  the supervisor writes log.sealed. mode "export" binds the longer prefix the signed log.sealed line covers when the receipt has one (log_seal true),
  *  so decisions recorded after the seal and before run.completed count too. Pure read of the run dir; never writes. */
-export interface BuildOpts { mapping?: ControlMapping; linesSeen?: number }
+export interface BuildOpts { mapping?: LoadedMapping; linesSeen?: number }
 export function buildAttestation(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts = {}): AttestBuild {
   try { return buildAttestationInner(runDir, mode, version, opts); } catch (e) { return { ok: false, error: e instanceof Error ? e.message.split("\n")[0]! : "error" }; }
 }
@@ -181,7 +207,9 @@ function readRef(path: string, label: string): { bytes: Buffer } | { missing: st
   try { return { bytes: readFileSync(path) }; } catch (e) { return { unreadable: `${label} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})` }; }
 }
 function buildAttestationInner(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts): AttestBuild {
-  const mapping = opts.mapping ?? MAPPING;
+  const loaded = opts.mapping ?? loadControlMapping();
+  if ("error" in loaded) return { ok: false, error: loaded.error };
+  const mapping = loaded.mapping;
   const bad = (error: string): AttestBuild => ({ ok: false, error });
   let rbytes: Buffer, raw: string;
   try { rbytes = readFileSync(join(runDir, "receipt.json")); } catch { return bad("receipt.json is missing"); }
@@ -244,7 +272,7 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
     controls: {
       statement: mapping.statement,
       ...(mapping.crossReferenceNote ? { crossReferenceNote: mapping.crossReferenceNote } : {}),
-      mapping: { name: "control-mapping.json", schema: mapping.schema, digest: { sha256: sha256Hex(JSON.stringify(mapping)) } },
+      mapping: { name: MAPPING_SHIPPED_AS, schema: mapping.schema, digest: { sha256: loaded.sha256 }, annotations: { digestOf: MAPPING_DIGEST_OF } },
       frameworks: mapping.frameworks.map((f) => ({ id: f.id, name: f.name, source: f.source, status: f.status, ...(f.reason ? { reason: f.reason } : {}) })),
       rows,
     },
@@ -351,7 +379,8 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   } else return T(`unknown event log binding ${JSON.stringify(boundBy)}`);
   const seenAt = ann["linesSeen"];
   if (typeof seenAt !== "number" || !Number.isInteger(seenAt) || seenAt < n || seenAt > lines.length) return T("events.jsonl is shorter than the log the bundle saw");
-  const re = buildAttestation(dir, boundBy === "log.sealed" ? "export" : "seal", "", { linesSeen: seenAt });
+  const lm = loadControlMapping(); // without its own mapping this verifier still rebuilds and checks the evidence; the controls are then UNCHECKED below
+  const re = buildAttestation(dir, boundBy === "log.sealed" ? "export" : "seal", "", { linesSeen: seenAt, mapping: "error" in lm ? { mapping: { schema: "", statement: "", frameworks: [], rows: [] }, sha256: "" } : lm });
   if (!re.ok) return T(`it cannot be rebuilt from the files beside it: ${re.error}`);
   const q = re.statement["predicate"] as Rec;
   if (JSON.stringify(st["subject"]) !== JSON.stringify(re.statement["subject"])) return T("its subject (commit, tree, diff) does not match the receipt");
@@ -360,7 +389,7 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   if (!isRec(g) || Object.keys(g).sort().join(",") !== "name,version" || g["name"] !== "loki-mode" || (g["version"] !== null && idOf(g["version"]) === null)) return T("its generator is not { name: loki-mode, version }");
   const pc = p["controls"] as Rec, qc = q["controls"] as Rec, fws = Array.isArray(pc["frameworks"]) ? (pc["frameworks"] as unknown[]) : [], rows = Array.isArray(pc["rows"]) ? (pc["rows"] as unknown[]) : [];
   const theirs = isRec(pc["mapping"]) && isRec(pc["mapping"]["digest"]) ? pc["mapping"]["digest"]["sha256"] : undefined, ours = ((qc["mapping"] as Rec)["digest"] as Rec)["sha256"];
-  if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`attestation: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (sha256 ${String(theirs)}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`] };
+  if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`attestation: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (sha256 ${String(theirs)}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`.replace(/\(this Loki's is sha256 \)/, `(this verifier has no control mapping: ${"error" in lm ? lm.error : ""})`)] };
   for (const k of [...new Set([...Object.keys(pc), ...Object.keys(qc)])]) if (JSON.stringify(pc[k]) !== JSON.stringify(qc[k])) return T(`its controls.${k} does not match this verifier's control mapping`);
   const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
   return { verdict: "VERIFIED", reasons: [], summary: `attestation: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s)${notRead(fws)}` };

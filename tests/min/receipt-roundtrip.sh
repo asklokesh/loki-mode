@@ -57,6 +57,8 @@
 #   S1b verifyStatementSig: drop the null/array/scalar guard; C1-10 null payload is a stack trace again.
 #   S2 verify_cmd.ts: dispatch on content only (drop the basename test); C1-11 empty, non-JSON, deleted and unreadable files are answered by the receipt verifier.
 #   S3 verify_cmd.ts attestFileCmd: drop the sealDrift call; engine10-e2e-stub C1 E3b (checkout moved to main) reads VERIFIED.
+#   S4 buildAttestation: digest JSON.stringify of the parsed mapping again; C1-12 shasum leg fails.
+#   N2 receipt_dsse.ts: import the mapping statically again; C1-12 lazy-mapping leg fails.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -600,7 +602,7 @@ r="$(c1pred "$(RD late)/attestation.dsse.json" '[len(p["policyDecisions"]), p["u
 [ "$r" = "[0, [{'seq': 22, 'type': 'policy.decided'}], False]" ] && [ "$(rows late)" = "PO.3.3,PW.8.2" ] && ok "C1-5 a decision after the signed prefix is listed as unsigned, counted 0, and claims no row" || bad "C1-5 late decision: $r rows $(rows late)"
 r="$(c1pred "$A" '[(f["id"], f["status"]) for f in p["controls"]["frameworks"]]')"
 [ "$r" = "[('nist-ssdf', 'mapped'), ('soc2-tsc', 'source not read'), ('iso27001-2022', 'source not read')]" ] && ok "C1-5 the two frameworks whose official text was not read say 'source not read' in the bundle" || bad "C1-5 frameworks: $r"
-r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"); const m = JSON.parse(await Bun.file("data/control-mapping.json").text()); const notRead = m.frameworks.filter((f: { status: string }) => f.status !== "mapped").map((f: { id: string }) => f.id); const shipped = m.rows.filter((x: { framework: string }) => notRead.includes(x.framework)).length; const fake = { ...m, rows: [...m.rows, { id: "soc2-tsc:X", framework: "soc2-tsc", control: "X", controlText: "", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }, { id: "nowhere:Y", framework: "nowhere", control: "Y", controlText: "", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }] }; const b = d.buildAttestation(process.argv[1], "export", "0.0.0", fake); console.log(notRead.join("+"), shipped, b.ok ? b.statement.predicate.controls.rows.filter((x: { framework: string }) => x.framework !== "nist-ssdf").length : b.error)' "$(RD on)" 2>&1)"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"); const m = JSON.parse(await Bun.file("data/control-mapping.json").text()); const notRead = m.frameworks.filter((f: { status: string }) => f.status !== "mapped").map((f: { id: string }) => f.id); const shipped = m.rows.filter((x: { framework: string }) => notRead.includes(x.framework)).length; const fake = { ...m, rows: [...m.rows, { id: "soc2-tsc:X", framework: "soc2-tsc", control: "X", controlText: "", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }, { id: "nowhere:Y", framework: "nowhere", control: "Y", controlText: "", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }] }; const b = d.buildAttestation(process.argv[1], "export", "0.0.0", { mapping: { mapping: fake, sha256: "f".repeat(64) } }); console.log(notRead.join("+"), shipped, b.ok ? b.statement.predicate.controls.rows.filter((x: { framework: string }) => x.framework !== "nist-ssdf").length : b.error)' "$(RD on)" 2>&1)"
 [ "$r" = "soc2-tsc+iso27001-2022 0 0" ] && ok "C1-5 a framework with status 'source not read' (or one not listed) contributes no row to a bundle, even when a row for it is in the mapping and its evidence is present; the shipped file has 0 such rows" || bad "C1-5 source-not-read rows: $r"
 rm -rf "${C1:?}/f2"; cp -R "$C1/plain" "$C1/f2"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f2)/attestation.dsse.json" "$C1/k.pem" soc2row)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f2)/attestation.dsse.json")"
@@ -665,5 +667,14 @@ echo 'not json' > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|attestation
 rm -f "$S2F"; r="$(s1 "$S2F")"; case "$r" in "2 UNCHECKED|attestation: not found: "*"attestation.dsse.json|0") ok "C1-11 a deleted attestation file: UNCHECKED, named as the attestation, not as a receipt" ;; *) bad "C1-11 deleted gave: $r" ;; esac
 echo '{}' > "$S2F"; chmod 000 "$S2F"; r="$(s1 "$S2F")"; chmod 600 "$S2F"
 if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-11 unreadable file (running as root reads it anyway)"; else case "$r" in "2 UNCHECKED|attestation: "*"cannot be read (EACCES)|0") ok "C1-11 an unreadable attestation file: UNCHECKED, named" ;; *) bad "C1-11 unreadable gave: $r" ;; esac; fi
+
+# C1-12 (review S4, N2): the bundle names the shipped mapping file and how its digest is made, and `shasum -a 256` of that file reproduces it;
+# the mapping is read on first use, so no source file imports it and a missing file is a reason, not a crash.
+r="$(c1pred "$A" '[p["controls"]["mapping"]["name"], p["controls"]["mapping"]["digest"]["sha256"], p["controls"]["mapping"]["annotations"]["digestOf"]]')"
+sh="$(shasum -a 256 "$ROOT/loki-ts/data/control-mapping.json" | cut -d' ' -f1)"
+[ "$r" = "['loki-ts/data/control-mapping.json', '$sh', \"sha256 of the file's bytes as shipped: shasum -a 256 loki-ts/data/control-mapping.json\"]" ] && ok "C1-12 the bundle's mapping digest is shasum -a 256 of loki-ts/data/control-mapping.json, and the bundle says so" || bad "C1-12 mapping digest: $r (shasum $sh)"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"); console.log(JSON.stringify(d.readControlMapping(process.argv[1])))' "$C1/no-such-mapping.json" 2>&1)"
+n="$(grep -rlE 'control-mapping\.json"? with|from "[./]*data/control-mapping' "$ROOT/loki-ts/src" | grep -c .)"
+[ "$r" = '{"error":"control-mapping.json cannot be read (ENOENT)"}' ] && [ "$n" = 0 ] && ok "C1-12 no source file imports the mapping (it is read on first use); a missing mapping is a reason, not a crash" || bad "C1-12 lazy mapping: $r, static imports $n"
 
 finish
