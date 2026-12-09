@@ -7,9 +7,10 @@ import { Icon, Sprite, type IconId } from "./Icon";
 
 const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "done"], ["all", "all"]];
 
-export function Shell({ view, down = false, counts, repos, repo, onRepo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, children }: {
+export function Shell({ view, down = false, counts, repos, repo, onRepo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, org = false, children }: {
   view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
-  navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme; children: ReactNode;
+  navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme;
+  /** lane E1: the server reports tenancy on, so the Organisation link shows; off, nothing about it appears */ org?: boolean; children: ReactNode;
 }) {
   const link = (v: View, icon: IconId, hot = false) => (
     <a key={v} href={href.view(v)} className={hot && counts[v] ? "hot" : ""} aria-current={view === v ? "page" : undefined} onClick={() => setNavOpen(false)}>
@@ -25,6 +26,9 @@ export function Shell({ view, down = false, counts, repos, repo, onRepo, open, n
         <button className="newbtn" onClick={() => { setNavOpen(false); onNew(); }}><Icon id="plus" />New work</button>
         <nav className="nav" aria-label="Views">
           {NAV.map(([v, i]) => link(v, i, v === "needs"))}
+          <div className="sec">Changes</div>
+          {link("overview", "chart")}
+          {link("changes", "change")}
           <div className="sec">Repositories</div>
           {repos.length === 0 ? <div className="repo">None seen yet</div> : repos.map((r) => (
             <a key={r} className="repo" href={href.view("all")} aria-current={repo === r ? "true" : undefined} onClick={() => { onRepo(repo === r ? null : r); setNavOpen(false); }}><i />{r}</a>
@@ -33,6 +37,7 @@ export function Shell({ view, down = false, counts, repos, repo, onRepo, open, n
           <div className="sec">Account</div>
           {link("spend", "coin")}
           {link("setup", "gear")}
+          {org ? <a href={href.org()} aria-current={view === "org" ? "page" : undefined} onClick={() => setNavOpen(false)}><Icon id="org" />{TITLES.org}</a> : null}
         </nav>
         <div className="foot"><span>{theme ?? "system"} theme</span><button className="iconbtn" onClick={onToggleTheme} aria-label="Toggle theme"><Icon id="moon" /></button></div>
       </aside>

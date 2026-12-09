@@ -7,7 +7,9 @@ import { NewWork } from "./components/NewWork";
 import { Spend } from "./components/Spend";
 import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
-import { repoList, startableRepos, useData, usePrState, useSeen, useTheme } from "./lib/data";
+import { ChangesArea, Overview, type ListState } from "./components/Changes";
+import { Org } from "./components/Org";
+import { repoList, startableRepos, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
 import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
@@ -21,6 +23,8 @@ export function App() {
   const route = useRoute();
   const [seen, markSeen] = useSeen();
   const [theme, toggleTheme] = useTheme();
+  const tenancy = useTenancy();
+  const [chg, setChg] = useState<ListState>({ status: "", repo: "", q: "", cursors: [null] });
   const [navOpen, setNavOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [repo, setRepo] = useState<string | null>(null);
@@ -33,7 +37,7 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
       if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
       // j and k (or the arrows) step through the rows on screen; a digit opens that section of the open run; Escape goes back to the list.
-      const cur = parse(location.hash).run;
+      const at = parse(location.hash), cur = at.run ?? at.change ?? (at.view === "org" ? at.org : null);
       if (e.key === "j" || e.key === "k" || e.key === "ArrowDown" || e.key === "ArrowUp") {
         const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")];
         if (links.length === 0) return;
@@ -43,7 +47,8 @@ export function App() {
       } else if (cur && /^[1-9]$/.test(e.key)) {
         const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
-      } else if (cur && e.key === "Escape") { e.preventDefault(); location.hash = href.view(lastRef.current); }
+      } else if (cur && e.key === "Escape" && at.change) { e.preventDefault(); location.hash = href.view("changes"); }
+      else if (cur && e.key === "Escape" && at.run) { e.preventDefault(); location.hash = href.view(lastRef.current); }
     };
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
@@ -64,7 +69,9 @@ export function App() {
   const rows = bucketed.filter((x) => listView === "all" || x.b === listView).map((x) => x.r);
   const sel = route.run ? `${route.run.source}/${route.run.run}` : null;
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
-  const isPage = view === "spend" || view === "setup" || view === "causes";
+  const finished = useMemo(() => d.runs.filter((r) => !isRunning(r)).length, [d.runs]);
+  const orgOn = tenancy.on && view === "org"; // tenancy off: #org is not a page, the list shows instead
+  const isPage = view === "spend" || view === "setup" || view === "causes" || view === "overview" || orgOn;
   const [title, sub] = VIEWS[listView];
 
   let main;
@@ -72,6 +79,9 @@ export function App() {
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
   else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
+  else if (view === "overview") main = <div className="body"><Overview finished={finished} /></div>;
+  else if (orgOn) main = <div className="body"><Org tab={route.org ?? "members"} who={tenancy.who} /></div>;
+  else if (view === "changes") main = <ChangesArea st={chg} set={setChg} repos={repos} change={route.change ?? null} finished={finished} />;
   else main = (
     <div className="body" id="body">
       <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} filter={repo} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
@@ -84,7 +94,7 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage ? view : listView} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={!!route.run && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme}>
+    <Shell view={isPage || view === "changes" ? view : listView} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
       <NewWork open={newOpen} onClose={() => setNewOpen(false)} repos={startable} defaultRepo={repo} onStarted={d.reload} />
     </Shell>

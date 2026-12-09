@@ -96,7 +96,8 @@ const authHeaders = (extra: Record<string, string> = {}): Record<string, string>
 
 /** Raised for any non-2xx answer. message is always a sentence a person can act on, never a bare "HTTP 404". */
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  /** code: the server's machine-readable reason when it sent one (scope_missing, owner_no_org, change_not_found, ...), so a view can word it. */
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 const RESTART = "Run `loki dashboard` to replace it, then reload this page.";
@@ -105,6 +106,7 @@ const RESTART = "Run `loki dashboard` to replace it, then reload this page.";
 export function missingSentence(code: string | undefined, repo?: string): string | null {
   if (code === "repo_unknown") return `Loki has no record of ${repo || "this repository"} on this machine yet: run \`loki start\` on it once.`;
   if (code === "run_not_found") return "No run with this id on this machine.";
+  if (code === "change_not_found") return "No change with this id on this machine.";
   return null;
 }
 
@@ -133,7 +135,7 @@ export async function failIfNotOk(res: Response): Promise<void> {
   if (res.ok) return;
   const j = (await res.clone().json().catch(() => ({}))) as { error?: unknown; code?: unknown; repo?: unknown };
   const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-  throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)));
+  throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)), str(j.code));
 }
 
 async function get<T>(path: string): Promise<T> {
@@ -190,6 +192,9 @@ export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown
     while (!ctl.signal.aborted) {
       try {
         const res = await fetch(`${base()}/v1/stream`, { headers: authHeaders({ accept: "text/event-stream" }), signal: ctl.signal });
+        // lane E1: with tenancy on, an API token without the machine scope gets a 403 the tenancy guard writes (code scope_*). The service is up; this
+        // token may not follow the stream. Stop asking, and never report the service down. (Tenancy off sends no such code, so nothing changes there.)
+        if (res.status === 403 && /^scope_/.test(String(((await res.clone().json().catch(() => ({}))) as { code?: unknown }).code ?? ""))) return;
         if (!res.ok) miss();
         if (res.ok && res.body) {
           misses = 0;
@@ -290,3 +295,54 @@ export async function resumeRun(source: string, run: string): Promise<{ ok: bool
     return { ok: res.ok && j.ok === true, status: res.status, error: typeof j.error === "string" ? j.error : null };
   } catch (e) { return { ok: false, status: 0, error: (e as Error).message }; }
 }
+
+// ---- Changes (lane A1, GET /v1/changes and /v1/changes/:id; owner only when tenancy is on) and the overview's counts (GET /v1/stats) ----
+/** One Change as GET /v1/changes returns it. verdict is the effective verdict of its last finished run; tampered is true when ANY of its runs is tampered.
+ *  cost_usd is null when any run is unpriced: show "unknown", never a sum. decision_count and approval_count count only events in a signed, untampered log. */
+export interface ChangeRow {
+  change_id: string; request_ref: string | null; repo: string | null; status: string; pr_url: string | null;
+  pr_state: { state: string; merged_at: string | null; checked_at: string } | null; verdict: string | null; last_run: { source_id: string; run_id: string } | null;
+  run_count: number; tampered: boolean; cost_usd: number | null; partial_usd: number | null; measured_sessions: number; total_sessions: number;
+  decision_count: number; approval_count: number; deploy: { status: string; environment: string | null; at: string | null } | null; first_seen: string | null; last_seen: string | null;
+}
+export interface ChangesResponse { changes: ChangeRow[]; total: number; next_cursor: string | null }
+/** A change event (policy.decided, approval.recorded, deploy.recorded, change.linked). in_signed_log true only inside a signed, untampered run log. */
+export interface ChangeFact { ts: string; source_id: string; run_id: string; seq: number; from_stream: boolean; counted: boolean; in_signed_log?: boolean; data: Record<string, unknown> }
+export interface ChangeDetail extends ChangeRow {
+  runs: RunRow[]; runs_truncated: boolean;
+  unsigned_decision_count: number; unsigned_approval_count: number; unsigned_deploy_count: number; unsigned_link_count: number;
+  policy_decisions: ChangeFact[]; approvals: ChangeFact[]; deploys: ChangeFact[]; links: ChangeFact[];
+}
+export interface ChangeQuery { status?: string; repo?: string; since?: string; limit?: number; cursor?: string | null }
+export function listChanges(q: ChangeQuery = {}): Promise<ChangesResponse> {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return get<ChangesResponse>(`/v1/changes${s ? `?${s}` : ""}`);
+}
+export const getChange = (id: string): Promise<ChangeDetail> => get<ChangeDetail>(`/v1/changes/${encodeURIComponent(id)}`);
+/** GET /v1/stats?since=: run counts by outcome, priced spend and blocked_waiting (finished runs labelled SPEC_CONFLICT), all for runs started since. */
+export interface StatsReport {
+  since: string | null; runs_total: number; runs_finished: number; runs_running: number; blocked_waiting: number; verified_rate: number | null;
+  breakdown: { verified: number; failed: number; already_satisfied: number; other: number }; verified_unchecked: number;
+  cost: { measured_usd: number | null; measured_runs: number; partial_usd: number | null; partial_runs: number; label: string };
+}
+export const getStats = (since: string | null): Promise<StatsReport> => get<StatsReport>(`/v1/stats${since ? `?since=${encodeURIComponent(since)}` : ""}`);
+
+// ---- Organisation (lane A4 routes, mounted only with LOKI_TENANCY=1). Read only: members and tokens change through `loki control tenancy`. ----
+export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string }
+/** What GET /v1/whoami said: status and body, read with a plain fetch (no /health follow-up), so tenancy off costs one request and nothing else. */
+export async function probeWhoami(): Promise<{ status: number; body: unknown }> {
+  try {
+    const res = await fetch(`${base()}/v1/whoami`, { headers: authHeaders() });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  } catch { return { status: 0, body: null }; }
+}
+export interface Member { user_id: string; role: string; email: string | null; name: string | null }
+export const getMembers = (): Promise<{ org: string; members: Member[] }> => get("/v1/org/members");
+/** Never a token value or its hash: the server stores only the hash and returns neither. */
+export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
+export const getTokens = (): Promise<{ org: string; tokens: TokenRow[] }> => get("/v1/org/tokens");
+export interface AuditRow { id: number; ts: string; actor: string; kind: string; target: string | null; result: string; detail: string | null }
+export const listAudit = (cursor: string | null, limit = 50): Promise<{ actions: AuditRow[]; total: number; next_cursor: string | null }> =>
+  get(`/v1/audit?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);

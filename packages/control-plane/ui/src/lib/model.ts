@@ -1,14 +1,14 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type RunRow } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type ChangeRow, type RunRow } from "../api";
 
-export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup";
+export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup" | "overview" | "changes" | "org";
 export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, string]> = {
   needs: ["Needs you", "Decisions waiting on you"],
   running: ["Running", "Work in progress"],
   delivered: ["Delivered", "Finished, stopped or handed back"],
   all: ["All work", "Every run Loki has recorded"],
 };
-export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings" };
+export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", overview: "Overview", changes: "Changes", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
@@ -228,4 +228,107 @@ export function matchesFilter(r: RunRow, f: ListFilter, q: string): boolean {
   if (f === "running" && t !== "run") return false;
   const s = q.trim().toLowerCase();
   return !s || `${runTitle(r)} ${repoName(r)} ${r.issue_ref ?? ""} ${r.run_id}`.toLowerCase().includes(s);
+}
+
+// ---- Changes (lane E2): a Change folds the runs and change events of one request. Pure, so each rule is tested without a browser. ----
+/** The label a Change shows. A tampered Change reads TAMPERED whatever its last run's verdict: the server's verdict is the last finished run's, its
+ *  tampered flag covers every run. Null while no run has finished. */
+export const changeVerdict = (c: Pick<ChangeRow, "verdict" | "tampered">): string | null => (c.tampered ? "TAMPERED" : c.verdict);
+/** The colour of a Change's label: its verdict alone (TAMPERED first). A deploy's outcome is said in the status words, never by colouring the label:
+ *  the server writes deploy_<status> for any status but "succeeded", and "started" is not a failure. */
+export function changeTone(c: Pick<ChangeRow, "verdict" | "tampered" | "status">): Tone {
+  const v = String(changeVerdict(c) ?? "").toUpperCase();
+  if (!v) return c.status === "running" ? "run" : "idle";
+  if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
+  if (v === "VERIFIED") return "ok";
+  if (/^(PARTIAL|SPEC_CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
+  return "idle";
+}
+export const changeChip = (c: Pick<ChangeRow, "verdict" | "tampered" | "status">): string => String(changeVerdict(c) ?? (c.status === "running" ? "running" : "no label")).toUpperCase().replace(/_/g, " ");
+/** A Change's cost: the server's sum when every run was priced, else "unknown" (never $0, never a sum the server did not give). */
+export const changeCost = (c: Pick<ChangeRow, "cost_usd">): string => (typeof c.cost_usd === "number" ? `$${c.cost_usd.toFixed(2)}` : "unknown");
+const STATUS_WORDS: Record<string, string> = { running: "Running", pr_opened: "Pull request opened", completed: "Finished, no pull request", recorded: "Recorded, no run yet", deployed: "Deployed" };
+/** The status in words. pr_opened means a pull request was opened and no signed deploy is recorded (the pull request may since be merged or
+ *  closed); deploy_<x> is the last signed deploy's status when it is not "succeeded". An unknown status is shown as the server sent it. */
+export const changeStatusText = (s: string): string => STATUS_WORDS[s] ?? (s.startsWith("deploy_") ? `Deploy ${s.slice(7).replace(/_/g, " ")}` : s.replace(/_/g, " "));
+export const CHANGE_STATUSES: [string, string][] = [["", "All"], ["running", "Running"], ["pr_opened", "Pull request opened"], ["deployed", "Deployed"], ["completed", "No pull request"]];
+export const changeTitle = (c: Pick<ChangeRow, "request_ref" | "change_id">): string => c.request_ref || c.change_id;
+/** Client search over the changes already on the page (the route has no text filter). */
+export const changeMatches = (c: ChangeRow, q: string): boolean => { const s = q.trim().toLowerCase(); return !s || `${c.request_ref ?? ""} ${c.repo ?? ""} ${c.change_id} ${c.status}`.toLowerCase().includes(s); };
+
+export type ChangeSection = "overview" | "runs" | "record";
+export const CHANGE_SECTIONS: [ChangeSection, string][] = [["overview", "Overview"], ["runs", "Runs"], ["record", "Decisions and deploys"]];
+export const isChangeSection = (s: string | undefined): s is ChangeSection => CHANGE_SECTIONS.some(([k]) => k === s);
+
+export type FactKind = "decision" | "approval" | "deploy" | "link";
+export interface KindFact { kind: FactKind; f: ChangeFact }
+/** Splits a Change's events into the signed record and everything else. Only in_signed_log === true is signed: a missing or false field (an older
+ *  server, a running or unsigned run, a change stream) is unsigned. Nothing unsigned may be shown or counted as a decision, approval or deploy. */
+export function splitFacts(d: Pick<ChangeDetail, "policy_decisions" | "approvals" | "deploys" | "links">): { signed: KindFact[]; unsigned: KindFact[] } {
+  const all: KindFact[] = [
+    ...(d.policy_decisions ?? []).map((f) => ({ kind: "decision" as const, f })), ...(d.approvals ?? []).map((f) => ({ kind: "approval" as const, f })),
+    ...(d.deploys ?? []).map((f) => ({ kind: "deploy" as const, f })), ...(d.links ?? []).map((f) => ({ kind: "link" as const, f })),
+  ].sort((a, b) => String(a.f.ts).localeCompare(String(b.f.ts)));
+  const isSigned = (x: KindFact): boolean => x.f.counted === true && x.f.in_signed_log === true; // both flags: the server sets them together, and a future server that splits them must not promote an uncounted entry
+  return { signed: all.filter(isSigned), unsigned: all.filter((x) => !isSigned(x)) };
+}
+const clipText = (v: unknown, n = 160): string => { const s = typeof v === "string" ? v : v === null || v === undefined ? "" : JSON.stringify(v) ?? ""; return s.length > n ? `${s.slice(0, n)}...` : s; };
+const field = (d: Record<string, unknown>, k: string): string => clipText(d[k], 120);
+/** One signed event in a plain sentence. Every value is text from the run log, shown as text. */
+export function signedLine(x: KindFact): string {
+  const d = x.f.data ?? {};
+  if (x.kind === "decision") return `Policy decision: ${field(d, "decision") || "recorded"} for ${field(d, "action") || "an action"}`;
+  if (x.kind === "approval") return `Approval: ${field(d, "decision") || "recorded"} by ${field(d, "approver") || "someone"} for ${field(d, "action") || "an action"}`;
+  if (x.kind === "deploy") return `Deploy ${field(d, "status") || "recorded"}${field(d, "environment") ? ` in ${field(d, "environment")}` : ""}`;
+  return `Linked ${field(d, "rel") || "item"}: ${field(d, "ref") || field(d, "url")}`;
+}
+/** What an unsigned entry claims to be. Never the word for the signed thing alone: an unsigned approval is a claim, not an approval. */
+export const UNSIGNED_KIND: Record<FactKind, string> = { decision: "Unsigned policy entry", approval: "Unsigned approval claim", deploy: "Unsigned deploy entry", link: "Unsigned link" };
+/** An event's fields as key and text pairs, at most 8 keys of at most 160 characters each. */
+export const factFields = (d: Record<string, unknown> | null | undefined): [string, string][] =>
+  Object.entries(d ?? {}).filter(([k]) => k !== "change_id").slice(0, 8).map(([k, v]) => [clipText(k, 40), clipText(v)]);
+
+/** A pull request link only for an https URL whose path is a pull request (owner/repo/pull/N); anything else (a bare ref, javascript:, a relative path) is text. */
+export function safePrHref(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { const u = new URL(url); return u.protocol === "https:" && !u.username && !u.password && /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(u.pathname) ? u.href : null; } catch { return null; }
+}
+
+/** The overview's period in days, and the ISO start a route takes as since. */
+export const PERIODS: [number, string][] = [[7, "7 days"], [30, "30 days"], [90, "90 days"]];
+export const sinceOf = (days: number, now = Date.now()): string => new Date(now - days * 86_400_000).toISOString();
+
+// ---- Organisation (lane E1): shown only when the server reports tenancy on. ----
+/** Whether tenancy is on, from GET /v1/whoami: 200 with a kind, or a 403 that the tenancy guard wrote (scope_missing or scope_undeclared). A 404 (the
+ *  route is not mounted), a 401, a host-guard 403 or no answer reads off: the Organisation area then does not appear. */
+export function tenancyFrom(status: number, body: unknown): boolean {
+  const b = (typeof body === "object" && body !== null ? body : {}) as { kind?: unknown; code?: unknown };
+  if (status === 200) return typeof b.kind === "string";
+  return status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared");
+}
+export type OrgTab = "members" | "tokens" | "audit";
+export const ORG_TABS: [OrgTab, string][] = [["members", "Members"], ["tokens", "API tokens"], ["audit", "Audit"]];
+export const isOrgTab = (s: string | undefined): s is OrgTab => ORG_TABS.some(([k]) => k === s);
+/** The terminal command that does what the read-only views cannot (no HTTP route writes members or tokens in this release). */
+export const ORG_CLI: Record<"members" | "tokens", string> = {
+  members: "loki control tenancy member add <org> <user> --role <owner|admin|member|viewer>",
+  tokens: "loki control tenancy token create <name> --org <org> --user <user>",
+};
+/** What a view says when its route refuses: who may see it, never a blank page. what: "the member list"; need: who the route is open to. */
+export function accessText(what: string, need: string, e: { status: number; code?: string; message?: string }): string {
+  if (e.status === 401) return `Sign in to see ${what}: open the link printed by \`loki control serve\`, which carries a token.`;
+  if (e.status === 403) return `The signed-in token may not see ${what}. It is open to ${need}.`;
+  if (e.status === 400 && e.code === "owner_no_org") return `You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so ${what} cannot be shown here. Use the command below on the Control Plane's machine.`;
+  if (e.status === 404 && e.code === "change_not_found") return "No change with this id on this machine.";
+  if (e.status === 404) return `This Control Plane does not serve ${what}. It may be an older version, or tenancy is off.`;
+  return e.message || `Could not load ${what}.`;
+}
+/** A token's state now: revoked, expired or active. */
+export const tokenState = (t: { revoked_at: string | null; expires_at: string | null }, now = Date.now()): "revoked" | "expired" | "active" =>
+  t.revoked_at ? "revoked" : t.expires_at && Date.parse(t.expires_at) <= now ? "expired" : "active";
+export const day = (iso: string | null | undefined): string => (iso ? iso.slice(0, 10) : "");
+/** One page of a list the server returns whole: rows page*size to page*size+size, and how many pages there are. */
+export function pageOf<T>(list: readonly T[], page: number, size = 50): { rows: T[]; pages: number; page: number } {
+  const pages = Math.max(1, Math.ceil(list.length / size)), p = Math.min(Math.max(0, page), pages - 1);
+  return { rows: list.slice(p * size, p * size + size), pages, page: p };
 }
