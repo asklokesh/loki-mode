@@ -224,7 +224,14 @@ export function claimLock(dir: string, key: string, now: () => number = Date.now
     try { renameSync(lock, aside); } catch { continue; } // another process moved it first
     let movedText: string | null = null;
     try { movedText = readFileSync(aside, "utf8"); } catch { /* gone */ }
-    if (movedText !== l.text) { try { linkSync(aside, lock); } catch { /* a third process holds it now */ } try { unlinkSync(aside); } catch { /* gone */ } return false; }
+    if (movedText !== l.text) { // a fresh lock was moved by mistake: put it back, and never delete it unless it is back in place
+      let back = false;
+      try { linkSync(aside, lock); back = true; } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST" && !existsSync(lock)) { try { renameSync(aside, lock); return false; } catch { /* left aside below */ } } // no hard links: move it back
+      }
+      if (back) { try { unlinkSync(aside); } catch { /* gone */ } } // the lock holds the same file under its own name now
+      return false; // otherwise the moved file stays as it is (a third process holds the lock name); deleting it could drop a live lock
+    }
     try { unlinkSync(aside); } catch { /* gone */ }
   }
   return false;
