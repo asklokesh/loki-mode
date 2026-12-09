@@ -45,6 +45,12 @@ export function digestEqual(a: string, b: string): boolean {
   return timingSafeEqual(x, y);
 }
 
+/** review 4 item 11: an expiry that is present but empty or not a full UTC timestamp reads as expired, as does one at or before `at`. */
+const FULL_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+export const tokenExpired = (expiresAt: string | null, at: number): boolean => expiresAt !== null && (!FULL_TS.test(expiresAt) || !(Date.parse(expiresAt) > at));
+/** Stored scopes as a string list; anything that is not a JSON list of strings reads as null (the token is then unusable: 401). */
+const storedScopes = (raw: string): string[] | null => { try { const v: unknown = JSON.parse(raw); return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : null; } catch { return null; } };
+
 export class TenancyError extends Error {}
 const fail = (m: string): never => { throw new TenancyError(m); };
 const now = (d?: Date): string => (d ?? new Date()).toISOString();
@@ -146,7 +152,7 @@ export function createToken(db: Db, o: { orgId: string; name: string; userId?: s
 /** Token rows for display: never the hash, never the secret. */
 export function listTokens(db: Db, o: { orgId?: string; all?: boolean } = {}) {
   const rows = db.select().from(apiTokens).where(and(o.orgId ? eq(apiTokens.orgId, o.orgId) : undefined, o.all ? undefined : isNull(apiTokens.revokedAt))).orderBy(apiTokens.orgId, apiTokens.name).all();
-  return rows.map((r) => ({ id: r.id, name: r.name, org_id: r.orgId, user_id: r.userId, role: r.role, scopes: JSON.parse(r.scopes) as string[], created_at: r.createdAt, expires_at: r.expiresAt, revoked_at: r.revokedAt, last_used_at: r.lastUsedAt }));
+  return rows.map((r) => ({ id: r.id, name: r.name, org_id: r.orgId, user_id: r.userId, role: r.role, scopes: storedScopes(r.scopes) ?? [], created_at: r.createdAt, expires_at: r.expiresAt, revoked_at: r.revokedAt, last_used_at: r.lastUsedAt }));
 }
 
 /** Revokes by id, or by name (with orgId when the name exists in more than one organisation). Returns the revoked id. */
@@ -169,12 +175,13 @@ export function resolveToken(db: Db, presented: string, at: Date = new Date(), e
   const ok = equal(sha256hex(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
   if (!m || !row || !ok) return null;
   if (row.revokedAt) return null;
-  if (row.expiresAt && !(Date.parse(row.expiresAt) > at.getTime())) return null; // an unparseable expiry counts as expired
+  if (tokenExpired(row.expiresAt, at.getTime())) return null;
   let role: string | null = row.role;
   if (row.userId) role = db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, row.orgId), eq(memberships.userId, row.userId))).get()?.role ?? null;
   if (!isRole(role)) return null;
   const allowed = ROLE_SCOPES[role];
-  const scopes = (JSON.parse(row.scopes) as unknown[]).filter((s): s is Scope => isScope(s) && allowed.includes(s));
+  const stored = storedScopes(row.scopes); if (!stored) return null;
+  const scopes = stored.filter((s): s is Scope => isScope(s) && allowed.includes(s));
   // last_used_at at most once a minute, so a busy token does not write on every request
   if (!row.lastUsedAt || at.getTime() - Date.parse(row.lastUsedAt) > 60_000) { try { db.update(apiTokens).set({ lastUsedAt: at.toISOString() }).where(eq(apiTokens.id, row.id)).run(); } catch { /* best effort */ } }
   return { kind: row.userId ? "user" : "service", label: row.userId ? `user:${row.userId}@${row.orgId}` : `service:${row.name}@${row.orgId}`, orgId: row.orgId, tokenId: row.id, userId: row.userId, role, scopes };
@@ -185,10 +192,11 @@ export function resolveToken(db: Db, presented: string, at: Date = new Date(), e
 export function tokenScopesNow(db: Db, tokenId: string, at: Date = new Date()): Scope[] | null {
   const row = db.select().from(apiTokens).where(eq(apiTokens.id, tokenId)).get();
   if (!row || row.revokedAt) return null;
-  if (row.expiresAt && !(Date.parse(row.expiresAt) > at.getTime())) return null;
+  if (tokenExpired(row.expiresAt, at.getTime())) return null;
   const role = row.userId ? db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, row.orgId), eq(memberships.userId, row.userId))).get()?.role ?? null : row.role;
   if (!isRole(role)) return null;
-  return (JSON.parse(row.scopes) as unknown[]).filter((s): s is Scope => isScope(s) && ROLE_SCOPES[role].includes(s));
+  const stored = storedScopes(row.scopes); if (!stored) return null;
+  return stored.filter((s): s is Scope => isScope(s) && ROLE_SCOPES[role].includes(s));
 }
 
 /** Organisations and projects from the store, in the workspace.json shape, or null when the store holds no organisation. */
@@ -337,7 +345,7 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
         const ts = listTokens(db, { orgId: opt(rest, "--org"), all: rest.includes("--all") });
         if (rest.includes("--json")) { io.out(JSON.stringify(ts) + "\n"); return 0; }
         const t0 = (at ?? new Date()).getTime();
-        io.out(ts.length ? ts.map((t) => `${t.revoked_at ? "[REVOKED]" : t.expires_at && Date.parse(t.expires_at) <= t0 ? "[EXPIRED]" : "[OK]"} ${t.name} (${t.id}) org ${t.org_id} ${t.user_id ? `user ${t.user_id}` : `service ${t.role}`}\n    Scopes: ${t.scopes.join(", ")}${t.expires_at ? `\n    Expires: ${t.expires_at}` : ""}${t.last_used_at ? `\n    Last used: ${t.last_used_at}` : ""}\n`).join("") : "(no tokens)\n");
+        io.out(ts.length ? ts.map((t) => `${t.revoked_at ? "[REVOKED]" : tokenExpired(t.expires_at, t0) ? "[EXPIRED]" : "[OK]"} ${t.name} (${t.id}) org ${t.org_id} ${t.user_id ? `user ${t.user_id}` : `service ${t.role}`}\n    Scopes: ${t.scopes.join(", ")}${t.expires_at ? `\n    Expires: ${t.expires_at}` : ""}${t.last_used_at ? `\n    Last used: ${t.last_used_at}` : ""}\n`).join("") : "(no tokens)\n");
         return 0;
       }
       case "token revoke": if (!pos[0]) break; io.out(`Revoked ${revokeToken(db, { ref: pos[0], orgId: opt(rest, "--org"), at })}\n`); return 0;

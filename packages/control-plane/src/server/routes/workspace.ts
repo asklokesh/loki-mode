@@ -14,7 +14,7 @@ import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
-import { listMembers, listTokens, repoAccessLost, repoConflicts, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
+import { listMembers, listTokens, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { repoNames } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -147,7 +147,7 @@ export function mount(ctx: RouteCtx): void {
     app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner" }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId }); });
     app.get("/v1/org/members", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, members: listMembers(db, a.orgId) }) : c.json(ownerNote, 400); });
     // review 4 item 1: tables that cannot be read give unknown counts, never a 500 (rule 3)
-    app.get("/v1/tenancy", (c) => { try { const ts = listTokens(db, { all: true }), now = Date.now(); return c.json({ on: true, tokens: ts.length, active: ts.filter((t) => !t.revoked_at && !(t.expires_at && !(Date.parse(t.expires_at) > now))).length }); } catch { return c.json({ on: true, tokens: null, active: null }); } });
+    app.get("/v1/tenancy", (c) => { try { const ts = listTokens(db, { all: true }), now = Date.now(); return c.json({ on: true, tokens: ts.length, active: ts.filter((t) => !t.revoked_at && !tokenExpired(t.expires_at, now)).length }); } catch { return c.json({ on: true, tokens: null, active: null }); } });
     app.get("/v1/org/tokens", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, tokens: listTokens(db, { orgId: a.orgId, all: true }) }) : c.json(ownerNote, 400); });
   }
   app.get("/v1/repo/knowledge", (c) => {

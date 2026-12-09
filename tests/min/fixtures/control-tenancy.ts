@@ -269,6 +269,15 @@ await leg("threat: a revoked token, an expired token and a removed member's toke
   const odd = ten.createToken(t.db, { orgId: "acme", name: "odd-expiry", userId: "alice", expiresDays: 30 });
   t.db.$client.query("update api_tokens set expires_at = 'not a date' where id = ?").run(odd.id);
   eq((await call(t, "GET", "/v1/runs", { tok: odd.token })).status, 401, "an unparseable expiry counts as expired");
+  for (const bad of ["", "2030", "2030-01-01", "tomorrow"]) { // review 4 item 11: empty or not a full timestamp reads as expired
+    t.db.$client.query("update api_tokens set expires_at = ? where id = ?").run(bad, odd.id);
+    eq((await call(t, "GET", "/v1/runs", { tok: odd.token })).status, 401, `expires_at ${JSON.stringify(bad)} counts as expired`);
+  }
+  const sc = ten.createToken(t.db, { orgId: "acme", name: "bad-scopes", userId: "alice" });
+  t.db.$client.query("update api_tokens set scopes = 'not json' where id = ?").run(sc.id);
+  eq((await call(t, "GET", "/v1/runs", { tok: sc.token })).status, 401, "stored scopes that are not JSON: 401, not 500");
+  eq(ten.tokenScopesNow(t.db, sc.id), null, "and no scopes for a stream re-check");
+  ok(ten.listTokens(t.db, { all: true }).some((x: { name: string }) => x.name === "bad-scopes"), "token list still works");
   const ok1 = ten.createToken(t.db, { orgId: "acme", name: "soon", userId: "alice", expiresDays: 1 });
   eq((await call(t, "GET", "/v1/runs", { tok: ok1.token })).status, 200, "not yet expired");
   ten.createUser(t.db, { id: "leaver" }); ten.setMembership(t.db, { orgId: "acme", userId: "leaver", role: "member" });
