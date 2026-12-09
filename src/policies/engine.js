@@ -1259,6 +1259,22 @@ class PolicyEngine {
     return { ok: true, approval: approval, existing: false };
   }
 
+  /**
+   * Record that a gate refused an action because the policy file could not be evaluated (it does not load, or the check
+   * timed out): a policy.decided deny with rule policy-file. Works on a file that does not parse; the revision is the
+   * sha256 of its bytes when they can be read.
+   */
+  recordUnevaluable(action, subject, reason) {
+    let rev = this._revision;
+    if (!rev && this._policyPath) { try { rev = sha256(fs.readFileSync(this._policyPath)); } catch (_) { rev = null; } }
+    const id = sha256(canonicalJson([action, 'policy-file', { point: 'pre_deployment', action: action, subject: subject || null }, rev]));
+    return appendPolicyEvent(this._projectDir, 'policy.decided', {
+      id: id, action: String(action || 'unknown'), rule: 'policy-file', decision: 'deny', reason: 'policies file cannot be evaluated: ' + String(reason || 'unknown').slice(0, 500),
+      inputs: { point: 'pre_deployment', action: action, subject: subject || null }, policy_revision: rev, named: true,
+      change_id: changeIdFor(this._projectDir, action, subject, id),
+    });
+  }
+
   /** Append a policy.decided event for a record to the repo policy change stream (decisions made outside a run). */
   recordDecision(record) {
     if (!record) return null;

@@ -34,6 +34,7 @@
 #   P12 (S4). engine.js approve: drop the truncate after a failed event: the read-only-event-log leg fails.
 #   P13 (S5). engine.js findApproval: ignore the used markers: the single-use leg fails.
 #   P14 (S3). engine.js appendPolicyEvent: write without the lock: the 40-concurrent leg fails (distinct seq below 40).
+#   P15 (M4). autonomy/loki _merge_policy_refusal: return 0 when the file cannot be evaluated: the broken-file and merge-run legs fail.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -416,9 +417,29 @@ merge_run "$M" "$HEADA" "$ROOT"
 [ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && ok "after the approval the same head merges" || bad "approved merge: rc $MRC '$MOUT'"
 merge_run "$M" "$HEADB" "$ROOT"
 [ "$MRC" = 1 ] && [ "$(merges "$M")" = 1 ] && ok "a new head needs a new approval" || bad "new head merged without approval: rc $MRC"
+# review M4: a policies file that cannot be evaluated refuses the merge (fail closed, as pr and deploy), and the refusal is recorded
 M="$(mrepo broken '{"actions": ')"
 merge_run "$M" "$HEADA" "$ROOT"
-[ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && has "a broken policy file: merge decided without policy, one note" "$MOUT" "loki merge: the policies file could not be evaluated" || bad "broken merge: rc $MRC '$MOUT'"
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "M4: a broken policies file refuses merge pr" "$MOUT" "5: not merged, gate: policy (policies file cannot be evaluated: Policy file present but could not be loaded" \
+    && grep -q '"rule":"policy-file","decision":"deny"' "$M/.loki/policy/events.jsonl" && ok "M4: the refusal is recorded as a policy-file deny" || bad "M4 broken merge pr: rc $MRC merges $(merges "$M") '$MOUT'"
+o="$(cd "$M" && printf '5\n' > .loki/merge-queue && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge run 2>&1)"
+[ "$(merges "$M")" = 0 ] && has "M4: merge run shows the refusal instead of hiding it" "$o" "gate: policy (policies file cannot be evaluated" || bad "M4 merge run: merges $(merges "$M") '$o'"
+NOCJ="$T/nocheckjs"; mkdir -p "$NOCJ/autonomy" && cp -R "$ROOT/autonomy/." "$NOCJ/autonomy/" && cp -R "$ROOT/providers" "$NOCJ/providers"
+M="$(mrepo nocheck '{"actions":{"merge":"allow"}}')"
+merge_run "$M" "$HEADA" "$NOCJ"
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "M4: check.js missing refuses merge" "$MOUT" "policies file cannot be evaluated: src/policies/check.js is missing" || bad "M4 no check.js: rc $MRC '$MOUT'"
+awk '/^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_merge_policy_refusal\(\) \{/,/^}/' "$ROOT/autonomy/loki" > "$T/mpr.sh"
+mkdir -p "$T/emptybin"; M="$(mrepo nonode '{"actions":{"merge":"allow"}}')"
+o="$(cd "$M" && PATH="$T/emptybin" /bin/bash -c '. "$1"; _merge_policy_refusal 5 "$2"; echo " rc=$?"' _ "$T/mpr.sh" "$HEADA" 2>&1)"
+has "M4: node missing refuses merge" "$o" "policies file cannot be evaluated: node is unavailable rc=1"
+o="$(cd "$M" && LOKI_POLICY_REQUIRE_NODE=0 PATH="$T/emptybin" /bin/bash -c '. "$1"; _merge_policy_refusal 5 "$2"; echo " rc=$?"' _ "$T/mpr.sh" "$HEADA" 2>&1)"
+has "M4: LOKI_POLICY_REQUIRE_NODE=0 skips enforcement when node is missing, with a note (as the PR gate does)" "$o" "policy NOT evaluated: node unavailable, enforcement skipped (LOKI_POLICY_REQUIRE_NODE=0)"
+case "$o" in *" rc=0"*) ok "M4: ... and the merge goes on (rc 0)" ;; *) bad "M4 REQUIRE_NODE=0: $o" ;; esac
+SLOW="$T/slowtree"; mkdir -p "$SLOW/src/policies" "$SLOW/autonomy" && cp -R "$ROOT/autonomy/." "$SLOW/autonomy/" && cp -R "$ROOT/providers" "$SLOW/providers"
+printf 'setTimeout(()=>{},60000);\n' > "$SLOW/src/policies/check.js"
+M="$(mrepo slow '{"actions":{"merge":"allow"}}')"
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 LOKI_POLICY_TIMEOUT_S=2 SKILL_DIR="$SLOW" bash "$SLOW/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "M4: a policy check that runs past its limit refuses merge" "$MOUT" "the policy check ran past 2 s" || bad "M4 timeout: rc $MRC '$MOUT'"
 o="$(cd "$SC" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
 [ "$rc" = 2 ] && has "loki policy check merge prints the decision" "$o" "rule: high-risk-merge-needs-approval" || bad "policy check: rc $rc $o"
 o="$(cd "$T/fx/none" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?

@@ -41,6 +41,11 @@ if (process.argv[2] === '--approve') {
     process.exit(0);
 }
 
+if (process.argv[2] === '--record-unevaluable') {
+    // node check.js --record-unevaluable <action> <subject> <reason>: a gate refused because the policy could not be evaluated
+    try { new PolicyEngine(projectDir).recordUnevaluable(process.argv[3], process.argv[4], process.argv[5]); process.exit(0); } catch (e) { process.stderr.write('refusal not recorded: ' + e.message + '\n'); process.exit(1); }
+}
+
 var enforcementPoint = process.argv[2];
 if (!enforcementPoint) {
     process.stderr.write('Usage: node check.js <enforcement_point> [context_json]\n');

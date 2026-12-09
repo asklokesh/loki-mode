@@ -9388,6 +9388,29 @@ _policy_out_field() {
     printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{let v=JSON.parse(s);for(const k of process.argv[1].split("."))v=v==null?undefined:v[k];process.stdout.write(v==null?"":typeof v==="object"?JSON.stringify(v):String(v))}catch(e){}})' "$2" 2>/dev/null
 }
 
+# _policy_out_fields <check.js stdout> <key>...: several fields (as _policy_out_field reads them) on one line,
+# separated by the unit separator, from one node start.
+_policy_out_fields() {
+    local j="$1"; shift
+    printf '%s' "$j" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let o={};try{o=JSON.parse(s)}catch(e){}process.stdout.write(process.argv.slice(1).map(p=>{let v=o;for(const k of p.split("."))v=v==null?undefined:v[k];return v==null?"":typeof v==="object"?JSON.stringify(v):String(v).replace(/[\x00-\x1f]+/g," ")}).join("\x1f"))})' "$@" 2>/dev/null
+}
+
+# _policy_node <project dir> <record: 0|1> <check.js args...>: check.js in a scoped env, at most 30 s (timeout,
+# else a perl alarm; exit 124 or 142 when the limit is hit). LOKI_POLICY_TIMEOUT_S changes the limit.
+_policy_node() {
+    local top="$1" rec="$2" checkjs lim=()
+    shift 2
+    checkjs="$(_policy_checkjs)" || return 127
+    local lim_s="${LOKI_POLICY_TIMEOUT_S:-30}"
+    case "$lim_s" in ''|*[!0-9]*|0) lim_s=30 ;; esac
+    if command -v timeout >/dev/null 2>&1; then lim=(timeout "$lim_s")
+    elif command -v perl >/dev/null 2>&1; then lim=(perl -e 'alarm shift; exec @ARGV or exit 127' "$lim_s")
+    fi
+    env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$top" ${rec:+LOKI_POLICY_RECORD="$rec"} \
+        ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_RECEIPT_SIGNING_KEY_FILE:+LOKI_RECEIPT_SIGNING_KEY_FILE="$LOKI_RECEIPT_SIGNING_KEY_FILE"} ${LOKI_RECEIPT_SIGNING_KEY:+LOKI_RECEIPT_SIGNING_KEY="$LOKI_RECEIPT_SIGNING_KEY"} ${LOKI_CHANGE_ID:+LOKI_CHANGE_ID="$LOKI_CHANGE_ID"} \
+        ${lim[@]+"${lim[@]}"} node "$checkjs" "$@"
+}
+
 # _policy_ctx <action> [subject] [pr]: the check.js context JSON, built by node so any value is quoted safely.
 _policy_ctx() {
     node -e 'const [a,s,p]=process.argv.slice(1);const c={action:a};if(s)c.subject=s;if(p)c.pr=p;process.stdout.write(JSON.stringify(c))' "$1" "${2:-}" "${3:-}"
@@ -27064,35 +27087,40 @@ EOF_RENAMES
 # Only a policy that NAMES merge (actions.merge or a rules[] entry with
 # action: merge) decides; an autonomy level alone never does. No policies file,
 # or a file that does not name merge: return 0 with no output, so `loki merge`
-# decides exactly as before. A file that cannot be evaluated (broken, node or
-# check.js missing) cannot be shown to name merge: merge is decided without
-# policy and one note goes to stderr (plan 5a.3: a new gate fails open to
-# today; pr and deploy keep failing closed). The decision binds to the PR head
+# decides exactly as before. A policies file that cannot be evaluated (it does
+# not load, node or check.js is missing, the check runs past 30 s) refuses the
+# merge, as the pull request and deploy gates do (review M4: fail closed;
+# LOKI_POLICY_REQUIRE_NODE=0 skips enforcement when node is missing, with a
+# note), and the refusal is recorded in .loki/policy/events.jsonl. The decision binds to the PR head
 # commit, so an approval recorded with `loki policy approve <id>` covers that
 # head only; a named decision is appended to .loki/policy/events.jsonl.
 _merge_policy_refusal() {
-    local pr="$1" head="$2" checkjs="" out="" rc=0 ctx="" rule="" id=""
-    _policy_files_present "." || return 0
-    checkjs="$(_policy_checkjs)"
-    if [ -z "$checkjs" ] || ! command -v node >/dev/null 2>&1; then
-        echo "loki merge: a policies file exists but cannot be evaluated (node or src/policies/check.js missing); merge decided without policy" >&2
-        return 0
+    local pr="$1" head="$2" top="." out="" rc=0 ctx="" rule="" id="" named="" reason=""
+    _policy_files_present "$top" || return 0
+    if ! command -v node >/dev/null 2>&1; then
+        if [ "${LOKI_POLICY_REQUIRE_NODE:-1}" = "0" ]; then
+            echo "loki merge: policy NOT evaluated: node unavailable, enforcement skipped (LOKI_POLICY_REQUIRE_NODE=0)" >&2
+            return 0
+        fi
+        printf '%s' "policies file cannot be evaluated: node is unavailable"
+        return 1
     fi
-    ctx="$(_policy_ctx merge "$head" "$pr")" || return 0
-    out="$(env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$(pwd)" LOKI_POLICY_RECORD=1 \
-        ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_RECEIPT_SIGNING_KEY_FILE:+LOKI_RECEIPT_SIGNING_KEY_FILE="$LOKI_RECEIPT_SIGNING_KEY_FILE"} ${LOKI_RECEIPT_SIGNING_KEY:+LOKI_RECEIPT_SIGNING_KEY="$LOKI_RECEIPT_SIGNING_KEY"} ${LOKI_CHANGE_ID:+LOKI_CHANGE_ID="$LOKI_CHANGE_ID"} \
-        node "$checkjs" pre_deployment "$ctx" 2>/dev/null)" || rc=$?
-    id="$(_policy_out_field "$out" record.id)"
+    [ -n "$(_policy_checkjs)" ] || { printf '%s' "policies file cannot be evaluated: src/policies/check.js is missing"; return 1; }
+    ctx="$(_policy_ctx merge "$head" "$pr")" || { printf '%s' "policies file cannot be evaluated: the merge context could not be built"; return 1; }
+    out="$(_policy_node "$top" 1 pre_deployment "$ctx" 2>/dev/null)" || rc=$?
+    IFS=$'\x1f' read -r id named rule reason <<< "$(_policy_out_fields "$out" record.id record.named record.rule reason)"
     if [ -z "$id" ]; then
-        [ "$rc" -eq 0 ] || echo "loki merge: the policies file could not be evaluated ($(_policy_out_field "$out" reason)); merge decided without policy" >&2
-        return 0
+        case "$rc" in 124|142) reason="the policy check ran past ${LOKI_POLICY_TIMEOUT_S:-30} s" ;; esac
+        [ -n "$reason" ] || reason="check.js exited $rc"
+        _policy_node "$top" "" --record-unevaluable merge "$head" "$reason" >/dev/null 2>&1 || true
+        printf 'policies file cannot be evaluated: %s' "$reason"
+        return 1
     fi
-    [ "$(_policy_out_field "$out" record.named)" = "true" ] || return 0
-    rule="$(_policy_out_field "$out" record.rule)"
+    [ "$named" = "true" ] || return 0
     case "$rc" in
         0) return 0 ;;
         2) printf 'approval required by %s; decision %s; record it with: loki policy approve %s' "${rule:-policy}" "${id:0:12}" "$id"; return 1 ;;
-        *) printf 'denied by %s: %s; decision %s' "${rule:-policy}" "$(_policy_out_field "$out" reason)" "${id:0:12}"; return 1 ;;
+        *) printf 'denied by %s: %s; decision %s' "${rule:-policy}" "$reason" "${id:0:12}"; return 1 ;;
     esac
 }
 
