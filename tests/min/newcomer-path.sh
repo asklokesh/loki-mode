@@ -406,12 +406,12 @@ dsm_rt="$(env -u LOKI_SESSION_MODEL -u LOKI_MODEL_OVERRIDE -u LOKI_MODEL_ROUTE -
 dsm_pv="$(env -u LOKI_SESSION_MODEL -u LOKI_MODEL_OVERRIDE -u LOKI_PROVIDER LOKI_DEFAULT_SESSION_MODEL=provider bash "$ROOT/bin/loki" route --json "add a function" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("model",""))' 2>/dev/null)"
 [ -n "$dsm_ts" ] && [ "$dsm_rt" = "$dsm_ts (Loki default)" ] && [ "$dsm_pv" = "claude (provider default)" ] && ok "acc-156 route shows the Loki default model ($dsm_rt) and =provider shows the CLI default" || bad "acc-156 route model: ts '$dsm_ts' route '$dsm_rt' provider '$dsm_pv'"
 route_is "FR01 a plain one-word stays on the legacy CLI" "BASH: fixit~" -- fixit
-route_is "start --attempts 1 <prd> runs engine10 like a plain start" "BUN: engine10 Add x.~" -- start --attempts 1 prd.md
+route_is "start --attempts 1 <prd> runs engine10 like a plain start" "BUN: engine10 -- Add x.~" -- start --attempts 1 prd.md
 route_is "start --attempts 1 flag-first brief runs engine10" "BUN: engine10 fix x --no-pr~" -- start --attempts 1 --no-pr "fix x"
 route_is "start --attempts 1 with --parallel is refused by route.sh" "loki: flag --parallel is not supported by the Loki 10 engine; --parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K); pass --engine legacy for the previous engine's --parallel~" -- start --attempts 1 "fix x" --parallel
 route_is "start --attempts 1 --engine legacy is refused, never the legacy loop" "loki: --attempts runs only the Loki 10 engine, but this call routes to the legacy engine (explicit: --engine legacy or LOKI_ENGINE=legacy); drop --attempts or the legacy request.~" -- start --attempts 1 --engine legacy prd.md
 route_is "start --attempts 3 goes to the Bun attempts command" "BUN: start --attempts 3 fix x~" -- start --attempts 3 "fix x"
-route_is "start <prd> runs engine10" "BUN: engine10 Add x.~" -- start prd.md
+route_is "start <prd> runs engine10" "BUN: engine10 -- Add x.~" -- start prd.md
 route_is "start \"<task>\" --help shows the engine10 help" "BUN: engine10 fix the login bug --help~" -- start "fix the login bug" --help
 route_is "start owner/repo#N --help shows the engine10 help" "BUN: engine10 owner/repo#12 --help~" -- start owner/repo#12 --help
 route_is "start --help is the bash start help" "BASH: start --help~" -- start --help
@@ -421,13 +421,15 @@ route_is "quick \"<task>\" --help shows the engine10 help" "BUN: engine10 --no-p
 route_is "quick --help is the bash quick help" "BASH: quick --help~" -- quick --help
 route_is "quick \"<task>\" --workspace goes to engine10 as given" "BUN: engine10 --no-pr fix x --workspace ws~" -- quick "fix x" --workspace ws
 SDKN="loki: LOKI_SDK_LOOP no longer selects a separate loop; the default engine is Loki 10 (engine10)."
-route_is "LOKI_SDK_LOOP=1 start <prd>: one-line notice, then engine10" "$SDKN~BUN: engine10 Add x.~" LOKI_SDK_LOOP=1 -- start prd.md
+route_is "LOKI_SDK_LOOP=1 start <prd>: one-line notice, then engine10" "$SDKN~BUN: engine10 -- Add x.~" LOKI_SDK_LOOP=1 -- start prd.md
 route_is "LOKI_SDK_LOOP=true start --help: notice, then the bash start help" "$SDKN~BASH: start --help~" LOKI_SDK_LOOP=true -- start --help
 route_is "LOKI_SDK_LOOP=1 start --workspace: notice, then the front end" "$SDKN~BASH: start --workspace ws fix x~" LOKI_SDK_LOOP=1 -- start --workspace ws "fix x"
-route_is "LOKI_SDK_MODE=full start <prd>: no notice, engine10" "BUN: engine10 Add x.~" LOKI_SDK_MODE=full -- start prd.md
+route_is "LOKI_SDK_MODE=full start <prd>: no notice, engine10" "BUN: engine10 -- Add x.~" LOKI_SDK_MODE=full -- start prd.md
 route_is "LOKI_SDK_LOOP=1 quick: no notice (quick never had a separate loop)" "BUN: engine10 --no-pr fix the bug~" LOKI_SDK_LOOP=1 -- quick "fix the bug"
 head -c 100000 /dev/zero | tr '\0' 'a' > "$RR/cap.md"; head -c 100001 /dev/zero | tr '\0' 'a' > "$RR/big.md"
-route_is "start <100000-byte PRD> runs engine10" "BUN: engine10 $(cat "$RR/cap.md")~" -- start cap.md
+route_is "start <100000-byte PRD> runs engine10" "BUN: engine10 -- $(cat "$RR/cap.md")~" -- start cap.md
+route_is "#759 start --brief=-h: the flag-shaped brief reaches engine10 as the task, after --" "BUN: engine10 -- -h~" -- start --brief=-h
+route_is "#759 start --brief=--verbose: the task word is no flag (no --verbose banner, no engine10 flag)" "BUN: engine10 -- --verbose~" -- start --brief=--verbose
 BIGN="loki: routing this call to the legacy engine: PRD is larger than 100000 bytes (engine10 carries the task in single strings, capped at 128 KiB on Linux).~"
 route_is "start <100001-byte PRD> runs the legacy engine, never engine10" "${BIGN}BASH: start big.md~" -- start big.md
 route_is "LOKI_SDK_MODE=full start <100001-byte PRD> is refused in one line" "loki: this PRD is 100001 bytes, over the 100000-byte limit of the Loki 10 engine, and the legacy engine has no Agent SDK path; trim the PRD below 100 KB, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI~" LOKI_SDK_MODE=full -- start big.md
