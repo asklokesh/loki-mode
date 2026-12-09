@@ -192,7 +192,7 @@ export function runInOrg(db: Db, source: string, run: string, orgId: string): bo
   const r = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   return !!r?.repo && orgRepos(db, orgId).includes(r.repo.toLowerCase());
 }
-export type IngestRefusal = { status: 403 | 409; code: "org_mismatch" | "source_claimed"; error: string };
+export type IngestRefusal = { status: 403 | 423; code: "org_mismatch" | "source_claimed"; error: string };
 /** The organisation that claimed a source (its first ingest was made with a scoped token), or null. */
 export const sourceClaim = (db: Db, source: string): string | null => db.select({ o: sourceOrgs.orgId }).from(sourceOrgs).where(eq(sourceOrgs.sourceId, source)).get()?.o ?? null;
 /** Records that a scoped token's organisation owns a source and shipped this run (every accepted scoped batch, inside the ingest transaction).
@@ -209,7 +209,7 @@ export const scopedShipped = (db: Db, source: string, run: string): boolean => !
  *  map it to a checkout on this machine, so a scoped token may not ship into a source that is a repository discovered on this machine or that
  *  already holds a run outside its organisation, and the first source it ships into is claimed for its organisation (source_orgs): another
  *  organisation, or a source that already holds runs no token of this organisation shipped, is refused. The owner (tenancy on) may not ship into
- *  a claimed source: refused 409 source_claimed, never landing on a row another organisation owns; `loki control tenancy source release`
+ *  a claimed source: refused 423 source_claimed (retried by the shipper, never marked delivered), never landing on a row another organisation owns; `loki control tenancy source release`
  *  drops a wrong claim. Tenancy off (actor null): always null. */
 export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: { refreshLocal?: () => void } = {}): IngestRefusal | null {
   if (!actor) return null;
@@ -219,7 +219,8 @@ export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: 
   // rule 3 (fail open to today): the owner never fails because the tenancy tables cannot be read (treated as no claim); a scoped caller does
   let claim: string | null;
   try { claim = sourceClaim(db, source); } catch (e) { if (actor.kind === "owner") return null; throw e; }
-  if (actor.kind === "owner") return claim ? { status: 409, code: "source_claimed", error: `this source was claimed by organisation ${claim} (a scoped token shipped to it first); if that is wrong, run loki control tenancy source release ${source}` } : null;
+  // 423, not 409: the shipper treats a 409 as delivered and would mark the run shipped; a 423 is retried until the claim is released
+  if (actor.kind === "owner") return claim ? { status: 423, code: "source_claimed", error: `this source was claimed by organisation ${claim} (a scoped token shipped to it first); if that is wrong, run loki control tenancy source release ${source}` } : null;
   const no = (error: string): IngestRefusal => ({ status: 403, code: "org_mismatch", error });
   if (claim && claim !== actor.orgId) return no("this source belongs to another organisation");
   if (!claim && db.select({ r: runs.runId }).from(runs).where(eq(runs.sourceId, source)).limit(1).get()) return no("this source already holds runs this organisation did not ship");

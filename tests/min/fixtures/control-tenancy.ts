@@ -198,7 +198,7 @@ await leg("threat (S1): a source is claimed by the first organisation that ships
   eq([other.status, other.json.code], [403, "org_mismatch"], "another organisation");
   const before = t.db.$client.query("select count(*) n from events").get().n;
   const own = await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcSQ", run_id: "rsq1", events: [ev("rsq1", 5, "stage.started", {})] } });
-  eq([own.status, own.json.code], [409, "source_claimed"], "the owner's ship does not land on a claimed source");
+  eq([own.status, own.json.code], [423, "source_claimed"], "the owner's ship does not land on a claimed source (423: the shipper retries it)");
   eq(t.db.$client.query("select count(*) n from events").get().n, before, "nothing stored");
   ok(t.db.$client.query("select 1 from actions where kind = 'ingest' and result = 'refused' and target = 'srcSQ/rsq1'").get(), "the refusal is audited");
   eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcA", run_id: "rsq3", events: done("rsq3", "acme/api") } })).json.code, "org_mismatch", "an owner-shipped source cannot be joined");
@@ -242,6 +242,22 @@ await leg("threat (review 2, item 1): a 409 batch still claims its source and is
   const sq = await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: sourceId(late), run_id: "rl1", events: [started("rl1", "acme/api")] } });
   eq([sq.status, sq.json.code], [403, "org_mismatch"], "the checkout discovered at ingest is refused as local");
   u.close();
+});
+await leg("review 2 item 3: the owner's shipper does not treat a claimed source as delivered: nothing is acked, it says so once, and after release the run is shipped", async () => {
+  const { shipRun } = await import(join(CP, "shipper/ship.ts"));
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcSHIP", run_id: "rsq-squat", events: [started("rsq-squat", "acme/api")] } })).status, 200, "acme claims srcSHIP");
+  const runDir = join(T, "ship-checkout", ".loki", "runs", "rship1"); mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "events.jsonl"), [started("rship1", "beta/web"), ev("rship1", 1, "stage.started", {})].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const fetchImpl = ((u: string, init: RequestInit) => t.app.fetch(new Request(u, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch;
+  const said0 = captured.length;
+  const r1 = await shipRun({ runDir, url: "http://127.0.0.1", source: "srcSHIP", token: OWNER, fetchImpl });
+  eq([r1.ok, r1.acked_seq, typeof r1.refused], [false, -1, "string"], "refused, nothing acked");
+  ok(captured.slice(said0).some((l) => l.includes("did not store runs of this checkout")), "the shipper prints the refusal");
+  eq(t.db.$client.query("select count(*) n from events where source_id = 'srcSHIP' and run_id = 'rship1'").get(), { n: 0 }, "nothing stored");
+  ok(t.db.$client.query("select 1 from actions where kind = 'ingest' and result = 'refused' and target = 'srcSHIP/rship1'").get(), "the refusal is audited");
+  eq(ten.runTenancyCommand(t.db, ["source", "release", "srcSHIP"], { out: () => {}, err: () => {} }), 0, "release");
+  const r2 = await shipRun({ runDir, url: "http://127.0.0.1", source: "srcSHIP", token: OWNER, fetchImpl });
+  eq([r2.ok, r2.acked_seq, t.db.$client.query("select count(*) n from events where source_id = 'srcSHIP' and run_id = 'rship1'").get()], [true, 1, { n: 2 }], "after release the next ship delivers the run");
 });
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });

@@ -46,7 +46,8 @@ export interface ShipOpts {
   timeoutMs?: number;
   fetchImpl?: typeof fetch | undefined; // tests
 }
-export interface ShipResult { ok: boolean; sent: number; acked_seq: number; pending: number }
+export interface ShipResult { ok: boolean; sent: number; acked_seq: number; pending: number; /** the server refused to store these events (423, tenancy source claim): why */ refused?: string }
+const refusedSaid = new Set<string>(); // one stderr line per source per process: the ship loop retries every few seconds
 
 /** One pass: ship every event above acked_seq. ship.json is written only after a 2xx (or a 409, which a retry cannot fix). */
 export async function shipRun(o: ShipOpts): Promise<ShipResult> {
@@ -75,6 +76,11 @@ export async function shipRun(o: ShipOpts): Promise<ShipResult> {
         body: JSON.stringify({ source: o.source, run_id, events: batch }),
         signal: AbortSignal.timeout(o.timeoutMs ?? 10_000),
       });
+      if (r.status === 423) { // tenancy: the source is claimed by an organisation; nothing is acked, so the events go out again once it is released
+        let why = "the Control Plane refused to store these events"; try { why = String(((await r.json()) as { error?: unknown }).error ?? why); } catch { /* keep the default */ }
+        if (!refusedSaid.has(o.source)) { refusedSaid.add(o.source); console.error(`loki: the Control Plane did not store runs of this checkout: ${why}`); }
+        return { ...fail(), refused: why };
+      }
       if (!r.ok && r.status !== 409) return fail();
     } catch { return fail(); }
     st.acked_seq = batch[batch.length - 1]!.seq;

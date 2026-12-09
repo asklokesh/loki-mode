@@ -60,8 +60,9 @@ nothing. A run with no `origin_repo` belongs to no organisation and only the own
 the run list is filtered, a run of another organisation answers the same 404 as a run that does not exist, and ingest is refused for a run of
 another organisation, for a source that is a repository on the Control Plane's own machine, and for a source that already holds runs the
 organisation did not ship. The first source a scoped token ships into is claimed for its organisation: another organisation cannot ship into it,
-and the owner's own shipper is refused there too (409 `source_claimed`, recorded in the audit log) rather than landing on a row an organisation
-owns; `loki enterprise source list` shows claims and `loki enterprise source release <id>` drops a wrong one. A scoped token never gets a
+and the owner's own shipper is refused there too (423 `source_claimed`, recorded in the audit log) rather than landing on a row an organisation
+owns. The shipper (live, `loki control backfill` and the dashboard import) treats that as not delivered: it prints "the Control Plane did not
+store runs of this checkout" once, keeps the events, and ships them after the claim is released; `loki enterprise source list` shows claims and `loki enterprise source release <id>` drops a wrong one. A scoped token never gets a
 run's diff stat, which is read from a checkout on the Control Plane's machine.
 
 Audit: actions taken with a scoped token are recorded in the `actions` table (`GET /v1/audit`) with the actor `user:<id>@<org>` or
