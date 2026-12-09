@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { costUsdOf, runCost } from "../util/child_ledger.ts";
 import { createHash } from "node:crypto";
 import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, STANDARDS_EVENT_REQUIRED, STANDARDS_RESULTS } from "./types.ts";
-import type { ChangeEventDataOf, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
+import type { ChangeEventDataOf, ChangeLinkedData, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { clipWords, firstSentence } from "../util/term_width.ts";
 
@@ -92,6 +92,23 @@ export function changeIdFor(o: { env?: NodeJS.ProcessEnv; issueRef?: string | nu
     if (canon) return `chg-${createHash("sha256").update(canon).digest("hex").slice(0, 20)}`;
   } catch { /* fall through to the run id */ }
   return o.runId;
+}
+/** D2: the change.linked a caller named in the supervisor's start env LOKI_CHANGE_LINK ({"rel","ref","url"?} as compact JSON, at most 2048
+ *  bytes): rel one of CHANGE_LINK_RELS, ref 1 to 200 of A-Z a-z 0-9 . _ : # / @ + -, url https with no space, quote or angle bracket, at most
+ *  500. Returns the data, or why it is ignored. Never throws. */
+export const CHANGE_LINK_RELS = ["request", "pr", "pipeline", "ticket"] as const;
+export function changeLinkFromEnv(raw: string): ChangeLinkedData | string {
+  try {
+    if (raw.length > 2048) return "over 2048 bytes";
+    const x: unknown = JSON.parse(raw);
+    if (typeof x !== "object" || x === null || Array.isArray(x)) return "not a JSON object";
+    const o = x as Record<string, unknown>, extra = Object.keys(o).find((k) => !["rel", "ref", "url"].includes(k));
+    if (extra !== undefined) return "unknown key";
+    if (!(CHANGE_LINK_RELS as readonly unknown[]).includes(o.rel)) return `rel must be one of ${CHANGE_LINK_RELS.join(", ")}`;
+    if (typeof o.ref !== "string" || !/^[A-Za-z0-9._:#/@+-]{1,200}$/.test(o.ref)) return "ref must be 1 to 200 of A-Z a-z 0-9 . _ : # / @ + -";
+    if (o.url !== undefined && (typeof o.url !== "string" || o.url.length > 500 || !/^https:\/\/[^\s"'`<>]+$/.test(o.url))) return "url must be https, at most 500, no space, quote or angle bracket";
+    return { rel: o.rel as string, ref: o.ref, ...(typeof o.url === "string" ? { url: o.url } : {}) };
+  } catch { return "not JSON"; }
 }
 export function makeEvent(
   run: string, seq: number, type: EventType | (string & {}), stage: EventEnvelope["stage"], data: Obj,

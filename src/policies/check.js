@@ -5,7 +5,7 @@
 // util/run_outputs.ts policyGate), `loki deploy --execute`, `loki merge` and
 // `loki policy`.
 //
-//   node check.js <enforcement_point> [context_json]
+//   node check.js <enforcement_point> [context_json | -]   (- reads the context JSON from stdin)
 //     stdout: {allowed, decision, reason, requiresApproval, violations} and, when
 //     a policy file is loaded, a `record` key (the decision record: id, action,
 //     scope?, rule, decision, reason, inputs, policy_revision, named, approval?). Exit 0 allow,
@@ -55,7 +55,8 @@ if (!enforcementPoint) {
 var context = {};
 if (process.argv[3]) {
     try {
-        context = JSON.parse(process.argv[3]);
+        // "-" reads the context JSON from stdin, at most 64 KiB (lane D2: no payload value on a command line); too big is a malformed context.
+        context = JSON.parse(process.argv[3] === '-' ? (function () { var b = require('fs').readFileSync(0); if (b.length > 65536) throw new Error('context on stdin is over 65536 bytes'); return b.toString('utf8'); })() : process.argv[3]);
     } catch (e) {
         process.stderr.write('Invalid context JSON: ' + e.message + '\n');
         process.exit(1);
