@@ -38,7 +38,10 @@ LOKI_PAGERDUTY_WEBHOOK_SECRET; with it unset the route does not exist (404). An
 incident.triggered for a service in LOKI_PAGERDUTY_SERVICE_MAP starts a draft PR
 run in that service's checkout only with LOKI_INCIDENT_AUTOSTART=1, a policy
 allow for action `incident`, and room under LOKI_INCIDENT_MAX_ACTIVE (2) and
-LOKI_INCIDENT_MAX_PER_SERVICE_HOUR (3). See incident_intake.
+LOKI_INCIDENT_MAX_PER_SERVICE_HOUR (3). Each run is bounded by --max-cost
+LOKI_INCIDENT_MAX_COST (default 10 dollars) and --max-time LOKI_INCIDENT_MAX_TIME
+(default 30m); 0 removes a limit (WARNING: with both 0 an incident run on an API
+key can spend without bound). See incident_intake.
 
 Usage:
     python3 autonomy/trigger-server.py [--port PORT] [--secret SECRET] [--dry-run]
@@ -1712,15 +1715,24 @@ def incident_settings(env=None):
         except ValueError:
             v = default
         return max(lo, min(hi, v))
-    cost = (env.get("LOKI_INCIDENT_MAX_COST") or "").strip()
+    # An incident run is the one run nobody chose to start at that moment, so it is bounded by default: $10 and 30 minutes. An explicit value
+    # replaces the default; 0 means no limit (then a run on an API key can spend without bound, and a subscription run has no limit at all).
+    cost = (env.get("LOKI_INCIDENT_MAX_COST") or "").strip() or "10"
     cost_err = None
-    if cost and (not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", cost) or float(cost) <= 0):
-        cost_err = "LOKI_INCIDENT_MAX_COST must be a positive number of US dollars"
+    if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", cost):
+        cost_err = "LOKI_INCIDENT_MAX_COST must be a number of US dollars (0 for no cap)"
+    elif float(cost) == 0:
+        cost = ""
+    max_time = (env.get("LOKI_INCIDENT_MAX_TIME") or "").strip() or "30m"
+    if not re.fullmatch(r"[0-9]{1,6}|[0-9]{1,4}[mh]", max_time):
+        cost_err = cost_err or "LOKI_INCIDENT_MAX_TIME must be seconds, or Nm or Nh (0 for no limit)"
+    elif re.fullmatch(r"0+[mh]?", max_time):
+        max_time = ""
     return {"autostart": (env.get("LOKI_INCIDENT_AUTOSTART") or "").strip() == "1",
             "map": (env.get("LOKI_PAGERDUTY_SERVICE_MAP") or "").strip(),
             "max_active": num("LOKI_INCIDENT_MAX_ACTIVE", 2, 1, 50),
             "per_hour": num("LOKI_INCIDENT_MAX_PER_SERVICE_HOUR", 3, 1, 100),
-            "max_cost": cost or None, "cost_error": cost_err}
+            "max_cost": cost or None, "max_time": max_time or None, "cost_error": cost_err}
 
 
 def load_incident_map(path):
@@ -1837,34 +1849,6 @@ class IncidentSlots:
 INCIDENT_SLOTS = IncidentSlots()
 
 
-def record_incident_link(change_id, incident_id, url):
-    """Append change.linked (rel request, ref pagerduty:<id>) to this server's change stream .loki/incident/events.jsonl (run change-incident,
-    the lane A1 envelope). Unsigned: the Control Plane lists such a fact and does not count it. A failure is one log line, never a lost job.
-    The next seq is read from the file's tail only, so the cost does not grow with the number of incidents."""
-    try:
-        import fcntl
-        path = get_loki_dir().parent / "incident" / "events.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(path) + ".lock", "a") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            seq = 0
-            try:
-                with open(path, "rb") as fh:
-                    fh.seek(0, os.SEEK_END)
-                    fh.seek(max(0, fh.tell() - 4096))
-                    lines = [l for l in fh.read().split(b"\n") if l.strip()]
-                if lines:
-                    seq = int(json.loads(lines[-1].decode("utf-8")).get("seq", -1)) + 1
-            except (OSError, ValueError, AttributeError, TypeError):
-                pass
-            data = {"rel": "request", "ref": "pagerduty:%s" % incident_id, "url": url or None, "change_id": change_id}
-            env = {"v": 1, "seq": seq, "ts": _utc_now(), "run": "change-incident", "type": "change.linked", "stage": None, "data": data}
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(env) + "\n")
-    except Exception as e:  # a new component never fails the intake
-        logging.warning("Incident %s: change.linked not recorded (%s)", incident_id, e.__class__.__name__)
-
-
 def incident_intake(event, dispatcher, secret, now=None):
     """Decide what one verified PagerDuty event does. Returns (summary, status) for the log; only incident.triggered can enqueue a job.
     Order: event type, signed identifiers, duplicate, age, service map, LOKI_INCIDENT_AUTOSTART, storm caps, policy, enqueue."""
@@ -1928,12 +1912,11 @@ def incident_intake(event, dispatcher, secret, now=None):
     if decision != "allow":
         INCIDENT_SLOTS.unreserve(job_id)
         return summary, "no job (policy %s: %s)" % (decision, reason)
-    job = {"spec": brief, "job_id": job_id, "source": "pagerduty", "pr": True, "incident": {"id": iid, "service": svc}}
+    job = {"spec": brief, "job_id": job_id, "source": "pagerduty", "pr": True, "incident": {"id": iid, "service": svc, **({"url": url} if url else {})}}
     dispatcher.record_job(job_id, "queued", brief)
     if not dispatcher.submit(JOB_EVENT, job):
         INCIDENT_SLOTS.unreserve(job_id)
-        return summary, "dropped (queue full)"
-    record_incident_link(change_id, iid, url)
+        return summary, "dropped (queue full, or the store refused or already holds the job)"
     return summary + " job %s change %s" % (job_id, change_id), "queued"
 
 
@@ -1959,10 +1942,17 @@ def run_incident_job(payload, dry_run=False):
     entry = (services or {}).get(svc)
     if entry is None:
         return None, "rejected (service %s is not in the service map: %s)" % (svc, err or "no entry")
-    args = brief_start_args(spec.strip()) + (["--max-cost", st["max_cost"]] if st["max_cost"] else [])
+    args = (brief_start_args(spec.strip()) + (["--max-cost", st["max_cost"]] if st["max_cost"] else [])
+            + (["--max-time", st["max_time"]] if st["max_time"] else []))
     summary = "incident %s service %s" % (iid, svc)
+    # The supervisor records LOKI_CHANGE_LINK as change.linked inside the run's signed prefix, so the Change shows the incident as its request.
+    link = {"rel": "request", "ref": "pagerduty:%s" % iid}
+    url = inc.get("url")
+    if isinstance(url, str) and PD_URL_RE.fullmatch(url) and ("url: %s " % url) in spec:  # only the url the MAC-covered brief carries
+        link["url"] = url
     status = run_loki_outcome(args, dry_run=dry_run, cwd=entry["checkout"],
-                              extra_env={"LOKI_CHANGE_ID": incident_change_id(iid), "LOKI_PR_DRAFT": "1"},
+                              extra_env={"LOKI_CHANGE_ID": incident_change_id(iid), "LOKI_PR_DRAFT": "1",
+                                         "LOKI_CHANGE_LINK": json.dumps(link, separators=(",", ":"))},
                               on_exit=lambda _rc, _j=job_id: INCIDENT_SLOTS.release(_j))
     if status != OUTCOME_FAILED:
         send_notification("Trigger fired: %s" % summary)

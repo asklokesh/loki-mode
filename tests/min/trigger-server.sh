@@ -81,7 +81,7 @@ MAIN_SHA="$(git -C "$T/origin.git" rev-parse main)"
 cat > "$T/bin/loki" <<'EOF'
 #!/usr/bin/env bash
 printf '%s|%s|%s\n' "$PWD" "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" "$*" >> "$STUB_DIR/calls.log"
-printf '%s|%s\n' "${LOKI_PR_DRAFT:-}" "${LOKI_CHANGE_ID:-}" >> "$STUB_DIR/env.log"  # D2 incident legs read this; calls.log keeps its shape
+printf '%s|%s|%s\n' "${LOKI_PR_DRAFT:-}" "${LOKI_CHANGE_ID:-}" "${LOKI_CHANGE_LINK:-}" >> "$STUB_DIR/env.log"  # D2 incident legs read this; calls.log keeps its shape
 if [ "${1:-}" = "address" ] && [ -f "$STUB_DIR/address_write" ]; then
     # keep-record cells: what a real address run leaves in its clone (a run dir, the replies, a run branch with a commit)
     id="$(cat "$STUB_DIR/address_write")" b="$(git rev-parse --abbrev-ref HEAD)"
@@ -556,7 +556,8 @@ def wait_starts(k, secs=10):
     end = time.time() + secs
     while time.time() < end and len(starts()) < k: time.sleep(0.05)
     return starts()
-def brief_of(args): return args[len("start --brief "):-len(" --pr")] if args.startswith("start --brief ") and args.endswith(" --pr") else None
+LIMITS = " --pr --max-cost 10 --max-time 30m"  # the default bounds an incident run gets
+def brief_of(args): return args[len("start --brief "):-len(LIMITS)] if args.startswith("start --brief ") and args.endswith(LIMITS) else None
 m.PAGERDUTY["secret"] = "pd-secret"
 mp = T / "pd" / "map.json"
 mp.write_text(json.dumps({"services": {s: {"checkout": os.environ["PD_REPO"], "repo": r} for s, r in
@@ -583,12 +584,12 @@ check("one-job: queued, exactly one start, in the mapped checkout", st == "queue
 check("one-job: start --brief <Incident first response...> --pr", bool(got) and (brief_of(got[0][2]) or "").startswith(m.INCIDENT_BRIEF_LEAD))
 # each stub call writes one calls.log line and one env.log line, in order: the env of the start call (a `loki syslog` notice follows it)
 lines = calls.read_text().splitlines(); idx = [i for i, l in enumerate(lines) if l.count("|") >= 2 and l.split("|", 2)[2].startswith("start ")]
-check("one-job: the run is a draft and carries the incident's change id (stub-recorded env)",
-      len(idx) == 1 and len(envs) == len(lines) and envs[idx[0]] == "1|" + cid and cid.startswith("chg-"))
-link = [json.loads(l) for l in pathlib.Path(".loki/incident/events.jsonl").read_text().splitlines()] if pathlib.Path(".loki/incident/events.jsonl").exists() else []
-check("link: change.linked (rel request, ref pagerduty:<id>) in the change-incident stream with the same change id",
-      len(link) == 1 and link[0]["run"] == "change-incident" and link[0]["type"] == "change.linked"
-      and link[0]["data"] == {"rel": "request", "ref": "pagerduty:" + e1["data"]["id"], "url": e1["data"]["html_url"], "change_id": cid})
+env1 = envs[idx[0]].split("|", 2) if len(idx) == 1 and len(envs) == len(lines) else ["", "", ""]
+check("one-job: the run is a draft and carries the incident's change id (stub-recorded env)", env1[:2] == ["1", cid] and cid.startswith("chg-"))
+check("link: the run's env names the incident for the supervisor's change.linked (LOKI_CHANGE_LINK rel request, ref pagerduty:<id>, url)",
+      json.loads(env1[2] or "null") == {"rel": "request", "ref": "pagerduty:" + e1["data"]["id"], "url": e1["data"]["html_url"]}
+      and not pathlib.Path(".loki/incident").exists())
+check("limits: an incident run is bounded by default: --max-cost 10 --max-time 30m", bool(got) and got[0][2].endswith(LIMITS))
 time.sleep(0.2)
 check("one-job: the storm-cap slot is free once the run ended", m.INCIDENT_SLOTS.active() == 0)
 print("brief-sample: " + (brief_of(got[0][2]) if got else ""))
