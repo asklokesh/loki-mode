@@ -35,6 +35,7 @@ if (mode === "worker") {
   const [, , , , url, checkout, outFile, stopFile] = process.argv as string[];
   const stop = new AbortController();
   const t = setInterval(() => { if (existsSync(stopFile!)) { clearInterval(t); stop.abort(); } }, 50);
+  writeFileSync(`${outFile}.ready`, "");
   const rc = await queueCmd.runQueue(["work", "--no-pr"], {
     lokiDir: join(checkout!, ".loki"), governor: stubGovernor, out: () => {}, err: () => {},
     runner: async (ref: string) => { await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 40))); writeFileSync(outFile!, `${ref}\n`, { flag: "a" }); return { rc: 0, output: "" }; },

@@ -28,6 +28,8 @@
 #   http-e2e          route workflow_run to handle_issues_event in TRIGGERS
 #   B1 restart        (lane B1, LOKI_QUEUE=control) submit always keeps jobs in memory (drop the cpq branch in Dispatcher.submit): the
 #                     job is gone after the restart; job_status returns None: the restarted server's /jobs/<id> is 404
+#   B1 fail-open      ControlQueue.submit returns False on "error" (no in-memory fallback): the fail-open cell sees a 429
+#   B1 consumer       drop the LOKI_QUEUE check in queue-consumer.sh main: the switch-off consumer cell runs loki queue work
 
 . "$(dirname "$0")/lib.sh"
 need python3
@@ -416,6 +418,8 @@ tsrv() { env LOKI_QUEUE=control LOKI_CONTROL_URL="$CPU" LOKI_API_TOKEN=tq-token 
     for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$1/status" 2>/dev/null && break; sleep 0.1; done; }
 job() { curl -s -X POST -H 'Authorization: Bearer tq-token' -H 'Content-Type: application/json' --data "{\"spec\":\"$2\"}" "http://127.0.0.1:$1/jobs" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("id",""))'; }
 cpstate() { curl -s "$CPU/v1/queue/items?limit=10" | python3 -I -c 'import json,sys;print(" ".join("%s=%s/%d" % (i["ref"], i["state"], i["attempts"]) for i in sorted(json.load(sys.stdin)["items"], key=lambda i: i["ref"])))'; }
+TQ_PID=""
+trap 'kill "$CP_PID" ${TQ_PID:+"$TQ_PID"} 2>/dev/null; _min_cleanup' EXIT
 if [ -z "$CPU" ]; then bad "B1 restart: the Control Plane did not start: $(head -c 300 "$CPD/cp.log")"; else
     P1="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
     tsrv "$P1" 60; T1="$TQ_PID"
@@ -442,7 +446,31 @@ if [ -z "$CPU" ]; then bad "B1 restart: the Control Plane did not start: $(head 
     kill "$T3" 2>/dev/null; wait "$T3" 2>/dev/null
 fi
 kill "$CP_PID" 2>/dev/null; wait "$CP_PID" 2>/dev/null
-while read -r sp; do [ -n "$sp" ] && kill "$sp" 2>/dev/null; done < "$T/stub-pids"
+# job A's stub (orphaned by the SIGKILL) still sleeps: stop it by its recorded PID, only while that PID is still the stub
+while read -r sp; do [ -n "$sp" ] && ps -p "$sp" -o command= 2>/dev/null | grep -qF "$T/bin/loki" && kill "$sp" 2>/dev/null; done < "$T/stub-pids"
+
+# B1 fail open: with the switch on and nothing answering at LOKI_CONTROL_URL, a job is kept in memory and runs as before.
+: > "$T/calls.log"
+DEADP="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+P4="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+CPU="http://127.0.0.1:$DEADP" tsrv "$P4" 0; T4="$TQ_PID"
+JC="$(job "$P4" acme/calc#9)"; ran=0
+for _ in $(seq 1 50); do grep -q 'start acme/calc#9$' "$T/calls.log" && { ran=1; break; }; sleep 0.1; done
+kill "$T4" 2>/dev/null; wait "$T4" 2>/dev/null; TQ_PID=""
+[ -n "$JC" ] && [ "$ran" = 1 ] && grep -q 'keeping it in memory' "$CPD/trigger.log" \
+    && ok "B1 fail open: the store does not answer, the job is kept in memory and runs, and the log says so" || bad "B1 fail open: id '$JC', ran $ran, log: $(tail -c 300 "$CPD/trigger.log")"
+trap _min_cleanup EXIT
+
+# B1 queue consumer: LOKI_QUEUE_BACKEND=control hands over to `loki queue work` only with LOKI_QUEUE=control; without it, the old error.
+: > "$T/calls.log"
+co="$(env -u LOKI_QUEUE LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" 2>&1)"; co_rc=$?
+[ "$co_rc" = 2 ] && [ "$co" = "[queue-consumer] ERROR: unknown LOKI_QUEUE_BACKEND='control' (supported: redis, file)" ] && [ ! -s "$T/calls.log" ] \
+    && ok "B1 consumer: switch off, the control backend is unknown exactly as before (exit 2, same line, nothing run)" || bad "B1 consumer off: rc $co_rc: $co"
+env LOKI_QUEUE=control LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" >/dev/null 2>&1; c1=$?
+env LOKI_QUEUE=control LOKI_QUEUE_BACKEND=control LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" >/dev/null 2>&1; c2=$?
+calls="$(cut -d'|' -f3 "$T/calls.log" | tr '\n' ';')"
+[ "$c1" = 0 ] && [ "$c2" = 0 ] && [ "$calls" = "queue work --once;queue work;" ] \
+    && ok "B1 consumer: switch on, one-shot runs loki queue work --once and loop mode loki queue work" || bad "B1 consumer on: rc $c1/$c2, calls '$calls'"
 
 # R1 D1: every git call in a review clone goes through _clone_git (fsmonitor, hooks and ssh command off), because a fix run had exec in that
 # clone and the trigger server holds the credentials. Plant: write one clone call as plain ["git", "-C", str(clone), ...] and this cell reads 1.

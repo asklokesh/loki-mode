@@ -117,7 +117,8 @@ case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$
 # No item may be held twice and the caps (3 at once, 2 per repository) may never be passed, read back from the store's own actions rows in order.
 echo "TEST: work queue across processes (two servers, six workers, one store)"
 QD="$T/queue2"; mkdir -p "$QD"
-qpids=()
+qpids=(); hpids=()
+trap 'for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; done; _min_cleanup' EXIT
 qserve() { (cd "$QD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$QD/control.db" PORT=0 LOKI_QUEUE_MAX_ACTIVE=3 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
     bun "$CP/src/server/serve.ts" >"$QD/$1.log" 2>&1) & qpids+=("$!"); }
 qurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$QD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
@@ -133,7 +134,8 @@ else
             bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$url" "$QD/$r" "$QD/ran-$r-$srv.txt" "$QD/stop" >"$QD/w-$r-$srv.log" 2>&1 & qpids+=("$!")
         done
     done
-    sleep 2 # every worker is polling before the first item exists
+    i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 0.3 # every worker has started its loop before the first item exists
     for r in r1 r2 r3; do
         for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
     done
@@ -173,7 +175,8 @@ PY
         *) bad "two-process proof: $verdict" ;;
     esac
 fi
-for p in "${qpids[@]}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done # the two servers; the workers were waited for above
+trap _min_cleanup EXIT
 
 # The same rule at the store, where the race window is widest: four processes lease and finish 400 items as fast as they can on one file with a
 # cap of 1 at once. Replaying the actions rows in order must never show two items leased together.
@@ -181,7 +184,6 @@ mkdir -p "$QD/h"
 bun -e 'const { openDb } = await import(process.argv[1]); const { sqlite } = openDb(process.argv[2]); const q = await import(process.argv[3]);
   sqlite.transaction(() => { for (let i = 0; i < 400; i++) q.enqueue(sqlite, { kind: "start", ref: `acme/h#${i + 1}`, repo: "acme/h" }); })();' \
     "$CP/src/db/migrate.ts" "$QD/h/control.db" "$CP/src/server/routes/queue.ts" >/dev/null 2>&1
-hpids=()
 for k in 1 2 3 4; do bun "$ROOT/tests/min/fixtures/control-queue.ts" hammer "$ROOT" "$QD/h/control.db" >"$QD/h/$k.log" 2>&1 & hpids+=("$!"); done
 for p in "${hpids[@]}"; do wait "$p" 2>/dev/null; done
 hv="$(python3 -I - "$QD/h/control.db" <<'PY'
