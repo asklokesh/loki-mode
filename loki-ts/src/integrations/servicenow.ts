@@ -25,7 +25,7 @@ import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef
 import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
-const TIMEOUT_MS = 5_000; // four calls at most per phase; writeBack runs inside the pr stage's time limit
+const TIMEOUT_MS = 5_000; // per call; a phase makes at most four calls (lookup, PATCH, change probe, POST), plus a note-only PATCH after a refused state
 /** Default number formats: a three-letter prefix and seven or more digits. Only these two tables are ever addressed. */
 const NUMBER_RE = /^(INC|CHG)\d{7,10}$/;
 const TABLE: Record<string, "incident" | "change_request"> = { INC: "incident", CHG: "change_request" };
@@ -159,6 +159,7 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
       };
       const r = await req("POST", "/api/now/table/change_request?sysparm_fields=sys_id,number", "ServiceNow change create", body);
       if (!r.ok) return r;
+      if (r.value.status === 404) return { ok: false, reason: "ServiceNow change create failed (HTTP 404)", retryable: false }; // no such table or no access: a retry cannot fix it
       const row = rowOf(r.value.json);
       return r.value.status === 201 && row && typeof row["sys_id"] === "string" && SYS_ID_RE.test(row["sys_id"]) ? pick(row) : { ok: false, reason: "ServiceNow change not confirmed", retryable: true };
     },

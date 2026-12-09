@@ -48,6 +48,8 @@
 #   F9a. integrations/writeback.ts writeBack: call perform only when steps exist; the F9 leg must fail (no start drain).
 #   F9b. util/outbox.ts drainNow(): drop the prune loop; the F9 leg must fail (old done and dead entries stay).
 #   F10. integrations/servicenow.ts noteAndState: return r on any failure (no note-alone resend) and ok on any 200; the F10 leg must fail.
+#   F11a. integrations/servicenow.ts createChangeRecord: drop the 404 branch; the F11 leg must fail (the entry stays pending).
+#   F11b. util/outbox.ts drainNow(): drop `unwritable.has(f)`; the F11 leg must fail (2 sends).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -86,6 +88,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
     if (r.method === "PATCH" && body?.state === "99") return j(400, { error: { message: "Invalid state" } });
     if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5], state: body?.state === "98" || body?.state === undefined ? "2" : body.state } });
+    if (r.method === "POST" && table === "change_request" && mode.post404) return j(404, { error: { message: "No such table" } });
     if (r.method === "POST" && table === "change_request") { const c = { sys_id: "f".repeat(32), number: "CHG0030001" }; changes[body.correlation_id] = c; return j(201, { result: c }); }
   }
   return new Response("no", { status: 418 });
@@ -305,6 +308,16 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
     && /not applied/.test(ignored.err) && ignored.reqs.filter((q) => q.method === "PATCH").length === 1 && applied.err === "" && applied.reqs.some((q) => q.query.sysparm_fields === "sys_id,state"),
     `F10: refused state resent the note alone (${rp.length} PATCH: ${JSON.stringify(refused.err)}), ignored state reported (${JSON.stringify(ignored.err)})`); }
 
+// F11: a 404 on the change create is final; an entry whose result cannot be written is not delivered again in this process
+{ mode = { post404: 1 }; const d11 = T + "/spool-f11a";
+  await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_OUTBOX_DIR: d11 }, { phase: "done", prUrl: "https://github.com/o/r/pull/111" }); mode = {};
+  const ch = ob.listSpool(d11).find((e) => e.kind === "ticket.change");
+  const dir = T + "/spool-f11b", k = ob.idempotencyKey("t", "f11", "w"); let sends = 0;
+  ob.enqueue(dir, { kind: "ticket.comment", target: "jira", instance: "x", key: k, payload: { ref: "W-1", text: "w" } });
+  const fake = () => async () => { sends++; fs.chmodSync(dir, 0o500); return { ok: true, value: undefined }; };
+  await ob.drain(dir, fake as any); fs.chmodSync(dir, 0o700); await ob.drain(dir, fake as any); keep(stderr);
+  say(ch?.state === "dead" && ch.attempts === 1 && sends === 1, `F11: a 404 change create is final (${ch?.state}, ${ch?.attempts} attempt); an unwritable result is not resent (${sends} sends)`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -325,7 +338,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 33 ] || bad "expected 33 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 34 ] || bad "expected 34 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

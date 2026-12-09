@@ -208,6 +208,9 @@ type DrainOpts = { now?: () => number; only?: string[]; first?: string[]; deadli
 /** Drains in one process run one after another: an overlapping writeBack (the supervisor's "started" call is not awaited) waits for the one in
  *  flight, so its own later step on the same ticket goes out in order in this run instead of waiting for a later one. */
 let drainChain: Promise<unknown> = Promise.resolve();
+/** Entries whose result could not be written after a delivery: the file still says pending, so this process never delivers them again (another
+ *  process may, once: at least once). */
+const unwritable = new Set<string>();
 export function drain(dir: string, deliverFor: DeliverFor, o: DrainOpts = {}): Promise<DrainResult> {
   const p = drainChain.then(() => drainNow(dir, deliverFor, o));
   drainChain = p.catch(() => undefined);
@@ -230,7 +233,7 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
     if (o.deadlineMs !== undefined && now() - started >= o.deadlineMs) break;
     if (o.max !== undefined && tried >= o.max) break;
     const f = entryFile(dir, key), e0 = readEntry(f);
-    if (!e0 || e0.state !== "pending") continue;
+    if (!e0 || e0.state !== "pending" || unwritable.has(f)) continue;
     const ticket = ticketOf(e0);
     if (blocked.has(ticket)) continue;
     const deliver = e0.next_at > now() ? null : deliverFor(e0);
@@ -252,7 +255,7 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
         if (!r.retryable || e.attempts >= MAX_ATTEMPTS) { e.state = "dead"; res.dead++; }
         else { e.next_at = now() + spoolBackoffMs(e.attempts); res.retry++; blocked.add(ticket); }
       }
-      try { writeEntry(f, e); } catch { /* the entry stays as it was: delivered again later (at least once) */ }
+      try { writeEntry(f, e); } catch { unwritable.add(f); process.stderr.write(`writeback: could not record the result in ${f}; not retried by this process\n`); }
     } finally { releaseLock(dir, key); }
   }
   return res;
