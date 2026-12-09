@@ -74,5 +74,8 @@ if [ -n "$tok" ]; then
 fi
 st="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'Tenancy: *Enabled' <<< "$st" && ok "loki enterprise status reports the tenancy switch" || bad "status: $(head -c 300 <<< "$st")"
+so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
+grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$so" && ! grep -q 'LOKI_ENTERPRISE_AUTH=true' <<< "$so" \
+    && ok "loki enterprise status no longer reports OIDC as enabled or advises LOKI_ENTERPRISE_AUTH" || bad "status with OIDC set: $(head -c 400 <<< "$so")"
 
 finish

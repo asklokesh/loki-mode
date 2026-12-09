@@ -23,6 +23,7 @@ const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 const { routeModules } = await import(join(CP, "server/routes/index.ts"));
 const { openDb } = await import(join(CP, "db/migrate.ts"));
+const schema = await import(join(CP, "db/schema.ts"));
 const { Database } = await import("bun:sqlite");
 const { drizzle } = await import("drizzle-orm/bun-sqlite");
 const { migrate } = await import("drizzle-orm/bun-sqlite/migrator");
@@ -153,6 +154,19 @@ await leg("threat: a token of one organisation cannot read or write another orga
   eq(t.db.$client.query("select count(*) n from events").get().n, before, "no event stored by a refused ingest");
   eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcA", run_id: "ra2", events: [started("ra2", "acme/api")] } })).status, 200, "own org ingest");
 });
+await leg("threat: a scoped token cannot ship into a source of this machine or one holding another organisation's runs (the source maps to a checkout)", async () => {
+  mkdirSync(join(T, "beta-checkout", ".loki", "runs", "rX"), { recursive: true });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcL", realpath: join(T, "beta-checkout"), name: "web", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const before = t.db.$client.query("select count(*) n from events").get().n;
+  const local = await call(t, "POST", "/v1/ingest", { tok: tk.alice.token, body: { source: "srcL", run_id: "rX", events: [started("rX", "acme/api")] } });
+  eq([local.status, local.json.code], [403, "org_mismatch"], "a source discovered on this machine");
+  const mixed = await call(t, "POST", "/v1/ingest", { tok: tk.alice.token, body: { source: "srcB", run_id: "rX2", events: [started("rX2", "acme/api")] } });
+  eq([mixed.status, mixed.json.code], [403, "org_mismatch"], "a source holding another organisation's run");
+  eq(t.db.$client.query("select count(*) n from events").get().n, before, "nothing stored");
+  process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1"; // the checkout is under the temp dir, which ingest refuses as a test fixture unless allowed
+  try { eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcL", run_id: "rX", events: [started("rX", "beta/web")] } })).status, 200, "the owner still ships it"); }
+  finally { delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; }
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");
@@ -160,12 +174,14 @@ await leg("threat: a viewer token cannot call a write route; a member can; scope
   eq((await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.alice.token, body: { answer: "x" } })).status, 409, "member passes the guard (the run is not blocked)");
   eq((await call(t, "GET", "/v1/runs", { tok: tk.svc.token })).json.code, "scope_missing", "an ingest-only token cannot read");
   ok(/more than the viewer role allows/.test(String((() => { try { ten.createToken(t.db, { orgId: "acme", name: "vic-rw", userId: "vic", scopes: ["runs:write"] }); return ""; } catch (e) { return (e as Error).message; } })())), "asking for more than the role allows is refused");
+  ok(/must be 1 to 40/.test((() => { try { ten.createOrg(t.db, { id: "a.b" }); return ""; } catch (e) { return (e as Error).message; } })()), "an org id the workspace file would refuse is refused");
   ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "viewer" });
   eq((await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.alice.token, body: { answer: "x" } })).json.code, "scope_missing", "demoted member loses write at once");
   ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
 });
 await leg("threat: machine routes and the owner's views are refused to every scoped token, even an org admin", async () => {
-  for (const [m, p, b] of [["GET", "/v1/audit"], ["GET", "/v1/stream"], ["GET", "/v1/workspace"], ["DELETE", "/v1/runs/srcA/ra1", {}], ["POST", "/v1/start", {}], ["PUT", "/v1/config", {}]] as [string, string, unknown?][]) {
+  for (const [m, p, b] of [["GET", "/v1/audit"], ["GET", "/v1/stream"], ["GET", "/v1/workspace"], ["DELETE", "/v1/runs/srcA/ra1", {}], ["POST", "/v1/start", {}], ["PUT", "/v1/config", {}],
+    ["POST", "/v1/runs/srcA/ra1/stop", {}], ["POST", "/v1/runs/srcA/ra1/retry", {}], ["POST", "/v1/runs/srcA/ra1/resume", {}], ["POST", "/v1/runs/srcA/ra1/verify", {}], ["GET", "/v1/runs/srcA/ra1/artifact/receipt.json"]] as [string, string, unknown?][]) {
     const r = await call(t, m, p, { tok: tk.ada.token, body: b });
     eq([r.status, r.json?.code], [403, "scope_missing"], `${m} ${p}`);
   }
@@ -216,13 +232,19 @@ await leg("threat: no token, secret or hash appears in any response body, audit 
   for (const s of [...secrets(), ...hashes()]) ok(!hay.includes(s), `found a secret or hash: ${s.slice(0, 8)}...`);
   ok(lines.join("").includes("alice-laptop"), "the list itself printed");
 });
-await leg("audit and actions rows record the real actor of a scoped request; the owner stays 'local' as before", async () => {
+await leg("audit and actions rows record the real actor of a scoped request, on a non-loopback server too; the owner's rows are as before", async () => {
+  const u = mk({ token: OWNER, tenancy: true, loopbackOnly: false }); await seed(u, OWNER); const k = tenants(u.db);
+  await call(u, "POST", "/v1/runs/srcA/ra1/answer", { tok: k.alice.token, body: { answer: "x" } });
+  await call(u, "POST", "/v1/runs/srcA/ra1/answer", { tok: OWNER, body: { answer: "x" } });
+  await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: "srcS", run_id: "rs1", events: [started("rs1", "acme/api")] } });
+  await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: "srcS", run_id: "rs1", events: [ev("rs1", 1, "stage.started", {})] } });
+  await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: "srcB", run_id: "rb1", events: [ev("rb1", 9, "stage.started", {})] } });
+  const rows = u.db.$client.query("select actor, kind, target, result from actions order by id").all();
+  eq(rows.map((r: { actor: string; kind: string; result: string }) => `${r.actor} ${r.kind} ${r.result}`), ["user:alice@acme run.answer 409", "service:shipper@acme ingest new run", "service:shipper@acme ingest refused"], "rows (the owner's answer and a scoped append to its own run write none)");
+  u.close();
   const mark = t.db.$client.query("select max(id) m from actions").get().m ?? 0;
-  await call(t, "POST", "/v1/runs/srcA/ra1/stop", { tok: tk.alice.token, body: {} });
   await call(t, "POST", "/v1/runs/srcA/ra1/stop", { tok: OWNER, body: {} });
-  const rows = t.db.$client.query("select actor, kind, result from actions where id > ? order by id").all(mark);
-  eq(rows.map((r: { actor: string }) => r.actor), ["user:alice@acme", "local"], "actors");
-  ok(rows.every((r: { kind: string }) => r.kind === "run.stop"), "the stop route wrote both rows");
+  eq(t.db.$client.query("select actor, kind from actions where id > ?").all(mark), [{ actor: "local", kind: "run.stop" }], "the owner's stop row is as before");
   const del = await call(t, "DELETE", "/v1/runs/srcN/rn1", { tok: OWNER, body: {} });
   eq(del.status, 200, "owner removes a run");
   eq(t.db.$client.query("select actor from audit where action = 'run.remove'").all().map((r: { actor: string }) => r.actor), ["http"], "removal audit actor for the owner is unchanged");
@@ -243,7 +265,8 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   const reg = (t.app.routes as { method: string; path: string }[]).filter((r) => r.path.startsWith("/v1/") && r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
   ok(reg.length > 40, `only ${reg.length} routes seen`);
   eq([...new Set(reg.filter((r) => !declared.has(r)))], [], "undeclared routes");
-  eq(auth.requiredScope("GET", "/v1/runs/a/b/artifact/x/y.json"), "runs:read", "wildcard pattern");
+  eq(auth.requiredScope("GET", "/v1/runs/a/b/artifact/x/y.json"), "machine", "wildcard pattern");
+  eq(auth.requiredScope("GET", "/v1/runs/a/b/events"), "runs:read", "per-run read");
   eq(auth.requiredScope("HEAD", "/v1/runs"), "runs:read", "HEAD is GET");
   eq(auth.requiredScope("GET", "/v1/unknown"), null, "unknown is undeclared");
 });
@@ -278,6 +301,17 @@ await leg("workspace: switch off reads only workspace.json; on, the store's orga
   eq(ten.orgRepos(t.db, "acme"), ["acme/api", "acme/web"], "store projects replaced");
   ok(ten.storeWorkspaceOrgs(t.db)!.some((o: { id: string }) => o.id === "beta"), "an org the save does not list is kept");
   off.close(); onEmpty.close();
+});
+await leg("fail open: with the switch on, a store whose tenancy tables cannot be read or written leaves the owner's workspace working from the file", async () => {
+  const u = mk({ token: OWNER, tenancy: true }); tenants(u.db);
+  u.db.$client.exec("drop table project_repos");
+  const g = await call(u, "GET", "/v1/workspace", { tok: OWNER });
+  eq([g.status, (g.json.orgs as { id: string }[]).map((o) => o.id)], [200, ["acme"]], "read falls back to workspace.json");
+  const put = await call(u, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs: [{ id: "acme", name: "Acme 2", projects: [{ id: "p", name: "P", repos: ["acme/api"] }] }] } });
+  eq(put.status, 200, "save still succeeds");
+  eq(JSON.parse(readFileSync(join(T, "workspace.json"), "utf8")).orgs[0].name, "Acme 2", "file written");
+  ok(/the store was not updated/.test(String(u.db.$client.query("select detail from actions where kind = 'workspace.save' order by id desc").get()?.detail)), "the store failure is recorded");
+  u.close();
 });
 await leg("a store written by 11.208.0 (migrations 0000 to 0008) opens, migrates to 0010 and keeps its runs", async () => {
   const mig = join(T, "mig-0008"); cpSync(join(ROOT, "packages/control-plane/drizzle"), mig, { recursive: true });

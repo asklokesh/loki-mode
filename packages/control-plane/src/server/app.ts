@@ -9,6 +9,7 @@ import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
 import { actorLabel, currentActor, hostGuard, ingestRefusal, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
+import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { removeRun } from "../db/prune.ts";
 import type { runCheck, spawnStart } from "./spawn.ts";
@@ -62,9 +63,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > MAX_BODY) return c.json({ error: "body over 1 MB" }, 413);
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
-    const refused = ingestRefusal(db, currentActor(), body); // tenancy: a scoped token ingests only its organisation's runs (null when off)
-    if (refused) return c.json({ error: refused, code: "org_mismatch" }, 403);
+    // tenancy: a scoped token ingests only its organisation's runs, and its refusals and new runs are audited (all null or skipped when off)
+    const actor = currentActor(), scoped = !!actor && actor.kind !== "owner", b = body as { source?: unknown; source_id?: unknown; run_id?: unknown } | null;
+    const target = `${String(b?.source ?? b?.source_id ?? "")}/${String(b?.run_id ?? "")}`.slice(0, 300);
+    const refused = ingestRefusal(db, actor, body);
+    if (refused) { audit(db, { kind: "ingest", target, result: "refused", detail: refused }); return c.json({ error: refused, code: "org_mismatch" }, 403); }
+    const isNew = scoped && typeof b?.run_id === "string" && !sqlite.query("select 1 from runs where source_id = ? and run_id = ?").get(String(b?.source ?? b?.source_id ?? ""), b.run_id);
     const r = ingest(db, body);
+    if (isNew && r.status === 200 && r.body.accepted > 0) audit(db, { kind: "ingest", target, result: "new run", detail: `${r.body.accepted} event(s)` });
     return c.json(r.body, r.status);
   });
 
@@ -77,6 +83,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return d ? c.json(d) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
   };
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
+  // tenancy: an answer sent with a scoped token is audited with its actor and status (the owner's answers are not, as before)
+  if (opts.tenancy) app.use("/v1/runs/:source/:run/answer", async (c, next) => {
+    await next();
+    const a = currentActor();
+    if (a && a.kind !== "owner" && c.req.method === "POST") audit(db, { kind: "run.answer", target: `${c.req.param("source")}/${c.req.param("run")}`.slice(0, 300), result: String(c.res.status) });
+  });
   // BLOCKED answer: only for a run blocked on a question; JSON content type required (blocks cross-site form posts).
   app.post("/v1/runs/:source/:run/answer", async (c) => {
     const source = c.req.param("source"), run = c.req.param("run");

@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { apiTokens, runs } from "../db/schema.ts";
+import { apiTokens, localRepos, runs } from "../db/schema.ts";
 import { orgRepos, resolveToken, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -91,18 +91,19 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run", "runs:read"],
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
-  ["GET", "/v1/runs/:source/:run/artifact/*", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
-  ["POST", "/v1/runs/:source/:run/stop", "runs:write"],
-  ["POST", "/v1/runs/:source/:run/retry", "runs:write"],
-  ["POST", "/v1/runs/:source/:run/resume", "runs:write"],
-  ["POST", "/v1/runs/:source/:run/verify", "runs:write"],
   ["POST", "/v1/ingest", "ingest"],
   // the token's own organisation
   ["GET", "/v1/whoami", "org:read"],
   ["GET", "/v1/org/members", "org:read"],
   ["GET", "/v1/org/tokens", "org:admin"],
-  // this machine, or every organisation at once: owner only until a route is filtered by organisation
+  // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
+  // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
+  ["GET", "/v1/runs/:source/:run/artifact/*", "machine"],
+  ["POST", "/v1/runs/:source/:run/stop", "machine"],
+  ["POST", "/v1/runs/:source/:run/retry", "machine"],
+  ["POST", "/v1/runs/:source/:run/resume", "machine"],
+  ["POST", "/v1/runs/:source/:run/verify", "machine"],
   ["DELETE", "/v1/runs/:source/:run", "machine"],
   ["POST", "/v1/runs", "machine"],
   ["POST", "/v1/import", "machine"],
@@ -195,13 +196,17 @@ export function runInOrg(db: Db, source: string, run: string, orgId: string): bo
   return !!r?.repo && orgRepos(db, orgId).includes(r.repo.toLowerCase());
 }
 /** Why a scoped token may not ingest this body, or null. The run must belong to the token's organisation: by its stored origin_repo, else by the
- *  origin_repo of the run.started or run.resumed events in the batch (every one of them). Owner: always null. */
+ *  origin_repo of the run.started or run.resumed events in the batch (every one of them). The source id is chosen by the client, and some routes
+ *  map it to a checkout on this machine, so a scoped token may not ship into a source that is a repository discovered on this machine or that
+ *  already holds a run outside its organisation. Owner: always null. */
 export function ingestRefusal(db: Db, actor: Actor | null, body: unknown): string | null {
   if (!actor || actor.kind === "owner") return null;
   const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
   const source = b?.source ?? b?.source_id, run = b?.run_id;
   if (typeof source !== "string" || typeof run !== "string") return null; // ingest itself answers 400
   const repos = orgRepos(db, actor.orgId);
+  if (db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, source)).get()) return "this source is a repository on the Control Plane's machine; only the owner token ships its runs";
+  if (db.select({ repo: runs.originRepo }).from(runs).where(eq(runs.sourceId, source)).all().some((r) => !(r.repo && repos.includes(r.repo.toLowerCase())))) return "this source holds runs of another organisation";
   const row = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   if (row && !(row.repo && repos.includes(row.repo.toLowerCase()))) return "this run does not belong to the token's organisation";
   const starts = (Array.isArray(b?.events) ? b!.events : []).filter((e): e is { type: string; data?: { origin_repo?: unknown } } => !!e && typeof e === "object" && ["run.started", "run.resumed"].includes((e as { type?: unknown }).type as string));

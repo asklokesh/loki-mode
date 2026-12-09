@@ -28,6 +28,7 @@ export const isScope = (s: unknown): s is Scope => typeof s === "string" && (SCO
 export const TOKEN_PREFIX = "lkt_";
 const TOKEN_RE = /^lkt_([0-9a-f]{12})_([A-Za-z0-9_-]{43})$/;
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const ORG_ID = /^[a-z0-9][a-z0-9-]{0,39}$/; // the workspace.json id rule (routes/workspace.ts parseWorkspace), so a UI save never refuses a stored org
 const USER_ID = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
 const REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const sha256hex = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -43,7 +44,7 @@ const fail = (m: string): never => { throw new TenancyError(m); };
 const now = (d?: Date): string => (d ?? new Date()).toISOString();
 
 export function createOrg(db: Db, o: { id: string; name?: string; at?: Date }): void {
-  if (!SLUG.test(o.id)) fail(`organisation id '${o.id}' must be a lowercase slug (a-z 0-9 . _ -, at most 64)`);
+  if (!ORG_ID.test(o.id)) fail(`organisation id '${o.id}' must be 1 to 40 of a-z 0-9 - (starting with a letter or digit)`);
   if (db.select().from(orgs).where(eq(orgs.id, o.id)).get()) fail(`organisation ${o.id} already exists`);
   db.insert(orgs).values({ id: o.id, name: (o.name ?? o.id).slice(0, 120), createdAt: now(o.at) }).run();
 }
@@ -88,7 +89,7 @@ export const listMembers = (db: Db, orgId: string) =>
 export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; projectName?: string; repos: string[]; at?: Date }): void {
   needOrg(db, o.orgId);
   const pid = o.projectId ?? "default";
-  if (!SLUG.test(pid)) fail(`project id '${pid}' must be a lowercase slug`);
+  if (!ORG_ID.test(pid)) fail(`project id '${pid}' must be 1 to 40 of a-z 0-9 -`);
   for (const r of o.repos) if (!REPO.test(r)) fail(`repository '${r}' must be owner/repo`);
   db.transaction((tx) => {
     tx.insert(projects).values({ orgId: o.orgId, id: pid, name: (o.projectName ?? pid).slice(0, 120), createdAt: now(o.at) }).onConflictDoNothing().run();

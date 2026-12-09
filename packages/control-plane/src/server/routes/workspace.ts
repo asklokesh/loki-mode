@@ -121,13 +121,17 @@ export function mount(ctx: RouteCtx): void {
     try { return { ok: true, json: JSON.parse(t) }; } catch { return { ok: false, res: c.json({ error: "invalid JSON" }, 400) }; }
   };
   // tenancy on and the store holds organisations: they replace the file's; the account name still comes from the file (or this machine's user)
-  const current = (active: string[]): Workspace => { const ws = loadWorkspace(active), so = ctx.tenancy ? storeWorkspaceOrgs(db) : null; return so ? { account: ws.account, orgs: so } : ws; };
+  // A store that cannot be read falls back to the file (and says why on stderr), never a failed page.
+  const fromStore = () => { try { return storeWorkspaceOrgs(db); } catch (e) { console.error(`loki-control: workspace from the store failed, using workspace.json: ${(e as Error).message}`); return null; } };
+  const current = (active: string[]): Workspace => { const ws = loadWorkspace(active), so = ctx.tenancy ? fromStore() : null; return so ? { account: ws.account, orgs: so } : ws; };
   app.get("/v1/workspace", (c) => { if (!probeAllowed(ctx, c)) return c.json(deny, 403); const active = reposWithRuns(db), ws = current(active); return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) }); });
   act.put("/v1/workspace", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }
-    try { saveWorkspace(p.ws); if (ctx.tenancy) saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }
-    audit(db, { kind: "workspace.save", result: "saved", detail: `${p.ws.orgs.length} org(s), ${p.ws.orgs.reduce((a, o) => a + o.projects.length, 0)} project(s)` });
+    try { saveWorkspace(p.ws); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }
+    let storeErr = ""; // tenancy: the file is saved either way; a store that cannot be written is recorded, never a failed save
+    if (ctx.tenancy) { try { saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { storeErr = `; the store was not updated: ${(e as Error).message}`; } }
+    audit(db, { kind: "workspace.save", result: "saved", detail: `${p.ws.orgs.length} org(s), ${p.ws.orgs.reduce((a, o) => a + o.projects.length, 0)} project(s)${storeErr}` });
     const active = reposWithRuns(db), ws = ctx.tenancy ? current(active) : p.ws;
     return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) });
   });

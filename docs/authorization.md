@@ -31,12 +31,12 @@ A token's scopes are always intersected with its role's at the moment of the req
 
 | Scope | Allows |
 |---|---|
-| `runs:read` | list the organisation's runs; read one run, its events, its live stream and its artifacts |
-| `runs:write` | answer a run's blocked question; stop, retry, resume or verify one of its runs (these routes also require a loopback caller, as before) |
+| `runs:read` | list the organisation's runs; read one run, its events and its live stream |
+| `runs:write` | answer a run's blocked question |
 | `ingest` | ship run events (`POST /v1/ingest`) for the organisation's repositories |
 | `org:read` | `GET /v1/whoami`, `GET /v1/org/members` |
 | `org:admin` | `GET /v1/org/tokens` (never the token or its hash) |
-| `machine` | everything that spans organisations or acts on this machine: stats, cost, fleet, `/v1/stream`, audit, Ask, workspace, settings, memory, starting runs, removing runs, service restart and stop |
+| `machine` | everything that spans organisations or acts on this machine: stats, cost, fleet, `/v1/stream`, audit, Ask, workspace, settings, memory, starting runs, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
 
 ## Which route needs which scope
 

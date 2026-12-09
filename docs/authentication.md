@@ -57,10 +57,12 @@ Organisation isolation: a run belongs to an organisation when its `origin_repo` 
 organisation's project repositories. Only full `owner/repo` entries count; a short name such as `api` groups repositories in the UI but grants
 nothing. A run with no `origin_repo` belongs to no organisation and only the owner sees it. A scoped token sees only its organisation's runs:
 the run list is filtered, a run of another organisation answers the same 404 as a run that does not exist, and ingest is refused for a run of
-another organisation.
+another organisation, for a source that is a repository on the Control Plane's own machine, and for a source that already holds another
+organisation's runs.
 
-Audit: a request made with a scoped token is recorded in the `actions` table (`GET /v1/audit`) as `user:<id>@<org>` or
-`service:<token name>@<org>`. Requests made as the owner are recorded as before (`local`, and `http` for run removal).
+Audit: actions taken with a scoped token are recorded in the `actions` table (`GET /v1/audit`) with the actor `user:<id>@<org>` or
+`service:<token name>@<org>`: every answer, every refused ingest, and the first batch of each new run it ships. Requests made as the owner are
+recorded as before (`local`, and `http` for run removal).
 
 Set `LOKI_CONTROL_TOKEN` on any server other people can reach. With tenancy on and no owner token, a scoped token limits whoever presents it,
 but a request with no token at all is still the owner; the server prints a warning at start.

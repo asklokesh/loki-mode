@@ -28274,23 +28274,20 @@ cmd_enterprise() {
             local audit_disabled="${LOKI_AUDIT_DISABLED:-false}"
             local audit_force_on="${LOKI_ENTERPRISE_AUDIT:-false}"
 
-            if [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
-                echo -e "  Token Auth:     ${GREEN}Enabled${NC}"
+            if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
+                echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
             else
-                echo -e "  Token Auth:     ${DIM}Disabled${NC}"
+                echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then serves 127.0.0.1 only)"
             fi
             case "${LOKI_TENANCY:-}" in
                 1|true|TRUE|True) echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)" ;;
                 *) echo -e "  Tenancy:        ${DIM}Disabled${NC} (LOKI_TENANCY=1 turns on organisations, roles and scoped tokens)" ;;
             esac
 
-            # OIDC/SSO status
-            local oidc_issuer="${LOKI_OIDC_ISSUER:-}"
-            local oidc_client="${LOKI_OIDC_CLIENT_ID:-}"
-            if [ -n "$oidc_issuer" ] && [ -n "$oidc_client" ]; then
-                echo -e "  OIDC/SSO:       ${GREEN}Enabled${NC} (${oidc_issuer})"
-            else
-                echo -e "  OIDC/SSO:       ${DIM}Disabled${NC}"
+            # OIDC/SSO login was part of the classic dashboard server removed in #677; nothing implements it now.
+            echo -e "  OIDC/SSO:       ${DIM}Not implemented${NC}"
+            if [ -n "${LOKI_OIDC_ISSUER:-}" ] || [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
+                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login; without LOKI_CONTROL_TOKEN they make the legacy /api routes refuse"
             fi
 
             # Audit is on by default; disabled only if LOKI_AUDIT_DISABLED=true
@@ -28304,14 +28301,12 @@ cmd_enterprise() {
 
             echo ""
             echo "Configure with environment variables:"
-            echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
+            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
+            echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens (off by default)"
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
-            echo "OIDC/SSO (optional, works alongside token auth):"
-            echo "  export LOKI_OIDC_ISSUER=https://accounts.google.com"
-            echo "  export LOKI_OIDC_CLIENT_ID=your-client-id"
-            echo "  export LOKI_OIDC_AUDIENCE=your-audience    # Optional, defaults to client_id"
+            echo "See docs/authentication.md. OIDC/SSO login and SCIM are not implemented."
             ;;
 
         token)
