@@ -588,6 +588,13 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
     && refused === 1 && /--pending/.test(e2b) && cleared === 0 && ob.listSpool(d2).length === 0 && o2.includes(k) && o2.includes("INC0010002") && !o2.includes("a5 secret body"),
     `A5: held entries age out after 7 days; list and clear --pending (${after?.state} ${after?.attempts} ${JSON.stringify(after?.last_error)}; ${JSON.stringify(o2)})`); }
 
+// A6: a lock in the current format, left by a dead process on this host, is taken over
+{ const dir = T + "/spool-a6", k = ob.idempotencyKey("t", "a6", "x"); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let dead = 999_998; for (; dead > 900_000; dead--) { try { process.kill(dead, 0); } catch (e: any) { if (e.code === "ESRCH") break; } }
+  fs.writeFileSync(path.join(dir, k + ".lock"), `${dead} ${Date.now()} abcd1234 ${ob.hostId()}`);
+  const got = ob.claimLock(dir, k); if (got) ob.releaseLock(dir, k);
+  say(got === true, `A6: a current-format lock from a dead pid on this host is taken (claimed ${got})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -608,7 +615,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 63 ] || bad "expected 63 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 64 ] || bad "expected 64 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
