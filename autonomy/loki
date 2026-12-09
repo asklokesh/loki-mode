@@ -9421,7 +9421,7 @@ _deploy_policy_refusal() {
     # to <dir>/.loki/policy/events.jsonl as policy.decided (LOKI_POLICY_RECORD=1).
     ctx="$(_policy_ctx deploy "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)")" || ctx='{"action":"deploy"}'
     out="$(env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$dir" LOKI_POLICY_RECORD=1 \
-        ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} \
+        ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_CHANGE_ID:+LOKI_CHANGE_ID="$LOKI_CHANGE_ID"} \
         node "$checkjs" pre_deployment "$ctx" 2>/dev/null)" || rc=$?
     if [ "$rc" -eq 0 ]; then
         # Exit 0 also means "nothing to evaluate". Deploy needs explicit permission:
@@ -27078,7 +27078,7 @@ _merge_policy_refusal() {
     fi
     ctx="$(_policy_ctx merge "$head" "$pr")" || return 0
     out="$(env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$(pwd)" LOKI_POLICY_RECORD=1 \
-        ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} \
+        ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_CHANGE_ID:+LOKI_CHANGE_ID="$LOKI_CHANGE_ID"} \
         node "$checkjs" pre_deployment "$ctx" 2>/dev/null)" || rc=$?
     id="$(_policy_out_field "$out" record.id)"
     if [ -z "$id" ]; then
@@ -27360,13 +27360,13 @@ cmd_policy() {
             out="$(env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$(pwd)" \
                 ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} \
                 node "$checkjs" pre_deployment "$ctx" 2>/dev/null)" || rc=$?
-            echo "action $a: $(_policy_out_field "$out" record.result | sed 's/^$/deny/')"
+            echo "action $a: $(_policy_out_field "$out" record.decision | sed 's/^$/deny/')"
             echo "rule: $(_policy_out_field "$out" record.rule | sed 's/^$/none/')"
             [ -z "$(_policy_out_field "$out" record.scope)" ] || echo "scope matched: $(_policy_out_field "$out" record.scope)"
             [ "$(_policy_out_field "$out" record.named)" = "true" ] || echo "the policy does not name $a$(case "$a" in merge|run|spend|incident) printf '%s' ': the command decides as it does without policy' ;; esac)"
             echo "reason: $(_policy_out_field "$out" reason)"
             [ -z "$(_policy_out_field "$out" record.id)" ] || echo "decision: $(_policy_out_field "$out" record.id)"
-            [ -z "$(_policy_out_field "$out" record.revision)" ] || echo "policy revision: $(_policy_out_field "$out" record.revision)"
+            [ -z "$(_policy_out_field "$out" record.policy_revision)" ] || echo "policy revision: $(_policy_out_field "$out" record.policy_revision)"
             return "$rc"
             ;;
         approve)
@@ -27376,7 +27376,7 @@ cmd_policy() {
             who="${LOKI_ACTOR:-}"
             [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
             env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$(pwd)" LOKI_ACTOR="$who" \
-                ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} \
+                ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_CHANGE_ID:+LOKI_CHANGE_ID="$LOKI_CHANGE_ID"} \
                 node "$checkjs" --approve "$@"
             ;;
         approvals)

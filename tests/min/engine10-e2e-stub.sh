@@ -1491,7 +1491,9 @@ case "$SNN" in "VERIFIED"*) bad "G5 skip note: a suite with a new failing id sea
 # A2 (policy engine, 2026-12-08): a policies file that requires approval for pr turns the PR into a draft, and the supervisor records the
 # PR gate's decision as one policy.decided event (stage pr, before pr.opened, inside the signed log): rule actions.pr, result
 # require_approval, the run id as the subject, revision = sha256 of the file. The file sits in the throwaway HOME's ~/.loki (the global
-# fallback engine.js reads) and is removed after the leg. Planted: drop the supervisor's policy.decided append; this leg reads 0 events.
+# fallback engine.js reads) and is removed after the leg. From the bundle this leg also proves policyGate finds src/policies/check.js (it
+# resolved ../../../src from loki-ts/dist, outside the repo, and denied every PR as "check.js is missing" before A2).
+# Planted: drop the supervisor's policy.decided append (0 events); policyGate default path back to import.meta.dir (no PR, 0 events).
 mkdir -p "$HOME/.loki"; printf '%s' '{"actions":{"pr":"require_approval"}}' > "$HOME/.loki/policies.json"
 POLSHA="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$HOME/.loki/policies.json")"
 run_pr policy none LOKI_RISK_TIER=medium
@@ -1506,13 +1508,13 @@ sealed = [i for i, e in enumerate(ev) if e.get("type") == "log.sealed"]
 d = pol[0]["data"] if pol else {}
 before_pr = bool(pol and pr and ev.index(pol[0]) < ev.index(pr[0]))
 covered = bool(pol and sealed and ev.index(pol[0]) < sealed[-1])
-print(len(pol), pol[0]["stage"] if pol else None, d.get("rule"), d.get("result"), d.get("inputs", {}).get("subject") == os.path.basename(rd), d.get("revision") == sha,
+print(len(pol), pol[0]["stage"] if pol else None, d.get("rule"), d.get("decision"), d.get("inputs", {}).get("subject") == os.path.basename(rd), d.get("policy_revision") == sha,
       bool(pr and pr[0]["data"].get("draft")), before_pr, covered)
 PY
 )"
 [ "$f" = "1 pr actions.pr require_approval True True True True True" ] && ok "A2: actions.pr require_approval: draft PR and one policy.decided (rule, result, run id subject, file revision) before pr.opened, inside the sealed log" || { bad "A2 policy PR run facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
-r="$(LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" bash "$ROOT/bin/loki" verify "$RUNDIR/receipt.json" 2>&1 | sed -n 's/^verdict: //p' | head -1)"
-[ -n "$r" ] && [ "$r" != TAMPERED ] && ok "A2: the run with a policy.decided event still verifies (verdict $r)" || bad "A2: loki verify on the policy run gave '$r'"
+A2KEY="${KEY:-}"; KEY="$D/k.pem"; r="$(verify_run)"; KEY="$A2KEY" # verify_run reads the global KEY; later legs keep theirs
+[ "$r" = "0 VERIFIED" ] && ok "A2: loki verify on the run with a policy.decided event: VERIFIED rc 0 (the event is inside the signed log)" || bad "A2: loki verify on the policy run gave '$r'"
 
 # FAILED-PR (2026-11-16, work-ps-1): a FAILED run with committed work opens a labelled draft PR instead of keeping its branch local,
 # with the failing checks first in the body and no pending deep-verify status. SECRET-PUSH: the one exception is a security scan

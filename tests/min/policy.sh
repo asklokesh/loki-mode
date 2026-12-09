@@ -82,9 +82,9 @@ chk "$T/fx/none" pre_deployment '{"action":"pr","subject":"r1"}'
 
 # ---- 3. record shape ----
 chk "$T/fx/execute" pre_deployment '{"action":"pr","subject":"run-1"}'
-R="$(field "$OUT" record.id)|$(field "$OUT" record.action)|$(field "$OUT" record.rule)|$(field "$OUT" record.result)|$(field "$OUT" record.named)|$(field "$OUT" record.inputs.point)|$(field "$OUT" record.inputs.subject)"
-case "$R" in [0-9a-f]*'|pr|autonomy|allow|true|pre_deployment|run-1') [ "${#R}" -gt 64 ] && ok "record: id, action pr, rule autonomy, result allow, named, inputs ($R)" || bad "record shape: $R" ;; *) bad "record shape: $R" ;; esac
-[ "$(field "$OUT" record.revision)" = "$(sha_file "$T/fx/execute/.loki/policies.json")" ] && ok "record revision is the sha256 of the policy file (run.started policy_revision)" || bad "record revision $(field "$OUT" record.revision)"
+R="$(field "$OUT" record.id)|$(field "$OUT" record.action)|$(field "$OUT" record.rule)|$(field "$OUT" record.decision)|$(field "$OUT" record.named)|$(field "$OUT" record.inputs.point)|$(field "$OUT" record.inputs.subject)"
+case "$R" in [0-9a-f]*'|pr|autonomy|allow|true|pre_deployment|run-1') [ "${#R}" -gt 64 ] && ok "record: id, action pr, rule autonomy, decision allow, named, inputs ($R)" || bad "record shape: $R" ;; *) bad "record shape: $R" ;; esac
+[ "$(field "$OUT" record.policy_revision)" = "$(sha_file "$T/fx/execute/.loki/policies.json")" ] && ok "record revision is the sha256 of the policy file (run.started policy_revision)" || bad "record revision $(field "$OUT" record.policy_revision)"
 ID1="$(field "$OUT" record.id)"; chk "$T/fx/execute" pre_deployment '{"subject":"run-1","action":"pr"}'
 [ "$(field "$OUT" record.id)" = "$ID1" ] && ok "record id is the same for the same inputs in any key order" || bad "record id changed with key order"
 chk "$T/fx/execute" pre_deployment '{"action":"pr","subject":"run-2"}'
@@ -116,7 +116,7 @@ chk "$SC" pre_deployment '{"action":"merge","subject":"h1"}'
     && ok "YAML worked example: risk_tier high requires approval for merge (exit 2, scope matched, inputs carry the resolved scope and the origin repo)" || bad "scoped approval: rc $RC rule $(field "$OUT" record.rule) scope $(field "$OUT" record.scope) inputs $(field "$OUT" record.inputs.scope)"
 git -C "$SC" remote set-url origin git@github.com:acme/legacy-billing.git
 chk "$SC" pre_deployment '{"action":"merge","subject":"h1"}'
-[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = no-merge-into-legacy ] && [ "$(field "$OUT" record.result)" = deny ] \
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = no-merge-into-legacy ] && [ "$(field "$OUT" record.decision)" = deny ] \
     && ok "strictest wins: the repo-glob deny beats the risk-tier approval (scp-form origin)" || bad "strictest: rc $RC rule $(field "$OUT" record.rule)"
 chk "$SC" pre_deployment '{"action":"merge","subject":"h1","scope":{"risk_tier":"low"}}'
 [ "$RC" = 1 ] && [ "$(field "$OUT" record.inputs.scope.risk_tier)" = low ] && ok "context scope overrides the file scope (risk_tier low, still the legacy repo deny)" || bad "context scope: rc $RC $(field "$OUT" record.inputs.scope)"
@@ -148,21 +148,21 @@ chk "$AP" pre_deployment '{"action":"merge","subject":"head-a"}' LOKI_POLICY_REC
 AID="$(field "$OUT" record.id)"
 [ "$RC" = 2 ] && grep -q "\"type\":\"policy.decided\".*\"id\":\"$AID\"" "$AP/.loki/policy/events.jsonl" 2>/dev/null \
     && ok "LOKI_POLICY_RECORD=1: a named decision is appended to .loki/policy/events.jsonl as policy.decided" || bad "decision not recorded (rc $RC)"
-node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);const e=l[l.length-1];const ok=e.v===1&&e.seq===0&&e.run==="policy"&&e.stage===null&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z$/.test(e.ts)&&["id","action","scope","rule","result","inputs","revision"].every(k=>k in e.data);process.exit(ok?0:1)' "$AP/.loki/policy/events.jsonl" \
-    && ok "the policy log line is a run-log envelope (v, seq, ts, run, type, stage, data) with the A1 data keys" || bad "policy log envelope shape"
+node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);const e=l[l.length-1];const ok=e.v===1&&e.seq===0&&e.run==="change-policy"&&e.stage===null&&e.data.change_id==="policy:merge:head-a"&&["id","action","rule","decision","reason","inputs","policy_revision"].every(k=>k in e.data)&&!("verdict" in e.data);process.exit(ok?0:1)' "$AP/.loki/policy/events.jsonl" \
+    && ok "the policy log is an A1 change stream (run change-policy, change_id policy:merge:<subject>, decision and policy_revision keys, no verdict)" || bad "policy log envelope shape: $(tail -1 "$AP/.loki/policy/events.jsonl")"
 o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$(printf '%064d' 0)" --by alice 2>&1)"; rc=$?
 [ "$rc" = 1 ] && has "approve: an id with no recorded decision is refused" "$o" "no recorded policy decision has id" || bad "approve unknown id: rc $rc $o"
 o="$(cd "$AP" && env -u LOKI_ACTOR LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" 2>&1)"; rc=$?
 [ "$rc" = 1 ] && has "approve: who approves must be known" "$o" "who approves is unknown" || bad "approve without who: rc $rc $o"
 o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by alice --note "release window" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && [ "$(field "$o" by)" = alice ] && [ "$(field "$o" decision_id)" = "$AID" ] && [ "$(grep -c . "$AP/.loki/policy/approvals.jsonl")" = 1 ] \
-    && grep -q '"type":"approval.recorded".*"by":"alice"' "$AP/.loki/policy/events.jsonl" \
+    && grep -q '"type":"approval.recorded".*"decision":"approved","approver":"alice"' "$AP/.loki/policy/events.jsonl" \
     && ok "approve: recorded in approvals.jsonl and emitted as approval.recorded" || bad "approve: rc $rc $o"
 o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by bob 2>&1)"; rc=$?
 [ "$rc" = 0 ] && [ "$(field "$o" existing)" = true ] && [ "$(field "$o" by)" = alice ] && [ "$(grep -c . "$AP/.loki/policy/approvals.jsonl")" = 1 ] \
     && ok "approve again: idempotent, the first approval stands" || bad "re-approve: rc $rc $o"
 chk "$AP" pre_deployment '{"action":"merge","subject":"head-a"}'
-[ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = alice ] && [ "$(field "$OUT" record.result)" = allow ] && [ "$(field "$OUT" record.id)" = "$AID" ] \
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = alice ] && [ "$(field "$OUT" record.decision)" = allow ] && [ "$(field "$OUT" record.id)" = "$AID" ] \
     && has "the same decision is lifted by its approval (exit 0, record keeps its id)" "$OUT" "approved by alice" || bad "approval not honoured: rc $RC $OUT"
 chk "$AP" pre_deployment '{"action":"merge","subject":"head-b"}'
 [ "$RC" = 2 ] && ok "an approval does not cover another subject (new head)" || bad "approval leaked to another subject: rc $RC"
@@ -177,6 +177,11 @@ chk "$AP" pre_deployment '{"action":"merge","subject":"head-a"}'
 [ "$RC" = 2 ] && ok "an edited policy file (new revision) voids the approval" || bad "approval survived a policy edit: rc $RC"
 o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by alice 2>&1)"; rc=$?
 [ "$rc" = 1 ] && has "approve: a decision made under an older revision is refused" "$o" "the policies file changed since decision" || bad "stale approve: rc $rc $o"
+
+# every line the engine wrote to a change stream passes lane A1's validateEnvelope (engine10/events.ts), the reader the shipper and ingest use
+cat "$AP/.loki/policy/events.jsonl" > "$T/stream.jsonl"
+v="$(cd "$ROOT/loki-ts" && bun -e 'const { validateEnvelope } = await import("./src/engine10/events.ts"); const fs = await import("node:fs"); const bad = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => validateEnvelope(JSON.parse(l))).filter((r) => r !== null); console.log(bad.length ? bad.join("; ") : "ok")' "$T/stream.jsonl" 2>&1)"
+[ "$v" = ok ] && ok "every policy.decided and approval.recorded line passes A1 validateEnvelope ($(grep -c . "$T/stream.jsonl") lines)" || bad "change stream lines refused by validateEnvelope: $v"
 
 # ---- 6. loki merge through bin/loki ----
 GHB="$T/ghbin"; mkdir -p "$GHB"
@@ -215,7 +220,7 @@ fi
 M="$(mrepo deny '{"actions":{"merge":"deny"}}')"
 merge_run "$M" "$HEADA" "$ROOT"
 [ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "actions.merge deny: not merged, gate: policy names the rule" "$MOUT" "5: not merged, gate: policy (denied by actions.merge: actions.merge is deny; decision " \
-    && grep -q '"result":"deny"' "$M/.loki/policy/events.jsonl" && ok "the deny merge decision is recorded in .loki/policy/events.jsonl" || bad "merge deny: rc $MRC merges $(merges "$M") '$MOUT'"
+    && grep -q '"decision":"deny"' "$M/.loki/policy/events.jsonl" && ok "the deny merge decision is recorded in .loki/policy/events.jsonl" || bad "merge deny: rc $MRC merges $(merges "$M") '$MOUT'"
 M="$(mrepo appr '{"rules":[{"name":"merge-review","action":"merge","result":"require_approval"}]}')"
 merge_run "$M" "$HEADA" "$ROOT"
 MID="$(printf '%s' "$MOUT" | sed -n 's/.*loki policy approve \([0-9a-f]\{64\}\).*/\1/p')"
@@ -258,18 +263,18 @@ cat > "$T/gate.ts" <<'EOF'
 const { prGate, policyGate } = await import(process.argv[2] + "/loki-ts/src/util/run_outputs.ts");
 const [dir, runId] = [process.argv[3], process.argv[4]];
 const g = prGate(dir, runId);
-console.log(JSON.stringify({ g: { ...g, policy: g.policy ? { result: g.policy.result, rule: g.policy.rule, subject: g.policy.inputs.subject, id: g.policy.id, approval: g.policy.approval ?? null } : undefined }, raw: policyGate(dir, "pr") }));
+console.log(JSON.stringify({ g: { ...g, policy: g.policy ? { decision: g.policy.decision, rule: g.policy.rule, subject: g.policy.inputs.subject, id: g.policy.id, approval: g.policy.approval ?? null } : undefined }, raw: policyGate(dir, "pr") }));
 EOF
 gate() { (cd "$1" && bun "$T/gate.ts" "$ROOT" "$1" "$2" 2>/dev/null); }
 o="$(gate "$T/fx/none" run-x)"
 [ "$o" = '{"g":{"draft":false},"raw":{"decision":"allow","reason":"no policy file"}}' ] && ok "PR gate, no policy file: unchanged, no record ($o)" || bad "PR gate no file: $o"
 o="$(gate "$T/fx/prappr" run-x)"
-[ "$(field "$o" g.draft)" = true ] && [ "$(field "$o" g.policy.result)" = require_approval ] && [ "$(field "$o" g.policy.rule)" = actions.pr ] && [ "$(field "$o" g.policy.subject)" = run-x ] \
+[ "$(field "$o" g.draft)" = true ] && [ "$(field "$o" g.policy.decision)" = require_approval ] && [ "$(field "$o" g.policy.rule)" = actions.pr ] && [ "$(field "$o" g.policy.subject)" = run-x ] \
     && ok "PR gate, actions.pr require_approval: draft PR with a record bound to the run id" || bad "PR gate approval: $o"
 PID="$(field "$o" g.policy.id)"
 # the supervisor writes the record as policy.decided into the run log; approve finds it there
 mkdir -p "$T/fx/prappr/.loki/runs/run-x"
-printf '{"v":1,"seq":0,"ts":"2026-12-08T00:00:00.000Z","run":"run-x","type":"policy.decided","stage":"pr","data":{"id":"%s","action":"pr","result":"require_approval","revision":"%s"}}\n' "$PID" "$(sha_file "$T/fx/prappr/.loki/policies.json")" > "$T/fx/prappr/.loki/runs/run-x/events.jsonl"
+printf '{"v":1,"seq":0,"ts":"2026-12-08T00:00:00.000Z","run":"run-x","type":"policy.decided","stage":"pr","data":{"id":"%s","action":"pr","decision":"require_approval","policy_revision":"%s"}}\n' "$PID" "$(sha_file "$T/fx/prappr/.loki/policies.json")" > "$T/fx/prappr/.loki/runs/run-x/events.jsonl"
 o="$(cd "$T/fx/prappr" && LOKI_PROJECT_DIR="$T/fx/prappr" node "$CHECK" --approve "$PID" --by dana 2>&1)"; rc=$?
 [ "$rc" = 0 ] && ok "approve finds a PR decision in the run log" || bad "approve PR decision: rc $rc $o"
 o="$(gate "$T/fx/prappr" run-x)"
@@ -278,7 +283,7 @@ o="$(gate "$T/fx/prappr" run-y)"
 [ "$(field "$o" g.draft)" = true ] && ok "PR gate: another run id is still a draft" || bad "PR gate other run: $o"
 o="$(gate "$T/fx/prdeny" run-x)"
 has "PR gate, actions.pr deny: no PR, with a deny record" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
-[ "$(field "$o" g.policy.result)" = deny ] || bad "PR gate deny record: $o"
+[ "$(field "$o" g.policy.decision)" = deny ] || bad "PR gate deny record: $o"
 
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done

@@ -75,16 +75,36 @@ function readJsonl(file) {
   return out;
 }
 
+// A change stream (lane A1, loki-ts/src/engine10/types.ts CHANGE GRAPH): an
+// envelope-shaped log whose run id starts with "change-", holding no
+// run.started; the Control Plane folds its events into data.change_id.
+const CHANGE_STREAM_RUN = 'change-policy';
+const CHANGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * The Change a decision made outside a run belongs to: LOKI_CHANGE_ID when the
+ * caller set a valid one, else policy:<action>:<subject> (the PR head or the
+ * deployed commit), else policy:<action>:<first 16 of the decision id>.
+ */
+function changeIdFor(action, subject, decisionId) {
+  const env = process.env.LOKI_CHANGE_ID || '';
+  if (CHANGE_ID_RE.test(env)) return env;
+  const tail = typeof subject === 'string' && subject ? subject.replace(/[^A-Za-z0-9._:-]+/g, '-') : String(decisionId || '').slice(0, 16);
+  return ('policy:' + String(action || 'none').replace(/[^A-Za-z0-9._:-]+/g, '-') + ':' + tail).slice(0, 128);
+}
+
 /**
  * Append one event envelope ({v, seq, ts, run, type, stage, data}, the run log
- * shape) to the repo policy log in a single write. run is "policy".
+ * shape) to the repo policy change stream in a single write. Every line carries
+ * data.change_id, which a change stream requires.
  */
 function appendPolicyEvent(projectDir, type, data) {
+  if (!data || typeof data.change_id !== 'string' || !CHANGE_ID_RE.test(data.change_id)) throw new Error(type + ': change_id is required in a change stream');
   const file = policyLogPath(projectDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   let seq = 0;
   readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= seq) seq = e.seq + 1; });
-  const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: 'policy', type: type, stage: null, data: data };
+  const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: CHANGE_STREAM_RUN, type: type, stage: null, data: data };
   fs.appendFileSync(file, JSON.stringify(env) + '\n');
   return env;
 }
@@ -771,8 +791,10 @@ class PolicyEngine {
   // -----------------------------------------------------------------
 
   /**
-   * evaluate() plus the decision record callers emit as policy.decided:
-   *   { id, action, scope, rule, result, inputs, revision, named, approval? }
+   * evaluate() plus the decision record callers emit as policy.decided, in
+   * the lane A1 shape (PolicyDecidedData) plus extra keys:
+   *   { id, action, scope?, rule, decision, reason, inputs, policy_revision, named, approval? }
+   * scope (the matched rule's scope keys) is absent when no scoped rule decided.
    * record is null when no policy file is loaded (nothing to record).
    * A require_approval decision with a recorded approval for its id (same
    * policy revision, a non-empty context.subject) becomes allow; the result
@@ -789,22 +811,20 @@ class PolicyEngine {
     inputs.scope = ev.meta.inputScope;
     const action = typeof ctx.action === 'string' ? ctx.action : null;
     const id = sha256(canonicalJson([action, ev.meta.rule, inputs, this._revision]));
-    const record = {
-      id: id,
-      action: action,
-      scope: ev.meta.scope,
-      rule: ev.meta.rule,
-      result: RESULT_OF[ev.result.decision] || 'deny',
-      inputs: inputs,
-      revision: this._revision,
-      named: ev.meta.named,
-    };
+    const record = { id: id, action: action };
+    if (ev.meta.scope) record.scope = ev.meta.scope;
+    record.rule = ev.meta.rule;
+    record.decision = RESULT_OF[ev.result.decision] || 'deny';
+    record.reason = ev.result.reason;
+    record.inputs = inputs;
+    record.policy_revision = this._revision;
+    record.named = ev.meta.named;
     let result = ev.result;
-    if (record.result === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
+    if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
       const a = this.findApproval(id);
       if (a) {
-        record.result = 'allow';
-        record.approval = { by: a.by, at: a.at };
+        record.decision = 'allow';
+        record.approval = { id: id, by: a.by, at: a.at };
         result = {
           allowed: true,
           decision: Decision.ALLOW,
@@ -812,6 +832,7 @@ class PolicyEngine {
           requiresApproval: false,
           violations: [],
         };
+        record.reason = result.reason;
       }
     }
     return { result: result, record: record };
@@ -821,7 +842,7 @@ class PolicyEngine {
   findApproval(decisionId) {
     const rev = this._revision;
     const hits = readJsonl(approvalsPath(this._projectDir)).filter(function (a) {
-      return a.decision_id === decisionId && a.revision === rev && typeof a.by === 'string' && typeof a.at === 'string';
+      return a.decision_id === decisionId && a.policy_revision === rev && typeof a.by === 'string' && typeof a.at === 'string';
     });
     return hits.length ? hits[0] : null;
   }
@@ -849,31 +870,37 @@ class PolicyEngine {
       });
     });
     if (!found) return { ok: false, error: 'no recorded policy decision has id ' + decisionId };
-    if (found.result !== 'require_approval') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' is ' + found.result + '; only a require_approval decision can be approved' };
-    if (found.revision !== this._revision) return { ok: false, error: 'the policies file changed since decision ' + decisionId.slice(0, 12) + ' was made; run the command again for a new decision' };
+    if (found.decision !== 'require_approval') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' is ' + found.decision + '; only a require_approval decision can be approved' };
+    if (found.policy_revision !== this._revision) return { ok: false, error: 'the policies file changed since decision ' + decisionId.slice(0, 12) + ' was made; run the command again for a new decision' };
     const prior = this.findApproval(decisionId);
     if (prior) return { ok: true, approval: prior, existing: true };
     const approval = {
       v: 1,
       decision_id: decisionId,
       action: typeof found.action === 'string' ? found.action : null,
-      revision: this._revision,
+      policy_revision: this._revision,
       by: who,
       at: new Date().toISOString(),
       note: typeof note === 'string' && note ? note.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 500) : null,
     };
     fs.mkdirSync(path.dirname(approvalsPath(dir)), { recursive: true });
     fs.appendFileSync(approvalsPath(dir), JSON.stringify(approval) + '\n');
-    appendPolicyEvent(dir, 'approval.recorded', {
-      decision_id: approval.decision_id, action: approval.action, by: approval.by, at: approval.at, note: approval.note, revision: approval.revision,
-    });
+    const subject = found.inputs && typeof found.inputs.subject === 'string' ? found.inputs.subject : '';
+    const data = {
+      action: approval.action || 'unknown', decision: 'approved', approver: approval.by, via: 'cli',
+      decision_id: approval.decision_id, at: approval.at, policy_revision: approval.policy_revision,
+      change_id: typeof found.change_id === 'string' && CHANGE_ID_RE.test(found.change_id) ? found.change_id : changeIdFor(approval.action, subject, decisionId),
+    };
+    if (approval.note) data.reason = approval.note;
+    appendPolicyEvent(dir, 'approval.recorded', data);
     return { ok: true, approval: approval, existing: false };
   }
 
-  /** Append a policy.decided event for a record to the repo policy log (decisions made outside a run). */
+  /** Append a policy.decided event for a record to the repo policy change stream (decisions made outside a run). */
   recordDecision(record) {
     if (!record) return null;
-    return appendPolicyEvent(this._projectDir, 'policy.decided', record);
+    const subject = record.inputs && typeof record.inputs.subject === 'string' ? record.inputs.subject : '';
+    return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeIdFor(record.action, subject, record.id) }));
   }
 
   /** sha256 of the loaded policy file bytes, or null when none is loaded. */

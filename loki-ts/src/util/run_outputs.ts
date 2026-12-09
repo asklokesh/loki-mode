@@ -12,7 +12,7 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { conflictReasonOf, fold, partialCost, readEvents, type Folded } from "../engine10/events.ts";
+import { conflictReasonOf, fold, partialCost, readEvents, recordChangeEvent, type Folded } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { renderProofCard } from "./receipt_surface.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
@@ -468,7 +468,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   if (headProblem) { out(`resume: refused: ${headProblem}\n`); return 5; }
   const log = new SupervisorLog(join(repoDir, eventsRelPath(it.runId)), it.runId);
   log.append("run.resumed", null, { phase: "publish", receipt_reused: true, receipt_sha256: sealedData["receipt_sha256"] ?? null });
-  if (gate.policy) log.append("policy.decided", "pr", gate.policy); // a deny returned above, before the log is reopened, so it is not recorded here
+  if (gate.policy) recordChangeEvent(log, "policy.decided", gate.policy as never, "pr"); // never throws; a deny returned above, before the log is reopened, so it is not recorded here
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), "publish phase resumed after an interruption", ...("note" in gate && gate.note ? [gate.note] : [])];
   const runPr = deps.runPr ?? (async (c, s) => (await import("../engine10/stages/pr.ts")).runPr(c as never, s));
   const allEvents = readEvents(log.path), events = allEvents.slice(0, facts.trusted); // outputs() sees only events up to the signed checkpoint; anything after it is unauthenticated
@@ -686,16 +686,16 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
   return (x = {}) => { const r = chain.then(() => once(x), () => once(x)); chain = r.catch(() => null); return r.catch(() => null); };
 }
 /** src/policies/engine.js decide(): the record a caller emits as policy.decided (rule and scope null when nothing named the action decided). */
-export type PolicyDecision = { id: string; action: string | null; scope: Record<string, unknown> | null; rule: string | null; result: "allow" | "require_approval" | "deny"; inputs: Record<string, unknown>; revision: string | null; named: boolean; approval?: { by: string; at: string } };
+export type PolicyDecision = { id: string; action: string | null; scope?: Record<string, unknown>; rule: string | null; decision: "allow" | "require_approval" | "deny"; reason?: string; inputs: Record<string, unknown>; policy_revision: string | null; named: boolean; approval?: { id: string; by: string; at: string } }; // lane A1 PolicyDecidedData plus id, rule, named, approval
 export type PolicyGate = { decision: "allow" | "deny" | "approval"; reason: string; record?: PolicyDecision };
 /** check.js stdout `record`, kept only when it has the decision shape (an older or broken check.js gives none). */
 function decisionRecord(x: unknown): PolicyDecision | undefined {
   const r = x as Partial<PolicyDecision> | null;
-  return r && typeof r === "object" && typeof r.id === "string" && /^[0-9a-f]{64}$/.test(r.id) && (r.result === "allow" || r.result === "deny" || r.result === "require_approval") ? r as PolicyDecision : undefined;
+  return r && typeof r === "object" && typeof r.id === "string" && /^[0-9a-f]{64}$/.test(r.id) && typeof r.action === "string" && r.action !== "" && (r.decision === "allow" || r.decision === "deny" || r.decision === "require_approval") ? r as PolicyDecision : undefined;
 }
 /** Autonomy/policy gate before an engine10 action (pr). No policy file: allow, byte-identical to before. File present and node or check.js missing: deny (fail-closed, mirrors run.sh check_policy). Exit 0 allow, 2 approval, anything else deny.
  *  `subject` (the run id for pr) binds a recorded approval to this one decision; `record` is the decision record when a policy file was evaluated. */
-export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = resolve(import.meta.dir, "../../../src/policies/check.js"), timeoutMs: number = 30000, subject?: string): PolicyGate {
+export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = join(REPO_ROOT, "src/policies/check.js"), timeoutMs: number = 30000, subject?: string): PolicyGate { // REPO_ROOT, not import.meta.dir: from the bundle (loki-ts/dist) "../../../src" left the repo and every run with a policies file read check.js as missing
   if (policyFile(repoDir, env) === null) return { decision: "allow", reason: "no policy file" };
   if (env.LOKI_POLICY_REQUIRE_NODE === "0" && spawnSync("node", ["--version"], { env: { PATH: env.PATH }, encoding: "utf8" }).status !== 0) return { decision: "allow", reason: "policy NOT evaluated: node unavailable, enforcement skipped (LOKI_POLICY_REQUIRE_NODE=0)" };
   if (!existsSync(checkJs)) return { decision: "deny", reason: "policy file present but check.js is missing (fail-closed)" };

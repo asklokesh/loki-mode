@@ -8,10 +8,11 @@
 //   node check.js <enforcement_point> [context_json]
 //     stdout: {allowed, decision, reason, requiresApproval, violations} and, when
 //     a policy file is loaded, a `record` key (the decision record: id, action,
-//     scope, rule, result, inputs, revision, named, approval?). Exit 0 allow,
+//     scope?, rule, decision, reason, inputs, policy_revision, named, approval?). Exit 0 allow,
 //     2 require approval, 1 deny. No policy file: the output has no record key.
 //     LOKI_POLICY_RECORD=1 also appends a policy.decided event to
-//     .loki/policy/events.jsonl when the policy names the action.
+//     .loki/policy/events.jsonl (a change stream, run change-policy, change_id from
+//     LOKI_CHANGE_ID or the action and subject) when the policy names the action.
 //
 //   node check.js --approve <decision-id> [--by <name>] [--note <text>]
 //     records an approval for one require_approval decision (who defaults to
