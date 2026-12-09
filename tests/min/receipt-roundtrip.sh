@@ -486,6 +486,7 @@ if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, un
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
 r.receipt_sha256 = v.computeReceiptHash(r);
 const s = sg.signReceipt(rid, r.receipt_sha256); r.verification = { jwt: s.jwt, kid: s.kid };
+if (!s.jwt) { console.error(`C1 FIXTURE: receipt not signed: ${sg.signingKeyProblem() ?? "no key"} (key file ${process.env.LOKI_RECEIPT_SIGNING_KEY_FILE})`); process.exit(3); }
 writeFileSync(`${dir}/receipt.json`, JSON.stringify(r, null, 2) + "\n");
 writeFileSync(`${dir}/events.jsonl`, lines.join("\n") + "\n");
 TS
@@ -519,10 +520,11 @@ if (edit === "addrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PO.4.2",
 const k = createPrivateKey(readFileSync(keyf));
 writeFileSync(outp, JSON.stringify(d.signStatement(st, k, sg.kidOf(createPublicKey(k)))) + "\n");
 TS
-(cd "$ROOT/loki-ts" && bun "$C1/keys.ts" "$C1")
+(cd "$ROOT/loki-ts" && bun "$C1/keys.ts" "$C1") || bad "C1 fixture: keys.ts exited $?"
+[ -s "$C1/k.pem" ] && [ -s "$C1/k2.pem" ] || bad "C1 fixture: the test keys were not written"
 c1mk() { # c1mk <name> [VAR=val...] -> a signed run at $C1/<name>/.loki/runs/c1-run
     local n="$1"; shift
-    (cd "$ROOT/loki-ts" && env LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" "$@" bun "$C1/mk.ts" "$C1/$n")
+    (cd "$ROOT/loki-ts" && env LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" "$@" bun "$C1/mk.ts" "$C1/$n") || bad "C1 fixture: mk.ts $n exited $? (see the C1 FIXTURE line above)"
 }
 c1hook() { # c1hook <name> [VAR=val...] -> the hook's own line; stderr in $C1/<name>.err
     local n="$1"; shift
