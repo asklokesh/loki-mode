@@ -280,10 +280,9 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
     evidence: [...present].sort(),
     controls: {
       statement: mapping.statement,
-      ...(mapping.crossReferenceNote ? { crossReferenceNote: mapping.crossReferenceNote } : {}),
       mapping: { name: MAPPING_SHIPPED_AS, schema: mapping.schema, digest: { sha256: loaded.sha256 }, annotations: { digestOf: MAPPING_DIGEST_OF } },
       frameworks: mapping.frameworks.map((f) => ({ id: f.id, name: f.name, source: f.source, status: f.status, ...(f.reason ? { reason: f.reason } : {}) })),
-      rows,
+      rows: rows.map((x) => ({ id: x.id, framework: x.framework, control: x.control, controlText: x.controlText, evidence: x.evidence, supports: x.supports, doesNotShow: x.doesNotShow })), // NIST's own cross-references stay in the mapping file only
     },
     generator: { name: "loki-mode", version: idOf(version) },
   };

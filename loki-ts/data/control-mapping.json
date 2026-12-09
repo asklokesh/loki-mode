@@ -115,8 +115,8 @@
     },
     {
       "control": "approvals",
-      "reason": "no SSDF task read here is an approval control; the SOC 2 change control criterion would be, and its official text was not read"
+      "reason": "no SSDF task read here is an approval control"
     }
   ],
-  "crossReferenceNote": "nistCrossReference on a row is NIST's own cross-reference from the References column of SP 800-218 Table 1, copied as printed (only entries checked against the PDF text of that task). It is not Loki's mapping, and it is not verified by Loki against the cited documents."
+  "crossReferenceNote": "nistCrossReference on a row is a subset of NIST's own references for that task (NIST lists 11 to 19 sources per task in the References column of SP 800-218 Table 1; only the entries checked against the PDF text of that task are kept here), copied as printed and not verified by Loki. It stays in this file: it is not Loki's mapping, it is not copied into any attestation, and loki verify does not print it."
 }

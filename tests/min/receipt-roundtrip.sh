@@ -64,6 +64,7 @@
 #   S7 buildAttestation: name the event log events.jsonl again; C1-15 fails (and verify refuses its own bundles' name check).
 #   S8 proof.ts: drop the --attest help lines; C1-16 fails.
 #   K1 receipt_dsse.ts jwtKid: read the kid through idOf again (first character alphanumeric only); C1-17 says unsigned.
+#   X1 buildAttestation: copy the mapping rows whole again; C1-5 finds nistCrossReference in a signed row.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -617,8 +618,9 @@ r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receip
 rm -rf "${C1:?}/f2"; cp -R "$C1/plain" "$C1/f2"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f2)/attestation.dsse.json" "$C1/k.pem" soc2row)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f2)/attestation.dsse.json")"
 case "$r" in "1 TAMPERED|attestation: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims a row from a 'source not read' framework: TAMPERED rc 1" ;; *) bad "C1-5 source-not-read row claim gave: $r" ;; esac
-r="$(c1pred "$A" '[(r["control"], r["nistCrossReference"][0]) for r in p["controls"]["rows"]] + ["not verified by Loki" in p["controls"]["crossReferenceNote"]]')"
-[ "$r" = "[('PO.3.3', 'SP80053: SA-15'), ('PO.4.2', 'SP80053: SA-15, SA-15(1), SA-15(11)'), ('PW.7.2', 'SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)'), ('PW.8.2', 'SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)'), True]" ] && ok "C1-5 each row carries NIST's own SP 800-218 cross-reference, kept apart from Loki's mapping under a note that Loki has not verified it" || bad "C1-5 cross-references: $r"
+r="$(c1pred "$A" '[any("nistCrossReference" in x for x in p["controls"]["rows"]), "crossReferenceNote" in p["controls"], "SP80053" in json.dumps(p)]')"
+m="$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print([x["nistCrossReference"][0] for x in d["rows"]], "subset of NIST" in d["crossReferenceNote"], [c["reason"] for c in d["consideredNotMapped"] if c["control"] == "approvals"])' "$ROOT/loki-ts/data/control-mapping.json")"
+[ "$r" = "[False, False, False]" ] && [ "$m" = "['SP80053: SA-15', 'SP80053: SA-15, SA-15(1), SA-15(11)', 'SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)', 'SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)'] True ['no SSDF task read here is an approval control']" ] && ok "C1-5 NIST's own cross-references stay in the mapping file, labelled a subset not verified by Loki, and never reach a signed row; the approvals note names no unread source" || bad "C1-5 cross-references: bundle $r, file $m"
 rm -rf "${C1:?}/f1"; cp -R "$C1/plain" "$C1/f1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f1)/attestation.dsse.json" "$C1/k.pem" addrow)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f1)/attestation.dsse.json")"
 case "$r" in "1 TAMPERED|attestation: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
