@@ -425,6 +425,17 @@ await leg("C13 review M3b: add #1 #2 with the second enqueue failing: #1 is only
   eq(ran.sort(), ["acme/api#1", "acme/api#2"], "each ran once");
   a.close();
 });
+await leg("C14 review S1: an issue of another repository is refused by add (exit 2, the line names both) and a file entry of one is left in the file, not moved", async () => {
+  const a = mk({ queue: true }), d = checkout("c14"), c = cli(a, d);
+  eq(await c.run(["add", "acme/web#5"]), 2, "exit 2");
+  ok(c.errs.join("").includes("acme/web#5 belongs to acme/web, not this checkout's repository (acme/api)"), c.errs.join(""));
+  eq(await c.run(["add", "acme/api#6"]), 0, "this checkout's repository is taken");
+  writeFileSync(join(d, ".loki/issue-queue.json"), JSON.stringify({ version: 1, items: [{ ref: "acme/web#9", added_at: "2026-12-09T00:00:00.000Z" }] }));
+  await c.run(["list"]);
+  eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["acme/web#9"], "left in the file");
+  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { ref: string }[]).map((i) => i.ref), ["acme/api#6"], "nothing of acme/web in the store");
+  a.close();
+});
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
   mkdirSync(join(d, ".loki"), { recursive: true });

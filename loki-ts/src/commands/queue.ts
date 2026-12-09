@@ -577,6 +577,14 @@ async function checkoutRepo(cwd: string, env: NodeJS.ProcessEnv): Promise<string
   } catch { return null; }
 }
 
+/** review S1: the repository an owner/repo#N ref names when it is not this checkout's (compared without case and a .git suffix), else null. */
+function foreignRepo(ref: string, repo: string | null): string | null {
+  const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#\d+$/.exec(ref);
+  if (!m) return null;
+  const named = m[1]!.toLowerCase().replace(/\.git$/, "");
+  return named === repo ? null : named;
+}
+
 /** A normalized ref qualified with the checkout's repository (#12 in acme/api is acme/api#12), and the repository it belongs to. */
 function qualify(ref: string, repo: string | null): { ref: string; repo: string | null } {
   const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/.exec(ref);
@@ -598,8 +606,9 @@ async function enqueueRef(cp: Cp, q: { ref: string; repo: string | null }, added
 async function moveFileItems(cp: Cp, d: QueueDeps, repo: string | null): Promise<void> {
   const items = readQueue(d.lokiDir);
   if (items.length === 0) return;
-  let left = [...items], moved = 0;
+  let left = [...items], moved = 0, foreign = 0;
   for (const it of items) {
+    if (foreignRepo(it.ref, repo)) { foreign++; continue; } // review S1: never moved where no worker of this checkout would see it
     try {
       const r = await enqueueRef(cp, qualify(it.ref, repo), it.added_at);
       if (r.status !== 200 && r.status !== 201) continue;
@@ -611,6 +620,7 @@ async function moveFileItems(cp: Cp, d: QueueDeps, repo: string | null): Promise
     writeQueue(d.lokiDir, left);
     d.err(`loki queue: moved ${moved} item${moved === 1 ? "" : "s"} from ${queuePath(d.lokiDir)} into the Control Plane work queue${left.length ? ` (${left.length} left in the file)` : ""}\n`);
   }
+  if (foreign > 0) d.err(`loki queue: ${foreign} item${foreign === 1 ? "" : "s"} in ${queuePath(d.lokiDir)} belong to another repository than this checkout's (${repo ?? "none"}); left in the file\n`);
 }
 
 /** Every open item of this repository, oldest first. One page is 200; the store holds at most LOKI_QUEUE_MAX_OPEN open items. */
@@ -633,6 +643,8 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
   for (const r of refs) {
     const n = normalizeRef(r);
     if (!n) { d.err(`loki queue add: not an issue reference: ${r}\n`); return 2; }
+    const other = foreignRepo(n, repo);
+    if (other) { d.err(`loki queue add: ${n} belongs to ${other}, not this checkout's repository (${repo ?? "none: no GitHub origin"}); a worker here would never run it. Add it from a checkout of ${other}.\n`); return 2; }
     qs.push({ ...qualify(n, repo), raw: n, at: d.now().toISOString() });
   }
   let added = 0;
