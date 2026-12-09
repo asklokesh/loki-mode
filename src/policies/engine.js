@@ -147,30 +147,36 @@ function readUsedSignatures() {
 }
 
 /**
- * The checkout whose .loki holds the policy for `dir` (review A2 item 3): the main worktree. Loki writes
- * .loki/.gitignore with `*`, so the policies file is untracked and absent in a linked worktree; reading there
- * found no policy and allowed everything. The main worktree is the directory above the common git dir
- * (`git rev-parse --path-format=absolute --git-common-dir`, git 2.31+; older git: --git-dir plus its commondir
- * file, resolved here). A subdirectory resolves to its checkout's top. Not in git, a bare common dir or a
- * submodule: the worktree top, else dir itself (as before).
+ * The directory whose .loki holds the policy for `dir` (review A2 item 3). Loki writes .loki/.gitignore with `*`, so
+ * the policies file is untracked and absent in a linked worktree; reading there found no policy and allowed
+ * everything. Only a linked worktree is redirected: its git dir differs from the common git dir, and `dir` maps to
+ * the same relative path in the main worktree (the directory above the common git dir). Anything else (the main
+ * worktree, a subproject directory, not in git, a bare common dir) returns `dir` unchanged, as before.
+ * `git rev-parse --path-format=absolute` needs git 2.31; an older git echoes the flag, and --git-dir with its
+ * commondir file is resolved by hand.
  */
 function policyRoot(dir) {
   const d = path.resolve(dir || process.cwd());
   const git = function (args) {
     try { const r = childProcess.spawnSync('git', ['-C', d].concat(args), { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, '') : null; } catch (_) { return null; }
   };
-  let common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (!common || common.indexOf('\n') !== -1 || !path.isAbsolute(common)) { // an older git echoes the unknown flag on a line of its own
+  const one = function (x) { return x && x.indexOf('\n') === -1 && path.isAbsolute(x) ? x : null; };
+  let gdir = one(git(['rev-parse', '--path-format=absolute', '--git-dir']));
+  let common = gdir ? one(git(['rev-parse', '--path-format=absolute', '--git-common-dir'])) : null;
+  if (!gdir || !common) {
     const gd = git(['rev-parse', '--git-dir']);
     if (!gd || gd.indexOf('\n') !== -1) return d;
-    const gdir = path.resolve(d, gd);
+    gdir = path.resolve(d, gd);
     let rel = null;
     try { rel = fs.readFileSync(path.join(gdir, 'commondir'), 'utf8').trim(); } catch (_) { rel = null; }
     common = rel ? path.resolve(gdir, rel) : gdir;
   }
-  if (path.basename(common) === '.git') return path.dirname(common);
-  const top = git(['rev-parse', '--show-toplevel']);
-  return top && top.indexOf('\n') === -1 && path.isAbsolute(top) ? top : d;
+  const real = function (x) { try { return fs.realpathSync(x); } catch (_) { return path.resolve(x); } };
+  if (real(gdir) === real(common) || path.basename(common) !== '.git') return d; // not a linked worktree
+  const top = one(git(['rev-parse', '--show-toplevel']));
+  if (!top) return d;
+  const rel = path.relative(real(top), real(d));
+  return path.join(path.dirname(common), rel.startsWith('..') ? '' : rel);
 }
 
 /** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
@@ -526,6 +532,7 @@ function readPolicyFile(file) {
   let parsed;
   if (file.endsWith('.json')) { parsed = JSON.parse(content); jsonDuplicateKey(content); } else {
     try { parsed = parseSimpleYaml(content); } catch (e) { throw new Error(file + ': ' + e.message); }
+    if (!parsed || !Object.keys(parsed).length) throw new Error(file + ': the file holds no policy (empty or only comments); a torn write is refused, not read as allow');
   }
   normalizePolicies(parsed);
   return { parsed: parsed, revision: sha256(bytes) };
@@ -542,8 +549,9 @@ function jsonDuplicateKey(text) {
       for (; j < text.length && text[j] !== '"'; j++) { if (text[j] === '\\') { str += text[j] + text[j + 1]; j++; } else str += text[j]; }
       const top = stack[stack.length - 1];
       if (top && top.obj && expectKey) {
-        if (top.keys.has(str)) throw new Error('duplicate key "' + JSON.parse('"' + str + '"') + '" in one JSON object (a duplicate key is refused, not silently replaced)');
-        top.keys.add(str); expectKey = false;
+        const key = JSON.parse('"' + str + '"'); // decoded, so "m\u0065rge" is merge
+        if (top.keys.has(key)) throw new Error('duplicate key "' + key + '" in one JSON object (a duplicate key is refused, not silently replaced)');
+        top.keys.add(key); expectKey = false;
       }
       i = j + 1; continue;
     }
@@ -600,7 +608,18 @@ function structuralErrors(parsed) {
   Object.keys(p).forEach(function (k) { if (TOP_LEVEL_KEYS.indexOf(k) === -1) errors.push('unknown top-level key "' + k + '" (' + allowed + ')'); });
   if (p.rules !== undefined) {
     if (!Array.isArray(p.rules)) errors.push('rules must be a list');
-    else p.rules.forEach(function (r, i) { const v = validateRule(r); if (!v.valid) errors.push('rules[' + i + ']: ' + v.errors.join(', ')); });
+    else {
+      const seen = {};
+      p.rules.forEach(function (r, i) {
+        const v = validateRule(r); if (!v.valid) errors.push('rules[' + i + ']: ' + v.errors.join(', '));
+        const n = r && typeof r.name === 'string' ? r.name.trim() : '';
+        if (!n) return;
+        // review A2 item 4: each rule is a requirement answered by its own id, keyed by name; global:, actions. and autonomy name the engine's own
+        if (/^(global:|actions\.|autonomy$|policy-file$)/i.test(n)) errors.push('rules[' + i + ']: the name "' + n + '" is reserved (global:, actions., autonomy, policy-file)');
+        if (seen[n.toLowerCase()] !== undefined) errors.push('rules[' + i + ']: the name "' + n + '" is used by rules[' + seen[n.toLowerCase()] + '] too (rule names must be unique)');
+        else seen[n.toLowerCase()] = i;
+      });
+    }
   }
   if (p.actions !== undefined) {
     if (!p.actions || typeof p.actions !== 'object' || Array.isArray(p.actions)) errors.push('actions must be a map of action to allow, deny or require_approval');
@@ -668,6 +687,17 @@ class PolicyEngine {
     // global file's deny and require_approval rules and actions still apply
     // (the strictest wins), so a repository cannot drop an organisation deny.
     const projectPath = fs.existsSync(jsonPath) ? jsonPath : fs.existsSync(yamlPath) ? yamlPath : null;
+    if (this._workDir !== this._projectDir) {
+      // review A2 item 3: a policies file inside a linked worktree is not the policy; refuse it rather than skip it silently
+      const own = ['policies.json', 'policies.yaml'].map(function (f) { return path.join(this._workDir, '.loki', f); }, this).filter(function (f) { return fs.existsSync(f); })[0];
+      if (own) {
+        this._policyPath = own;
+        this._validationErrors = ['Failed to load policy file: ' + own + ' is in a linked git worktree; the main checkout ' + this._projectDir + ' holds the policy for every worktree. Move the rules to ' + path.join(this._projectDir, '.loki') + ' and delete this file'];
+        this._policies = null;
+        this._loaded = true;
+        return;
+      }
+    }
     const globalPath = fs.existsSync(globalJson) ? globalJson : fs.existsSync(globalYaml) ? globalYaml : null;
     if (projectPath && globalPath && path.resolve(globalPath) !== path.resolve(projectPath)) this._globalPath = globalPath;
     if (projectPath) {
@@ -1020,7 +1050,7 @@ class PolicyEngine {
     meta.inputScope = this._resolveScope(policies, context, rules);
 
     const gate = this._evaluateAutonomy(policies, action);
-    const ruled = this._evaluateRules(rules, context, meta.inputScope);
+    const ruled = this._evaluateRules(rules, context, meta.inputScope, this._globalPolicies ? this._resolveScope(policies, context, rules, true) : meta.inputScope);
     const rank = function (r) { return r ? RANK[RESULT_OF[r.decision]] : -1; };
     // review A2 item 4: every matching require_approval rule and the action gate is a requirement of its own, each answered by its own source
     const reqs = [];
@@ -1065,12 +1095,11 @@ class PolicyEngine {
    * scope block) does not stop a deny or require_approval rule: it applies, and
    * the reason says which key was unresolved. It does stop an allow rule.
    */
-  _evaluateRules(rules, context, scope) {
+  _evaluateRules(rules, context, projectScope, globalScope) {
     let best = null;
     const matches = [];
-    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : {};
-    const gScope = g.scope && typeof g.scope === 'object' && !Array.isArray(g.scope) ? g.scope : {};
     rules.forEach(function (r, i) {
+      const scope = r && r._inherited && globalScope ? globalScope : projectScope; // an inherited global rule: context, global scope block, origin
       if (!r || typeof r !== 'object' || r.action !== context.action) return;
       let spec = 0;
       const unresolved = [];
@@ -1083,10 +1112,7 @@ class PolicyEngine {
           unresolved.push(key); spec++; continue;
         }
         const pats = Array.isArray(r[key]) ? r[key] : [r[key]];
-        // a project file's scope block cannot move an inherited global rule out of scope: the global file's own value still counts
-        const vals = [scope[key]];
-        if (restrictive && r._inherited && typeof gScope[key] === 'string' && gScope[key].trim()) vals.push(gScope[key]);
-        if (!pats.some(function (p) { return vals.some(function (v) { return scopeValueMatches(p, v); }); })) return;
+        if (!pats.some(function (p) { return scopeValueMatches(p, scope[key]); })) return;
         spec++;
       }
       if (r.max_usd !== undefined || r.max_tokens !== undefined) {
@@ -1133,10 +1159,11 @@ class PolicyEngine {
    * first, then the policy file's own `scope` block; repo falls back to the
    * git origin (read only when a rule for this action names repo).
    */
-  _resolveScope(policies, context, rules) {
+  _resolveScope(policies, context, rules, globalOnly) {
     const asMap = function (x) { return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; };
     const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : {};
-    const fileScope = Object.assign({}, asMap(g.scope), asMap(policies.scope));
+    // globalOnly (review A2 item 4): the scope an inherited global rule is matched against, which a project scope block cannot change
+    const fileScope = globalOnly ? asMap(g.scope) : Object.assign({}, asMap(g.scope), asMap(policies.scope));
     const ctxScope = asMap(context.scope);
     const s = {};
     SCOPE_KEYS.forEach(function (k) {

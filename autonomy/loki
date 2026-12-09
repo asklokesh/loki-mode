@@ -9367,36 +9367,43 @@ _deploy_probe_live_binding() {
     return 2
 }
 
-# _policy_root <dir>: the checkout whose .loki holds the policy for <dir>: the main worktree (as engine.js
-# policyRoot). Loki's .loki/.gitignore holds `*`, so a linked worktree has no policies file of its own and reading
-# there allowed everything (review A2 item 3). The directory above the common git dir; git older than 2.31 (no
-# --path-format) resolves --git-dir and its commondir file by hand. Not in git or a bare common dir: the worktree
-# top, else <dir>.
+# _policy_root <dir>: the directory whose .loki holds the policy for <dir>, as engine.js policyRoot reads it. Only a
+# linked worktree is redirected (review A2 item 3: Loki's .loki/.gitignore holds `*`, so a linked worktree has no
+# policies file of its own and reading there allowed everything): <dir> maps to the same relative path in the main
+# worktree, the directory above the common git dir. Anything else prints <dir> unchanged. git older than 2.31 (no
+# --path-format) resolves --git-dir and its commondir file by hand.
 _policy_root() {
-    local d="${1:-$PWD}" common="" gd="" rel="" top=""
+    local d="${1:-$PWD}" gd="" common="" rel="" top="" sub=""
+    d="$(cd "$d" 2>/dev/null && pwd -P)" || { printf '%s' "${1:-$PWD}"; return 0; }
+    gd="$(git -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || gd=""
     common="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
-    case "$common" in /*) case "$common" in *$'\n'*) common="" ;; esac ;; *) common="" ;; esac
-    if [ -z "$common" ]; then
+    case "$gd$common" in *$'\n'*) gd=""; common="" ;; esac
+    case "$gd" in /*) ;; *) gd="" ;; esac
+    case "$common" in /*) ;; *) common="" ;; esac
+    if [ -z "$gd" ] || [ -z "$common" ]; then
         gd="$(git -C "$d" rev-parse --git-dir 2>/dev/null)" || gd=""
-        case "$gd" in ''|*$'\n'*) gd="" ;; /*) ;; *) gd="$(cd "$d" && cd "$gd" 2>/dev/null && pwd -P)" || gd="" ;; esac
-        if [ -n "$gd" ]; then
-            rel=""; [ -f "$gd/commondir" ] && IFS= read -r rel < "$gd/commondir"
-            case "$rel" in '') common="$gd" ;; /*) common="$rel" ;; *) common="$(cd "$gd" && cd "$rel" 2>/dev/null && pwd -P)" || common="" ;; esac
-        fi
+        case "$gd" in ''|*$'\n'*) printf '%s' "$d"; return 0 ;; /*) ;; *) gd="$d/$gd" ;; esac
+        gd="$(cd "$gd" 2>/dev/null && pwd -P)" || { printf '%s' "$d"; return 0; }
+        rel=""; [ -f "$gd/commondir" ] && IFS= read -r rel < "$gd/commondir"
+        case "$rel" in '') common="$gd" ;; /*) common="$rel" ;; *) common="$gd/$rel" ;; esac
     fi
-    case "$common" in
-        */.git) top="${common%/.git}" ;;
-        *) top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" || top="" ;;
-    esac
-    [ -n "$top" ] && [ -d "$top" ] || top="$(cd "$d" 2>/dev/null && pwd)" || top="$d"
-    printf '%s' "$top"
+    gd="$(cd "$gd" 2>/dev/null && pwd -P)" || gd=""
+    common="$(cd "$common" 2>/dev/null && pwd -P)" || common=""
+    case "$common" in */.git) ;; *) printf '%s' "$d"; return 0 ;; esac
+    [ -n "$gd" ] && [ "$gd" != "$common" ] || { printf '%s' "$d"; return 0; }
+    top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" || top=""
+    top="$(cd "$top" 2>/dev/null && pwd -P)" || { printf '%s' "$d"; return 0; }
+    case "$d" in "$top") sub="" ;; "$top"/*) sub="/${d#"$top"/}" ;; *) sub="" ;; esac
+    printf '%s' "${common%/.git}$sub"
 }
 
 # _policy_files_present <dir>: 0 when a policies file exists where src/policies/engine.js
 # looks (<dir>/.loki first, then LOKI_DATA_DIR or ~/.loki; json before yaml).
 _policy_files_present() {
-    local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}"
+    local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}" root=""
+    root="$(_policy_root "$dir")" # a linked worktree: the main checkout's file (review A2 item 3); the engine refuses one in the worktree itself
     [ -f "$dir/.loki/policies.json" ] || [ -f "$dir/.loki/policies.yaml" ] \
+        || [ -f "$root/.loki/policies.json" ] || [ -f "$root/.loki/policies.yaml" ] \
         || [ -f "$gdir/policies.json" ] || [ -f "$gdir/policies.yaml" ]
 }
 
@@ -9449,7 +9456,8 @@ _policy_ctx() {
 _deploy_policy_refusal() {
     local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}" pdir=""
     pdir="$(_policy_root "$dir")" # the main checkout's policy governs a linked worktree (review A2 item 3)
-    if [ ! -f "$pdir/.loki/policies.json" ] && [ ! -f "$pdir/.loki/policies.yaml" ] \
+    if [ ! -f "$dir/.loki/policies.json" ] && [ ! -f "$dir/.loki/policies.yaml" ] \
+       && [ ! -f "$pdir/.loki/policies.json" ] && [ ! -f "$pdir/.loki/policies.yaml" ] \
        && [ ! -f "$gdir/policies.json" ] && [ ! -f "$gdir/policies.yaml" ]; then
         printf '%s' ""
         return 0
@@ -27417,7 +27425,8 @@ _merge_pr_gated() {
         return 1
     fi
     local pol_why="" pol_top=""
-    pol_top="$(_policy_root "$PWD")" # review M5 and A2 item 3: the main checkout's policy, from any subdirectory or linked worktree
+    pol_top="$(git rev-parse --show-toplevel 2>/dev/null)" || pol_top="" # review M5: the repository top, whatever directory merge runs from
+    [ -n "$pol_top" ] || pol_top="$(pwd)" # a linked worktree's top: _policy_files_present and the engine resolve the main checkout (A2 item 3)
     pol_why="$(_merge_policy_refusal "$pr" "$head" "$pol_top")" || {
         echo "$pr: not merged, gate: policy ($pol_why); PR left open" >&2
         _pr_record_merge "$pr" "blocked:policy" "policy" "passing"
@@ -27542,7 +27551,8 @@ cmd_merge() {
 cmd_policy() {
     local sub="${1:-help}" checkjs="" out="" rc=0 ctx="" a="" subject="" who="" top=""
     shift 2>/dev/null || true
-    top="$(_policy_root "$PWD")" # review M5 and A2 item 3: one lookup in the main checkout, from any subdirectory or linked worktree
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="" # review M5: one lookup at the repository top, from any subdirectory
+    [ -n "$top" ] || top="$(pwd)" # a linked worktree's top: the engine reads the main checkout (A2 item 3); the listings below read it too
     case "$sub" in
         check)
             a="${1:-}"; shift 2>/dev/null || true
@@ -27591,10 +27601,10 @@ cmd_policy() {
                 node "$checkjs" --approve "$@"
             ;;
         approvals)
-            if [ -s "$top/.loki/policy/approvals.jsonl" ]; then cat "$top/.loki/policy/approvals.jsonl"; else echo "No approvals recorded"; fi
+            if [ -s "$(_policy_root "$top")/.loki/policy/approvals.jsonl" ]; then cat "$(_policy_root "$top")/.loki/policy/approvals.jsonl"; else echo "No approvals recorded"; fi
             ;;
         decisions)
-            if [ -s "$top/.loki/policy/events.jsonl" ]; then cat "$top/.loki/policy/events.jsonl"; else echo "No policy decisions recorded outside a run"; fi
+            if [ -s "$(_policy_root "$top")/.loki/policy/events.jsonl" ]; then cat "$(_policy_root "$top")/.loki/policy/events.jsonl"; else echo "No policy decisions recorded outside a run"; fi
             ;;
         help|--help|-h|*)
             echo "Usage: loki policy <check|approve|approvals|decisions>"
