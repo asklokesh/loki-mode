@@ -1,0 +1,252 @@
+// The work detail's own data: a run's events (paged, then live), the receipt verify and download calls, and the pure readings the detail tabs draw
+// (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
+// events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
+import { authToken, failIfNotOk, type RunDetail, type RunRow, type TimelineStage } from "../api";
+import { STAGES, duration, stageIndex } from "./model";
+import type { TimelineStageView } from "../components/Timeline";
+
+const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
+const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
+const runPath = (source: string, run: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`;
+
+/** One event as GET .../events and .../stream send it. */
+export interface RunEvent { seq: number; ts: string; type: string; stage: string | null; data: Record<string, unknown> }
+
+/** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "blocked"]);
+export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
+const MAX_KEPT = 2000;
+export const PAGE = 1000, MAX_PAGES = 5;
+
+/** Every kept event of a run, page by page (at most MAX_PAGES pages). last is the highest seq read, the resume point for the stream. */
+export async function getRunEvents(source: string, run: string, signal?: AbortSignal): Promise<{ events: RunEvent[]; last: number; complete: boolean }> {
+  const out: RunEvent[] = [];
+  let after = -1, complete = false;
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const res = await fetch(`${base()}${runPath(source, run)}/events?after=${after}&limit=${PAGE}`, { headers: headers(), signal });
+    await failIfNotOk(res);
+    const j = (await res.json()) as { events?: RunEvent[]; next_after?: number | null; has_more?: boolean };
+    for (const e of j.events ?? []) if (keepEvent(e)) out.push(e);
+    if (typeof j.next_after === "number") after = j.next_after;
+    if (!j.has_more) { complete = true; break; }
+  }
+  return { events: out.slice(-MAX_KEPT), last: after, complete };
+}
+
+/** Follow a run's new events (GET .../stream?after=). Reconnects from the last seq until stop() is called; "event: end" from the server stops it. */
+export function watchRunEvents(source: string, run: string, after: number, onEvents: (e: RunEvent[]) => void, retryMs = 3000): () => void {
+  const ctl = new AbortController();
+  let cursor = after;
+  const wait = (ms: number) => new Promise<void>((res) => { const t = setTimeout(res, ms); ctl.signal.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true }); });
+  void (async () => {
+    while (!ctl.signal.aborted) {
+      try {
+        const res = await fetch(`${base()}${runPath(source, run)}/stream?after=${cursor}`, { headers: headers({ accept: "text/event-stream" }), signal: ctl.signal });
+        if (res.status === 401 || res.status === 403 || res.status === 404) return; // not allowed or no such run: asking again will not change that
+        if (res.ok && res.body) {
+          const reader = res.body.getReader(), dec = new TextDecoder();
+          let buf = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            const frames = buf.split("\n\n");
+            buf = frames.pop() ?? "";
+            const got: RunEvent[] = [];
+            for (const f of frames) {
+              if (/^event: end$/m.test(f)) { ctl.abort(); break; }
+              if (!/^event: event$/m.test(f)) continue;
+              const line = /^data: (.*)$/m.exec(f)?.[1];
+              if (!line) continue;
+              try {
+                const e = JSON.parse(line) as RunEvent;
+                if (typeof e.seq === "number" && e.seq > cursor) { cursor = e.seq; if (keepEvent(e)) got.push(e); }
+              } catch { /* a frame that is not JSON is skipped */ }
+            }
+            if (got.length) onEvents(got);
+          }
+        }
+      } catch { /* dropped or aborted: retry below */ }
+      await wait(retryMs);
+    }
+  })();
+  return () => ctl.abort();
+}
+
+/** Merge new events into a kept list: by seq, no duplicates, capped. */
+export function mergeEvents(have: readonly RunEvent[], add: readonly RunEvent[]): RunEvent[] {
+  const seen = new Set(have.map((e) => e.seq));
+  const out = [...have];
+  for (const e of add) if (!seen.has(e.seq)) { seen.add(e.seq); out.push(e); }
+  out.sort((a, b) => a.seq - b.seq);
+  return out.slice(-MAX_KEPT);
+}
+
+/** POST .../verify (loopback only): the engine's own receipt check. */
+export interface VerifyResult { verdict: string; integrity: string; outcome: string; reasons: string[]; receipt_sha256: string | null; verified_at: string }
+export async function verifyReceipt(source: string, run: string): Promise<VerifyResult> {
+  const res = await fetch(`${base()}${runPath(source, run)}/verify`, { method: "POST", headers: headers({ "content-type": "application/json" }), body: "{}" });
+  await failIfNotOk(res);
+  return (await res.json()) as VerifyResult;
+}
+/** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact PARTIAL receipt reads NOT_VERIFIED there). */
+export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "reasons">): { t: string; bad: boolean } {
+  const outcome = v.outcome && v.outcome !== "UNREADABLE" ? ` It records the run as ${v.outcome.replace(/_/g, " ")}.` : "";
+  if (v.integrity === "VERIFIED") return { t: `The signature checks out: the receipt is exactly what Loki signed.${outcome}`, bad: false };
+  if (v.integrity === "UNSIGNED") return { t: `The receipt is intact, but it was not signed, so its origin cannot be proven.${outcome}`, bad: false };
+  if (v.integrity === "TAMPERED") return { t: `The receipt does not match what was signed: ${v.reasons[0] ?? "it was changed after sealing"}.`, bad: true };
+  return { t: `Loki could not check the receipt: ${v.reasons[0] ?? v.integrity}.`, bad: true };
+}
+
+/** GET .../artifact/receipt.json (loopback only) as a file the browser saves. A plain link would carry no bearer header, so it is fetched first. */
+export async function downloadReceipt(source: string, run: string): Promise<void> {
+  const res = await fetch(`${base()}${runPath(source, run)}/artifact/receipt.json`, { headers: headers() });
+  await failIfNotOk(res);
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const a = document.createElement("a");
+    a.href = url; a.download = `receipt-${run}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+  } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+
+// ---- pure readings ----
+
+/** The one source for where a running run is: current_stage mapped onto the shown stages. The bar, the pill and the sentence all read this. */
+export function runningStage(current: string | null | undefined, stages: readonly { stage: string }[]): { index: number; name: string; sentence: string } {
+  let at = 0;
+  for (const s of stages) at = Math.max(at, stageIndex(s.stage, at));
+  const index = current ? stageIndex(current, at) : at;
+  const name = STAGES[index] ?? STAGES[0];
+  return { index, name, sentence: NOW_SENTENCE[name] ?? `Working on ${name.toLowerCase()}.` };
+}
+const NOW_SENTENCE: Record<string, string> = {
+  Preflight: "Reading the task and the repository before any work starts.",
+  Contract: "Turning the task into the lines it will be held to.",
+  Build: "Building the change.",
+  Verify: "Checking the change against what it promised.",
+  Deliver: "Committing, signing the receipt and opening the pull request.",
+};
+
+const secsOf = (s: TimelineStage, now: number): number | null => {
+  const a = s.started_at ? Date.parse(s.started_at) : NaN, b = s.ended_at ? Date.parse(s.ended_at) : now;
+  return Number.isFinite(a) && Number.isFinite(b) ? Math.max(0, (b - a) / 1000) : null;
+};
+
+export interface ShownStage { name: string; status: TimelineStageView["status"]; seconds: number | null; members: TimelineStage[] }
+/** The recorded engine stages folded onto the five shown ones. A shown stage is skipped only when every member was, failed when any member failed. */
+export function foldStages(stages: readonly TimelineStage[], running: boolean, current: string | null | undefined, prUrl: string | null, now = Date.now()): ShownStage[] {
+  const at = running ? runningStage(current, stages).index : -1;
+  const out: ShownStage[] = STAGES.map((name) => ({ name, status: "waiting", seconds: null, members: [] }));
+  let prev = 0;
+  for (const s of stages) { prev = stageIndex(s.stage, prev); out[prev]!.members.push(s); }
+  out.forEach((g, i) => {
+    const ms = g.members;
+    let secs = 0, measured = false;
+    for (const m of ms) { if (m.status === "skipped") continue; const x = secsOf(m, now); if (x !== null) { secs += x; measured = true; } }
+    g.seconds = measured ? secs : null;
+    if (running && i === at) g.status = "running";
+    else if (running && i > at) g.status = "waiting";
+    else if (ms.some((m) => m.status === "failed")) g.status = "failed";
+    else if (ms.length > 0 && ms.every((m) => m.status === "skipped")) g.status = "skipped";
+    else if (ms.some((m) => m.status === "completed")) g.status = "done";
+    else if (i === STAGES.length - 1 && prUrl && !running) g.status = "done";
+    else g.status = "waiting";
+  });
+  return out;
+}
+/** The timeline's segments: what each shown stage took, or a word for it. */
+export function timelineOf(folded: readonly ShownStage[], running: boolean, prUrl: string | null): TimelineStageView[] {
+  return folded.map((g, i) => ({
+    name: g.name, status: g.status, seconds: g.seconds,
+    duration: g.status === "skipped" ? "skipped" : g.status === "running" ? (g.seconds !== null ? `${duration(g.seconds)}, working` : "working")
+      : g.status === "waiting" ? (running ? "next" : "not reached") : i === STAGES.length - 1 && prUrl ? "pull request opened" : g.seconds !== null ? duration(g.seconds) : null,
+  }));
+}
+
+/** Money per shown stage from the run's cost events. The proof session is its own line (it runs inside Build), and what no event carries is said apart. */
+export interface StageCost { byStage: (number | null)[]; proof: number | null; other: number | null; carried: number; sessions: number }
+export function stageCosts(events: readonly RunEvent[], total: number | null): StageCost {
+  const by: (number | null)[] = STAGES.map(() => null);
+  let proof: number | null = null, carried = 0, sessions = 0;
+  for (const e of events) {
+    if (e.type !== "cost") continue;
+    const usd = typeof e.data.usd === "number" && Number.isFinite(e.data.usd) ? e.data.usd : null;
+    if (usd === null) continue;
+    sessions++; carried += usd;
+    if ((e.stage ?? "").toLowerCase() === "prove") { proof = (proof ?? 0) + usd; continue; }
+    const i = stageIndex(e.stage, 0);
+    by[i] = (by[i] ?? 0) + usd;
+  }
+  const other = typeof total === "number" && total - carried > 0.005 ? total - carried : null;
+  return { byStage: by, proof, other, carried, sessions };
+}
+
+const ENGINE_WORD: Record<string, string> = { intake: "Preflight", plan: "Planning", wall: "Writing the tests first", implement: "Building", verify: "Checking", commit: "Committing", seal: "Signing the receipt", pr: "Opening the pull request", prove: "The proof session", review: "Review", fix: "A fix round" };
+const stageWord = (s: string | null): string => (s ? ENGINE_WORD[s] ?? `The ${s.replace(/_/g, " ")} step` : "A step");
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+const n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+/** A reason for the feed: parentheses (settings, switches) dropped, then cut at 160 characters. */
+const clip = (raw: string, max = 160): string => { const s = raw.replace(/\s*\([^)]*\)/g, "").trim(); return s.length > max ? `${s.slice(0, max - 3)}...` : s; };
+
+/** One event in a plain sentence for the "what it is doing now" feed, or null when the type is not one the feed knows (unknown types are not shown). */
+export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string | null {
+  const d = e.data ?? {};
+  switch (e.type) {
+    case "run.started": { const m = str(d.model); return `Run started${str(d.task_source) === "issue" ? " from the issue" : ""}${m ? `, on ${m}` : ""}.`; }
+    case "run.resumed": return "Run picked up again where it stopped.";
+    case "issue.preflight": return "Read the issue and its earlier attempts.";
+    case "stage.started": return e.stage === "intake" ? "Reading the task." : `${stageWord(e.stage)} started.`;
+    case "stage.completed": return `${stageWord(e.stage)} done.`;
+    case "stage.skipped": { const r = str(d.reason); return `${stageWord(e.stage)} skipped${r ? `: ${clip(r)}` : ""}.`; }
+    case "stage.failed": { const r = str(d.reason); return `${stageWord(e.stage)} stopped${r ? `: ${clip(r)}` : ""}.`; }
+    case "contract.frozen": { const t = n(d.total) ?? n(d.lines); return t !== null ? `Contract frozen: ${t} acceptance line${t === 1 ? "" : "s"} to prove.` : "Contract frozen."; }
+    case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Preflight" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
+    case "session.stalled": return "The session has gone quiet. Loki is watching it.";
+    case "proof.rerun": { const p = n(d.proved), f = n(d.failed); return p !== null ? `Proof ran: ${p} passed, ${f ?? 0} failed.` : "Proof ran."; }
+    case "receipt.sealed": return d.signed === true ? "Receipt sealed and signed." : "Receipt sealed.";
+    case "pr.opened": return d.draft === true ? "Draft pull request opened." : "Pull request opened.";
+    case "blocked": return "Stopped to ask you a question.";
+    case "run.completed": return "Run finished.";
+    case "heartbeat": return "Still working. Heartbeat received.";
+    default: return null;
+  }
+}
+/** The feed: known events in plain words, oldest first, consecutive heartbeats collapsed to the latest, the last `max` lines. */
+export function feedOf(events: readonly RunEvent[], max = 12): { ts: string; text: string; quiet: boolean }[] {
+  const out: { ts: string; text: string; quiet: boolean }[] = [];
+  for (const e of events) {
+    if (e.type === "cost") continue;
+    const t = feedLine(e);
+    if (!t) continue;
+    const quiet = e.type === "heartbeat";
+    if (quiet && out.length && out[out.length - 1]!.quiet) { out[out.length - 1] = { ts: e.ts, text: t, quiet }; continue; }
+    out.push({ ts: e.ts, text: t, quiet });
+  }
+  return out.slice(-max);
+}
+export const clock = (iso: string): string => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString("en-GB", { hour12: false }) : ""; };
+
+/** Fields a run detail carries that api.ts does not type yet. */
+export interface DetailExtras { fix_rounds?: number | null; cache_read_tokens?: number | null }
+export const extrasOf = (d: RunDetail | RunRow | null): DetailExtras => (d ?? {}) as DetailExtras;
+
+export const usd = (v: number | null | undefined): string => (typeof v === "number" && Number.isFinite(v) ? `$${v.toFixed(2)}` : "unpriced");
+export const prNumber = (url: string | null | undefined): string | null => /\/pull\/(\d+)(?:[/?#]|$)/.exec(url ?? "")?.[1] ?? null;
+export const shortSha = (s: string | null | undefined): string => (s ? s.slice(0, 7) : "");
+
+/** A plain reading of a diff: counts only, never a judgement of intent. "only adds" is said only when every line was read and none was removed. */
+export function diffReading(d: { added: number; removed: number; truncated: boolean } | null): string | null {
+  if (!d) return null;
+  const a = `${d.added} line${d.added === 1 ? "" : "s"} added`, r = d.removed === 0 ? "none removed" : `${d.removed} removed`;
+  return `${a}, ${r}${d.truncated ? " (the edit is long; the first part is shown)" : ""}.`;
+}
+/** The tone of a display label from the work list (READY FOR REVIEW and PARTIAL need a person, FAILED and TAMPERED are bad). */
+export function labelTone(label: string): "ok" | "warn" | "bad" | "run" | "idle" {
+  const v = label.toUpperCase();
+  if (v === "RUNNING") return "run";
+  if (v === "VERIFIED" || v === "ALREADY_SATISFIED" || v === "ALREADY SATISFIED") return "ok";
+  if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
+  if (/^(PARTIAL|READY FOR REVIEW|SPEC_CONFLICT|UNVERIFIED|BLOCKED)/.test(v) || v.includes("NOT CHECKED")) return "warn";
+  return "idle";
+}

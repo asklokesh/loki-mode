@@ -1,5 +1,5 @@
 // #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
-// Details. Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
+// Details. Drawn in the Hub's lead card style (verdict line, plain sentence, pill buttons). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
 import { useEffect, useRef, useState } from "react";
 import { postAnswer, resumeRun, type PlainHold, type QuestionCard as Card } from "../api";
 
@@ -51,23 +51,23 @@ export function QuestionCard({ card, source, run }: { card: Card; source: string
   const off = busy || sent;
   return (
     <div className="qcard">
-      <h3>Loki needs a decision</h3>
-      <p className="qsum">{card.summary}</p>
+      <div className="verdict">Loki needs a decision</div>
+      <p className="plain qsum">{card.summary}</p>
       {card.choices.length > 0 || card.decidable ? (
-        <div className="qchoices">
+        <div className="btns qchoices">
           {card.choices.map((c, i) => <button key={i} className="btn qbtn" disabled={off} onClick={() => void send(c)}>{c}</button>)}
-          {card.decidable ? <button className="btn qbtn qdecide" disabled={off} onClick={() => void send({ decide: true })}>Let Loki decide</button> : null}
+          {card.decidable ? <button className="btn pri qbtn qdecide" disabled={off} onClick={() => void send({ decide: true })}>Let Loki decide</button> : null}
         </div>
       ) : null}
       {card.decidable ? <p className="qhelp">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
       {own ? (
         <>
-          <label className="sr" htmlFor="answer">Your answer</label>
-          <textarea id="answer" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Type your answer" />
-          <div className="acts"><button className="btn pri" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Answer</button></div>
+          <label className="f" htmlFor="answer">Your answer</label>
+          <textarea id="answer" className="inp" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
+          <div className="btns"><button className="btn pri" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</button></div>
         </>
       ) : <button className="linkish" disabled={off} onClick={() => setOwn(true)}>Write your own answer</button>}
-      {hasMore(card) ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{card.details}</div></details> : null}
+      {hasMore(card) ? <details className="qdetails"><summary>Details</summary><div className="raw">{card.details}</div></details> : null}
       {msg ? <p ref={status} tabIndex={-1} className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
     </div>
   );
@@ -81,7 +81,7 @@ export function HoldLine({ h, bare = false }: { h: PlainHold; bare?: boolean }) 
     <div className="ln">
       <span className="st idle" />
       <span>{h.plain}{tag ? <span className={`qtag${h.holds === "yes" ? " hold" : ""}`}>{tag}</span> : null}
-        {h.raw.trim() !== h.plain.trim() ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{h.raw}</div></details> : null}
+        {h.raw.trim() !== h.plain.trim() ? <details className="qdetails"><summary>Details</summary><div className="raw">{h.raw}</div></details> : null}
       </span>
       {bare ? <span /> : <span className="ev">NOT PROVEN</span>}
     </div>
@@ -90,5 +90,5 @@ export function HoldLine({ h, bare = false }: { h: PlainHold; bare?: boolean }) 
 /** An acceptance reason: its first sentence, with the whole reason under Details. */
 export function ReasonLine({ reason }: { reason: string }) {
   const s = firstSentence(reason);
-  return <span className="why">{s}{s !== reason.replace(/\s+/g, " ").trim() ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{reason}</div></details> : null}</span>;
+  return <span className="why">{s}{s !== reason.replace(/\s+/g, " ").trim() ? <details className="qdetails"><summary>Details</summary><div className="raw">{reason}</div></details> : null}</span>;
 }
