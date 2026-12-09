@@ -30,7 +30,7 @@ const childProcess = require('child_process');
 const { Decision, evaluateRule, scanContent, validatePreExecution,
   validatePreDeployment, validateResource, validateData,
   validateApprovalGate, validateAutonomy, validateRule, allowedActions, RULE_EVALUATORS,
-  NAMED_ONLY_ACTIONS, SCOPE_KEYS } = require('./types');
+  NAMED_ONLY_ACTIONS, SCOPE_KEYS, AUTONOMY_ACTION_KEYS } = require('./types');
 
 const RESULT_OF = { ALLOW: 'allow', DENY: 'deny', REQUIRE_APPROVAL: 'require_approval' };
 const RANK = { allow: 0, require_approval: 1, deny: 2 };
@@ -150,6 +150,17 @@ function parseSimpleYaml(text) {
   return _parseBlock(lines, 0, 0).value;
 }
 
+/** A git conflict marker at the start of a line: a file mid-merge is refused, never half-read. */
+const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
+
+/** An unquoted scalar loses a trailing " #" comment; a value that is only a comment is empty. */
+function _stripComment(v) {
+  if (v.startsWith('"') || v.startsWith("'")) return v;
+  if (v.startsWith('#')) return '';
+  const m = /\s#/.exec(v);
+  return m ? v.slice(0, m.index).trimEnd() : v;
+}
+
 function _parseBlock(lines, startIdx, baseIndent) {
   const result = {};
   let i = startIdx;
@@ -176,7 +187,7 @@ function _parseBlock(lines, startIdx, baseIndent) {
     }
 
     const key = trimmed.substring(0, colonIdx).trim();
-    const rawValue = trimmed.substring(colonIdx + 1).trim();
+    const rawValue = _stripComment(trimmed.substring(colonIdx + 1).trim());
 
     if (rawValue === '' || rawValue === '|' || rawValue === '>') {
       // Could be nested object or array
@@ -188,7 +199,7 @@ function _parseBlock(lines, startIdx, baseIndent) {
         const nextTrimmed = lines[nextIdx].trimStart();
         const nextIndent = lines[nextIdx].length - nextTrimmed.length;
 
-        if (nextIndent > indent && nextTrimmed.startsWith('- ')) {
+        if (nextIndent >= indent && (nextTrimmed.startsWith('- ') || nextTrimmed === '-')) { // a list may sit at the key's own indent
           // Array of items
           const arr = _parseArray(lines, nextIdx, nextIndent);
           result[key] = arr.value;
@@ -245,11 +256,25 @@ function _parseArray(lines, startIdx, baseIndent) {
     const indent = line.length - trimmed.length;
     if (indent < baseIndent) break;
 
+    if (trimmed === '-') { // a lone "-": the item is the indented block below it
+      let j = i + 1;
+      while (j < lines.length && (!lines[j].trim() || lines[j].trimStart().startsWith('#'))) j++;
+      const ji = j < lines.length ? lines[j].length - lines[j].trimStart().length : -1;
+      if (ji > indent) {
+        const nested = _parseBlock(lines, j, ji);
+        result.push(nested.value);
+        i = nested.endIdx;
+      } else {
+        result.push(null);
+        i++;
+      }
+      continue;
+    }
     if (!trimmed.startsWith('- ')) {
       break;
     }
 
-    const itemContent = trimmed.substring(2).trim();
+    const itemContent = _stripComment(trimmed.substring(2).trim());
     const colonIdx = itemContent.indexOf(':');
 
     if (colonIdx === -1) {
@@ -259,7 +284,7 @@ function _parseArray(lines, startIdx, baseIndent) {
     } else {
       // Object array item -- first key:value is on the "- " line
       const firstKey = itemContent.substring(0, colonIdx).trim();
-      const firstVal = itemContent.substring(colonIdx + 1).trim();
+      const firstVal = _stripComment(itemContent.substring(colonIdx + 1).trim());
       const obj = {};
       if (firstVal.startsWith('[') && firstVal.endsWith(']')) {
         const inner = firstVal.substring(1, firstVal.length - 1);
@@ -295,7 +320,7 @@ function _parseArray(lines, startIdx, baseIndent) {
           continue;
         }
         const subKey = subTrimmed.substring(0, subColonIdx).trim();
-        const subVal = subTrimmed.substring(subColonIdx + 1).trim();
+        const subVal = _stripComment(subTrimmed.substring(subColonIdx + 1).trim());
         if (subVal.startsWith('[') && subVal.endsWith(']')) {
           const inner2 = subVal.substring(1, subVal.length - 1);
           obj[subKey] = inner2.split(',').map(function (s) {
@@ -332,6 +357,52 @@ function _parseScalar(v) {
   return v;
 }
 
+/**
+ * Lower-case (and trim) what names an action or a result, so "Merge" and
+ * "MERGE" mean merge: rules[].action, rules[].result, rules[].approval_source
+ * and the keys of actions.
+ */
+function normalizePolicies(parsed) {
+  const p = parsed && typeof parsed === 'object' ? (parsed.policies || parsed) : null;
+  if (!p || typeof p !== 'object') return;
+  if (Array.isArray(p.rules)) {
+    p.rules.forEach(function (r) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return;
+      ['action', 'result', 'approval_source'].forEach(function (k) { if (typeof r[k] === 'string') r[k] = r[k].trim().toLowerCase(); });
+    });
+  }
+  if (p.actions && typeof p.actions === 'object' && !Array.isArray(p.actions)) {
+    const out = {};
+    Object.keys(p.actions).forEach(function (k) {
+      const v = p.actions[k];
+      out[k.trim().toLowerCase()] = typeof v === 'string' ? v.trim().toLowerCase() : v;
+    });
+    p.actions = out;
+  }
+}
+
+/**
+ * The errors that make a policy file unusable for action decisions: rules is
+ * not a list, an entry of rules does not validate, actions is not a map or
+ * names an unknown action, scope is not a map. Any of them denies every action
+ * (fail-closed): a deny the reader cannot see must never turn into an allow.
+ */
+function structuralErrors(parsed) {
+  const errors = [];
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ['the policy file is not a map'];
+  const p = parsed.policies || parsed;
+  if (p.rules !== undefined) {
+    if (!Array.isArray(p.rules)) errors.push('rules must be a list');
+    else p.rules.forEach(function (r, i) { const v = validateRule(r); if (!v.valid) errors.push('rules[' + i + ']: ' + v.errors.join(', ')); });
+  }
+  if (p.actions !== undefined) {
+    if (!p.actions || typeof p.actions !== 'object' || Array.isArray(p.actions)) errors.push('actions must be a map of action to allow, deny or require_approval');
+    else Object.keys(p.actions).forEach(function (k) { if (AUTONOMY_ACTION_KEYS.indexOf(k) === -1) errors.push('actions.' + k + ': unknown action'); });
+  }
+  if (p.scope !== undefined && (!p.scope || typeof p.scope !== 'object' || Array.isArray(p.scope))) errors.push('scope must be a map');
+  return errors;
+}
+
 // -------------------------------------------------------------------
 // Policy Engine class
 // -------------------------------------------------------------------
@@ -351,6 +422,7 @@ class PolicyEngine {
     this._watcher = null;
     this._validationErrors = [];
     this._revision = null;       // sha256 of the policy file bytes (run.started policy_revision)
+    this._structuralErrors = []; // a rules list, rule, actions map or scope block the engine cannot read: every action is denied
     this._originRepo = undefined; // owner/repo from git, read once and only when a rule names repo
 
     this._init();
@@ -409,6 +481,7 @@ class PolicyEngine {
       const bytes = fs.readFileSync(this._policyPath);
       this._revision = sha256(bytes);
       const content = bytes.toString('utf8');
+      if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
       let parsed;
 
       if (this._policyPath.endsWith('.json')) {
@@ -416,8 +489,10 @@ class PolicyEngine {
       } else {
         parsed = parseSimpleYaml(content);
       }
+      normalizePolicies(parsed);
 
       this._validationErrors = this._validatePolicies(parsed);
+      this._structuralErrors = structuralErrors(parsed);
       if (this._validationErrors.length > 0) {
         // Still load, but track errors
       }
@@ -569,6 +644,12 @@ class PolicyEngine {
 
     const policies = this._policies.policies || this._policies;
 
+    // A file the engine cannot read whole decides nothing but deny for every action, and names it, so no caller skips it.
+    if (enforcementPoint === 'pre_deployment' && context && context.action && this._structuralErrors.length) {
+      const why = 'policy file is invalid (fail-closed): ' + this._structuralErrors.join('; ');
+      meta.rule = 'policy-file'; meta.scope = null; meta.named = true;
+      return { allowed: false, decision: Decision.DENY, reason: why, requiresApproval: false, violations: [{ name: 'policy-file', action: 'deny', reason: why }] };
+    }
     // Autonomy ladder, actions.<a> and scoped rules: only consulted for a pre_deployment check that names an action.
     if (enforcementPoint === 'pre_deployment' && context && context.action) {
       const gate = this._decideAction(policies, context, meta);

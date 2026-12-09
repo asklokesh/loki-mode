@@ -27,6 +27,7 @@
 #   P3. engine.js approve(): drop the require_approval check (a deny could be approved): the approve-a-deny leg fails.
 #   P4. autonomy/loki _merge_policy_refusal: drop the named check: the gates file (does not name merge) refuses the merge.
 #   P5. check.js: always add the record key: the no-file byte-identical leg fails.
+#   P6 (M3). engine.js structuralErrors: return [] at once: the flow-list, actions-flow-map, json-rules-object and unknown-actions-key legs fail.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -137,10 +138,33 @@ r1="$RC"; chk "$SC" pre_deployment '{"action":"spend","usd":51}'
 [ "$r1" = 0 ] && [ "$RC" = 2 ] && ok "spend rule applies only above max_usd (49 allow, 51 approval)" || bad "spend threshold: $r1 $RC"
 UK="$(mkfx unknownres policies.json '{"rules":[{"name":"typo","action":"incident","result":"alow"}]}')"
 chk "$UK" pre_deployment '{"action":"incident"}'
-[ "$RC" = 1 ] && has "a rule with an unknown result denies (fail-closed)" "$OUT" "rule typo has an unknown result (fail-closed)" || bad "unknown result: rc $RC $OUT"
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.named)" = true ] && has "a rule with an unknown result makes the file invalid: every action denied, named (fail-closed)" "$OUT" "policy file is invalid (fail-closed): rules[0]: result must be one of" || bad "unknown result: rc $RC $OUT"
 MA="$(mkfx mergeallow policies.json '{"actions":{"merge":"allow"},"rules":[{"name":"r","action":"merge","result":"require_approval"}]}')"
 chk "$MA" pre_deployment '{"action":"merge"}'
 [ "$RC" = 2 ] && ok "an actions.merge allow does not loosen a matching rule (strictest wins)" || bad "allow plus rule: rc $RC"
+
+# ---- 4b. review M3: a deny rule the reader cannot see never turns into an allow ----
+m3() { # m3 <label> <file> <content> <want-rule>: merge is refused (exit 1) by <want-rule>, or with no record when the file cannot load
+    local d; d="$(mkfx "m3-$1" "$2" "$3")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    local rule; rule="$(field "$OUT" record.rule)"
+    if [ "$RC" = 1 ] && { [ "$rule" = "$4" ] || { [ "$4" = load ] && [ "$rule" = '<absent>' ]; }; } && { [ "$4" = load ] || [ "$(field "$OUT" record.named)" = true ]; }; then
+        ok "M3 $1: a deny-merge rule written this way still denies merge ($4)"
+    else
+        bad "M3 $1: rc $RC rule $rule named $(field "$OUT" record.named) $(field "$OUT" reason)"
+    fi
+}
+m3 col0-list policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny' r
+m3 flow-list policies.yaml 'rules: [{name: r, action: merge, result: deny}]' policy-file
+m3 trailing-comment policies.yaml $'rules:\n  - name: r\n    action: merge # the merge rule\n    result: deny' r
+m3 capital-Merge policies.yaml $'rules:\n  - name: r\n    action: Merge\n    result: deny' r
+m3 upper-MERGE policies.yaml $'rules:\n  - name: r\n    action: MERGE\n    result: deny' r
+m3 lone-dash policies.yaml $'rules:\n  -\n    name: r\n    action: merge\n    result: deny' r
+m3 actions-flow-map policies.yaml 'actions: {merge: deny}' policy-file
+m3 json-rules-object policies.json '{"rules":{"name":"r","action":"merge","result":"deny"}}' policy-file
+m3 conflict-markers policies.yaml $'<<<<<<< HEAD\nautonomy: execute\n=======\nrules:\n  - name: r\n    action: merge\n    result: deny\n>>>>>>> theirs' load
+m3 unknown-actions-key policies.json '{"actions":{"mergee":"deny"}}' policy-file
+chk "$(mkfx m3-ok policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny\nautonomy: execute # level')" pre_deployment '{"action":"pr"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "M3: a same-indent list and a trailing comment parse; the rest of the file still decides (pr allowed by autonomy execute)" || bad "M3 parse of the rest: rc $RC $(field "$OUT" reason)"
 
 # ---- 5. approvals ----
 AP="$(mkfx approve policies.json '{"actions":{"merge":"require_approval","pr":"deny"}}')"
