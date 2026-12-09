@@ -48,7 +48,7 @@ Tokens:
   sha256 of the secret; the secret is compared in constant time. No token, secret or hash is written to a log, an event, an error body or an
   audit row, and `token list` never shows one.
 - A user token takes its role from the user's membership at the moment of each request: demote the member and their tokens narrow at once;
-  remove the membership and they stop working. A service token has a role of its own.
+  remove the membership and they are revoked (adding the user back does not revive them). A service token has a role of its own.
 - `--scopes` narrows a token below its role; asking for more than the role allows is refused. `--expires N` makes it expire after N days.
   `token revoke` stops it at once and keeps the record.
 - A revoked, expired, unknown or malformed token is a bare 401 with no reason given.

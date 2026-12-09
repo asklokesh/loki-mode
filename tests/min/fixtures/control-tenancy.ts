@@ -252,6 +252,10 @@ await leg("threat: a revoked token, an expired token and a removed member's toke
   const lv = ten.createToken(t.db, { orgId: "acme", name: "leaver", userId: "leaver" });
   ten.removeMembership(t.db, { orgId: "acme", userId: "leaver" });
   eq((await call(t, "GET", "/v1/runs", { tok: lv.token })).status, 401, "membership removed");
+  ten.setMembership(t.db, { orgId: "acme", userId: "leaver", role: "member" });
+  eq((await call(t, "GET", "/v1/runs", { tok: lv.token })).status, 401, "S4: re-adding the member does not revive the old token");
+  ok(ten.listTokens(t.db, { orgId: "acme", all: true }).find((x: { name: string }) => x.name === "leaver")?.revoked_at, "S4: the token is marked revoked");
+  ten.removeMembership(t.db, { orgId: "acme", userId: "leaver" });
   const forged = tk.alice.token.slice(0, -1) + (tk.alice.token.endsWith("A") ? "B" : "A");
   eq((await call(t, "GET", "/v1/runs", { tok: forged })).status, 401, "right id, wrong secret");
 });

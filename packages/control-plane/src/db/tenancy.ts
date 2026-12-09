@@ -79,8 +79,9 @@ export function setMembership(db: Db, o: { orgId: string; userId: string; role: 
   db.insert(memberships).values({ orgId: o.orgId, userId: o.userId, role: o.role, createdAt: now(o.at) })
     .onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: o.role } }).run();
 }
-/** Removes a membership. The user's tokens in that organisation stop working at once (resolveToken requires a live membership). */
-export function removeMembership(db: Db, o: { orgId: string; userId: string }): boolean {
+/** Removes a membership and revokes the user's tokens in that organisation, so adding the user back later never revives an old token. */
+export function removeMembership(db: Db, o: { orgId: string; userId: string; at?: Date }): boolean {
+  db.update(apiTokens).set({ revokedAt: now(o.at) }).where(and(eq(apiTokens.orgId, o.orgId), eq(apiTokens.userId, o.userId), isNull(apiTokens.revokedAt))).run();
   db.delete(teamMembers).where(and(eq(teamMembers.orgId, o.orgId), eq(teamMembers.userId, o.userId))).run();
   return db.delete(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).returning().all().length > 0;
 }
