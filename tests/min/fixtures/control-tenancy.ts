@@ -94,10 +94,11 @@ const MATRIX: [string, string, unknown?][] = [
   ["GET", "/v1/runs/srcB/rb1/events"], ["GET", "/v1/runs/nope/nope"], ["GET", "/v1/audit"], ["GET", "/v1/workspace"], ["GET", "/v1/cost/repos"],
   ["GET", "/v1/fleet/summary"], ["GET", "/v1/nope"], ["POST", "/v1/runs/srcA/ra1/answer", { answer: "x" }], ["POST", "/v1/runs/srcA/ra1/stop", {}],
   ["POST", "/v1/ingest", { source: "srcA", run_id: "ra1", events: [started("ra1", "acme/api")] }], ["DELETE", "/v1/runs/srcN/rn1", {}],
+  ["GET", "/api/status"], ["GET", "/api/v2/runs"],
 ];
 const sweep = async (t: App, headers: (string | undefined)[]) => {
   const res: string[] = [];
-  for (const h of headers) for (const [m, p, b] of MATRIX) { const r = await call(t, m, p, { tok: h, body: b }); res.push(`${h ?? "-"} ${m} ${p} ${r.status} ${r.text.replace(/"(pid|install_path|ts|received_at|generated_at|now|elapsed_s)":("[^"]*"|[\d.]+)/g, "")}`); }
+  for (const h of headers) for (const [m, p, b] of MATRIX) { const r = await call(t, m, p, { tok: h, body: b }); res.push(`${h ?? "-"} ${m} ${p} ${r.status} ${r.text.replace(/"(pid|install_path|ts|received_at|generated_at|now|elapsed_s|uptime_seconds)":("[^"]*"|[\d.]+)/g, "")}`); }
   return res;
 };
 const diff = (a: string[], b: string[]) => a.map((x, i) => (x === b[i] ? null : `${x.slice(0, 160)}  <>  ${b[i]?.slice(0, 160)}`)).filter(Boolean);

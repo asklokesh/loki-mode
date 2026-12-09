@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import type { Db } from "../../db/migrate.ts";
 import { audit, runs } from "../../db/schema.ts";
-import { peerIsLoopback, tokenMatches } from "../auth.ts";
+import { anyToken, peerIsLoopback, tokenMatches } from "../auth.ts";
 import { liveInfo, listRuns, loadEvents, runDetail } from "../runs.ts";
 import { LEGACY_ROUTES, type LegacyRoute } from "./routes.ts";
 import { auditCheckpointMapped } from "./routes-audit.ts";
@@ -78,7 +78,7 @@ export function legacyShim(opts: LegacyShimOpts) {
 
   /** Never looser than legacy: a CP token, when set, is always required; with none set, legacy enterprise auth or OIDC being on fails closed (the CP cannot check loki_* tokens); with neither, only a loopback socket peer is served (legacy 403s any other peer, whatever Host says; unknown peer fails closed). */
   const denied = (c: Context): Response | null => {
-    if (opts.tenancy && /^Bearer lkt_/i.test(c.req.header("authorization") ?? "")) return c.json({ detail: "API tokens cannot use the legacy /api routes; use /v1" }, 403);
+    if (opts.tenancy && /^Bearer lkt_/i.test(c.req.header("authorization") ?? "") && anyToken(db)) return c.json({ detail: "API tokens cannot use the legacy /api routes; use /v1" }, 403);
     if (opts.token) return tokenMatches(c.req.header("authorization"), opts.token) ? null : c.json({ detail: "Not authenticated" }, 401, { "www-authenticate": "Bearer" });
     if (authOn) return c.json({ detail: "Not authenticated" }, 401, { "www-authenticate": "Bearer" });
     return peerIsLoopback(c) ? null : c.json({ detail: "Forbidden" }, 403);
