@@ -136,7 +136,13 @@ spec:
         {{- end }}
         {{- range $i, $d := (ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs)) }}
         - name: writable-{{ $i }}
+          {{- $lim := include "autonomi.str" (list $.Values "controlplane" "writableDirSizeLimit") }}
+          {{- if $lim }}
+          emptyDir:
+            sizeLimit: {{ $lim }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
         {{- end }}
       {{- with .Values.controlplane.nodeSelector }}
       nodeSelector:

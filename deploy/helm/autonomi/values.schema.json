@@ -45,6 +45,7 @@
         "replicas": { "type": "integer", "minimum": 0 },
         "tenancy": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "containerSecurityContext": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+        "writableDirSizeLimit": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "writableDirs": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "resources": { "type": "object" },
         "extraEnv": { "type": "array" },

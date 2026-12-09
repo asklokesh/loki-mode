@@ -218,6 +218,15 @@ co = open(os.path.join(root, "deploy/docker-compose/docker-compose.enterprise.ym
 res("docker-compose.enterprise.yml: read-only root, tmpfs, no capabilities, tenancy passthrough, no token value",
     need(co, [r"^    read_only: true$", r"^      - /tmp$", r"^      - ALL$", r"^      - LOKI_TENANCY=\$\{LOKI_TENANCY:-\}$", r"^      - LOKI_AIRGAP=true$"])
     + re.findall(r"LOKI_CONTROL_TOKEN=\S+", co))
+# The backup copy lands on a disk the tool can read back: compose writes it to the projects volume (not the store
+# directory, not the tmpfs /tmp, which docker cp cannot copy and which counts against mem_limit) and streams it out;
+# the Helm profile writes to a disk-backed emptyDir /tmp with a sizeLimit.
+bk = [l for l in co.split("\n") if l.startswith("#") and ("python3 -c" in l or "control-backup" in l)]
+cobad = [] if any("/workspace/.loki/backups/control-backup.db" in l for l in bk) else ["no copy on the projects volume"]
+cobad += [l.strip()[:60] for l in bk if "/tmp/" in l or " cp " in l or "/workspace/.loki/control/control-backup" in l]
+res("docker-compose.enterprise.yml: the backup copy goes to the projects volume and is streamed out (not tmpfs, not docker cp)", cobad)
+res("values-enterprise.yaml: the backup writes to the disk-backed /tmp emptyDir with a size limit",
+    need(ent, [r"^  writableDirSizeLimit: \d+Gi$", r"python3 -c .* /tmp/control-backup\.db$", r"-- cat /tmp/control-backup\.db > "]))
 # The dashboard loads nothing from another host (fonts, scripts, styles): an air-gapped browser would wait on it.
 ext = re.compile(r"""(?:src|href)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""", re.I)
 hits = []
@@ -307,6 +316,8 @@ res("enterprise: Control Plane runs non-root with a read-only root filesystem an
 res("enterprise: resources and probes on /ready and /health",
     [m for m, ok in (("limits", "limits:" in dep), ("requests", "requests:" in dep), ("ready", re.search(r"readinessProbe:\n\s+httpGet:\n\s+path: /ready", dep)),
                      ("health", re.search(r"livenessProbe:\n\s+httpGet:\n\s+path: /health", dep))) if not ok])
+tmpvol = re.search(r"- name: writable-0\n\s+emptyDir:\n\s+sizeLimit: \d+Gi\n", dep)
+res("enterprise: the /tmp emptyDir has a sizeLimit", [] if tmpvol and "mountPath: /tmp" in dep else ["no sizeLimit"])
 res("enterprise: no worker, no tenancy unless set", [m for m, ok in (("no Job", not doc("Job")), ("no tenancy", "LOKI_TENANCY" not in t)) if not ok])
 PY
         e3res < "$T/ent.res"

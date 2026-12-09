@@ -78,6 +78,8 @@ controlplane:
   # Directories mounted as emptyDir on the Control Plane container, for a
   # read-only root filesystem (values-enterprise.yaml lists /tmp and /home/loki).
   writableDirs: []
+  # sizeLimit for each of those emptyDirs (for example 4Gi). Empty = no limit.
+  writableDirSizeLimit: ""
 
   resources:
     requests:

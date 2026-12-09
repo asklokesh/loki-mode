@@ -25,11 +25,17 @@
 # with `docker compose config` only, not started.
 #
 # BACKUP. Never copy control.db while the server runs. SQLite's online backup
-# API takes a consistent copy of a live database (https://www.sqlite.org/backup.html):
-#   docker compose -f docker-compose.yml -f docker-compose.enterprise.yml exec autonomi \
-#     python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); r=d.execute("pragma integrity_check").fetchone()[0]; d.close(); s.close(); print(r); sys.exit(r != "ok")' \
-#     /workspace/.loki/control/control.db /tmp/control-backup.db
-#   docker compose -f docker-compose.yml -f docker-compose.enterprise.yml cp autonomi:/tmp/control-backup.db ./control-backup.db
+# API takes a consistent copy of a live database (https://www.sqlite.org/backup.html).
+# The copy is written to /workspace/.loki/backups on the `projects` volume (disk,
+# not the store directory, and not /tmp: /tmp is a tmpfs here, which counts
+# against mem_limit, and `docker cp` cannot copy files on a tmpfs mount), then
+# streamed out with `exec -T ... cat` and removed:
+#   DC="docker compose -f docker-compose.yml -f docker-compose.enterprise.yml"
+#   $DC exec -T autonomi mkdir -p /workspace/.loki/backups
+#   $DC exec -T autonomi python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); r=d.execute("pragma integrity_check").fetchone()[0]; d.close(); s.close(); print(r); sys.exit(r != "ok")' \
+#     /workspace/.loki/control/control.db /workspace/.loki/backups/control-backup.db
+#   $DC exec -T autonomi cat /workspace/.loki/backups/control-backup.db > ./control-backup-$(date +%Y%m%d%H%M%S).db
+#   $DC exec -T autonomi rm -f /workspace/.loki/backups/control-backup.db
 
 services:
   autonomi:
