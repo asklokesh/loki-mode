@@ -26,6 +26,8 @@
 #   R1ag root-release move root.mkdir back above its try in _address_on_clone (the unusable review root cell raises, the mark stays)
 #   cli               make --resume leave paused true
 #   http-e2e          route workflow_run to handle_issues_event in TRIGGERS
+#   B1 restart        (lane B1, LOKI_QUEUE=control) submit always keeps jobs in memory (drop the cpq branch in Dispatcher.submit): the
+#                     job is gone after the restart; job_status returns None: the restarted server's /jobs/<id> is 404
 
 . "$(dirname "$0")/lib.sh"
 need python3
@@ -60,6 +62,7 @@ if [ "${1:-}" = "address" ] && [ -f "$STUB_DIR/address_write" ]; then
     printf '{"entries":[]}\n' > ".loki/address/acme-calc-5/replies.json"
     git checkout -q -b "loki/$id" && printf 'fix\n' > fix.txt && git add fix.txt && git -c user.name=t -c user.email=t@example.com commit -q -m fix && git checkout -q "$b"
 fi
+echo "$$" >> "$STUB_DIR/stub-pids"
 sleep "${STUB_SLEEP:-0}"
 exit "$(cat "$STUB_DIR/rc" 2>/dev/null || echo 0)"
 EOF
@@ -400,6 +403,42 @@ has "http: /status has triggers" "$status_json" '"triggers"'
 case "$status_json" in *enabled_events*) bad "http: /status still has enabled_events" ;; *) ok "http: /status has no enabled_events" ;; esac
 kill "$SRV_PID" 2>/dev/null
 trap _min_cleanup EXIT
+
+# --- B1 work queue (LOKI_QUEUE=control): a job accepted before a restart runs after it. A Control Plane with the queue on; trigger server 1 with
+# one worker busy on job A (the stub sleeps), job B waits in the store; server 1 is killed (SIGKILL); server 2 leases B, and A once its lease expires.
+CPD="$T/tq"; mkdir -p "$CPD"; : > "$T/calls.log"; : > "$T/stub-pids"
+(cd "$CPD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$CPD/control.db" PORT=0 bun "$ROOT/packages/control-plane/src/server/serve.ts" >"$CPD/cp.log" 2>&1) &
+CP_PID=$!
+for _ in $(seq 1 100); do grep -q 'listening on' "$CPD/cp.log" 2>/dev/null && break; sleep 0.1; done
+CPU="$(sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$CPD/cp.log" | head -1 | sed 's:/*$::')"
+tsrv() { env LOKI_QUEUE=control LOKI_CONTROL_URL="$CPU" LOKI_API_TOKEN=tq-token LOKI_QUEUE_POLL_SEC=0.1 LOKI_QUEUE_LEASE_SEC=10 STUB_SLEEP="$2" \
+    python3 "$SRV" --port "$1" --workers 1 >>"$CPD/trigger.log" 2>&1 & TQ_PID=$!
+    for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$1/status" 2>/dev/null && break; sleep 0.1; done; }
+job() { curl -s -X POST -H 'Authorization: Bearer tq-token' -H 'Content-Type: application/json' --data "{\"spec\":\"$2\"}" "http://127.0.0.1:$1/jobs" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("id",""))'; }
+cpstate() { curl -s "$CPU/v1/queue/items?limit=10" | python3 -I -c 'import json,sys;print(" ".join("%s=%s/%d" % (i["ref"], i["state"], i["attempts"]) for i in sorted(json.load(sys.stdin)["items"], key=lambda i: i["ref"])))'; }
+if [ -z "$CPU" ]; then bad "B1 restart: the Control Plane did not start: $(head -c 300 "$CPD/cp.log")"; else
+    P1="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+    tsrv "$P1" 60; T1="$TQ_PID"
+    JA="$(job "$P1" acme/calc#1)"
+    for _ in $(seq 1 50); do grep -q 'start acme/calc#1' "$T/calls.log" && break; sleep 0.1; done
+    JB="$(job "$P1" acme/calc#2)"
+    sleep 0.5
+    before="$(cpstate)"
+    kill -9 "$T1" 2>/dev/null; wait "$T1" 2>/dev/null
+    [ "$before" = "acme/calc#1=leased/0 acme/calc#2=queued/0" ] && [ -n "$JA" ] && [ -n "$JB" ] \
+        && ok "B1 restart: with LOKI_QUEUE=control job A is leased and job B waits in the store, not in memory" || bad "B1 restart: before the kill: '$before' (ids '$JA' '$JB')"
+    P2="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+    tsrv "$P2" 0; T2="$TQ_PID"
+    after=""; for _ in $(seq 1 250); do after="$(cpstate)"; [ "$after" = "acme/calc#1=done/1 acme/calc#2=done/0" ] && break; sleep 0.1; done
+    nb="$(grep -c 'start acme/calc#2$' "$T/calls.log")"
+    [ "$after" = "acme/calc#1=done/1 acme/calc#2=done/0" ] && [ "$nb" = 1 ] \
+        && ok "B1 restart: the restarted server ran job B once, and job A again after its lease expired (attempts 1)" || bad "B1 restart: after: '$after', job B started $nb time(s)"
+    st="$(curl -s -H 'Authorization: Bearer tq-token' "http://127.0.0.1:$P2/jobs/$JB")"
+    case "$st" in *'"status": "passed"'*|*'"status":"passed"'*) ok "B1 restart: GET /jobs/<id> on the new server answers for a job the old server accepted" ;; *) bad "B1 restart: /jobs/$JB on the new server: $st" ;; esac
+    kill "$T2" 2>/dev/null; wait "$T2" 2>/dev/null
+fi
+kill "$CP_PID" 2>/dev/null; wait "$CP_PID" 2>/dev/null
+while read -r sp; do [ -n "$sp" ] && kill "$sp" 2>/dev/null; done < "$T/stub-pids"
 
 # R1 D1: every git call in a review clone goes through _clone_git (fsmonitor, hooks and ssh command off), because a fix run had exec in that
 # clone and the trigger server holds the credentials. Plant: write one clone call as plain ["git", "-C", str(clone), ...] and this cell reads 1.
