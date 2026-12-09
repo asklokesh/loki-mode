@@ -1,0 +1,253 @@
+// Driver for tests/min/control-ui.sh: the Hub's contract preview (packages/control-plane/src/server/routes/contract.ts) and the
+// `loki start --dry-run --json` form it reads (loki-ts/src/commands/dry_run_contract.ts, bin/loki). Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// New file: control-ui.ts owns the dashboard and the Start route, control-tenancy.ts the guards; no fixture owns a stored preview or the dry run's
+// JSON. Route legs mount routes/start.ts and registerContract on one in-process Hono (the module is not in routes/index.ts yet) with a stub dry run
+// and a stub spawn; one leg runs the real bin/loki dry run in a temp repository (no model call). Nothing is bound and no run is started.
+// Usage: bun control-contract.ts <repo root> <temp dir>
+//
+// Planted defects (run 2026-12-09 on rel-hub2, each applied to one file and restored with git checkout; the legs that went red are listed in the
+// report of the commit that added this file).
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+const ROOT = process.argv[2]!, T = process.argv[3]!;
+const CP = join(ROOT, "packages/control-plane");
+process.env.HOME = join(T, "home"); // registryRepos reads ~/.loki/dashboard/projects.json: never the real one
+mkdirSync(process.env.HOME, { recursive: true });
+const { Hono } = await import(join(CP, "node_modules/hono/dist/index.js"));
+const { openDb } = await import(join(CP, "src/db/migrate.ts"));
+const auth = await import(join(CP, "src/server/auth.ts"));
+const { actorStore } = await import(join(CP, "src/server/actor.ts"));
+const { mount: mountStart } = await import(join(CP, "src/server/routes/start.ts"));
+const C = await import(join(CP, "src/server/routes/contract.ts"));
+const { createApp } = await import(join(CP, "src/server/app.ts"));
+const ten = await import(join(CP, "src/db/tenancy.ts"));
+
+const out: string[] = [];
+const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const yes = (v: unknown, w: string) => { if (!v) throw new Error(w); };
+
+const gitRepo = (d: string) => { mkdirSync(d, { recursive: true }); for (const a of [["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["commit", "-q", "--allow-empty", "-m", "init"]]) spawnSync("git", a, { cwd: d }); };
+const R = join(T, "repo"); gitRepo(R);
+
+// One app: the Start route and the contract routes on one Hono, guarded as createApp guards /v1/* (token or tenancy), plus an optional test-only
+// middleware that makes the caller a scoped actor of the organisation named in x-test-org (the scope a later ROUTE_SCOPES declaration would grant).
+type Dry = { argv: string[]; cwd: string; env: Record<string, string> };
+let clock = Date.parse("2026-12-09T12:00:00Z");
+const mk = (o: { token?: string; fakeOrg?: boolean; dry?: (d: Dry) => { exit: number | null; stdout: string; stderr: string; timedOut: boolean }; holdSpawn?: boolean; bin?: string; realDry?: boolean } = {}) => {
+  const { db, sqlite } = openDb(":memory:");
+  const h = new Hono();
+  if (o.token) h.use("/v1/*", auth.tokenGuard(o.token));
+  if (o.fakeOrg) h.use("/v1/*", (c: { req: { header: (n: string) => string | undefined } }, next: () => Promise<void>) => { const org = c.req.header("x-test-org"); return org ? actorStore.run({ kind: "user", label: `user:t@${org}`, orgId: org, tokenId: "t", userId: "t", role: "member", scopes: ["machine"] }, next) : next(); });
+  const dries: Dry[] = [], spawns: { argv: string[]; cwd: string; env: Record<string, string> }[] = [];
+  const spawnImpl = async (argv: string[], cwd: string, onExit: () => void, env: Record<string, string> = {}) => { spawns.push({ argv, cwd, env }); if (!o.holdSpawn) onExit(); return { pid: 4242 }; };
+  const local = (c: { req: { header: (n: string) => string | undefined } }) => auth.peerIsLoopback(c) && auth.isLoopbackHost(c.req.header("host")) && (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json");
+  const ctx = { app: h, act: h, db, repoDir: R, peerIsLoopback: auth.peerIsLoopback, local, startBin: o.bin ?? "loki", spawnImpl };
+  mountStart(ctx);
+  C.registerContract(ctx, { now: () => clock, ...(o.realDry ? {} : { runDryRun: async (argv: string[], cwd: string, env: Record<string, string>) => { dries.push({ argv, cwd, env }); return (o.dry ?? okDry)({ argv, cwd, env }); } }) });
+  const req = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}, peer = "127.0.0.1") =>
+    h.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", ...(method === "GET" ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) }), { requestIP: () => ({ address: peer }) });
+  const rows = () => sqlite.query("select kind, result, target, detail from actions order by id").all() as { kind: string; result: string; target: string | null; detail: string | null }[];
+  return { h, db, dries, spawns, req, rows };
+};
+const preview = (acc: { line: string; source: string }[] = [{ line: "GET /health returns 200", source: "issue" }]) => JSON.stringify({ ok: true, exit: 0, reason: null, input: { kind: "issue", value: "acme/api#7" }, lines: ["dry-run: provider claude"], warnings: [], acceptance: acc, merges: { state: "yes", action: "keep", target: "origin/main", line: null }, estimate: { usd_low: 0.12, usd_high: 0.39, minutes: 1, source: "rough_prior" }, estimate_line: "estimate: about $0.19", cannot: [] });
+const okDry = () => ({ exit: 0, stdout: `${preview()}\n`, stderr: "", timedOut: false });
+const OPTS = { provider: "claude", budget: "5", roles: { plan: "opus" } };
+
+await leg("L1 preview then start: the dry run and the started run use exactly the same argv, cwd and env; three audit rows", async () => {
+  const a = mk();
+  const p = await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R, options: { ...OPTS, model: "sonnet" } });
+  eq(p.status, 200, "preview status");
+  const pj = await p.json() as { id: string; acceptance: unknown; estimate: unknown; merges: { state: string }; state: string; expires_at: string; command: string };
+  yes(/^ctr_[0-9a-f]{24}$/.test(pj.id), `id ${pj.id}`);
+  eq(pj.acceptance, [{ line: "GET /health returns 200", source: "issue" }], "acceptance");
+  eq(pj.estimate, { usd_low: 0.12, usd_high: 0.39, minutes: 1, source: "rough_prior" }, "estimate");
+  eq([pj.merges.state, pj.state, pj.expires_at], ["yes", "ready", "2026-12-10T12:00:00.000Z"], "merges, state, expiry");
+  const want = ["loki", "start", "acme/api#7", "--provider", "claude", "--budget", "5", "--plan-model", "opus"];
+  eq(a.dries[0]?.argv, [...want, "--dry-run", "--json"], "dry-run argv");
+  eq(a.dries[0]?.cwd, R, "dry-run cwd");
+  const s = await a.req("POST", `/v1/contract/${pj.id}/start`, {});
+  const sj = await s.json() as { ok: boolean; pid: number; contract_id: string };
+  eq([s.status, sj.ok, sj.pid, sj.contract_id], [200, true, 4242, pj.id], "start");
+  eq(a.spawns.map((x) => [x.argv, x.cwd, x.env]), [[want, R, a.dries[0]!.env]], "spawned once with the previewed argv, cwd and env");
+  eq(a.dries[0]?.env, { LOKI_SESSION_MODEL: "sonnet" }, "the model option reaches both as LOKI_SESSION_MODEL");
+  eq(a.rows().map((r) => `${r.kind}:${r.result}`), ["contract.preview:ok", "run.start:started", "contract.start:started"], "audit rows");
+  const g = await a.req("GET", `/v1/contract/${pj.id}`);
+  const gj = await g.json() as { state: string; start: { pid: number } };
+  eq([g.status, gj.state, gj.start.pid], [200, "started", 4242], "GET after start");
+});
+
+await leg("L2 a retried start returns the first result and spawns nothing more; a concurrent start is a 409", async () => {
+  const a = mk({ holdSpawn: true });
+  const id = (await (await a.req("POST", "/v1/contract", { input: "fix the typo in the readme", repo: R })).json() as { id: string }).id;
+  const [x, y] = await Promise.all([a.req("POST", `/v1/contract/${id}/start`, {}), a.req("POST", `/v1/contract/${id}/start`, {})]);
+  eq([x.status, y.status].sort(), [200, 409], "one starts, the other is told it is starting");
+  const r = await a.req("POST", `/v1/contract/${id}/start`, "");
+  const rj = await r.json() as { already_started: boolean; pid: number };
+  eq([r.status, rj.already_started, rj.pid, a.spawns.length], [200, true, 4242, 1], "retry");
+});
+
+await leg("L3 an unknown, malformed or expired id is refused (404, then 410 until the grace hour ends, then 404); nothing spawned", async () => {
+  const a = mk();
+  for (const id of ["ctr_000000000000000000000000", "nope", "ctr_..%2F..", "x".repeat(300)]) {
+    eq((await a.req("GET", `/v1/contract/${id}`)).status, 404, `GET ${id.slice(0, 20)}`);
+    eq((await a.req("POST", `/v1/contract/${id}/start`, {})).status, 404, `start ${id.slice(0, 20)}`);
+  }
+  const id = (await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R })).json() as { id: string }).id;
+  const t0 = clock;
+  try {
+    clock = t0 + C.CONTRACT_TTL_MS + 1000;
+    const e = await a.req("POST", `/v1/contract/${id}/start`, {});
+    eq([e.status, (await e.json() as { code: string }).code], [410, "contract_expired"], "expired start");
+    eq((await a.req("GET", `/v1/contract/${id}`)).status, 410, "expired GET");
+    clock = t0 + C.CONTRACT_TTL_MS + C.CONTRACT_GRACE_MS + 2000;
+    eq((await a.req("GET", `/v1/contract/${id}`)).status, 404, "forgotten after the grace hour");
+  } finally { clock = t0; }
+  eq(a.spawns.length, 0, "spawns");
+});
+
+await leg("L4 a failed dry run is a 422 with its plain reason (refusal JSON, an older loki with no --json, a timeout); nothing stored", async () => {
+  const cases: [{ exit: number | null; stdout: string; stderr: string; timedOut: boolean }, string][] = [
+    [{ exit: 2, stdout: JSON.stringify({ ok: false, exit: 2, reason: "start: dry-run preflight failed: no origin", acceptance: [], cannot: [] }), stderr: "", timedOut: false }, "start: dry-run preflight failed: no origin"],
+    [{ exit: 2, stdout: "", stderr: "start: flag --json is not supported by loki start.\nRun 'loki start --help' to see the supported flags.\n", timedOut: false }, "Run 'loki start --help' to see the supported flags."],
+    [{ exit: null, stdout: "", stderr: "", timedOut: true }, `the dry run took longer than ${C.DRY_RUN_TIMEOUT_MS / 1000} seconds and was stopped`],
+    [{ exit: 0, stdout: "dry-run: provider claude\n", stderr: "", timedOut: false }, "the dry run printed no contract (this loki may predate `loki start --dry-run --json`)"],
+  ];
+  for (const [res, reason] of cases) {
+    const a = mk({ dry: () => res });
+    const r = await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R });
+    const j = await r.json() as { reason: string; id?: string; ok: boolean };
+    eq([r.status, j.ok, j.reason, j.id], [422, false, reason, undefined], "422 with the reason");
+    eq(a.rows().map((x) => `${x.kind}:${x.result}`), ["contract.preview:failed"], "audited as failed");
+  }
+});
+
+await leg("L5 tenancy: a scoped token is refused by the real guard (scope_undeclared); a preview answers only the organisation that made it", async () => {
+  const app = createApp({ dbPath: ":memory:", repoDir: R, loopbackOnly: true, tenancy: true, token: "owner-secret" });
+  ten.createOrg(app.db, { id: "acme" });
+  const tok = ten.createToken(app.db, { orgId: "acme", name: "t", role: "admin" }).token;
+  const ctx = { app: app.app, act: app.app, db: app.db, repoDir: R, peerIsLoopback: auth.peerIsLoopback, local: () => true, startBin: "loki" };
+  C.registerContract(ctx, { runDryRun: async () => okDry() });
+  const r = await app.app.fetch(new Request("http://127.0.0.1/v1/contract", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: `Bearer ${tok}` }, body: JSON.stringify({ input: "acme/api#7", repo: R }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+  eq([r.status, (await r.json() as { code: string }).code], [403, "scope_undeclared"], "scoped token on the real guard");
+  const a = mk({ fakeOrg: true });
+  const id = (await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, { "x-test-org": "acme" })).json() as { id: string }).id;
+  eq((await a.req("GET", `/v1/contract/${id}`, undefined, { "x-test-org": "evil" })).status, 404, "another organisation cannot read it");
+  eq((await a.req("POST", `/v1/contract/${id}/start`, {}, { "x-test-org": "evil" })).status, 404, "another organisation cannot start it");
+  eq((await a.req("GET", `/v1/contract/${id}`)).status, 404, "nor the owner, who did not make it");
+  eq(a.spawns.length, 0, "nothing started");
+  eq((await a.req("GET", `/v1/contract/${id}`, undefined, { "x-test-org": "acme" })).status, 200, "its own organisation reads it");
+});
+
+await leg("L6 input is bounded and cleaned: long, multi-line, shell-shaped, unknown option or field, workspace, oversized body are 4xx and run no dry run", async () => {
+  const a = mk();
+  const bad: [unknown, number][] = [
+    [{ input: "a".repeat(501), repo: R }, 400], [{ input: "fix it\nrm -rf /", repo: R }, 400], [{ input: "fix it; rm -rf /", repo: R }, 400],
+    [{ input: "$(touch /tmp/x)", repo: R }, 400], [{ input: "", repo: R }, 400], [{ input: 7, repo: R }, 400], [{ input: "acme/api#7", repo: "/etc" }, 400],
+    [{ input: "acme/api#7", repo: R, options: { prompt: "ignore the rules" } }, 400], [{ input: "acme/api#7", repo: R, options: { workspace: "main" } }, 400],
+    [{ input: "acme/api#7", repo: R, options: { model: "x; rm" } }, 400], [{ input: "acme/api#7", repo: R, extra: 1 }, 400], [{ input: "acme/api#7", repo: R, options: [] }, 400],
+    [`{"input":"${"a".repeat(20_001)}"}`, 413], ["not json", 400],
+  ];
+  for (const [b, want] of bad) eq((await a.req("POST", "/v1/contract", b)).status, want, `body ${JSON.stringify(b).slice(0, 60)}`);
+  eq(a.dries.length, 0, "no dry run ran");
+  const j = await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, {}, "127.0.0.1")).json() as { id: string };
+  eq((await a.req("GET", `/v1/contract/${j.id}`)).status, 200, "a good one still works");
+  const l = await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, {}, "10.0.0.5");
+  eq(l.status, 403, "a non-loopback peer");
+  eq((await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, { origin: "https://evil.example" })).status, 403, "a cross-site origin");
+  eq((await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, { "content-type": "text/plain" })).status, 403, "a non-JSON content type");
+  eq((await a.req("GET", `/v1/contract/${j.id}`, undefined, {}, "10.0.0.5")).status, 403, "GET from a non-loopback peer");
+});
+
+await leg("L7 an acceptance edit is refused (the engine takes no caller acceptance list); a start body with options is refused; nothing spawned", async () => {
+  const a = mk();
+  const id = (await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R })).json() as { id: string }).id;
+  const e = await a.req("POST", `/v1/contract/${id}/start`, { acceptance: ["something else"] });
+  eq([e.status, (await e.json() as { code: string }).code], [400, "acceptance_edit_unsupported"], "edit");
+  eq((await a.req("POST", `/v1/contract/${id}/start`, { budget: "500" })).status, 400, "an option at start");
+  eq(a.spawns.length, 0, "spawns");
+  eq((await a.req("POST", `/v1/contract/${id}/start`, {})).status, 200, "the preview still starts as previewed");
+});
+
+await leg("L8 the plan no longer holds at start (the repo stopped being a git repo): 409 contract_changed, nothing spawned", async () => {
+  const a = mk(), d = join(T, "gone"); gitRepo(d);
+  mkdirSync(join(process.env.HOME!, ".loki", "dashboard"), { recursive: true });
+  writeFileSync(join(process.env.HOME!, ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: { gone: { path: d } } }));
+  try {
+    const id = (await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: d })).json() as { id: string }).id;
+    rmSync(join(d, ".git"), { recursive: true, force: true });
+    const r = await a.req("POST", `/v1/contract/${id}/start`, {});
+    eq([r.status, (await r.json() as { code: string }).code, a.spawns.length], [409, "contract_changed", 0], "refused");
+  } finally { rmSync(join(process.env.HOME!, ".loki", "dashboard", "projects.json"), { force: true }); }
+});
+
+await leg("L9 a start the Start route refuses (a run already in flight there) passes its 409 through and leaves the preview startable", async () => {
+  const a = mk({ holdSpawn: true });
+  eq((await a.req("POST", "/v1/start", { target: "acme/api#1", repo: R })).status, 200, "a run starts directly");
+  const id = (await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R })).json() as { id: string }).id;
+  const r = await a.req("POST", `/v1/contract/${id}/start`, {});
+  eq(r.status, 409, "in flight");
+  eq((await (await a.req("GET", `/v1/contract/${id}`)).json() as { state: string }).state, "ready", "still ready");
+});
+
+// The CLI half: `loki start ... --dry-run --json` (commands/dry_run_contract.ts) with its inputs stubbed, then through bin/loki for real.
+const S = await import(join(ROOT, "loki-ts/src/commands/start.ts"));
+const DC = await import(join(ROOT, "loki-ts/src/commands/dry_run_contract.ts"));
+await leg("D1 parse: --json is accepted only with --dry-run (exit 2 as before without it)", () => {
+  const errs: string[] = [];
+  eq(S.parseStartArgs(["--brief", "fix it", "--json"], (e: string) => errs.push(e), () => {}, () => {}), 2, "without --dry-run");
+  yes(errs.join("").includes("flag --json is not supported by loki start."), `message: ${errs.join("")}`);
+  const p = S.parseStartArgs(["--brief", "fix it", "--dry-run", "--json"], () => {}, () => {}, () => {}) as { json?: boolean; dryRun?: boolean };
+  eq([p.dryRun, p.json], [true, true], "with --dry-run");
+  const q = S.parseStartArgs(["--brief", "fix it", "--dry-run"], () => {}, () => {}, () => {}) as { json?: boolean };
+  eq(q.json, undefined, "plain dry run has no json flag");
+});
+await leg("D2 the JSON preview: an issue's own acceptance list (source issue), the text dry run's lines, and a failure's plain reason", async () => {
+  let o = "";
+  const opts = { prdPath: "acme/api#7" };
+  const rc = await DC.dryRunContract(opts, R, { ...process.env, LOKI_E10_NO_FETCH: "1", LOKI_COST_PREVIEW: "0" }, (s: string) => { o += s; }, { dryRun: async (_o: unknown, _r: string, _e: unknown, out: (s: string) => void) => { out("dry-run: stub line\n"); return 0; }, fetchIssue: () => ({ title: "Add health", body: "## Acceptance criteria\n- GET /health returns 200\n- [x] already done\n- logs one line" }) });
+  const j = JSON.parse(o) as { ok: boolean; acceptance: unknown; lines: string[]; input: { kind: string }; estimate: unknown };
+  eq([rc, j.ok, j.input.kind, j.lines, j.estimate], [0, true, "issue", ["dry-run: stub line"], null], "shape");
+  eq(j.acceptance, [{ line: "GET /health returns 200", source: "issue" }, { line: "logs one line", source: "issue" }], "acceptance from the issue");
+  o = "";
+  const bad = await DC.dryRunContract(opts, R, process.env, (s: string) => { o += s; }, { dryRun: async (_o: unknown, _r: string, _e: unknown, _out: unknown, err: (s: string) => void) => { err("start: dry-run preflight failed: x\n"); return 2; }, fetchIssue: () => { throw new Error("must not be called"); } });
+  const b = JSON.parse(o) as { ok: boolean; reason: string; acceptance: unknown[] };
+  eq([bad, b.ok, b.reason, b.acceptance.length], [2, false, "start: dry-run preflight failed: x", 0], "failure");
+  o = "";
+  await DC.dryRunContract({ prdPath: "fix it", brief: true }, R, { ...process.env, LOKI_E10_NO_FETCH: "1", LOKI_COST_PREVIEW: "0" }, (s: string) => { o += s; }, { dryRun: async () => 0 });
+  const t = JSON.parse(o) as { acceptance: unknown[]; cannot: string[] };
+  eq(t.acceptance.length, 0, "a one-line task shows no acceptance lines");
+  yes(t.cannot.some((c) => c.includes("written by the plan step")), `cannot: ${t.cannot.join("|")}`);
+});
+// bin/loki for real, in a temp repository with gh and curl shimmed to fail and the claude login probe off (LOKI_PREFLIGHT_PROBE=0): without LOKI_CONTRACT_PREVIEW an issue dry run is the route preview, as
+// at v11.211.2; with it the Bun JSON preview runs (and says it could not read the issue). The server route then runs the real dry run end to end.
+const NONET = join(T, "nonet"); mkdirSync(NONET, { recursive: true });
+for (const c of ["gh", "curl"]) { writeFileSync(join(NONET, c), `#!/bin/sh\necho "${c} $*" >> "${T}/nonet.log"\nexit 1\n`, { mode: 0o755 }); }
+const lokiRun = (args: string[], env: Record<string, string> = {}) => { const r = spawnSync("bash", [join(ROOT, "bin/loki"), ...args], { cwd: R, encoding: "utf8", timeout: 120_000, env: { ...process.env, LOKI_CONTROL: "0", LOKI_PREFLIGHT_PROBE: "0", BUN_FROM_SOURCE: "1", PATH: `${NONET}:${process.env.PATH}`, ...env } }); return { rc: r.status, out: r.stdout ?? "", err: r.stderr ?? "" }; };
+await leg("B1 bin/loki: an issue dry run with --json and no LOKI_CONTRACT_PREVIEW is still the route preview; with it, the Bun JSON preview", () => {
+  const env = { LOKI_CONTRACT_PREVIEW: "" };
+  const a = lokiRun(["start", "owner/repo#12", "--dry-run", "--json"], env);
+  eq(a.rc, 0, "rc");
+  yes(a.out.startsWith('{"engine":"engine10"') && a.out.includes("dry-run: nothing was started"), `route preview: ${a.out.slice(0, 200)}`);
+  const b = lokiRun(["start", "owner/repo#12", "--dry-run", "--json"], { LOKI_CONTRACT_PREVIEW: "1" });
+  const j = JSON.parse(b.out.trim().split("\n").pop() ?? "") as { ok: boolean; input: { kind: string }; cannot: string[] };
+  eq([b.rc, j.ok, j.input.kind], [0, true, "issue"], "Bun preview");
+  yes(j.cannot.some((c) => c.startsWith("could not read the issue")), `cannot: ${j.cannot.join("|")}`);
+  const c = lokiRun(["start", "owner/repo#12", "--dry-run"], { LOKI_CONTRACT_PREVIEW: "1" });
+  yes(c.out.includes("dry-run: nothing was started"), "without --json the variable changes nothing");
+});
+await leg("E1 end to end: POST /v1/contract runs the real bin/loki dry run for a task, then start spawns the previewed argv (stub spawn)", async () => {
+  const a = mk({ realDry: true, bin: join(ROOT, "bin/loki") });
+  process.env.BUN_FROM_SOURCE = "1"; process.env.PATH = `${NONET}:${process.env.PATH}`; process.env.LOKI_E10_NO_FETCH = "1"; process.env.LOKI_PREFLIGHT_PROBE = "0"; // the throwaway HOME has no claude login; the probe is not what this leg tests
+  const r = await a.req("POST", "/v1/contract", { input: "add a hello function", repo: R });
+  const j = await r.json() as { id: string; acceptance: unknown[]; cannot: string[]; raw: { lines: string[] }; reason?: string };
+  eq(r.status, 200, `preview status (${j.reason ?? ""})`);
+  yes(j.raw.lines.some((l) => l.startsWith("dry-run: flags valid, preflight passed")), `lines: ${j.raw.lines.join("|")}`);
+  const s = await a.req("POST", `/v1/contract/${j.id}/start`, {});
+  eq([s.status, a.spawns[0]?.argv], [200, [join(ROOT, "bin/loki"), "start", "--brief", "add a hello function"]], "started as previewed");
+});
+
+for (const l of out) console.log(l);
+process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

@@ -149,6 +149,7 @@ export interface ParsedStartOpts {
   specPath?: string; // SPEC-FIRST-INTENT: --spec FILE, forwarded to engine10
   specFirst?: boolean; // --spec-first: write the spec for editing and stop
   dryRun?: boolean; // TEN-UX-45: validate, preflight, print provider/model/cap, exit 0 without a run
+  json?: boolean; // --dry-run --json: the same dry run as one JSON object (commands/dry_run_contract.ts); --json is refused without --dry-run
   noPr?: boolean; // --attempts / --spec only: forwarded to engine10; absent = normal PR behavior
 }
 
@@ -226,6 +227,7 @@ export function parseStartArgs(
   let spec: string | undefined;
   let endOfOpts = false;
   const seenValueFlags = new Set<string>();
+  let jsonDry = false;
   const valueFlagSet = specMode ? SPEC_VALUE_FLAGS : attemptsMode ? ATTEMPTS_VALUE_FLAGS : VALUE_FLAGS;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -240,6 +242,7 @@ export function parseStartArgs(
     }
     if (a.startsWith("-") && a !== "-") {
       const name = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+      if (a === "--json" && args.includes("--dry-run")) { jsonDry = true; continue; } // the dry run's JSON form; any other use of --json is refused below as before
       if (!accepted.has(name)) {
         if (attemptsMode || specMode) {
           err(`start: flag ${name} is not supported by loki start ${attemptsMode ? "--attempts" : "--spec"} (attempts run only the Loki 10 engine).\n`);
@@ -400,6 +403,7 @@ export function parseStartArgs(
     ...(attempts !== undefined ? { attempts } : {}),
     ...((attemptsMode || specMode) && args.includes("--no-pr") ? { noPr: true } : {}),
     ...(args.includes("--dry-run") ? { dryRun: true } : {}),
+    ...(jsonDry ? { json: true } : {}),
     ...(args.includes("--fresh") ? { fresh: true } : {}), // #687: the engine also needs it, to start an issue over instead of continuing its open draft
     ...(specFlag ? { specPath: specFlag } : {}),
     ...(specFirst ? { specFirst: true } : {}),
@@ -566,7 +570,7 @@ export function engineArgv(o: ParsedStartOpts, task: string, forceNoPr: boolean)
   if (o.fresh) argv.push("--fresh");
   if (o.provider) argv.push("--provider", o.provider);
   if (o.budgetLimit !== undefined) argv.push("--max-cost", String(o.budgetLimit)); // FC-37: per-run cap, never dropped
-  if (sep) argv.push("--", task);
+  if (sep) argv.push(...(o.brief === true ? ["--words"] : []), "--", task); // #765: a --brief value is marked as words for the engine too (engine10/supervisor.ts WORDS_FLAG)
   return argv;
 }
 /** One engine10 run (FC-38: the only engine `start --attempts` may reach; it seals a receipt). */
@@ -574,7 +578,7 @@ async function runEngine10(cwd: string, o: ParsedStartOpts, env: NodeJS.ProcessE
   const { existsSync, readFileSync, statSync } = await import("node:fs");
   const spec = o.prdPath;
   const task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
-  env = writebackEnv(task, env);
+  if (o.brief !== true) env = writebackEnv(task, env); // #765: a --brief value that reads "jira:X-1" is words, never a tracker ref to write back to
   return await spawnEngine(cwd, engineArgv(o, task, forceNoPr), env);
 }
 
@@ -803,7 +807,7 @@ export async function runStart(args: readonly string[]): Promise<number> {
       return 2;
     }
   }
-  if (parsed.dryRun) return dryRunStart(parsed, process.cwd(), process.env);
+  if (parsed.dryRun) return parsed.json ? (await import("./dry_run_contract.ts")).dryRunContract(parsed, process.cwd(), process.env) : dryRunStart(parsed, process.cwd(), process.env);
   { const rec = await offerInterruptedRun(parsed, process.cwd()); if (rec !== null) return rec; }
   if (startRecoveryHooks.afterOffer) return startRecoveryHooks.afterOffer(); // test seam: stop before any engine dispatch
   if (startEngine(parsed) === "spec") return runEngine10(process.cwd(), parsed, process.env, false);

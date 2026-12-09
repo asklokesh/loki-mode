@@ -300,6 +300,16 @@ fi
 for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
 trap _min_cleanup EXIT
 
+# ---- Contract before spending (Hub): driver tests/min/fixtures/control-contract.ts. Route legs in-process with a stub dry run and a stub spawn;
+# the bin/loki legs and one end-to-end leg run the real dry run in a temp repository (no model call, gh and curl shimmed to fail). ----
+echo "TEST: contract preview from the Hub (POST /v1/contract, GET /v1/contract/:id, POST /v1/contract/:id/start)"
+mkdir -p "$T/contract"
+res="$(bun "$ROOT/tests/min/fixtures/control-contract.ts" "$ROOT" "$T/contract" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "contract: ${l#PASS }" ;; FAIL\ *) bad "contract: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "contract driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 eg="$(ent env LOKI_ENTERPRISE_AUTH=true bash "$ROOT/autonomy/loki" enterprise token generate truth-check | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'tokens.json are not read by the Control Plane' <<< "$eg" && ! grep -q 'LOKI_TENANCY' <<< "$eg" \
     && ok "truth fix: token generate says the token file is not read (even with LOKI_ENTERPRISE_AUTH=true) and names no tenancy switch" || bad "token generate warning: $(head -c 300 <<< "$eg")"
