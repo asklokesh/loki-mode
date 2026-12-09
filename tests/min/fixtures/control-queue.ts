@@ -8,8 +8,8 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const mode = process.argv[2] === "worker" ? "worker" : "legs";
-const ROOT = mode === "worker" ? process.argv[3]! : process.argv[2]!;
+const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
+const ROOT = mode === "legs" ? process.argv[2]! : process.argv[3]!;
 const CP = join(ROOT, "packages/control-plane/src");
 const queueCmd = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
 const stubGovernor = async () => ({ ok: true, hold: false, reason: "ok" });
@@ -25,6 +25,25 @@ if (mode === "worker") {
     control: { env: { ...process.env, LOKI_QUEUE: "control", LOKI_CONTROL_URL: url!, LOKI_QUEUE_POLL_SEC: "0.05", LOKI_QUEUE_LEASE_SEC: "300" }, cwd: checkout!, stop: stop.signal, owner: `w-${process.pid}` },
   });
   process.exit(rc);
+}
+
+if (mode === "hammer") {
+  // One process of the store race test: lease and finish as fast as possible on a shared SQLite file with a cap of 1 at once, until the queue is
+  // empty. A lease that is not one immediate transaction lets two processes count 0 leased together and both take an item.
+  const [, , , , dbPath] = process.argv as string[];
+  const Qh = await import(join(CP, "server/routes/queue.ts"));
+  const { Database } = await import("bun:sqlite");
+  const db = new Database(dbPath!); db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+  const lim = { maxActive: 1, maxActivePerRepo: 1, maxOpen: 100_000, retentionDays: 30 };
+  let idle = 0;
+  while (idle < 200) {
+    let r; try { r = Qh.lease(db, { owner: `h-${process.pid}` }, { limits: lim }); } catch { continue; }
+    if (!r.body.item) { if (r.body.reason === "empty" && !db.query("select 1 from queue_items where state in ('queued', 'leased') limit 1").get()) break; idle++; continue; }
+    idle = 0;
+    const until = performance.now() + Math.random() * 0.5; while (performance.now() < until) { /* hold the lease briefly */ }
+    Qh.finish(db, r.body.item.id, "complete", { lease_token: r.body.lease_token });
+  }
+  process.exit(0);
 }
 
 const T = process.argv[3]!;

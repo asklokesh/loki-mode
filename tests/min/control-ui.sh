@@ -175,6 +175,34 @@ PY
 fi
 for p in "${qpids[@]}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
 
+# The same rule at the store, where the race window is widest: four processes lease and finish 400 items as fast as they can on one file with a
+# cap of 1 at once. Replaying the actions rows in order must never show two items leased together.
+mkdir -p "$QD/h"
+bun -e 'const { openDb } = await import(process.argv[1]); const { sqlite } = openDb(process.argv[2]); const q = await import(process.argv[3]);
+  sqlite.transaction(() => { for (let i = 0; i < 400; i++) q.enqueue(sqlite, { kind: "start", ref: `acme/h#${i + 1}`, repo: "acme/h" }); })();' \
+    "$CP/src/db/migrate.ts" "$QD/h/control.db" "$CP/src/server/routes/queue.ts" >/dev/null 2>&1
+hpids=()
+for k in 1 2 3 4; do bun "$ROOT/tests/min/fixtures/control-queue.ts" hammer "$ROOT" "$QD/h/control.db" >"$QD/h/$k.log" 2>&1 & hpids+=("$!"); done
+for p in "${hpids[@]}"; do wait "$p" 2>/dev/null; done
+hv="$(python3 -I - "$QD/h/control.db" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+active, top, leases = set(), 0, 0
+for kind, target in c.execute("select kind, target from actions where kind like 'queue.%' order by id"):
+    if kind == "queue.lease":
+        leases += 1
+        if target in active: print("BAD item held twice"); sys.exit()
+        active.add(target)
+    elif kind in ("queue.complete", "queue.fail", "queue.expire"):
+        active.discard(target)
+    top = max(top, len(active))
+done = c.execute("select count(*) from queue_items where state = 'done'").fetchone()[0]
+print(("OK " if top == 1 and leases == 400 and done == 400 else "BAD ") + "leases=%d done=%d max_active=%d (cap 1)" % (leases, done, top))
+PY
+)"
+echo "  store race: $hv"
+case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
+
 eg="$(ent env LOKI_ENTERPRISE_AUTH=true bash "$ROOT/autonomy/loki" enterprise token generate truth-check | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'tokens.json are not read by the Control Plane' <<< "$eg" && ! grep -q 'LOKI_TENANCY' <<< "$eg" \
     && ok "truth fix: token generate says the token file is not read (even with LOKI_ENTERPRISE_AUTH=true) and names no tenancy switch" || bad "token generate warning: $(head -c 300 <<< "$eg")"
