@@ -110,7 +110,8 @@ svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:
 .row:hover{background:var(--glass)}
 .row[aria-current="true"],.row[aria-selected="true"]{background:var(--panel);box-shadow:var(--sh)}
 .row .ic{grid-row:span 2;margin-top:3px}
-.row .t{font-weight:600;letter-spacing:-.01em;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .t{font-weight:600;letter-spacing:-.01em;min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.row .r .chip{max-width:150px;white-space:normal;line-height:1.25}
 .row .s,.row .m{grid-column:2;color:var(--fg3);font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .r{grid-row:span 2;text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
 .row .r small{color:var(--fg3);font:12px var(--sans);font-variant-numeric:tabular-nums}
@@ -210,7 +211,7 @@ button.card,a.card{display:block;width:100%;color:inherit;text-align:left;transi
 .fact .k{font-size:13px;color:var(--fg3);font-weight:500}
 .fact .v{font:700 34px/1.05 var(--disp);margin-top:10px;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
 .fact .s{color:var(--fg3);font-size:13px;margin-top:6px}
-.t-ac{background:var(--ac);color:var(--onac)}.t-ink{background:var(--ink);color:var(--onink)}
+.t-ac,.card.t-ac{background:var(--ac);color:var(--onac)}.t-ink,.card.t-ink{background:var(--ink);color:var(--onink)}
 .t-ac *,.t-ink *{color:inherit!important;opacity:1}.t-ac .k,.t-ac .s,.t-ink .k,.t-ink .s{opacity:.78}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-top:14px}
 .tile{display:flex;flex-direction:column;gap:4px;padding:18px 20px;border-radius:24px;background:var(--panel);box-shadow:var(--sh);color:inherit;text-decoration:none;transition:transform .15s}
@@ -229,6 +230,7 @@ summary::-webkit-details-marker{display:none}
 summary::after{content:"+"}details[open]>summary::after{content:"-"}
 .raw{margin-top:10px;background:var(--sunk);border-radius:14px;padding:12px 14px;font:12.5px/1.6 var(--mono);color:var(--fg2);overflow-x:auto;white-space:pre-wrap;word-break:break-word}
 .diff{margin-top:12px;border-radius:16px;overflow:hidden;background:var(--sunk);font:12.5px/1.7 var(--mono);overflow-x:auto}
+.diff,.raw,pre.cmd,.mono{font-variant-ligatures:none}
 .diff div{padding:0 14px;white-space:pre;min-width:max-content}
 .diff .a{background:var(--okbg);color:var(--ok)}.diff .d{background:var(--badbg);color:var(--bad)}.diff .h{color:var(--fg3);padding-top:6px;padding-bottom:4px}
 .diff .cap{font:600 12px var(--sans);color:var(--fg2);padding:10px 14px;border-bottom:1px solid var(--line);white-space:normal}

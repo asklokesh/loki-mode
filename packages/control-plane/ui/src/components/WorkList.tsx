@@ -14,7 +14,7 @@ import { Icon, type IconId } from "./Icon";
 
 const GLYPH: Record<Tone, IconId | null> = { ok: "done", bad: "x", warn: "pause", idle: "done", run: null };
 export const Dot = ({ t }: { t: Tone }) => <span className={`st ${t}`}>{GLYPH[t] ? <Icon id={GLYPH[t]!} /> : null}</span>;
-export const Chip = ({ r }: { r: RunRow }) => <span className={`chip ${tone(r)}`}>{chipText(r)}</span>;
+export const Chip = ({ r }: { r: RunRow }) => <span className={chipText(r) === "READY FOR REVIEW" ? "chip c-rev" : `chip ${tone(r)}`}>{chipText(r)}</span>; // the same violet as WorkChip
 /** A piece of work's label as the server wrote it. */
 export const WorkChip = ({ label }: { label: string }) => <span className={workChipClass(label)}>{workLabelText(label) || "NO LABEL"}</span>;
 

@@ -4,9 +4,9 @@
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getPrState, getRunChecks, getRunDetail, getWork, stopRun, type CheckItem, type PrStateEntry, type RunChecks, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, canContinue, duration, groupHolds, holdCounts, hostOf, isRunning, labelOf, money, promisedText, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
+import { ago, canContinue, duration, groupHolds, holdCounts, hostOf, isRunning, labelOf, money, promisedText, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, labelTone, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
 import { Icon } from "./Icon";
 import { Timeline } from "./Timeline";
@@ -112,7 +112,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
   const groups = useMemo(() => groupHolds(open), [open]);
   const counts = holdCounts(open);
-  const bad = !running && tone(r) !== "ok";
+  const bad = !running && tone(r) !== "ok" && labelOf(r) !== "READY FOR REVIEW"; // READY FOR REVIEW: only the lines that hold the label are items
   // What holds the label: the checks route when it answered, else the holding lines of the run itself (and, on a run that did not pass, the lines
   // Loki could not class, so a failed run shows what failed).
   // The checks route lists only lines that hold the label, so on a run that did not pass the unclassed lines are added from the run itself.
@@ -431,12 +431,12 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
             {r.model ? <><dt>Model</dt><dd>{r.model}</dd></> : null}
             {r.provider ? <><dt>Provider</dt><dd>{r.provider}</dd></> : null}
             <dt>Sessions</dt><dd>{r.total_sessions}</dd>
-            <dt>Tokens in, uncached</dt><dd>{num(r.input_tokens)}</dd>
-            <dt>Tokens out</dt><dd>{num(r.output_tokens)}</dd>
-            {typeof extrasOf(d).cache_read_tokens === "number" ? <><dt>Read from cache</dt><dd>{num(extrasOf(d).cache_read_tokens)} tokens</dd></> : null}
+            {r.token_sessions === 0 ? <><dt>Tokens</dt><dd>not recorded</dd></> : <><dt>Tokens in, uncached</dt><dd>{num(r.input_tokens)}</dd>
+            <dt>Tokens out</dt><dd>{num(r.output_tokens)}</dd></>}
+            {r.token_sessions !== 0 && typeof extrasOf(d).cache_read_tokens === "number" ? <><dt>Read from cache</dt><dd>{num(extrasOf(d).cache_read_tokens)} tokens</dd></> : null}
           </dl>
         </div>
-        <div className="card"><h3>Time</h3><div className="big">{running ? duration(r.elapsed_s) : duration(r.wall_s)}</div>
+        <div className="card"><h3>Time</h3><div className="big">{(running ? duration(r.elapsed_s) : duration(r.wall_s ?? r.elapsed_s)) || "not recorded"}</div>
           <dl className="kv" style={{ marginTop: 12 }}>
             <dt>Started</dt><dd>{ago(r.started_at ?? r.last_event_at)}</dd>
             {r.ended_at ? <><dt>Finished</dt><dd>{ago(r.ended_at)}</dd></> : null}
@@ -463,7 +463,7 @@ function Attempts({ work, current }: { work: WorkItem; current: RunRow }) {
               return (
                 <tr key={`${a.source_id}/${a.run_id}`}>
                   <td>{me ? <b>{ago(a.started_at)}, this one</b> : <a href={href.run(a.source_id, a.run_id)}>{ago(a.started_at)}</a>}</td>
-                  <td><span className={`chip ${labelTone(a.label)}`}>{a.label.replace(/_/g, " ")}</span></td>
+                  <td><span className={workChipClass(a.label)}>{a.label.replace(/_/g, " ")}</span></td>
                   <td className="num">{usd(a.cost_usd)}</td>
                   <td className="num">{duration(a.elapsed_s)}</td>
                   <td><span className="bar"><i style={{ width: `${Math.round(((a.cost_usd ?? 0) / maxUsd) * 100)}%` }} /></span></td>

@@ -92,6 +92,7 @@ export const ago = (iso: string | null | undefined, now = Date.now()): string =>
 export const duration = (s: number | null | undefined): string => {
   if (typeof s !== "number" || !Number.isFinite(s)) return "";
   const m = Math.floor(s / 60), sec = Math.round(s % 60);
+  if (m >= 60) return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
   return m ? `${m}m ${String(sec).padStart(2, "0")}s` : `${sec}s`;
 };
 export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id">): string => r.title || r.issue_ref || r.run_id;
