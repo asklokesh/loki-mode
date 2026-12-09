@@ -2531,7 +2531,7 @@ prb_same "PR-BASE e"
 #   B6. stages/pr.ts prMergeGate: hold false always (unit gate row; e2e moved-conflict leg reads VERIFIED and ready).
 #   B7. implement.ts withMergeTask: append the block after the task (unit brief row).
 #   B8. supervisor.ts: drop the merge result line (e2e up-to-date leg).
-#   B9. util/run_outputs.ts runBaseOverride: return null (continue unresolved leg: the pull request scope compares the undone branch with the target tip).
+#   B9. util/run_outputs.ts runBaseOverride: return null (continue unresolved leg: the body names the target tip as the base).
 U="$(cd "$ROOT/loki-ts" && BSY_T="$T/bsy-unit" bun --no-env-file --config=/dev/null -e '
 import { execFileSync } from "node:child_process"; import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
 const bg = await import("./src/util/base_guard.ts"), pr = await import("./src/engine10/stages/pr.ts"), im = await import("./src/engine10/stages/implement.ts");
@@ -2756,6 +2756,7 @@ f="$(bsy_cfacts)"; set -- $f
 [ "$1 $2 $3 $4 $5" = "PARTIAL B0 False False yes" ] && [ "$6" != merged ] && ok "BASE-SYNC continue unresolved: the seal (stages/seal.ts unchanged) holds PARTIAL with 'does not merge into main: conflicts in calc.ts', measured from the draft's own base; the draft branch holds no merge" || { bad "BASE-SYNC continue unresolved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
 [ "$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)" = "**Merges into main: no, conflicts in calc.ts.** This branch does not merge into its target; resolve the conflicts before anything else." ] && ok "BASE-SYNC continue unresolved: the pull request body says so first" || bad "BASE-SYNC continue unresolved: body starts '$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)'"
 has "BASE-SYNC continue unresolved: the result line names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts"
+grep -q "^Base and target: built from ${BSY_B0:0:7}," "$RUNDIR/pr-body.md" && grep -q "measured from ${BSY_B0:0:12}\." "$RUNDIR/pr-body.md" && ok "BASE-SYNC continue unresolved: the pull request body names the base the receipt measured from (the draft's own base, not the target tip)" || bad "BASE-SYNC continue unresolved: the body names another base: $(grep -oE 'built from [0-9a-f]+|measured from [0-9a-f]+' "$RUNDIR/pr-body.md" | tr '\n' ' ')"
 [ -z "$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD)" ] && ok "BASE-SYNC continue unresolved: no merge is left in progress" || bad "BASE-SYNC continue unresolved: MERGE_HEAD left in the checkout"
 
 # leg behind: the target moved on cleanly: merged in before the build, verified on the merged tree
