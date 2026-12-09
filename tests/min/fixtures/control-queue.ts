@@ -616,6 +616,41 @@ await leg("C21 review 2 item 1: a run that fails while quoting the guard's sente
   ok(queueCmd.isGuardRefusal({ rc: 1, stderr: GUARD_STDERR(7, "/r") }, false) && !queueCmd.isGuardRefusal({ rc: 2, stderr: GUARD_STDERR(7, "/r") }, false), "the guard block itself, exit 1 only");
   a.close();
 });
+await leg("C22 review 2 item 2: the checkout lock is taken over when empty or unreadable past 5 s, a symlink, another host's past 10 min, or this host's with a dead or reused pid; it is respected when fresh", async () => {
+  const dir = join(T, "c22"), p = join(dir, "queue-work.lock"); mkdirSync(dir, { recursive: true });
+  const { symlinkSync, utimesSync: ut, rmSync: rm } = await import("node:fs");
+  const old = (sec: number) => { const t = new Date(Date.now() - sec * 1000); ut(p, t, t); };
+  const myStart = (await import(join(ROOT, "loki-ts/src/util/run_pid.ts"))).processStartTime(process.pid);
+  queueCmd.takeCheckoutLock(dir, "probe"); const host = JSON.parse(readFileSync(p, "utf8")).host as string; rm(p);
+  const cases: [string, () => void, boolean][] = [
+    ["empty, 10 s old", () => { writeFileSync(p, ""); old(10); }, true],
+    ["empty, fresh", () => { writeFileSync(p, ""); }, false],
+    ["not JSON, 10 s old", () => { writeFileSync(p, "garbage"); old(10); }, true],
+    ["another host, 1 min old", () => { writeFileSync(p, JSON.stringify({ pid: 1, start: "x", host: "elsewhere/boot", id: "z" })); old(60); }, false],
+    ["another host, 11 min old", () => { writeFileSync(p, JSON.stringify({ pid: 1, start: "x", host: "elsewhere/boot", id: "z" })); old(660); }, true],
+    ["this pid after a restart (start differs)", () => { writeFileSync(p, JSON.stringify({ pid: process.pid, start: "Mon Jan  1 00:00:00 2001", host, id: "z" })); }, true],
+    ["a live unrelated pid (reused: start differs)", () => { writeFileSync(p, JSON.stringify({ pid: process.ppid, start: "Mon Jan  1 00:00:00 2001", host, id: "z" })); }, true],
+    ["a dead pid", () => { writeFileSync(p, JSON.stringify({ pid: 999_999, start: "x", host, id: "z" })); }, true],
+    ["a dangling symlink", () => { symlinkSync(join(dir, "nowhere"), p); }, true],
+    ["a live worker of this process", () => { writeFileSync(p, JSON.stringify({ pid: process.pid, start: myStart, host, id: "other" })); }, false],
+  ];
+  for (const [name, plant, taken] of cases) {
+    rm(p, { force: true }); plant();
+    const r = queueCmd.takeCheckoutLock(dir, "me");
+    eq(r === null, taken, `${name}: ${r}`);
+    if (taken) eq(JSON.parse(readFileSync(p, "utf8")).id, "me", `${name}: ours now`);
+  }
+  // a worker facing a fresh lock of another host waits and says who holds it; against an old empty lock it runs the item
+  const a = mk({ queue: true }), co = checkout("c22w"), c = cli(a, co);
+  await c.run(["add", "#1"]); mkdirSync(join(co, ".loki"), { recursive: true });
+  writeFileSync(join(co, ".loki/queue-work.lock"), JSON.stringify({ pid: 1, start: "x", host: "elsewhere/boot", id: "z" }));
+  eq(await c.run(["work", "--once"]), 75, "waits (one-shot: 75)");
+  ok(c.errs.join("").includes("waiting: this checkout's queue lock is held by pid 1 on elsewhere"), c.errs.join(""));
+  writeFileSync(join(co, ".loki/queue-work.lock"), ""); const t = new Date(Date.now() - 10_000); ut(join(co, ".loki/queue-work.lock"), t, t);
+  let ran = 0; eq(await c.run(["work", "--once"], { runner: async () => { ran++; return { rc: 0, output: "" }; } }), 0, "runs");
+  eq(ran, 1, "an old empty lock does not block");
+  a.close();
+});
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
   mkdirSync(join(d, ".loki"), { recursive: true });

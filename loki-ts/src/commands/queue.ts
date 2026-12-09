@@ -8,9 +8,10 @@
 //                               write and print a morning digest. --max-total-cost stops
 //                               before the next item once cumulative recorded spend reaches the cap.
 // The runner and the governor are injectable so tests never call claude.
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { hostname } from "node:os";
+import { hostname, uptime } from "node:os";
+import { processStartTime } from "../util/run_pid.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -806,6 +807,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   const started = d.now(), rows: DigestRow[] = [];
   let spent = 0, last = 0, held: string | null = null, end: string | null = null, busy = 0;
   const lockId = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  let lastHolder: string | null = null;
   try {
     while (!stop.signal.aborted) {
       if (cap !== null && spent >= cap) { end = `total cost cap $${cap.toFixed(2)} reached (spent $${spent.toFixed(2)})`; break; }
@@ -833,10 +835,12 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       // review S4: take this checkout's lock before leasing; while another worker holds it, wait (never lease, never fail an item)
       const holder = takeCheckoutLock(d.lokiDir, lockId, d.now());
       if (holder !== null) {
+        if (holder !== lastHolder) { d.err(`loki queue ${name}: waiting: this checkout's queue lock is held by ${holder}\n`); lastHolder = holder; }
         if (o.drain || once) { end = `another queue worker holds this checkout (${holder})`; if (once) last = 75; break; }
         await Promise.race([sleep(backoffMs(pollMs, ++busy)), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
         continue;
       }
+      lastHolder = null;
       let lr: { status: number; body: Record<string, unknown> };
       try { lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: ["start"], repo, lease_seconds: leaseSec }); }
       catch (e) { lr = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
@@ -876,6 +880,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       const beatMs = Math.max(1000, Math.floor((leaseSec * 1000) / 3));
       let lastOk = Date.now(), cutOff = false;
       const hb = setInterval(async () => {
+        refreshCheckoutLock(d.lokiDir, lockId);
         let okBeat = false;
         try {
           const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec });
@@ -967,30 +972,79 @@ function runDirSince(lokiDir: string, t0: number): boolean {
   try { return readdirSync(join(lokiDir, "runs")).some((n) => { try { return statSync(join(lokiDir, "runs", n)).mtimeMs >= t0 - 1000; } catch { return false; } }); } catch { return false; }
 }
 
-/** review S4: one queue worker runs an item in a checkout at a time. The lock file holds the owner (pid, host) and when it was taken; a lock of a
- *  dead process on this host is taken over; a lock of another host (a shared volume) is respected. Null when taken, else who holds it. */
-export function takeCheckoutLock(lokiDir: string, id: string, now: Date = new Date()): string | null {
+/** review S4 and review 2 item 2: one queue worker runs an item in a checkout at a time, through <lokiDir>/queue-work.lock. The rules follow lane A3's
+ *  spool lock (util/outbox.ts claimLock): the file is written whole (a temp file hard-linked into place, which fails when one exists) and holds
+ *  the owner's pid, the pid's start time, the host and a per-worker id. A lock is taken over (stale) when it is: a symlink (never written here);
+ *  empty or unreadable and older than LOCK_GRACE_MS; from another host and not refreshed for LOCK_TTL_MS (its holder refreshes it while it
+ *  works); from this host with a pid that is gone or whose start time differs (pid reuse, or this worker's own pid after a container restart).
+ *  A takeover moves the file aside by rename and deletes it only when it is still the file that was judged; a fresh one moved by mistake is put
+ *  back. Null when taken, else who holds it. */
+export const LOCK_TTL_MS = 10 * 60_000;
+const LOCK_GRACE_MS = 5_000;
+let lockHostMemo: string | null = null;
+function lockHost(): string {
+  if (lockHostMemo !== null) return lockHostMemo;
+  let boot = "";
+  try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { boot = `bt${Math.round((Date.now() - uptime() * 1000) / 60_000)}`; }
+  return (lockHostMemo = `${hostname()}/${boot}`);
+}
+type LockRead = { text: string; rec: { pid?: unknown; start?: unknown; host?: unknown; id?: unknown; at?: unknown } | null; mtimeMs: number; link: boolean };
+function readLock(p: string): LockRead | null {
+  try {
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) { let t = ""; try { t = readlinkSync(p); } catch { /* gone */ } return { text: `symlink:${t}`, rec: null, mtimeMs: st.mtimeMs, link: true }; }
+    const text = readFileSync(p, "utf8");
+    let rec: LockRead["rec"] = null;
+    try { const v = JSON.parse(text); if (v && typeof v === "object" && !Array.isArray(v)) rec = v; } catch { /* unreadable */ }
+    return { text, rec, mtimeMs: st.mtimeMs, link: false };
+  } catch { return null; }
+}
+const lockText = (p: string): string | null => { try { return lstatSync(p).isSymbolicLink() ? `symlink:${readlinkSync(p)}` : readFileSync(p, "utf8"); } catch { return null; } };
+function lockHolder(l: LockRead, now: number, startOf: (pid: number) => string | null): { stale: boolean; who: string } {
+  const age = Math.round((now - l.mtimeMs) / 1000);
+  if (l.link) return { stale: true, who: "a symlink" };
+  const r = l.rec;
+  if (!r || typeof r.pid !== "number" || typeof r.host !== "string") return { stale: now - l.mtimeMs > LOCK_GRACE_MS, who: `an unreadable lock file (${age} s old; taken over after ${LOCK_GRACE_MS / 1000} s)` };
+  const who = `pid ${r.pid} on ${r.host.split("/")[0]} (last refreshed ${age} s ago)`;
+  if (r.host !== lockHost()) return { stale: now - l.mtimeMs > LOCK_TTL_MS, who };
+  const start = startOf(r.pid);
+  return { stale: start === null || start !== r.start, who };
+}
+export function takeCheckoutLock(lokiDir: string, id: string, now: Date = new Date(), startOf: (pid: number) => string | null = processStartTime): string | null {
   const p = join(lokiDir, "queue-work.lock");
-  const host = hostname();
-  for (let tries = 0; tries < 2; tries++) {
+  let who = "another queue worker";
+  for (let tries = 0; tries < 3; tries++) {
+    const tmp = `${p}.${id}.tmp`;
     try {
       mkdirSync(lokiDir, { recursive: true });
-      writeFileSync(p, JSON.stringify({ pid: process.pid, host, id, at: now.toISOString() }) + "\n", { flag: "wx" });
-      return null;
-    } catch (e) {
-      if ((e as { code?: string }).code !== "EEXIST") return `cannot write ${p}: ${e instanceof Error ? e.message : String(e)}`;
-      let held: { pid?: unknown; host?: unknown; at?: unknown } = {};
-      try { held = JSON.parse(readFileSync(p, "utf8")); } catch { /* unreadable: treated as held until it can be read */ }
-      const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (err) { return (err as { code?: string }).code === "EPERM"; } };
-      if (held.host === host && typeof held.pid === "number" && held.pid !== process.pid && !alive(held.pid)) { try { unlinkSync(p); } catch { /* raced */ } continue; }
-      return `pid ${String(held.pid)} on ${String(held.host)} since ${String(held.at)}`;
+      writeFileSync(tmp, JSON.stringify({ pid: process.pid, start: startOf(process.pid), host: lockHost(), id, at: now.toISOString() }) + "\n", { mode: 0o600 });
+      try { linkSync(tmp, p); return null; } catch (e) {
+        if ((e as { code?: string }).code !== "EEXIST") { try { writeFileSync(p, readFileSync(tmp), { flag: "wx", mode: 0o600 }); return null; } catch { /* exists or unwritable: judged below */ } }
+      } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+    } catch (e) { return `cannot write ${p}: ${e instanceof Error ? e.message : String(e)}`; }
+    const l = readLock(p);
+    if (l === null) continue; // removed between the link and the read
+    const h = lockHolder(l, now.getTime(), startOf);
+    who = h.who;
+    if (!h.stale) return who;
+    const aside = `${p}.stale.${id}`;
+    try { renameSync(p, aside); } catch { continue; } // another worker moved it first
+    if (lockText(aside) !== l.text) { // a fresh lock was moved by mistake: put it back, never delete it
+      try { linkSync(aside, p); unlinkSync(aside); } catch { /* a third worker holds the name now; the moved file is left as it is */ }
+      return who;
     }
+    try { unlinkSync(aside); } catch { /* gone */ }
   }
-  return "taken over by another worker";
+  return who;
+}
+/** The holder refreshes its lock while it works, so a worker on another host sharing the volume never takes it over (LOCK_TTL_MS). */
+export function refreshCheckoutLock(lokiDir: string, id: string): void {
+  const p = join(lokiDir, "queue-work.lock");
+  try { const l = readLock(p); if (l?.rec?.id === id) { const t = new Date(); utimesSync(p, t, t); } } catch { /* the next refresh retries */ }
 }
 export function dropCheckoutLock(lokiDir: string, id: string): void {
   const p = join(lokiDir, "queue-work.lock");
-  try { const h = JSON.parse(readFileSync(p, "utf8")) as { id?: unknown }; if (h.id === id) unlinkSync(p); } catch { /* not ours or gone */ }
+  try { const l = readLock(p); if (l?.rec?.id === id) unlinkSync(p); } catch { /* not ours or gone */ }
 }
 
 /** Lease length in seconds (LOKI_QUEUE_LEASE_SEC): 10 to 3600, else 300 with one stderr note. A heartbeat renews it every third of it. */
