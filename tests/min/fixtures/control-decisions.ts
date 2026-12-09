@@ -4,8 +4,12 @@
 // record their argv; the stub script writes only under argv[3]).
 // Usage: bun control-decisions.ts <repo root> <temp dir>
 //
-// Planted defects (each applied alone to decisions.ts after the commit that added this file, run through LOCAL_CI_ONLY=control-ui, then
-// restored with git checkout of that one file; listed with the leg that turned red in the commit message of the lane DECISIONS report).
+// Planted defects (run 2026-12-09, each applied alone to routes/decisions.ts at commit 59caa6cca, run through LOCAL_CI_ONLY=control-ui, then
+// restored with git checkout of that one file; every one turned at least one leg red):
+//   P1 runView keeps every not_proven line, not only holds "yes" (8 legs, among them item_not_holding); P2 POST decisions skips the
+//   READY FOR REVIEW check (the not-ready leg); P3 itemState ignores the receipt sha (the stale leg); P4 scopedRefusal skips runInOrg (the
+//   tenancy handler leg); P5 ready skips all_fair (5 legs, among them "ready is refused until"); P6 ready writes no audit row (the audit leg);
+//   P7 ready sets loki/receipt success (the ready leg, "never success").
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
