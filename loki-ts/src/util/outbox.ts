@@ -104,11 +104,25 @@ export const spoolBackoffMs = (failures: number, rnd: () => number = Math.random
   Math.min(60_000, 1000 * 2 ** Math.max(0, failures - 1)) * (1 + 0.25 * rnd());
 
 const entryFile = (dir: string, key: string): string => join(dir, `${key}.json`);
+const STATES = new Set(["pending", "done", "dead"]);
+/** One entry. An entry that parses but is malformed (no payload object, a payload value that is not a string, no target or kind, an unknown state,
+ *  non-numeric times) is set aside: rewritten as dead with the reason, so every caller sees a well-formed entry and the drain carries on. */
 function readEntry(file: string): SpoolEntry | null {
-  try {
-    const e = JSON.parse(readFileSync(file, "utf8")) as SpoolEntry;
-    return e && e.v === 1 && typeof e.key === "string" && KEY_OK.test(e.key) ? e : null;
-  } catch { return null; }
+  let e: SpoolEntry;
+  try { e = JSON.parse(readFileSync(file, "utf8")) as SpoolEntry; } catch { return null; }
+  if (!e || typeof e !== "object" || e.v !== 1 || typeof e.key !== "string" || !KEY_OK.test(e.key)) return null;
+  const p = e.payload as unknown;
+  const why = p === null || typeof p !== "object" || Array.isArray(p) ? "no payload object"
+    : Object.values(p as Record<string, unknown>).some((v) => typeof v !== "string") ? "a payload value is not text"
+    : typeof e.target !== "string" || typeof e.kind !== "string" ? "no target or kind"
+    : !STATES.has(e.state) ? "unknown state"
+    : [e.attempts, e.next_at, e.created_at].some((n) => typeof n !== "number" || !Number.isFinite(n)) ? "non-numeric attempts or times" : null;
+  if (why === null) return e;
+  const t = typeof e.created_at === "number" && Number.isFinite(e.created_at) ? e.created_at : Date.now();
+  const fixed: SpoolEntry = { v: 1, kind: (typeof e.kind === "string" ? e.kind : "ticket.comment") as OutboxKind, target: typeof e.target === "string" ? e.target : "unknown", key: e.key,
+    payload: {}, state: "dead", attempts: typeof e.attempts === "number" && Number.isFinite(e.attempts) ? e.attempts : 0, next_at: 0, created_at: t, last_error: `malformed entry set aside: ${why}` };
+  try { writeEntry(file, fixed); } catch { /* read-only: still returned as dead, never delivered */ }
+  return fixed;
 }
 /** Only the free text is redacted: a ref, a status id or a correlation id must reach the adapter byte for byte. */
 const FREE_TEXT = new Set(["text", "title"]);
