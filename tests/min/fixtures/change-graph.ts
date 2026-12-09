@@ -97,6 +97,14 @@ await leg("C3 recordChangeEvent never throws: a bad shape is not appended, a thr
   eq(got, [["approval.recorded", { action: "merge", decision: "approved", approver: "octocat" }]], "appended as given");
 });
 
+// C12 (review S2): null data and an unknown type are reported, never thrown.
+await leg("C12 recordChangeEvent never throws on null data, a non-object or an unknown type", () => {
+  const log = { append: () => { throw new Error("must not be reached"); } };
+  eq(quiet(() => ev.recordChangeEvent(log, "policy.decided", null as never)), false, "null data");
+  eq(quiet(() => ev.recordChangeEvent(log, "deploy.recorded", "text" as never)), false, "string data");
+  eq(quiet(() => ev.recordChangeEvent(log, "no.such.type" as never, { action: "x" } as never)), false, "unknown type");
+});
+
 // C11 (review S6): a worker line of any other type carrying a bad change_id is appended as at 67eaf6a71, never refused or thrown on.
 await leg("C11 a worker line of another type with an invalid data.change_id is accepted and appended by the supervisor log, as before change_id existed", async () => {
   const env = (type: string, data: Record<string, unknown>) => ev.validateEnvelope({ v: 1, seq: 0, ts: "2026-11-20T10:00:00.000Z", run: "e10-x", type, stage: "implement", data });

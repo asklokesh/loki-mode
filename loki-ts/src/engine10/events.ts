@@ -41,8 +41,11 @@ export function changeEventError(type: ChangeEventType, data: Obj, run = ""): st
 /** A1: appends one change event and never throws: a bad shape, or a log that cannot be written, is reported on stderr and nothing is recorded,
  *  so a recording failure never stops or fails a run (plan section 5a rule 3). Returns whether the event was written. */
 export function recordChangeEvent<T extends ChangeEventType>(log: { append(type: string, stage: StageName | null, data: Obj): unknown }, type: T, data: ChangeEventDataOf[T], stage: StageName | null = null): boolean {
-  const d = data as unknown as Obj, bad = changeEventError(type, d) ?? ("change_id" in d && (typeof d.change_id !== "string" || !CHANGE_ID_RE.test(d.change_id)) ? "change_id is not a valid change id" : null);
-  try {
+  try { // everything inside: null data or an unknown type is reported, never thrown
+    const d = data as unknown as Obj;
+    if (!Object.hasOwn(CHANGE_EVENT_REQUIRED, type)) throw new Error("not a change event type");
+    if (typeof d !== "object" || d === null || Array.isArray(d)) throw new Error("data must be an object");
+    const bad = changeEventError(type, d) ?? ("change_id" in d && (typeof d.change_id !== "string" || !CHANGE_ID_RE.test(d.change_id)) ? "change_id is not a valid change id" : null);
     if (bad) throw new Error(bad);
     log.append(type, stage, d);
     return true;
