@@ -410,7 +410,7 @@ if [ -f "$ROOT/loki-ts/node_modules/typescript/lib/typescript.js" ]; then
     sw="$(cd "$ROOT" && bun tests/min/fixtures/comment-swallow.ts "$ROOT" $(git ls-files loki-ts/src packages/control-plane/src packages/control-plane/ui/src | grep -E '\.tsx?$') 2>&1)"
     case "$sw" in
         *"hits 0 in "*) ok "no code sits behind a trailing comment (${sw##*hits 0 in })" ;;
-        *) bad "code hidden behind a trailing comment: $(printf '%s' "$sw" | head -5 | tr '\n' ' ')" ;;
+        *) bad "code hidden behind a trailing comment: $(printf '%s\n' "$sw" | awk 'NR <= 5 { printf "%s ", $0 }')" ;;
     esac
 else
     echo "SKIP: comment-swallow check (typescript is not installed under loki-ts/node_modules)"
