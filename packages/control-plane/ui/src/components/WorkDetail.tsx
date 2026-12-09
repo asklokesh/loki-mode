@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getPrState, getRunChecks, getRunDetail, getWork, stopRun, type CheckItem, type PrStateEntry, type RunChecks, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, canContinue, duration, groupHolds, holdCounts, hostOf, isRunning, labelOf, money, promisedText, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
+import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
 import { Icon } from "./Icon";
@@ -120,14 +121,16 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const items: CheckItem[] = checks
     ? [...checks.items, ...(bad ? open.filter((h) => h.holds === "unknown").map(asItem) : [])]
     : open.filter((h) => h.holds === "yes" || (h.holds === "unknown" && bad)).map(asItem);
-  const holding = checks ? checks.items.length : counts.holding;
+  // One number for what needs a person, on every part of the page: the tab badge, the To check tile, the lead sentence and its button.
+  const cut = typeof checks?.items_cut === "number" && checks.items_cut > 0 ? checks.items_cut : 0;
+  const holding = items.length + cut, infoCount = counts.info + (bad ? 0 : counts.unknown);
   const rest = groups.filter((g) => g.holds === "no" || (g.holds === "unknown" && !bad)); // what holds nothing: shown apart from the items
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
   const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
   const shown: Tab = extra && has[extra] ? extra : has[section] ? section : "overview";
   const to = (s: RunSection): string => href.run(r.source_id, r.run_id, s);
-  const reason = reasonLine(r, d, acc.length, proven, counts.holding);
+  const reason = reasonLine(r, d, acc.length, proven, holding);
   const tabs: RunTab[] = [
     { key: "overview", label: "Overview", href: to("overview") },
     ...(has.open ? [{ key: "open", label: "To check", count: holding, hot: holding > 0, href: to("open") }] : []),
@@ -185,7 +188,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
         {shown === "overview" && !running ? (
           <>
             {tl}
-            <Actions r={r} d={d} running={false} bucket={bucket} reason={reason} items={items} why={why} onDismiss={onDismiss} onGone={onGone} openHref={to("open")} />
+            <Actions r={r} d={d} running={false} bucket={bucket} reason={reason} items={items} holding={holding} why={why} onDismiss={onDismiss} onGone={onGone} openHref={to("open")} />
             <div className="tiles">
               {has.promised ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{proven} of {acc.length}</div><div className="s">{proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`}</div></a> : null}
               {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
@@ -201,13 +204,14 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
           <>
             {checks && items.length > 0 ? (
               <div className="card lead">
-                <div className="verdict">{onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${items.length} thing${items.length === 1 ? "" : "s"} to check.`}</div>
-                <p className="plain">{items.length === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Loki flags any change it cannot judge the intent of. Each edit is read from the run's own commits.</p>
+                <div className="verdict">{onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${holding} thing${holding === 1 ? "" : "s"} to check.`}</div>
+                <p className="plain">{holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Loki flags any change it cannot judge the intent of. Each edit is read from the run's own commits.</p>
                 <CheckItems items={items} full />
+                {cut ? <p className="msg">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
               </div>
             ) : null}
             <div className="blk">
-              <h4>{checks ? "Everything else Loki disclosed" : "Open items"} <span>{checks ? `${rest.reduce((s, g) => s + g.items.length, 0)} for your information` : `${counts.holding} ${counts.holding === 1 ? "holds" : "hold"} the label, ${counts.info + counts.unknown} for your information`}</span></h4>
+              <h4>{checks ? "Everything else Loki disclosed" : "Open items"} <span>{checks ? `${rest.reduce((s, g) => s + g.items.length, 0)} for your information` : `${holding} ${holding === 1 ? "holds" : "hold"} the label, ${infoCount} for your information`}</span></h4>
               {(checks ? rest : groups).map((g) => <Group key={g.key} g={g} open={g.holds === "yes"} />)}
             </div>
           </>
@@ -309,20 +313,24 @@ export function Group({ g, open }: { g: HoldGroup; open: boolean }) {
   );
 }
 
-/** The lead verdict sentence for a finished run, from its label and what holds it. */
-function leadSentence(r: RunRow, holding: number, unmet: number): string {
-  const v = String(verdictOf(r) ?? "").toUpperCase();
+/** The lead verdict sentence for a finished run, from its label, its promised lines (unmet, and waiting: not checked) and what holds it. Only
+ *  READY FOR REVIEW says the work is done; a label with nothing else to say reads its glossary sentence, never the bare label. */
+export function leadSentence(r: RunRow, holding: number, unmet: number, waiting = 0): string {
+  const v = String(verdictOf(r) ?? "").toUpperCase(), shown = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ").trim();
   if (v === "TAMPERED") return "The receipt no longer matches what Loki signed.";
   if (v === "VERIFIED" || v === "ALREADY_SATISFIED") return v === "VERIFIED" ? "Verified. Nothing needs your eyes." : "Already done. Nothing was built.";
   if (v.startsWith("FAILED")) return "This attempt did not deliver a change Loki can stand behind.";
   if (v.startsWith("SPEC_CONFLICT") || v.startsWith("BLOCKED")) return "Loki stopped because the task contradicts itself.";
-  if (holding > 0 && unmet === 0) return `The work is done. ${holding === 1 ? "One thing needs" : `${holding} things need`} your eyes.`;
-  if (unmet > 0) return `${unmet} promise${unmet === 1 ? " was" : "s were"} not met.`;
-  return String(labelOf(r) ?? "Finished").replace(/_/g, " ");
+  const eyes = holding > 0 ? ` ${holding === 1 ? "One thing needs" : `${holding} things need`} your eyes.` : "";
+  if (unmet > 0) return `${unmet} promise${unmet === 1 ? " was" : "s were"} not met.${eyes}`;
+  if (waiting > 0) return `${waiting} promise${waiting === 1 ? " was" : "s were"} not checked, so this is not verified.${eyes}`;
+  if (holding > 0) return shown === "READY FOR REVIEW" ? `The work is done.${eyes}` : `Not verified yet.${eyes}`;
+  const g = GLOSSARY.find(([k]) => k.replace(/_/g, " ") === shown);
+  return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
 }
 
-function Actions({ r, d, running, bucket, reason, items, why, onDismiss, onGone, openHref }: {
-  r: RunRow; d: RunDetail | null; running: boolean; bucket: Bucket | null; reason: string | null; items: CheckItem[]; why: { k: string; t: string }[]; onDismiss: (k: string) => void; onGone: () => void; openHref?: string;
+function Actions({ r, d, running, bucket, reason, items, holding = items.length, why, onDismiss, onGone, openHref }: {
+  r: RunRow; d: RunDetail | null; running: boolean; bucket: Bucket | null; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onDismiss: (k: string) => void; onGone: () => void; openHref?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
@@ -334,7 +342,7 @@ function Actions({ r, d, running, bucket, reason, items, why, onDismiss, onGone,
     try { await f(); setMsg({ t: ok, bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setConfirm(null); }
   };
   const card = cardOf(d?.question, d?.blocked_question), q = card !== null;
-  const unmet = (d?.acceptance ?? []).filter((a) => a.status === "unmet").length;
+  const unmet = (d?.acceptance ?? []).filter((a) => a.status === "unmet").length, waiting = (d?.acceptance ?? []).filter((a) => a.status === "waiting").length;
   const pr = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const v = String(verdictOf(r) ?? "").toUpperCase();
   const again = !running && !canContinue(r) && !!(r.issue_ref ?? "").trim() && v !== "VERIFIED" && v !== "ALREADY_SATISFIED" && !q;
@@ -342,14 +350,14 @@ function Actions({ r, d, running, bucket, reason, items, why, onDismiss, onGone,
     <div className={running ? "card" : "card lead"}>
       {card ? <QuestionCard card={card} source={r.source_id} run={r.run_id} />
         : running ? <><h3>Step in</h3><p className="plain">You do not have to. Stopping ends the run; usage so far is kept and any work stays on its branch.</p></>
-        : <><div className="verdict">{leadSentence(r, items.length, unmet)}</div>{reason ? <p className="plain">{reason}</p> : null}</>}
+        : <><div className="verdict">{leadSentence(r, holding, unmet, waiting)}</div>{reason ? <p className="plain">{reason}</p> : null}</>}
       {why.length > 0 ? <div className="blk"><h4>Why this label</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
       {items.length > 0 ? <CheckItems items={items} full={false} /> : null}
       <div className="btns">
         {running ? (confirm === "stop"
           ? <><button className="btn bad" disabled={busy} onClick={() => void act(() => stopRun(r.source_id, r.run_id), "Stop requested.")}>Stop this run now</button><button className="btn" onClick={() => setConfirm(null)}>Keep running</button></>
           : <button className="btn" onClick={() => setConfirm("stop")}><Icon id="pause" />Stop</button>) : null}
-        {!running && items.length > 0 && openHref ? <a className="btn pri" href={openHref}>Check {items.length === 1 ? "the item" : `the ${items.length} items`}</a> : null}
+        {!running && items.length > 0 && openHref ? <a className="btn pri" href={openHref}>Check {holding === 1 ? "the item" : `the ${holding} items`}</a> : null}
         {pr ? <a className={`btn${items.length > 0 && !running ? "" : " pri"}`} href={pr} target="_blank" rel="noopener noreferrer" title={pr}><Icon id="ext" />Open pull request{prNum ? ` #${prNum}` : ""} on {hostOf(pr)}</a> : null}
         {canContinue(r) ? <button className="btn" disabled={busy} title="Runs loki start on the issue again: it builds on this draft's branch, takes its open holds as the task and updates the same pull request" onClick={() => void act(() => continueRun(r.source_id, r.run_id), "Continuing the draft: a new run started on its branch.")}>Continue draft</button> : null}
         {again ? <button className="btn" disabled={busy} title={`Runs loki start ${r.issue_ref} again in this repository`} onClick={() => void act(() => continueRun(r.source_id, r.run_id), "A new attempt started.")}>Start again</button> : null}

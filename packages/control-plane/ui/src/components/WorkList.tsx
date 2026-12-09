@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useWork } from "../lib/data";
 import {
   ago, attemptsText, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, repoName, rowsSignature, runKey, runTitle, tone,
-  workChipClass, workLabelText, workMatches, workMoney, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
+  workBucketSeen, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
@@ -18,10 +18,8 @@ export const Chip = ({ r }: { r: RunRow }) => <span className={chipText(r) === "
 /** A piece of work's label as the server wrote it. */
 export const WorkChip = ({ label }: { label: string }) => <span className={workChipClass(label)}>{workLabelText(label) || "NO LABEL"}</span>;
 
-/** A piece of work is in a repository given by its short name when its origin, or the repository its issue names, is that name or ends in /name. */
-const workInRepo = (i: WorkItem, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
-/** The status dot for a work label: READY FOR REVIEW takes the waiting dot (the chip carries its own colour). */
-const dotTone = (label: string): Tone => { const t = workTone(label); return t === "rev" ? "warn" : t; };
+/** The status dot for a work label: READY FOR REVIEW waits on a person, so it takes the neutral dot, never the warning one (the chip carries its colour). */
+const dotTone = (label: string): Tone => { const t = workTone(label); return t === "rev" ? "idle" : t; };
 const sourceOf = (r: RunRow): string => r.issue_ref ?? (r.task_source ?? "brief");
 const PR_WORDS = { merged: "PR merged", open: "PR open", closed: "PR closed", checking: "PR checking", unknown: "PR state unknown", none: "" } as const;
 const EMPTY: Record<"needs" | "running" | "delivered" | "all", string> = {
@@ -40,6 +38,8 @@ type Props = {
   bucket?: "needs" | "running" | "delivered" | "all";
   /** Changes whenever the runs change (App's event-stream tick). Absent: a signature of the rows App passes. */
   tick?: number;
+  /** Runs the person marked seen (App's useSeen): a Needs you item whose latest run is in it shows under Delivered instead. */
+  seen?: ReadonlySet<string>;
 };
 
 export function WorkList(p: Props) {
@@ -51,7 +51,9 @@ export function WorkList(p: Props) {
   const sig = useMemo(() => p.tick ?? rowsSignature(p.rows), [p.tick, p.rows]);
   // The route matches a repository by its full origin name (owner/name). A short name (a checkout folder) is matched here instead, the way App
   // matches the runs: the name itself or any owner's repository of that name.
-  const w = useWork({ bucket: b ?? "all", repo: p.filter && p.filter.includes("/") ? p.filter : null, q: sent, include_hidden: hidden }, sig, b !== null);
+  // "Mark as seen" moves work between Needs you and Delivered on this side only, so those two lists ask for every bucket and pick their own rows.
+  const ask = (b === "needs" || b === "delivered") && p.seen && p.seen.size > 0 ? "all" : b ?? "all";
+  const w = useWork({ bucket: ask, repo: p.filter && p.filter.includes("/") ? p.filter : null, q: sent, include_hidden: hidden }, sig, b !== null);
   if (b === null || !w.served) return <RunList {...p} />;
   return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} />;
 }
@@ -63,12 +65,12 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
       <p>{sub}</p>
       <input className="lfind" type="search" placeholder="Search work, repositories, issues" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search work" />
       {children}
-      {filter ? <div className="filter">Repository: {filter}<button className="iconbtn" style={{ width: 22, height: 22 }} onClick={onClearFilter} aria-label="Clear repository filter"><Icon id="x" /></button></div> : null}
+      {filter ? <div className="filter">Repository: {filter}<button className="iconbtn" style={{ width: 32, height: 32 }} onClick={onClearFilter} aria-label="Clear repository filter"><Icon id="x" /></button></div> : null}
     </div>
   );
 }
 
-function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w }: Props & {
+function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen }: Props & {
   bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>;
 }) {
   const [f, setF] = useState<WorkFilter>("all");
@@ -76,7 +78,8 @@ function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, set
   const [shown, setShown] = useState(SHOW);
   useEffect(() => { setF("all"); setShown(SHOW); }, [bucket, filter]);
   const short = filter && !filter.includes("/") ? filter : null;
-  const all = (w.data?.work ?? []).filter((i) => !short || workInRepo(i, short));
+  const none = useMemo(() => new Set<string>(), []), marked = seen ?? none;
+  const all = (w.data?.work ?? []).filter((i) => (!short || workInRepo(i, short)) && (bucket === "all" || workBucketSeen(i, marked) === bucket));
   const extra = w.data as { truncated?: unknown; considered?: unknown } | null, truncated = extra?.truncated === true;
   const considered = typeof extra?.considered === "number" ? extra.considered : null;
   const items = all.filter((i) => workMatches(i.label, f));

@@ -15,26 +15,30 @@ import { Runners } from "./components/Runners";
 import { GetStarted } from "./components/GetStarted";
 import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
-import { getWork, notServed, type WorkCounts } from "./api";
+import { getWork, notServed, type WorkCounts, type WorkItem } from "./api";
 import { repoList, startableRepos, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
-import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
+import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
 const PAGE = 100;
 type ListView = "needs" | "running" | "delivered" | "all";
 const isListView = (v: View): v is ListView => v in VIEWS;
 
-/** The sidebar counts from GET /v1/work (one per piece of work) when this service serves it; null otherwise, and the caller counts the runs it loaded. */
-function useWorkCounts(tick: number, off: boolean): WorkCounts | null {
-  const [c, setC] = useState<WorkCounts | null>(null);
+/** The sidebar counts from GET /v1/work (one per piece of work) when this service serves it; null otherwise, and the caller counts the runs it loaded.
+ *  They are counted the way the list picks its rows: the same repository filter (a full name asked of the server, a short name matched here) and
+ *  "Mark as seen" applied, so a count and the list under it always agree. */
+function useWorkCounts(tick: number, repo: string | null, seen: ReadonlySet<string>): WorkCounts | null {
+  const [items, setItems] = useState<WorkItem[] | null>(null);
   const served = useRef(true);
   useEffect(() => {
-    if (off || !served.current) { setC(null); return; }
+    if (!served.current) { setItems(null); return; }
     let alive = true;
-    getWork({ bucket: "all" }).then((w) => { if (alive) setC(w.counts); }).catch((e: unknown) => { if (notServed(e)) served.current = false; if (alive) setC(null); });
+    getWork({ bucket: "all", repo: repo && repo.includes("/") ? repo : null })
+      .then((w) => { if (alive) setItems(repo && !repo.includes("/") ? w.work.filter((i) => workInRepo(i, repo)) : w.work); })
+      .catch((e: unknown) => { if (notServed(e)) served.current = false; if (alive) setItems(null); });
     return () => { alive = false; };
-  }, [tick, off]);
-  return c;
+  }, [tick, repo]);
+  return useMemo(() => (items ? workCountsSeen(items, seen) : null), [items, seen]);
 }
 
 export function App() {
@@ -47,6 +51,7 @@ export function App() {
   const [chg, setChg] = useState<ListState>({ status: "", repo: "", q: "", cursors: [null] });
   const [navOpen, setNavOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
   const [palOpen, setPalOpen] = useState(false);
   const [repo, setRepo] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
@@ -86,7 +91,7 @@ export function App() {
     needs: bucketed.filter((x) => x.b === "needs").length, running: bucketed.filter((x) => x.b === "running").length,
     delivered: bucketed.filter((x) => x.b === "delivered").length, all: bucketed.length,
   }), [bucketed]);
-  const workCounts = useWorkCounts(d.tick, !!repo); // a repository filter is applied on the client, so its counts come from the runs
+  const workCounts = useWorkCounts(d.tick, repo, seen);
   const counts: Record<string, number> = workCounts ? { ...workCounts } : runCounts;
   const repos = useMemo(() => repoList(d.repos, d.runs), [d.repos, d.runs]);
   const startable = useMemo(() => startableRepos(d.repos, d.runs), [d.repos, d.runs]);
@@ -104,9 +109,9 @@ export function App() {
 
   let main;
   const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
-  if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} /></div>;
+  if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} tick={d.tick} onHandIn={(r) => { setNewRepo(r); setNewOpen(true); }} /></div>;
   else if (hub === "runners") main = <div className="body"><Runners tick={d.tick} /></div>;
-  else if (hub === "get-started") main = <div className="body"><GetStarted onNew={() => setNewOpen(true)} /></div>;
+  else if (hub === "get-started") main = <div className="body"><GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} /></div>;
   else if (hub === "connect") main = <div className="body"><Connect /></div>;
   else if (hub === "real") main = <div className="body"><Real /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
@@ -118,7 +123,7 @@ export function App() {
   else if (view === "changes") main = <ChangesArea st={chg} set={setChg} repos={repos} change={route.change ?? null} finished={finished} />;
   else main = (
     <div className="body" id="body">
-      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} filter={repo} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
+      <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} filter={repo} seen={seen} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
         empty={d.loading ? "Loading" : listView === "needs" ? "Nothing waiting on you. New work starts from the button on the left." : "Nothing here yet."} more={Math.max(0, rows.length - shown)} onMore={() => setShown((n) => n + PAGE)} />
       {route.run
         ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick} bucket={selRow ? bucket(selRow, d.blocked, seen, prs) : null} onDismiss={markSeen}
@@ -131,7 +136,7 @@ export function App() {
     <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} runs={d.runs} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
-      <NewWork open={newOpen} onClose={() => setNewOpen(false)} repos={startable} defaultRepo={repo} onStarted={d.reload} />
+      <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} repos={startable} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );
 }

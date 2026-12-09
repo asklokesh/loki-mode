@@ -13,7 +13,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     { group: "Do", label: "Start new work from an issue, a PRD or one line", cli: "loki start <input>", go: o.onNew, words: "new start build fix" },
-    { group: "Do", label: "Check the contract before spending", cli: "loki start <input> --dry-run", go: o.onNew, words: "dry run preflight check" },
+    { group: "Do", label: "Check the contract before spending (opens New work: press Check first)", cli: "loki start <input> --dry-run", go: o.onNew, words: "dry run preflight check" },
     { group: "Do", label: "Switch between light and dark", cli: "", go: o.onToggleTheme, words: "theme dark light" },
     { group: "Go to", label: "Needs you", cli: "loki status", go: to(href.view("needs")), words: "inbox waiting" },
     { group: "Go to", label: "Running", cli: "loki status", go: to(href.view("running")) },
@@ -102,7 +102,7 @@ function PaletteDialog({ onClose, actions, runs }: { onClose: () => void; action
           const head = it.group !== last ? <div className="pgrp" key={`g-${it.group}`}>{it.group}</div> : null;
           last = it.group;
           return [head, (
-            <button key={`i-${i}`} id={`pal-${i}`} data-i={i} role="option" aria-selected={i === at} className={i === at ? "sel" : ""} onMouseMove={() => { if (i !== at) setSel(i); }} onClick={() => pick(i)}>
+            <button key={`i-${i}`} id={`pal-${i}`} data-i={i} role="option" tabIndex={-1} aria-selected={i === at} className={i === at ? "sel" : ""} onMouseMove={() => { if (i !== at) setSel(i); }} onClick={() => pick(i)}>
               <span>{it.label}</span>{it.right ? <span className={it.group === "Work" ? "sub" : "cli"}>{it.right}</span> : <span />}
             </button>
           )];

@@ -7,6 +7,8 @@ import { href, HUB_TITLES, type HubPage } from "../lib/router";
 import { SERVICE_DOWN, TITLES, type View } from "../lib/model";
 import type { Theme } from "../lib/data";
 import { Icon, Sprite, type IconId } from "./Icon";
+/** The palette key as this computer names it: Cmd K on a Mac, Ctrl K elsewhere (a lower-case k steps the list, so the hint never shows K alone). */
+const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "Cmd" : "Ctrl";
 
 const NAV: [View, IconId][] = [["needs", "inbox"], ["running", "run"], ["delivered", "check"], ["all", "all"]];
 /** The sidebar's words where they differ from the page titles in model.ts. */
@@ -75,7 +77,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
         <header className="bar">
           <button className="iconbtn menubtn" onClick={() => setNavOpen(true)} aria-label="Open navigation"><Icon id="menu" /></button>
           <h1>{heading}</h1>
-          {onSearch ? <button className="gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="K Control+K Meta+K"><Icon id="search" /><span>Search or do anything</span><kbd>K</kbd></button> : null}
+          {onSearch ? <button className="gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="Shift+K Control+K Meta+K"><Icon id="search" /><span>Search or do anything</span><kbd>{MOD} K</kbd></button> : null}
           <button className="pill" onClick={onNew} aria-label="New work"><Icon id="plus" /><span>New work</span></button>
         </header>
         {down ? <div className="err" role="status">{SERVICE_DOWN}</div> : null}

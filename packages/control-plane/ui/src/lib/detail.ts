@@ -2,7 +2,7 @@
 // (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
 import { authToken, failIfNotOk, type RunDetail, type RunRow, type TimelineStage } from "../api";
-import { STAGES, duration, stageIndex } from "./model";
+import { STAGES, STAGE_MAP, duration, stageIndex } from "./model";
 import type { TimelineStageView } from "../components/Timeline";
 
 const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
@@ -114,12 +114,17 @@ export async function downloadReceipt(source: string, run: string): Promise<void
 // ---- pure readings ----
 
 /** The one source for where a running run is: current_stage mapped onto the shown stages. The bar, the pill and the sentence all read this. */
+// The Wall (engine stage "wall") writes the tests first. It starts beside plan and can stay open as a background job through implement, so it is
+// the current stage at Contract or after Build: it never moves the bar back, and its sentence names the tests, never Verify.
 export function runningStage(current: string | null | undefined, stages: readonly { stage: string }[]): { index: number; name: string; sentence: string } {
   let at = 0;
   for (const s of stages) at = Math.max(at, stageIndex(s.stage, at));
-  const index = current ? stageIndex(current, at) : at;
+  const wall = (current ?? "").toLowerCase() === "wall";
+  const index = wall ? Math.max(STAGE_MAP.wall!, at) : current ? stageIndex(current, at) : at;
   const name = STAGES[index] ?? STAGES[0];
-  return { index, name, sentence: NOW_SENTENCE[name] ?? `Working on ${name.toLowerCase()}.` };
+  const sentence = wall ? (index <= STAGE_MAP.wall! ? "Writing the tests the change must pass, before it is built." : "Finishing the tests written first, before the change is checked.")
+    : NOW_SENTENCE[name] ?? `Working on ${name.toLowerCase()}.`;
+  return { index, name, sentence };
 }
 const NOW_SENTENCE: Record<string, string> = {
   Preflight: "Reading the task and the repository before any work starts.",

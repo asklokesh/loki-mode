@@ -14,6 +14,8 @@ import { DISPLAY_TYPES, displayFor, liveInfo, parseRun, runDetail, titleOf } fro
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_RUNS = 500, WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
+/** The checks route lists at most CHECKS_MAX_ITEMS items and reads a diff (one git spawn, at most 20 kB) for the first CHECKS_MAX_DIFFS named files only. */
+export const CHECKS_MAX_ITEMS = 200, CHECKS_MAX_DIFFS = 20;
 const BUCKETS = new Set(["needs", "running", "delivered", "all"]);
 const NEEDS_VERDICT = /^(PARTIAL|FAILED|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/;
 type Row = typeof runs.$inferSelect;
@@ -175,7 +177,7 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
   if (!d) return null;
   const items: CheckItem[] = [], seen = new Set<string>();
   const groups = new Map<string, { kind: string; plain: string; count: number }>();
-  let disclosed = 0;
+  let disclosed = 0, diffs = 0, cut = 0;
   for (const h of d.not_proven_plain) {
     if (h.holds !== "yes") {
       disclosed++;
@@ -187,9 +189,12 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
     const k = file !== null ? `file:${file}` : `plain:${h.kind}\n${h.plain}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    items.push({ kind: h.kind, plain: h.plain, file, holds: true, diff: file !== null && withDiff ? fileDiffFor(db, source, run, file) : null });
+    if (items.length >= CHECKS_MAX_ITEMS) { cut++; continue; }
+    const read = file !== null && withDiff && diffs < CHECKS_MAX_DIFFS;
+    if (read) diffs++;
+    items.push({ kind: h.kind, plain: h.plain, file, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null });
   }
-  return { items, disclosed: { count: disclosed, groups: [...groups.values()] } };
+  return { items, ...(cut ? { items_cut: cut } : {}), disclosed: { count: disclosed, groups: [...groups.values()] } };
 }
 
 export function mount(ctx: RouteCtx): void {

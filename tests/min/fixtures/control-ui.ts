@@ -583,6 +583,48 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!/<details class="grp hold" open="">/.test(open) || /<details class="grp " open="">/.test(open)) throw new Error("only the holding group is open by default");
     if (!page("promised").includes("creates an alert") || page("promised").includes("renders search input")) throw new Error("the promised section mixes in other lines");
   });
+  // Hub review fixes (2026-12-09): one count of what needs a person, a lead sentence that never contradicts the label, the Wall shown before Build,
+  // and "Mark as seen" applied to the server's work list and the sidebar counts.
+  await leg("run page review: the tab badge, the To check tile and the lead card count the same items on a PARTIAL run with unclassed lines", async () => {
+    const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+    const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+    const wd = await import(join(ui, "components/WorkDetail.tsx"));
+    const un = ["first unclassed line", "second unclassed line", "third unclassed line"].map((t) => ({ kind: "other", plain: t, holds: "unknown" as const, raw: t }));
+    const d = { ...row({ verdict: "PARTIAL", status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null, acceptance: [{ line: "a", status: "met", checks: 1, reason: null }],
+      not_proven: un.map((x) => x.raw), not_proven_plain: un };
+    const html: string = renderToStaticMarkup(createElement(wd.RunPage, { r: d, d, err: null, section: "overview", back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } } }));
+    if (!html.includes("Check the 3 items")) throw new Error("the lead card does not offer the 3 unclassed lines");
+    if (html.includes("nothing holds the label")) throw new Error("the To check tile says nothing holds the label while the lead card lists 3 items");
+    if (!/<div class="k">To check<\/div><div class="v warn">3<\/div>/.test(html)) throw new Error("the To check tile does not count 3");
+    if (html.includes("The work is done")) throw new Error("a PARTIAL run leads with the work is done");
+  });
+  await leg("run page review: the lead sentence follows the label and the promised lines, never the bare label", async () => {
+    const wd = await import(join(ui, "components/WorkDetail.tsx"));
+    const p = row({ verdict: "PARTIAL", status: "completed" }), rfr = row({ verdict: "PARTIAL", display_label: "READY_FOR_REVIEW", status: "completed" });
+    eq(wd.leadSentence(p, 0, 0, 5), "5 promises were not checked, so this is not verified.", "waiting lines");
+    eq(wd.leadSentence(p, 2, 0, 0), "Not verified yet. 2 things need your eyes.", "PARTIAL with items");
+    eq(wd.leadSentence(rfr, 1, 0, 0), "The work is done. One thing needs your eyes.", "READY FOR REVIEW");
+    eq(wd.leadSentence(p, 0, 0, 0), "Work is unfinished or unproven.", "nothing else to say reads the glossary");
+    eq(wd.leadSentence(p, 1, 2, 3), "2 promises were not met. One thing needs your eyes.", "unmet first");
+  });
+  await leg("running stage review: the Wall shows as Contract with its own sentence, never Verify, and never moves the bar back", async () => {
+    const dt = await import(join(ui, "lib/detail.ts"));
+    const a = dt.runningStage("wall", [{ stage: "intake" }, { stage: "plan" }, { stage: "wall" }]);
+    eq([a.name, a.sentence], ["Contract", "Writing the tests the change must pass, before it is built."], "wall open beside plan");
+    eq(dt.runningStage(null, [{ stage: "intake" }, { stage: "wall" }]).name, "Contract", "no current stage, wall seen");
+    const b = dt.runningStage("wall", [{ stage: "intake" }, { stage: "plan" }, { stage: "wall" }, { stage: "implement" }]);
+    eq([b.name, b.sentence], ["Build", "Finishing the tests written first, before the change is checked."], "wall still open after implement");
+    eq(dt.runningStage("fix", [{ stage: "implement" }, { stage: "verify" }]).name, "Build", "a fix round still steps back to Build");
+    eq(model.stageIndex("wall"), 1, "wall maps to Contract");
+  });
+  await leg("work list review: Mark as seen moves a Needs you item to Delivered in the list and the counts; a newer attempt comes back", () => {
+    const w = (id: string, bucket: string, run: string) => ({ id, bucket, latest: { source_id: "s", run_id: run } });
+    const items = [w("a", "needs", "r1"), w("b", "needs", "r2"), w("c", "running", "r3"), w("d", "delivered", "r4")], seen = new Set(["s/r1", "s/r3"]);
+    eq(items.map((i) => model.workBucketSeen(i, seen)), ["delivered", "needs", "running", "delivered"], "buckets");
+    eq(model.workCountsSeen(items, seen), { needs: 1, running: 1, delivered: 2, all: 4 }, "counts");
+    eq(model.workBucketSeen(w("a", "needs", "r9"), seen), "needs", "a newer attempt has a new key");
+    eq(model.workCountsSeen(items, new Set()), { needs: 2, running: 1, delivered: 1, all: 4 }, "nothing seen");
+  });
 }
 
 // Lane E1/E2: the Changes list, a Change's page, the overview and the Organisation area (components/Changes.tsx, components/Org.tsx), drawn from

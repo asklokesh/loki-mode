@@ -129,7 +129,7 @@ export function fileDiffFor(db: Db, source: string, run: string, file: string): 
   const hit = fileDiffCache.get(key);
   if (hit) return hit;
   let out: string;
-  try { out = safeGit(loc.repoReal, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }); } catch { return null; }
+  try { out = safeGit(loc.repoReal, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }); } catch { return null; }
   const all = out.split("\n");
   const from = all.findIndex((l) => l.startsWith("@@"));
   const body = from < 0 ? [] : all.slice(from);

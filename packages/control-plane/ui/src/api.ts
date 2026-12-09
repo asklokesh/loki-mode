@@ -378,7 +378,8 @@ export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
 /** One thing that holds the label (holds is always true here), with the named file's change between the run's base and head: at most 200 lines and 20 kB. */
 export interface CheckDiff { added: number; removed: number; truncated: boolean; lines: string[] }
 export interface CheckItem { kind: string; plain: string; file: string | null; holds: true; diff: CheckDiff | null }
-export interface RunChecks { items: CheckItem[]; disclosed: { count: number; groups: { kind: string; plain: string; count: number }[] } }
+/** items_cut: items past the route's cap of 200 that also hold the label but are not listed. Only the first 20 named files carry a diff. */
+export interface RunChecks { items: CheckItem[]; items_cut?: number; disclosed: { count: number; groups: { kind: string; plain: string; count: number }[] } }
 /** GET /v1/runs/:source/:run/checks. */
 export const getRunChecks = (source: string, run: string): Promise<RunChecks> => get<RunChecks>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/checks`);
 

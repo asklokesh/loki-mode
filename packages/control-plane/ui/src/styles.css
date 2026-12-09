@@ -153,7 +153,7 @@ svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:
 .st.run::after{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;animation:pulse 1.6s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){.st.run::after{animation:none}}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px var(--okbg)}.dot.b{background:var(--bad);box-shadow:0 0 0 4px var(--badbg)}.dot.w{background:var(--warn);box-shadow:0 0 0 4px var(--warnbg)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px var(--okbg)}.dot.b{background:var(--bad);box-shadow:0 0 0 4px var(--badbg)}.dot.w{background:var(--warn);box-shadow:0 0 0 4px var(--warnbg)}.dot.i{background:var(--fg3);box-shadow:0 0 0 4px var(--sunk)}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--fg3)}
 
 /* detail */
@@ -408,8 +408,8 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 @media (max-width:980px){
   body{background:var(--bg)}
   .app{grid-template-columns:minmax(0,1fr);height:100%;margin:0;border-radius:0;box-shadow:none;padding-top:env(safe-area-inset-top,0px)}
-  .side{position:fixed;inset:0 auto 0 0;width:270px;z-index:20;transform:translateX(-100%);transition:transform .2s;background:var(--bg);padding-top:calc(22px + env(safe-area-inset-top,0px))}
-  .app.nav-open .side{transform:none;box-shadow:var(--sh2)}
+  .side{position:fixed;inset:0 auto 0 0;width:270px;z-index:20;transform:translateX(-100%);transition:transform .2s,visibility 0s .2s;visibility:hidden;background:var(--bg);padding-top:calc(22px + env(safe-area-inset-top,0px))}
+  .app.nav-open .side{transform:none;box-shadow:var(--sh2);visibility:visible;transition:transform .2s}
   .app.nav-open .scrim{display:block;position:fixed;inset:0;background:rgba(17,16,24,.35);z-index:15}
   .menubtn,#menubtn{display:grid}
   .bar{padding:12px max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px))}

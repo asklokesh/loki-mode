@@ -1,5 +1,5 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type ChangeRow, type RunRow } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type ChangeRow, type RunRow, type WorkCounts, type WorkItem } from "../api";
 
 export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup" | "overview" | "changes" | "org";
 export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, string]> = {
@@ -14,9 +14,9 @@ export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
 export const STAGE_MAP: Record<string, number> = {
   start: 0, boot: 0, intake: 0, already_done: 0, preflight: 0,
-  plan: 1, planned: 1, spec_interrogation: 1, contract: 1,
+  plan: 1, planned: 1, spec_interrogation: 1, contract: 1, wall: 1, // wall writes the tests first, beside plan and before implement (engine10 FLOW)
   implement: 2, fix: 2, agent: 2,
-  prove: 3, verify: 3, review: 3, test_suite: 3, code_review: 3, wall: 3,
+  prove: 3, verify: 3, review: 3, test_suite: 3, code_review: 3,
   commit: 4, seal: 4, pr: 4, teardown: 4,
 };
 export function stageIndex(name: string | null | undefined, prev = 0): number {
@@ -373,6 +373,20 @@ export function workMatches(label: string | null | undefined, f: WorkFilter): bo
   if (f === "verified") return t === "ok";
   return true;
 }
+/** The list a piece of work is in once "Mark as seen" is applied: a Needs you item whose latest run the person marked seen is delivered, the rule
+ *  bucket() applies to runs. A newer attempt has a new run key, so the work comes back. The seen set lives in this browser, so the server cannot apply it. */
+export function workBucketSeen(i: Pick<WorkItem, "bucket" | "latest">, seen: ReadonlySet<string>): Bucket {
+  return i.bucket === "needs" && seen.has(`${i.latest.source_id}/${i.latest.run_id}`) ? "delivered" : i.bucket;
+}
+/** The sidebar counts from the pieces of work GET /v1/work?bucket=all returned, with "Mark as seen" applied: the same units and rule as the list. */
+export function workCountsSeen(items: readonly Pick<WorkItem, "bucket" | "latest">[], seen: ReadonlySet<string>): WorkCounts {
+  const c: WorkCounts = { needs: 0, running: 0, delivered: 0, all: items.length };
+  for (const i of items) c[workBucketSeen(i, seen)]++;
+  return c;
+}
+/** A piece of work is in a repository given by its full name (owner/name) or its short name (a checkout folder) when its origin, or the repository
+ *  its issue names, is that name or ends in /name. */
+export const workInRepo = (i: Pick<WorkItem, "origin_repo" | "issue_ref">, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
 /** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
 export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
 export const attemptsText = (n: number): string => `${n} attempt${n === 1 ? "" : "s"}`;

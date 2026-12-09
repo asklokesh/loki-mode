@@ -15,16 +15,16 @@ function MergeRow({ m }: { m: MergeState }) {
         <span className="dim">{m.conflicts.length} conflict{m.conflicts.length === 1 ? "" : "s"}</span></div>
     );
   }
-  return <div className="gh"><span className="dot w" /><span>Loki could not tell whether this merges into {m.target}.{behind}</span><span className="dim">not measured</span></div>;
+  return <div className="gh"><span className="dot i" /><span>Loki could not tell whether this merges into {m.target}.{behind}</span><span className="dim">not measured</span></div>;
 }
 
 function PrRow({ url, draft, state, checking }: { url: string; draft: boolean | null; state: PrStateEntry | null; checking: boolean }) {
   const safe = safeHttpsHref(url), num = prNumber(url), name = `${draft ? "draft " : ""}pull request${num ? ` #${num}` : ""}`;
   const link = safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{name} on {hostOf(safe)}</a> : <span className="clip">{name}</span>;
-  if (!state) return <div className="gh"><span className="dot w" /><span>{checking ? "Reading this pull request's state from GitHub." : "Loki has not read this pull request's state from GitHub yet."}</span><span className="dim">{link}</span></div>;
+  if (!state) return <div className="gh"><span className="dot i" /><span>{checking ? "Reading this pull request's state from GitHub." : "Loki has not read this pull request's state from GitHub yet."}</span><span className="dim">{link}</span></div>;
   if (state.state === "merged") return <div className="gh"><span className="dot" /><span><b>Merged</b>{state.merged_at ? ` ${ago(state.merged_at)}` : ""}.</span><span className="dim">{link}</span></div>;
   if (state.state === "closed") return <div className="gh"><span className="dot b" /><span><b>Closed without merging.</b></span><span className="dim">{link}</span></div>;
-  return <div className="gh"><span className="dot w" /><span><b>Open{draft ? ", as a draft" : ""}.</b> Waiting for a person to review and merge it.</span><span className="dim">{link}</span></div>;
+  return <div className="gh"><span className="dot i" /><span><b>Open{draft ? ", as a draft" : ""}.</b> Waiting for a person to review and merge it.</span><span className="dim">{link}</span></div>;
 }
 
 /** Nothing to say (no merge record and no pull request): no card. */

@@ -34,7 +34,7 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) { setErr(null); setOk(null); setCheck(null); setRepo((r) => r || defaultRepo || repos[0] || ""); d.showModal?.(); }
+    if (open && !d.open) { setErr(null); setOk(null); setCheck(null); setRepo((r) => (defaultRepo && repos.includes(defaultRepo) ? defaultRepo : r || defaultRepo || repos[0] || "")); d.showModal?.(); }
     if (!open && d.open) d.close();
   }, [open, defaultRepo, repos]);
   const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}) }; };
