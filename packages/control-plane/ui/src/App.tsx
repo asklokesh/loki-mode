@@ -1,4 +1,4 @@
-// The whole UI: load the runs once, pick the pane from the address, draw it inside the shell.
+// The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Shell } from "./components/Shell";
 import { WorkList } from "./components/WorkList";
@@ -9,6 +9,13 @@ import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
 import { ChangesArea, Overview, type ListState } from "./components/Changes";
 import { Org } from "./components/Org";
+import { Palette, paletteActions } from "./components/Palette";
+import { Repo } from "./components/Repo";
+import { Runners } from "./components/Runners";
+import { GetStarted } from "./components/GetStarted";
+import { Connect } from "./components/Connect";
+import { Real } from "./components/Real";
+import { getWork, notServed, type WorkCounts } from "./api";
 import { repoList, startableRepos, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
 import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
@@ -16,6 +23,19 @@ import { href, parse, useRoute } from "./lib/router";
 const PAGE = 100;
 type ListView = "needs" | "running" | "delivered" | "all";
 const isListView = (v: View): v is ListView => v in VIEWS;
+
+/** The sidebar counts from GET /v1/work (one per piece of work) when this service serves it; null otherwise, and the caller counts the runs it loaded. */
+function useWorkCounts(tick: number, off: boolean): WorkCounts | null {
+  const [c, setC] = useState<WorkCounts | null>(null);
+  const served = useRef(true);
+  useEffect(() => {
+    if (off || !served.current) { setC(null); return; }
+    let alive = true;
+    getWork({ bucket: "all" }).then((w) => { if (alive) setC(w.counts); }).catch((e: unknown) => { if (notServed(e)) served.current = false; if (alive) setC(null); });
+    return () => { alive = false; };
+  }, [tick, off]);
+  return c;
+}
 
 export function App() {
   const d = useData();
@@ -27,13 +47,18 @@ export function App() {
   const [chg, setChg] = useState<ListState>({ status: "", repo: "", q: "", cursors: [null] });
   const [navOpen, setNavOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  const [palOpen, setPalOpen] = useState(false);
   const [repo, setRepo] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [last, setLast] = useState<ListView>(() => (route.run ? "all" : isListView(route.view) ? route.view : "needs")); // the list a run was opened from, for the back link
-  useEffect(() => { if (!route.run && isListView(route.view)) setLast(route.view); setShown(PAGE); setNavOpen(false); }, [route.view, route.run, repo]);
+  useEffect(() => { if (!route.run && !route.hub && isListView(route.view)) setLast(route.view); setShown(PAGE); setNavOpen(false); }, [route.view, route.run, route.hub, repo]);
   const lastRef = useRef(last); lastRef.current = last;
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
+      // Cmd or Ctrl K opens the palette from anywhere, even a text box; a plain capital K (Shift K) when not typing. Lower-case k still steps up the list.
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName);
+      if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey) && !e.altKey && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalOpen(true); return; }
+      if (e.key === "K" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalOpen(true); return; }
       if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
       if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
       // j and k (or the arrows) step through the rows on screen; a digit opens that section of the open run; Escape goes back to the list.
@@ -57,10 +82,12 @@ export function App() {
   const inRepo = (r: { origin_repo: string | null; issue_ref: string | null }): boolean => !repo || repoName(r) === repo || repoName(r).endsWith(`/${repo}`);
   const scoped = useMemo(() => d.runs.filter(inRepo), [d.runs, repo]); // eslint-disable-line react-hooks/exhaustive-deps
   const bucketed = useMemo(() => scoped.map((r) => ({ r, b: bucket(r, d.blocked, seen, prs) })), [scoped, d.blocked, seen, prs]);
-  const counts = useMemo(() => ({
+  const runCounts = useMemo(() => ({
     needs: bucketed.filter((x) => x.b === "needs").length, running: bucketed.filter((x) => x.b === "running").length,
     delivered: bucketed.filter((x) => x.b === "delivered").length, all: bucketed.length,
   }), [bucketed]);
+  const workCounts = useWorkCounts(d.tick, !!repo); // a repository filter is applied on the client, so its counts come from the runs
+  const counts: Record<string, number> = workCounts ? { ...workCounts } : runCounts;
   const repos = useMemo(() => repoList(d.repos, d.runs), [d.repos, d.runs]);
   const startable = useMemo(() => startableRepos(d.repos, d.runs), [d.repos, d.runs]);
 
@@ -71,11 +98,18 @@ export function App() {
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
   const finished = useMemo(() => d.runs.filter((r) => !isRunning(r)).length, [d.runs]);
   const orgOn = tenancy.on && view === "org"; // tenancy off: #org is not a page, the list shows instead
-  const isPage = view === "spend" || view === "setup" || view === "causes" || view === "overview" || orgOn;
+  const hub = route.hub ?? null;
+  const isPage = !!hub || view === "spend" || view === "setup" || view === "causes" || view === "overview" || orgOn;
   const [title, sub] = VIEWS[listView];
 
   let main;
-  if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
+  const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
+  if (hub === "repo") main = <div className="body"><Repo name={route.repo ?? ""} onShowWork={showWork} /></div>;
+  else if (hub === "runners") main = <div className="body"><Runners tick={d.tick} /></div>;
+  else if (hub === "get-started") main = <div className="body"><GetStarted onNew={() => setNewOpen(true)} /></div>;
+  else if (hub === "connect") main = <div className="body"><Connect /></div>;
+  else if (hub === "real") main = <div className="body"><Real /></div>;
+  else if (d.error && d.runs.length === 0) main = <div className="body"><div className="err" style={{ gridColumn: "1/-1" }}>{d.error}</div></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} prs={prs} /></div>;
   else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
@@ -94,8 +128,9 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage || view === "changes" ? view : listView} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
+    <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
+      <Palette open={palOpen} onClose={() => setPalOpen(false)} runs={d.runs} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
       <NewWork open={newOpen} onClose={() => setNewOpen(false)} repos={startable} defaultRepo={repo} onStarted={d.reload} />
     </Shell>
   );

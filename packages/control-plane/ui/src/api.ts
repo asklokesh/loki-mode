@@ -349,3 +349,48 @@ export const getTokens = (): Promise<{ org: string; tokens: TokenRow[] }> => get
 export interface AuditRow { id: number; ts: string; actor: string; kind: string; target: string | null; result: string; detail: string | null }
 export const listAudit = (cursor: string | null, limit = 50): Promise<{ actions: AuditRow[]; total: number; next_cursor: string | null }> =>
   get(`/v1/audit?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+
+// Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
+// "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.
+export type WorkBucket = "needs" | "running" | "delivered" | "all";
+export interface WorkAttempt { source_id: string; run_id: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
+export interface WorkLatest { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null; pr_draft: boolean | null }
+/** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
+export interface WorkItem {
+  id: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
+  bucket: Exclude<WorkBucket, "all">; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
+}
+export interface WorkCounts { needs: number; running: number; delivered: number; all: number }
+/** hidden: rows that are not work (a Loki command line recorded as a run); never a run with an issue_ref, a pull request or a receipt. */
+export interface WorkResponse { work: WorkItem[]; counts: WorkCounts; hidden: { count: number; examples: string[] } }
+export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean }
+/** GET /v1/work. */
+export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
+  const q = new URLSearchParams();
+  if (w.bucket) q.set("bucket", w.bucket);
+  if (w.repo) q.set("repo", w.repo);
+  if (w.q && w.q.trim()) q.set("q", w.q.trim());
+  if (w.include_hidden !== undefined) q.set("include_hidden", w.include_hidden ? "1" : "0");
+  const s = q.toString();
+  return get<WorkResponse>(`/v1/work${s ? `?${s}` : ""}`);
+}
+
+/** One thing that holds the label (holds is always true here), with the named file's change between the run's base and head: at most 200 lines and 20 kB. */
+export interface CheckDiff { added: number; removed: number; truncated: boolean; lines: string[] }
+export interface CheckItem { kind: string; plain: string; file: string | null; holds: true; diff: CheckDiff | null }
+export interface RunChecks { items: CheckItem[]; disclosed: { count: number; groups: { kind: string; plain: string; count: number }[] } }
+/** GET /v1/runs/:source/:run/checks. */
+export const getRunChecks = (source: string, run: string): Promise<RunChecks> => get<RunChecks>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/checks`);
+
+/** Whether the run's branch merges into its target, from the run's merge-state.json (branch_merges) or the receipt's pr_base.branch_merges. */
+export interface MergeState { state: boolean | "unknown"; target: string; conflicts: string[]; behind: number | null }
+// Optional: today's server does not send it, and null means neither source recorded it.
+export interface RunDetail { merge?: MergeState | null }
+
+/** One runner per reporting source, derived only from what runs record. */
+export interface Runner { id: string; name: string; version: string | null; running: number; last_event_at: string | null; runs_total: number }
+/** GET /v1/runners. */
+export const getRunners = (): Promise<{ runners: Runner[] }> => get<{ runners: Runner[] }>("/v1/runners");
+
+/** True when a call failed because this control service does not serve the route (an older server). */
+export const notServed = (e: unknown): boolean => e instanceof HttpError && (e.status === 404 || e.status === 405) && !e.code;
