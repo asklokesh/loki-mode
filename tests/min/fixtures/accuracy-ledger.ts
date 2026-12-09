@@ -399,6 +399,16 @@ await leg("A a Change keeps a row for every pull request its runs opened, each l
   eq(rows.sort(), [["rv-r", "lk/rev#34", "VERIFIED", "kept"], ["rv-r", "lk/rev#35", "FAILED", "open"], ["rv-s", "lk/rev#36", "VERIFIED", "kept"]], "rows");
   eq([RVA.by_label.FAILED?.changes, RVA.by_label.FAILED?.open], [1, 1], "the FAILED attempt is its own row");
 });
+await leg("B a pull request of another repository than the Change's is pr_other_repo, in no rate, even when it merged and was kept", async () => {
+  const x = new Run(rid(56), 4).add("run.started", { task_source: "text", provider: "claude", model: "sonnet", change_id: "rv-x", origin_repo: "lk/rev" }).seal("VERIFIED", "https://github.com/x/y/pull/1");
+  await ingest(rvApp, x);
+  rv.db.insert(prOutcomes).values({ prUrl: "https://github.com/x/y/pull/1", repo: "x/y", state: "merged", mergedAt: "2026-10-01T00:00:00.000Z", mergeSha: sha("xy1"), baseDefault: 1, revert: "none", revertCheckedAt: world.rvNow, checkedAt: world.rvNow }).run();
+  const before = stats.accuracyReport(rv.db, null, null, tr).by_label.VERIFIED;
+  const row = stats.ledgerRows(rv.db, null, null, tr).find((r: any) => r.change_id === "rv-x");
+  eq([row?.outcome, before.pr_other_repo, before.kept], ["pr_other_repo", 1, RVA.by_label.VERIFIED.kept], "rv-x");
+  rv.db.$client.exec("delete from pr_outcomes where pr_url = 'https://github.com/x/y/pull/1'");
+  rv.db.$client.exec(`delete from runs where run_id = '${rid(56)}'`); rv.db.$client.exec("delete from changes where change_id = 'rv-x'");
+});
 await leg("R1 only git's own trailer line counts: a changelog or quoted line naming the merge commit is not a revert; git's merge form (\", reversing\") is", () => {
   eq(RV["rv-1"]?.outcome, "kept", "rv-1 (changelog and quoted lines)");
   eq([RV["rv-9"]?.outcome, RV["rv-9"]?.revert_ref], ["reverted", sha("r29")], "rv-9 (git revert -m 1 of a merge commit)");

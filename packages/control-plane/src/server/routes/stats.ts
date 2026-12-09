@@ -244,7 +244,7 @@ export const ledgerMinAgeDays = (env: NodeJS.ProcessEnv = process.env): number =
   const v = env.LOKI_CP_ACCURACY_MIN_AGE_DAYS;
   return v !== undefined && /^[0-9]{1,4}$/.test(v) ? Number(v) : LEDGER_MIN_AGE_DAYS;
 };
-export type LedgerOutcome = "no_pr" | "pr_unknown" | "open" | "closed_unmerged" | "reverted" | "kept" | "merged_too_recent" | "merged_revert_unknown";
+export type LedgerOutcome = "no_pr" | "pr_other_repo" | "pr_unknown" | "open" | "closed_unmerged" | "reverted" | "kept" | "merged_too_recent" | "merged_revert_unknown";
 export interface LedgerRow {
   change_id: string; repo: string; label: string; first_seen: string | null; pr_url: string | null; outcome: LedgerOutcome;
   /** "owner/name#N" (lower case): one pull request under every URL variant; pr_changes lists every Change in the window on it */
@@ -261,7 +261,7 @@ export interface LedgerRow {
 export interface LedgerRate { value: number | null; n: number; label: "measured" | "below minimum sample" | "not measured"; text: string }
 export interface LedgerBucket {
   /** Changes; with_pr and no_pr count Changes. pull_requests and every outcome count below count each pull request once. */
-  changes: number; no_pr: number; with_pr: number; pull_requests: number; changes_sharing_a_pr: number; pr_unknown: number; open: number; closed_unmerged: number;
+  changes: number; no_pr: number; with_pr: number; pull_requests: number; changes_sharing_a_pr: number; pr_other_repo: number; pr_unknown: number; open: number; closed_unmerged: number;
   /** merged = reverted + kept + too_recent + revert_unknown; too_recent (merged under the minimum age, no revert found) is in no rate */
   merged: number; reverted: number; kept: number; too_recent: number; revert_unknown: number; merge_rate: LedgerRate; revert_rate: LedgerRate;
   /** Changes in this bucket whose earlier finished runs include one that was not VERIFIED (a failed or partial attempt the label leaves out) */
@@ -273,6 +273,7 @@ export const ledgerDefinitions = (minAgeDays: number) => ({
   label: "effective verdict of the latest finished run that carries the pull request and finished at or before its merge (TAMPERED, UNVERIFIED and signature-unchecked runs are never VERIFIED); one row per Change and pull request its runs opened, so a later run never removes or relabels a merged one; earlier finished runs of the same Change (failed or partial attempts) are not counted in the label; prior_attempts_not_verified counts the Changes that had one",
   no_pr: "Changes with no GitHub pull request: not a success and not in any rate",
   pr_unknown: "pull request whose state GitHub has not answered for yet: in no rate's denominator, always shown",
+  pr_other_repo: "a pull request of another repository than the Change's origin repository: not this Change's merge, in no rate, always shown",
   merge_rate: "merged over merged + closed without merge; open and unknown pull requests are listed beside it, never counted as merged",
   revert_rate: `reverted over reverted + kept; kept = merged, and a revert scan that covered the merge found no revert within ${minAgeDays} days of the merge (the scan ran at least ${minAgeDays} days after it). A merge younger than ${minAgeDays} days with no revert found is too_recent, and a merge whose revert is not determined is revert_unknown: both are listed beside the rate, never in it`,
   min_age_days: `LOKI_CP_ACCURACY_MIN_AGE_DAYS (default ${LEDGER_MIN_AGE_DAYS}): ${minAgeDays} here`,
@@ -293,10 +294,10 @@ export function ledgerBucket(rows: readonly LedgerRow[], ctx: { minAgeDays: numb
   rows.forEach((r, i) => { if (r.outcome !== "no_pr") per.set(keyOf(r, i), (per.get(keyOf(r, i)) ?? 0) + 1); });
   const prs = [...new Map(rows.map((r, i) => [keyOf(r, i), r] as const)).values()];
   const c = (o: LedgerOutcome) => (o === "no_pr" ? rows : prs).filter((r) => r.outcome === o).length;
-  const no_pr = c("no_pr"), pr_unknown = c("pr_unknown"), open = c("open"), closed = c("closed_unmerged"), reverted = c("reverted"), kept = c("kept"), ru = c("merged_revert_unknown"), recent = c("merged_too_recent");
+  const no_pr = c("no_pr"), other = c("pr_other_repo"), pr_unknown = c("pr_unknown"), open = c("open"), closed = c("closed_unmerged"), reverted = c("reverted"), kept = c("kept"), ru = c("merged_revert_unknown"), recent = c("merged_too_recent");
   const merged = reverted + kept + ru + recent;
   return {
-    changes: new Set(rows.map((r) => r.change_id)).size, no_pr, with_pr: rows.length - no_pr, pull_requests: per.size, changes_sharing_a_pr: [...per.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0), pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, too_recent: recent, revert_unknown: ru,
+    changes: new Set(rows.map((r) => r.change_id)).size, no_pr, with_pr: rows.length - no_pr, pull_requests: per.size, changes_sharing_a_pr: [...per.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0), pr_other_repo: other, pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, too_recent: recent, revert_unknown: ru,
     merge_rate: ledgerRate(merged, merged + closed, pr_unknown, `, ${open} open, ${no_pr} with no pull request`), revert_rate: ledgerRate(reverted, reverted + kept, ru, `, ${recent} too recent; kept = no revert found within ${ctx.minAgeDays} days of merge as of ${ctx.lastChecked ?? "(never checked)"}`),
     prior_attempts_not_verified: rows.filter((r) => r.earlier_not_verified).length,
     overridden: prs.filter((r) => r.source === "override").length,
@@ -355,6 +356,8 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
     const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: url, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [], earlier_not_verified: earlier };
     const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null, override: null, withdrawn: null } as const;
     if (!k) return { ...base, ...none, outcome: "no_pr" };
+    // a pull request of another repository than the Change's (origin_repo) is not this Change's merge: its own outcome, in no rate
+    if (c.repo && c.repo.toLowerCase() !== k.repo) return { ...base, ...none, outcome: "pr_other_repo" };
     const withdrawn = o?.withdrawnAt ? { at: o.withdrawnAt, rule: o.withdrawnRule, ref: o.withdrawnRef } : null;
     const scan = o ? { merged_at: o.mergedAt, merge_sha: o.mergeSha, merged_into_default: o.baseDefault === null ? null : o.baseDefault === 1, revert_rule: o.revertRule, revert_ref: o.revertRef, revert_at: o.revertAt, observed_at: o.observedAt, checked_at: o.checkedAt, withdrawn } : null;
     // an owner override decides the revert outcome of a merged (or not yet answered) pull request, and the row says so
