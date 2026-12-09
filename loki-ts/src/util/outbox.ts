@@ -184,13 +184,16 @@ const nonce = (): string => Math.random().toString(16).slice(2, 10);
 /** Which machine (or container) wrote a lock: the hostname plus the Linux boot id where it is readable, else the boot time to the minute. A pid
  *  means something only on the host that wrote it, so a lock from another host is judged by its age alone. A spool shared by several machines
  *  (containers on one volume) is supported only on that rule: a holder elsewhere must finish within LOCK_TTL_MS. */
-let hostIdMemo: string | null = null;
-export function hostId(): string {
-  if (hostIdMemo !== null) return hostIdMemo;
+let rawHostMemo: string | null = null;
+/** The host identity as written: "<hostname>/<boot id>". The queue checkout lock (commands/queue.ts) stores it in JSON as it is. */
+export function rawHostId(): string {
+  if (rawHostMemo !== null) return rawHostMemo;
   let boot = "";
   try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { boot = `bt${Math.round((Date.now() - uptime() * 1000) / 60_000)}`; }
-  return (hostIdMemo = `${hostname()}/${boot}`.replace(/[^A-Za-z0-9._/-]/g, "_"));
+  return (rawHostMemo = `${hostname()}/${boot}`);
 }
+/** The spool lock's form: one space-separated field, so any character outside [A-Za-z0-9._/-] becomes "_". */
+export function hostId(): string { return rawHostId().replace(/[^A-Za-z0-9._/-]/g, "_"); }
 function readLock(lock: string): { text: string; pid: number; ms: number; host: string | null } | null {
   try {
     const text = readFileSync(lock, "utf8"), [p, t, , h] = text.trim().split(/\s+/), pid = Number(p);
@@ -210,11 +213,14 @@ function stale(lock: string, l: { pid: number; ms: number; host: string | null }
  *  created whole (written to a temp file, then hard-linked into place, which fails if it exists; an exclusive create where hard links are not
  *  supported), so it is never seen half-written. When the name is taken, read parses it and judge says whether it is stale and who holds it.
  *  A stale lock is moved aside by rename (only one process can move a given file) and checked to be the one judged stale (readText of the moved
- *  file equals the text judged); a fresh lock moved by mistake is put back. The caller owns the format, the staleness rules and the names. */
+ *  file equals the text judged); a fresh lock moved by mistake is put back (by a hard link; renameBack also moves it back by rename where hard
+ *  links are unsupported: the spool lock sets it, the queue lock leaves the file aside as it always did). The caller owns the format, the
+ *  staleness rules and the names. */
 export type LockTake = { taken: true; token: string } | { taken: false; who: string | null; error?: string };
 export function takeLockFile<L extends { text: string }>(lock: string, o: {
   tries: number; token: () => string; tmpPath: () => string; asidePath: () => string;
   read: (lock: string) => L | null; judge: (l: L) => { stale: boolean; who: string | null }; readText?: (p: string) => string | null;
+  renameBack?: boolean;
 }): LockTake {
   const readText = o.readText ?? ((p: string): string | null => { try { return readFileSync(p, "utf8"); } catch { return null; } });
   let who: string | null = null;
@@ -238,7 +244,7 @@ export function takeLockFile<L extends { text: string }>(lock: string, o: {
     if (readText(aside) !== l.text) { // a fresh lock was moved by mistake: put it back, and never delete it unless it is back in place
       let back = false;
       try { linkSync(aside, lock); back = true; } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST" && !existsSync(lock)) { try { renameSync(aside, lock); return { taken: false, who }; } catch { /* left aside below */ } } // no hard links: move it back
+        if (o.renameBack === true && (err as NodeJS.ErrnoException).code !== "EEXIST" && !existsSync(lock)) { try { renameSync(aside, lock); return { taken: false, who }; } catch { /* left aside below */ } } // no hard links: move it back
       }
       if (back) { try { unlinkSync(aside); } catch { /* gone */ } } // the lock holds the same file under its own name now
       return { taken: false, who }; // otherwise the moved file stays as it is (a third process holds the lock name); deleting it could drop a live lock
@@ -253,7 +259,7 @@ export function claimLock(dir: string, key: string, now: () => number = Date.now
   if (held.has(lock)) return false;
   const r = takeLockFile(lock, {
     tries: 2, token: () => `${process.pid} ${now()} ${nonce()} ${hostId()}`, tmpPath: () => `${lock}.${process.pid}.${nonce()}.tmp`,
-    asidePath: () => `${lock}.stale.${process.pid}.${nonce()}`, read: readLock, judge: (l) => ({ stale: stale(lock, l, now()), who: null }),
+    asidePath: () => `${lock}.stale.${process.pid}.${nonce()}`, read: readLock, judge: (l) => ({ stale: stale(lock, l, now()), who: null }), renameBack: true,
   });
   if (r.taken) held.set(lock, r.token);
   return r.taken;

@@ -22,28 +22,9 @@ Loki Mode includes an enterprise layer (since v5.51.0) for organizations that ne
 
 ## Documentation Index
 
-### Architecture
-
-**[Enterprise Architecture](../docs/enterprise/architecture.md)** -- System architecture overview including OTEL observability, policy engine, audit trail, integration layer, event bus, and the non-breaking design principles that ensure enterprise features never impact core functionality.
-
 ### Security
 
 **[Authentication](../docs/authentication.md)** and **[Authorization](../docs/authorization.md)** -- The owner token (`LOKI_CONTROL_TOKEN`) and, with `LOKI_TENANCY=1`, organisations, roles (owner, admin, member, viewer) and scoped API tokens on the Control Plane. OIDC login, SCIM and per-team permissions are not implemented. Hash-chained audit logging detects corruption and truncation; it is NOT tamper-proof against an adversary with write access to the log (see `docs/AUDIT-CHAIN-THREAT-MODEL.md`).
-
-### Performance
-
-**[Performance Tuning](../docs/enterprise/performance.md)** -- Tuning guides for OTEL sampling and batching, policy engine caching, event bus throughput, audit log rotation, memory system token economics, and background process resource usage.
-
-### Integrations
-
-**[Integration Cookbook](../docs/enterprise/integration-cookbook.md)** -- Step-by-step setup guides for Slack, Microsoft Teams, Jira, Linear, and GitHub integrations. Each guide includes prerequisites, environment variables, configuration steps, verification commands, and troubleshooting tables.
-
-### Migration
-
-
-### SDKs
-
-**[SDK Guide](../docs/enterprise/sdk-guide.md)** -- Python and TypeScript SDK quickstart, client method reference, error handling patterns, and common usage patterns including pagination, filtering, webhook processing, and audit verification.
 
 ## Feature Overview
 

@@ -252,12 +252,7 @@ pip install loki-mode-sdk
 npm install loki-mode-sdk
 ```
 
-See [SDK Guide](../docs/enterprise/sdk-guide.md) for usage examples.
-
 ## Next Steps
 
-- [Architecture Overview](../docs/enterprise/architecture.md) -- Understand how components connect
-- [Security Documentation](../docs/enterprise/security.md) -- Configure auth, TLS, and audit
-- [Integration Cookbook](../docs/enterprise/integration-cookbook.md) -- Connect to Jira, Linear, Slack, Teams
-- [Performance Tuning](../docs/enterprise/performance.md) -- Optimize for production workloads
+- [Authentication](../docs/authentication.md) and [Authorization](../docs/authorization.md) -- Tokens, roles and scopes
 - [Upgrading](../UPGRADING.md) -- Upgrade to the current version
