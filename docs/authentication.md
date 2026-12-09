@@ -71,6 +71,11 @@ Audit: actions taken with a scoped token are recorded in the `actions` table (`G
 `service:<token name>@<org>`: every answer, every refused ingest, and the first batch of each new run it ships. Requests made as the owner are
 recorded as before (`local`, and `http` for run removal).
 
+With tenancy on, the legacy `/api/*` routes refuse any API token (403; they know nothing of organisations), and once a token exists
+`/health` leaves out `install_path` for anyone but the owner, because the path helps compute a checkout's source id. `loki answer` reads an
+answer only from this checkout's own source directory when answers for the run exist under several (it names the others); with the switch
+off it reads them as before.
+
 Set `LOKI_CONTROL_TOKEN` on any server other people can reach. With tenancy on and no owner token, a scoped token limits whoever presents it,
 but a request with no token at all is still the owner; the server prints a warning at start, and it refuses to listen on anything but
 127.0.0.1 in that state, even with `LOKI_CONTROL_ALLOW_INSECURE_BIND=1`.
