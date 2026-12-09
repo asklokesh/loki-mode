@@ -263,6 +263,26 @@ await leg("D7c a revert another process records while this pass runs is never ov
   cp.db.update(prOutcomes).set({ revert: "none", revertRule: null, revertRef: null, revertAt: null }).where(deq(prOutcomes.prUrl, b)).run();
 });
 
+await leg("D-kill a gh that ignores TERM is killed at its timeout; a call that never returns ends the pass at its deadline with one line, and the next pass runs", async () => {
+  ok(typeof repos.ghRunner === "function", "repos.ghRunner exists");
+  const bin = join(TMP, "gh-ignores-term.sh");
+  writeFileSync(bin, "#!/bin/sh\ntrap '' TERM\nsleep 30\n", { mode: 0o755 });
+  const t0 = performance.now();
+  const r = await Promise.race([repos.ghRunner(bin, 300)(["pr", "list"]), Bun.sleep(6000).then(() => null)]);
+  const ms = performance.now() - t0;
+  ok(r !== null && r.code !== 0 && ms < 4000, `a TERM-ignoring gh ended after ${ms.toFixed(0)} ms: ${JSON.stringify(r)}`);
+  const hangGh = async (argv: string[]) => (argv[0] === "search" ? new Promise<never>(() => {}) : gh(argv));
+  const hs = repos.accuracyState(), lines: string[] = [], w = process.stderr.write;
+  t += repos.ACC.REPO_INTERVAL_MS + 1;
+  process.stderr.write = ((x: string) => { lines.push(String(x)); return true; }) as typeof w;
+  let p: { failed: number } | null = null;
+  const t1 = performance.now();
+  try { p = await Promise.race([repos.accuracyTick(cp.db, hangGh, hs, now, { deadlineMs: 300 }), Bun.sleep(6000).then(() => null)]); } finally { process.stderr.write = w; }
+  ok(p !== null && performance.now() - t1 < 4000, `the pass with a hung call returned: ${JSON.stringify(p)}`);
+  eq([lines.length, /pass deadline reached/.test(lines[0] ?? "")], [1, true], `stderr ${JSON.stringify(lines)}`);
+  eq(hs.inflight, false, "the next pass is not blocked");
+});
+
 // the nothing-set differential for the server: no pass and no gh call without LOKI_CP_ACCURACY, or on a server that is not loopback-bound
 await leg("D8 switch off: no refresh pass and no gh call (not set, or set on a non-loopback server); CLI output unchanged (CLI part below)", async () => {
   const n0 = calls.length;

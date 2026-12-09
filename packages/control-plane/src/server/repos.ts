@@ -34,11 +34,17 @@ export function repoNames(db: Db): string[] {
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */
 export type GhRunner = (argv: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
-export const defaultGh: GhRunner = (argv) => new Promise((done) => {
-  execFile("gh", argv, { timeout: 15000, maxBuffer: 2_000_000, shell: false }, (err, stdout, stderr) => {
-    done({ code: err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 1) : 0, stdout: String(stdout), stderr: String(stderr || (err?.message ?? "")) });
+/** gh with a fixed argv and no shell. At the timeout the child gets SIGKILL (a gh that ignores TERM held a pass 40 s), and a backstop two seconds
+ *  later answers exit 124 even if the child's close never comes, so no caller waits forever. */
+export const ghRunner = (bin = "gh", timeoutMs = 15000): GhRunner => (argv) => new Promise((done) => {
+  let settled = false;
+  const finish = (r: { code: number; stdout: string; stderr: string }): void => { if (!settled) { settled = true; clearTimeout(backstop); done(r); } };
+  const child = execFile(bin, argv, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 2_000_000, shell: false }, (err, stdout, stderr) => {
+    finish({ code: err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 1) : 0, stdout: String(stdout), stderr: String(stderr || (err?.message ?? "")) });
   });
+  const backstop = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } finish({ code: 124, stdout: "", stderr: "gh did not exit" }); }, timeoutMs + 2000);
 });
+export const defaultGh: GhRunner = ghRunner();
 const OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 
 /** owner/name of a registered repo (by display name), from the origin_repo its runs recorded. Null when the name is not registered or has no known origin. */
@@ -156,7 +162,7 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
 // (2) revert_pr: a MERGED pull request of the same repo whose body says "Reverts owner/name#N" (GitHub's Revert button text; detect_revert has no
 // such rule). Where it differs from detect_revert: GitHub search covers the default branch only (detect_revert used `git log --all`), and it
 // reads GitHub, not a local clone. "none" is written only for a pull request merged into the default branch whose merge time the scan covered.
-export const ACC = { REPO_INTERVAL_MS: 30 * 60_000, RETRY_MS: 5 * 60_000, REPOS_PER_PASS: 3, VIEWS_PER_PASS: 20, LIST_LIMIT: 500, SEARCH_LIMIT: 100, DEFAULT_TTL_MS: 24 * 3_600_000 } as const;
+export const ACC = { PASS_DEADLINE_MS: 120_000, REPO_INTERVAL_MS: 30 * 60_000, RETRY_MS: 5 * 60_000, REPOS_PER_PASS: 3, VIEWS_PER_PASS: 20, LIST_LIMIT: 500, SEARCH_LIMIT: 100, DEFAULT_TTL_MS: 24 * 3_600_000 } as const;
 const SHA40 = /^[0-9a-f]{40}$/;
 const ISO = (x: unknown): string | null => (typeof x === "string" && x.length <= 40 && !Number.isNaN(Date.parse(x)) ? new Date(x).toISOString() : null);
 const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/;
@@ -184,7 +190,10 @@ type OutRow = typeof prOutcomes.$inferSelect;
 type GhPr = { number?: unknown; state?: unknown; mergedAt?: unknown; mergeCommit?: unknown; headRefOid?: unknown; baseRefName?: unknown };
 
 /** One bounded refresh pass over the pull requests of the Changes (changes.pr_url). Returns what it did; never throws for a gh failure. */
-export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now): Promise<AccuracyPass> {
+export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now, o: { deadlineMs?: number } = {}): Promise<AccuracyPass> {
+  // a deadline for the whole pass, on the real clock: a gh call that never returns ends the pass there instead of holding it (and every later
+  // pass, through inflight) forever. Calls after the deadline are not made; the pass reports it.
+  const deadline = Date.now() + (o.deadlineMs ?? ACC.PASS_DEADLINE_MS);
   const pass: AccuracyPass = { repos: 0, calls: 0, failed: 0, reason: null };
   if (st.inflight) return pass;
   st.inflight = true;
@@ -203,8 +212,12 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       .sort((a, b) => last(a) - last(b) || a.localeCompare(b)).slice(0, ACC.REPOS_PER_PASS);
     let views = 0;
     const call = async (argv: string[]): Promise<{ ok: boolean; stdout: string }> => {
+      const left = deadline - Date.now();
+      if (left <= 0) { pass.failed++; pass.reason ??= "pass deadline reached"; return { ok: false, stdout: "" }; }
       pass.calls++;
-      const r = await gh(argv);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const r = await Promise.race([gh(argv), new Promise<{ code: number; stdout: string; stderr: string } & { deadline: true }>((res) => { timer = setTimeout(() => res({ code: 124, stdout: "", stderr: "", deadline: true }), left); })]).finally(() => clearTimeout(timer));
+      if ("deadline" in r) { pass.failed++; pass.reason ??= "pass deadline reached"; return { ok: false, stdout: "" }; }
       // the exit code and our own fixed argv words only: gh's stderr can carry GitHub text and never reaches the log
       if (r.code !== 0) { pass.failed++; pass.reason ??= `gh ${argv[0]} ${argv[1]} exited ${r.code}`; }
       return { ok: r.code === 0, stdout: r.stdout };
@@ -342,9 +355,9 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
 }
 
 /** The timer body app.ts calls: one pass, and one stderr line when GitHub failed or the pass threw. Never throws, never rejects. */
-export function accuracyTick(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now): Promise<AccuracyPass | null> {
+export function accuracyTick(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now, o: { deadlineMs?: number } = {}): Promise<AccuracyPass | null> {
   const line = (s: string): void => { try { process.stderr.write(`loki-control: accuracy ledger refresh: ${s}\n`); } catch { /* nothing more */ } };
-  return refreshAccuracy(db, gh, st, now).then((p) => {
+  return refreshAccuracy(db, gh, st, now, o).then((p) => {
     if (p.failed > 0) line(`${p.failed} of ${p.calls} GitHub call(s) failed, previous values kept (${p.reason ?? "no detail"})`);
     return p;
   }, (err: unknown) => { line(`skipped, previous values kept (${err instanceof Error ? err.message : String(err)})`); return null; });
