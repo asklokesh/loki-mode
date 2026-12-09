@@ -28,6 +28,7 @@
 #   P4. autonomy/loki _merge_policy_refusal: drop the named check: the gates file (does not name merge) refuses the merge.
 #   P5. check.js: always add the record key: the no-file byte-identical leg fails.
 #   P6 (M3). engine.js structuralErrors: return [] at once: the flow-list, actions-flow-map, json-rules-object and unknown-actions-key legs fail.
+#   P7 (M6). engine.js _evaluateRules: an unresolved scope key skips the rule again: the no-git, no-origin and no-scope-block legs fail.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -165,6 +166,45 @@ m3 conflict-markers policies.yaml $'<<<<<<< HEAD\nautonomy: execute\n=======\nru
 m3 unknown-actions-key policies.json '{"actions":{"mergee":"deny"}}' policy-file
 chk "$(mkfx m3-ok policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny\nautonomy: execute # level')" pre_deployment '{"action":"pr"}'
 [ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "M3: a same-indent list and a trailing comment parse; the rest of the file still decides (pr allowed by autonomy execute)" || bad "M3 parse of the rest: rc $RC $(field "$OUT" reason)"
+
+# ---- 4c. review M6: a scope the engine cannot resolve never opens a scoped deny ----
+m6() { # m6 <label> <want rc> <policy json> [git setup words...]: decide merge in a fresh dir after the setup
+    local d="$T/m6/$1" want="$2" pol="$3"; shift 3; mkdir -p "$d/.loki"; printf '%s' "$pol" > "$d/.loki/policies.json"
+    [ "${1:-}" = nogit ] || git -C "$d" init -q
+    case "${1:-}" in
+        origin) git -C "$d" remote add origin "$2" ;;
+        upstream) git -C "$d" remote add upstream "$2" ;;
+        insteadof) git -C "$d" config url."https://github.com/".insteadOf "gh:"; git -C "$d" remote add origin "gh:$2" ;;
+    esac
+    chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    [ "$RC" = "$want" ] && ok "M6 $label: merge exit $want ($(field "$OUT" reason | cut -c1-90))" || bad "M6 $label: rc $RC want $want; $(field "$OUT" reason)"
+}
+DENY_APP='{"rules":[{"name":"app","action":"merge","repo":"acme/app","result":"deny"}]}'
+label="no git" m6 nogit 1 "$DENY_APP" nogit
+label="no origin" m6 noorigin 1 "$DENY_APP"
+label="only an upstream remote" m6 upstream 1 "$DENY_APP" upstream https://github.com/acme/app.git
+label="url.insteadOf origin" m6 insteadof 1 "$DENY_APP" insteadof acme/app
+label="doubled slash" m6 dslash 1 "$DENY_APP" origin https://github.com//acme/app
+label="/.git suffix" m6 dotgit 1 "$DENY_APP" origin https://github.com/acme/app/.git
+label="unreadable origin" m6 badorigin 1 "$DENY_APP" origin /srv/git/app
+label="another repo" m6 other 0 "$DENY_APP" origin https://github.com/acme/web.git
+label="gitlab group path is not acme/app" m6 gitlab 0 "$DENY_APP" origin https://gitlab.com/group/acme/app.git
+label="gitlab rule with host and group" m6 gitlab2 1 '{"rules":[{"name":"gl","action":"merge","repo":"gitlab.com/group/acme/app","result":"deny"}]}' origin git@gitlab.com:group/acme/app.git
+label="Azure DevOps url" m6 azure 1 '{"rules":[{"name":"az","action":"merge","repo":"dev.azure.com/org/proj/*","result":"deny"}]}' origin https://dev.azure.com/org/proj/_git/app
+label="org rule, no scope block" m6 noscope 1 '{"rules":[{"name":"org","action":"merge","org":"acme","result":"deny"}]}'
+label="trailing space in scope.org" m6 space 1 '{"scope":{"org":"acme "},"rules":[{"name":"org","action":"merge","org":"acme","result":"deny"}]}'
+label="an allow rule needs a resolved scope" m6 allowres 2 '{"actions":{"merge":"require_approval"},"rules":[{"name":"ok","action":"merge","repo":"acme/app","result":"allow"}]}'
+mkdir -p "$HOME/.loki"; printf '%s' '{"scope":{"org":"acme"},"rules":[{"name":"org-deny","action":"merge","org":"acme","result":"deny"},{"name":"g-allow","action":"deploy","result":"allow"}],"actions":{"incident":"require_approval"}}' > "$HOME/.loki/policies.json"
+label="global org deny survives a project {}" m6 global 1 '{}'
+GP="$T/m6/global"; chk "$GP" pre_deployment '{"action":"incident"}'
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.rule)" = global:actions.incident ] && [ -n "$(field "$OUT" record.global_policy_revision | tr -d '<>absent')" ] && ok "M6: a global actions.incident require_approval applies under a project file; the record carries global_policy_revision" || bad "M6 global actions: rc $RC $(field "$OUT" record.rule)"
+printf '%s' '{"rules":[{"name":"r","action":"deploy","result":"allow"}]}' > "$GP/.loki/policies.json"
+chk "$GP" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = r ] && ok "M6: a global allow rule is not inherited; the project's own allow decides" || bad "M6 global allow: rc $RC $(field "$OUT" record.rule)"
+printf '%s' '{"rules": ' > "$HOME/.loki/policies.json"
+chk "$GP" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 1 ] && has "M6: a broken global file under a project file fails closed" "$OUT" "global policy file" || bad "M6 broken global: rc $RC $OUT"
+rm -f "$HOME/.loki/policies.json"
 
 # ---- 5. approvals ----
 AP="$(mkfx approve policies.json '{"actions":{"merge":"require_approval","pr":"deny"}}')"

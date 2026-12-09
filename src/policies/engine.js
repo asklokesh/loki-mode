@@ -47,16 +47,32 @@ function canonicalJson(v) {
 
 function sha256(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
 
-/** Case-insensitive match of one scope value; `*` in a pattern matches any run of characters. */
+/** Case-insensitive match of one scope value (both trimmed); `*` in a pattern matches any run of characters. */
 function scopeValueMatches(pattern, value) {
-  const re = new RegExp('^' + String(pattern).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
-  return re.test(String(value));
+  const re = new RegExp('^' + String(pattern).trim().replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+  return re.test(String(value).trim());
 }
 
-/** owner/repo from a git remote url (https, ssh or scp form), else null. */
+/**
+ * The repository a remote or pull request url names, as scope.repo compares it:
+ * "owner/repo" for github.com, "<host>/<full path>" for any other host (so a
+ * gitlab group path or an Azure DevOps project never matches a bare
+ * owner/repo rule). Accepts https, http, ssh, git and scp forms; drops user
+ * info, port, a trailing ".git" or "/.git", a "/pull/<n>" tail and doubled
+ * slashes. null when the url cannot be read (a rule scoped by repo then
+ * applies if it denies or requires approval).
+ */
 function repoFromRemote(url) {
-  const m = /[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url || '').trim());
-  return m ? m[1] : null;
+  const u = String(url || '').trim();
+  let host = null, p = null, m;
+  if ((m = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.*)$/i.exec(u))) { host = m[1]; p = m[2]; }
+  else if ((m = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(u))) { host = m[1]; p = m[2]; }
+  if (!host || !p) return null;
+  host = host.toLowerCase().replace(/^www\./, '');
+  p = p.replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/pull\/\d+.*$/, '').replace(/(\/\.git|\.git)$/, '').replace(/\/+$/, '');
+  if (!p || /(^|\/)\.\.?(\/|$)/.test(p)) return null;
+  if (host === 'github.com') return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p) ? p : null;
+  return host + '/' + p;
 }
 
 /** The append-only file for decisions and approvals made outside a run (merge, deploy, approve). */
@@ -357,6 +373,16 @@ function _parseScalar(v) {
   return v;
 }
 
+/** Read, check and parse one policy file: { parsed, revision } or a throw (a load error, fail-closed). */
+function readPolicyFile(file) {
+  const bytes = fs.readFileSync(file);
+  const content = bytes.toString('utf8');
+  if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
+  const parsed = file.endsWith('.json') ? JSON.parse(content) : parseSimpleYaml(content);
+  normalizePolicies(parsed);
+  return { parsed: parsed, revision: sha256(bytes) };
+}
+
 /**
  * Lower-case (and trim) what names an action or a result, so "Merge" and
  * "MERGE" mean merge: rules[].action, rules[].result, rules[].approval_source
@@ -423,6 +449,9 @@ class PolicyEngine {
     this._validationErrors = [];
     this._revision = null;       // sha256 of the policy file bytes (run.started policy_revision)
     this._structuralErrors = []; // a rules list, rule, actions map or scope block the engine cannot read: every action is denied
+    this._globalPath = null;     // the global policy file when a project file is the policy
+    this._globalPolicies = null; // its parsed content (only its deny and require_approval entries and its scope are used)
+    this._globalRevision = null; // sha256 of its bytes
     this._originRepo = undefined; // owner/repo from git, read once and only when a rule names repo
 
     this._init();
@@ -451,15 +480,17 @@ class PolicyEngine {
     const globalJson = path.join(globalDir, 'policies.json');
     const globalYaml = path.join(globalDir, 'policies.yaml');
 
-    // Try JSON first, then YAML, project-local before global.
-    if (fs.existsSync(jsonPath)) {
-      this._policyPath = jsonPath;
-    } else if (fs.existsSync(yamlPath)) {
-      this._policyPath = yamlPath;
-    } else if (fs.existsSync(globalJson)) {
-      this._policyPath = globalJson;
-    } else if (fs.existsSync(globalYaml)) {
-      this._policyPath = globalYaml;
+    // Try JSON first, then YAML, project-local before global. When both a
+    // project and a global file exist, the project file is the policy and the
+    // global file's deny and require_approval rules and actions still apply
+    // (the strictest wins), so a repository cannot drop an organisation deny.
+    const projectPath = fs.existsSync(jsonPath) ? jsonPath : fs.existsSync(yamlPath) ? yamlPath : null;
+    const globalPath = fs.existsSync(globalJson) ? globalJson : fs.existsSync(globalYaml) ? globalYaml : null;
+    if (projectPath && globalPath && path.resolve(globalPath) !== path.resolve(projectPath)) this._globalPath = globalPath;
+    if (projectPath) {
+      this._policyPath = projectPath;
+    } else if (globalPath) {
+      this._policyPath = globalPath;
     } else {
       // No policy file -- zero overhead mode
       this._policies = null;
@@ -478,21 +509,20 @@ class PolicyEngine {
     if (!this._policyPath) return;
 
     try {
-      const bytes = fs.readFileSync(this._policyPath);
-      this._revision = sha256(bytes);
-      const content = bytes.toString('utf8');
-      if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
-      let parsed;
-
-      if (this._policyPath.endsWith('.json')) {
-        parsed = JSON.parse(content);
-      } else {
-        parsed = parseSimpleYaml(content);
-      }
-      normalizePolicies(parsed);
+      const read = readPolicyFile(this._policyPath);
+      this._revision = read.revision;
+      const parsed = read.parsed;
 
       this._validationErrors = this._validatePolicies(parsed);
       this._structuralErrors = structuralErrors(parsed);
+      if (this._globalPath) {
+        let g;
+        try { g = readPolicyFile(this._globalPath); } catch (e) { throw new Error('global policy file ' + this._globalPath + ': ' + e.message); }
+        this._globalRevision = g.revision;
+        this._globalPolicies = g.parsed;
+        const self = this;
+        structuralErrors(g.parsed).forEach(function (e) { self._structuralErrors.push('global: ' + e); });
+      }
       if (this._validationErrors.length > 0) {
         // Still load, but track errors
       }
@@ -795,7 +825,7 @@ class PolicyEngine {
     const namedOnly = NAMED_ONLY_ACTIONS.indexOf(action) !== -1;
     const actions = policies.actions && typeof policies.actions === 'object' && !Array.isArray(policies.actions) ? policies.actions : {};
     const override = actions[action];
-    const rules = Array.isArray(policies.rules) ? policies.rules : [];
+    const rules = (Array.isArray(policies.rules) ? policies.rules : []).concat(this._inheritedRules());
     meta.named = override !== undefined || rules.some(function (r) { return r && r.action === action; })
       || (!namedOnly && policies.autonomy !== undefined);
     meta.inputScope = this._resolveScope(policies, context, rules);
@@ -816,17 +846,47 @@ class PolicyEngine {
     return null;
   }
 
-  /** The strictest matching rule for context.action: { block, rule, scope, allowRule }. */
+  /**
+   * The global file's entries that still apply under a project file: its rules
+   * that deny or require approval (an unknown result counts as deny) and its
+   * actions.<a> deny or require_approval, as rules named global:actions.<a>.
+   */
+  _inheritedRules() {
+    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : null;
+    if (!g) return [];
+    const out = [];
+    (Array.isArray(g.rules) ? g.rules : []).forEach(function (r, i) {
+      if (r && typeof r === 'object' && r.result !== 'allow') out.push(Object.assign({}, r, { name: 'global:' + (typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']') }));
+    });
+    const acts = g.actions && typeof g.actions === 'object' && !Array.isArray(g.actions) ? g.actions : {};
+    Object.keys(acts).forEach(function (a) {
+      if (acts[a] === 'deny' || acts[a] === 'require_approval') out.push({ name: 'global:actions.' + a, action: a, result: acts[a] });
+    });
+    return out;
+  }
+
+  /**
+   * The strictest matching rule for context.action: { block, rule, scope, allowRule }.
+   * A scope key the rule names but the context cannot resolve (no git origin, no
+   * scope block) does not stop a deny or require_approval rule: it applies, and
+   * the reason says which key was unresolved. It does stop an allow rule.
+   */
   _evaluateRules(rules, context, scope) {
     let best = null;
     rules.forEach(function (r, i) {
       if (!r || typeof r !== 'object' || r.action !== context.action) return;
       let spec = 0;
+      const unresolved = [];
+      const restrictive = r.result !== 'allow';
       for (let k = 0; k < SCOPE_KEYS.length; k++) {
         const key = SCOPE_KEYS[k];
         if (r[key] === undefined) continue;
+        if (scope[key] === undefined) {
+          if (!restrictive) return;
+          unresolved.push(key); spec++; continue;
+        }
         const pats = Array.isArray(r[key]) ? r[key] : [r[key]];
-        if (scope[key] === undefined || !pats.some(function (p) { return scopeValueMatches(p, scope[key]); })) return;
+        if (!pats.some(function (p) { return scopeValueMatches(p, scope[key]); })) return;
         spec++;
       }
       if (r.max_usd !== undefined || r.max_tokens !== undefined) {
@@ -837,7 +897,7 @@ class PolicyEngine {
       const known = r.result === 'allow' || r.result === 'deny' || r.result === 'require_approval';
       const res = known ? r.result : 'deny';
       if (!best || RANK[res] > RANK[best.res] || (RANK[res] === RANK[best.res] && spec > best.spec)) {
-        best = { r: r, res: res, spec: spec, known: known, name: typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']' };
+        best = { r: r, res: res, spec: spec, known: known, unresolved: unresolved, name: typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']' };
       }
     });
     if (!best) return { block: null, rule: null, scope: null, allowRule: null };
@@ -845,9 +905,10 @@ class PolicyEngine {
     SCOPE_KEYS.forEach(function (k) { if (best.r[k] !== undefined) matched[k] = best.r[k]; });
     const scopeOut = Object.keys(matched).length ? matched : null;
     if (best.res === 'allow') return { block: null, rule: best.name, scope: scopeOut, allowRule: best.r };
-    const reason = !best.known ? 'rule ' + best.name + ' has an unknown result (fail-closed)'
+    const reason = (!best.known ? 'rule ' + best.name + ' has an unknown result (fail-closed)'
       : best.res === 'deny' ? 'rule ' + best.name + ' denies ' + context.action
-        : 'rule ' + best.name + ' requires approval for ' + context.action;
+        : 'rule ' + best.name + ' requires approval for ' + context.action)
+      + (best.unresolved.length ? ' (scope ' + best.unresolved.join(', ') + ' could not be resolved, so the rule applies)' : '');
     const decision = best.res === 'deny' ? Decision.DENY : Decision.REQUIRE_APPROVAL;
     return {
       block: {
@@ -869,12 +930,17 @@ class PolicyEngine {
    * git origin (read only when a rule for this action names repo).
    */
   _resolveScope(policies, context, rules) {
-    const fileScope = policies.scope && typeof policies.scope === 'object' && !Array.isArray(policies.scope) ? policies.scope : {};
-    const ctxScope = context.scope && typeof context.scope === 'object' && !Array.isArray(context.scope) ? context.scope : {};
+    const asMap = function (x) { return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; };
+    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : {};
+    const fileScope = Object.assign({}, asMap(g.scope), asMap(policies.scope));
+    const ctxScope = asMap(context.scope);
     const s = {};
     SCOPE_KEYS.forEach(function (k) {
-      const v = ctxScope[k] !== undefined ? ctxScope[k] : fileScope[k];
-      if (typeof v === 'string' && v) s[k] = v;
+      let v = ctxScope[k] !== undefined ? ctxScope[k] : fileScope[k];
+      if (typeof v !== 'string') return;
+      v = v.trim();
+      if (k === 'repo' && /^[a-z][a-z0-9+.-]*:\/\/|^[^@/\s]+@[^:/\s]+:/i.test(v)) v = repoFromRemote(v) || ''; // a url (the pull request's, from loki merge) becomes the canonical repo
+      if (v) s[k] = v;
     });
     if (s.repo === undefined && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
       const o = this._gitOriginRepo();
@@ -887,7 +953,7 @@ class PolicyEngine {
     if (this._originRepo !== undefined) return this._originRepo;
     this._originRepo = null;
     try {
-      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 5000 });
+      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
       if (r.status === 0) this._originRepo = repoFromRemote(r.stdout);
     } catch (_) { /* no git: repo stays unknown, so no repo-scoped rule matches */ }
     return this._originRepo;
@@ -917,7 +983,7 @@ class PolicyEngine {
     inputs.point = enforcementPoint;
     inputs.scope = ev.meta.inputScope;
     const action = typeof ctx.action === 'string' ? ctx.action : null;
-    const id = sha256(canonicalJson([action, ev.meta.rule, inputs, this._revision]));
+    const id = sha256(canonicalJson(this._globalRevision ? [action, ev.meta.rule, inputs, this._revision, this._globalRevision] : [action, ev.meta.rule, inputs, this._revision]));
     const record = { id: id, action: action };
     if (ev.meta.scope) record.scope = ev.meta.scope;
     record.rule = ev.meta.rule;
@@ -925,6 +991,7 @@ class PolicyEngine {
     record.reason = ev.result.reason;
     record.inputs = inputs;
     record.policy_revision = this._revision;
+    if (this._globalRevision) record.global_policy_revision = this._globalRevision;
     record.named = ev.meta.named;
     let result = ev.result;
     if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
