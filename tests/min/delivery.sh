@@ -233,7 +233,8 @@ printf '%s\n' "{\"v\":1,\"seq\":0,\"ts\":\"2026-12-09T12:00:00Z\",\"run\":\"$RID
 st() { (cd "$RS" && bun "$LOKI_TS_ENTRY" status "$@" 2>&1) | sed -E '/Control Plane/d; s/"control_plane_(url|run_url)":("[^"]*"|null),?//g; s/[0-9]+/N/g'; }
 s0="$(st)"; j0="$(st --json)"
 mkdir -p "$RS/.loki/delivery"; stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-other"/' > "$RS/.loki/delivery/events.jsonl"
-[ "$(st)" = "$s0" ] && [ "$(st --json)" = "$j0" ] && case "$j0$s0" in *eploys*) false ;; esac && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy"
+s0b="$(st)"; j0b="$(st --json)"
+[ "$s0b" = "$s0" ] && [ "$j0b" = "$j0" ] && case "$j0$s0" in *eploys*) false ;; esac && ok "D7 loki status (text and --json) is unchanged when no deploy is recorded for the run's Change" || bad "D7 status changed with an unrelated deploy"
 stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-d7"/' > "$RS/.loki/delivery/events.jsonl"
 s1="$(st)"
 has "D7 loki status lists the run's Change's deploy" "$s1" "Deploys:"
