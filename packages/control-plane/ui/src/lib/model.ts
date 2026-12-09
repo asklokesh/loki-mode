@@ -269,7 +269,8 @@ export function splitFacts(d: Pick<ChangeDetail, "policy_decisions" | "approvals
     ...(d.policy_decisions ?? []).map((f) => ({ kind: "decision" as const, f })), ...(d.approvals ?? []).map((f) => ({ kind: "approval" as const, f })),
     ...(d.deploys ?? []).map((f) => ({ kind: "deploy" as const, f })), ...(d.links ?? []).map((f) => ({ kind: "link" as const, f })),
   ].sort((a, b) => String(a.f.ts).localeCompare(String(b.f.ts)));
-  return { signed: all.filter((x) => x.f.in_signed_log === true), unsigned: all.filter((x) => x.f.in_signed_log !== true) };
+  const isSigned = (x: KindFact): boolean => x.f.counted === true && x.f.in_signed_log === true; // both flags: the server sets them together, and a future server that splits them must not promote an uncounted entry
+  return { signed: all.filter(isSigned), unsigned: all.filter((x) => !isSigned(x)) };
 }
 const clipText = (v: unknown, n = 160): string => { const s = typeof v === "string" ? v : v === null || v === undefined ? "" : JSON.stringify(v) ?? ""; return s.length > n ? `${s.slice(0, n)}...` : s; };
 const field = (d: Record<string, unknown>, k: string): string => clipText(d[k], 120);

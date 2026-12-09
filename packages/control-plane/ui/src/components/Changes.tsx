@@ -17,8 +17,8 @@ const OWNER_ONLY = "the owner of this Control Plane (its LOKI_CONTROL_TOKEN) onl
 type Err = { status: number; code?: string; message?: string };
 const errOf = (e: unknown): Err => (e instanceof HttpError ? { status: e.status, code: e.code, message: e.message } : { status: 0, message: (e as Error)?.message });
 const ChangeChip = ({ c }: { c: Pick<ChangeRow, "verdict" | "tampered" | "status"> }) => <span className={`chip ${changeTone(c)}`}>{changeChip(c)}</span>;
-/** A pull request: a link when its URL is an https pull request, else its text. */
-const PrRef = ({ url, label }: { url: string | null; label: string }) => { const h = safePrHref(url); return h ? <a href={h} target="_blank" rel="noopener noreferrer">{label}</a> : url ? <span>{label}: {url}</span> : null; };
+/** A pull request: a link when its URL is an https pull request, else its text. The link names its host, so a look-alike host is seen before it is followed. */
+const PrRef = ({ url, label }: { url: string | null; label: string }) => { const h = safePrHref(url); return h ? <a href={h} target="_blank" rel="noopener noreferrer">{label} on {new URL(h).host}</a> : url ? <span className="clip">{label}: {url.length > 200 ? `${url.slice(0, 200)}...` : url}</span> : null; };
 
 // ---------------------------------------------------------------- the list
 
@@ -76,7 +76,7 @@ export function useChangePage(st: ListState, finished: number): { page: ChangesR
   const [loading, setLoading] = useState(true);
   const cursor = st.cursors[st.cursors.length - 1] ?? null;
   useEffect(() => {
-    let live = true; setLoading(true);
+    let live = true; setLoading(true); setPage(null); // the old filter's rows never sit under the new filter's chip
     listChanges({ status: st.status, repo: st.repo, limit: PAGE, cursor }).then((p) => { if (live) { setPage(p); setErr(null); } }).catch((e) => { if (live) { setErr(errOf(e)); setPage(null); } }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [st.status, st.repo, cursor, finished]);
@@ -221,6 +221,17 @@ export interface OverviewData {
   active: ChangesResponse | null; deployed: number | null; prOpen: number | null; stats: StatsReport | null;
   changesErr: Err | null; statsErr: Err | null;
 }
+/** The Spend tile's caption: every run of the period is accounted for, so a sum never reads as the whole when runs are missing from it. */
+export function spendCaption(s: { runs_total: number; cost: { measured_runs: number; partial_runs: number } }): string {
+  const priced = s.cost.measured_runs, partial = s.cost.partial_runs, none = Math.max(0, s.runs_total - priced - partial);
+  const left = [partial ? `${partial} not fully priced` : "", none ? `${none} with no price` : ""].filter(Boolean).join(", ");
+  return `${priced} of ${s.runs_total} run${s.runs_total === 1 ? "" : "s"} priced${left ? `; left out: ${left}` : ""}`;
+}
+/** The Not verified tile's caption. Runs that needed no change are named, so the two tiles and this line add up to the finished runs. */
+export function notVerifiedCaption(s: { breakdown: { failed: number; already_satisfied: number; other: number }; verified_unchecked: number }): string {
+  const b = s.breakdown, other = b.other + s.verified_unchecked;
+  return `${b.failed} failed, partial or tampered, ${other} other${b.already_satisfied ? `; ${b.already_satisfied} more needed no change` : ""}`;
+}
 /** The leader overview, pure: tiles from numbers the server returned for the period, each a link to where the detail is. A number no route gives
  *  (cost per change, the share of changes verified) is not shown. */
 export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: number) => void; d: OverviewData }) {
@@ -229,7 +240,7 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="dh"><h2>Overview</h2><div className="meta">What changed, what was proven and what waits on a person, in the last {days} days.</div></div>
+        <div className="dh"><h2>Overview</h2><div className="meta">What changed and what was proven in the last {days} days.</div></div>
         <div className="lchips" role="group" aria-label="Period" style={{ marginTop: 12 }}>
           {PERIODS.map(([n, label]) => <button key={n} className="lchip" aria-pressed={days === n} onClick={() => setDays(n)}>{label}</button>)}
         </div>
@@ -248,10 +259,10 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
           {d.statsErr ? <div className="err" role="status">{accessText("run counts", OWNER_ONLY, d.statsErr)}</div> : (
             <div className="tiles">
               <a className="tile ok" href={href.view("all")}><small>Verified</small><b>{b ? b.verified : "..."}</b><span>{s ? `of ${s.runs_finished} finished run${s.runs_finished === 1 ? "" : "s"}` : ""}</span></a>
-              <a className={`tile${notVerified ? " warn" : ""}`} href={href.view("all")}><small>Not verified</small><b>{b ? notVerified : "..."}</b><span>{b ? `${b.failed} failed or partial, ${b.other + (s?.verified_unchecked ?? 0)} other` : ""}</span></a>
-              <a className={`tile${s?.blocked_waiting ? " warn" : ""}`} href={href.view("needs")}><small>Waiting on a person</small><b>{s ? s.blocked_waiting : "..."}</b><span>stopped on a question (spec conflict)</span></a>
+              <a className={`tile${notVerified ? " warn" : ""}`} href={href.view("all")}><small>Not verified</small><b>{b ? notVerified : "..."}</b><span>{b ? notVerifiedCaption(s!) : ""}</span></a>
+              <a className={`tile${s?.blocked_waiting ? " warn" : ""}`} href={href.view("all")}><small>Ended on a spec conflict</small><b>{s ? s.blocked_waiting : "..."}</b><span>finished runs that stopped on a question; Needs you lists everything open now</span></a>
               <a className="tile" href={href.view("spend")}><small>Spend</small><b>{s ? (s.cost.measured_usd !== null ? `$${s.cost.measured_usd.toFixed(2)}` : "not measured") : "..."}</b>
-                <span>{s ? `${s.cost.measured_runs} priced run${s.cost.measured_runs === 1 ? "" : "s"}${s.cost.partial_runs ? `, ${s.cost.partial_runs} not fully priced and left out` : ""}` : ""}</span></a>
+                <span>{s ? spendCaption(s) : ""}</span></a>
             </div>
           )}
         </div>
@@ -277,7 +288,7 @@ export function Overview({ finished }: { finished: number }) {
   const [d, setD] = useState<OverviewData>({ active: null, deployed: null, prOpen: null, stats: null, changesErr: null, statsErr: null });
   const since = useMemo(() => sinceOf(days), [days, finished]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    let live = true;
+    let live = true; setD({ active: null, deployed: null, prOpen: null, stats: null, changesErr: null, statsErr: null }); // the old period's numbers never sit under the new period's heading
     const put = (p: Partial<OverviewData>): void => { if (live) setD((o) => ({ ...o, ...p })); };
     Promise.all([listChanges({ since, limit: 5 }), listChanges({ since, status: "deployed", limit: 1 }), listChanges({ since, status: "pr_opened", limit: 1 })])
       .then(([a, dep, pr]) => put({ active: a, deployed: dep.total, prOpen: pr.total, changesErr: null }))

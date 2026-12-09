@@ -725,10 +725,22 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const stats = { since: null, runs_total: 9, runs_finished: 8, runs_running: 1, blocked_waiting: 2, verified_rate: 0.5, breakdown: { verified: 4, failed: 3, already_satisfied: 0, other: 1 }, verified_unchecked: 0, cost: { measured_usd: 12.5, measured_runs: 6, partial_usd: 1, partial_runs: 2, label: "partial" } };
     const html = draw(ch.OverviewView, { days: 30, setDays: () => {}, d: { active: null, deployed: null, prOpen: null, stats, changesErr: { status: 403, code: "scope_missing" }, statsErr: null } });
     if (!html.includes("The signed-in token may not see changes.")) throw new Error("no 403 sentence for changes");
-    if (!html.includes("<b>4</b><span>of 8 finished runs</span>") || !html.includes("<b>2</b><span>stopped on a question") || !html.includes("$12.50")) throw new Error("the run tiles do not show the server's numbers");
+    if (!html.includes("<b>4</b><span>of 8 finished runs</span>") || !html.includes("<small>Ended on a spec conflict</small><b>2</b><span>finished runs that stopped on a question") || !html.includes("$12.50")) throw new Error("the run tiles do not show the server's numbers");
     const ok = draw(ch.OverviewView, { days: 7, setDays: () => {}, d: { active: { changes: [chg({})], total: 17, next_cursor: "5" }, deployed: 3, prOpen: 4, stats, changesErr: null, statsErr: null } });
     if (!ok.includes("<b>17</b>") || !ok.includes("<b>3</b>") || !ok.includes("<b>4</b>")) throw new Error("the change totals are not the server's totals");
     if (/Cost per change<\/small>/.test(ok)) throw new Error("a cost per change tile was invented");
+    // review: every run of the period is accounted for in the spend caption, and runs that needed no change are named beside Not verified
+    eq(ch.spendCaption(stats), "6 of 9 runs priced; left out: 2 not fully priced, 1 with no price", "spend caption");
+    eq(ch.spendCaption({ runs_total: 3, cost: { measured_runs: 3, partial_runs: 0 } }), "3 of 3 runs priced", "spend caption with nothing left out");
+    eq(ch.notVerifiedCaption({ breakdown: { failed: 2, already_satisfied: 4, other: 1 }, verified_unchecked: 1 }), "2 failed, partial or tampered, 2 other; 4 more needed no change", "not verified caption");
+    if (html.includes("Waiting on a person") || /href="#needs"[^>]*><small>Ended on a spec conflict/.test(html)) throw new Error("the spec conflict tile still reads as, or links to, the Needs you list");
+  });
+  await leg("changes (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; a pull request link names its host", () => {
+    const d = detail({ approval_count: 0, unsigned_approval_count: 1, approvals: [{ ...fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "uncounted" }, true), counted: false }] });
+    const sp = model.splitFacts(d);
+    eq([sp.signed.length, sp.unsigned.length], [0, 1], "counted false is never signed");
+    const page = draw(ch.ChangePage, { c: detail({ pr_url: "https://github.com.evil.example/a/b/pull/2" }), err: null, section: "overview", back: null });
+    if (!page.includes("on github.com.evil.example")) throw new Error("the pull request link does not show its host");
   });
 }
 
