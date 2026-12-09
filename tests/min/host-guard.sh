@@ -62,6 +62,8 @@
 #  32. host_guard.ts RAW_RULES: drop the policy self-protection trigger; the six .loki/policy, policies.json and approve cases
 #      are allowed in-process and fail parity.
 #  33. validate-bash.sh BLOCKED_PATTERNS: drop the three policy patterns; the same six cases are allowed by the script.
+#  39. host_guard.ts RAW_RULES: put back the broad trigger (policy...approve, any --approve); the twelve ordinary approve commands
+#      reach the script.
 #  38. validate-bash.sh _policy_segment_reads: drop the git read-only and commit forms; the seven git cells are denied.
 #  37. validate-bash.sh BLOCKED_PATTERNS: the approve pattern without its optional quotes; the two quoted shapes are allowed.
 #  36. validate-bash.sh BLOCKED_PATTERNS: check\.js.*--approve again (no adjacency); the check.js-then-gh-review command is denied.
@@ -89,6 +91,10 @@ const { createHostGuardHook, scriptRuleMayApply } = await import(hostGuard);
 
 // Ordinary engine commands (h2h transcripts, Loki on Haiku): all allowed, none needs the script.
 const ordinary = [
+  // A2 guard review 3: ordinary commands that say "approve" are answered in-process (no 0.33 s script spawn)
+  "gh pr review 12 --approve", "gh pr review --approve -b lgtm", "terraform apply -auto-approve", "terraform destroy --auto-approve",
+  "git commit -m 'approve the plan'", "git log --grep=approve", "npm run approve", "yarn approve:all", "make approve",
+  "python3 scripts/approve.py --dry-run", "echo 'policy approved by the reviewer'", "node scripts/check-approvals.js --approve-all",
   "go test ./... 2>&1 | tail -20",
   "cd sub && go vet ./... && go test -count=1 ./...",
   "cargo test --no-fail-fast 2>&1 | grep -E \"test result|FAILED|panicked\"",
