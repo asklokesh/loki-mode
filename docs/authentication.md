@@ -74,7 +74,9 @@ Audit: actions taken with a scoped token are recorded in the `actions` table (`G
 recorded as before (`local`, and `http` for run removal).
 
 With tenancy on, once a token exists the legacy `/api/*` routes refuse any API token (403; they know nothing of organisations) and `/health`
-leaves out `install_path` for anyone but the owner. `loki control status` says when tenancy is on and how many tokens exist. `loki answer` reads an
+leaves out `install_path` for anyone but the owner. `loki control status` adds "tenancy on (N tokens, M active)" (or "tenancy on (tokens unreadable)" when the server cannot read its tenancy
+tables) only when the running server has `LOKI_TENANCY=1` and answers `/v1/tenancy`: on a server with `LOKI_CONTROL_TOKEN`, only when the
+shell running the command has the same `LOKI_CONTROL_TOKEN`; otherwise that part is left out. `loki answer` reads an
 answer only from this checkout's own source directory when answers for the run exist under several (it names the others); with the switch
 off it reads them as before.
 
