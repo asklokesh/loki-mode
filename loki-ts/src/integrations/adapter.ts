@@ -77,6 +77,15 @@ export function hostOf(url: string | undefined): string | null {
   try { return url ? new URL(url).host.toLowerCase() || null : null; } catch { return null; }
 }
 
+/** https, or http to a loopback host (a local stub or tunnel). Anything else would send credentials in clear. */
+export function secureUrl(url: string | undefined): boolean {
+  try {
+    const u = new URL(url ?? "");
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(u.hostname));
+  } catch { return false; }
+}
+
 /** HTTP status to a result: 2xx ok, 408/429/5xx retryable, anything else final. */
 export function httpFailure(what: string, status: number): { ok: false; reason: string; retryable: boolean } {
   return { ok: false, reason: `${what} failed (HTTP ${status})`, retryable: status === 408 || status === 429 || status >= 500 };

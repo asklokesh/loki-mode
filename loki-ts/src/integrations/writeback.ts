@@ -6,7 +6,7 @@
 // the durable spool (util/outbox.ts): one attempt now, the rest retried with backoff by the next writeBack in any later process. ServiceNow (servicenow.ts)
 // joins only for a ServiceNow number in LOKI_WRITEBACK_ISSUE; a ServiceNow number never reaches Jira or Linear and a Jira key never reaches ServiceNow.
 import { randomUUID } from "node:crypto";
-import { type AdapterResult, type TicketRef, type TicketingAdapter, hostOf, httpFailure, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type TicketRef, type TicketingAdapter, hostOf, httpFailure, secureUrl, thrownFailure } from "./adapter.ts";
 import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
 import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, listSpool, outboxOn, spoolDir } from "../util/outbox.ts";
 
@@ -37,10 +37,12 @@ export function commentText(i: WritebackInput): string {
   return [`Loki outcome: ${i.verdict}`, `PR: ${i.prUrl ?? "none"}`, `Receipt sha256: ${i.receiptSha256 ?? "unavailable"}`].join("\n");
 }
 
-/** One HTTP call; the reason text is the warning writeBack has always printed after "writeback: ". */
-async function call(url: string, init: RequestInit, what: string): Promise<AdapterResult<Response>> {
+/** One HTTP call; the reason text is the warning writeBack has always printed after "writeback: ". strict (LOKI_OUTBOX=1): https or loopback only,
+ *  and a redirect is an error. Without it the call is exactly the pre-A3 one (redirects followed, http accepted), since existing users may rely on it. */
+async function call(url: string, init: RequestInit, what: string, strict = false): Promise<AdapterResult<Response>> {
+  if (strict && !secureUrl(url)) return { ok: false, reason: `${what} refused: the URL must be https (http only to a loopback host)`, retryable: false };
   try {
-    const r = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const r = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), ...(strict ? { redirect: "error" as const } : {}) });
     return r.ok ? { ok: true, value: r } : httpFailure(what, r.status);
   } catch (e) {
     return thrownFailure(what, e);
@@ -66,10 +68,10 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
     },
     async comment(ref, text) {
       const body = { body: { type: "doc", version: 1, content: text.split("\n").map((l) => ({ type: "paragraph", content: [{ type: "text", text: l }] })) } };
-      return done(await call(`${issueUrl(ref.key)}/comment`, { method: "POST", headers: headers(), body: JSON.stringify(body) }, "Jira comment"));
+      return done(await call(`${issueUrl(ref.key)}/comment`, { method: "POST", headers: headers(), body: JSON.stringify(body) }, "Jira comment", outboxOn(env as NodeJS.ProcessEnv)));
     },
     async setStatus(ref, id) {
-      return done(await call(`${issueUrl(ref.key)}/transitions`, { method: "POST", headers: headers(), body: JSON.stringify({ transition: { id } }) }, "Jira transition"));
+      return done(await call(`${issueUrl(ref.key)}/transitions`, { method: "POST", headers: headers(), body: JSON.stringify({ transition: { id } }) }, "Jira transition", outboxOn(env as NodeJS.ProcessEnv)));
     },
   };
 }
@@ -79,7 +81,7 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
 export function linearAdapter(env: Env = process.env): TicketingAdapter {
   const token = () => env.LOKI_LINEAR_TOKEN ?? env.LINEAR_API_KEY;
   const gql = async (query: string, variables: Record<string, string>, field: string, what: string): Promise<AdapterResult> => {
-    const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what);
+    const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what, outboxOn(env as NodeJS.ProcessEnv));
     if (!r.ok) return r;
     let success: unknown = null;
     try { success = ((await r.value.json()) as { data?: Record<string, { success?: unknown } | null> }).data?.[field]?.success; } catch { /* unreadable body */ }
@@ -156,6 +158,7 @@ async function perform(steps: Step[], env: Env): Promise<void> {
 export async function writeBack(i: WritebackInput, env: Env = process.env): Promise<void> {
   try {
     const sn = serviceNowKeyOf(env, i.origin), snOn = sn !== null && serviceNowAdapter(env).enabled();
+    if (sn !== null && !snOn && env.LOKI_SERVICENOW_URL && !secureUrl(env.LOKI_SERVICENOW_URL)) process.stderr.write("writeback: ServiceNow skipped: LOKI_SERVICENOW_URL must be https (http only to a loopback host)\n");
     const jira = jiraAdapter(env), linear = linearAdapter(env);
     const jiraOn = jira.enabled(), linearOn = linear.enabled();
     const steps: Step[] = [];

@@ -18,9 +18,10 @@
 //   LOKI_SERVICENOW_{STARTED,BLOCKED,DONE}_STATE   state value to set on that phase (the instance's own value; unset sets none)
 //   LOKI_SERVICENOW_NOTE_FIELD                  work_notes (default) or comments
 //   LOKI_SERVICENOW_CHANGE=1                    on a finished run with a pull request, create one change_request (type LOKI_SERVICENOW_CHANGE_TYPE, default normal)
-// Off unless LOKI_SERVICENOW_URL and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow number. Never throws.
+// Off unless LOKI_SERVICENOW_URL (https, or http only to a loopback host) and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow
+// number. Requests never follow a redirect. Never throws.
 import { createHash } from "node:crypto";
-import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, hostOf, httpFailure, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, hostOf, httpFailure, secureUrl, thrownFailure } from "./adapter.ts";
 import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
@@ -53,11 +54,11 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     if (t) return `Bearer ${t}`;
     return u && p ? `Basic ${Buffer.from(`${u}:${p}`).toString("base64")}` : null;
   };
-  const enabled = (): boolean => /^https?:\/\/[^\s/]+/.test(base()) && auth() !== null;
+  const enabled = (): boolean => secureUrl(base()) && auth() !== null; // https, or http only to loopback
   const req = async (method: string, path: string, what: string, body?: unknown): Promise<AdapterResult<{ status: number; json: unknown }>> => {
     try {
       const r = await fetch(`${base()}${path}`, {
-        method, signal: AbortSignal.timeout(TIMEOUT_MS),
+        method, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error", // a redirect would carry the body (and on a same-host hop the credentials) elsewhere
         headers: { accept: "application/json", authorization: auth()!, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });

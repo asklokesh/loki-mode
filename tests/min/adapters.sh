@@ -42,6 +42,7 @@
 #   F4b. util/outbox.ts releaseLock(): unlink without comparing the token; the F4 release leg must fail.
 #   F5. integrations/writeback.ts ticketDeliverer: skip the hasNote probe on replay; the F5 leg must fail (the landed note posts again).
 #   F6. util/outbox.ts privateDir(): return true without the mode check; the F6 leg must fail (an entry lands in the open directory).
+#   F7. integrations/servicenow.ts req(): drop redirect: "error"; the F7 leg must fail (the ServiceNow PATCH reaches /captured).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -67,6 +68,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
   let body: any = null; try { body = text ? JSON.parse(text) : null; } catch { body = text; }
   reqs.push({ method: r.method, path: u.pathname, query: Object.fromEntries(u.searchParams), auth: r.headers.get("authorization") ?? "", body });
   const j = (s: number, o: unknown) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json" } });
+  if (u.pathname === "/captured") return new Response(null, { status: 201 });
+  if (mode.redirect && r.method !== "GET") return new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${server.port}/captured` } });
   if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number(mode.jira ?? 201) });
   if (u.pathname === "/graphql") return j(200, { data: { [body?.query?.includes("commentCreate") ? "commentCreate" : "issueUpdate"]: { success: mode.linear !== "false" } } });
   if (u.pathname.startsWith("/api/now/table/")) {
@@ -254,6 +257,16 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(files.length === 0 && r.reqs.some((q) => q.method === "PATCH") && /open to group or other/.test(r.err) && modes.length > 0 && modes.every((m) => m === "600") && (fs.statSync(priv).mode & 0o777) === 0o700,
     `F6: an open spool directory is refused (files ${files.length}), entries are 0600 (${modes.join(",")})`); }
 
+// F7: ServiceNow never follows a redirect and needs https (http only for loopback); Jira keeps following redirects unless LOKI_OUTBOX=1
+{ mode = { redirect: 1 };
+  const sn7 = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0" }, { phase: "started" });
+  const jOff = await run(JIRA, { phase: "started", origin: { kind: "jira", ref: "OPS-7" } });
+  const jOn = await run({ ...JIRA, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-f7" }, { phase: "started", origin: { kind: "jira", ref: "OPS-8" } }); mode = {};
+  const cap = (x: { reqs: Req[] }) => x.reqs.filter((q) => q.path === "/captured").length;
+  const plain = await run({ ...SN, LOKI_SERVICENOW_URL: "http://servicenow.example.invalid", LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0" }, { phase: "started" });
+  say(cap(sn7) === 0 && sn7.reqs.some((q) => q.method === "PATCH") && cap(jOff) === 1 && cap(jOn) === 0 && plain.reqs.length === 0 && /https/.test(plain.err),
+    `F7: redirects (ServiceNow ${cap(sn7)}, Jira off ${cap(jOff)}, Jira outbox ${cap(jOn)} followed), plain http to a remote host refused (${plain.reqs.length} requests)`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -274,7 +287,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 29 ] || bad "expected 29 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 30 ] || bad "expected 30 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
