@@ -657,4 +657,80 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "accuracy ledger driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# B3 METERING: GET /v1/cost/metering and `loki stats --metering` (commands/stats.ts runMetering) on an in-memory Control Plane with
+# priced, unpriced (partly priced) and subscription runs in organisations acme (api, web, ops) and beta (lab), teams acme/t1 = api, web and
+# acme/t2 = web (web is shared). Legs: every organisation's figures equal the sum of its repositories' (runs, micro-dollars measured, tokens,
+# sessions; dollars null when any of its repositories has an unpriced run); acme's dollars are null and labelled "not priced"; beta's (all
+# priced) are exact; the shared repository is counted in both teams and the note says team rows do not sum to the organisation; CSV and JSON
+# agree; a run whose run.started says budget unmetered is counted in "N runs started unmetered"; the CLI prints the same CSV.
+# Planted defects (each reverted; run 2026-12-09):
+#   P24. routes/cost.ts meterRow: usd = the priced sum even with unpriced runs: the "not priced" legs fail.
+#   P25. routes/cost.ts metering: keep one team per repository (the first): the shared-repository leg fails.
+#   P26. routes/cost.ts USAGE_COLS unmetered: the outer columns left bare (bound to e): the unmetered leg fails.
+cat > "$T/meter.ts" <<'TS'
+import { join } from "node:path";
+const root = process.argv[2]!;
+const { createApp } = await import(join(root, "packages/control-plane/src/server/app.ts"));
+const { runTenancyCommand } = await import(join(root, "packages/control-plane/src/db/tenancy.ts"));
+const { runMetering } = await import(join(root, "loki-ts/src/commands/stats.ts"));
+const { app, db } = createApp({ dbPath: ":memory:" });
+const io = { out: () => {}, err: (s: string) => console.log(`FAIL tenancy: ${s}`) };
+for (const a of ["org create acme", "org create beta", "org repos acme --add acme/api,acme/web,acme/ops", "org repos beta --add beta/lab", "team create acme t1", "team create acme t2", "team repos acme t1 acme/api acme/web", "team repos acme t2 acme/web"]) runTenancyCommand(db, a.split(" "), io);
+// [run, repo, session usd list (null = unpriced session), tokens per session, change, unmetered]
+const R: [string, string, (number | null)[], number, string, boolean][] = [
+  ["m1", "acme/api", [0.1, 0.2], 100, "chg-1", false], ["m2", "acme/api", [0.3333335], 70, "chg-1", false],
+  ["m3", "acme/web", [null, null], 40, "chg-2", false], // subscription run: no session priced
+  ["m4", "acme/web", [0.5, null], 30, "chg-3", true],   // partly priced, started unmetered
+  ["m5", "acme/ops", [0.25], 10, "chg-4", false],
+  ["m6", "beta/lab", [1.000001, 2], 5, "chg-5", false], ["m7", "beta/lab", [0.75], 5, "chg-6", false],
+];
+for (const [id, repo, usd, tok, change, unmetered] of R) {
+  const ev = (seq: number, type: string, data: Record<string, unknown>) => ({ v: 1, seq, ts: `2026-11-1${seq}T10:00:00.000Z`, run: id, type, stage: seq ? "implement" : null, data });
+  const evs = [ev(0, "run.started", { origin_repo: repo, provider: "claude", model: "sonnet", change_id: change, ...(unmetered ? { budget: "unmetered" } : {}) }),
+    ...usd.map((u, k) => ev(k + 1, "cost", { session_id: `s${k}`, model: "sonnet", ...(u === null ? {} : { usd: u }), input_tokens: tok, output_tokens: 1, cache_read_tokens: 2, cache_creation_tokens: 3 }))];
+  const r = await app.request("/v1/ingest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "meter", run_id: id, events: evs }) });
+  if (r.status !== 200) console.log(`FAIL ingest ${id}: ${r.status}`);
+}
+const leg = (name: string, cond: boolean, detail: unknown) => console.log(`${cond ? "PASS" : "FAIL"} ${name}${cond ? "" : `: ${JSON.stringify(detail).slice(0, 700)}`}`);
+const get = async (p: string) => (await app.request(`/v1/cost/metering?period=month&at=2026-11-20T00:00:00Z&${p}`));
+const J = async (by: string) => (await (await get(`by=${by}`)).json()) as { rows: Record<string, unknown>[]; totals: Record<string, unknown>; note?: string; unmetered: string; definitions: Record<string, string> };
+const [org, repo, team, change] = [await J("org"), await J("repo"), await J("team"), await J("change")];
+const byKey = (m: { rows: Record<string, unknown>[] }, k: string) => Object.fromEntries(m.rows.map((r) => [String(r[k]), r]));
+const orgs = byKey(org, "org"), repos = byKey(repo, "repo"), teams = byKey(team, "team");
+const NUM = ["runs", "priced_runs", "unpriced_runs", "unmetered_runs", "measured_usd_micros", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "tokens", "sessions", "measured_sessions"];
+const sumOf = (rs: Record<string, unknown>[]) => Object.fromEntries(NUM.map((k) => [k, rs.reduce((a, r) => a + Number(r[k]), 0)]));
+let reconcile = true; const why: unknown[] = [];
+for (const [o, list] of [["acme", ["acme/api", "acme/web", "acme/ops"]], ["beta", ["beta/lab"]]] as const) {
+  const s = sumOf(list.map((r) => repos[r]!)), anyNull = list.some((r) => repos[r]!.usd === null);
+  const usdSum = anyNull ? null : list.reduce((a, r) => a + Number(repos[r]!.usd_micros), 0);
+  for (const k of NUM) if (s[k] !== orgs[o]![k]) { reconcile = false; why.push([o, k, s[k], orgs[o]![k]]); }
+  if (usdSum !== orgs[o]!.usd_micros) { reconcile = false; why.push([o, "usd_micros", usdSum, orgs[o]!.usd_micros]); }
+}
+const allSum = sumOf(org.rows);
+for (const k of NUM) if (allSum[k] !== org.totals[k]) { reconcile = false; why.push(["totals", k, allSum[k], org.totals[k]]); }
+leg("reconciliation: each organisation equals the sum of its repositories, and the organisations sum to the total (no repository in two)", reconcile, why);
+leg("acme has unpriced runs: usd null with usd_note not priced, measured micro-dollars a stated lower bound (0.1+0.2+0.333334+0.5+0.25)", orgs.acme!.usd === null && orgs.acme!.usd_note === "not priced" && orgs.acme!.unpriced_runs === 2 && orgs.acme!.measured_usd_micros === 1383334, orgs.acme);
+leg("beta is fully priced: usd exact in micro-dollars (1.000001 + 2 + 0.75)", orgs.beta!.usd === 3.750001 && orgs.beta!.usd_micros === 3750001 && !("usd_note" in orgs.beta!), orgs.beta);
+leg("sessions and measured share: acme 8 sessions (2+1+2+2+1), 5 priced, share 0.625", orgs.acme!.sessions === 8 && orgs.acme!.measured_sessions === 5 && orgs.acme!.measured_share === 0.625, orgs.acme);
+leg("the shared repository acme/web is counted in t1 and in t2, and the note says team rows do not sum to the organisation", teams["acme/t1"]!.runs === 4 && teams["acme/t2"]!.runs === 2 && /do not sum to the organisation/.test(team.note ?? ""), { teams, note: team.note });
+leg("per Change: chg-1 holds two priced runs, chg-2 (subscription) is not priced", byKey(change, "change")["chg-1"]!.runs === 2 && byKey(change, "change")["chg-1"]!.usd_micros === 633334 && byKey(change, "change")["chg-2"]!.usd === null, change.rows);
+leg("one run started unmetered is counted in its own line", org.unmetered === "1 runs started unmetered" && org.totals.unmetered_runs === 1 && orgs.acme!.unmetered_runs === 1, org.unmetered);
+const csv = await (await get("by=org&format=csv")).text(), lines = csv.trim().split("\n"), head = lines[0]!.split(",");
+const cell = (row: string, col: string) => lines.find((l) => l.startsWith(`${row},`))!.split(",")[head.indexOf(col)];
+leg("CSV agrees with JSON: acme usd empty with usd_note not priced, beta 3.750001, TOTAL tokens", cell("acme", "usd") === "" && cell("acme", "usd_note") === "not priced" && cell("beta", "usd") === "3.750001" && cell("TOTAL", "tokens") === String(org.totals.tokens), lines);
+const fetchImpl = (async (u: string, init?: RequestInit) => { const x = new URL(u); return app.request(x.pathname + x.search, init); }) as unknown as typeof fetch;
+const cli = await runMetering(["--metering", "--by", "org", "--period", "month", "--at", "2026-11-20T00:00:00Z"], { LOKI_CONTROL_URL: "http://cp.invalid" }, fetchImpl);
+leg("loki stats --metering prints the route's CSV", cli.exitCode === 0 && cli.stdout === csv.replace(/\n$/, ""), cli);
+const cliJ = await runMetering(["--metering", "--by", "team", "--json", "--at", "2026-11-20T00:00:00Z"], { LOKI_CONTROL_URL: "http://cp.invalid" }, fetchImpl);
+leg("loki stats --metering --json prints the route's JSON", cliJ.exitCode === 0 && JSON.parse(cliJ.stdout).note === team.note, cliJ);
+const bad = await runMetering(["--metering", "--by", "planet"], { LOKI_CONTROL_URL: "http://cp.invalid" }, fetchImpl);
+leg("a bad --by is a usage error (exit 2)", bad.exitCode === 2 && /by must be one of/.test(bad.stderr ?? ""), bad);
+process.exit(0);
+TS
+res="$(cd "$T" && bun "$T/meter.ts" "$ROOT" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "metering: ${l#PASS }" ;; FAIL\ *) bad "metering: ${l#FAIL }" ;; esac
+done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "metering driver: expected 11 legs, got $(grep -c '^PASS ' <<< "$res"): $(grep -v '^PASS ' <<< "$res" | head -3 | tr '\n' ' ')"
+
 finish

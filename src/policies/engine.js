@@ -528,8 +528,58 @@ function structuralErrors(parsed) {
   }
   if (p.scope !== undefined && (!p.scope || typeof p.scope !== 'object' || Array.isArray(p.scope))) errors.push('scope must be a map');
   if (p.approval_ttl_hours !== undefined && !(typeof p.approval_ttl_hours === 'number' && p.approval_ttl_hours > 0)) errors.push('approval_ttl_hours must be a positive number');
+  if (p.budgets !== undefined) budgetErrors(p.budgets).forEach(function (e) { errors.push(e); });
   return errors;
 }
+
+// B3 BUDGETS. `budgets` is a list of spend limits, each for one scope (a repository, an organisation, or a team of an organisation) and one
+// calendar period in UTC (day; week from Monday 00:00; month from the 1st 00:00). Only the spend action reads them: a run start asks
+// `spend` with the period usage the Control Plane reports. A block the engine cannot read is a structural error, so it denies every action.
+const BUDGET_PERIODS = ['day', 'week', 'month'];
+const BUDGET_KEYS = ['name', 'org', 'team', 'repo', 'period', 'max_usd', 'max_tokens', 'max_runs'];
+const BUDGET_LIMITS = ['max_usd', 'max_tokens', 'max_runs'];
+const isWhole = function (v) { return typeof v === 'number' && Number.isInteger(v) && v >= 0; };
+
+function budgetErrors(list) {
+  if (!Array.isArray(list)) return ['budgets must be a list'];
+  const errors = [];
+  const seen = {};
+  list.forEach(function (b, i) {
+    const at = 'budgets[' + i + ']';
+    if (!b || typeof b !== 'object' || Array.isArray(b)) { errors.push(at + ': must be a map'); return; }
+    Object.keys(b).forEach(function (k) { if (BUDGET_KEYS.indexOf(k) === -1) errors.push(at + '.' + k + ': unknown key (expected ' + BUDGET_KEYS.join(', ') + ')'); });
+    if (typeof b.name !== 'string' || !b.name.trim()) errors.push(at + ': name is required');
+    else if (seen[b.name.trim().toLowerCase()]) errors.push(at + ': name ' + b.name.trim() + ' is used twice');
+    else seen[b.name.trim().toLowerCase()] = true;
+    ['org', 'team', 'repo'].forEach(function (k) {
+      if (b[k] !== undefined && (typeof b[k] !== 'string' || !b[k].trim() || b[k].indexOf('*') !== -1)) errors.push(at + '.' + k + ' must be one exact name (no list, no *)');
+    });
+    const scoped = (b.repo !== undefined ? 1 : 0) + (b.org !== undefined && b.team === undefined ? 1 : 0) + (b.team !== undefined ? 1 : 0);
+    if (scoped !== 1 || (b.repo !== undefined && (b.org !== undefined || b.team !== undefined)) || (b.team !== undefined && b.org === undefined)) {
+      errors.push(at + ': scope must be exactly one of repo, org, or org with team');
+    }
+    if (BUDGET_PERIODS.indexOf(b.period) === -1) errors.push(at + '.period must be one of: ' + BUDGET_PERIODS.join(', '));
+    if (!BUDGET_LIMITS.some(function (k) { return b[k] !== undefined; })) errors.push(at + ': names no limit (max_usd, max_tokens or max_runs)');
+    if (b.max_usd !== undefined && !(typeof b.max_usd === 'number' && Number.isFinite(b.max_usd) && b.max_usd >= 0)) errors.push(at + '.max_usd must be a non-negative number of US dollars');
+    ['max_tokens', 'max_runs'].forEach(function (k) { if (b[k] !== undefined && !isWhole(b[k])) errors.push(at + '.' + k + ' must be a non-negative whole number'); });
+  });
+  return errors;
+}
+
+/** The UTC calendar period holding nowMs: { since, until } as ISO strings, since inclusive and until exclusive. until is when the budget resets. */
+function periodWindow(period, nowMs) {
+  const d = new Date(nowMs);
+  const y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate();
+  let s, u;
+  if (period === 'day') { s = Date.UTC(y, m, day); u = Date.UTC(y, m, day + 1); }
+  else if (period === 'week') { const back = (d.getUTCDay() + 6) % 7; s = Date.UTC(y, m, day - back); u = Date.UTC(y, m, day - back + 7); }
+  else { s = Date.UTC(y, m, 1); u = Date.UTC(y, m + 1, 1); }
+  return { since: new Date(s).toISOString(), until: new Date(u).toISOString() };
+}
+
+/** Whole micro-dollars (1e-6 USD), the unit every budget comparison is made in: a limit is rounded once to the nearest micro-dollar. */
+const usdMicros = function (usd) { return Math.round(usd * 1e6); };
+const fmtUsd = function (micros) { return '$' + (micros / 1e6).toFixed(2); };
 
 // -------------------------------------------------------------------
 // Policy Engine class
@@ -940,6 +990,10 @@ class PolicyEngine {
 
     const gate = this._evaluateAutonomy(policies, action);
     const ruled = this._evaluateRules(rules, context, meta.inputScope);
+    if (action === 'spend') {
+      const bud = this._evaluateBudgets(policies, context, meta);
+      if (bud && (!ruled.block || RANK[RESULT_OF[bud.decision]] > RANK[RESULT_OF[ruled.block.decision]])) { ruled.block = bud; ruled.rule = meta.budgetRule; ruled.scope = meta.budgetScope; ruled.allowRule = null; }
+    }
     const rank = function (r) { return r ? RANK[RESULT_OF[r.decision]] : -1; };
     if (gate && rank(gate) >= rank(ruled.block)) {
       const badLevel = !namedOnly && policies.autonomy !== undefined && !allowedActions(policies.autonomy);
@@ -951,6 +1005,7 @@ class PolicyEngine {
     if (ruled.allowRule) { meta.rule = ruled.rule; meta.scope = ruled.scope; }
     else if (override === 'allow') meta.rule = 'actions.' + action;
     else if (!namedOnly && policies.autonomy !== undefined) meta.rule = 'autonomy';
+    else if (meta.budgets) meta.rule = 'budgets';
     return null;
   }
 
@@ -1059,6 +1114,107 @@ class PolicyEngine {
     return s;
   }
 
+  /** B3: the project file's budgets and the global file's (named global:<name>; a repository cannot drop an organisation's budget). */
+  _allBudgets(policies) {
+    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : null;
+    const own = policies && Array.isArray(policies.budgets) ? policies.budgets.map(function (b) { return { b: b, name: b.name.trim() }; }) : [];
+    const inherited = g && Array.isArray(g.budgets) ? g.budgets.map(function (b) { return { b: b, name: 'global:' + b.name.trim() }; }) : [];
+    return own.concat(inherited);
+  }
+
+  /** True when a loaded policy (project or global) declares a budgets key, valid or not. */
+  declaresBudgets() {
+    const has = function (x) { const p = x && typeof x === 'object' ? (x.policies || x) : null; return !!p && typeof p === 'object' && p.budgets !== undefined; };
+    return has(this._policies) || has(this._globalPolicies);
+  }
+
+  /** B3: the repository a run here belongs to for budgets: the git origin (the origin_repo its events ship under), never a checkout scope block. */
+  budgetRunRepo() {
+    const o = this._gitOriginRepo();
+    return o ? o.toLowerCase() : null;
+  }
+
+  /**
+   * B3: the budgets that may apply to a run in this checkout, each with its period window (context.now, an ISO time, else now):
+   * [{ name, scope: { org?, team?, repo? }, period, since, until, max_usd?, max_tokens?, max_runs?, unresolved? }].
+   * A repo budget applies when it names this run's repository. An org or team budget is listed for every run: whether the run's repository is
+   * in that organisation or team is the Control Plane's answer (usage.applies), from its own lists, never this checkout's scope block (lesson 1).
+   * With no git origin the run's repository is unknown: every budget is listed with unresolved, and the spend decision denies (fail-closed).
+   */
+  budgetPlan(context) {
+    const policies = this._policies ? (this._policies.policies || this._policies) : null;
+    if (!policies || this._structuralErrors.length) return [];
+    const ctx = context && typeof context === 'object' ? context : {};
+    const list = this._allBudgets(policies);
+    if (list.length === 0) return [];
+    const runRepo = this.budgetRunRepo();
+    const nowMs = typeof ctx.now === 'string' && !Number.isNaN(Date.parse(ctx.now)) ? Date.parse(ctx.now) : Date.now();
+    const out = [];
+    list.forEach(function (x) {
+      const b = x.b, want = {};
+      ['org', 'team', 'repo'].forEach(function (k) { if (b[k] !== undefined) want[k] = b[k].trim().toLowerCase(); });
+      if (want.repo !== undefined && runRepo && want.repo !== runRepo) return;
+      const w = periodWindow(b.period, nowMs);
+      const e = { name: x.name, scope: want, period: b.period, since: w.since, until: w.until };
+      BUDGET_LIMITS.forEach(function (k) { if (b[k] !== undefined) e[k] = b[k]; });
+      if (!runRepo) e.unresolved = ['repo'];
+      out.push(e);
+    });
+    return out;
+  }
+
+  /**
+   * B3: the spend decision over the budgets that may apply. context.usage maps a budget name to the period usage the caller read from the
+   * Control Plane ({ usd_micros, tokens, runs, unpriced_runs, applies? } or { error, not_determinable? }); usd_micros is the measured dollars
+   * (priced runs plus priced sessions), so unpriced runs are not in it and the reason says so. A budget denies when used >= limit (whole
+   * micro-dollars, tokens, runs), when the run's repository is unknown, when usage is missing or unreadable, or when the server says usage is
+   * not determinable (a team or organisation with no repositories). applies false: the budget is not this run's. context.offline true (the
+   * operator's LOKI_BUDGET_OFFLINE=1, set by the process that starts the run): no usage was read, every budget is listed as unchecked and none
+   * decides, so the run starts under its per-run cap only. Fills meta.budgets with one status per budget.
+   */
+  _evaluateBudgets(policies, context, meta) {
+    const plan = this.budgetPlan(context);
+    if (plan.length === 0) return null;
+    meta.named = true;
+    const usage = context.usage && typeof context.usage === 'object' && !Array.isArray(context.usage) ? context.usage : {};
+    const offline = context.offline === true;
+    const status = [];
+    let deny = null;
+    plan.forEach(function (p) {
+      const label = 'budget ' + p.name + ' (' + Object.keys(p.scope).map(function (k) { return k + ' ' + p.scope[k]; }).join(', ') + ', ' + p.period + ')';
+      const st = { name: p.name, scope: p.scope, period: p.period, since: p.since, resets_at: p.until };
+      status.push(st);
+      if (offline) { st.state = 'unchecked'; st.error = 'LOKI_BUDGET_OFFLINE=1: usage not read'; return; }
+      if (p.unresolved) { st.state = 'unresolved'; if (!deny) deny = { p: p, why: label + ': this run\'s repository (git origin) is unknown, so the budget cannot be checked (fail-closed)' }; return; }
+      const u = usage[p.name];
+      if (u && typeof u === 'object' && u.applies === false) { st.state = 'not_applicable'; return; }
+      const ok = u && typeof u === 'object' && u.error === undefined && isWhole(u.usd_micros) && isWhole(u.tokens) && isWhole(u.runs);
+      if (!ok) {
+        const why = u && typeof u.error === 'string' ? u.error : 'no usage was read for this period';
+        st.state = u && u.not_determinable === true ? 'not_determinable' : 'unread'; st.error = why;
+        if (!deny) deny = { p: p, why: label + ': ' + (st.state === 'not_determinable' ? why : 'usage for this period could not be read (' + why + '), so the budget cannot be checked (fail-closed; LOKI_BUDGET_OFFLINE=1 starts under the per-run cap only)') };
+        return;
+      }
+      const unpriced = isWhole(u.unpriced_runs) ? u.unpriced_runs : 0;
+      st.usd_used_micros = u.usd_micros; st.tokens_used = u.tokens; st.runs_used = u.runs; st.unpriced_runs = unpriced;
+      const over = [];
+      if (p.max_usd !== undefined) {
+        const lim = usdMicros(p.max_usd);
+        st.usd_limit_micros = lim; st.headroom_usd_micros = Math.max(lim - u.usd_micros, 0);
+        if (u.usd_micros >= lim) over.push(fmtUsd(u.usd_micros) + ' used of ' + fmtUsd(lim) + (unpriced ? ' (' + unpriced + ' unpriced run(s) are not in the dollar figure)' : ''));
+      }
+      if (p.max_tokens !== undefined) { st.tokens_limit = p.max_tokens; if (u.tokens >= p.max_tokens) over.push(u.tokens + ' tokens used of ' + p.max_tokens); }
+      if (p.max_runs !== undefined) { st.runs_limit = p.max_runs; if (u.runs >= p.max_runs) over.push(u.runs + ' runs started of ' + p.max_runs); }
+      st.state = over.length ? 'exceeded' : 'ok';
+      if (over.length && !deny) deny = { p: p, why: label + ': ' + over.join('; ') + '; resets ' + p.until };
+    });
+    meta.budgets = status;
+    if (!deny) return null;
+    meta.budgetRule = 'budget:' + deny.p.name;
+    meta.budgetScope = deny.p.scope;
+    return { allowed: false, decision: Decision.DENY, reason: deny.why, requiresApproval: false, violations: [{ name: meta.budgetRule, action: 'deny', reason: deny.why }] };
+  }
+
   _gitOriginRepo() {
     if (this._originRepo !== undefined) return this._originRepo;
     this._originRepo = null;
@@ -1103,7 +1259,8 @@ class PolicyEngine {
     record.policy_revision = this._revision;
     if (this._globalRevision) record.global_policy_revision = this._globalRevision;
     record.named = ev.meta.named;
-    let result = ev.result;
+    if (ev.meta.budgets) record.budgets = ev.meta.budgets;
+    let result = ev.meta.budgets ? Object.assign({}, ev.result, { budgets: ev.meta.budgets }) : ev.result;
     const viaGithub = record.decision === 'require_approval' && ev.meta.approvalSource === 'github_review';
     if (record.decision === 'require_approval' && !viaGithub && (action === 'merge' || action === 'deploy')) record.approval_note = LOCAL_APPROVAL_NOTE; // review: the safe default is visible at decision time
     if (viaGithub) record.approval_source = 'github_review';

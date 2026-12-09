@@ -7,7 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { userInfo } from "node:os";
-import { actions, apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
+import { actions, apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
 // Exactly the values autonomy/loki _loki_tenancy_on accepts, so the two never disagree (LOKI_TENANCY=tRuE is off in both).
@@ -115,6 +115,19 @@ export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; 
 export function orgRepos(db: Db, orgId: string): string[] {
   const rows = db.select({ r: projectRepos.repo }).from(projectRepos).where(eq(projectRepos.orgId, orgId)).all();
   return [...new Set(rows.map((x) => x.r.toLowerCase()).filter((r) => REPO.test(r)))].sort();
+}
+
+/** B3: puts repositories into a team. Each must already be one of the organisation's repositories (project_repos); a repository may be in
+ *  several teams. All or nothing: one transaction, so a refused repository adds none of the list. */
+export function addTeamRepos(db: Db, o: { orgId: string; teamId: string; repos: string[] }): void {
+  if (!db.select().from(teams).where(and(eq(teams.orgId, o.orgId), eq(teams.id, o.teamId))).get()) fail(`no team ${o.orgId}/${o.teamId}`);
+  const mine = new Set(orgRepos(db, o.orgId));
+  for (const r of o.repos) if (!mine.has(r.toLowerCase())) fail(`repository ${r} is not a repository of ${o.orgId} (add it first: loki control tenancy org repos ${o.orgId} --add ${r})`);
+  db.transaction((tx) => { for (const r of o.repos) tx.insert(teamRepos).values({ orgId: o.orgId, teamId: o.teamId, repo: r.toLowerCase() }).onConflictDoNothing().run(); });
+}
+/** B3: the repositories (owner/repo, lower case) whose runs are a team's. */
+export function teamRepoList(db: Db, orgId: string, teamId: string): string[] {
+  return db.select({ r: teamRepos.repo }).from(teamRepos).where(and(eq(teamRepos.orgId, orgId), eq(teamRepos.teamId, teamId))).all().map((x) => x.r).sort();
 }
 
 export interface CreatedToken { id: string; name: string; org_id: string; user_id: string | null; role: Role; scopes: Scope[]; expires_at: string | null; token: string }
@@ -259,6 +272,10 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
   org repos <org> --remove OWNER/REPO[,..]      Take repositories out of every project of the organisation
   team create <org> <id> [--name NAME]          Create a team
   team add <org> <team> <user>                  Add a member to a team
+  team repos <org> <team> OWNER/REPO...         Put organisation repositories in a team (a repository may be in
+                                                several teams); team budgets and team metering count their runs
+  team repos <org> <team> --remove OWNER/REPO[,..]
+                                                Take repositories out of the team
   user create <id> [--email E] [--name NAME]    Create a user
   user list                                     List users
   member add <org> <user> --role ROLE           Add a member or change their role (${ROLES.join(", ")})
@@ -281,7 +298,7 @@ function positional(args: string[], valued: string[]): string[] {
 }
 
 // review 4 item 7: the commands that change the store, each recorded as one actions row (GET /v1/audit). Lists are not recorded.
-const CHANGING = new Set(["org create", "org repos", "team create", "team add", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke"]);
+const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke"]);
 const osUser = (): string => { try { return userInfo().username || "unknown"; } catch { return "unknown"; } };
 
 /** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. A command that changes the store
@@ -321,6 +338,7 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
           const want = new Set(list(del).map((r) => r.toLowerCase()));
           const hit = db.select().from(projectRepos).where(eq(projectRepos.orgId, pos[0])).all().filter((x) => want.has(x.repo.toLowerCase()));
           for (const x of hit) db.delete(projectRepos).where(and(eq(projectRepos.orgId, x.orgId), eq(projectRepos.projectId, x.projectId), eq(projectRepos.repo, x.repo))).run();
+          try { const still = new Set(orgRepos(db, pos[0])); for (const x of hit) if (!still.has(x.repo.toLowerCase())) db.delete(teamRepos).where(and(eq(teamRepos.orgId, pos[0]), eq(teamRepos.repo, x.repo.toLowerCase()))).run(); } catch (e) { io.err(`loki tenancy: team repositories not updated (${(e as Error).message.split("\n")[0]})\n`); } // B3: a repository that left the organisation leaves its teams too; a team_repos failure never fails org repos
           if (!hit.length) { io.err(`loki tenancy: none of ${[...want].join(", ")} is a repository of ${pos[0]}\n`); return 1; }
           io.out(`Removed ${hit.length} repository entry(s) from ${pos[0]}\n`);
         }
@@ -328,6 +346,18 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
       }
       case "team create": if (!pos[0] || !pos[1]) break; createTeam(db, { orgId: pos[0], id: pos[1], name: opt(rest, "--name"), at }); io.out(`Created team ${pos[0]}/${pos[1]}\n`); return 0;
       case "team add": if (!pos[0] || !pos[1] || !pos[2]) break; addTeamMember(db, { orgId: pos[0], teamId: pos[1], userId: pos[2] }); io.out(`Added ${pos[2]} to ${pos[0]}/${pos[1]}\n`); return 0;
+      case "team repos": { // B3: `team repos <org> <team> OWNER/REPO...` (or --add a,b) adds; --remove a,b takes out
+        const del = opt(rest, "--remove"), list = (v: string) => v.split(",").map((r) => r.trim()).filter(Boolean);
+        const add = [...pos.slice(2), ...list(opt(rest, "--add") ?? "")]; if (!pos[0] || !pos[1] || (!add.length && !del)) break;
+        if (add.length) { addTeamRepos(db, { orgId: pos[0], teamId: pos[1], repos: add }); io.out(`Added ${add.length} repository(s) to ${pos[0]}/${pos[1]}\n`); }
+        if (del) {
+          const want = list(del).map((r) => r.toLowerCase()), have = new Set(teamRepoList(db, pos[0], pos[1])), hit = want.filter((r) => have.has(r));
+          if (!hit.length) { io.err(`loki tenancy: none of ${want.join(", ")} is a repository of ${pos[0]}/${pos[1]}\n`); return 1; }
+          for (const r of hit) db.delete(teamRepos).where(and(eq(teamRepos.orgId, pos[0]), eq(teamRepos.teamId, pos[1]), eq(teamRepos.repo, r))).run();
+          io.out(`Removed ${hit.length} repository(s) from ${pos[0]}/${pos[1]}\n`);
+        }
+        return 0;
+      }
       case "user create": if (!pos[0]) break; createUser(db, { id: pos[0], email: opt(rest, "--email"), name: opt(rest, "--name"), at }); io.out(`Created user ${pos[0]}\n`); return 0;
       case "user list": { const us = db.select().from(users).orderBy(users.id).all(); io.out(us.length ? us.map((u) => `${u.id}${u.email ? `  ${u.email}` : ""}\n`).join("") : "(no users)\n"); return 0; }
       case "member add": { const role = opt(rest, "--role"); if (!pos[0] || !pos[1] || !role) break; setMembership(db, { orgId: pos[0], userId: pos[1], role, at }); io.out(`${pos[1]} is ${role} of ${pos[0]}\n`); return 0; }

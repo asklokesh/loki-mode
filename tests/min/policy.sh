@@ -21,6 +21,7 @@
 #   8. the engine10 PR gate (run_outputs.ts policyGate/prGate): no file is unchanged and carries no record;
 #      require_approval is a draft with a record; a recorded approval for this run id is a ready PR.
 #   9. src/policies/index.js, approval.js and cost.js are gone and nothing requires them.
+#  10. budgets as policy at the run start (lane B3; its planted defects P20 to P23 are listed at the leg).
 # Planted defects (each reverted, each turns a leg red):
 #   P1. types.js NAMED_ONLY_ACTIONS: drop 'merge' (the level decides merge again): golden rows and leg 4 fail.
 #   P2. engine.js: drop the revision from the decision id AND from findApproval (each alone still binds it): the edited-file leg fails.
@@ -598,6 +599,104 @@ o="$(gate "$T/fx/prappr" run-y)"
 o="$(gate "$T/fx/prdeny" run-x)"
 has "PR gate, actions.pr deny: no PR, with a deny record" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
 [ "$(field "$o" g.policy.decision)" = deny ] || bad "PR gate deny record: $o"
+
+# ---- 10. budgets as policy (lane B3): the run start check (loki-ts e10ext/budget_cap.ts budgetStart, called on the resolveCap line of
+# engine10/supervisor.ts main) against an in-memory Control Plane reached through a fetch stub that counts requests. Runs are ingested with
+# started_at one second ago, so they are in today's UTC day. Repos: acme/api and acme/web in organisation acme; team t1 = api, web; team
+# t2 = web; team t3 has none. Planted defects (each reverted, each turns its legs red; run 2026-12-09):
+#   P20. engine.js _evaluateBudgets: compare used > limit (not >=): the at-the-limit legs (dollars, runs) allow.
+#   P21. routes/cost.ts /v1/cost/usage: a team scope reads the organisation's repositories: the t2-not-applicable and scope-block legs deny.
+#   P22. budget_cap.ts budgetStart: drop LOKI_E10_BUDGET_UNMETERED on the offline path: the offline leg fails.
+#   P23. budget_cap.ts policiesMentionBudgets: always true: the nothing-declared legs see a node process (a missing check.js denies).
+cat > "$T/budget.ts" <<'EOF'
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, base] = [process.argv[2]!, process.argv[3]!];
+const { createApp } = await import(join(root, "packages/control-plane/src/server/app.ts"));
+const { runTenancyCommand } = await import(join(root, "packages/control-plane/src/db/tenancy.ts"));
+const { budgetStart } = await import(join(root, "loki-ts/src/e10ext/budget_cap.ts"));
+const { app, db } = createApp({ dbPath: ":memory:" });
+const quiet = { out: () => {}, err: (s: string) => process.stdout.write(`FAIL tenancy setup: ${s}`) };
+for (const a of ["org create acme", "org repos acme --add acme/api,acme/web", "team create acme t1", "team create acme t2", "team create acme t3", "team repos acme t1 acme/api acme/web", "team repos acme t2 acme/web"]) runTenancyCommand(db, a.split(" "), quiet);
+const at = (ms: number) => new Date(Date.now() - ms).toISOString();
+const ingest = async (id: string, repo: string, usd: number | null, tokens: number, ago = 1000) => {
+  const ev = (seq: number, type: string, data: Record<string, unknown>) => ({ v: 1, seq, ts: at(ago - seq), run: id, type, stage: seq ? "implement" : null, data });
+  const events = [ev(0, "run.started", { origin_repo: repo, provider: "claude", model: "sonnet" }), ev(1, "cost", { session_id: "s", model: "sonnet", ...(usd === null ? {} : { usd }), input_tokens: tokens, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 })];
+  const r = await app.request("/v1/ingest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "b3", run_id: id, events }) });
+  if (r.status !== 200) console.log(`FAIL ingest ${id}: ${r.status}`);
+};
+await ingest("api-1", "acme/api", 0.3, 100); await ingest("api-2", "acme/api", 0.2, 50); await ingest("web-1", "acme/web", null, 40);
+await ingest("api-old", "acme/api", 9, 9000, 40 * 86400e3); // 40 days ago: outside every day, week and month window
+let requests = 0;
+const fetchImpl = (async (u: string, init?: RequestInit) => { requests++; const x = new URL(u); return app.request(x.pathname + x.search, init); }) as unknown as typeof fetch;
+const down = (async () => { requests++; throw new Error("connect ECONNREFUSED"); }) as unknown as typeof fetch;
+const repo = (name: string, policy: string | null, origin: string | null) => {
+  const d = join(base, name); mkdirSync(join(d, ".loki"), { recursive: true });
+  execFileSync("git", ["init", "-q", d]); if (origin) execFileSync("git", ["-C", d, "remote", "add", "origin", origin]);
+  if (policy !== null) writeFileSync(join(d, ".loki", "policies.json"), policy);
+  return d;
+};
+const B = (b: Record<string, unknown>[]) => JSON.stringify({ budgets: b });
+const decisions = (d: string) => { const f = join(d, ".loki", "policy", "events.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "policy.decided" && e.data.action === "spend").map((e) => e.data) : []; };
+const run = async (d: string, o: { cap?: number; env?: Record<string, string>; f?: typeof fetch; checkJs?: string } = {}) => {
+  const cap = { usd: o.cap ?? 0, source: "default" as string }, env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, ...(o.f === undefined ? { LOKI_CONTROL_URL: "http://cp.invalid" } : {}), ...o.env };
+  let err = ""; const w = process.stderr.write.bind(process.stderr); requests = 0;
+  (process.stderr as unknown as { write: (s: string) => boolean }).write = (s: string) => { err += s; return true; };
+  let code: number | null; try { code = await budgetStart(d, "run-b3", cap as never, env, { fetchImpl: o.f ?? fetchImpl, ...(o.checkJs ? { checkJs: o.checkJs } : {}) }); } finally { (process.stderr as unknown as { write: typeof w }).write = w; }
+  return { code, cap, err, env, requests, rec: decisions(d) };
+};
+const leg = (name: string, cond: boolean, detail: unknown) => console.log(`${cond ? "PASS" : "FAIL"} ${name}${cond ? "" : `: ${JSON.stringify(detail).slice(0, 600)}`}`);
+const API = "https://github.com/acme/api.git", WEB = "git@github.com:acme/web.git";
+
+// nothing declared: no file, and a file without budgets; a missing check.js proves no node process ran
+for (const [n, pol] of [["none", null], ["nobudget", JSON.stringify({ autonomy: "execute", actions: { pr: "require_approval" } })]] as const) {
+  const r = await run(repo(`b-${n}`, pol, API), { cap: 2, checkJs: "/nonexistent/check.js" });
+  leg(`nothing declared (${n}): no request, no output, no record, cap and env untouched`, r.code === null && r.requests === 0 && r.err === "" && r.rec.length === 0 && r.cap.usd === 2 && r.cap.source === "default" && r.env.LOKI_E10_BUDGET_UNMETERED === undefined, r);
+}
+let r = await run(repo("b-room", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 1 }]), API));
+leg("repo budget with room: allowed, one request, the per-run cap becomes the $0.50 headroom, decision recorded allow", r.code === null && r.requests === 1 && r.cap.usd === 0.5 && r.cap.source === "budget" && r.rec.length === 1 && r.rec[0].decision === "allow" && r.rec[0].rule === "budgets", r);
+r = await run(repo("b-room2", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 1 }]), API), { cap: 0.2 });
+leg("repo budget with room and a smaller per-run cap: the cap stays $0.20 (min of the two)", r.code === null && r.cap.usd === 0.2 && r.cap.source === "default", r);
+r = await run(repo("b-at", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 0.5 }]), API));
+leg("repo budget at its dollar limit: start denied (exit 3) naming the budget, used, limit and reset; decision recorded deny", r.code === 3 && /run not started: budget api-day \(repo acme\/api, day\): \$0\.50 used of \$0\.50; resets \d{4}-\d\d-\d\dT00:00:00\.000Z/.test(r.err) && r.rec[0]?.decision === "deny" && r.rec[0]?.rule === "budget:api-day", r);
+r = await run(repo("b-runs", B([{ name: "api-runs", repo: "acme/api", period: "month", max_runs: 2 }]), API));
+leg("repo run-count budget at 2 of 2 (the 40-day-old run is outside the month): denied", r.code === 3 && /2 runs started of 2/.test(r.err), r);
+r = await run(repo("b-tok", B([{ name: "api-tok", repo: "acme/api", period: "week", max_tokens: 151 }]), API));
+leg("token budget below its limit (150 of 151): allowed", r.code === null && r.rec[0]?.decision === "allow", r);
+r = await run(repo("b-other", B([{ name: "web-day", repo: "acme/web", period: "day", max_usd: 0 }]), API));
+leg("a budget for another repository does not apply: allowed, no request, nothing recorded", r.code === null && r.requests === 0 && r.rec.length === 0, r);
+r = await run(repo("b-sub", B([{ name: "acme-subs", org: "acme", period: "day", max_usd: 0.5 }]), WEB));
+leg("organisation budget counts every acme repository and says unpriced runs are not in the dollar figure", r.code === 3 && /\$0\.50 used of \$0\.50 \(1 unpriced run\(s\) are not in the dollar figure\)/.test(r.err), r);
+r = await run(repo("b-subruns", B([{ name: "acme-runs", org: "acme", period: "day", max_runs: 3 }]), WEB));
+leg("organisation run budget counts the subscription run (3 of 3): denied", r.code === 3 && /3 runs started of 3/.test(r.err), r);
+r = await run(repo("b-t1", B([{ name: "t1", org: "acme", team: "t1", period: "day", max_tokens: 190 }]), API));
+leg("team budget: t1 holds api and web, 190 tokens of 190: denied", r.code === 3 && /budget t1 \(org acme, team t1, day\): 190 tokens used of 190/.test(r.err), r);
+r = await run(repo("b-t2", B([{ name: "t2", org: "acme", team: "t2", period: "day", max_runs: 1 }]), API));
+leg("team budget for a team without this repository (server list): not applicable, allowed", r.code === null && r.rec[0]?.decision === "allow" && r.rec[0]?.budgets?.[0]?.state === "not_applicable", r);
+r = await run(repo("b-scope", JSON.stringify({ scope: { team: "t2" }, budgets: [{ name: "t1", org: "acme", team: "t1", period: "day", max_runs: 1 }, { name: "t2", org: "acme", team: "t2", period: "day", max_runs: 0 }] }), API));
+leg("a checkout scope block naming team t2 decides nothing: t1 (server: holds api) denies, t2 (server: does not) is not applied", r.code === 3 && /budget t1 /.test(r.err) && !/budget t2 /.test(r.err) && r.rec[0]?.budgets?.[1]?.state === "not_applicable", r);
+r = await run(repo("b-t3", B([{ name: "t3", org: "acme", team: "t3", period: "day", max_usd: 100 }]), API));
+leg("team with no repositories: denied as not determinable, never read as zero", r.code === 3 && /usage not determinable: team acme\/t3 has no repositories/.test(r.err), r);
+r = await run(repo("b-down", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 100 }, { name: "acme-m", org: "acme", period: "month", max_runs: 99 }]), API), { f: down, env: { LOKI_CONTROL_URL: "http://127.0.0.1:9" } });
+leg("Control Plane down: denied naming the budget that could not be checked, decision recorded deny", r.code === 3 && /budget api-day .*could not be read \(the Control Plane did not answer/.test(r.err) && r.rec[0]?.decision === "deny", r);
+r = await run(repo("b-nocp", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 100 }]), API), { f: down, env: { LOKI_CONTROL: "0" } });
+leg("no Control Plane configured: denied (no zero read)", r.code === 3 && /no Control Plane is reachable/.test(r.err) && r.requests === 0, r);
+r = await run(repo("b-off", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 0.5 }]), API), { f: down, cap: 3, env: { LOKI_BUDGET_OFFLINE: "1" } });
+leg("LOKI_BUDGET_OFFLINE=1: started under the per-run cap only, one stderr line, no request, recorded allow with the budget unchecked, run.started marked unmetered", r.code === null && r.requests === 0 && r.cap.usd === 3 && r.err.split("\n").filter(Boolean).length === 1 && /LOKI_BUDGET_OFFLINE=1: started without reading usage \(api-day not checked\)/.test(r.err) && r.rec[0]?.decision === "allow" && r.rec[0]?.budgets?.[0]?.state === "unchecked" && r.env.LOKI_E10_BUDGET_UNMETERED === "1", r);
+r = await run(repo("b-bad", B([{ name: "x", repo: "acme/api", period: "year", max_usd: 1 }]), API));
+leg("malformed budget block: start denied with the reason, no request", r.code === 3 && /budgets\[0\]\.period must be one of: day, week, month/.test(r.err) && r.requests === 0, r);
+r = await run(repo("b-noorigin", B([{ name: "acme-m", org: "acme", period: "month", max_runs: 99 }]), null));
+leg("no git origin: the run's repository is unknown, denied (fail-closed)", r.code === 3 && /repository \(git origin\) is unknown/.test(r.err), r);
+process.exit(0);
+EOF
+mkdir -p "$T/bud"
+res="$(cd "$T/bud" && bun "$T/budget.ts" "$ROOT" "$T/bud" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "budgets: ${l#PASS }" ;; FAIL\ *) bad "budgets: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "budget driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+[ "$(grep -c '^PASS ' <<< "$res")" = 19 ] || bad "budget driver: expected 19 legs, got $(grep -c '^PASS ' <<< "$res") passes"
 
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done

@@ -129,6 +129,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/config", "machine"],
   ["PUT", "/v1/config", "machine"],
   ["GET", "/v1/cost/repos", "machine"],
+  ["GET", "/v1/cost/usage", "machine"], // lane B3: owner only in this release; not filtered by organisation for scoped tokens
+  ["GET", "/v1/cost/metering", "machine"],
   ["GET", "/v1/cost/snapshot", "machine"],
   ["GET", "/v1/cost/timeline", "machine"],
   ["GET", "/v1/stats", "machine"],
