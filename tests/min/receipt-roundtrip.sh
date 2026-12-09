@@ -84,6 +84,7 @@
 #   M3a verifyAttestation: say only "no AI-BOM" again; C1-25 wording and C1-13 fail.
 #   M3b receipt_bundle.ts auditVerifyScript: drop the AI-BOM file test; C1-25 archive without an AI-BOM reads RESULT: OK.
 #   S1c verify_cmd.ts verifyReceipt: drop the catch around checkEventLog; C1-26 is a stack trace, rc 1, no verdict line.
+#   N1a receipt_dsse.ts verifyStatementSig: drop the envelope key test; both C1-27 extra-key envelopes read VERIFIED.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -885,5 +886,16 @@ c1mk s1r; git -C "$C1/s1r" init -q; chmod 000 "$(RD s1r)/events.jsonl"
 out="$(cd "$C1/s1r" && env -u LOKI_ATTEST bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" c1-run 2>&1)"; rc=$?; chmod 600 "$(RD s1r)/events.jsonl"
 if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-26 unreadable log (running as root reads it anyway)"
 else [ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -qx '  events.jsonl cannot be read (EACCES)' <<< "$out" && [ "$(grep -c '    at ' <<< "$out")" = 0 ] && ok "C1-26 verify <run-id> with an unreadable events.jsonl: UNCHECKED rc 2, the file named, no stack trace" || bad "C1-26 unreadable log gave rc $rc: $(head -4 <<< "$out" | tr '\n' '|')"; fi
+
+# C1-27 (re-review N1): a DSSE envelope with a key DSSE does not define (an unsigned {"compliant": true} beside the payload) is refused, for the
+# attestation and for an --export-dsse receipt envelope alike; the envelope the exporter writes still verifies.
+c1copy n1; python3 -I -c 'import json, sys; p = sys.argv[1]; e = json.load(open(p)); e["compliant"] = True; json.dump(e, open(p, "w"))' "$(RD n1)/attestation.dsse.json"
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD n1)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|evidence bundle: the DSSE envelope holds a key DSSE does not define: \"compliant\""*) ok "C1-27 an attestation envelope with an unsigned extra key: TAMPERED, the key named" ;; *) bad "C1-27 attestation extra key gave: $r" ;; esac
+(cd "$C1" && LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" verify --export-dsse "$(RD on)/receipt.json" > "$C1/n1-env.json" 2>/dev/null)
+r0="$(c1v --pubkey "$C1/k.jwk" "$C1/n1-env.json")"
+python3 -I -c 'import json, sys; p = sys.argv[1]; e = json.load(open(p)); print(sorted(e), sorted(e["signatures"][0])); e["compliant"] = True; json.dump(e, open(sys.argv[2], "w"))' "$C1/n1-env.json" "$C1/n1-env-x.json" > "$C1/n1-keys.txt"
+r="$(c1v --pubkey "$C1/k.jwk" "$C1/n1-env-x.json")"
+case "$r0|$(cat "$C1/n1-keys.txt")|$r" in "0 VERIFIED|"*"|['payload', 'payloadType', 'signatures'] ['keyid', 'sig']|1 TAMPERED|the DSSE envelope holds a key DSSE does not define: \"compliant\"") ok "C1-27 the exported receipt envelope (payload, payloadType, signatures; keyid, sig) verifies; with an extra key it is TAMPERED" ;; *) bad "C1-27 receipt envelope: $r0 | $(cat "$C1/n1-keys.txt") | $r" ;; esac
 
 finish

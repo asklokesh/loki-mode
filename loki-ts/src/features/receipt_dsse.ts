@@ -56,6 +56,10 @@ export function verifyEnvelope(env: DsseEnvelope, pubFor: (kid: string) => KeyOb
 export type StatementCheck = { ok: true; statement: Record<string, unknown>; kid: string } | { ok: false; unchecked?: boolean; reason: string };
 /** The DSSE signature and Statement v1 shape only, for any predicate type: the receipt envelope and the C1 attestation share it. */
 export function verifyStatementSig(env: DsseEnvelope, pubFor: (kid: string) => KeyObject | undefined): StatementCheck {
+  // N1 (re-review): DSSE defines payloadType, payload and signatures[{keyid, sig}]; anything else sits outside the signature, so it is refused, never
+  // shown. Checked here, not in isEnvelope, which dispatches files: an envelope with an extra key still reaches this verifier and is answered here.
+  const extra = Object.keys(env).find((k) => k !== "payloadType" && k !== "payload" && k !== "signatures") ?? env.signatures.flatMap((x) => (x && typeof x === "object" ? Object.keys(x) : [])).find((k) => k !== "keyid" && k !== "sig");
+  if (extra !== undefined) return { ok: false, reason: `the DSSE envelope holds a key DSSE does not define: ${JSON.stringify(extra)}` };
   if (env.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: `unexpected payloadType: ${env.payloadType}` };
   const body = Buffer.from(env.payload, "base64");
   let unknown = "", kid = "", known = 0;
