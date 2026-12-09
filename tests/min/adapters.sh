@@ -64,6 +64,7 @@
 #   S4. outbox.ts drainNow(): read only the first 500 names (listSpool(dir).slice(0, 500)); the S4 leg must fail.
 #   S5. outbox.ts stale(): drop the other-host line; the S5 leg must fail (a fresh foreign lock is taken).
 #   S6. outbox.ts readEntry(): return e whenever it parses (drop the shape checks); the S6 leg must fail (skipped, unexpected error).
+#   S7. servicenow.ts noteAndState: drop the 5xx branch; the S7 leg must fail (one PATCH, 503).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -104,6 +105,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
     if (r.method === "PATCH" && mode.landed503) { mode.notes = String(mode.notes ?? "") + String(body?.work_notes ?? "") + "\n"; return j(503, { error: { message: "stub: landed, then 503" } }); }
+    if (r.method === "PATCH" && mode.state503 && body?.state !== undefined && body?.work_notes !== undefined) return j(503, { error: { message: "stub: busy" } });
     if (r.method === "PATCH" && body?.state === "99") return j(400, { error: { message: "Invalid state" } });
     if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5], state: body?.state === "98" || body?.state === undefined ? "2" : body.state } });
     if (r.method === "POST" && table === "change_request" && mode.post404) return j(404, { error: { message: "No such table" } });
@@ -433,6 +435,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const b = ob.listSpool(dir).find((e) => e.key === bad);
   say(!/unexpected error/.test(r.err) && r.reqs.some((q) => q.method === "PATCH") && b?.state === "dead" && /malformed/.test(b.last_error ?? ""), `S6: a malformed entry is set aside (${b?.state}, ${JSON.stringify(b?.last_error)}; ${JSON.stringify(r.err)})`); }
 
+// S7: a 5xx on the PATCH carrying note and state sends the note alone, then the state, so the note is never lost to a refused state
+{ mode = { state503: 1 }; const r = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0", LOKI_SERVICENOW_STARTED_STATE: "2" }, { phase: "started" }); mode = {};
+  const p = r.reqs.filter((q) => q.method === "PATCH").map((q) => [("work_notes" in q.body) ? "note" : "", ("state" in q.body) ? "state" : ""].filter(Boolean).join("+"));
+  say(JSON.stringify(p) === JSON.stringify(["note+state", "note", "state"]) && r.err === "", `S7: after a 5xx the note goes alone, then the state (${JSON.stringify(p)}, ${JSON.stringify(r.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -453,7 +460,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 46 ] || bad "expected 46 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 47 ] || bad "expected 47 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

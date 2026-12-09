@@ -101,7 +101,8 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
   /** The note and the phase state in one PATCH, then the state the record reports is compared with the one asked for. The Table API documents
    *  400 for a bad request on PATCH; it does not say whether an instance rejects an unknown state value with 400, stores it, or keeps the old
    *  state, and business rules or data policies may refuse the update with other codes. So: a 4xx (not 404) with a state resends the note alone,
-   *  and a 200 whose returned state differs is reported as not applied. Either way the note is kept and the entry is final, not retried. */
+   *  and a 200 whose returned state differs is reported as not applied. Either way the note is kept and the entry is final, not retried. A 5xx on
+   *  the combined PATCH sends the note alone, then the state on its own: retrying the whole PATCH could fail every time and never save the note. */
   const noteAndState = async (ref: TicketRef, text: string, state: string | null, internal?: boolean): Promise<AdapterResult> => {
     const field = noteField(internal);
     if (!state) return patch(ref, { [field]: text }, "ServiceNow note");
@@ -110,7 +111,14 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     const id = row.value["sys_id"] as string, r = await patchRow(ref, { [field]: text, state }, "ServiceNow note and state change", id);
     if (r.ok) return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${String(r.value["state"] ?? "none")})`, retryable: false };
     const st = (r as { status?: number }).status;
-    if (st === undefined || st < 400 || st >= 500 || st === 404 || st === 408 || st === 429) return r;
+    if (st !== undefined && st >= 500) { // the state may be what the instance chokes on: save the note alone, then try the state on its own
+      const note = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
+      if (!note.ok) return note;
+      const s2 = await patchRow(ref, { state }, "ServiceNow state change", id);
+      if (!s2.ok) return { ok: false, reason: `ServiceNow state ${state} failed after the note was saved alone (${s2.reason.replace(/^ServiceNow state change /, "")})`, retryable: false };
+      return String(s2.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${String(s2.value["state"] ?? "none")})`, retryable: false };
+    }
+    if (st === undefined || st < 400 || st === 404 || st === 408 || st === 429) return r;
     const alone = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
     return alone.ok ? { ok: false, reason: `ServiceNow state ${state} refused (HTTP ${st}); the note was saved without it`, retryable: false } : alone;
   };
