@@ -260,15 +260,19 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       const mine = new Set(nums.values()), merged = [...rows.values()].filter((r) => r.state === "merged" && !!r.mergeSha && mine.has(r.prUrl));
       if (merged.length > 0 && t - (st.lastRevert.get(repo) ?? -Infinity) >= ACC.REPO_INTERVAL_MS) {
         const failedScan = pass.failed;
-        const c = await call(["search", "commits", "This reverts commit", "--repo", repo, "--sort", "committer-date", "--order", "desc", "--limit", String(ACC.SEARCH_LIMIT), "--json", "sha,commit"]);
+        const c = await call(["search", "commits", "This reverts commit", "--repo", repo, "--sort", "committer-date", "--order", "desc", "--limit", String(ACC.SEARCH_LIMIT), "--json", "sha,commit,repository"]);
         const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", REVERT_PR_SEARCH, "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,state,createdAt,mergedAt,body", "--jq", REVERT_PR_JQ]);
         const commits = c.ok ? json(c.stdout) : undefined, prs = p.ok ? json(p.stdout) : undefined;
         if (Array.isArray(commits) && Array.isArray(prs)) {
           const trailers = new Map<string, Array<{ ref: string; at: string | null }>>();
           let oldestC: string | null = null, oldestP: string | null = null;
-          for (const x of commits as Array<{ sha?: unknown; commit?: { message?: unknown; committer?: { date?: unknown } } }>) {
+          // the query is scoped with --repo, but each result is checked again: a commit of another repository (search commits gives
+          // repository.fullName) and a revert pull request that is not MERGED (pr list gives state) are dropped. pr list has no base
+          // repository field; it lists only the --repo repository's pull requests.
+          for (const x of commits as Array<{ sha?: unknown; repository?: { fullName?: unknown }; commit?: { message?: unknown; committer?: { date?: unknown } } }>) {
             const at = ISO(x?.commit?.committer?.date);
             if (at && (!oldestC || at < oldestC)) oldestC = at;
+            if (typeof x?.repository?.fullName !== "string" || x.repository.fullName.toLowerCase() !== repo) continue;
             if (typeof x?.sha !== "string" || !SHA40.test(x.sha) || typeof x.commit?.message !== "string") continue;
             for (const m of x.commit.message.slice(0, 20_000).matchAll(TRAILER)) trailers.set(m[1]!, [...(trailers.get(m[1]!) ?? []), { ref: x.sha, at }]);
           }
@@ -277,7 +281,7 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             const at = ISO(x?.mergedAt), created = ISO(x?.createdAt);
             if (!created) oldestP = "9999";
             else if (!oldestP || created < oldestP) oldestP = created;
-            if (!Number.isInteger(x?.number) || !Array.isArray(x.lines)) continue;
+            if (!Number.isInteger(x?.number) || x.state !== "MERGED" || !Array.isArray(x.lines)) continue;
             for (const line of x.lines as unknown[]) {
               const ref = typeof line === "string" ? revertRefOf(line.slice(0, 200)) : null;
               if (!ref || ref[0].toLowerCase() !== repo) continue;
