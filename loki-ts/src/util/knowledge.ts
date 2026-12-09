@@ -218,8 +218,12 @@ export interface PackLoad { packs: LoadedPack[]; rejected: { source: string; rea
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 /** The characters a check path or a path glob may use (review S1): no space, bracket, parenthesis, @, !, backtick or markup character can reach a report. */
 export const STD_PATH_RE = /^[A-Za-z0-9._\/*?-]+$/;
-/** One line, no control characters, no angle brackets, secrets redacted, capped: how any pack text is shown (brief, report, terminal). */
-export const stdText = (s: string, n = 300): string => { const t = fence(redactSecrets(String(s))).replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
+/** One line, no control characters, no format characters (Unicode Cf: zero-width, bidi overrides, BOM), no angle brackets or look-alikes, secrets
+ *  redacted, capped: how any pack text is shown (brief, report, terminal). */
+/** Characters that look like angle brackets (single and double guillemet-like, mathematical, CJK, fullwidth, small form, modifier, ornament, Canadian
+ *  syllabics): removed like < and >, so no look-alike tag can be drawn in a brief or a report. */
+export const STD_LOOKALIKE_BRACKETS = /[\u2039\u203A\u2329\u232A\u27E8\u27E9\u3008\u3009\u300A\u300B\uFF1C\uFF1E\uFE64\uFE65\u02C2\u02C3\u276C\u276D\u276E\u276F\u2770\u2771\u29FC\u29FD\u1433\u1438\u00AB\u00BB]/g;
+export const stdText = (s: string, n = 300): string => { const t = fence(redactSecrets(String(s))).replace(STD_LOOKALIKE_BRACKETS, "").replace(/\p{Cf}/gu, "").replace(/[\x00-\x1f\x7f\u0085\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 const onlyKeys = (o: Record<string, unknown>, allowed: string[], where: string): string | null => { const extra = Object.keys(o).find((k) => !allowed.includes(k)); return extra === undefined ? null : `${where}: unknown key "${stdText(extra, 40)}"${extra === "regex" ? " (patterns are literal text; regular expressions are not supported)" : ""}`; };
 function globsError(v: unknown, where: string): string | null {
