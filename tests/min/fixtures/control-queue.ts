@@ -1163,7 +1163,10 @@ await leg("KI4 the worker re-checks before it runs: a dash-leading instruction w
 });
 await leg("KI5 a task item is queued only by its campaign: POST /v1/queue/items with kind task is 400, and a lease that names no kinds never takes one; pause and resume keep an item's change id", () => {
   const db = store();
-  eq(Q.enqueue(db, { kind: "task", ref: `task:cmp-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}:0`, repo: "acme/api", request: { campaign: "x", path: "/tmp" } }).status, 400, "HTTP-shaped enqueue refused");
+  const cid = `cmp-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`;
+  const viaHttp = Q.enqueue(db, { kind: "task", ref: `task:${cid}:0`, repo: "acme/api", request: { campaign: cid, path: "/tmp" } });
+  eq([viaHttp.status, viaHttp.body.error], [400, "kind must be one of start, trigger.job (a task item is queued only by its campaign)"], "a well-formed task item is still refused without the campaign");
+  eq((db.query("select count(*) n from queue_items").get() as { n: number }).n, 0, "nothing stored");
   const id = K.createCampaign(db, { name: "t", kind: "instruction", instruction: "Fix it", spec_sha256: K.specSha256(["acme/api\t/tmp/a", "acme/web\t/tmp/b"], "Fix it"), items_expected: 2, concurrency: 1 }).body.campaign.id;
   eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api", path: "/tmp/a" }, { seq: 1, ref: "acme/web", path: "/tmp/b" }] }).status, 200, "items");
   eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api", path: "/tmp/other" }] }).body.code, "item_conflict", "another path at a stored seq");
