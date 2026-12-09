@@ -24,7 +24,15 @@ const leg = async (name: string, f: () => void | Promise<void>) => { try { await
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const env0 = (o: Record<string, string> = {}): NodeJS.ProcessEnv => ({ ...o });
-const quiet = <T>(f: () => T): T => { const w = process.stderr.write; process.stderr.write = (() => true) as typeof w; try { return f(); } finally { process.stderr.write = w; } };
+// stderr is silenced until f's result settles (a promise included), so a line an async call writes later does not leak into the suite output
+const quiet = <T>(f: () => T): T => {
+  const w = process.stderr.write; process.stderr.write = (() => true) as typeof w;
+  let r: T;
+  try { r = f(); } catch (e) { process.stderr.write = w; throw e; }
+  if (r instanceof Promise) return r.finally(() => { process.stderr.write = w; }) as T;
+  process.stderr.write = w;
+  return r;
+};
 
 // ---- an engine-shaped event log: envelopes in the engine's key order, ended by receipt.sealed, run.completed and a signed log.sealed
 const KEY = createPrivateKey(readFileSync(KEYFILE));
@@ -320,7 +328,7 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   order by merged_at again (a scan of changes): C26 C28 query plan. Q19 delivery.ts signatureHolds: accept any encoding of the signature bytes,
 //   and changes.ts dedupe on the signature string: C30. Q20 changes.ts: order a stream deploy by started_at, then the envelope ts, when it has no
 //   finished_at, and count it: C31. Q21 changes.ts laterDeploy: break a finish-time tie by arrival order: C31. Q22 changes.ts signedTimeOk: no
-//   future bound: C31. Q31 repos.ts observeDeploys: report an invalid settings file on every pass: C26. Q29 repos.ts deliveryWhere: any failed observation ends the watch for good: C33. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
+//   future bound: C31. Q32 changes.ts: a replay is marked signed false with no reason: C27. Q31 repos.ts observeDeploys: report an invalid settings file on every pass: C26. Q29 repos.ts deliveryWhere: any failed observation ends the watch for good: C33. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -378,9 +386,11 @@ await leg("C25 a rolled back deploy is recorded and the Change shows it: deploy_
 });
 await leg("C27 a signed deploy copied into a later event (another source) counts once, and the Change's deploy is the one with the latest signed finished_at", async () => {
   const first = signed(dep("dlv-rp", "succeeded", { finished_at: "2026-11-26T09:00:00Z" })), second = signed(dep("dlv-rp", "failed", { finished_at: "2026-11-26T09:30:00Z" }));
-  await dstream(first); await dstream(second); await dstream(first, "replay-src");
+  await dstream(first); await dstream(second); await dstream(first, "replay-src"); await dstream(first);
   const d = await detail("dlv-rp");
-  eq([d.status, d.deploy?.at, d.deploys.map((f: any) => f.counted), d.unsigned_deploy_count], ["deploy_failed", "2026-11-26T09:30:00Z", [true, true, false], 1], "replay");
+  eq([d.status, d.deploy?.at, d.deploys.map((f: any) => f.counted), d.unsigned_deploy_count], ["deploy_failed", "2026-11-26T09:30:00Z", [true, true, false, false], 2], "replay");
+  const rp = d.deploys[3];
+  ok(rp.signed === true && /^replay of cg-src\/change-delivery\/\d+$/.test(String(rp.not_counted_reason)), `N2: a replay keeps signed and names what it repeats: ${rp.signed} ${rp.not_counted_reason}`);
 });
 await leg("C30 one signed deploy sent again with its signature re-encoded (padding, two pads, flipped unused bits, the standard alphabet) is listed, never counted again", async () => {
   let ev: Record<string, unknown> & { signature: { sig: string } };

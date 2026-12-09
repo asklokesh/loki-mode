@@ -36,7 +36,7 @@ export function listChanges(db: Db, q: ChangeQuery) {
   return { changes: rows.map((r) => parseChange(r, pr)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
 }
 
-const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, source: f.source, signed: f.signed, data: f.data });
+const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, source: f.source, signed: f.signed, not_counted_reason: f.not_counted_reason, data: f.data });
 /** The Change with its runs (oldest first) and every change event that names it. decision_count, approval_count, deploy and the links count only
  *  events in a signed, untampered run log (in_signed_log true). Every other change event (an unsigned or running run, a line after the seal, a change
  *  stream) is listed with counted false and summed in the unsigned_* counts. C2: a deploy.recorded in a change stream whose data signature verifies

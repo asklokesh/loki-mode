@@ -243,7 +243,7 @@ console.log(JSON.stringify(out));
 TS
 NR="$T/repo-norun"; mkdir -p "$NR/.loki/delivery"; sed 's/"change_id":"chg-d2"/"change_id":"chg-norun"/' "$T/repo-d2/.loki/delivery/events.jsonl" > "$NR/.loki/delivery/events.jsonl"
 cpres="$(cd "$T" && LOKI_CONTROL_ALLOW_TEMP_SOURCES=1 bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2" "$NR" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2h/.loki/delivery/events.jsonl" 2>/dev/null)"
-[ "$cpres" = '[["no-runs",1,"recorded",false],["shipped",2,0,"deployed",true],[200,"deployed",false,false,"performed:loki",1],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 backfill ships a stream from a repo with no .loki/runs (listed, nothing to bind it); it ships the sealing run and the stream, and the Control Plane counts the signed deploy (deployed); the same event posted again is uncounted; the unsigned one is uncounted" || bad "D2 control plane: $cpres"
+[ "$cpres" = '[["no-runs",1,"recorded",false],["shipped",2,0,"deployed",true],[200,"deployed",false,true,"performed:loki",1],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 backfill ships a stream from a repo with no .loki/runs (listed, nothing to bind it); it ships the sealing run and the stream, and the Control Plane counts the signed deploy (deployed); the same event posted again from another source is listed, signed but uncounted; the unsigned one is uncounted" || bad "D2 control plane: $cpres"
 
 # D10 (M3a): LOKI_CHANGE_ID names a Change only when a run of that Change sealed the deployed commit
 R="$(mkrepo d10)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=victim

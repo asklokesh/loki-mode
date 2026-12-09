@@ -22,7 +22,7 @@ export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED
 const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
 type RunRow = typeof runs.$inferSelect;
 type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown; receivedAt?: string };
-export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean; source: string; signed: boolean }
+export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean; source: string; signed: boolean; not_counted_reason: string | null }
 
 const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
 const key = (s: string, r: string): string => `${s}\u0000${r}`;
@@ -52,19 +52,27 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     if (!changeId) continue;
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
-    // C2: a signed performed deploy, with a signed finished_at no later than its arrival plus FUTURE_SKEW_MS (M2: an unsigned time never orders it)
-    const delivered = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE && signedTimeOk(data, e.receivedAt) && signatureHolds(data, keys) && bound(e, data, changeId);
+    // C2: a performed deploy in a change stream counts when its signature holds, it carries a signed finished_at no later than its arrival plus
+    // FUTURE_SKEW_MS (M2: an unsigned time never orders it) and it is bound to its sealing run (M3). signed says only that the signature holds.
+    const performed = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE;
+    const sigOk = performed && signatureHolds(data, keys);
+    const why = !performed ? null : !sigOk ? "the signature does not verify with a key this server holds" : !signedTimeOk(data, e.receivedAt) ? "no signed finished_at, or one later than its arrival plus 5 min"
+      : !bound(e, data, changeId) ? "not bound to a sealing run of this Change (run_id and receipt_sha256)" : null;
+    const delivered = performed && why === null;
     const source = str(data.source) ?? (stream ? "change_stream" : "run_log");
-    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || delivered });
+    const reason = signed || delivered ? null : performed ? why : stream && e.type === "deploy.recorded" && String(data.source ?? "").startsWith("observed:") ? "observed, never counted" : null;
+    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || sigOk, not_counted_reason: reason });
   }
   out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
   // C2: a signed deploy copied into another event (another source, a later ts) is listed but counts once
-  const sigs = new Set<string>();
+  const sigs = new Map<string, string>();
   for (const f of out) {
     if (!f.from_stream || !f.counted) continue;
     // M1: the signed bytes, never the signature string (it has more than one spelling)
     const sig = signedBodyHash(f.data);
-    if (sigs.has(sig)) { f.counted = false; f.signed = false; } else sigs.add(sig);
+    // N2: a replay keeps signed (its signature does verify) and says what it repeats
+    const first = sigs.get(sig);
+    if (first) { f.counted = false; f.not_counted_reason = `replay of ${first}`; } else sigs.set(sig, `${f.source_id}/${f.run_id}/${f.seq}`);
   }
   return out;
 }
