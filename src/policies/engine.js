@@ -127,6 +127,25 @@ function redactNote(text) {
 /** Printed with a merge or deploy decision that a local approval can answer (no approval_source: github_review). */
 const LOCAL_APPROVAL_NOTE = "a local approval (loki policy approve) is same-machine evidence: it shows this machine's signing key signed it, not that a second person approved; approval_source: github_review on the rule requires a second GitHub account";
 
+/**
+ * Where a used approval is marked (review item 7): outside every checkout, under the Loki data directory
+ * (LOKI_DATA_DIR, else ~/.loki: the root the signing key lives under), so deleting a line in a checkout or
+ * copying an approval to a second checkout or worktree does not make it good again. One line per use, keyed by
+ * the approval's signature. Same OS user still: this stops a file edit and a copied checkout, not a build session
+ * that sets out to defeat it.
+ */
+function usedStorePath() {
+  return path.join(process.env.LOKI_DATA_DIR || path.join(process.env.HOME || os.homedir(), '.loki'), 'policy', 'approvals-used.jsonl');
+}
+/** Signatures of used approvals. A missing store is empty; a store that exists but cannot be read throws (fail closed). */
+function readUsedSignatures() {
+  let text = '';
+  try { text = fs.readFileSync(usedStorePath(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return new Set(); throw e; }
+  const out = new Set();
+  text.split('\n').forEach(function (l) { try { const x = JSON.parse(l); if (x && typeof x.sig === 'string') out.add(x.sig); } catch (_) { /* torn line */ } });
+  return out;
+}
+
 /** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
 const SESSION_MARKER = 'LOKI_E10_STAGE';
 
@@ -1108,6 +1127,7 @@ class PolicyEngine {
       }
     } else if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
       const a = this.findApproval(id);
+      this._lastApproval = a; // consumeApproval marks this one used
       if (this.approvalProblems && this.approvalProblems.length) record.approval_ignored = this.approvalProblems.slice();
       if (a) {
         // The approval answers the action gate only. Everything else at this point (the pre_deployment gates) decides
@@ -1158,8 +1178,11 @@ class PolicyEngine {
         if (typeof a.by !== 'string' || !a.by.trim() || typeof a.at !== 'string' || !a.at.trim()) return 'it has no approver or no time';
         const sp = signatureProblem(a, key); if (sp) return sp;
         if (a.policy_revision !== self._revision || (a.global_policy_revision || null) !== (self._globalRevision || null)) return 'it was made under another policy revision';
-        if (used === null) used = readJsonl(approvalsPath(self._projectDir)).filter(function (u) { return u.used === decisionId; });
-        if (used.some(function (u) { return u.approval_at === a.at; })) return 'it was already used once (an approval is good for one decision)';
+        if (used === null) {
+          try { used = readUsedSignatures(); } catch (e) { used = e; }
+        }
+        if (used instanceof Error) return 'the approval-use store ' + usedStorePath() + ' cannot be read (' + (used.code || used.message) + '), so whether it was used cannot be checked (fail-closed)';
+        if (used.has(a.signature.sig)) return 'it was already used once (an approval is good for one decision; uses are kept in ' + usedStorePath() + ')';
         const ttl = self._approvalTtlHours();
         if (ttl !== null && !(Date.now() - Date.parse(a.at) <= ttl * 3600000)) return 'it expired (approval_ttl_hours ' + ttl + ')';
         if (decided === null) decided = self._recordedDecision(decisionId);
@@ -1181,19 +1204,25 @@ class PolicyEngine {
   }
 
   /**
-   * Mark the approval that lifted a decision as used (review S5): one approval answers one decision, once. Called by
-   * check.js when the gate acts on the decision (LOKI_POLICY_RECORD=1), never by a probe. Appends
-   * {v, used: <decision id>, approval_at, at} to approvals.jsonl; a forged used line can only take an approval away.
+   * Mark the approval that lifted a decision as used (review S5, item 7): one approval answers one decision, once.
+   * Called by check.js when the gate acts on the decision (LOKI_POLICY_RECORD=1), never by a probe. The mark that
+   * decides goes to the machine's use store (usedStorePath, outside the checkout) under an exclusive lock; a copy in
+   * the checkout's approvals.jsonl is only a convenience. Throws when the store cannot be written: check.js then
+   * refuses the action (fail closed).
    */
   consumeApproval(record) {
     if (!record || !record.approval || record.decision !== 'allow' || record.approval.source === 'github_review') return false; // a GitHub review is read from GitHub each time
-    const ap = approvalsPath(this._projectDir);
-    fs.mkdirSync(path.dirname(ap), { recursive: true });
-    fs.appendFileSync(ap, JSON.stringify({ v: 1, used: record.id, approval_at: record.approval.at, at: new Date().toISOString() }) + '\n');
+    const a = this._lastApproval;
+    if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
+    const store = usedStorePath();
+    fs.mkdirSync(path.dirname(store), { recursive: true, mode: 0o700 });
+    const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: record.id, approval_at: a.at, at: new Date().toISOString(), project_dir: this._projectDir }) + '\n';
+    withLock(store + '.lock', function () { fs.appendFileSync(store, line, { mode: 0o600 }); });
+    try { fs.appendFileSync(approvalsPath(this._projectDir), JSON.stringify({ v: 1, used: record.id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
     return true;
   }
 
-  /** The last policy.decided record with this id, from the repo change stream or a run log; null when none. */
+  /** The last require_approval policy.decided record with this id (else the last of any kind), from the repo change stream or a run log; null when none. */
   _recordedDecision(decisionId) {
     const dir = this._projectDir;
     const files = [policyLogPath(dir)];
@@ -1203,11 +1232,15 @@ class PolicyEngine {
         try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
       });
     } catch (_) { /* no runs */ }
-    let found = null;
+    let found = null, asked = null;
     files.forEach(function (f) {
-      readJsonl(f).forEach(function (e) { if (e.type === 'policy.decided' && e.data && e.data.id === decisionId) found = e.data; });
+      readJsonl(f).forEach(function (e) {
+        if (e.type !== 'policy.decided' || !e.data || e.data.id !== decisionId) return;
+        found = e.data;
+        if (e.data.decision === 'require_approval') asked = e.data;
+      });
     });
-    return found;
+    return asked || found; // the decision as it was asked: a later allow (an approval used) or deny (a use that could not be marked) under the same id does not hide it
   }
 
   /**

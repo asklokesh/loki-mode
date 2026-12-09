@@ -110,8 +110,15 @@ if (decided.record && decided.record.approval_ignored) {
 }
 if (decided.record) {
     if (process.env.LOKI_POLICY_RECORD === '1' && decided.record.named) {
+        // Mark the approval used before the decision is recorded or acted on: if the machine's use store cannot be
+        // written, the approval must not lift the gate (fail closed), and the recorded decision says deny.
+        try { engine.consumeApproval(decided.record); } catch (e) {
+            result = { allowed: false, decision: 'DENY', reason: 'the approval for decision ' + decided.record.id.slice(0, 12) + ' could not be marked used (' + e.message + '), so it does not lift the gate (fail-closed)', requiresApproval: false, violations: [] };
+            decided.record.decision = 'deny';
+            decided.record.reason = result.reason;
+            process.stderr.write('policy: ' + result.reason + '\n');
+        }
         try { engine.recordDecision(decided.record); } catch (e) { process.stderr.write('policy decision not recorded: ' + e.message + '\n'); }
-        try { engine.consumeApproval(decided.record); } catch (e) { process.stderr.write('approval not marked used: ' + e.message + '\n'); }
     }
     result = Object.assign({}, result, { record: decided.record });
 }

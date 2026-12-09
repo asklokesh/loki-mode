@@ -42,6 +42,7 @@
 #   P20 (nit). engine.js runChangeIdForCommit: drop the lstat skip of a symlinked run directory: the symlink leg fails.
 #   P21 (guard review 4). engine.js decide(): drop approval_note: the merge and deploy note legs fail.
 #   P22 (item 8). engine.js findApproval: require a matching approval.recorded event again: the signed-without-event leg fails.
+#   P23 (item 7). engine.js findApproval: decide "used" from the checkout's approvals.jsonl again: the deleted-line and copied-checkout legs fail.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -343,6 +344,32 @@ chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}'; r1="$RC"
 chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}' LOKI_POLICY_RECORD=1; r2="$RC"
 o="$(cd "$S5D" && LOKI_PROJECT_DIR="$S5D" node "$CHECK" pre_deployment '{"action":"deploy","subject":"c5"}' 2>&1 >/dev/null)"; chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}'
 [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$RC" = 2 ] && has "S5: an approval lifts the decision the gate acts on once; a probe does not use it up; the next deploy needs a new approval" "$o" "already used once" || bad "S5 single use: probe $r1 act $r2 then $RC '$o'"
+# review item 7: the use mark lives outside the checkout, so neither a file edit nor a copied checkout makes the approval good again
+[ -s "$HOME/.loki/policy/approvals-used.jsonl" ] && grep -q '"sig":' "$HOME/.loki/policy/approvals-used.jsonl" && ok "item 7: the use is marked in the machine's store under the data directory, keyed by the approval's signature" || bad "item 7: no use store at $HOME/.loki/policy/approvals-used.jsonl"
+grep -v '"used"' "$S5D/.loki/policy/approvals.jsonl" > "$T/s5a" && cp "$T/s5a" "$S5D/.loki/policy/approvals.jsonl"
+chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}'
+[ "$RC" = 2 ] && ok "item 7: deleting the checkout's used line does not make the approval good again" || bad "item 7 edit: rc $RC"
+S5C="$T/s5copy"; mkdir -p "$S5C" && cp -R "$S5D/.loki" "$S5C/.loki" && grep -v '"used"' "$S5D/.loki/policy/approvals.jsonl" > "$S5C/.loki/policy/approvals.jsonl"
+chk "$S5C" pre_deployment '{"action":"deploy","subject":"c5"}'
+[ "$RC" = 2 ] && ok "item 7: the approval copied into a second checkout is already used there too" || bad "item 7 copy: rc $RC"
+S5ID="$(sed -n 's/.*"type":"policy.decided".*"id":"\([0-9a-f]\{64\}\)".*"decision":"require_approval".*/\1/p' "$S5D/.loki/policy/events.jsonl" | head -n 1)"
+o="$(cd "$S5D" && LOKI_PROJECT_DIR="$S5D" node "$CHECK" --approve "$S5ID" --by bob 2>&1)"; rc=$?
+chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}' LOKI_POLICY_RECORD=1
+[ "$rc" = 0 ] && [ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = bob ] && ok "item 7: after one approval is used, a new approval of the same decision lifts it once more" || bad "item 7 re-approve: approve rc $rc ($o), decide rc $RC"
+S7="$(mkfx s7 policies.json '{"actions":{"deploy":"require_approval"}}')"
+chk "$S7" pre_deployment '{"action":"deploy","subject":"c7"}' LOKI_POLICY_RECORD=1
+(cd "$S7" && LOKI_PROJECT_DIR="$S7" node "$CHECK" --approve "$(field "$OUT" record.id)" --by alice >/dev/null 2>&1)
+chmod 000 "$HOME/.loki/policy/approvals-used.jsonl"
+o="$(cd "$S7" && LOKI_PROJECT_DIR="$S7" node "$CHECK" pre_deployment '{"action":"deploy","subject":"c7"}' 2>&1 >/dev/null)"; chk "$S7" pre_deployment '{"action":"deploy","subject":"c7"}'
+chmod 600 "$HOME/.loki/policy/approvals-used.jsonl"
+[ "$RC" = 2 ] && has "item 7: an unreadable use store refuses the approval (fail closed)" "$o" "cannot be read" || bad "item 7 unreadable: rc $RC '$o'"
+chmod 500 "$HOME/.loki/policy"
+chk "$S7" pre_deployment '{"action":"deploy","subject":"c7"}' LOKI_POLICY_RECORD=1
+chmod 700 "$HOME/.loki/policy"
+[ "$RC" = 1 ] && has "item 7: a use store that cannot be written denies instead of letting the approval lift the gate" "$OUT" "could not be marked used" && grep -q '"decision":"deny","reason":"the approval for decision' "$S7/.loki/policy/events.jsonl" && ok "item 7: ... and the recorded decision says deny" || bad "item 7 unwritable: rc $RC $(field "$OUT" reason)"
+DD="$T/datadir"; mkdir -p "$DD"
+chk "$S7" pre_deployment '{"action":"deploy","subject":"c7"}' LOKI_POLICY_RECORD=1 LOKI_DATA_DIR="$DD"
+[ "$RC" = 0 ] && [ -s "$DD/policy/approvals-used.jsonl" ] && ok "item 7: LOKI_DATA_DIR moves the use store (the approval, never used there, lifts the gate once)" || bad "item 7 data dir: rc $RC"
 S5T="$(mkfx s5ttl policies.json '{"approval_ttl_hours":0.00001,"actions":{"deploy":"require_approval"}}')"
 chk "$S5T" pre_deployment '{"action":"deploy","subject":"c6"}' LOKI_POLICY_RECORD=1
 (cd "$S5T" && LOKI_PROJECT_DIR="$S5T" node "$CHECK" --approve "$(field "$OUT" record.id)" --by alice >/dev/null 2>&1)
