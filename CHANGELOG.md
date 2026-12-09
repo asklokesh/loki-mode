@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.211.0 (2026-12-09)
+
+Three fixes from a real run that continued a draft pull request: the run met all 17 acceptance lines and passed its own proof, yet the pull request had merge conflicts, was titled PARTIAL and showed a red failing check.
+
+### A run's branch now has to merge into its target
+
+- At the start of a run Loki fetches the target branch (the pull request's base, or the repository's primary branch) and tests the merge without touching your checkout.
+- Behind but clean: the target is merged into the run's branch before the build, by a merge commit, never a rebase or a force-push. The proof then runs on what would actually merge. The run says so: "base: main is 14 commits ahead of this branch; merged in before the build".
+- Conflicts: resolving them is the build session's first task, with the files named, and the resolution is verified like any other change.
+- Conflicts left unresolved: the merge is undone, your branch is left as it was, the result and the pull request body open with "Merges into main: no, conflicts in <files>", and the run cannot be labelled VERIFIED or READY FOR REVIEW.
+- The merge is tested again just before the pull request is opened or updated, in case the target moved during the run.
+- `LOKI_E10_BASE_SYNC=0` turns the merging off. The result still says whether the branch merges.
+
+### READY FOR REVIEW, a label for work that is done but has something for you to check
+
+- The signed receipt and its verdict values are unchanged. The new label is a display label derived from the receipt. Auto-merge, `loki merge`, `loki trust --check` and policy still read the signed verdict only.
+- A run whose receipt says PARTIAL is shown as READY FOR REVIEW only when all of these hold: every acceptance line is met; Loki's own proof passed or was not required; no failing check is attributed to the change; the branch merges into its target; and at most five items hold the label, each either a check that could not run or a decision that is yours (for example an existing test was edited).
+- Otherwise it stays PARTIAL and says why in one clause, for example "3 of 17 acceptance lines not met". A run with no acceptance line checked stays PARTIAL.
+- Each item that holds the label is printed first, one per line, with the file and the one thing to do. Reviewer notes and disclosures that hold nothing are a count and a pointer to the handoff file, not a wall of text.
+- On GitHub: the pull request title starts with the display label, the body opens with the label, the reason and the items to check, and the rest is in a collapsed section. A READY FOR REVIEW run gets the label "loki: ready for review" and posts the `loki/receipt` status as pending ("ready for review: N item(s) to check"), not as a failure. Pending never satisfies a required check, so nothing merges that did not merge before. Draft state is unchanged.
+- The dashboard shows the same label in the run list, the run page and the Changes views.
+- `--json` keeps every existing key and adds `display_label` and `display_reason`.
+- Measured before building, on the 13 PARTIAL runs in one local Control Plane: 2 read READY FOR REVIEW (both the run above, one item each) and 11 stay PARTIAL (none had an acceptance line checked).
+
+### Output fixes (#760)
+
+- A time estimate whose range is wider than tenfold reads "range too wide to quote" in place of "range 1-999 min".
+- "(draft: draft)" reads "(draft)".
+- The Spend line now accounts for the whole run: the proof session is shown as running inside the build stage, and sessions no stage carries are shown as "other sessions". Before, the Spend and Time lines appeared to contradict each other.
+- `loki improve` reads a finished run's recorded total.
+- A run that never sizes its task prints the carried estimate once.
+
+### A brief that looks like a flag (#759)
+
+- A `--brief` value and a PRD file's content now reach the engine as task text, after `--`. `--brief=-h` no longer prints help, and `--brief=--dangerously-skip-permissions` is no longer read as a flag.
+- A `--brief` value is always words: it is never read as an issue reference, a PRD path or a tracker key.
+- Still open: a brief that is entirely an issue reference (`--brief "fix #12"`) is still run as that issue by the engine.
+
+### Checked and not checked
+
+- Checked: the continue-a-draft path end to end against a stand-in for GitHub (conflicts resolved, conflicts left, behind but clean); a VERIFIED run's terminal output, pull request title and label are identical to 11.210.0; the merged tree typechecks.
+- Not checked: no run against a real repository or the real GitHub. The full end-to-end suite was not rerun on the merged tree before this release (three of its legs needed wording updates, made but not rerun in the suite), and the planted-defect checks for the label change were not run. The Slack summary and the handoff file do not show the display label yet.
+- Not in this release: #761 (a failed suite can drop out of a result after a quick re-verify). It was not reproduced with default settings; its fix needs a calibration run and ships separately.
+
 ## v11.210.0 (2026-12-09)
 
 Everything new in this release is a PREVIEW. Each capability is off by default, was stub-tested and independently code-reviewed, and has never been run against a real outside system (no real ServiceNow, Jira, Linear, GitHub review, PagerDuty account, Kubernetes cluster or deploy target). With nothing switched on, existing behavior changes only as listed under "What changes with nothing switched on".
