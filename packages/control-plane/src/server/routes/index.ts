@@ -1,5 +1,6 @@
 // Route registry. Every planned route file has a stub module here, so later slices (CPE-04 onward) only fill their own file.
 // `app` serves everywhere; `act` is the loopback-only router (the same Hono as `app` on a loopback bind, a detached one otherwise, so its routes are never registered).
+import type { Database } from "bun:sqlite";
 import type { Context, Hono } from "hono";
 import type { Db } from "../../db/migrate.ts";
 import type { runCheck, spawnStart } from "../spawn.ts";
@@ -24,6 +25,7 @@ import { mount as integrations } from "./integrations.ts";
 import { mount as mergeRisk } from "./merge_risk.ts";
 import { mount as notify } from "./notify.ts";
 import { mount as providers } from "./providers.ts";
+import { mount as queue } from "./queue.ts";
 import { mount as start } from "./start.ts";
 import { mount as service } from "./service.ts";
 import { mount as stats } from "./stats.ts";
@@ -40,6 +42,10 @@ export interface RouteCtx {
   token?: string;
   /** LOKI_TENANCY=1: orgs and projects come from the store (falling back to workspace.json) and the tenancy routes are mounted. */
   tenancy?: boolean;
+  /** B1: LOKI_QUEUE=control on the server: the work queue routes (routes/queue.ts) are mounted. Off: /v1/queue is a 404. */
+  queue?: boolean;
+  /** The raw SQLite handle, for routes that need one immediate transaction (routes/queue.ts). */
+  sqlite?: Database;
   /** The real socket peer is loopback (not the spoofable Host header; unknown peer fails closed). */
   peerIsLoopback: (c: Context) => boolean;
   /** peerIsLoopback plus a loopback Host plus a JSON content type: the guard for state-changing actions. */
@@ -63,7 +69,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue];
 
 export function registerRoutes(ctx: RouteCtx): void {
   mountRepos(ctx.act, ctx.db, ctx.peerIsLoopback, ctx.repoDir, ctx.ghImpl);
