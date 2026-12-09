@@ -67,12 +67,8 @@ No env var needed -- the engine auto-detects the policy file.
 
 **Verify:**
 ```bash
-# Check policies are loaded
-node -e "
-  const p = require('./src/policies');
-  p.init('.');
-  console.log('Policies loaded:', p.hasPolicies());
-"
+# Print the decision the policy engine makes for an action (pr, deploy, merge, ...)
+loki policy check pr
 ```
 
 ### Audit Logging

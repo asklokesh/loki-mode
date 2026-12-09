@@ -330,6 +330,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("failover", "FOLD", "bash", "Provider failover", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
   cmd("reset", "REMOVED", "bash", "Reset legacy state", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("merge", "HIDE", "bash", "Gated PR merge queue (pr, watch, run); also merges parallel worktrees", "Control Plane merge list and run"),
+  cmd("policy", "HIDE", "bash", "Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions", "Enterprise policy engine (src/policies/check.js)"),
   cmd("heal", "HIDE", "bash", "Legacy healing", "Referenced by docs; no engine10 consumer verified"),
   cmd("migrate", "FOLD", "bash", "Legacy migration", "Superseded by modernize", { migrate: "loki \"modernize <what> to <target>\"" }),
   cmd("dogfood", "REMOVED", "bash", "Dogfood run", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),

@@ -135,7 +135,7 @@ function dataOk(type: string, d: Record<string, unknown>): boolean { // per-type
   if (type === "cost") return typeof d.session_id === "string" && (d.usd === null || nonNegNum(d.usd));
   return true;
 }
-export interface PrOutcome { url: string | null; draft: boolean; existing: boolean | null; notProven?: string[] } // local types (not in types.ts): the PR hook E-11 (stages/pr.ts) plugs into, and the result
+export interface PrOutcome { url: string | null; draft: boolean; existing: boolean | null; notProven?: string[]; policy?: Record<string, unknown> } // local types (not in types.ts): the PR hook E-11 (stages/pr.ts) plugs into, and the result; policy is the PR gate's decision record, appended as policy.decided
 export type PrStep = (p: {
   env: NodeJS.ProcessEnv; // the supervisor's own credentialed env (read-only by contract)
   pushEnv: PushEnv; // origin pin from memory, never from the log
@@ -319,6 +319,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   if (opts.pr && pushable && !refusal && origin && (verdict === "VERIFIED" || verdict === "PARTIAL" || failedPr)) { // FC-NO-PUSH-UNVERIFIED: VERIFIED opens a ready PR, PARTIAL and FAILED a labelled DRAFT PR ("[PARTIAL]" title, Not proven first; a PR beats no PR, 2026-10-31; a FAILED run with a receipt, 2026-11-16); SPEC_CONFLICT, a FAILED run with no receipt, a secret match and cancelled stay local; ALREADY_SATISFIED opens no PR (E-66)
     const pushEnv: PushEnv = { _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
     const out = await opts.pr({ env, pushEnv, runId: opts.runId, repoDir: opts.repoDir, verdict, notProven, recordSpawnEnv: (spawnEnv) => { log.append("capability.recorded", "pr", { stages: [stageCapability("pr", spawnEnv)] }); } });
+    if (out?.policy) log.append("policy.decided", "pr", out.policy); // only when a policy file was evaluated: a default run.started-to-log.sealed stream is unchanged
     notProven.push(...(out?.notProven ?? []));
     if (out?.url) {
       prUrl = out.url;
@@ -669,8 +670,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       ...(buildMode.set || buildMode.mode === "bare" ? { session_mode: buildMode.mode } : {}), // BARE-SESSION D8: key only when LOKI_SESSION is set or the mode is bare (as downgrades), so a default run.started is unchanged
     },
     pr: noPr ? undefined : async ({ pushEnv, verdict, notProven, recordSpawnEnv }) => {
-      const gate = prGate(repoDir); // autonomy ladder: deny = no PR plus a not-proven line; require_approval = draft PR
-      if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny] };
+      const gate = prGate(repoDir, runId), policy = gate.policy ? { policy: gate.policy } : {}; // autonomy ladder: deny = no PR plus a not-proven line; require_approval = draft PR (unless an approval is recorded for this run's decision)
+      if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
       const { loadRunOutputs } = await import("../util/run_outputs.ts"), { runPr } = await import("./stages/pr.ts"); // supervisor-only: the worker never loads pr.ts
       const events = readEvents(eventsPath);
       const sealed: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), not_proven: "note" in gate && gate.note ? [...notProven, gate.note] : notProven }; // notProven (backstop/tamper included): a killed worker never sealed a receipt; explicit Record annotation keeps sealed.path typed instead of narrowing to the {} branch of the ?? union (TS2339, E-67 round 5 REJECT finding 2)
@@ -683,8 +684,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         emit: () => {}, // pr.opened is appended by runSupervisor from the outcome
       } as unknown as PrContext, new AbortController().signal, { onSpawnEnv: recordSpawnEnv });
       const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[] };
-      if (r.status !== "completed") return { url: null, draft: false, existing: null, notProven: [`PR not opened: ${r.reason}`] };
-      return { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven };
+      if (r.status !== "completed") return { url: null, draft: false, existing: null, notProven: [`PR not opened: ${r.reason}`], ...policy };
+      return { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
     },
     comment: noPr ? undefined : async ({ issueRef, reason, prUrl }) => { // E-67: a FAILED, no-diff issue run has no PR; comment instead of vanishing
       const { DEFAULT_PUSH_SH } = await import("./stages/pr.ts"); // supervisor-only, same credentialed script as pr

@@ -391,12 +391,12 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
   const runDir = join(repoDir, ".loki", "runs", it.runId), eventsPath = join(repoDir, eventsRelPath(it.runId));
   const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[] }) => {
-    const gate = prGate(repoDir);
-    if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny] };
+    const gate = prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
+    if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
     const evs = readEvents(eventsPath), sealed: Record<string, unknown> = { ...((evs.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), not_proven: "note" in gate && gate.note ? [...notProven, gate.note] : notProven }, base = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
     const r = await (await import("../engine10/stages/pr.ts")).runPr({ runId: it.runId, repoDir, runDir, branch: br, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model, baseSha: typeof base === "string" ? base : "", outputs: () => ({ ...loadRunOutputs(runDir, evs), seal: { ...sealed, verdict, receipt_path: sealed["path"] } }), capHit: () => evs.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: () => {} } as never, new AbortController().signal);
     const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[] };
-    return r.status !== "completed" ? { url: null, draft: false, existing: null, notProven: [`PR not opened: ${r.reason}`] } : { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven };
+    return r.status !== "completed" ? { url: null, draft: false, existing: null, notProven: [`PR not opened: ${r.reason}`], ...policy } : { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
@@ -462,12 +462,13 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   const origin = readOriginUrl(repoDir);
   if (!origin) { out("resume: no origin remote; nothing to publish\n"); return 2; }
   const { SupervisorLog } = await import("../engine10/supervisor.ts");
-  const gate = prGate(repoDir); // same policy egress as the supervisor pr callback: resume must not bypass autonomy
+  const gate = prGate(repoDir, it.runId); // same policy egress as the supervisor pr callback: resume must not bypass autonomy
   if ("deny" in gate) { out(`resume: ${gate.deny}\n`); return 5; }
   const headProblem = branchHeadProblem(repoDir, it.runId, facts.receipt); // a commit added to the run branch after the seal is not what the receipt vouches for
   if (headProblem) { out(`resume: refused: ${headProblem}\n`); return 5; }
   const log = new SupervisorLog(join(repoDir, eventsRelPath(it.runId)), it.runId);
   log.append("run.resumed", null, { phase: "publish", receipt_reused: true, receipt_sha256: sealedData["receipt_sha256"] ?? null });
+  if (gate.policy) log.append("policy.decided", "pr", gate.policy); // a deny returned above, before the log is reopened, so it is not recorded here
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), "publish phase resumed after an interruption", ...("note" in gate && gate.note ? [gate.note] : [])];
   const runPr = deps.runPr ?? (async (c, s) => (await import("../engine10/stages/pr.ts")).runPr(c as never, s));
   const allEvents = readEvents(log.path), events = allEvents.slice(0, facts.trusted); // outputs() sees only events up to the signed checkpoint; anything after it is unauthenticated
@@ -684,23 +685,33 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
   };
   return (x = {}) => { const r = chain.then(() => once(x), () => once(x)); chain = r.catch(() => null); return r.catch(() => null); };
 }
-export type PolicyGate = { decision: "allow" | "deny" | "approval"; reason: string };
-/** Autonomy/policy gate before an engine10 action (pr). No policy file: allow, byte-identical to before. File present and node or check.js missing: deny (fail-closed, mirrors run.sh check_policy). Exit 0 allow, 2 approval, anything else deny. */
-export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = resolve(import.meta.dir, "../../../src/policies/check.js"), timeoutMs: number = 30000): PolicyGate {
+/** src/policies/engine.js decide(): the record a caller emits as policy.decided (rule and scope null when nothing named the action decided). */
+export type PolicyDecision = { id: string; action: string | null; scope: Record<string, unknown> | null; rule: string | null; result: "allow" | "require_approval" | "deny"; inputs: Record<string, unknown>; revision: string | null; named: boolean; approval?: { by: string; at: string } };
+export type PolicyGate = { decision: "allow" | "deny" | "approval"; reason: string; record?: PolicyDecision };
+/** check.js stdout `record`, kept only when it has the decision shape (an older or broken check.js gives none). */
+function decisionRecord(x: unknown): PolicyDecision | undefined {
+  const r = x as Partial<PolicyDecision> | null;
+  return r && typeof r === "object" && typeof r.id === "string" && /^[0-9a-f]{64}$/.test(r.id) && (r.result === "allow" || r.result === "deny" || r.result === "require_approval") ? r as PolicyDecision : undefined;
+}
+/** Autonomy/policy gate before an engine10 action (pr). No policy file: allow, byte-identical to before. File present and node or check.js missing: deny (fail-closed, mirrors run.sh check_policy). Exit 0 allow, 2 approval, anything else deny.
+ *  `subject` (the run id for pr) binds a recorded approval to this one decision; `record` is the decision record when a policy file was evaluated. */
+export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = resolve(import.meta.dir, "../../../src/policies/check.js"), timeoutMs: number = 30000, subject?: string): PolicyGate {
   if (policyFile(repoDir, env) === null) return { decision: "allow", reason: "no policy file" };
   if (env.LOKI_POLICY_REQUIRE_NODE === "0" && spawnSync("node", ["--version"], { env: { PATH: env.PATH }, encoding: "utf8" }).status !== 0) return { decision: "allow", reason: "policy NOT evaluated: node unavailable, enforcement skipped (LOKI_POLICY_REQUIRE_NODE=0)" };
   if (!existsSync(checkJs)) return { decision: "deny", reason: "policy file present but check.js is missing (fail-closed)" };
   const scoped: NodeJS.ProcessEnv = { PATH: env.PATH, HOME: env.HOME, LOKI_PROJECT_DIR: repoDir, ...(env.LOKI_DATA_DIR ? { LOKI_DATA_DIR: env.LOKI_DATA_DIR } : {}) };
-  const r = spawnSync("node", [checkJs, "pre_deployment", JSON.stringify({ action })], { env: scoped, encoding: "utf8", timeout: timeoutMs });
+  const r = spawnSync("node", [checkJs, "pre_deployment", JSON.stringify(subject ? { action, subject } : { action })], { env: scoped, encoding: "utf8", timeout: timeoutMs });
   if (r.error) return (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? { decision: "deny", reason: `policy check timed out after ${timeoutMs}ms: cannot evaluate policy (fail-closed)` } : { decision: "deny", reason: `policy file present but node is unavailable: cannot evaluate policy (fail-closed)` };
-  let why = ""; try { why = String((JSON.parse(r.stdout || "{}") as { reason?: string }).reason ?? ""); } catch { /* keep empty */ }
-  return r.status === 0 ? { decision: "allow", reason: why } : r.status === 2 ? { decision: "approval", reason: why } : { decision: "deny", reason: why || "policy check failed (fail-closed)" };
+  let why = "", record: PolicyDecision | undefined; try { const j = JSON.parse(r.stdout || "{}") as { reason?: string; record?: unknown }; why = String(j.reason ?? ""); record = decisionRecord(j.record); } catch { /* keep empty */ }
+  const gate: PolicyGate = r.status === 0 ? { decision: "allow", reason: why } : r.status === 2 ? { decision: "approval", reason: why } : { decision: "deny", reason: why || "policy check failed (fail-closed)" };
+  return record ? { ...gate, record } : gate;
 }
-/** One PR-egress decision shared by the supervisor pr callback and resumePublish: deny = no PR plus a not-proven line; approval = draft via ctx.draft (never process.env). */
-export function prGate(repoDir: string): { deny: string } | { draft: boolean; note?: string } {
-  const gate = policyGate(repoDir, "pr");
-  if (gate.decision === "deny") return { deny: `PR not opened: policy denied (${gate.reason})` };
-  return gate.decision === "allow" && gate.reason.startsWith("policy NOT evaluated") ? { draft: false, note: gate.reason } : { draft: gate.decision === "approval" };
+/** One PR-egress decision shared by the supervisor pr callback and resumePublish: deny = no PR plus a not-proven line; approval = draft via ctx.draft (never process.env).
+ *  `policy` is the decision record to emit as policy.decided (absent with no policy file). Evaluating has no side effect, so a resumability probe may call it too. */
+export function prGate(repoDir: string, runId?: string): ({ deny: string } | { draft: boolean; note?: string }) & { policy?: PolicyDecision } {
+  const gate = policyGate(repoDir, "pr", process.env, undefined, undefined, runId), policy = gate.record ? { policy: gate.record } : {};
+  if (gate.decision === "deny") return { deny: `PR not opened: policy denied (${gate.reason})`, ...policy };
+  return gate.decision === "allow" && gate.reason.startsWith("policy NOT evaluated") ? { draft: false, note: gate.reason, ...policy } : { draft: gate.decision === "approval", ...policy };
 }
 /** MASS-2: a stacked slice's PR targets its parent slice's run branch (LOKI_PR_BASE, set by `loki issues run`).
  *  undefined = no stacking (the default branch); null = set but not a safe branch name, so the stage fails closed. */

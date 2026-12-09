@@ -14,14 +14,80 @@
  * File I/O only on init and reload (watched via fs.watchFile).
  *
  * When no policy file exists: all evaluations return ALLOW with zero overhead.
+ *
+ * decide() wraps evaluate() and also returns a decision record (action, scope
+ * matched, rule matched, result, inputs, policy file revision, id) that callers
+ * emit as a policy.decided event. A require_approval decision whose id has a
+ * recorded approval (.loki/policy/approvals.jsonl) is lifted to allow; an
+ * approval never lifts a deny.
  */
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
+const childProcess = require('child_process');
 const { Decision, evaluateRule, scanContent, validatePreExecution,
   validatePreDeployment, validateResource, validateData,
-  validateApprovalGate, validateAutonomy, allowedActions, RULE_EVALUATORS } = require('./types');
+  validateApprovalGate, validateAutonomy, validateRule, allowedActions, RULE_EVALUATORS,
+  NAMED_ONLY_ACTIONS, SCOPE_KEYS } = require('./types');
+
+const RESULT_OF = { ALLOW: 'allow', DENY: 'deny', REQUIRE_APPROVAL: 'require_approval' };
+const RANK = { allow: 0, require_approval: 1, deny: 2 };
+
+/** JSON with object keys sorted at every depth, so equal inputs hash equally. */
+function canonicalJson(v) {
+  if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort().filter(function (k) { return v[k] !== undefined; })
+      .map(function (k) { return JSON.stringify(k) + ':' + canonicalJson(v[k]); }).join(',') + '}';
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+function sha256(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
+
+/** Case-insensitive match of one scope value; `*` in a pattern matches any run of characters. */
+function scopeValueMatches(pattern, value) {
+  const re = new RegExp('^' + String(pattern).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+  return re.test(String(value));
+}
+
+/** owner/repo from a git remote url (https, ssh or scp form), else null. */
+function repoFromRemote(url) {
+  const m = /[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url || '').trim());
+  return m ? m[1] : null;
+}
+
+/** The append-only file for decisions and approvals made outside a run (merge, deploy, approve). */
+function policyLogPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'events.jsonl'); }
+function approvalsPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'approvals.jsonl'); }
+
+/** Valid JSON objects of a JSONL file; unreadable file or line is skipped. */
+function readJsonl(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return []; }
+  const out = [];
+  text.split('\n').forEach(function (line) {
+    if (!line.trim()) return;
+    try { const x = JSON.parse(line); if (x && typeof x === 'object' && !Array.isArray(x)) out.push(x); } catch (_) { /* torn line */ }
+  });
+  return out;
+}
+
+/**
+ * Append one event envelope ({v, seq, ts, run, type, stage, data}, the run log
+ * shape) to the repo policy log in a single write. run is "policy".
+ */
+function appendPolicyEvent(projectDir, type, data) {
+  const file = policyLogPath(projectDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  let seq = 0;
+  readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= seq) seq = e.seq + 1; });
+  const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: 'policy', type: type, stage: null, data: data };
+  fs.appendFileSync(file, JSON.stringify(env) + '\n');
+  return env;
+}
 
 // -------------------------------------------------------------------
 // Minimal YAML parser for policy files
@@ -238,6 +304,8 @@ class PolicyEngine {
     this._loaded = false;
     this._watcher = null;
     this._validationErrors = [];
+    this._revision = null;       // sha256 of the policy file bytes (run.started policy_revision)
+    this._originRepo = undefined; // owner/repo from git, read once and only when a rule names repo
 
     this._init();
   }
@@ -292,7 +360,9 @@ class PolicyEngine {
     if (!this._policyPath) return;
 
     try {
-      const content = fs.readFileSync(this._policyPath, 'utf8');
+      const bytes = fs.readFileSync(this._policyPath);
+      this._revision = sha256(bytes);
+      const content = bytes.toString('utf8');
       let parsed;
 
       if (this._policyPath.endsWith('.json')) {
@@ -378,6 +448,26 @@ class PolicyEngine {
         }
       });
     }
+    if (policies.rules !== undefined) {
+      if (!Array.isArray(policies.rules)) {
+        errors.push('rules must be a list');
+      } else {
+        policies.rules.forEach(function (entry, i) {
+          const result = validateRule(entry);
+          if (!result.valid) errors.push('rules[' + i + ']: ' + result.errors.join(', '));
+        });
+      }
+    }
+    if (policies.scope !== undefined) {
+      if (!policies.scope || typeof policies.scope !== 'object' || Array.isArray(policies.scope)) {
+        errors.push('scope must be an object keyed by: ' + SCOPE_KEYS.join(', '));
+      } else {
+        Object.keys(policies.scope).forEach(function (k) {
+          if (SCOPE_KEYS.indexOf(k) === -1) errors.push('scope.' + k + ': unknown scope key (expected ' + SCOPE_KEYS.join(', ') + ')');
+          else if (typeof policies.scope[k] !== 'string' || policies.scope[k] === '') errors.push('scope.' + k + ' must be a non-empty string');
+        });
+      }
+    }
 
     return errors;
   }
@@ -404,6 +494,22 @@ class PolicyEngine {
    * @returns {{ allowed: boolean, decision: string, reason: string, requiresApproval: boolean, violations: Array }}
    */
   evaluate(enforcementPoint, context) {
+    return this._evaluate(enforcementPoint, context).result;
+  }
+
+  /**
+   * evaluate() plus what decided it: meta.rule (the rule, actions.<a>,
+   * autonomy or pre_deployment entry that decided, null when nothing did),
+   * meta.scope (the matched rule's scope keys), meta.named (the policy names
+   * this action) and meta.inputScope (the scope values the rules were matched
+   * against).
+   */
+  _evaluate(enforcementPoint, context) {
+    const meta = { rule: null, scope: null, named: false, inputScope: {} };
+    return { result: this._evaluateWith(enforcementPoint, context, meta), meta: meta };
+  }
+
+  _evaluateWith(enforcementPoint, context, meta) {
     // No policies loaded: instant ALLOW
     if (!this._policies) {
       return {
@@ -417,9 +523,9 @@ class PolicyEngine {
 
     const policies = this._policies.policies || this._policies;
 
-    // Autonomy ladder: only consulted for a pre_deployment check that names an action.
+    // Autonomy ladder, actions.<a> and scoped rules: only consulted for a pre_deployment check that names an action.
     if (enforcementPoint === 'pre_deployment' && context && context.action) {
-      const gate = this._evaluateAutonomy(policies, context.action);
+      const gate = this._decideAction(policies, context, meta);
       if (gate) return gate;
     }
 
@@ -470,6 +576,8 @@ class PolicyEngine {
     }
 
     const denied = violations.some(function (v) { return v.action === 'deny'; });
+    const decider = violations.filter(function (v) { return v.action === (denied ? 'deny' : 'require_approval'); })[0];
+    if (decider) { meta.rule = decider.name === undefined ? null : String(decider.name); meta.scope = null; }
 
     if (denied) {
       return {
@@ -525,7 +633,7 @@ class PolicyEngine {
    * permitted (or no autonomy is configured). An unknown level fails closed.
    */
   _evaluateAutonomy(policies, action) {
-    const level = policies.autonomy;
+    const level = NAMED_ONLY_ACTIONS.indexOf(action) !== -1 ? undefined : policies.autonomy; // merge/run/spend/incident: the level never decides them
     const override = policies.actions && typeof policies.actions === 'object' ? policies.actions[action] : undefined;
     if (level === undefined && override === undefined) return null;
     const mk = function (decision, reason) {
@@ -547,6 +655,230 @@ class PolicyEngine {
     const key = action === 'push' ? 'pr' : action;
     if (allowed[key] === true) return null;
     return mk(Decision.DENY, 'autonomy ' + level + ' does not permit ' + action);
+  }
+
+  /**
+   * One action against the autonomy ladder, actions.<a> and the scoped rules.
+   * The strictest wins (deny over require_approval over allow); on a tie the
+   * ladder decides, then the most specific rule, then the first in the file.
+   * Returns the blocking result or null (permitted so far), and fills meta.
+   */
+  _decideAction(policies, context, meta) {
+    const action = context.action;
+    const namedOnly = NAMED_ONLY_ACTIONS.indexOf(action) !== -1;
+    const actions = policies.actions && typeof policies.actions === 'object' && !Array.isArray(policies.actions) ? policies.actions : {};
+    const override = actions[action];
+    const rules = Array.isArray(policies.rules) ? policies.rules : [];
+    meta.named = override !== undefined || rules.some(function (r) { return r && r.action === action; })
+      || (!namedOnly && policies.autonomy !== undefined);
+    meta.inputScope = this._resolveScope(policies, context, rules);
+
+    const gate = this._evaluateAutonomy(policies, action);
+    const ruled = this._evaluateRules(rules, context, meta.inputScope);
+    const rank = function (r) { return r ? RANK[RESULT_OF[r.decision]] : -1; };
+    if (gate && rank(gate) >= rank(ruled.block)) {
+      const badLevel = !namedOnly && policies.autonomy !== undefined && !allowedActions(policies.autonomy);
+      meta.rule = !badLevel && override !== undefined ? 'actions.' + action : 'autonomy';
+      meta.scope = null;
+      return gate;
+    }
+    if (ruled.block) { meta.rule = ruled.rule; meta.scope = ruled.scope; return ruled.block; }
+    if (ruled.allowRule) { meta.rule = ruled.rule; meta.scope = ruled.scope; }
+    else if (override === 'allow') meta.rule = 'actions.' + action;
+    else if (!namedOnly && policies.autonomy !== undefined) meta.rule = 'autonomy';
+    return null;
+  }
+
+  /** The strictest matching rule for context.action: { block, rule, scope, allowRule }. */
+  _evaluateRules(rules, context, scope) {
+    let best = null;
+    rules.forEach(function (r, i) {
+      if (!r || typeof r !== 'object' || r.action !== context.action) return;
+      let spec = 0;
+      for (let k = 0; k < SCOPE_KEYS.length; k++) {
+        const key = SCOPE_KEYS[k];
+        if (r[key] === undefined) continue;
+        const pats = Array.isArray(r[key]) ? r[key] : [r[key]];
+        if (scope[key] === undefined || !pats.some(function (p) { return scopeValueMatches(p, scope[key]); })) return;
+        spec++;
+      }
+      if (r.max_usd !== undefined || r.max_tokens !== undefined) {
+        const over = (typeof r.max_usd === 'number' && typeof context.usd === 'number' && context.usd > r.max_usd)
+          || (typeof r.max_tokens === 'number' && typeof context.tokens === 'number' && context.tokens > r.max_tokens);
+        if (!over) return;
+      }
+      const known = r.result === 'allow' || r.result === 'deny' || r.result === 'require_approval';
+      const res = known ? r.result : 'deny';
+      if (!best || RANK[res] > RANK[best.res] || (RANK[res] === RANK[best.res] && spec > best.spec)) {
+        best = { r: r, res: res, spec: spec, known: known, name: typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']' };
+      }
+    });
+    if (!best) return { block: null, rule: null, scope: null, allowRule: null };
+    const matched = {};
+    SCOPE_KEYS.forEach(function (k) { if (best.r[k] !== undefined) matched[k] = best.r[k]; });
+    const scopeOut = Object.keys(matched).length ? matched : null;
+    if (best.res === 'allow') return { block: null, rule: best.name, scope: scopeOut, allowRule: best.r };
+    const reason = !best.known ? 'rule ' + best.name + ' has an unknown result (fail-closed)'
+      : best.res === 'deny' ? 'rule ' + best.name + ' denies ' + context.action
+        : 'rule ' + best.name + ' requires approval for ' + context.action;
+    const decision = best.res === 'deny' ? Decision.DENY : Decision.REQUIRE_APPROVAL;
+    return {
+      block: {
+        allowed: false,
+        decision: decision,
+        reason: reason,
+        requiresApproval: decision === Decision.REQUIRE_APPROVAL,
+        violations: [{ name: best.name, action: best.res, reason: reason }],
+      },
+      rule: best.name,
+      scope: scopeOut,
+      allowRule: null,
+    };
+  }
+
+  /**
+   * Scope values the rules are matched against: the caller's context.scope
+   * first, then the policy file's own `scope` block; repo falls back to the
+   * git origin (read only when a rule for this action names repo).
+   */
+  _resolveScope(policies, context, rules) {
+    const fileScope = policies.scope && typeof policies.scope === 'object' && !Array.isArray(policies.scope) ? policies.scope : {};
+    const ctxScope = context.scope && typeof context.scope === 'object' && !Array.isArray(context.scope) ? context.scope : {};
+    const s = {};
+    SCOPE_KEYS.forEach(function (k) {
+      const v = ctxScope[k] !== undefined ? ctxScope[k] : fileScope[k];
+      if (typeof v === 'string' && v) s[k] = v;
+    });
+    if (s.repo === undefined && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
+      const o = this._gitOriginRepo();
+      if (o) s.repo = o;
+    }
+    return s;
+  }
+
+  _gitOriginRepo() {
+    if (this._originRepo !== undefined) return this._originRepo;
+    this._originRepo = null;
+    try {
+      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 5000 });
+      if (r.status === 0) this._originRepo = repoFromRemote(r.stdout);
+    } catch (_) { /* no git: repo stays unknown, so no repo-scoped rule matches */ }
+    return this._originRepo;
+  }
+
+  // -----------------------------------------------------------------
+  // Public: decide (evaluate plus a decision record) and approvals
+  // -----------------------------------------------------------------
+
+  /**
+   * evaluate() plus the decision record callers emit as policy.decided:
+   *   { id, action, scope, rule, result, inputs, revision, named, approval? }
+   * record is null when no policy file is loaded (nothing to record).
+   * A require_approval decision with a recorded approval for its id (same
+   * policy revision, a non-empty context.subject) becomes allow; the result
+   * then reads "approved by ...". An approval never lifts a deny.
+   */
+  decide(enforcementPoint, context) {
+    const ctx = context && typeof context === 'object' && !Array.isArray(context) ? context : {};
+    const ev = this._evaluate(enforcementPoint, ctx);
+    if (!this._policies) return { result: ev.result, record: null };
+    const inputs = {};
+    Object.keys(ctx).forEach(function (k) { if (k !== 'scope' && k !== 'content') inputs[k] = ctx[k]; });
+    if (typeof ctx.content === 'string') inputs.content_sha256 = sha256(ctx.content); // scanned content is never recorded, only its hash
+    inputs.point = enforcementPoint;
+    inputs.scope = ev.meta.inputScope;
+    const action = typeof ctx.action === 'string' ? ctx.action : null;
+    const id = sha256(canonicalJson([action, ev.meta.rule, inputs, this._revision]));
+    const record = {
+      id: id,
+      action: action,
+      scope: ev.meta.scope,
+      rule: ev.meta.rule,
+      result: RESULT_OF[ev.result.decision] || 'deny',
+      inputs: inputs,
+      revision: this._revision,
+      named: ev.meta.named,
+    };
+    let result = ev.result;
+    if (record.result === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
+      const a = this.findApproval(id);
+      if (a) {
+        record.result = 'allow';
+        record.approval = { by: a.by, at: a.at };
+        result = {
+          allowed: true,
+          decision: Decision.ALLOW,
+          reason: 'approved by ' + a.by + ' at ' + a.at + ' (decision ' + id.slice(0, 12) + ')',
+          requiresApproval: false,
+          violations: [],
+        };
+      }
+    }
+    return { result: result, record: record };
+  }
+
+  /** The approval recorded for a decision id under the current policy revision, or null. */
+  findApproval(decisionId) {
+    const rev = this._revision;
+    const hits = readJsonl(approvalsPath(this._projectDir)).filter(function (a) {
+      return a.decision_id === decisionId && a.revision === rev && typeof a.by === 'string' && typeof a.at === 'string';
+    });
+    return hits.length ? hits[0] : null;
+  }
+
+  /**
+   * Record that `by` approves one require_approval decision. The decision must
+   * have been recorded (policy.decided in .loki/policy/events.jsonl or in a run
+   * log under .loki/runs) under the current policy revision. Appends the
+   * approval to .loki/policy/approvals.jsonl and an approval.recorded event to
+   * .loki/policy/events.jsonl. Returns { ok, approval, existing } or { ok: false, error }.
+   */
+  approve(decisionId, by, note) {
+    if (!/^[0-9a-f]{64}$/.test(String(decisionId || ''))) return { ok: false, error: 'decision id must be 64 lowercase hex characters' };
+    const who = String(by || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
+    if (!who) return { ok: false, error: 'who approves is unknown: pass --by <name> or set LOKI_ACTOR' };
+    if (!this._policies) return { ok: false, error: 'no policy file is loaded, so there is nothing to approve' };
+    const dir = this._projectDir;
+    const files = [policyLogPath(dir)];
+    const runsDir = path.join(dir, '.loki', 'runs');
+    try { fs.readdirSync(runsDir).sort().forEach(function (r) { files.push(path.join(runsDir, r, 'events.jsonl')); }); } catch (_) { /* no runs */ }
+    let found = null;
+    files.forEach(function (f) {
+      readJsonl(f).forEach(function (e) {
+        if (e.type === 'policy.decided' && e.data && e.data.id === decisionId) found = e.data;
+      });
+    });
+    if (!found) return { ok: false, error: 'no recorded policy decision has id ' + decisionId };
+    if (found.result !== 'require_approval') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' is ' + found.result + '; only a require_approval decision can be approved' };
+    if (found.revision !== this._revision) return { ok: false, error: 'the policies file changed since decision ' + decisionId.slice(0, 12) + ' was made; run the command again for a new decision' };
+    const prior = this.findApproval(decisionId);
+    if (prior) return { ok: true, approval: prior, existing: true };
+    const approval = {
+      v: 1,
+      decision_id: decisionId,
+      action: typeof found.action === 'string' ? found.action : null,
+      revision: this._revision,
+      by: who,
+      at: new Date().toISOString(),
+      note: typeof note === 'string' && note ? note.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 500) : null,
+    };
+    fs.mkdirSync(path.dirname(approvalsPath(dir)), { recursive: true });
+    fs.appendFileSync(approvalsPath(dir), JSON.stringify(approval) + '\n');
+    appendPolicyEvent(dir, 'approval.recorded', {
+      decision_id: approval.decision_id, action: approval.action, by: approval.by, at: approval.at, note: approval.note, revision: approval.revision,
+    });
+    return { ok: true, approval: approval, existing: false };
+  }
+
+  /** Append a policy.decided event for a record to the repo policy log (decisions made outside a run). */
+  recordDecision(record) {
+    if (!record) return null;
+    return appendPolicyEvent(this._projectDir, 'policy.decided', record);
+  }
+
+  /** sha256 of the loaded policy file bytes, or null when none is loaded. */
+  getRevision() {
+    return this._revision;
   }
 
   _evaluatePreDeployment(entries, context, violations) {
@@ -617,24 +949,6 @@ class PolicyEngine {
   // -----------------------------------------------------------------
 
   /**
-   * Get the list of approval gate definitions from the loaded policies.
-   */
-  getApprovalGates() {
-    if (!this._policies) return [];
-    const policies = this._policies.policies || this._policies;
-    return policies.approval_gates || [];
-  }
-
-  /**
-   * Get resource policies (for cost control integration).
-   */
-  getResourcePolicies() {
-    if (!this._policies) return [];
-    const policies = this._policies.policies || this._policies;
-    return policies.resource || [];
-  }
-
-  /**
    * Whether any policies are loaded.
    */
   hasPolicies() {
@@ -690,4 +1004,4 @@ class PolicyEngine {
 // Exports
 // -------------------------------------------------------------------
 
-module.exports = { PolicyEngine, parseSimpleYaml, allowedActions };
+module.exports = { PolicyEngine, parseSimpleYaml, allowedActions, canonicalJson, repoFromRemote, policyLogPath, approvalsPath };

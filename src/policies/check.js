@@ -1,7 +1,43 @@
 #!/usr/bin/env node
 'use strict';
 
+// Policy gate entry point, called by the engine10 PR gate (loki-ts
+// util/run_outputs.ts policyGate), `loki deploy --execute`, `loki merge` and
+// `loki policy`.
+//
+//   node check.js <enforcement_point> [context_json]
+//     stdout: {allowed, decision, reason, requiresApproval, violations} and, when
+//     a policy file is loaded, a `record` key (the decision record: id, action,
+//     scope, rule, result, inputs, revision, named, approval?). Exit 0 allow,
+//     2 require approval, 1 deny. No policy file: the output has no record key.
+//     LOKI_POLICY_RECORD=1 also appends a policy.decided event to
+//     .loki/policy/events.jsonl when the policy names the action.
+//
+//   node check.js --approve <decision-id> [--by <name>] [--note <text>]
+//     records an approval for one require_approval decision (who defaults to
+//     LOKI_ACTOR). stdout: the approval as JSON. Exit 0 recorded (or already
+//     recorded), 1 refused, 2 usage.
+
 var PolicyEngine = require('./engine').PolicyEngine;
+
+var projectDir = process.env.LOKI_PROJECT_DIR || process.cwd();
+
+if (process.argv[2] === '--approve') {
+    var args = process.argv.slice(3), id = args[0], by = process.env.LOKI_ACTOR || '', note = '';
+    for (var i = 1; i < args.length; i++) {
+        if (args[i] === '--by' && i + 1 < args.length) { by = args[++i]; }
+        else if (args[i] === '--note' && i + 1 < args.length) { note = args[++i]; }
+        else { process.stderr.write('Usage: node check.js --approve <decision-id> [--by <name>] [--note <text>]\n'); process.exit(2); }
+    }
+    if (!id) { process.stderr.write('Usage: node check.js --approve <decision-id> [--by <name>] [--note <text>]\n'); process.exit(2); }
+    var ae;
+    try { ae = new PolicyEngine(projectDir); } catch (e) { process.stderr.write('Policy engine failed to initialize: ' + e.message + '\n'); process.exit(1); }
+    if (ae.hasLoadErrors()) { process.stderr.write('Policy file present but could not be loaded: ' + ae.getValidationErrors().join('; ') + '\n'); process.exit(1); }
+    var res = ae.approve(id, by, note);
+    if (!res.ok) { process.stderr.write(res.error + '\n'); process.exit(1); }
+    process.stdout.write(JSON.stringify(Object.assign({ existing: res.existing }, res.approval)) + '\n');
+    process.exit(0);
+}
 
 var enforcementPoint = process.argv[2];
 if (!enforcementPoint) {
@@ -19,7 +55,6 @@ if (process.argv[3]) {
     }
 }
 
-var projectDir = process.env.LOKI_PROJECT_DIR || process.cwd();
 var engine;
 try {
     engine = new PolicyEngine(projectDir);
@@ -58,7 +93,14 @@ if (engine.hasLoadErrors()) {
     process.exit(1);
 }
 
-var result = engine.evaluate(enforcementPoint, context);
+var decided = engine.decide(enforcementPoint, context);
+var result = decided.result;
+if (decided.record) {
+    if (process.env.LOKI_POLICY_RECORD === '1' && decided.record.named) {
+        try { engine.recordDecision(decided.record); } catch (e) { process.stderr.write('policy decision not recorded: ' + e.message + '\n'); }
+    }
+    result = Object.assign({}, result, { record: decided.record });
+}
 process.stdout.write(JSON.stringify(result));
 
 if (!result.allowed) {

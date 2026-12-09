@@ -37,7 +37,30 @@ OpenTelemetry instrumentation with zero-dependency OTLP/HTTP+JSON export. Provid
 
 ### Policy Engine
 
-Governance-as-code through declarative YAML or JSON policy files, evaluated by `src/policies/engine.js` with three decision types (ALLOW, DENY, REQUIRE_APPROVAL). The runner calls it at one point today, `pre_execution`, before each iteration (`check_policy` in `autonomy/run.sh`); REQUIRE_APPROVAL is logged but not yet blocking.
+Governance-as-code through a declarative YAML or JSON policy file, evaluated by `src/policies/engine.js` (entry `src/policies/check.js`) with three results: allow, require_approval, deny. It is consulted before a `loki start` run opens its pull request (deny: no PR; require_approval: a draft PR), by `loki deploy --execute`, and by `loki merge pr`, `run` and `watch` (only when the policy names `merge`). The legacy route also calls it before each iteration (`check_policy` in `autonomy/run.sh`).
+
+Every decision has a record: action, scope matched, rule matched, result, inputs, the policy file revision (sha256) and an id. A run's PR decision is a `policy.decided` event in its `events.jsonl`; merge and deploy decisions, and approvals, go to `.loki/policy/events.jsonl`. A require_approval decision can be approved with `loki policy approve <decision-id>`; the gate honours it the next time it makes the same decision (same subject, same policy revision). An approval never lifts a deny.
+
+`autonomy` (propose, execute, operate) decides pr, push and deploy. `actions.<action>` overrides one action. `rules` add scoped decisions by organisation, team, repository and risk tier for pr, push, deploy, merge, run, spend and incident; the strictest matching decision wins. merge, run, spend and incident are decided only by a policy that names them. Example (`.loki/policies.yaml`):
+
+```yaml
+autonomy: execute
+scope:
+  org: acme
+  team: payments
+  risk_tier: high
+rules:
+  - name: high-risk-merge-needs-approval
+    action: merge
+    risk_tier: high
+    result: require_approval
+  - name: no-merge-into-legacy
+    action: merge
+    repo: acme/legacy-*
+    result: deny
+```
+
+`loki policy check merge` prints the decision for this repository. With no policy file nothing changes; a policy file that cannot be loaded denies pr and deploy (fail-closed) and leaves merge as it is without policy.
 
 **Activate:** Create `.loki/policies.yaml` in your project directory.
 

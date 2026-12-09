@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Policy engine (src/policies/engine.js, entry check.js) and the gates that ask it.
+# New file: no tests/min suite owned src/policies before lane A2 (enterprise program 2026-12-08).
+# Hermetic: throwaway HOME and repos, a stub gh on PATH, no model calls, no network. Asserts:
+#   1. check.js legacy output (allowed, decision, reason, requiresApproval, violations) and exit code for
+#      13 policy files x 6 contexts x 2 points equal the pinned table (fixtures/policy/check-golden.txt). The
+#      table equals the output before lane A2 except 6 rows: {"action":"merge"} under a file that sets only an
+#      autonomy level now allows (a level never decides merge) where it denied; no caller sent merge before A2.
+#   2. no policy file: check.js stdout is byte-identical to before (no record key).
+#   3. a loaded file adds a decision record: 64-hex id, action, rule, result, inputs, revision = sha256 of the file.
+#   4. scoped rules: risk tier, repo glob from the git origin, strictest wins, a miss allows, unknown result denies,
+#      an autonomy level alone leaves merge unnamed; spend thresholds; the YAML worked example parses.
+#   5. approvals: recorded only for a recorded require_approval decision under the same revision; lift that
+#      decision for the same subject only; never for another subject, an edited file, or a deny.
+#   6. loki merge pr (autonomy/loki) with a stub gh: no file and a file that does not name merge print
+#      exactly what they print at 67eaf6a71 and merge; actions.merge deny refuses with gate: policy and does
+#      not merge; require_approval refuses, `loki policy approve` records, the same head then merges, a new head
+#      is refused again; a broken file merges with one note.
+#   7. _deploy_policy_refusal (with check.js) prints the same refusal as 67eaf6a71 for 13 file shapes, records
+#      a named decision, and a matching scoped allow rule permits deploy.
+#   8. the engine10 PR gate (run_outputs.ts policyGate/prGate): no file is unchanged and carries no record;
+#      require_approval is a draft with a record; a recorded approval for this run id is a ready PR.
+#   9. src/policies/index.js, approval.js and cost.js are gone and nothing requires them.
+# Planted defects (each reverted, each turns a leg red):
+#   P1. types.js NAMED_ONLY_ACTIONS: drop 'merge' (the level decides merge again): golden rows and leg 4 fail.
+#   P2. engine.js decide(): honour an approval without comparing revision: the edited-file leg fails.
+#   P3. engine.js decide(): honour an approval for a deny too: the approve-a-deny leg fails.
+#   P4. autonomy/loki _merge_policy_refusal: drop the named check: the "does not name merge" leg prints a decision.
+#   P5. check.js: always add the record key: the no-file byte-identical leg fails.
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+need node; need git; need bun
+
+echo "TEST: policy engine"
+CHECK="$ROOT/src/policies/check.js"
+BASE_SHA=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a
+sha_file() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1"; }
+field() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{let v=JSON.parse(s);for(const k of process.argv[1].split("."))v=v==null?undefined:v[k];process.stdout.write(v===undefined?"<absent>":v===null?"<null>":typeof v==="object"?JSON.stringify(v):String(v))}catch(e){process.stdout.write("<unparseable>")}})' "$2"; }
+chk() { # chk <dir> <point> <ctx> [env...] -> OUT, RC
+    local dir="$1" pt="$2" ctx="$3"; shift 3
+    OUT="$(cd "$dir" && env "$@" LOKI_PROJECT_DIR="$dir" node "$CHECK" "$pt" "$ctx" 2>/dev/null)"; RC=$?
+}
+mkfx() { local d="$T/fx/$1"; mkdir -p "$d/.loki"; [ "$2" = none ] || printf '%s' "$3" > "$d/.loki/$2"; printf '%s' "$d"; }
+
+# ---- 1. golden table ----
+G="$T/golden.txt"; : > "$G"
+mkfx none none '' >/dev/null
+mkfx propose policies.json '{"autonomy":"propose"}' >/dev/null
+mkfx execute policies.json '{"autonomy":"execute"}' >/dev/null
+mkfx operate policies.json '{"autonomy":"operate"}' >/dev/null
+mkfx prdeny policies.json '{"autonomy":"operate","actions":{"pr":"deny"}}' >/dev/null
+mkfx prappr policies.json '{"actions":{"pr":"require_approval"}}' >/dev/null
+mkfx depallow policies.json '{"actions":{"deploy":"allow"}}' >/dev/null
+mkfx badval policies.json '{"actions":{"pr":"maybe"}}' >/dev/null
+mkfx badlevel policies.json '{"autonomy":"yolo"}' >/dev/null
+mkfx broken policies.json '{"autonomy": ' >/dev/null
+mkfx yaml policies.yaml 'autonomy: execute
+actions:
+  deploy: require_approval
+' >/dev/null
+mkfx preexec policies.json '{"pre_execution":[{"name":"agents","rule":"active_agents <= 2","action":"deny"}]}' >/dev/null
+mkfx mergename policies.json '{"autonomy":"execute","actions":{"merge":"deny"}}' >/dev/null
+for name in none propose execute operate prdeny prappr depallow badval badlevel broken yaml preexec mergename; do
+    for ctx in '{"action":"pr"}' '{"action":"deploy"}' '{"action":"push"}' '{"action":"merge"}' '{}' '{"active_agents":3}'; do
+        for pt in pre_deployment pre_execution; do
+            chk "$T/fx/$name" "$pt" "$ctx"
+            o="$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);const k={};for(const x of ["allowed","decision","reason","requiresApproval","violations"])k[x]=j[x];process.stdout.write(JSON.stringify(k))}catch(e){process.stdout.write("UNPARSEABLE:"+s)}})')"
+            printf '%s|%s|%s|%s|%s\n' "$name" "$pt" "$ctx" "$RC" "$o" >> "$G"
+        done
+    done
+done
+if diff "$ROOT/tests/min/fixtures/policy/check-golden.txt" "$G" > "$T/golden.diff"; then
+    ok "check.js legacy output and exit code equal the pinned table ($(grep -c . "$G") rows)"
+else
+    bad "check.js output differs from the pinned table: $(head -4 "$T/golden.diff" | tr '\n' ' ')"
+fi
+
+# ---- 2. no policy file: byte-identical ----
+chk "$T/fx/none" pre_deployment '{"action":"pr","subject":"r1"}'
+[ "$OUT" = '{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}' ] && [ "$RC" = 0 ] \
+    && ok "no policy file: stdout byte-identical to before, no record key, exit 0" || bad "no policy file output: rc $RC $OUT"
+[ ! -e "$T/fx/none/.loki/policy" ] && ok "no policy file: nothing written under .loki/policy" || bad "no policy file: .loki/policy was created"
+
+# ---- 3. record shape ----
+chk "$T/fx/execute" pre_deployment '{"action":"pr","subject":"run-1"}'
+R="$(field "$OUT" record.id)|$(field "$OUT" record.action)|$(field "$OUT" record.rule)|$(field "$OUT" record.result)|$(field "$OUT" record.named)|$(field "$OUT" record.inputs.point)|$(field "$OUT" record.inputs.subject)"
+case "$R" in [0-9a-f]*'|pr|autonomy|allow|true|pre_deployment|run-1') [ "${#R}" -gt 64 ] && ok "record: id, action pr, rule autonomy, result allow, named, inputs ($R)" || bad "record shape: $R" ;; *) bad "record shape: $R" ;; esac
+[ "$(field "$OUT" record.revision)" = "$(sha_file "$T/fx/execute/.loki/policies.json")" ] && ok "record revision is the sha256 of the policy file (run.started policy_revision)" || bad "record revision $(field "$OUT" record.revision)"
+ID1="$(field "$OUT" record.id)"; chk "$T/fx/execute" pre_deployment '{"subject":"run-1","action":"pr"}'
+[ "$(field "$OUT" record.id)" = "$ID1" ] && ok "record id is the same for the same inputs in any key order" || bad "record id changed with key order"
+chk "$T/fx/execute" pre_deployment '{"action":"pr","subject":"run-2"}'
+[ "$(field "$OUT" record.id)" != "$ID1" ] && ok "record id differs for another subject" || bad "record id ignores the subject"
+
+# ---- 4. scoped rules ----
+SC="$(mkfx scoped policies.yaml 'autonomy: execute
+scope:
+  org: acme
+  team: payments
+  risk_tier: high
+rules:
+  - name: high-risk-merge-needs-approval
+    action: merge
+    risk_tier: high
+    result: require_approval
+  - name: no-merge-into-legacy
+    action: merge
+    repo: acme/legacy-*
+    result: deny
+  - name: big-spend
+    action: spend
+    max_usd: 50
+    result: require_approval
+')"
+git -C "$SC" init -q && git -C "$SC" remote add origin https://github.com/acme/pay.git
+chk "$SC" pre_deployment '{"action":"merge","subject":"h1"}'
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.rule)" = high-risk-merge-needs-approval ] && [ "$(field "$OUT" record.scope)" = '{"risk_tier":"high"}' ] && [ "$(field "$OUT" record.inputs.scope)" = '{"org":"acme","team":"payments","risk_tier":"high","repo":"acme/pay"}' ] \
+    && ok "YAML worked example: risk_tier high requires approval for merge (exit 2, scope matched, inputs carry the resolved scope and the origin repo)" || bad "scoped approval: rc $RC rule $(field "$OUT" record.rule) scope $(field "$OUT" record.scope) inputs $(field "$OUT" record.inputs.scope)"
+git -C "$SC" remote set-url origin git@github.com:acme/legacy-billing.git
+chk "$SC" pre_deployment '{"action":"merge","subject":"h1"}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = no-merge-into-legacy ] && [ "$(field "$OUT" record.result)" = deny ] \
+    && ok "strictest wins: the repo-glob deny beats the risk-tier approval (scp-form origin)" || bad "strictest: rc $RC rule $(field "$OUT" record.rule)"
+chk "$SC" pre_deployment '{"action":"merge","subject":"h1","scope":{"risk_tier":"low"}}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.inputs.scope.risk_tier)" = low ] && ok "context scope overrides the file scope (risk_tier low, still the legacy repo deny)" || bad "context scope: rc $RC $(field "$OUT" record.inputs.scope)"
+git -C "$SC" remote set-url origin https://github.com/acme/pay
+chk "$SC" pre_deployment '{"action":"merge","subject":"h1","scope":{"risk_tier":"low"}}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = '<null>' ] && [ "$(field "$OUT" record.named)" = true ] \
+    && ok "no rule matches: allow, rule null, still named (the policy names merge)" || bad "scope miss: rc $RC rule $(field "$OUT" record.rule) named $(field "$OUT" record.named)"
+chk "$T/fx/execute" pre_deployment '{"action":"merge"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.named)" = false ] && [ "$(field "$OUT" record.rule)" = '<null>' ] \
+    && ok "an autonomy level alone does not name merge (allow, named false)" || bad "level-only merge: rc $RC named $(field "$OUT" record.named)"
+for a in run spend incident; do
+    chk "$T/fx/propose" pre_deployment "{\"action\":\"$a\"}"
+    [ "$RC" = 0 ] && [ "$(field "$OUT" record.named)" = false ] || { bad "level-only $a: rc $RC"; continue; }
+    ok "an autonomy level alone does not decide $a"
+done
+chk "$SC" pre_deployment '{"action":"spend","usd":49}'
+r1="$RC"; chk "$SC" pre_deployment '{"action":"spend","usd":51}'
+[ "$r1" = 0 ] && [ "$RC" = 2 ] && ok "spend rule applies only above max_usd (49 allow, 51 approval)" || bad "spend threshold: $r1 $RC"
+UK="$(mkfx unknownres policies.json '{"rules":[{"name":"typo","action":"incident","result":"alow"}]}')"
+chk "$UK" pre_deployment '{"action":"incident"}'
+[ "$RC" = 1 ] && has "a rule with an unknown result denies (fail-closed)" "$OUT" "rule typo has an unknown result (fail-closed)" || bad "unknown result: rc $RC $OUT"
+MA="$(mkfx mergeallow policies.json '{"actions":{"merge":"allow"},"rules":[{"name":"r","action":"merge","result":"require_approval"}]}')"
+chk "$MA" pre_deployment '{"action":"merge"}'
+[ "$RC" = 2 ] && ok "an actions.merge allow does not loosen a matching rule (strictest wins)" || bad "allow plus rule: rc $RC"
+
+# ---- 5. approvals ----
+AP="$(mkfx approve policies.json '{"actions":{"merge":"require_approval","pr":"deny"}}')"
+chk "$AP" pre_deployment '{"action":"merge","subject":"head-a"}' LOKI_POLICY_RECORD=1
+AID="$(field "$OUT" record.id)"
+[ "$RC" = 2 ] && grep -q "\"type\":\"policy.decided\".*\"id\":\"$AID\"" "$AP/.loki/policy/events.jsonl" 2>/dev/null \
+    && ok "LOKI_POLICY_RECORD=1: a named decision is appended to .loki/policy/events.jsonl as policy.decided" || bad "decision not recorded (rc $RC)"
+node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);const e=l[l.length-1];const ok=e.v===1&&e.seq===0&&e.run==="policy"&&e.stage===null&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z$/.test(e.ts)&&["id","action","scope","rule","result","inputs","revision"].every(k=>k in e.data);process.exit(ok?0:1)' "$AP/.loki/policy/events.jsonl" \
+    && ok "the policy log line is a run-log envelope (v, seq, ts, run, type, stage, data) with the A1 data keys" || bad "policy log envelope shape"
+o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$(printf '%064d' 0)" --by alice 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "approve: an id with no recorded decision is refused" "$o" "no recorded policy decision has id" || bad "approve unknown id: rc $rc $o"
+o="$(cd "$AP" && env -u LOKI_ACTOR LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "approve: who approves must be known" "$o" "who approves is unknown" || bad "approve without who: rc $rc $o"
+o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by alice --note "release window" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(field "$o" by)" = alice ] && [ "$(field "$o" decision_id)" = "$AID" ] && [ "$(grep -c . "$AP/.loki/policy/approvals.jsonl")" = 1 ] \
+    && grep -q '"type":"approval.recorded".*"by":"alice"' "$AP/.loki/policy/events.jsonl" \
+    && ok "approve: recorded in approvals.jsonl and emitted as approval.recorded" || bad "approve: rc $rc $o"
+o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by bob 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(field "$o" existing)" = true ] && [ "$(field "$o" by)" = alice ] && [ "$(grep -c . "$AP/.loki/policy/approvals.jsonl")" = 1 ] \
+    && ok "approve again: idempotent, the first approval stands" || bad "re-approve: rc $rc $o"
+chk "$AP" pre_deployment '{"action":"merge","subject":"head-a"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = alice ] && [ "$(field "$OUT" record.result)" = allow ] && [ "$(field "$OUT" record.id)" = "$AID" ] \
+    && has "the same decision is lifted by its approval (exit 0, record keeps its id)" "$OUT" "approved by alice" || bad "approval not honoured: rc $RC $OUT"
+chk "$AP" pre_deployment '{"action":"merge","subject":"head-b"}'
+[ "$RC" = 2 ] && ok "an approval does not cover another subject (new head)" || bad "approval leaked to another subject: rc $RC"
+chk "$AP" pre_deployment '{"action":"merge"}'
+[ "$RC" = 2 ] && ok "an approval is never honoured without a subject" || bad "approval honoured without subject: rc $RC"
+chk "$AP" pre_deployment '{"action":"pr","subject":"r"}' LOKI_POLICY_RECORD=1
+DID="$(field "$OUT" record.id)"
+o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$DID" --by alice 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "approve: a deny decision cannot be approved" "$o" "only a require_approval decision can be approved" || bad "approve deny: rc $rc $o"
+printf '%s' '{"actions":{"merge":"require_approval","pr":"deny"},"rules":[]}' > "$AP/.loki/policies.json"
+chk "$AP" pre_deployment '{"action":"merge","subject":"head-a"}'
+[ "$RC" = 2 ] && ok "an edited policy file (new revision) voids the approval" || bad "approval survived a policy edit: rc $RC"
+o="$(cd "$AP" && LOKI_PROJECT_DIR="$AP" node "$CHECK" --approve "$AID" --by alice 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "approve: a decision made under an older revision is refused" "$o" "the policies file changed since decision" || bad "stale approve: rc $rc $o"
+
+# ---- 6. loki merge through bin/loki ----
+GHB="$T/ghbin"; mkdir -p "$GHB"
+cat > "$GHB/gh" <<'EOF'
+#!/usr/bin/env bash
+# stub gh for the merge gate: a non-draft PR at $GH_HEAD, green checks, merges recorded in $GH_LOG
+case "$1 $2" in
+    "pr view") case "$*" in *isDraft*) echo false ;; *headRefOid*) echo "$GH_HEAD" ;; *) exit 1 ;; esac ;;
+    "pr checks") exit 0 ;;
+    "pr merge") echo "merge $*" >> "$GH_LOG"; exit 0 ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$GHB/gh"
+OLD="$T/old"; mkdir -p "$OLD" # autonomy/ and src/policies/ as they were before lane A2, to compare outputs
+git -C "$ROOT" archive "$BASE_SHA" autonomy providers src/policies 2>/dev/null | tar -x -C "$OLD" 2>/dev/null
+HEADA=1111111111111111111111111111111111111111; HEADB=2222222222222222222222222222222222222222
+merge_run() { # merge_run <repo> <head> <tree> -> MOUT (stdout+stderr), MRC; merges counted in $1/gh.log
+    MOUT="$(cd "$1" && PATH="$GHB:$PATH" GH_HEAD="$2" GH_LOG="$1/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$3" bash "$3/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+}
+mrepo() { local d="$T/merge/$1"; mkdir -p "$d/.loki"; git -C "$d" init -q; [ -z "${2:-}" ] || printf '%s' "$2" > "$d/.loki/policies.json"; printf '%s' "$d"; }
+merges() { grep -c '^merge' "$1/gh.log" 2>/dev/null || echo 0; }
+if [ -s "$OLD/autonomy/loki" ]; then
+    for shape in none level; do
+        pol=""; [ "$shape" = level ] && pol='{"autonomy":"execute","actions":{"pr":"allow"}}'
+        M="$(mrepo "new-$shape" "$pol")"; MO="$(mrepo "old-$shape" "$pol")"
+        merge_run "$M" "$HEADA" "$ROOT"; NOUT="$MOUT"; NRC="$MRC"
+        merge_run "$MO" "$HEADA" "$OLD"
+        [ "$NOUT" = "$MOUT" ] && [ "$NRC" = "$MRC" ] && [ "$NRC" = 0 ] && [ "$(merges "$M")" = 1 ] && [ ! -e "$M/.loki/policy" ] \
+            && ok "loki merge pr, policy file $shape (does not name merge): output and exit identical to $BASE_SHA ('$NOUT'), merged, nothing recorded" \
+            || bad "loki merge pr ($shape): new rc $NRC '$NOUT' vs old rc $MRC '$MOUT', merges $(merges "$M")"
+    done
+else
+    bad "cannot read autonomy/loki at $BASE_SHA for the merge comparison"
+fi
+M="$(mrepo deny '{"actions":{"merge":"deny"}}')"
+merge_run "$M" "$HEADA" "$ROOT"
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "actions.merge deny: not merged, gate: policy names the rule" "$MOUT" "5: not merged, gate: policy (denied by actions.merge: actions.merge is deny; decision " \
+    && grep -q '"result":"deny"' "$M/.loki/policy/events.jsonl" && ok "the deny merge decision is recorded in .loki/policy/events.jsonl" || bad "merge deny: rc $MRC merges $(merges "$M") '$MOUT'"
+M="$(mrepo appr '{"rules":[{"name":"merge-review","action":"merge","result":"require_approval"}]}')"
+merge_run "$M" "$HEADA" "$ROOT"
+MID="$(printf '%s' "$MOUT" | sed -n 's/.*loki policy approve \([0-9a-f]\{64\}\).*/\1/p')"
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && [ -n "$MID" ] && has "require_approval: not merged, the refusal names the approve command" "$MOUT" "gate: policy (approval required by merge-review; decision " || bad "merge approval: rc $MRC '$MOUT'"
+o="$(cd "$M" && LOKI_ACTOR=carol SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy approve "$MID" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(field "$o" by)" = carol ] && ok "loki policy approve records the approval (who from LOKI_ACTOR)" || bad "loki policy approve: rc $rc $o"
+merge_run "$M" "$HEADA" "$ROOT"
+[ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && ok "after the approval the same head merges" || bad "approved merge: rc $MRC '$MOUT'"
+merge_run "$M" "$HEADB" "$ROOT"
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 1 ] && ok "a new head needs a new approval" || bad "new head merged without approval: rc $MRC"
+M="$(mrepo broken '{"actions": ')"
+merge_run "$M" "$HEADA" "$ROOT"
+[ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && has "a broken policy file: merge decided without policy, one note" "$MOUT" "loki merge: the policies file could not be evaluated" || bad "broken merge: rc $MRC '$MOUT'"
+o="$(cd "$SC" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
+[ "$rc" = 2 ] && has "loki policy check merge prints the decision" "$o" "rule: high-risk-merge-needs-approval" || bad "policy check: rc $rc $o"
+o="$(cd "$T/fx/none" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
+[ "$rc" = 0 ] && has "loki policy check with no file says nothing changes" "$o" "merge decides as it does without policy" || bad "policy check no file: rc $rc $o"
+
+# ---- 7. deploy refusal ----
+fnx() { awk '/^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }
+fnx "$ROOT/autonomy/loki" > "$T/deploy-new.sh"; fnx "$OLD/autonomy/loki" > "$T/deploy-old.sh"
+dep() { bash -c '. "$1"; SKILL_DIR="$2"; _deploy_policy_refusal "$3"' _ "$1" "${3:-$ROOT}" "$2" 2>/dev/null; } # dep <functions> <repo> [skill dir]
+same=0; total=0
+for name in none propose execute operate prdeny prappr depallow badval badlevel broken yaml preexec mergename; do
+    d="$T/fx/$name"; git -C "$d" init -q 2>/dev/null
+    n="$(dep "$T/deploy-new.sh" "$d")"; o="$(dep "$T/deploy-old.sh" "$d" "$OLD")"; total=$((total + 1))
+    if [ "$n" = "$o" ]; then same=$((same + 1)); else bad "deploy refusal for $name differs: new '$n' old '$o'"; fi
+done
+[ "$same" = "$total" ] && ok "deploy refusal text equals $BASE_SHA for all $total policy file shapes"
+grep -q '"action":"deploy"' "$T/fx/depallow/.loki/policy/events.jsonl" 2>/dev/null && ! [ -e "$T/fx/none/.loki/policy" ] \
+    && ok "deploy records its named decision; with no file nothing is recorded" || bad "deploy decision recording"
+DR="$(mkfx deployrule policies.json '{"rules":[{"name":"pay-deploys","action":"deploy","repo":"acme/*","result":"allow"}]}')"
+git -C "$DR" init -q; git -C "$DR" remote add origin https://github.com/acme/pay.git
+[ -z "$(dep "$T/deploy-new.sh" "$DR")" ] && ok "a matching scoped allow rule is explicit deploy permission" || bad "deploy rule: '$(dep "$T/deploy-new.sh" "$DR")'"
+git -C "$DR" remote set-url origin https://github.com/other/pay.git
+has "a scoped deploy rule that does not match still needs explicit permission" "$(dep "$T/deploy-new.sh" "$DR")" "policy file sets no autonomy/actions.deploy for deploy"
+
+# ---- 8. engine10 PR gate ----
+cat > "$T/gate.ts" <<'EOF'
+const { prGate, policyGate } = await import(process.argv[2] + "/loki-ts/src/util/run_outputs.ts");
+const [dir, runId] = [process.argv[3], process.argv[4]];
+const g = prGate(dir, runId);
+console.log(JSON.stringify({ g: { ...g, policy: g.policy ? { result: g.policy.result, rule: g.policy.rule, subject: g.policy.inputs.subject, id: g.policy.id, approval: g.policy.approval ?? null } : undefined }, raw: policyGate(dir, "pr") }));
+EOF
+gate() { (cd "$1" && bun "$T/gate.ts" "$ROOT" "$1" "$2" 2>/dev/null); }
+o="$(gate "$T/fx/none" run-x)"
+[ "$o" = '{"g":{"draft":false},"raw":{"decision":"allow","reason":"no policy file"}}' ] && ok "PR gate, no policy file: unchanged, no record ($o)" || bad "PR gate no file: $o"
+o="$(gate "$T/fx/prappr" run-x)"
+[ "$(field "$o" g.draft)" = true ] && [ "$(field "$o" g.policy.result)" = require_approval ] && [ "$(field "$o" g.policy.rule)" = actions.pr ] && [ "$(field "$o" g.policy.subject)" = run-x ] \
+    && ok "PR gate, actions.pr require_approval: draft PR with a record bound to the run id" || bad "PR gate approval: $o"
+PID="$(field "$o" g.policy.id)"
+# the supervisor writes the record as policy.decided into the run log; approve finds it there
+mkdir -p "$T/fx/prappr/.loki/runs/run-x"
+printf '{"v":1,"seq":0,"ts":"2026-12-08T00:00:00.000Z","run":"run-x","type":"policy.decided","stage":"pr","data":{"id":"%s","action":"pr","result":"require_approval","revision":"%s"}}\n' "$PID" "$(sha_file "$T/fx/prappr/.loki/policies.json")" > "$T/fx/prappr/.loki/runs/run-x/events.jsonl"
+o="$(cd "$T/fx/prappr" && LOKI_PROJECT_DIR="$T/fx/prappr" node "$CHECK" --approve "$PID" --by dana 2>&1)"; rc=$?
+[ "$rc" = 0 ] && ok "approve finds a PR decision in the run log" || bad "approve PR decision: rc $rc $o"
+o="$(gate "$T/fx/prappr" run-x)"
+[ "$(field "$o" g.draft)" = false ] && [ "$(field "$o" g.policy.approval.by)" = dana ] && ok "PR gate: the approved decision for this run opens a ready PR" || bad "PR gate approved: $o"
+o="$(gate "$T/fx/prappr" run-y)"
+[ "$(field "$o" g.draft)" = true ] && ok "PR gate: another run id is still a draft" || bad "PR gate other run: $o"
+o="$(gate "$T/fx/prdeny" run-x)"
+has "PR gate, actions.pr deny: no PR, with a deny record" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
+[ "$(field "$o" g.policy.result)" = deny ] || bad "PR gate deny record: $o"
+
+# ---- 9. dead modules gone ----
+gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done
+refs="$(grep -rn -E "policies/(index|approval|cost)(\.js)?['\"]|require\(['\"]\./(approval|cost)['\"]\)|require\(['\"][./]*src/policies['\"]\)" "$ROOT/src" "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/wiki" "$ROOT/docs" 2>/dev/null | head -3)"
+[ "$gone" = 3 ] && [ -z "$refs" ] && ok "src/policies/index.js, approval.js and cost.js are deleted and nothing requires them" || bad "dead modules: gone $gone, refs: $refs"
+
+finish
