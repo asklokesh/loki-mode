@@ -135,7 +135,7 @@ cpSync(join(ROOT, "packages/control-plane/drizzle"), OLD_MIG, { recursive: true 
 rmSync(join(OLD_MIG, "0009_change_graph.sql"), { force: true });
 rmSync(join(OLD_MIG, "meta/0009_snapshot.json"), { force: true });
 const journal = JSON.parse(readFileSync(join(OLD_MIG, "meta/_journal.json"), "utf8"));
-journal.entries = journal.entries.filter((e: { tag: string }) => !e.tag.startsWith("0009"));
+journal.entries = journal.entries.filter((e: { tag: string }) => Number(e.tag.slice(0, 4)) <= 8); // 11.208.0 had 0000 to 0008; later migrations (0010 tenancy) are not in it either
 writeFileSync(join(OLD_MIG, "meta/_journal.json"), JSON.stringify(journal));
 const oldMigrate = (path: string) => { const s = new Database(path, { create: true }); migrate(drizzle(s), { migrationsFolder: OLD_MIG }); return s; };
 const insertOld = (s: Database, row: Record<string, unknown>) => {

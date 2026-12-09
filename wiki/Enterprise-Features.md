@@ -15,90 +15,33 @@ All enterprise features are **opt-in** and disabled by default. This ensures:
 
 ---
 
-## Token-Based Authentication
+## Authentication, Organisations and Roles
 
-Secure API access with scoped, expiring tokens.
-
-### Enable Authentication
-
-```bash
-export LOKI_ENTERPRISE_AUTH=true
-```
-
-### Generate Tokens
+The Control Plane (`loki dashboard`, port 47821) authenticates with one owner token, `LOKI_CONTROL_TOKEN`. Organisations, roles and scoped API
+tokens are new and off by default: set `LOKI_TENANCY=1` on the Control Plane to turn them on.
 
 ```bash
-# Basic token
-loki enterprise token generate my-token
-
-# With scopes and expiration
-loki enterprise token generate ci-bot --scopes "read,write" --expires 30
-```
-
-**Output:**
-```
-Token generated successfully!
-
-Name:    ci-bot
-ID:      tok-abc123
-Token:   loki_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-Scopes:  read, write
-Expires: 2026-03-02
-
-IMPORTANT: Save this token - it won't be shown again!
-```
-
-### Manage Tokens
-
-```bash
-# List active tokens
+export LOKI_TENANCY=1
+loki enterprise org create acme --name "Acme"
+loki enterprise org repos acme --add acme/api
+loki enterprise user create alice
+loki enterprise member add acme alice --role member      # owner, admin, member or viewer
+loki enterprise token create alice-laptop --org acme --user alice --expires 90
 loki enterprise token list
+loki enterprise token revoke alice-laptop --org acme
 
-# List all tokens (including revoked)
-loki enterprise token list --all
-
-# Revoke a token
-loki enterprise token revoke ci-bot
+curl -H "Authorization: Bearer lkt_..." http://127.0.0.1:47821/v1/runs   # only acme's runs
 ```
 
-### Use Tokens with API
+Tokens are printed once and stored only as a sha256 hash; they can expire and be revoked. Roles and scopes: viewer reads runs; member also
+answers blocked runs; admin and owner also list the organisation's tokens. In this release runs reach the store only through the owner token
+(`LOKI_CONTROL_TOKEN`): scoped tokens read and answer, and per-organisation runner tokens are not built yet. Views that span organisations or act on the machine stay with the
+`LOKI_CONTROL_TOKEN` holder. Full detail: [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md) and
+[docs/authorization.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authorization.md).
 
-```bash
-curl -H "Authorization: Bearer loki_xxx..." \
-     http://localhost:57374/api/status
-```
-
-### Token Storage
-
-Tokens are stored in `~/.loki/dashboard/tokens.json` with:
-- SHA256 hashed token values
-- 0600 file permissions
-- Constant-time comparison (timing attack protection)
-
-### RBAC Roles (v5.37.1)
-
-Tokens can be assigned roles that map to permission scopes:
-
-| Role | Scopes | Description |
-|------|--------|-------------|
-| `admin` | `*` (all) | Full access to all endpoints |
-| `operator` | `control`, `read`, `write` | Start/stop sessions, manage tasks |
-| `viewer` | `read` | Read-only dashboard access |
-| `auditor` | `read`, `audit` | Read access plus audit log viewing |
-
-**Scope Hierarchy:**
-- `*` includes all scopes
-- `control` includes `write` and `read`
-- `write` includes `read`
-
-```bash
-# Generate a read-only token (the CLI takes scopes; role names resolve to
-# scopes only through the dashboard API)
-loki enterprise token generate ci-bot --scopes read
-
-# Generate token with custom scopes
-loki enterprise token generate admin-bot --scopes "*" --expires 90
-```
+Not implemented: OIDC or SSO login, SCIM provisioning, role mapping from identity provider groups, per-team permissions. The old
+`LOKI_ENTERPRISE_AUTH` token auth, `~/.loki/dashboard/tokens.json` and the admin, operator, viewer and auditor roles belonged to the classic
+dashboard server, which was removed (#677); nothing reads them now.
 
 ---
 
@@ -144,28 +87,40 @@ Logs are stored in JSONL format at `~/.loki/dashboard/audit/`:
 
 ### Tracked Actions
 
-| Action | Description |
-|--------|-------------|
-| `session.start` | Session started |
-| `session.stop` | Session stopped |
-| `session.pause` | Session paused |
-| `token.generate` | Token created |
-| `token.revoke` | Token revoked |
-| `config.change` | Configuration changed |
-| `project.register` | Project registered |
-| `task.create` | Task created |
-| `task.update` | Task modified |
+`GET /v1/audit` returns the Control Plane's `actions` table. These are the kinds it writes (each row: time, actor, kind, target, result,
+detail; never a token or its hash). The actor is `local` for the owner, `user:<id>@<org>` or `service:<name>@<org>` for an API token
+(LOKI_TENANCY=1), and `cli:<OS user>` for `loki control tenancy` / `loki enterprise` commands.
+
+| Kind | Written when |
+|------|--------------|
+| `run.start`, `run.check` | a run is started, or a start is checked, from the dashboard |
+| `run.stop`, `run.retry`, `run.resume` | a run is stopped, retried or resumed from the dashboard |
+| `run.answer` | an API token answers a blocked run (the owner's answers are not recorded) |
+| `session.pause`, `session.resume`, `session.stop`, `session.council-review` | a session control from the dashboard |
+| `receipt.verify` | a receipt is verified from the dashboard |
+| `checkpoint.create`, `checkpoint.rollback` | a checkpoint is created or rolled back |
+| `config.update` | loki.yaml is saved from the dashboard |
+| `keys.read` | the signing keys are listed |
+| `workspace.save` | the workspace (organisations and projects) is saved, or the save is refused |
+| `repo.instructions` | a repository's CLAUDE.md is written from the dashboard |
+| `merge.add`, `merge.list`, `merge.run`, `merge.dry_run`, `merge.pr_merged`, `risk.read` | merge queue and review-risk actions |
+| `ask.start`, `ask.cancel` | an Ask question is started or cancelled |
+| `service.restart`, `service.stop` | the Control Plane is restarted or stopped from the dashboard |
+| `tenancy.org.create`, `tenancy.org.repos`, `tenancy.team.create`, `tenancy.team.add`, `tenancy.user.create`, `tenancy.member.add`, `tenancy.member.remove`, `tenancy.token.create`, `tenancy.token.revoke` | a tenancy command changed (or was refused to change) the store |
+
+Run removal (`run.remove`), `loki control prune` and the start-up fixture cleanup are recorded in a separate `audit` table, which
+`GET /v1/audit` does not return.
 
 ### API Access
 
 ```bash
 # Get audit entries
-curl -H "Authorization: Bearer $TOKEN" \
-     "http://localhost:57374/api/enterprise/audit?limit=100"
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+     "http://127.0.0.1:47821/v1/audit?limit=100"
 
 # Get summary
-curl -H "Authorization: Bearer $TOKEN" \
-     "http://localhost:57374/api/enterprise/audit/summary"
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+     "http://127.0.0.1:47821/v1/audit/summary"
 ```
 
 ### Log Rotation
@@ -205,35 +160,11 @@ export LOKI_TLS_KEY=key.pem
 
 ---
 
-## OIDC/SSO Authentication (v5.37.0)
+## OIDC/SSO Authentication
 
-Enterprise identity provider integration (experimental).
-
-### Enable OIDC
-
-```bash
-# Google Workspace
-export LOKI_OIDC_ISSUER=https://accounts.google.com
-export LOKI_OIDC_CLIENT_ID=your-client-id.apps.googleusercontent.com
-
-# Azure AD
-export LOKI_OIDC_ISSUER=https://login.microsoftonline.com/{tenant}/v2.0
-export LOKI_OIDC_CLIENT_ID=your-application-id
-
-# Okta
-export LOKI_OIDC_ISSUER=https://your-org.okta.com
-export LOKI_OIDC_CLIENT_ID=your-client-id
-```
-
-OIDC works alongside token auth -- both methods can be active simultaneously. OIDC-authenticated users receive full access scopes.
-
-### OIDC Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_OIDC_ISSUER` | - | OIDC issuer URL |
-| `LOKI_OIDC_CLIENT_ID` | - | OIDC client/application ID |
-| `LOKI_OIDC_AUDIENCE` | *(client_id)* | Expected JWT audience claim |
+Not implemented. The OIDC login of the classic dashboard server was removed with that server (#677). `LOKI_OIDC_ISSUER` and
+`LOKI_OIDC_CLIENT_ID` no longer enable a login; on a Control Plane with no `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes
+refuse every request. Use `LOKI_CONTROL_TOKEN` and, for several people or services, scoped tokens (above).
 
 ---
 
@@ -281,7 +212,7 @@ OpenMetrics-compatible endpoint for monitoring with Prometheus, Grafana, or Data
 ### Endpoint
 
 ```bash
-curl http://localhost:57374/metrics
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://127.0.0.1:47821/v1/metrics
 ```
 
 ### Available Metrics
@@ -305,8 +236,11 @@ curl http://localhost:57374/metrics
 scrape_configs:
   - job_name: 'loki-mode'
     scrape_interval: 15s
+    metrics_path: /v1/metrics
+    authorization:
+      credentials: <LOKI_CONTROL_TOKEN>
     static_configs:
-      - targets: ['localhost:57374']
+      - targets: ['127.0.0.1:47821']
 ```
 
 ### Grafana Dashboard
@@ -432,11 +366,8 @@ loki projects sync
 
 ### Cross-Project Tasks
 
-Query tasks across all registered projects:
-
-```bash
-curl "http://localhost:57374/api/registry/tasks?status=in_progress"
-```
+Not served by the Control Plane: the classic server's `/api/registry/tasks` route is retired (it answers 410). `GET /v1/tasks` lists the
+tasks of one project: the one the Control Plane serves (the directory it was started in, or the focused project).
 
 ### Shared Learnings
 
@@ -447,8 +378,7 @@ Access learnings from all projects:
 loki memory list
 loki memory search "authentication"
 
-# API
-curl "http://localhost:57374/api/registry/learnings"
+# API: the classic /api/registry/learnings route is retired (410); there is no cross-project learnings route
 ```
 
 ---
@@ -622,7 +552,7 @@ spec:
 
 ### Security Checklist
 
-- [ ] Enable `LOKI_ENTERPRISE_AUTH` for API access
+- [ ] Set `LOKI_CONTROL_TOKEN` for API access (and `LOKI_TENANCY=1` with scoped tokens for several people or services)
 - [ ] Enable `LOKI_ENTERPRISE_AUDIT` for compliance
 - [ ] Use `LOKI_SANDBOX_MODE` for untrusted code
 - [ ] Enable `LOKI_SANDBOX_MODE` first: SANDBOX-SCOPED, so `LOKI_ALLOWED_PATHS`
@@ -636,7 +566,6 @@ spec:
 - [ ] Rotate tokens regularly
 - [ ] Review audit logs periodically
 - [ ] Enable `LOKI_TLS_CERT` and `LOKI_TLS_KEY` for HTTPS
-- [ ] Configure `LOKI_OIDC_ISSUER` for SSO integration
 - [ ] Enable `LOKI_BRANCH_PROTECTION` for feature branch workflow
 - [ ] Set up `/metrics` endpoint monitoring
 - [ ] Configure syslog forwarding for SIEM integration

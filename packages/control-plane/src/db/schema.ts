@@ -180,3 +180,72 @@ export const prState = sqliteTable("pr_state", {
   mergedAt: text("merged_at"),
   checkedAt: text("checked_at").notNull(),
 });
+
+// ---- Tenancy (lane A4, migration 0010). With LOKI_TENANCY unset the server never reads these tables and the commands that write them
+// (`loki control tenancy`, `loki enterprise org|user|member|team|token`) refuse, so nothing writes them either. ----
+// Organisations, teams, users, memberships with a role, projects and their repositories, and API tokens. A token is stored only as the sha256 of its
+// secret; the secret is shown once at creation and never stored, logged or returned again.
+export const orgs = sqliteTable("orgs", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const teams = sqliteTable("teams", {
+  orgId: text("org_id").notNull().references(() => orgs.id),
+  id: text("id").notNull(),
+  name: text("name").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);
+
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email"),
+  name: text("name"),
+  createdAt: text("created_at").notNull(),
+});
+
+// role: owner | admin | member | viewer (tenancy.ts ROLE_SCOPES)
+export const memberships = sqliteTable("memberships", {
+  orgId: text("org_id").notNull().references(() => orgs.id),
+  userId: text("user_id").notNull().references(() => users.id),
+  role: text("role").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.userId] }), index("memberships_user").on(t.userId)]);
+
+export const teamMembers = sqliteTable("team_members", {
+  orgId: text("org_id").notNull(),
+  teamId: text("team_id").notNull(),
+  userId: text("user_id").notNull().references(() => users.id),
+}, (t) => [primaryKey({ columns: [t.orgId, t.teamId, t.userId] })]);
+
+export const projects = sqliteTable("projects", {
+  orgId: text("org_id").notNull().references(() => orgs.id),
+  id: text("id").notNull(),
+  name: text("name").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);
+
+// repo: as the UI names it. Only a full owner/repo entry grants a scoped token access to that repository's runs (tenancy.ts orgRepos).
+export const projectRepos = sqliteTable("project_repos", {
+  orgId: text("org_id").notNull(),
+  projectId: text("project_id").notNull(),
+  repo: text("repo").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.projectId, t.repo] })]);
+
+// A user token (user_id set: its scopes are capped by that user's role in the org) or a service token (user_id null: role set, capped by it).
+// secret_sha256: hex sha256 of the secret part; compared in constant time. scopes: JSON string[].
+export const apiTokens = sqliteTable("api_tokens", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  orgId: text("org_id").notNull().references(() => orgs.id),
+  userId: text("user_id").references(() => users.id),
+  role: text("role"),
+  scopes: text("scopes").notNull(),
+  secretSha256: text("secret_sha256").notNull(),
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at"),
+  revokedAt: text("revoked_at"),
+  lastUsedAt: text("last_used_at"),
+}, (t) => [uniqueIndex("api_tokens_org_name").on(t.orgId, t.name)]);
+

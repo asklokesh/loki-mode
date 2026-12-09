@@ -38,6 +38,8 @@ export interface RouteCtx {
   repoDir: string;
   /** Bearer token when one is set (tokenGuard already enforces it on /v1/*). */
   token?: string;
+  /** LOKI_TENANCY=1: orgs and projects come from the store (falling back to workspace.json) and the tenancy routes are mounted. */
+  tenancy?: boolean;
   /** The real socket peer is loopback (not the spoofable Host header; unknown peer fails closed). */
   peerIsLoopback: (c: Context) => boolean;
   /** peerIsLoopback plus a loopback Host plus a JSON content type: the guard for state-changing actions. */

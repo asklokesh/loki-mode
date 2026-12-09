@@ -3,7 +3,7 @@
 // retries on any free port when PORT is taken; the URL printed below is always the real one.
 import { existsSync } from "node:fs";
 import { createApp } from "./app.ts";
-import { bindRefusal, insecureBindWarning, isLoopbackHost } from "./auth.ts";
+import { bindRefusal, insecureBindWarning, isLoopbackHost, tenancyOn, tenancyWarning } from "./auth.ts";
 
 // A non-loopback bind needs LOKI_CONTROL_TOKEN (or LOKI_CONTROL_ALLOW_INSECURE_BIND=1). Refuse before opening the DB or binding.
 const refusal = bindRefusal(process.env);
@@ -13,6 +13,8 @@ if (refusal) {
 }
 const warning = insecureBindWarning(process.env);
 if (warning) console.error(warning);
+const tWarning = tenancyWarning(process.env);
+if (tWarning) console.error(tWarning);
 const bindHost = process.env.LOKI_CONTROL_HOST || "127.0.0.1";
 // A server whose install directory was deleted keeps answering /health from memory while every page fails, so nothing replaces it (one ran for 26 hours
 // after a test install was removed). It stops itself: on the first page request that finds the install gone, and on a timer.
@@ -32,7 +34,7 @@ if (keeper !== null) {
 }
 // Restart and stop from the dashboard are exits: 75 asks the wrapper for a new server on the same port, 0 ends it. No signal is ever sent.
 const service = { keeperPid: keeper, stateFile: process.env.LOKI_CONTROL_STATE_FILE || undefined, startedAt: Date.now(), exit: (code: number): void => { if (leaving) return; leaving = true; setTimeout(() => process.exit(code), 250); }, leaving: () => leaving };
-const { app } = createApp({ service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
+const { app } = createApp({ service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, tenancy: tenancyOn(process.env), loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {

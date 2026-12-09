@@ -343,6 +343,22 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       writeFileSync(mark, createHash("sha256").update("another answer\n").digest("hex"));
       eq(readAnswerFile(adir, "e10-q746model")?.decide, false, "foreign marker");
     });
+    await leg("answer file (tenancy M2, review 2 item 7): tenancy off reads as before; on, one directory is read as before, several: only this repository's own source id counts", async () => {
+      const { mkdirSync } = await import("node:fs");
+      const two = mkdtempSync(join(tmpdir(), "q-m2-"));
+      try {
+        const put = (src: string, text: string) => { mkdirSync(join(two, src), { recursive: true }); writeFileSync(join(two, src, "e10-m2.answer.txt"), `${text}\n`); };
+        put("someothersource", "the only answer");
+        eq(readAnswerFile(two, "e10-m2", "ownsource00000")?.text, "the only answer", "a single directory, whatever its source, as before");
+        put("0000-evil", "attacker text"); put("ownsource00000", "the owner's answer");
+        eq(readAnswerFile(two, "e10-m2", "ownsource00000")?.text, "the owner's answer", "several: only the own source");
+        eq(readAnswerFile(two, "e10-m2", "notthereatall0")?.text ?? null, null, "several and none is the own source: no answer");
+        eq(readAnswerFile(two, "e10-m2")?.text !== undefined, true, "tenancy off (no own source): several directories are read as 11.208.0 did");
+        const { answerOwnSource, answerElsewhere } = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
+        eq([answerOwnSource({}, ROOT), typeof answerOwnSource({ LOKI_TENANCY: "1" }, ROOT)], [undefined, "string"], "loki answer is strict only with LOKI_TENANCY on");
+        eq(answerElsewhere(two, "e10-m2", "notthereatall0").sort(), ["0000-evil", "ownsource00000", "someothersource"], "the message can name the other sources");
+      } finally { rmSync(two, { recursive: true, force: true }); }
+    });
     await leg("plain not-proven lines (#746 C4): each line keeps its raw text; a hold is tagged, a disclosure is information, an unknown line keeps its own first sentence; on VERIFIED nothing holds", async () => {
       const p = (await detail("e10-q746partial")).not_proven_plain as { plain: string; holds: string; raw: string }[];
       eq(p.map((x) => [x.plain, x.holds]), [["No second reviewer looked at this change.", "no"], ["None of the checks that passed touch the code this change edited.", "yes"], ["pre red: 2 tests already failing on base", "no"], ["a thing no rule knows about.", "unknown"]], "partial");

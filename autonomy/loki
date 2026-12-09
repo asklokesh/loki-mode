@@ -28216,9 +28216,49 @@ cmd_voice() {
     return 0
 }
 
+# LOKI_TENANCY is on for exactly 1, true, TRUE or True, here and in TypeScript (packages/control-plane/src/db/tenancy.ts tenancyOn).
+_loki_tenancy_on() {
+    case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) return 0 ;; esac
+    return 1
+}
+
 # Enterprise features (optional - requires env vars)
 cmd_enterprise() {
     local subcommand="${1:-status}"
+    # LOKI_TENANCY=1 (lane A4): org, user, member, team and token use the Control Plane store through `loki control tenancy`.
+    # Without it, `loki enterprise token` keeps writing ~/.loki/dashboard/tokens.json as before (no server reads that file).
+    case "$(_loki_tenancy_on && echo on)" in
+        on)
+            case "$subcommand" in
+                org|user|member|team|token)
+                    shift
+                    local _ten_args=()
+                    if [ "$subcommand" = "token" ]; then
+                        local _ten_cmd="${1:-list}"
+                        [ $# -gt 0 ] && shift
+                        if [ "$_ten_cmd" = "delete" ]; then
+                            echo "loki enterprise token delete: with LOKI_TENANCY=1 a token is revoked and its record kept: loki enterprise token revoke <id|name>" >&2
+                            exit 2
+                        fi
+                        _ten_args=(token "$_ten_cmd")
+                        while [ $# -gt 0 ]; do
+                            case "$1" in
+                                -s) _ten_args+=(--scopes) ;;
+                                -e) _ten_args+=(--expires) ;;
+                                --include-revoked) _ten_args+=(--all) ;;
+                                *) _ten_args+=("$1") ;;
+                            esac
+                            shift
+                        done
+                    else
+                        _ten_args=("$subcommand" "$@")
+                    fi
+                    _loki_control_cli tenancy "${_ten_args[@]}"
+                    exit $?
+                    ;;
+            esac
+            ;;
+    esac
     local token_dir="${HOME}/.loki/dashboard"
     local token_file="${token_dir}/tokens.json"
 
@@ -28239,20 +28279,27 @@ cmd_enterprise() {
             local auth_enabled="${LOKI_ENTERPRISE_AUTH:-false}"
             local audit_disabled="${LOKI_AUDIT_DISABLED:-false}"
             local audit_force_on="${LOKI_ENTERPRISE_AUDIT:-false}"
+            # Tenancy lines only with LOKI_TENANCY on; off, this output is the 11.208.0 text (plus the truth fixes below)
+            local tenancy_on=""
+            _loki_tenancy_on && tenancy_on=1
 
-            if [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
+            if [ -n "$tenancy_on" ]; then
+                if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
+                    echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
+                else
+                    echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then serves 127.0.0.1 only)"
+                fi
+                echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)"
+            elif [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
                 echo -e "  Token Auth:     ${GREEN}Enabled${NC}"
             else
                 echo -e "  Token Auth:     ${DIM}Disabled${NC}"
             fi
 
-            # OIDC/SSO status
-            local oidc_issuer="${LOKI_OIDC_ISSUER:-}"
-            local oidc_client="${LOKI_OIDC_CLIENT_ID:-}"
-            if [ -n "$oidc_issuer" ] && [ -n "$oidc_client" ]; then
-                echo -e "  OIDC/SSO:       ${GREEN}Enabled${NC} (${oidc_issuer})"
-            else
-                echo -e "  OIDC/SSO:       ${DIM}Disabled${NC}"
+            # OIDC/SSO login was part of the classic dashboard server removed in #677; nothing implements it now.
+            echo -e "  OIDC/SSO:       ${DIM}Not implemented${NC}"
+            if [ -n "${LOKI_OIDC_ISSUER:-}" ] || [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
+                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login; without LOKI_CONTROL_TOKEN they make the legacy /api routes refuse"
             fi
 
             # Audit is on by default; disabled only if LOKI_AUDIT_DISABLED=true
@@ -28266,14 +28313,13 @@ cmd_enterprise() {
 
             echo ""
             echo "Configure with environment variables:"
-            echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
+            # truth fix: LOKI_ENTERPRISE_AUTH turns on no token authentication (nothing reads its tokens since #677); the owner token does
+            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
+            [ -n "$tenancy_on" ] && echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
-            echo "OIDC/SSO (optional, works alongside token auth):"
-            echo "  export LOKI_OIDC_ISSUER=https://accounts.google.com"
-            echo "  export LOKI_OIDC_CLIENT_ID=your-client-id"
-            echo "  export LOKI_OIDC_AUDIENCE=your-audience    # Optional, defaults to client_id"
+            echo "See docs/authentication.md. OIDC/SSO login and SCIM are not implemented."
             ;;
 
         token)
@@ -28299,14 +28345,9 @@ cmd_enterprise() {
                         exit 1
                     fi
 
-                    # Warn if enterprise auth is not enabled
-                    local auth_enabled="${LOKI_ENTERPRISE_AUTH:-false}"
-                    if [ "$auth_enabled" != "true" ] && [ "$auth_enabled" != "1" ]; then
-                        echo -e "${YELLOW}Warning: LOKI_ENTERPRISE_AUTH is not enabled${NC}"
-                        echo "Tokens can be generated but won't work for API authentication."
-                        echo "Enable with: export LOKI_ENTERPRISE_AUTH=true"
-                        echo ""
-                    fi
+                    # Nothing reads this file since the classic dashboard server was removed (#677); say so instead of suggesting a flag that does not help.
+                    echo -e "${YELLOW}Warning: tokens in ~/.loki/dashboard/tokens.json are not read by the Control Plane${NC}"
+                    echo ""
 
                     shift
 
@@ -28667,18 +28708,26 @@ for line in sys.stdin:
             echo ""
             echo "Commands:"
             echo "  status            Show which enterprise features are enabled"
-            echo "  token <cmd>       Manage API tokens (requires LOKI_ENTERPRISE_AUTH=true)"
+            # truth fix: token never needed LOKI_ENTERPRISE_AUTH to work, because nothing reads the file it writes; OIDC login does not exist
+            case "$(_loki_tenancy_on && echo on)" in
+                on)
+                    echo "  token <cmd>       Manage Control Plane API tokens (LOKI_TENANCY=1): create, list, revoke"
+                    echo "  org|user|member|team <cmd>"
+                    echo "                    Organisations, users, roles and teams (loki control tenancy help)"
+                    ;;
+                *)
+                    echo "  token <cmd>       Write tokens to ~/.loki/dashboard/tokens.json (the Control Plane does not read them)"
+                    ;;
+            esac
             echo "  audit <cmd>       Query audit logs (enabled by default)"
             echo ""
             echo "Configure enterprise features:"
-            echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
+            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
+            _loki_tenancy_on && echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
-            echo "OIDC/SSO (optional, works alongside token auth):"
-            echo "  export LOKI_OIDC_ISSUER=https://accounts.google.com"
-            echo "  export LOKI_OIDC_CLIENT_ID=your-client-id"
-            echo "  export LOKI_OIDC_AUDIENCE=your-audience    # Optional"
+            echo "OIDC/SSO login and SCIM are not implemented (see docs/authentication.md)."
             echo ""
             echo "Audit logging is enabled by default. Auth is optional."
             ;;
@@ -35231,7 +35280,9 @@ cmd_control() {
             return 0
             ;;
     esac
-    if [ "${LOKI_CONTROL:-}" = "0" ]; then
+    # tenancy only edits the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an "off" line with exit 0 would make a
+    # revoke that did nothing look like it worked)
+    if [ "${LOKI_CONTROL:-}" = "0" ] && [ "${1:-}" != "tenancy" ]; then
         echo "loki control is off (LOKI_CONTROL=0). Unset it to turn the Control Plane back on."
         return 0
     fi

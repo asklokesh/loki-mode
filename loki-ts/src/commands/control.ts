@@ -12,6 +12,7 @@ import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watc
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
 import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
 import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
+import { runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 
@@ -32,6 +33,8 @@ Commands:
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
                                  restarts (--json: one JSON object)
+  tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store (needs
+                                 LOKI_TENANCY=1; \`loki control tenancy help\` lists the commands)
 
 The control plane URL comes from LOKI_CONTROL_URL, else http://127.0.0.1:\${LOKI_CONTROL_PORT:-${DEFAULT_PORT}}.
 Runs on this machine ship to a running control plane automatically (~/.loki/control/instance.json); LOKI_CONTROL_URL overrides.
@@ -614,6 +617,21 @@ export function serviceSummary(st: ServiceState, now: number = Date.now()): { re
   return { recent: recent.length, last, down, up };
 }
 
+/** The tenancy part of `loki control status`: "tenancy on (N tokens, M active)" when the server runs with LOKI_TENANCY=1, else null (the route
+ *  is not mounted, so a server with tenancy off is reported exactly as before). Sends the owner token when this shell has one. */
+export type TenancyState = { on: true; tokens: number | null; active: number | null };
+/** The status line part: counts, or "tokens unreadable" when the server could not read its tenancy tables. */
+export const tenancyLine = (t: TenancyState): string => (t.tokens === null || t.active === null ? "tenancy on (tokens unreadable)" : `tenancy on (${t.tokens} tokens, ${t.active} active)`);
+export async function tenancyStatus(url: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): Promise<TenancyState | null> {
+  try {
+    const r = await fetchImpl(`${url}/v1/tenancy`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return null;
+    const b = (await r.json()) as { on?: unknown; tokens?: unknown; active?: unknown };
+    const n = (v: unknown): number | null | undefined => (typeof v === "number" ? v : v === null ? null : undefined);
+    const tokens = n(b.tokens), active = n(b.active);
+    return b.on === true && tokens !== undefined && active !== undefined ? { on: true, tokens, active } : null;
+  } catch { return null; }
+}
 async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const json = args.includes("--json");
   // #743: the record's URL first (the dashboard may have taken another free port), unless a URL or a fixed port is set in env (0 means any port)
@@ -640,12 +658,13 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     } catch (e) {
       runs = `runs: unknown (${(e as Error).message})`;
     }
+    const ten = await tenancyStatus(url, env); // null with tenancy off: the output below is then as before
     if (json) {
       const port = Number(new URL(url).port) || null;
-      process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null })}\n`);
+      process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null, ...(ten ? { tenancy: ten } : {}) })}\n`);
       return 0;
     }
-    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${sum.up ? `; ${sum.up}` : ""}\n`);
+    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${ten ? `; ${tenancyLine(ten)}` : ""}${sum.up ? `; ${sum.up}` : ""}\n`);
     return 0;
   } catch (e) {
     if (json) {
@@ -775,6 +794,25 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   } finally { sqlite?.close(); }
 }
 
+// `loki control tenancy ...` (lane A4): the store path is the one serve and prune use. Exit 0 ok, 1 refused (with the reason), 2 usage.
+function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
+  if (args.length === 0) { process.stderr.write(TENANCY_USAGE); return 2; } // no command is a usage error, never a quiet success
+  if (["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
+  // dark by default: without the switch nothing writes the tenancy tables (the server would not read them either)
+  if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: tenancy is off. Set LOKI_TENANCY=1 (on this command and on the Control Plane) to manage organisations, users and tokens.\n"); return 2; }
+  if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
+  const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+  mkdirSync(dirname(db), { recursive: true, mode: 0o700 });
+  let opened: ReturnType<typeof openDb> | undefined;
+  try {
+    opened = openDb(db);
+    return runTenancyCommand(opened.db, args, { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) });
+  } catch (e) {
+    process.stderr.write(`loki control tenancy: ${(e as Error).message}\n`);
+    return 1;
+  } finally { opened?.sqlite.close(); }
+}
+
 // stop and status take no positional args; status takes only --json. Anything else is a typo, not something to ignore.
 function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   const bad = rest.find((a) => !(sub === "status" && a === "--json"));
@@ -787,6 +825,8 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   const [sub, ...rest] = args;
   if (!sub || sub === "--help" || sub === "-h" || sub === "help") { process.stdout.write(HELP); return 0; }
   if (sub === "open" && (rest.includes("--help") || rest.includes("-h"))) { process.stdout.write(OPEN_USAGE); return 0; }
+  // tenancy edits only the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an operator can prepare a store offline)
+  if (sub === "tenancy") return tenancy(rest, env);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);

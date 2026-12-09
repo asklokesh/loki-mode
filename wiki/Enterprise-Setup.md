@@ -13,10 +13,11 @@ The fastest way to get enterprise features running:
 loki dashboard
 
 # 2. Verify it is running
-curl http://localhost:57374/api/status
+curl http://127.0.0.1:47821/health
 ```
 
-That is all you need. Audit logging is enabled by default. The API serves on port 57374.
+That is all you need. The Control Plane serves its UI and the `/v1` API on 127.0.0.1:47821 (`loki control status` prints the real URL);
+with `LOKI_CONTROL_TOKEN` set, `/v1` requests need `Authorization: Bearer <token>`. The classic API on port 57374 was removed (#677).
 
 ## Feature Activation Checklist
 
@@ -37,7 +38,7 @@ export LOKI_SERVICE_NAME="loki-mode-prod"
 **Verify:**
 ```bash
 # Check OTEL is active
-curl http://localhost:57374/api/status | python3 -c "import sys,json; print(json.load(sys.stdin))"
+curl http://127.0.0.1:47821/health | python3 -c "import sys,json; print(json.load(sys.stdin))"
 ```
 
 ### Policy Engine
@@ -92,25 +93,30 @@ export LOKI_AUDIT_MAX_FILES="10"
 
 **Verify:**
 ```bash
-# Check audit is enabled
-curl http://localhost:57374/api/audit?limit=5
+# Recent actions recorded by the Control Plane: dashboard actions (start, stop, retry, resume, settings, workspace, merge, checkpoints),
+# answers given with an API token, and every tenancy command that changes the store (organisations, teams, users, members, tokens);
+# the full list of kinds is in Enterprise-Features, Tracked Actions
+curl "http://127.0.0.1:47821/v1/audit?limit=5"
 
-# Verify chain integrity
-curl http://localhost:57374/api/audit/verify
+# There is no HTTP route that verifies the hash chain: that chain is written only on the legacy engine route
 ```
 
 ### Authentication
 
 ```bash
-# Enable token auth
-export LOKI_ENTERPRISE_AUTH=true
+# The owner token: every /v1 request needs it; required for a non-loopback bind
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 
-# Create an admin API key (first time only)
-curl -X POST http://localhost:57374/api/keys \
-  -H "Content-Type: application/json" \
-  -d '{"name": "admin", "role": "admin"}'
-# Save the returned token
+# Optional, off by default: organisations, roles and scoped API tokens in the Control Plane store
+export LOKI_TENANCY=1
+loki enterprise org create acme && loki enterprise org repos acme --add acme/api
+loki enterprise user create alice && loki enterprise member add acme alice --role member
+loki enterprise token create alice-laptop --org acme --user alice   # printed once
 ```
+
+In this release runs reach the store only through the owner token: the shipper on each machine that runs Loki uses `LOKI_CONTROL_TOKEN`;
+scoped tokens read their organisation's runs and answer its blocked runs, and per-organisation runner tokens are not built yet.
+See [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). OIDC login and SCIM are not implemented.
 
 ### TLS
 
@@ -183,7 +189,8 @@ curl -X POST "$LOKI_TEAMS_WEBHOOK_URL" \
 |----------|---------|-------------|
 | `LOKI_OTEL_ENDPOINT` | -- | OTLP/HTTP endpoint |
 | `LOKI_SERVICE_NAME` | `loki-mode` | OTEL service name |
-| `LOKI_ENTERPRISE_AUTH` | -- | Enable token auth |
+| `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
+| `LOKI_TENANCY` | -- | `1` turns on organisations, roles and scoped API tokens (off by default) |
 | `LOKI_TLS_CERT` | -- | TLS certificate path |
 | `LOKI_TLS_KEY` | -- | TLS key path |
 | `LOKI_DASHBOARD_CORS` | localhost | Allowed CORS origins (comma-separated) |
@@ -203,11 +210,8 @@ curl -X POST "$LOKI_TEAMS_WEBHOOK_URL" \
 
 ### OIDC
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_OIDC_ISSUER` | -- | OIDC issuer URL |
-| `LOKI_OIDC_CLIENT_ID` | -- | OIDC client ID |
-| `LOKI_OIDC_AUDIENCE` | client ID | Expected token audience |
+OIDC login is not implemented (it was part of the removed classic dashboard server). `LOKI_OIDC_ISSUER` and `LOKI_OIDC_CLIENT_ID` enable no
+login; on a Control Plane without `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes refuse every request.
 
 ### Integrations
 

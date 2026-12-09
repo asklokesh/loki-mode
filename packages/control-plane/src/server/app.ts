@@ -7,7 +7,9 @@ import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { hostGuard, isLoopbackHost, peerIsLoopback, tokenGuard } from "./auth.ts";
+import { actorLabel, anyToken, currentActor, hostGuard, tokenMatches, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
+import { orgRepos } from "../db/tenancy.ts";
+import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { removeRun } from "../db/prune.ts";
 import type { runCheck, spawnStart } from "./spawn.ts";
@@ -22,7 +24,7 @@ const MAX_BODY = 1_000_000;
 const defaultUiDir = () => [join(import.meta.dir, "../../ui/dist"), join(import.meta.dir, "../ui/dist")].find((d) => existsSync(join(d, "index.html")));
 
 /** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
-export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl }) {
+export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store; off = the single-token behaviour, unchanged */ tenancy?: boolean }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
   const { db, sqlite } = openDb(opts.dbPath);
   cleanupLeakedFixtures(sqlite);
@@ -36,7 +38,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const app = new Hono();
   // token: bearer required on /v1/*. loopbackOnly: reject a non-loopback Host (DNS rebinding). Both off by default; serve.ts sets them from env.
   if (opts.loopbackOnly) app.use("*", hostGuard());
-  if (opts.token) app.use("/v1/*", tokenGuard(opts.token));
+  // tenancy (LOKI_TENANCY=1): tenancyGuard replaces tokenGuard; the owner token still passes, scoped tokens are checked per route. Off: unchanged.
+  if (opts.tenancy) app.use("/v1/*", tenancyGuard({ db, ownerToken: opts.token }));
+  else if (opts.token) app.use("/v1/*", tokenGuard(opts.token));
   // Malformed percent-encoding is a client error on every route, not a 500 (or a misleading 404).
   app.use("*", async (c, next) => {
     try { decodeURIComponent(new URL(c.req.url).pathname); } catch { return c.json({ error: "malformed URL encoding" }, 400); }
@@ -48,7 +52,11 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const startVersion = process.env.LOKI_CONTROL_VERSION || readInstalled();
   // ui: whether the dashboard page this server answers "/" with is on disk now (false once the install it was started from was removed).
   // keeper_pid: the `loki control serve` wrapper that owns this server (null when not started by loki); a stop checks it equals the recorded PID.
-  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, install_path: import.meta.dir, version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
+  // tenancy: install_path is this machine's layout (and part of a checkout's source id), so once the store holds an API token (LOKI_TENANCY
+  // on) only the owner gets it: the owner token holder, or on a server with no token anyone without an API token. Tenancy off, or no token
+  // created yet: /health is unchanged (keying it on the switch alone would change a tokenless server with nothing created, against 11.208.0).
+  const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (opts.token ? tokenMatches(c.req.header("authorization"), opts.token) : !/^Bearer lkt_/i.test(c.req.header("authorization") ?? ""));
+  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
   app.get("/ready", (c) => {
     try { sqlite.query("select 1").get(); } catch { ready = false; }
     return ready ? c.json({ ready: true }) : c.json({ ready: false }, 503);
@@ -64,14 +72,20 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
 
   app.get("/v1/runs", (c) => {
-    const q = c.req.query();
-    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }));
+    const q = c.req.query(), actor = currentActor(); // tenancy: a scoped token sees only its organisation's repositories
+    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, repos: actor && actor.kind !== "owner" ? orgRepos(db, actor.orgId) : undefined }));
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);
     return d ? c.json(d) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
   };
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
+  // tenancy: an answer sent with a scoped token is audited with its actor and status (the owner's answers are not, as before)
+  if (opts.tenancy) app.use("/v1/runs/:source/:run/answer", async (c, next) => {
+    await next();
+    const a = currentActor();
+    if (a && a.kind !== "owner" && c.req.method === "POST") audit(db, { kind: "run.answer", target: `${c.req.param("source")}/${c.req.param("run")}`.slice(0, 300), result: String(c.res.status) });
+  });
   // BLOCKED answer: only for a run blocked on a question; JSON content type required (blocks cross-site form posts).
   app.post("/v1/runs/:source/:run/answer", async (c) => {
     const source = c.req.param("source"), run = c.req.param("run");
@@ -80,12 +94,20 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
     let body: { answer?: unknown; decide?: unknown } | null;
     try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run of its
+    // organisation (the guard checks that) whose source is a repository discovered here; the reply carries no server path for it. Every run
+    // was shipped by the owner (no scoped ingest in this release), so no other check is needed.
+    const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
+    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
     if (decide && d.question?.decidable === false) return c.json({ error: "Loki will not decide this one by itself; please answer it" }, 409);
+    // review 4 item 3: a scoped caller never replaces an answer or a Let Loki decide marker already given for the run (the owner may, as before)
+    if (scoped && !source.includes("..") && !run.includes("..") && [".answer.txt", ".decide"].some((x) => existsSync(join(answerDir, source, `${run}${x}`)))) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
     const r = writeAnswer(answerDir, source, run, body?.answer, decide);
+    if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json(rest, 200); }
     return c.json(r.body, r.status);
   });
   // Machine-touching actions exist ONLY on a loopback-bound server (otherwise they are never registered: 404).
@@ -114,14 +136,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
       if (!oh || oh !== (c.req.header("host") ?? "").toLowerCase()) return c.json({ error: "origin not allowed" }, 403);
     }
     const source = c.req.param("source"), run = c.req.param("run");
-    const r = removeRun(sqlite, source, run);
+    const r = removeRun(sqlite, source, run, actorLabel("http"));
     if (!r) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const left = (sqlite.query("select count(*) n from runs").get() as { n: number }).n;
     return c.json({ ok: true, removed: r, remaining_runs: left });
   });
   // Local discovery fills local_repos (never /v1/ingest). GET /v1/repos (names only, loopback guard) is mounted by routes/index.ts.
   syncLocalRepos(db, repoDir);
-  registerRoutes({ app, act, db, repoDir, token: opts.token, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled() }) });
+  registerRoutes({ app, act, db, repoDir, token: opts.token, tenancy: !!opts.tenancy, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled() }) });
   // :id is `source:run` (run ids never contain a colon)
   app.get("/v1/runs/:id", (c) => {
     const id = c.req.param("id");
@@ -130,7 +152,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
 
   // Legacy dashboard paths (CPE-24) are answered by the shim; mounted before the SPA fallback so index.html never shadows them.
-  app.route("/", legacyShim({ db, token: opts.token, repoDir }));
+  app.route("/", legacyShim({ db, token: opts.token, repoDir, tenancy: !!opts.tenancy }));
 
   // Static UI with SPA fallback. Registered last so /v1, /health and /ready always win.
   app.get("*", (c) => {

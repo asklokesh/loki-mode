@@ -27,8 +27,9 @@ Everything that exists today, including:
 - Benchmark harness (`loki bench`), healing (`loki heal`), all CLI commands.
 - Self-hosting the hosted publish endpoint: `loki proof share --hosted` posts to
   YOUR `LOKI_HOSTED_ENDPOINT`. Running your own endpoint is free.
-- Enterprise auth seams that already exist and are env-gated, not paywalled:
-  token auth (`LOKI_ENTERPRISE_AUTH`), OIDC/SSO (`LOKI_OIDC_*`), audit logging.
+- Control Plane access control, env-gated, not paywalled: the owner token (`LOKI_CONTROL_TOKEN`) and, off by
+  default, organisations, roles and scoped API tokens (`LOKI_TENANCY=1`, see `docs/authentication.md`); audit logging.
+  OIDC/SSO login and SCIM are not implemented (the classic server's OIDC login was removed in #677).
 
 The default tier is `oss` (`LOKI_TIER` unset or `oss`). In OSS tier the
 tier/license gate is a no-op that allows everything.
@@ -43,7 +44,8 @@ any free feature.
 | Hosted proof publishing to a managed Loki URL (instead of a gist or self-hosted endpoint) | `LOKI_HOSTED_ENDPOINT` + `loki proof share --hosted` | Seam only. No official Loki endpoint exists. Operators can point it at their own. |
 | Tier / license entitlement | `LOKI_TIER` (default `oss`), `LOKI_LICENSE_KEY`, `loki_tier_gate` (bash) / `tierGate` (Bun) | Seam only. No verification backend. OSS = allow-all no-op. |
 | Managed team memory / cross-project sync | `LOKI_MANAGED_MEMORY` (pre-existing) | Pre-existing gated seam. |
-| Enterprise SSO / RBAC / audit retention | `LOKI_ENTERPRISE_AUTH`, `LOKI_OIDC_*` | Pre-existing env seams (free to self-configure). |
+| Enterprise SSO (OIDC login) and SCIM provisioning | none | Not built. `LOKI_ENTERPRISE_AUTH` and `LOKI_OIDC_*` enable no login (the classic server that read them was removed). |
+| Organisations, roles, scoped tokens | `LOKI_TENANCY=1` | Built, off by default, free; not exercised against a real multi-user deployment. |
 
 A future hosted build would replace the honest stubs (no-op allow / "backend not
 available" messages) with real verification and a managed endpoint. Until then,
