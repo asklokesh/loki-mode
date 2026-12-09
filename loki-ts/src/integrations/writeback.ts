@@ -40,10 +40,10 @@ export function commentText(i: WritebackInput): string {
 
 /** One HTTP call; the reason text is the warning writeBack has always printed after "writeback: ". strict (LOKI_OUTBOX=1): https or loopback only,
  *  and a redirect is an error. Without it the call is exactly the pre-A3 one (redirects followed, http accepted), since existing users may rely on it. */
-async function call(url: string, init: RequestInit, what: string, strict = false): Promise<AdapterResult<Response>> {
+async function call(url: string, init: RequestInit, what: string, strict = false, stop?: AbortSignal): Promise<AdapterResult<Response>> {
   if (strict && !secureUrl(url)) return { ok: false, reason: `${what} refused: the URL must be https (http only to a loopback host)`, retryable: false };
   try {
-    const r = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), ...(strict ? { redirect: "error" as const } : {}) });
+    const r = await fetch(url, { ...init, signal: stop ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), stop]) : AbortSignal.timeout(TIMEOUT_MS), ...(strict ? { redirect: "error" as const } : {}) }); // stop: a spool drain's deadline (absent on the single-attempt path)
     return r.ok ? { ok: true, value: r } : httpFailure(what, r.status);
   } catch (e) {
     return thrownFailure(what, e);
@@ -52,7 +52,7 @@ async function call(url: string, init: RequestInit, what: string, strict = false
 const done = <T>(r: AdapterResult<T>): AdapterResult => (r.ok ? { ok: true, value: undefined } : r);
 
 /** Jira Cloud REST v3 (issue comment, issue transition). Settings: LOKI_JIRA_URL|JIRA_BASE_URL, LOKI_JIRA_TOKEN|JIRA_API_TOKEN, LOKI_JIRA_EMAIL|JIRA_EMAIL. */
-export function jiraAdapter(env: Env = process.env): TicketingAdapter {
+export function jiraAdapter(env: Env = process.env, stop?: AbortSignal): TicketingAdapter {
   const cfg = () => ({ base: env.LOKI_JIRA_URL ?? env.JIRA_BASE_URL, token: env.LOKI_JIRA_TOKEN ?? env.JIRA_API_TOKEN, email: env.LOKI_JIRA_EMAIL ?? env.JIRA_EMAIL });
   const issueUrl = (key: string) => `${cfg().base!.replace(/\/+$/, "")}/rest/api/3/issue/${encodeURIComponent(key)}`;
   const headers = () => { const c = cfg(); return { "content-type": "application/json", accept: "application/json", authorization: `Basic ${Buffer.from(`${c.email}:${c.token}`).toString("base64")}` }; };
@@ -69,10 +69,10 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
     },
     async comment(ref, text) {
       const body = { body: { type: "doc", version: 1, content: text.split("\n").map((l) => ({ type: "paragraph", content: [{ type: "text", text: l }] })) } };
-      return done(await call(`${issueUrl(ref.key)}/comment`, { method: "POST", headers: headers(), body: JSON.stringify(body) }, "Jira comment", outboxOn(env as NodeJS.ProcessEnv)));
+      return done(await call(`${issueUrl(ref.key)}/comment`, { method: "POST", headers: headers(), body: JSON.stringify(body) }, "Jira comment", outboxOn(env as NodeJS.ProcessEnv), stop));
     },
     async setStatus(ref, id) {
-      return done(await call(`${issueUrl(ref.key)}/transitions`, { method: "POST", headers: headers(), body: JSON.stringify({ transition: { id } }) }, "Jira transition", outboxOn(env as NodeJS.ProcessEnv)));
+      return done(await call(`${issueUrl(ref.key)}/transitions`, { method: "POST", headers: headers(), body: JSON.stringify({ transition: { id } }) }, "Jira transition", outboxOn(env as NodeJS.ProcessEnv), stop));
     },
   };
 }
@@ -80,10 +80,10 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
 /** Linear GraphQL (commentCreate, issueUpdate stateId). Settings: LOKI_LINEAR_TOKEN|LINEAR_API_KEY, optional LOKI_LINEAR_URL. With LOKI_OUTBOX unset a
  *  200 counts as delivered and the body is never read, exactly as before A3 (so a stalled body costs nothing). With it on, a 200 counts only when the
  *  mutation's own success field is true (GraphQL reports errors with a 200), and the body read is bounded at BODY_MS. */
-export function linearAdapter(env: Env = process.env): TicketingAdapter {
+export function linearAdapter(env: Env = process.env, stop?: AbortSignal): TicketingAdapter {
   const token = () => env.LOKI_LINEAR_TOKEN ?? env.LINEAR_API_KEY;
   const gql = async (query: string, variables: Record<string, string>, field: string, what: string): Promise<AdapterResult> => {
-    const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what, outboxOn(env as NodeJS.ProcessEnv));
+    const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what, outboxOn(env as NodeJS.ProcessEnv), stop);
     if (!r.ok) return r;
     if (!outboxOn(env as NodeJS.ProcessEnv)) return { ok: true, value: undefined };
     let success: unknown = null, timer: ReturnType<typeof setTimeout> | undefined;
@@ -114,19 +114,20 @@ const warnedOther = new Set<string>();
  *  waits, and that is said once per entry per process). */
 export function ticketDeliverer(env: Env = process.env): DeliverFor {
   return (entry) => {
-    const t = entry.target, a = t === "jira" ? jiraAdapter(env) : t === "linear" ? linearAdapter(env) : t === "servicenow" ? serviceNowAdapter(env) : null;
-    if (!a || !a.enabled()) return null;
-    if (!entry.instance || a.instance() !== entry.instance) {
+    const t = entry.target, found: TicketingAdapter | null = t === "jira" ? jiraAdapter(env) : t === "linear" ? linearAdapter(env) : t === "servicenow" ? serviceNowAdapter(env) : null;
+    if (!found || !found.enabled()) return null;
+    if (!entry.instance || found.instance() !== entry.instance) {
       if (!warnedOther.has(entry.key)) { warnedOther.add(entry.key); process.stderr.write(`writeback: a spooled ${entry.kind} for ${entry.payload["ref"] ?? "?"} was made for another ${t} instance or account; not delivered with the current settings\n`); }
       return null;
     }
-    return async (e: SpoolEntry, ctx: { replay: boolean }): Promise<AdapterResult<Record<string, string> | undefined>> => {
+    return async (e: SpoolEntry, ctx: { replay: boolean; signal?: AbortSignal }): Promise<AdapterResult<Record<string, string> | undefined>> => {
+      const a: TicketingAdapter = !ctx.signal ? found : t === "jira" ? jiraAdapter(env, ctx.signal) : t === "linear" ? linearAdapter(env, ctx.signal) : serviceNowAdapter(env, ctx.signal); // every request honours the drain deadline
       const ref: TicketRef = { system: a.system, key: e.payload["ref"] ?? "" };
       if (!a.owns(ref.key)) return { ok: false, reason: `${a.system}: not a ${a.system} key`, retryable: false };
       if (e.kind === "ticket.comment") return a.comment(ref, e.payload["text"] ?? "", { internal: e.payload["internal"] === "1" });
       if (e.kind === "ticket.status" && a.setStatus) return a.setStatus(ref, e.payload["status"] ?? "");
       if (e.kind === "ticket.note_status" && a.system === "servicenow") { // the marker line lets a replay find a note that landed before a crash
-        const s = serviceNowAdapter(env), marker = `[loki-delivery ${e.key.slice(0, 16)}]`, internal = e.payload["internal"] !== "0";
+        const s = serviceNowAdapter(env, ctx.signal), marker = `[loki-delivery ${e.key.slice(0, 16)}]`, internal = e.payload["internal"] !== "0";
         if (env.LOKI_SERVICENOW_DELIVERY_MARKER === "0") return s.noteAndState(ref, e.payload["text"] ?? "", e.payload["status"] || null, internal); // no marker: no probe and no read-back, at least once
         if (ctx.replay || e.attempts > 0) { // a kill mid-call, or an earlier attempt that may have landed before its error (a timeout, a 5xx)
           const seen = await s.hasNote(ref, marker);

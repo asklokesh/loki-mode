@@ -51,7 +51,7 @@ export type ServiceNowAdapter = TicketingAdapter & {
   noteAndState(ref: TicketRef, text: string, state: string | null, internal?: boolean): Promise<AdapterResult>;
 };
 
-export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
+export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): ServiceNowAdapter {
   const base = () => (env.LOKI_SERVICENOW_URL ?? "").trim().replace(/\/+$/, "");
   const auth = (): string | null => {
     const t = env.LOKI_SERVICENOW_TOKEN, u = env.LOKI_SERVICENOW_USER, p = env.LOKI_SERVICENOW_PASSWORD;
@@ -63,7 +63,7 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
   const req = async (method: string, path: string, what: string, body?: unknown, maxBytes?: number): Promise<AdapterResult<{ status: number; json: unknown; text?: string; truncated?: boolean }>> => {
     try {
       const r = await fetch(`${base()}${path}`, {
-        method, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error", // a redirect would carry the body (and on a same-host hop the credentials) elsewhere
+        method, signal: stop ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), stop]) : AbortSignal.timeout(TIMEOUT_MS), redirect: "error", // stop: a spool drain's deadline // a redirect would carry the body (and on a same-host hop the credentials) elsewhere
         headers: { accept: "application/json", authorization: auth()!, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });

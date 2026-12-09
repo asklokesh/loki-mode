@@ -73,6 +73,7 @@
 #   N13. outbox.ts readLock(): drop the time-ahead line; the N13 leg must fail.
 #   N15. adapter.ts shown(): return String(v) unchanged; the N15 leg must fail.
 #   N16. servicenow.ts hasNote: on a truncated body return false instead of searching the text read; the N16 leg must fail (the note is posted again).
+#   TB. outbox.ts drainNow(): never call stop.abort() (drop the timer); the TB leg must fail (about 9 s).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -507,6 +508,13 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   mode = { notes: `[loki-delivery ${k.slice(0, 16)}]\n`, bigNotes: 1 }; reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); mode = {};
   say(!reqs.some((q) => q.method === "PATCH") && ob.listSpool(dir)[0]?.state === "done", `N16: a capped probe still finds the marker (${ob.listSpool(dir)[0]?.state})`); }
 
+// TB: the drain deadline holds for the whole call, including requests already in flight and probes, not only before a delivery starts
+{ const dir = T + "/spool-tb", k = ob.idempotencyKey("t", "tb", "slow");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010001", text: "tb note", status: "", internal: "1" } });
+  mode = { slow: 3000 }; const t0 = Date.now(); await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { deadlineMs: 1000 }); const ms = Date.now() - t0; mode = {};
+  const e = ob.listSpool(dir)[0];
+  say(ms < 1600 && e?.state === "pending", `TB: a 1000 ms drain deadline against a 3000 ms host returned in ${ms} ms (${e?.state}, ${JSON.stringify(e?.last_error)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -527,7 +535,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 55 ] || bad "expected 55 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 56 ] || bad "expected 56 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

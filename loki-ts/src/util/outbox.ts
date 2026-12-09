@@ -86,8 +86,9 @@ export interface SpoolEntry {
 }
 /** Done entries are deleted 7 days after delivery, dead ones 30 days after they were made (kept that long for inspection). */
 export const KEEP_DONE_MS = 7 * 86_400_000, KEEP_DEAD_MS = 30 * 86_400_000;
-/** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows). */
-export type Deliver = (e: SpoolEntry, ctx: { replay: boolean }) => Promise<AdapterResult<Record<string, string> | undefined>>;
+/** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows).
+ *  signal: aborted at the drain's deadline; an adapter passes it to every request so the deadline holds for calls already in flight. */
+export type Deliver = (e: SpoolEntry, ctx: { replay: boolean; signal?: AbortSignal }) => Promise<AdapterResult<Record<string, string> | undefined>>;
 /** The deliverer for an entry, or null when its adapter is not configured here or points at another instance: the entry waits. */
 export type DeliverFor = (e: SpoolEntry) => Deliver | null;
 export const MAX_ATTEMPTS = 8;
@@ -265,8 +266,12 @@ export function drain(dir: string, deliverFor: DeliverFor, o: DrainOpts = {}): P
 }
 async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Promise<DrainResult> {
   const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0, held: {} }, now = o.now ?? Date.now, started = now();
-  const heldBack = new Map<string, string>(); // target and instance whose credentials were refused here -> the target name in res.held
+  const stop = new AbortController(), timer = o.deadlineMs !== undefined ? setTimeout(() => stop.abort(), Math.max(0, o.deadlineMs)) : undefined; // the deadline holds for calls in flight too
+  try { return await drainBody(dir, deliverFor, o, res, now, started, stop.signal); } finally { clearTimeout(timer); }
+}
+async function drainBody(dir: string, deliverFor: DeliverFor, o: DrainOpts, res: DrainResult, now: () => number, started: number, signal: AbortSignal): Promise<DrainResult> {
   if (!drainableDir(dir)) return res;
+  const heldBack = new Map<string, string>(); // target and instance whose credentials were refused here -> the target name in res.held
   const want = o.only ? new Set(o.only) : null, firstKeys = new Set(o.first ?? []);
   // Every entry is read: per-ticket order, pruning and expiry need each entry's state and ticket, which live inside the file. Entries are a few
   // hundred bytes and pruning keeps only recent ones (the adapters.sh S4 leg times one call over 522 entries). Deliveries are capped by o.max.
@@ -282,7 +287,7 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
   const blocked = new Set<string>(); // tickets with an earlier step still pending after this pass
   let tried = 0;
   for (const { key } of order) {
-    if (o.deadlineMs !== undefined && now() - started >= o.deadlineMs) break;
+    if (signal.aborted || (o.deadlineMs !== undefined && now() - started >= o.deadlineMs)) break;
     if (o.max !== undefined && tried >= o.max) break;
     const f = entryFile(dir, key), e0 = readEntry(f);
     if (!e0 || e0.state !== "pending" || unwritable.has(f)) continue;
@@ -301,7 +306,7 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
       try { writeEntry(f, { ...e, sending_at: now() }); } catch { /* unrecorded: a crash now is replayed without the probe */ }
       delete e.sending_at;
       let r: AdapterResult<Record<string, string> | undefined>;
-      try { r = await deliver(e, { replay }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
+      try { r = await deliver(e, { replay, signal }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
       if (!r.ok && (r as { auth?: boolean }).auth === true) { // left pending, the attempt not counted: the next call (new credentials, a renewed token) tries it again at once
         e.last_error = redactSecrets(r.reason); heldBack.set(credKey, e0.target); blocked.add(ticket);
         res.held[e0.target] = { status: (r as { status?: number }).status ?? 0, count: (res.held[e0.target]?.count ?? 0) + 1 };
