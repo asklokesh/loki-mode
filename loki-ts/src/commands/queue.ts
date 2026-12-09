@@ -617,7 +617,7 @@ async function openItems(cp: Cp, repo: string | null, state = "queued,leased"): 
   while (cursor !== null) {
     const qs = new URLSearchParams({ state, kind: "start", limit: "200", cursor, ...(repo ? { repo } : {}) });
     const r = await cp.call("GET", `/v1/queue/items?${qs}`);
-    if (r.status !== 200) return `HTTP ${r.status}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""}`;
+    if (r.status !== 200) throw new Error(`HTTP ${r.status}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""} listing the queue`);
     for (const it of (r.body.items as CpItem[]) ?? []) if (repo !== null || it.repo === null) out.push(it);
     cursor = typeof r.body.next_cursor === "string" ? r.body.next_cursor : null;
   }
@@ -637,7 +637,8 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
     const r = await enqueueRef(cp, q);
     if (r.status === 201) { added++; d.out(`queued: ${q.ref}\n`); }
     else if (r.status === 200) d.out(`already queued: ${q.ref}\n`);
-    else { d.err(`loki queue add: the Control Plane refused ${q.ref}: HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}\n`); return 1; }
+    else if (r.status === 400 || r.status === 409) { d.err(`loki queue add: the Control Plane refused ${q.ref}: HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}\n`); return 1; }
+    else throw new Error(`HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""} on ${q.ref}`); // 429, 5xx: the file queue takes it
   }
   const open = await openItems(cp, repo);
   d.out(`${added} added, ${typeof open === "string" ? "?" : open.length} in queue (Control Plane ${cp.url})\n`);
@@ -719,6 +720,20 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   try {
     while (!stop.signal.aborted) {
       if (cap !== null && spent >= cap) { end = `total cost cap $${cap.toFixed(2)} reached (spent $${spent.toFixed(2)})`; break; }
+      // Ask the store whether anything of this repository waits before asking the usage governor, so an idle worker never reads usage.
+      let waiting = true;
+      try {
+        // queued items, or a lease that has expired (a lease call sweeps it back to the queue); a page of 50 covers the leased ones (the caps)
+        const qs = new URLSearchParams({ state: "queued,leased", kind: "start", limit: "50", ...(repo ? { repo } : {}) });
+        const w = await cp.call("GET", `/v1/queue/items?${qs}`);
+        const nowIso = new Date().toISOString();
+        if (w.status === 200) waiting = ((w.body.items as CpItem[]) ?? []).some((it) => it.state === "queued" || (it.lease_expires_at !== null && it.lease_expires_at <= nowIso)) || Number(w.body.total) > 50;
+      } catch { /* the lease below reports a store that does not answer */ }
+      if (!waiting) {
+        if (o.drain || once) break;
+        await Promise.race([sleep(pollMs), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
+        continue;
+      }
       const g = await d.governor();
       if (g.hold) {
         if (o.drain || once) { end = `governor hold: ${g.reason}`; break; }
@@ -828,6 +843,19 @@ async function controlQueue(sub: string | undefined, rest: readonly string[], d:
     return null;
   }
   const repo = await checkoutRepo(ci.cwd ?? process.cwd(), env);
+  try {
+    return await controlSub(cp, sub, rest, d, ci, env, repo);
+  } catch (e) {
+    // The store answered the probe and then failed (dropped, 429, 5xx): say so once and run the same command on the file queue, so nothing is lost.
+    // An add that reached the store for some refs before failing is added to the file as well; the next control command moves the file items back
+    // into the store, where the dedupe key makes the repeat a no-op.
+    if (sub === "work") { d.err(`loki queue work: the Control Plane work queue failed (${e instanceof Error ? e.message : String(e)}); stopping\n`); return 1; }
+    d.err(`loki queue: the Control Plane work queue failed (${e instanceof Error ? e.message : String(e)}); using the file queue (${queuePath(d.lokiDir)})\n`);
+    return null;
+  }
+}
+
+async function controlSub(cp: Cp, sub: string | undefined, rest: readonly string[], d: QueueDeps, ci: ControlInject, env: NodeJS.ProcessEnv, repo: string | null): Promise<number | null> {
   if (sub === "add" || sub === "list" || sub === "run" || sub === "work") await moveFileItems(cp, d, repo);
   switch (sub) {
     case "add": return controlAdd(cp, rest, d, repo);

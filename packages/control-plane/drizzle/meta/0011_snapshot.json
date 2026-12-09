@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0b3e2c04-593c-4e20-889e-6d8cb7246184",
+  "id": "5d00140a-9f06-46dc-bc20-2cb346180f7c",
   "prevId": "0ab85b32-8ba1-45c0-a3c4-182a39434c4c",
   "tables": {
     "actions": {
@@ -1261,6 +1261,21 @@
           "name": "queue_items_ref",
           "columns": [
             "ref"
+          ],
+          "isUnique": false
+        },
+        "queue_items_finished": {
+          "name": "queue_items_finished",
+          "columns": [
+            "state",
+            "finished_at"
+          ],
+          "isUnique": false
+        },
+        "queue_items_dedupe": {
+          "name": "queue_items_dedupe",
+          "columns": [
+            "dedupe_key"
           ],
           "isUnique": false
         },

@@ -25,4 +25,6 @@ CREATE INDEX `queue_items_pick` ON `queue_items` (`state`,"priority" desc,`creat
 CREATE INDEX `queue_items_lease` ON `queue_items` (`state`,`lease_expires_at`);--> statement-breakpoint
 CREATE INDEX `queue_items_repo` ON `queue_items` (`state`,`repo`);--> statement-breakpoint
 CREATE INDEX `queue_items_ref` ON `queue_items` (`ref`);--> statement-breakpoint
+CREATE INDEX `queue_items_finished` ON `queue_items` (`state`,`finished_at`);--> statement-breakpoint
+CREATE INDEX `queue_items_dedupe` ON `queue_items` (`dedupe_key`);--> statement-breakpoint
 CREATE UNIQUE INDEX `queue_items_dedupe_open` ON `queue_items` (`dedupe_key`) WHERE "queue_items"."state" in ('queued', 'leased') and "queue_items"."dedupe_key" is not null;

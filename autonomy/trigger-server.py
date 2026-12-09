@@ -1966,12 +1966,15 @@ class ControlQueue:
         req = Request(self.url + path, data=data, method=method, headers=headers)
         try:
             with urlopen(req, timeout=5) as r:
-                return r.status, json.loads(r.read().decode("utf-8") or "{}")
-        except Exception as e:  # HTTPError carries a status; anything else is no answer
+                payload = json.loads(r.read().decode("utf-8") or "{}")
+                return r.status, payload if isinstance(payload, dict) else {}
+        except Exception as e:  # HTTPError carries a status; anything else (no answer, bad JSON) is status 0
             status = getattr(e, "code", 0) or 0
             try:
                 payload = json.loads(e.read().decode("utf-8")) if status else {}
             except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
                 payload = {}
             if not status and not self._warned:
                 self._warned = True
@@ -2294,10 +2297,17 @@ class Dispatcher:
         """
         with self._jobs_lock:
             entry = self._jobs.get(job_id)
-            if entry:
-                return {k: v for k, v in entry.items() if not k.startswith("_")}
-        # B1: a job accepted before a restart is known only to the store.
-        return self.cpq.job_status(job_id) if self.cpq is not None else None
+            rec = {k: v for k, v in entry.items() if not k.startswith("_")} if entry else None
+        # B1: a job accepted before a restart is known only to the store, and a job this server accepted may be run by another server on the same
+        # store: while this record is not terminal, the store's answer wins.
+        if self.cpq is not None and (rec is None or rec.get("status") in ("queued", "running")):
+            try:
+                stored = self.cpq.job_status(job_id)
+            except Exception:
+                stored = None
+            if stored is not None:
+                return stored
+        return rec
 
     def get_job_proof_id(self, job_id):
         """Return (run_id, reason) for job_id. Exactly one is non-empty.
@@ -2346,7 +2356,11 @@ class Dispatcher:
     def submit(self, event_type, payload):
         """Enqueue an event. Returns True if accepted, False if the queue is full."""
         if self.cpq is not None and event_type == JOB_EVENT and isinstance(payload, dict):
-            got = self.cpq.enqueue(payload)
+            try:
+                got = self.cpq.enqueue(payload)
+            except Exception as e:  # a new component never fails the old path: keep the job in memory
+                logging.warning("Control Plane work queue enqueue raised (%s); keeping the job in memory", e)
+                got = "error"
             if got == "ok":
                 return True
             if got == "full":
@@ -2366,10 +2380,13 @@ class Dispatcher:
                 # B1: with the switch on, an idle worker leases a job from the store (at most once per poll interval).
                 if self.cpq is not None and time.monotonic() - idle_since >= self.cpq.poll_seconds:
                     idle_since = time.monotonic()
-                    cp_item, token = self.cpq.lease("%s:%s" % (self._cp_owner, threading.current_thread().name))
-                    if cp_item is not None:
-                        self._run_leased(cp_item, token)
-                        idle_since = 0.0
+                    try:
+                        cp_item, token = self.cpq.lease("%s:%s" % (self._cp_owner, threading.current_thread().name))
+                        if cp_item is not None:
+                            self._run_leased(cp_item, token)
+                            idle_since = 0.0
+                    except Exception as e:  # the worker also drains webhook events: it never dies on the store
+                        logging.exception("Control Plane work queue lease failed: %s", e)
                 continue
             try:
                 event_type, payload = item

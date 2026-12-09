@@ -15,6 +15,8 @@
 //   P12 loki-ts commands/queue.ts reads the switch as always on: C1. P13 queue.ts takes a 404 server as a queue: C3. P14 queue.ts moves no file
 //   items: C4. P15 queue.ts gives the run no LOKI_CHANGE_ID: C5. P16 queue.ts completes the item on a stop: C6. P17 queue.ts does not stop the
 //   run when the lease is lost: C7. P18 queue.ts does not qualify #N: C2, C4, C5, C8. P19 finished items are never removed: Q9.
+//   After review (advisor): P20 queue.ts controlQueue rethrows a store failure instead of using the file queue: C9. P21 queue.ts asks the governor
+//   before the queued check: C10. P22 schema.ts without queue_items_finished and queue_items_dedupe (0011 regenerated): Q10.
 //   Cross-process (control-ui.sh): P2 lease without a transaction and without the state guard on its update: the two-server proof finds an item
 //   held twice. P1 lease without a transaction stays GREEN at normal speed (the count-to-update window is a few microseconds of synchronous
 //   code); P1b the same with a 2 ms pause between the cap count and the update: the proof sees 4 leased against a cap of 3 (red); P1c the
@@ -185,7 +187,7 @@ await leg("Q9 bounds: enqueue past LOKI_QUEUE_MAX_OPEN is 429 queue_full; finish
   ok(!db.query("select 1 from queue_items where id = ?").get(l.body.item.id), "the 2-day-old finished item was removed");
   eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 2, maxOpen: 10000, retentionDays: 30 }, "bad env keeps defaults");
 });
-await leg("Q10 cost at 5000 items: lease in a saturated repository with one eligible item at the end, list, enqueue; each uses its index", () => {
+await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated repository with one eligible item at the end, list, enqueue, key lookup; each uses its index", () => {
   const db = store(), lim = { ...LIM, maxActive: 10, maxActivePerRepo: 1, maxOpen: 10_000 };
   db.transaction(() => { for (let i = 1; i <= 5000; i++) Q.enqueue(db, { kind: "start", ref: `acme/big#${i}`, repo: "acme/big" }, { now: at(i), limits: lim }); })();
   Q.enqueue(db, { kind: "start", ref: "acme/small#1", repo: "acme/small" }, { now: at(6000), limits: lim });
@@ -195,13 +197,19 @@ await leg("Q10 cost at 5000 items: lease in a saturated repository with one elig
   const leaseMs = performance.now() - t;
   eq(l.body.item?.ref, "acme/small#1", "the eligible item behind 4999 capped ones");
   t = performance.now(); const p = Q.listItems(db, { state: "queued", repo: "acme/big", limit: 200 }); const listMs = performance.now() - t;
+  // 5000 finished rows too (inside the retention, so the delete finds none to remove and must not scan them all)
+  db.transaction(() => { for (let i = 1; i <= 5000; i++) db.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, finished_at) values (?, 'trigger.job', null, ?, '{}', ?, 'done', ?, ?, ?)").run(`q-done-${i}`, `job ${i}`, `trigger:j${i}`, at(i).toISOString(), at(i).toISOString(), at(7500).toISOString()); })();
   t = performance.now(); Q.enqueue(db, { kind: "start", ref: "acme/x#1", repo: "acme/x", dedupe_key: "x1" }, { now: at(8000), limits: lim }); const enqMs = performance.now() - t;
+  t = performance.now(); const byKey = Q.listItems(db, { kind: "trigger.job", dedupe_key: "trigger:j4321", limit: 1 }); const keyMs = performance.now() - t;
+  eq(byKey.body.total, 1, "dedupe key lookup among finished rows");
   eq([p.body.items.length, p.body.total], [200, 4999], "list page");
   const plan = (sql: string) => JSON.stringify(db.query(`explain query plan ${sql}`).all());
   ok(/queue_items_pick/.test(plan("select * from queue_items where state = 'queued' and kind in ('start') and (repo is null or repo not in ('acme/big')) order by priority desc, created_at, rowid limit 1")), "pick uses queue_items_pick");
   ok(/queue_items_lease/.test(plan("select id from queue_items where state = 'leased' and lease_expires_at <= '2027'")), "sweep uses queue_items_lease");
-  ok(leaseMs < 500 && listMs < 500 && enqMs < 500, `too slow: lease ${leaseMs.toFixed(1)} ms, list ${listMs.toFixed(1)} ms, enqueue ${enqMs.toFixed(1)} ms`);
-  out.push(`COST 5000 items: lease ${leaseMs.toFixed(1)} ms (worst case: 4999 capped rows passed over), list page ${listMs.toFixed(1)} ms, enqueue ${enqMs.toFixed(1)} ms`);
+  ok(/queue_items_finished/.test(plan("select id from queue_items where state in ('done', 'failed', 'cancelled') and finished_at < '2026' limit 100")), "retention delete uses queue_items_finished");
+  ok(/queue_items_dedupe/.test(plan("select count(*) n from queue_items where kind = 'trigger.job' and dedupe_key = 'k'")), "dedupe key lookup uses queue_items_dedupe");
+  ok(leaseMs < 500 && listMs < 500 && enqMs < 500 && keyMs < 500, `too slow: lease ${leaseMs.toFixed(1)} ms, list ${listMs.toFixed(1)} ms, enqueue ${enqMs.toFixed(1)} ms, key ${keyMs.toFixed(1)} ms`);
+  out.push(`COST 5000 queued + 5000 finished items: lease ${leaseMs.toFixed(1)} ms (worst case: 4999 capped rows passed over), list page ${listMs.toFixed(1)} ms, enqueue ${enqMs.toFixed(1)} ms (with the retention delete), GET /jobs dedupe lookup ${keyMs.toFixed(1)} ms`);
 });
 
 // ---------- routes ----------
@@ -306,6 +314,34 @@ await leg("C3 switch on, no queue on the server (404) or nothing answering: one 
   eq(rc, 0, "list from the file"); ok(errs.join("").includes("nothing answered at http://127.0.0.1:9"), errs.join(""));
   const w = await queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), out: () => {}, err: () => {}, control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL: "0" }, cwd: d } });
   eq(w, 1, "work with no Control Plane starts no worker");
+  a.close();
+});
+await leg("C9 the store answers the probe and then fails (a 503 on enqueue, then a dropped connection): add and list fall back to the file queue, no ref lost", async () => {
+  const a = mk({ queue: true }), d = checkout("c9"); let n9 = 0;
+  const flaky = (async (u: string, init: RequestInit) => {
+    if (new URL(u).pathname === "/v1/queue/stats") return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+    if (++n9 === 1) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
+    throw new Error("socket closed");
+  }) as unknown as typeof fetch;
+  const errs: string[] = [], outs: string[] = [];
+  const run = (args: string[]) => queueCmd.runQueue(args, { lokiDir: join(d, ".loki"), out: (x: string) => outs.push(x), err: (x: string) => errs.push(x), control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl: flaky, cwd: d } });
+  eq(await run(["add", "#21", "#22"]), 0, "add");
+  ok(errs.join("").includes("the Control Plane work queue failed (HTTP 503 busy on acme/api#21); using the file queue"), errs.join(""));
+  eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["#21", "#22"], "both refs in the file");
+  outs.length = 0; eq(await run(["list", "--json"]), 0, "list"); eq(outs.join(""), '["#21","#22"]\n', "list from the file");
+  a.close();
+});
+await leg("C10 an idle worker never asks the usage governor; it asks once an item waits", async () => {
+  const a = mk({ queue: true }), d = checkout("c10"), c = cli(a, d); let asked = 0;
+  const stop = new AbortController();
+  const p = queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: async () => { asked++; return { ok: true, hold: false, reason: "ok" }; }, out: () => {}, err: () => {}, runner: async () => { stop.abort(); return { rc: 0, output: "" }; },
+    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, owner: "w" } });
+  await new Promise((r) => setTimeout(r, 400));
+  eq(asked, 0, "idle polls");
+  await c.run(["add", "#1"]);
+  setTimeout(() => stop.abort(), 3000);
+  await p;
+  eq(asked, 1, "asked once for the one item");
   a.close();
 });
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {

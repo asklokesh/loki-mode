@@ -22,7 +22,8 @@
 #             automatically (this is a reference consumer, not a broker with
 #             visibility timeouts -- see HONESTY below).
 #   control -- the Control Plane work queue (lane B1). Only with LOKI_QUEUE=control
-#             set as well; it is never chosen by default. Hands over to
+#             set as well (without it, "control" is an unknown backend, as
+#             before); it is never chosen by default. Hands over to
 #             `loki queue work` (`--once` in one-shot mode), which leases from
 #             the store, heartbeats, and completes or fails each item. A TERM
 #             there stops the current build and leaves its item leased until
@@ -308,11 +309,8 @@ main() {
         log "ERROR: LOKI_QUEUE_BACKEND=redis but redis-cli is not on PATH"
         return 2
     fi
-    if [ "$backend" = "control" ]; then
-        if [ "${LOKI_QUEUE:-}" != "control" ]; then
-            log "ERROR: LOKI_QUEUE_BACKEND=control needs LOKI_QUEUE=control (the Control Plane work queue is off)"
-            return 2
-        fi
+    # With LOKI_QUEUE unset, "control" is an unknown backend exactly as before (the check below).
+    if [ "$backend" = "control" ] && [ "${LOKI_QUEUE:-}" = "control" ]; then
         if [ "$ONESHOT" = "1" ]; then
             log "mode=oneshot backend=control (loki queue work --once)"
             exec "$LOKI_BIN" queue work --once

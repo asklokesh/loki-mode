@@ -283,5 +283,7 @@ export const queueItems = sqliteTable("queue_items", {
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
   index("queue_items_repo").on(t.state, t.repo),
   index("queue_items_ref").on(t.ref),
+  index("queue_items_finished").on(t.state, t.finishedAt),
+  index("queue_items_dedupe").on(t.dedupeKey),
   uniqueIndex("queue_items_dedupe_open").on(t.dedupeKey).where(sql`${t.state} in ('queued', 'leased') and ${t.dedupeKey} is not null`),
 ]);
