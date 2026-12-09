@@ -780,7 +780,8 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
 
 // `loki control tenancy ...` (lane A4): the store path is the one serve and prune use. Exit 0 ok, 1 refused (with the reason), 2 usage.
 function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
-  if (args.length === 0 || ["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
+  if (args.length === 0) { process.stderr.write(TENANCY_USAGE); return 2; } // no command is a usage error, never a quiet success
+  if (["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
   // dark by default: without the switch nothing writes the tenancy tables (the server would not read them either)
   if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: tenancy is off. Set LOKI_TENANCY=1 (on this command and on the Control Plane) to manage organisations, users and tokens.\n"); return 2; }
   if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
