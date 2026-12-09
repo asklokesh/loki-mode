@@ -253,18 +253,131 @@ function withLock(lockFile, fn) {
 }
 
 // -------------------------------------------------------------------
-// Minimal YAML parser for policy files
+// Policy YAML: a strict subset (review A2 item 1)
 // -------------------------------------------------------------------
 
 /**
- * Parse a subset of YAML sufficient for the policy format.
- * Handles: scalars, arrays (both inline and - item), nested objects via indentation.
- * Does NOT handle: multi-line strings, anchors/aliases, complex types.
+ * Parse the YAML subset a policy file may use, and refuse everything else with
+ * the line number and the reason, so a form the reader does not understand is a
+ * load error (fail-closed) and never silently ends the parse early.
+ * Supported: block maps (`key: value`, quoted keys), block lists (`- item`,
+ * `- key: value` items holding a map, a lone `-` above an indented map, a list at
+ * its key's own indent), one-line scalars (plain, "double" or 'single' quoted,
+ * true/false/null/~, numbers), one-line flow lists of scalars (`[a, b]`), full-line
+ * and trailing ` #` comments, one leading `---`.
+ * Refused: an unexpected deeper line (a multi-line plain scalar, a continuation),
+ * a block scalar (| or >), a flow map ({...}), a nested flow list, an anchor (&),
+ * alias (*), merge key (<<) or tag (!), a key with no value, a line that is not
+ * `key: value` or a list item where one is expected, a tab in indentation, a
+ * duplicate key, a second document (--- or ... after content), an unclosed quote.
+ * JSON (policies.json) is read by JSON.parse and is always accepted.
  */
 function parseSimpleYaml(text) {
-  if (!text || typeof text !== 'string') return null;
-  const lines = text.split('\n');
-  return _parseBlock(lines, 0, 0).value;
+  if (typeof text !== 'string') return null;
+  const lines = text.replace(/^﻿/, '').split('\n').map(function (l) { return l.replace(/\r$/, ''); });
+  let i = 0, seenDoc = false;
+  for (; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t || t.startsWith('#')) continue;
+    if (t === '---' && !seenDoc) { seenDoc = true; continue; }
+    break;
+  }
+  for (let k = i; k < lines.length; k++) {
+    const ln = lines[k];
+    const lead = /^[ \t]*/.exec(ln)[0];
+    if (lead.indexOf('\t') !== -1 && ln.trim() && !ln.trim().startsWith('#')) yamlFail(k, 'a tab in the indentation (indent with spaces)');
+    if (/^(---|\.\.\.)(\s|$)/.test(ln)) yamlFail(k, 'a second YAML document or a document end marker');
+  }
+  if (i >= lines.length) return {};
+  const first = _indentOf(lines[i]);
+  if (first !== 0) yamlFail(i, 'the first key is indented');
+  const out = _parseBlock(lines, i, 0);
+  const rest = _nextContent(lines, out.endIdx);
+  if (rest < lines.length) yamlFail(rest, 'a line indented less than its block or outside any key');
+  return out.value;
+}
+
+function yamlFail(idx, why) { throw new Error('line ' + (idx + 1) + ': ' + why + ' is not supported (supported YAML: block maps and lists, one-line scalars, one-line [a, b] lists, comments; JSON is always accepted)'); }
+
+function _indentOf(line) { return line.length - line.replace(/^ +/, '').length; }
+
+/** Index of the next line that is not blank and not a full-line comment. */
+function _nextContent(lines, from) {
+  let j = from;
+  while (j < lines.length && (!lines[j].trim() || lines[j].trim().startsWith('#'))) j++;
+  return j;
+}
+
+/** Split `key: rest` (a quoted key may hold a colon); null when the line is not a key. */
+function _splitKey(trimmed, idx) {
+  let key, after;
+  if (trimmed[0] === '"' || trimmed[0] === "'") {
+    const q = trimmed[0], end = trimmed.indexOf(q, 1);
+    if (end === -1) yamlFail(idx, 'an unclosed quoted key');
+    key = trimmed.slice(1, end); after = trimmed.slice(end + 1);
+    if (!/^\s*:(\s|$)/.test(after)) return null;
+    after = after.replace(/^\s*:/, '');
+  } else {
+    const m = /:(\s|$)/.exec(trimmed);
+    if (!m) return null;
+    key = trimmed.slice(0, m.index).trim(); after = trimmed.slice(m.index + 1);
+    if (key === '<<') yamlFail(idx, 'a merge key (<<)');
+    if (/^[&*!?|>{[\-]/.test(key) || key === '') yamlFail(idx, 'this key form');
+  }
+  return { key: key, rest: after.trim() };
+}
+
+/**
+ * One value written on its line: '' when the value is empty (only a comment),
+ * else { v } for a scalar or a one-line flow list. Refuses the forms the reader does not parse.
+ */
+function _lineValue(raw, idx) {
+  const s = raw.trim();
+  if (s === '' || s.startsWith('#')) return '';
+  const c = s[0];
+  if (c === '|' || c === '>') yamlFail(idx, 'a block scalar (| or >)');
+  if (c === '&') yamlFail(idx, 'an anchor (&)');
+  if (c === '*') yamlFail(idx, 'an alias (*)');
+  if (c === '!') yamlFail(idx, 'a tag (!)');
+  if (c === '{') yamlFail(idx, 'a flow map ({...}); write the map as indented key: value lines');
+  if (c === '@' || c === '`') yamlFail(idx, 'a value starting with ' + c);
+  if (c === '"' || c === "'") {
+    const q = _quoted(s, idx);
+    if (!/^(\s+#.*)?$/.test(q.rest)) yamlFail(idx, 'text after a quoted value');
+    return { v: q.v };
+  }
+  if (c === '[') {
+    const body = _stripComment(s);
+    if (!body.endsWith(']')) yamlFail(idx, 'a flow list that does not close on its line');
+    const inner = body.slice(1, -1).trim();
+    if (inner === '') return { v: [] };
+    if (/[[\]{}]/.test(inner)) yamlFail(idx, 'a flow map or a nested list inside a flow list');
+    return { v: inner.split(',').map(function (part) {
+      const p = part.trim();
+      if (p === '') yamlFail(idx, 'an empty item in a flow list');
+      if (/^[&*!|>@`]/.test(p)) yamlFail(idx, 'this flow list item');
+      if (p[0] === '"' || p[0] === "'") { const q = _quoted(p, idx); if (q.rest.trim()) yamlFail(idx, 'a comma inside a quoted flow list item'); return q.v; }
+      return _parseScalar(p);
+    }) };
+  }
+  return { v: _parseScalar(_stripComment(s)) };
+}
+
+/** A quoted scalar at the start of s: { v, rest }. Double quotes take \" and \\ escapes. */
+function _quoted(s, idx) {
+  const q = s[0];
+  let v = '', j = 1;
+  for (; j < s.length; j++) {
+    const ch = s[j];
+    if (q === "'" && ch === "'" && s[j + 1] === "'") { v += "'"; j++; continue; }
+    if (q === '"' && ch === '\\' && j + 1 < s.length) {
+      const nx = s[j + 1];
+      v += nx === 'n' ? '\n' : nx === 't' ? '\t' : nx; j++; continue;
+    }
+    if (ch === q) return { v: v, rest: s.slice(j + 1) };
+    v += ch;
+  }
+  yamlFail(idx, 'an unclosed quote (a quoted value must end on its line)');
 }
 
 /** A git conflict marker at the start of a line: a file mid-merge is refused, never half-read. */
@@ -272,192 +385,96 @@ const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
 
 /** An unquoted scalar loses a trailing " #" comment; a value that is only a comment is empty. */
 function _stripComment(v) {
-  if (v.startsWith('"') || v.startsWith("'")) return v;
   if (v.startsWith('#')) return '';
   const m = /\s#/.exec(v);
   return m ? v.slice(0, m.index).trimEnd() : v;
 }
 
+function _setKey(obj, key, value, idx) {
+  if (Object.prototype.hasOwnProperty.call(obj, key)) yamlFail(idx, 'a duplicate key "' + key + '"');
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') yamlFail(idx, 'the key "' + key + '"');
+  obj[key] = value;
+}
+
+/** A block map whose keys sit at exactly baseIndent. */
 function _parseBlock(lines, startIdx, baseIndent) {
   const result = {};
   let i = startIdx;
-
   while (i < lines.length) {
     const line = lines[i];
-    const trimmed = line.trimStart();
-
-    // skip empty lines and comments
-    if (!trimmed || trimmed.startsWith('#')) {
-      i++;
-      continue;
-    }
-
-    const indent = line.length - trimmed.length;
-    if (indent < baseIndent) break; // dedent - return to parent
-    if (indent > baseIndent && i > startIdx) break; // deeper than expected
-
-    // key: value
-    const colonIdx = trimmed.indexOf(':');
-    if (colonIdx === -1) {
-      i++;
-      continue;
-    }
-
-    const key = trimmed.substring(0, colonIdx).trim();
-    const rawValue = _stripComment(trimmed.substring(colonIdx + 1).trim());
-
-    if (rawValue === '' || rawValue === '|' || rawValue === '>') {
-      // Could be nested object or array
-      // Peek at next non-empty line to determine
-      let nextIdx = i + 1;
-      while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++;
-
-      if (nextIdx < lines.length) {
-        const nextTrimmed = lines[nextIdx].trimStart();
-        const nextIndent = lines[nextIdx].length - nextTrimmed.length;
-
-        if (nextIndent >= indent && (nextTrimmed.startsWith('- ') || nextTrimmed === '-')) { // a list may sit at the key's own indent
-          // Array of items
-          const arr = _parseArray(lines, nextIdx, nextIndent);
-          result[key] = arr.value;
-          i = arr.endIdx;
-          continue;
-        } else if (nextIndent > indent) {
-          // Nested object
-          const nested = _parseBlock(lines, nextIdx, nextIndent);
-          result[key] = nested.value;
-          i = nested.endIdx;
-          continue;
-        }
-      }
-      result[key] = rawValue || null;
-      i++;
-    } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
-      // Inline array: [a, b, c]
-      const inner = rawValue.substring(1, rawValue.length - 1);
-      result[key] = inner.split(',').map(function (s) {
-        const v = s.trim();
-        // Strip quotes
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-          return v.substring(1, v.length - 1);
-        }
-        // Number?
-        const n = Number(v);
-        if (!isNaN(n) && v !== '') return n;
-        return v;
-      });
-      i++;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
+    const indent = _indentOf(line);
+    if (indent < baseIndent) break; // dedent: back to the parent
+    if (indent > baseIndent) yamlFail(i, 'a line indented deeper than its block (a multi-line value or a continuation line)');
+    if (trimmed === '-' || trimmed.startsWith('- ')) yamlFail(i, 'a list item where a "key: value" line is expected');
+    if (/^[{[]/.test(trimmed)) yamlFail(i, 'a flow map or list where a "key: value" line is expected');
+    const kv = _splitKey(trimmed, i);
+    if (!kv) yamlFail(i, 'a line that is not "key: value"');
+    const val = _lineValue(kv.rest, i);
+    if (val !== '') { _setKey(result, kv.key, val.v, i); i++; continue; }
+    const n = _nextContent(lines, i + 1);
+    const nIndent = n < lines.length ? _indentOf(lines[n]) : -1;
+    const nTrim = n < lines.length ? lines[n].trim() : '';
+    const isItem = nTrim === '-' || nTrim.startsWith('- ');
+    if (n < lines.length && isItem && nIndent >= indent) { // a list may sit at the key's own indent
+      const arr = _parseArray(lines, n, nIndent);
+      _setKey(result, kv.key, arr.value, i);
+      i = arr.endIdx;
+    } else if (n < lines.length && nIndent > indent) {
+      const nested = _parseBlock(lines, n, nIndent);
+      _setKey(result, kv.key, nested.value, i);
+      i = nested.endIdx;
     } else {
-      // Scalar value
-      result[key] = _parseScalar(rawValue);
-      i++;
+      yamlFail(i, 'a key with no value ("' + kv.key + ':" with nothing under it; write null or [] if that is meant)');
     }
   }
-
   return { value: result, endIdx: i };
 }
 
+/** A block list whose dashes sit at exactly baseIndent. An item holding a map is parsed as a block at the item's text column. */
 function _parseArray(lines, startIdx, baseIndent) {
   const result = [];
   let i = startIdx;
-
   while (i < lines.length) {
     const line = lines[i];
-    const trimmed = line.trimStart();
-
-    if (!trimmed || trimmed.startsWith('#')) {
-      i++;
-      continue;
-    }
-
-    const indent = line.length - trimmed.length;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
+    const indent = _indentOf(line);
     if (indent < baseIndent) break;
-
-    if (trimmed === '-') { // a lone "-": the item is the indented block below it
-      let j = i + 1;
-      while (j < lines.length && (!lines[j].trim() || lines[j].trimStart().startsWith('#'))) j++;
-      const ji = j < lines.length ? lines[j].length - lines[j].trimStart().length : -1;
-      if (ji > indent) {
-        const nested = _parseBlock(lines, j, ji);
-        result.push(nested.value);
-        i = nested.endIdx;
-      } else {
-        result.push(null);
-        i++;
-      }
+    if (indent > baseIndent) yamlFail(i, 'a line indented deeper than its list item');
+    if (!(trimmed === '-' || trimmed.startsWith('- '))) break; // a key at the list's indent: the parent map goes on
+    if (trimmed === '-') { // a lone "-": the item is the indented map below it
+      const j = _nextContent(lines, i + 1);
+      const ji = j < lines.length ? _indentOf(lines[j]) : -1;
+      if (ji <= indent) yamlFail(i, 'an empty list item');
+      const t = lines[j].trim();
+      if (t === '-' || t.startsWith('- ')) yamlFail(j, 'a list nested directly in a list');
+      const nested = _parseBlock(lines, j, ji);
+      result.push(nested.value);
+      i = nested.endIdx;
       continue;
     }
-    if (!trimmed.startsWith('- ')) {
-      break;
-    }
-
-    const itemContent = _stripComment(trimmed.substring(2).trim());
-    const colonIdx = itemContent.indexOf(':');
-
-    if (colonIdx === -1) {
-      // Simple scalar array item
-      result.push(_parseScalar(itemContent));
+    const content = trimmed.slice(1).replace(/^ +/, '');
+    const col = indent + (trimmed.length - content.length);
+    if (content.startsWith('- ') || content === '-') yamlFail(i, 'a list nested directly in a list');
+    if (/^[{[&*!|>@`]/.test(content)) { const fv = _lineValue(content, i); result.push(fv.v); i++; continue; } // refuses all but a one-line [a, b]
+    const kv = (content[0] === '"' || content[0] === "'") ? (/^(["'])[^]*?\1\s*:(\s|$)/.test(content) ? _splitKey(content, i) : null) : _splitKey(content, i);
+    if (!kv) {
+      const v = _lineValue(content, i);
+      if (v === '') yamlFail(i, 'an empty list item');
+      result.push(v.v);
       i++;
-    } else {
-      // Object array item -- first key:value is on the "- " line
-      const firstKey = itemContent.substring(0, colonIdx).trim();
-      const firstVal = _stripComment(itemContent.substring(colonIdx + 1).trim());
-      const obj = {};
-      if (firstVal.startsWith('[') && firstVal.endsWith(']')) {
-        const inner = firstVal.substring(1, firstVal.length - 1);
-        obj[firstKey] = inner.split(',').map(function (s) {
-          const v = s.trim();
-          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-            return v.substring(1, v.length - 1);
-          }
-          const n = Number(v);
-          if (!isNaN(n) && v !== '') return n;
-          return v;
-        });
-      } else {
-        obj[firstKey] = _parseScalar(firstVal);
-      }
-      i++;
-
-      // Continuation lines for this object item (indented beyond the "- ")
-      const itemIndent = indent + 2;
-      while (i < lines.length) {
-        const subLine = lines[i];
-        const subTrimmed = subLine.trimStart();
-        if (!subTrimmed || subTrimmed.startsWith('#')) {
-          i++;
-          continue;
-        }
-        const subIndent = subLine.length - subTrimmed.length;
-        if (subIndent < itemIndent) break;
-
-        const subColonIdx = subTrimmed.indexOf(':');
-        if (subColonIdx === -1) {
-          i++;
-          continue;
-        }
-        const subKey = subTrimmed.substring(0, subColonIdx).trim();
-        const subVal = _stripComment(subTrimmed.substring(subColonIdx + 1).trim());
-        if (subVal.startsWith('[') && subVal.endsWith(']')) {
-          const inner2 = subVal.substring(1, subVal.length - 1);
-          obj[subKey] = inner2.split(',').map(function (s) {
-            const v = s.trim();
-            if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-              return v.substring(1, v.length - 1);
-            }
-            const n = Number(v);
-            if (!isNaN(n) && v !== '') return n;
-            return v;
-          });
-        } else {
-          obj[subKey] = _parseScalar(subVal);
-        }
-        i++;
-      }
-      result.push(obj);
+      continue;
     }
+    // "- key: value": the item is a map whose keys sit at col; parse it as a block with the dash blanked
+    const saved = lines[i];
+    lines[i] = ' '.repeat(col) + content;
+    const nested = _parseBlock(lines, i, col);
+    lines[i] = saved;
+    result.push(nested.value);
+    i = nested.endIdx;
   }
-
   return { value: result, endIdx: i };
 }
 
@@ -479,7 +496,10 @@ function readPolicyFile(file) {
   const bytes = fs.readFileSync(file);
   const content = bytes.toString('utf8');
   if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
-  const parsed = file.endsWith('.json') ? JSON.parse(content) : parseSimpleYaml(content);
+  let parsed;
+  if (file.endsWith('.json')) parsed = JSON.parse(content); else {
+    try { parsed = parseSimpleYaml(content); } catch (e) { throw new Error(file + ': ' + e.message); }
+  }
   normalizePolicies(parsed);
   return { parsed: parsed, revision: sha256(bytes) };
 }

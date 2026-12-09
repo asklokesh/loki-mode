@@ -46,6 +46,8 @@
 #   P24 (guard review 4, item 7 docs). wiki/Enterprise.md: drop the confirmed-bypass sentence: the wiki bypass leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
+#   P25 (A2 item 1). engine.js _parseBlock: break on a line deeper than its block instead of refusing it (the old reader): the plain-two-line and version-block legs fail.
+#   P26 (A2 item 1). engine.js _lineValue: drop the anchor (&) refusal: the anchor-map leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -175,17 +177,39 @@ m3() { # m3 <label> <file> <content> <want-rule>: merge is refused (exit 1) by <
     fi
 }
 m3 col0-list policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny' r
-m3 flow-list policies.yaml 'rules: [{name: r, action: merge, result: deny}]' policy-file
+m3 flow-list policies.yaml 'rules: [{name: r, action: merge, result: deny}]' load
 m3 trailing-comment policies.yaml $'rules:\n  - name: r\n    action: merge # the merge rule\n    result: deny' r
 m3 capital-Merge policies.yaml $'rules:\n  - name: r\n    action: Merge\n    result: deny' r
 m3 upper-MERGE policies.yaml $'rules:\n  - name: r\n    action: MERGE\n    result: deny' r
 m3 lone-dash policies.yaml $'rules:\n  -\n    name: r\n    action: merge\n    result: deny' r
-m3 actions-flow-map policies.yaml 'actions: {merge: deny}' policy-file
+m3 actions-flow-map policies.yaml 'actions: {merge: deny}' load
 m3 json-rules-object policies.json '{"rules":{"name":"r","action":"merge","result":"deny"}}' policy-file
 m3 conflict-markers policies.yaml $'<<<<<<< HEAD\nautonomy: execute\n=======\nrules:\n  - name: r\n    action: merge\n    result: deny\n>>>>>>> theirs' load
 m3 unknown-actions-key policies.json '{"actions":{"mergee":"deny"}}' policy-file
 chk "$(mkfx m3-ok policies.yaml $'rules:\n- name: r\n  action: merge\n  result: deny\nautonomy: execute # level')" pre_deployment '{"action":"pr"}'
 [ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "M3: a same-indent list and a trailing comment parse; the rest of the file still decides (pr allowed by autonomy execute)" || bad "M3 parse of the rest: rc $RC $(field "$OUT" reason)"
+
+# ---- 4b2. review A2 item 1: the reader accepts exactly the subset it parses; anything else is a load error naming the line ----
+y1() { # y1 <label> <content> <reason substring>: merge is refused (exit 1) with a load error that names the line and the reason
+    local d; d="$(mkfx "y1-$1" policies.yaml "$2")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    if [ "$RC" = 1 ] && [ "$(field "$OUT" record)" = '<absent>' ]; then has "item 1 $1: refused as a load error ($3)" "$OUT" "$3"; else bad "item 1 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"; fi
+}
+TAILD=$'\nactions:\n  merge: deny'
+y1 plain-two-line $'description: merges are locked until the audit\n  is finished'"$TAILD" "line 2: a line indented deeper than its block"
+y1 anchor-map $'defaults: &d\n  team: payments'"$TAILD" "line 1: an anchor (&)"
+y1 version-block $'version: 1\n  extra: x'"$TAILD" "line 2: a line indented deeper than its block"
+y1 merge-key $'base:\n  team: payments\nother:\n  <<: *d'"$TAILD" "line 4: a merge key (<<)"
+y1 alias $'other: *d'"$TAILD" "line 1: an alias (*)"
+y1 block-literal $'note: |\n  hold merges'"$TAILD" "line 1: a block scalar (| or >)"
+y1 block-folded $'note: >\n  hold merges'"$TAILD" "line 1: a block scalar (| or >)"
+y1 flow-map-in-list $'rules:\n  - {name: r, action: merge, result: deny}' "line 2: a flow map"
+y1 key-no-value $'autonomy:'"$TAILD" "line 1: a key with no value"
+y1 trailing-content "${TAILD#$'\n'}"$'\nthis line is not a key' "line 3: a line that is not"
+y1 tab-indent $'actions:\n\tmerge: deny' "line 2: a tab in the indentation"
+y1 second-document $'actions:\n  merge: allow\n---\nactions:\n  merge: deny' "line 3: a second YAML document"
+y1 duplicate-top $'actions:\n  merge: deny\nactions:\n  merge: allow' "line 3: a duplicate key \\\"actions"
+y1 duplicate-nested $'actions:\n  merge: deny\n  merge: allow' "line 3: a duplicate key \\\"merge"
+y1 unclosed-quote $'actions:\n  merge: "deny' "line 2: an unclosed quote"
 
 # ---- 4c. review M6: a scope the engine cannot resolve never opens a scoped deny ----
 m6() { # m6 <label> <want rc> <policy json> [git setup words...]: decide merge in a fresh dir after the setup
