@@ -33,6 +33,7 @@
 #   P11 (M1b). engine.js approve: drop the build-session refusal: the check.js --approve in a session leg fails.
 #   P12 (S4). engine.js approve: drop the truncate after a failed event: the read-only-event-log leg fails.
 #   P13 (S5). engine.js findApproval: ignore the used markers: the single-use leg fails.
+#   P14 (S3). engine.js appendPolicyEvent: write without the lock: the 40-concurrent leg fails (distinct seq below 40).
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -323,7 +324,7 @@ chmod 644 "$S4D/.loki/policy/events.jsonl"
 [ "$rc" = 1 ] && [ ! -s "$S4D/.loki/policy/approvals.jsonl" ] && has "S4: a read-only event log: the approval is refused with a plain error and nothing is kept" "$o" "nothing was kept" || bad "S4: rc $rc approvals '$(cat "$S4D/.loki/policy/approvals.jsonl" 2>/dev/null | head -c 80)' out $o"
 case "$o" in *"    at "*) bad "S4: the refusal printed a stack trace" ;; *) ok "S4: no stack trace" ;; esac
 
-# ---- 5a3. review S5: an approval answers one decision once, and can expire ----
+# ---- 5a3. review S5: an approval answers one decision once, and can expire; S3: no repeated seq ----
 S5D="$(mkfx s5 policies.json '{"actions":{"deploy":"require_approval"}}')"
 chk "$S5D" pre_deployment '{"action":"deploy","subject":"c5"}' LOKI_POLICY_RECORD=1
 (cd "$S5D" && LOKI_PROJECT_DIR="$S5D" node "$CHECK" --approve "$(field "$OUT" record.id)" --by alice >/dev/null 2>&1)
@@ -337,6 +338,11 @@ chk "$S5T" pre_deployment '{"action":"deploy","subject":"c6"}' LOKI_POLICY_RECOR
 node -e 'setTimeout(()=>{},120)'
 o="$(cd "$S5T" && LOKI_PROJECT_DIR="$S5T" node "$CHECK" pre_deployment '{"action":"deploy","subject":"c6"}' 2>&1 >/dev/null)"; chk "$S5T" pre_deployment '{"action":"deploy","subject":"c6"}'
 [ "$RC" = 2 ] && has "S5: approval_ttl_hours expires an approval" "$o" "it expired (approval_ttl_hours" || bad "S5 ttl: rc $RC '$o'"
+S3D="$(mkfx s3 policies.json '{"actions":{"merge":"deny"}}')"; pids=""
+for i in $(seq 1 40); do (cd "$S3D" && LOKI_PROJECT_DIR="$S3D" LOKI_POLICY_RECORD=1 node "$CHECK" pre_deployment "{\"action\":\"merge\",\"subject\":\"s$i\"}" >/dev/null 2>&1) & pids="$pids $!"; done
+for p in $pids; do wait "$p"; done
+n="$(grep -c . "$S3D/.loki/policy/events.jsonl")"; u="$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);console.log(new Set(l.map(e=>e.seq)).size)' "$S3D/.loki/policy/events.jsonl")"
+[ "$n" = 40 ] && [ "$u" = 40 ] && [ ! -e "$S3D/.loki/policy/events.jsonl.lock" ] && ok "S3: 40 concurrent decisions write 40 lines with 40 distinct seq, and leave no lock behind" || bad "S3: $n lines, $u distinct seq"
 
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"

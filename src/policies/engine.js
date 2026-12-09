@@ -197,13 +197,38 @@ function appendPolicyEvent(projectDir, type, data) {
   if (!data || typeof data.change_id !== 'string' || !CHANGE_ID_RE.test(data.change_id)) throw new Error(type + ': change_id is required in a change stream');
   const file = policyLogPath(projectDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  let seq = 0;
-  readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= seq) seq = e.seq + 1; });
-  const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: CHANGE_STREAM_RUN, type: type, stage: null, data: data };
-  fs.appendFileSync(file, JSON.stringify(env) + '\n');
-  return env;
+  return withLock(file + '.lock', function () {
+    let seq = 0;
+    readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= seq) seq = e.seq + 1; });
+    const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: CHANGE_STREAM_RUN, type: type, stage: null, data: data };
+    fs.appendFileSync(file, JSON.stringify(env) + '\n');
+    return env;
+  });
 }
 
+/**
+ * Run fn holding an exclusive-create lock file (review S3: concurrent appends read the same last seq). Waits up to 10 s,
+ * taking over a lock older than 30 s (its writer died); throws when the lock cannot be had, so the caller records nothing
+ * rather than a duplicate seq.
+ */
+function withLock(lockFile, fn) {
+  const deadline = Date.now() + 10000;
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    let fd = null;
+    try { fd = fs.openSync(lockFile, 'wx'); } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(lockFile).mtimeMs > 30000) { fs.unlinkSync(lockFile); continue; } } catch (_) { continue; }
+      if (Date.now() > deadline) throw new Error('the policy log is locked by another writer (' + lockFile + ')');
+      Atomics.wait(nap, 0, 0, 5 + Math.floor(Math.random() * 20));
+      continue;
+    }
+    try { fs.writeSync(fd, String(process.pid)); return fn(); } finally {
+      try { fs.closeSync(fd); } catch (_) { /* closed */ }
+      try { fs.unlinkSync(lockFile); } catch (_) { /* gone */ }
+    }
+  }
+}
 
 // -------------------------------------------------------------------
 // Minimal YAML parser for policy files
