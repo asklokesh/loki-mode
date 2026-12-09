@@ -389,6 +389,12 @@ await leg("review 3: loki control status says tenancy is on and how many tokens 
   eq((await call(on, "GET", "/v1/tenancy", { tok: k.ada.token })).json.code, "scope_missing", "a scoped token cannot read it");
   const off = mk({ token: OWNER });
   eq(await tenancyStatus("http://127.0.0.1", { LOKI_CONTROL_TOKEN: OWNER }, via(off)), null, "off: nothing (the route is not mounted)");
+  on.db.$client.exec("drop table api_tokens"); // review 4 item 1: tenancy tables unreadable
+  const bad = await call(on, "GET", "/v1/tenancy", { tok: OWNER });
+  eq([bad.status, bad.json], [200, { on: true, tokens: null, active: null }], "unreadable tables: 200 with unknown counts, never a 500");
+  eq(await tenancyStatus("http://127.0.0.1", { LOKI_CONTROL_TOKEN: OWNER }, via(on)), { on: true, tokens: null, active: null }, "status sees tenancy on, counts unknown");
+  const { tenancyLine } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  eq([tenancyLine({ on: true, tokens: 5, active: 4 }), tenancyLine({ on: true, tokens: null, active: null })], ["tenancy on (5 tokens, 4 active)", "tenancy on (tokens unreadable)"], "the status line");
   on.close(); off.close();
 });
 await leg("workspace: switch off reads only workspace.json; on, the store's organisations win when it has any, and a save writes both", async () => {
