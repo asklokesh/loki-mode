@@ -5,7 +5,7 @@
 // util/run_outputs.ts policyGate), `loki deploy --execute`, `loki merge` and
 // `loki policy`.
 //
-//   node check.js <enforcement_point> [context_json]
+//   node check.js <enforcement_point> [context_json | -]   (- reads the context JSON from stdin)
 //     stdout: {allowed, decision, reason, requiresApproval, violations} and, when
 //     a policy file is loaded, a `record` key (the decision record: id, action,
 //     scope?, rule, decision, reason, inputs, policy_revision, named, approval?). Exit 0 allow,
@@ -55,7 +55,8 @@ if (!enforcementPoint) {
 var context = {};
 if (process.argv[3]) {
     try {
-        context = JSON.parse(process.argv[3]);
+        // "-" reads the context JSON from stdin (lane D2: the trigger server asks about an incident without putting payload values on a command line).
+        context = JSON.parse(process.argv[3] === '-' ? require('fs').readFileSync(0, 'utf8') : process.argv[3]);
     } catch (e) {
         process.stderr.write('Invalid context JSON: ' + e.message + '\n');
         process.exit(1);
