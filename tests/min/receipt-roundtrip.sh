@@ -63,6 +63,7 @@
 #   S6 buildAttestation: mask returns its input unchanged; C1-14 finds the raw tokens and home path.
 #   S7 buildAttestation: name the event log events.jsonl again; C1-15 fails (and verify refuses its own bundles' name check).
 #   S8 proof.ts: drop the --attest help lines; C1-16 fails.
+#   K1 receipt_dsse.ts jwtKid: read the kid through idOf again (first character alphanumeric only); C1-17 says unsigned.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -714,4 +715,19 @@ vh="$(cd "$C1" && bash "$ROOT/bin/loki" verify --help 2>&1)"; ph="$(cd "$C1" && 
 th="$(cd "$ROOT/loki-ts" && bun -e 'const v = await import("./src/engine10/verify_cmd.ts"); await v.main(["--help"])' 2>&1)"
 grep -q '^    attestation.dsse.json$' <<< "$vh" && grep -q 'LOKI_ATTEST=1 or$' <<< "$vh" && grep -q 'An attestation.dsse.json beside the receipt (written with LOKI_ATTEST=1 or loki proof bundle --attest) is verified too' <<< "$th" && grep -q '\[--attest\] (either form) adds attestation.dsse.json' <<< "$ph" && grep -q '^LOKI_ATTEST=1 writes attestation.dsse.json' <<< "$ph" \
     && ok "C1-16 loki verify --help (and the engine10 verifier's own help) and loki proof --help name the attestation, --attest and LOKI_ATTEST" || bad "C1-16 help text missing a line"
+
+# C1-17: a signing key whose id (a base64url thumbprint) starts with - or _ (about 1 key in 32) is attested and verified like any other.
+cat > "$C1/edgekey.ts" <<'TS'
+import { generateKeyPairSync, createPublicKey } from "node:crypto";
+import { writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, d = process.argv[2]!;
+const sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`), { publicJwk } = await import(`${root}/loki-ts/src/util/receipt_bundle.ts`);
+for (let i = 0; i < 2000; i++) { const { privateKey } = generateKeyPairSync("ed25519"), pub = createPublicKey(privateKey), kid = sg.kidOf(pub); if (/^[-_]/.test(kid)) { writeFileSync(`${d}/edge.pem`, privateKey.export({ type: "pkcs8", format: "pem" }) as string, { mode: 0o600 }); writeFileSync(`${d}/edge.jwk`, `${publicJwk(pub)}\n`); console.log(kid[0]); process.exit(0); } }
+console.log("none"); process.exit(1);
+TS
+first="$(cd "$ROOT/loki-ts" && bun "$C1/edgekey.ts" "$C1")"
+rm -rf "${C1:?}/edge"; (cd "$ROOT/loki-ts" && env LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/edge.pem" bun "$C1/mk.ts" "$C1/edge") && (cd "$ROOT/loki-ts" && env -u LOKI_ATTEST LOKI_ATTEST=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/edge.pem" bun "$C1/hook.ts" "$(RD edge)" >/dev/null 2>"$C1/edge.err")
+r="$(c1v --pubkey "$C1/edge.jwk" "$(RD edge)/attestation.dsse.json")"
+case "$first|$r" in [-_]"|0 VERIFIED"*) ok "C1-17 a key id starting with '$first' is attested and verifies" ;; *) bad "C1-17 edge kid '$first': $r $(cat "$C1/edge.err")" ;; esac
+
 finish

@@ -185,7 +185,9 @@ const idOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0
 /** A check name or review wording: printable, short, no control characters; anything else is withheld. */
 const nameOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._:@/+()[\]=,#-]{0,199}$/.test(x) ? x : x == null ? null : "(withheld)");
 const HOME_PATH = /\/(?:Users|home)\/[^/\s"']+/g;
-const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "string" ? idOf((JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as Rec)["kid"]) : null; } catch { return null; } };
+/** A key id is an RFC 7638 thumbprint in base64url (receipt_signer kidOf): it may start with "-" or "_", which idOf refuses. */
+const kidOfJwt = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(x) ? x : null);
+const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "string" ? kidOfJwt((JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as Rec)["kid"]) : null; } catch { return null; } };
 const prefixDigest = (lines: readonly string[], n: number): string => sha256Hex(n > 0 ? lines.slice(0, n).join("\n") + "\n" : "");
 /** The number of leading lines of the log that hash to `bound` (the receipt's events_sha256), the same walk checkEventLog makes; null when none does. */
 function boundPrefix(lines: readonly string[], bound: string): number | null {
