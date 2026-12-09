@@ -14,7 +14,7 @@ import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
-import { listMembers, listTokens, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
+import { listMembers, listTokens, repoAccessLost, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { repoNames } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -128,6 +128,9 @@ export function mount(ctx: RouteCtx): void {
   act.put("/v1/workspace", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }
+    // tenancy (S3): a save that drops an organisation's owner/repo entry would silently remove that repository's access; refuse it, write nothing
+    let lost: string[] = []; if (ctx.tenancy) { try { lost = repoAccessLost(db, p.ws.orgs); } catch { lost = []; /* store unreadable: the file save goes ahead, as below */ } }
+    if (lost.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `would remove repository access: ${lost.join(", ")}` }); return c.json({ error: `this save would remove repository access (${lost.join(", ")}); keep those owner/repo entries, or remove access with loki control tenancy`, code: "repo_access_would_be_removed", repos: lost }, 409); }
     try { saveWorkspace(p.ws); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }
     let storeErr = ""; // tenancy: the file is saved either way; a store that cannot be written is recorded, never a failed save
     if (ctx.tenancy) { try { saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { storeErr = `; the store was not updated: ${(e as Error).message}`; } }

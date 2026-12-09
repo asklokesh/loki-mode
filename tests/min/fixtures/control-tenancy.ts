@@ -353,6 +353,14 @@ await leg("workspace: switch off reads only workspace.json; on, the store's orga
   const onEmpty = mk({ token: OWNER, tenancy: true });
   eq(((await call(onEmpty, "GET", "/v1/workspace", { tok: OWNER })).json.orgs as { id: string }[]).map((o) => o.id), ["filed"], "on, empty store: file");
   eq(((await call(t, "GET", "/v1/workspace", { tok: OWNER })).json.orgs as { id: string }[]).map((o) => o.id), ["acme", "beta", "gamma"], "on, store has orgs: store");
+  const fileBefore = readFileSync(join(T, "workspace.json"), "utf8");
+  const strip = await call(t, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs: [{ id: "acme", name: "Acme Inc", projects: [{ id: "core", name: "Core", repos: ["api"] }] }] } });
+  eq([strip.status, strip.json.code, strip.json.repos], [409, "repo_access_would_be_removed", ["acme:acme/api"]], "S3: a save that drops an owner/repo entry is refused");
+  eq([readFileSync(join(T, "workspace.json"), "utf8"), ten.orgRepos(t.db, "acme")], [fileBefore, ["acme/api"]], "S3: nothing written");
+  const io3 = { out: () => {}, err: () => {} };
+  ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--add", "acme/tmp"], io3);
+  eq(ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--remove", "acme/tmp"], io3), 0, "S3: access is removed with the CLI");
+  eq(ten.orgRepos(t.db, "acme"), ["acme/api"], "S3: removed");
   const put = await call(t, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs: [{ id: "acme", name: "Acme Inc", projects: [{ id: "core", name: "Core", repos: ["acme/api", "acme/web"] }] }] } });
   eq(put.status, 200, `save: ${put.text.slice(0, 200)}`);
   eq(JSON.parse(readFileSync(join(T, "workspace.json"), "utf8")).orgs[0].name, "Acme Inc", "file written as before");

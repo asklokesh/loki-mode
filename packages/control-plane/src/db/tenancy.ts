@@ -182,6 +182,16 @@ export function storeWorkspaceOrgs(db: Db): { id: string; name: string; projects
   const ps = db.select().from(projects).orderBy(projects.orgId, projects.id).all(), rs = db.select().from(projectRepos).orderBy(projectRepos.repo).all();
   return os.map((o) => ({ id: o.id, name: o.name, projects: ps.filter((p) => p.orgId === o.id).map((p) => ({ id: p.id, name: p.name, repos: rs.filter((r) => r.orgId === o.id && r.projectId === p.id).map((r) => r.repo) })) }));
 }
+/** The owner/repo entries (access-granting) the store holds for the organisations in a UI save that the save no longer lists, sorted. A save
+ *  that would drop one is refused by the caller: repository access is removed with the CLI, never as a side effect of regrouping in the UI. */
+export function repoAccessLost(db: Db, list: { id: string; projects: { repos: string[] }[] }[]): string[] {
+  const lost: string[] = [];
+  for (const o of list) {
+    const keep = new Set(o.projects.flatMap((p) => p.repos.map((r) => r.toLowerCase())));
+    for (const r of orgRepos(db, o.id)) if (!keep.has(r)) lost.push(`${o.id}:${r}`);
+  }
+  return lost.sort();
+}
 /** Saves the UI's workspace into the store: each organisation named is created or renamed and its projects replaced. An organisation the UI no
  *  longer lists is kept (it may hold members and tokens); remove it with the CLI. */
 export function saveWorkspaceOrgs(db: Db, list: { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[], at?: Date): void {
@@ -206,6 +216,7 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
   org repos <org> --add OWNER/REPO[,..] [--project ID]
                                                 Put repositories in a project (default: default); runs of these
                                                 repositories belong to the organisation (owner/repo only)
+  org repos <org> --remove OWNER/REPO[,..]      Take repositories out of every project of the organisation
   team create <org> <id> [--name NAME]          Create a team
   team add <org> <team> <user>                  Add a member to a team
   user create <id> [--email E] [--name NAME]    Create a user
@@ -233,7 +244,7 @@ function positional(args: string[], valued: string[]): string[] {
 
 /** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. */
 export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
-  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--db"];
+  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db"];
   const [group, verb] = args;
   const rest = args.slice(2);
   for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
@@ -242,7 +253,13 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
     switch (`${group ?? ""} ${verb ?? ""}`) {
       case "org create": if (!pos[0]) break; createOrg(db, { id: pos[0], name: opt(rest, "--name"), at }); io.out(`Created organisation ${pos[0]}\n`); return 0;
       case "org list": { const ws = storeWorkspaceOrgs(db) ?? []; io.out(ws.length ? ws.map((o) => `${o.id}  ${o.name}  ${o.projects.length} project(s)\n`).join("") : "(no organisations)\n"); return 0; }
-      case "org repos": { const add = opt(rest, "--add"); if (!pos[0] || !add) break; const repos = add.split(",").map((r) => r.trim()).filter(Boolean); addProjectRepos(db, { orgId: pos[0], projectId: opt(rest, "--project"), repos, at }); io.out(`Added ${repos.length} repository(s) to ${pos[0]}\n`); return 0; }
+      case "org repos": {
+        const add = opt(rest, "--add"), del = opt(rest, "--remove"); if (!pos[0] || (!add && !del)) break;
+        const list = (v: string) => v.split(",").map((r) => r.trim()).filter(Boolean);
+        if (add) { addProjectRepos(db, { orgId: pos[0], projectId: opt(rest, "--project"), repos: list(add), at }); io.out(`Added ${list(add).length} repository(s) to ${pos[0]}\n`); }
+        if (del) { let n = 0; for (const r of list(del)) n += db.delete(projectRepos).where(and(eq(projectRepos.orgId, pos[0]), eq(projectRepos.repo, r))).returning().all().length; io.out(`Removed ${n} repository entry(s) from ${pos[0]}\n`); }
+        return 0;
+      }
       case "team create": if (!pos[0] || !pos[1]) break; createTeam(db, { orgId: pos[0], id: pos[1], name: opt(rest, "--name"), at }); io.out(`Created team ${pos[0]}/${pos[1]}\n`); return 0;
       case "team add": if (!pos[0] || !pos[1] || !pos[2]) break; addTeamMember(db, { orgId: pos[0], teamId: pos[1], userId: pos[2] }); io.out(`Added ${pos[2]} to ${pos[0]}/${pos[1]}\n`); return 0;
       case "user create": if (!pos[0]) break; createUser(db, { id: pos[0], email: opt(rest, "--email"), name: opt(rest, "--name"), at }); io.out(`Created user ${pos[0]}\n`); return 0;

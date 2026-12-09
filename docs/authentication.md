@@ -73,7 +73,8 @@ but a request with no token at all is still the owner; the server prints a warni
 
 Organisations and projects in the dashboard: with the switch off they come from `~/.loki/control/workspace.json`, as before. With it on they
 come from the store when it holds any organisation (else from the file), and saving the workspace in the UI writes both the file and the store.
-An organisation the UI no longer lists is kept in the store.
+An organisation the UI no longer lists is kept in the store, and a save that would drop one of an organisation's `owner/repo` entries
+is refused (409, naming them): repository access is removed with `loki enterprise org repos <org> --remove owner/repo`, not by regrouping in the UI.
 
 ## What does not work
 
