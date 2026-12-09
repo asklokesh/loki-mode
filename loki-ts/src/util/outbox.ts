@@ -86,8 +86,6 @@ export interface SpoolEntry {
 }
 /** Done entries are deleted 7 days after delivery, dead ones 30 days after they were made (kept that long for inspection). */
 export const KEEP_DONE_MS = 7 * 86_400_000, KEEP_DEAD_MS = 30 * 86_400_000;
-/** At most this many entry files are parsed by one drain (the caller's own keys always are); pruning keeps the directory far below it. */
-export const MAX_SCAN = 500;
 /** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows). */
 export type Deliver = (e: SpoolEntry, ctx: { replay: boolean }) => Promise<AdapterResult<Record<string, string> | undefined>>;
 /** The deliverer for an entry, or null when its adapter is not configured here or points at another instance: the entry waits. */
@@ -237,7 +235,9 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
   const heldBack = new Map<string, string>(); // target and instance whose credentials were refused here -> the target name in res.held
   if (!drainableDir(dir)) return res;
   const want = o.only ? new Set(o.only) : null, firstKeys = new Set(o.first ?? []);
-  const all = listSpool(dir, { max: MAX_SCAN, include: [...firstKeys, ...(o.only ?? [])] }), t = now();
+  // Every entry is read: per-ticket order, pruning and expiry need each entry's state and ticket, which live inside the file. Entries are a few
+  // hundred bytes and pruning keeps only recent ones (the adapters.sh S4 leg times one call over 522 entries). Deliveries are capped by o.max.
+  const all = listSpool(dir), t = now();
   for (const e of all) { // prune: a delivered entry after a week, a dead one after a month; a pending one undelivered for a month is given up
     if ((e.state === "done" && t - (e.done_at ?? e.created_at) > KEEP_DONE_MS) || (e.state === "dead" && t - e.created_at > KEEP_DEAD_MS)) { try { unlinkSync(entryFile(dir, e.key)); } catch { /* gone */ } }
     else if (e.state === "pending" && t - e.created_at > KEEP_DEAD_MS) { e.state = "dead"; e.last_error = "expired: undelivered for 30 days"; try { writeEntry(entryFile(dir, e.key), e); } catch { /* left pending */ } }
@@ -287,14 +287,7 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
   }
   return res;
 }
-/** The entries as stored. max: parse at most this many files, always including the `include` keys (a drain's own entries). */
-export function listSpool(dir: string, o: { max?: number; include?: string[] } = {}): SpoolEntry[] {
-  try {
-    let names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
-    if (o.max !== undefined && names.length > o.max) {
-      const inc = new Set((o.include ?? []).map((k) => `${k}.json`));
-      names = [...names.filter((n) => inc.has(n)), ...names.filter((n) => !inc.has(n))].slice(0, Math.max(o.max, inc.size));
-    }
-    return names.map((n) => readEntry(join(dir, n))).filter((e): e is SpoolEntry => e !== null);
-  } catch { return []; }
+/** Every entry as stored. */
+export function listSpool(dir: string): SpoolEntry[] {
+  try { return readdirSync(dir).filter((n) => n.endsWith(".json")).sort().map((n) => readEntry(join(dir, n))).filter((e): e is SpoolEntry => e !== null); } catch { return []; }
 }

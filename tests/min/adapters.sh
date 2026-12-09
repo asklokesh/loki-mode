@@ -61,6 +61,7 @@
 #   M1. writeback.ts jiraAdapter and linearAdapter instance(): use the host only (drop the base path and account); the M1 leg must fail.
 #   M2. writeback.ts ticketDeliverer: return any failed probe (drop `&& seen.retryable`); the M2 leg must fail (no PATCH).
 #   M3. adapter.ts httpFailure(): auth: false always; the M3 leg must fail (6 requests, all dead).
+#   S4. outbox.ts drainNow(): read only the first 500 names (listSpool(dir).slice(0, 500)); the S4 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -403,6 +404,17 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(r.reqs.length === 1 && es.length === 6 && es.every((e) => e.state === "pending") && lines.length === 1 && /servicenow refused the credentials \(HTTP 401\); holding back 6 entries/.test(r.err),
     `M3: a 401 holds the target back (${r.reqs.length} requests, states ${es.map((e) => e.state).join(",")}, ${JSON.stringify(r.err)})`); }
 
+// S4: nothing past the first 500 names is hidden: an older pending step on this run's ticket still goes first, and old entries anywhere are pruned
+{ const dir = T + "/spool-s4", day = 86_400_000, now0 = Date.now(); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const w = (key: string, e: any) => fs.writeFileSync(path.join(dir, key + ".json"), JSON.stringify({ v: 1, target: "servicenow", instance: SNI, key, attempts: 0, next_at: 0, ...e }), { mode: 0o600 });
+  for (let i = 0; i < 520; i++) w("0".repeat(24) + i.toString(16).padStart(8, "0"), { kind: "ticket.comment", payload: { ref: "INC0010009", text: "x" }, state: "done", created_at: now0 - day, done_at: now0 - day });
+  w("f".repeat(32), { kind: "ticket.note_status", payload: { ref: "INC0010001", text: "s4 older pending", status: "", internal: "1" }, state: "pending", created_at: now0 - 60_000 });
+  w("e".repeat(32), { kind: "ticket.comment", payload: { ref: "INC0010009", text: "x" }, state: "done", created_at: now0 - 9 * day, done_at: now0 - 8 * day });
+  const t0 = Date.now(); const r = await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir }, { phase: "started" }); const ms = Date.now() - t0;
+  const notes = r.reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]);
+  say(notes[0] === "s4 older pending" && notes[1] === "Loki started work on this issue." && !fs.existsSync(path.join(dir, "e".repeat(32) + ".json")),
+    `S4: past 500 names: older step first (${JSON.stringify(notes)}), old done pruned; one call over 522 entries took ${ms} ms`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -423,7 +435,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 43 ] || bad "expected 43 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 44 ] || bad "expected 44 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
