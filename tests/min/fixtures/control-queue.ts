@@ -123,7 +123,7 @@ await leg("Q11 review M2: a start item's ref is an issue (owner/repo#N or #N); f
   const db = store();
   for (const ref of ["--dangerously-skip-permissions", "-h", "./prd.md", "/etc/passwd", "../../x", "fix the login bug", "#0", "acme/api#", "-x/y#1", "acme/..#3", "acme/api#3 --pr"])
     eq(Q.enqueue(db, { kind: "start", ref }).body.code, "bad_ref", JSON.stringify(ref));
-  for (const ref of ["acme/api#3", "#12", "a.b/.github#1"]) eq(Q.enqueue(db, { kind: "start", ref }).status, 201, ref);
+  for (const [ref, repo] of [["acme/api#3", "acme/api"], ["#12", "checkout.local/abc"], ["a.b/.github#1", "a.b/.github"]]) eq(Q.enqueue(db, { kind: "start", ref, repo }).status, 201, ref!);
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "x", request: { spec: "--help" } }).body.code, "bad_spec", "dash spec");
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "x", request: {} }).body.code, "bad_spec", "no spec");
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it" } }).status, 201, "trigger brief");
@@ -193,11 +193,11 @@ await leg("Q8 list: filters by state, kind, repo, ref and dedupe key; pages of a
 });
 await leg("Q9 bounds: enqueue past LOKI_QUEUE_MAX_OPEN is 429 queue_full; finished items past the retention are removed on enqueue", () => {
   const db = store(), lim = { ...LIM, maxOpen: 2, retentionDays: 1 };
-  Q.enqueue(db, { kind: "start", ref: "#1" }, { now: at(0), limits: lim }); Q.enqueue(db, { kind: "start", ref: "#2" }, { now: at(0), limits: lim });
-  eq(Q.enqueue(db, { kind: "start", ref: "#3" }, { now: at(0), limits: lim }).body.code, "queue_full", "full");
+  Q.enqueue(db, { kind: "start", ref: "#1", repo: "checkout.local/t" }, { now: at(0), limits: lim }); Q.enqueue(db, { kind: "start", ref: "#2", repo: "checkout.local/t" }, { now: at(0), limits: lim });
+  eq(Q.enqueue(db, { kind: "start", ref: "#3", repo: "checkout.local/t" }, { now: at(0), limits: lim }).body.code, "queue_full", "full");
   const l = Q.lease(db, { owner: "w" }, { now: at(1), limits: lim }); Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(2) });
-  eq(Q.enqueue(db, { kind: "start", ref: "#4" }, { now: at(3), limits: lim }).status, 201, "room again");
-  Q.enqueue(db, { kind: "start", ref: "#5" }, { now: at(2 * 86_400), limits: { ...lim, maxOpen: 10 } });
+  eq(Q.enqueue(db, { kind: "start", ref: "#4", repo: "checkout.local/t" }, { now: at(3), limits: lim }).status, 201, "room again");
+  Q.enqueue(db, { kind: "start", ref: "#5", repo: "checkout.local/t" }, { now: at(2 * 86_400), limits: { ...lim, maxOpen: 10 } });
   ok(!db.query("select 1 from queue_items where id = ?").get(l.body.item.id), "the 2-day-old finished item was removed");
   eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 2, maxOpen: 10000, retentionDays: 30 }, "bad env keeps defaults");
 });
@@ -275,7 +275,7 @@ await leg("R4 rule 2: with queue_items dropped the server still starts, runs and
   const a = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: true, queue: true });
   eq((await call(a, "GET", "/v1/runs")).status, 200, "runs");
   eq((await call(a, "POST", "/v1/ingest", { body: { source: { id: "s1" }, run: "r1", events: [] } })).status < 500, true, "ingest answers");
-  const r1 = await call(a, "POST", "/v1/queue/items", { body: { kind: "start", ref: "#1" } }), r2 = await call(a, "GET", "/v1/queue/stats");
+  const r1 = await call(a, "POST", "/v1/queue/items", { body: { kind: "start", ref: "#1", repo: "checkout.local/t" } }), r2 = await call(a, "GET", "/v1/queue/stats");
   eq([r1.status, r1.body.code, r2.status], [503, "queue_unavailable", 503], "503");
   eq(captured.filter((l) => l.includes("work queue unavailable")).length, 1, "one stderr line");
   a.close();
@@ -435,6 +435,20 @@ await leg("C14 review S1: an issue of another repository is refused by add (exit
   await c.run(["list"]);
   eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["acme/web#9"], "left in the file");
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { ref: string }[]).map((i) => i.ref), ["acme/api#6"], "nothing of acme/web in the store");
+  a.close();
+});
+await leg("C15 review S2: two checkouts with no GitHub origin on one store: #3 queued in each is two items, each lists and runs only its own; an owner/repo#N there is refused", async () => {
+  const a = mk({ queue: true });
+  const mkLocal = (name: string) => { const dd = join(T, name); mkdirSync(dd, { recursive: true }); git(dd, "init", "-q"); return dd; };
+  const A = mkLocal("c15a"), B = mkLocal("c15b"), ca = cli(a, A), cb = cli(a, B);
+  await ca.run(["add", "#3"]); await cb.run(["add", "#3"]);
+  const items = (await call(a, "GET", "/v1/queue/items")).body.items as { ref: string; repo: string }[];
+  ok(items.length === 2 && items[0]!.repo !== items[1]!.repo && items.every((i) => i.ref === "#3" && i.repo.startsWith("checkout.local/")), JSON.stringify(items));
+  ca.outs.length = 0; await ca.run(["list", "--json"]); eq(ca.outs.join(""), '["#3"]\n', "A sees one");
+  let ranIn = ""; eq(await cb.run(["work", "--once"], { runner: async () => { ranIn = "B"; return { rc: 0, output: "" }; } }), 0, "B works");
+  ca.outs.length = 0; await ca.run(["list", "--json"]); eq(ca.outs.join(""), '["#3"]\n', "A's item untouched by B's worker");
+  eq(ranIn, "B", "ran in B"); eq(await ca.run(["add", "acme/api#1"]), 2, "owner/repo#N refused where there is no origin");
+  eq(Q.enqueue((a.db as unknown as { $client: import("bun:sqlite").Database }).$client, { kind: "start", ref: "#4" }).body.code, "bad_repo", "the server refuses a bare #N with no checkout repo");
   a.close();
 });
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {

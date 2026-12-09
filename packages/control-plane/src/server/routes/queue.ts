@@ -109,6 +109,12 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   // `loki queue add` accepts), never a flag, a path or free text. kind trigger.job: the trigger server runs request.spec through its own
   // valid_spec and handle_job_event (one argv element); it is refused here too when it could not pass there (dash-leading, control characters).
   if (kind === "start" && !startRefOk(ref)) return bad("a start item's ref must be an issue: owner/repo#N or #N (a flag, a path or free text is refused)", "bad_ref");
+  // review S2: an owner/repo#N item belongs to that repository; a bare #N item to one checkout with no GitHub origin (checkout.local/<hash>, set by
+  // `loki queue`), so a bare issue number is never shared between checkouts.
+  if (kind === "start") {
+    const named = /^([^#]+)#/.exec(ref)?.[1]?.toLowerCase().replace(/\.git$/, "") ?? null;
+    if (named ? repo !== named : !(repo ?? "").startsWith("checkout.local/")) return bad(named ? `a start item for ${named} must have repo ${named}` : "a bare #N start item needs the repo of its checkout (checkout.local/<id>)", "bad_repo");
+  }
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;
     if (typeof spec !== "string" || spec.trim() === "" || spec.trim().startsWith("-") || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(spec)) return bad("a trigger.job request needs a spec that does not begin with a dash and has no control characters", "bad_spec");

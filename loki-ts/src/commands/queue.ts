@@ -568,13 +568,24 @@ async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Pr
   }
 }
 
-/** owner/repo of the checkout's GitHub origin, lower case, or null. */
-async function checkoutRepo(cwd: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+/** review S2: the queue's repository for a checkout with no GitHub origin: checkout.local/<sha256 of this host and the checkout's real path>. GitHub
+ *  owners have no dots, so no GitHub repository can have this name, and no other checkout shares it. */
+export const LOCAL_REPO_OWNER = "checkout.local";
+const isLocalRepo = (repo: string | null): boolean => !!repo && repo.startsWith(`${LOCAL_REPO_OWNER}/`);
+
+/** owner/repo of the checkout's GitHub origin, lower case; with none, this checkout's own checkout.local/<hash> (review S2). */
+async function checkoutRepo(cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   try {
     const { gitOrigin } = await import("../../../packages/control-plane/src/shipper/discover.ts");
     const { githubRepoFromUrl } = await import("../util/engine_origin.ts");
-    return githubRepoFromUrl(gitOrigin(cwd, env))?.toLowerCase() ?? null;
-  } catch { return null; }
+    const gh = githubRepoFromUrl(gitOrigin(cwd, env))?.toLowerCase().replace(/\.git$/, "");
+    if (gh) return gh;
+  } catch { /* no origin read: a checkout of its own */ }
+  const { realpathSync } = await import("node:fs");
+  const { hostname } = await import("node:os");
+  const { createHash } = await import("node:crypto");
+  let real = cwd; try { real = realpathSync(cwd); } catch { /* as given */ }
+  return `${LOCAL_REPO_OWNER}/${createHash("sha256").update(`${hostname()}:${real}`).digest("hex").slice(0, 24)}`;
 }
 
 /** review S1: the repository an owner/repo#N ref names when it is not this checkout's (compared without case and a .git suffix), else null. */
@@ -590,7 +601,7 @@ function qualify(ref: string, repo: string | null): { ref: string; repo: string 
   const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/.exec(ref);
   if (m) return { ref, repo: m[1]!.toLowerCase() };
   const n = ref.replace(/^#/, "");
-  return repo ? { ref: `${repo}#${n}`, repo } : { ref: `#${n}`, repo: null };
+  return repo && !isLocalRepo(repo) ? { ref: `${repo}#${n}`, repo } : { ref: `#${n}`, repo };
 }
 /** review M3: the idempotency key of one queued item: its repository, ref and the moment it was added. A file queue entry keeps that moment
  *  (added_at), so the add that wrote it and every later move of it send the same key, and the store answers a replay with the item it already
@@ -620,7 +631,7 @@ async function moveFileItems(cp: Cp, d: QueueDeps, repo: string | null): Promise
     writeQueue(d.lokiDir, left);
     d.err(`loki queue: moved ${moved} item${moved === 1 ? "" : "s"} from ${queuePath(d.lokiDir)} into the Control Plane work queue${left.length ? ` (${left.length} left in the file)` : ""}\n`);
   }
-  if (foreign > 0) d.err(`loki queue: ${foreign} item${foreign === 1 ? "" : "s"} in ${queuePath(d.lokiDir)} belong to another repository than this checkout's (${repo ?? "none"}); left in the file\n`);
+  if (foreign > 0) d.err(`loki queue: ${foreign} item${foreign === 1 ? "" : "s"} in ${queuePath(d.lokiDir)} belong to another repository than this checkout's (${isLocalRepo(repo) ? "none: no GitHub origin" : repo}); left in the file\n`);
 }
 
 /** Every open item of this repository, oldest first. One page is 200; the store holds at most LOKI_QUEUE_MAX_OPEN open items. */
@@ -644,7 +655,7 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
     const n = normalizeRef(r);
     if (!n) { d.err(`loki queue add: not an issue reference: ${r}\n`); return 2; }
     const other = foreignRepo(n, repo);
-    if (other) { d.err(`loki queue add: ${n} belongs to ${other}, not this checkout's repository (${repo ?? "none: no GitHub origin"}); a worker here would never run it. Add it from a checkout of ${other}.\n`); return 2; }
+    if (other) { d.err(`loki queue add: ${n} belongs to ${other}, not this checkout's repository (${isLocalRepo(repo) ? "none: no GitHub origin" : repo}); a worker here would never run it. Add it from a checkout of ${other}.\n`); return 2; }
     qs.push({ ...qualify(n, repo), raw: n, at: d.now().toISOString() });
   }
   let added = 0;
