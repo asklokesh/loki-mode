@@ -631,7 +631,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   // PR-BASE end (2 of 2)
   if (costEst && process.env.LOKI_COST_CONFIRM === "1" && process.stdin.isTTY && !json && !(await (await import("../commands/issues_run.ts")).askYesNo("Proceed with this run? [y/N] "))) { process.stdout.write("Run cancelled before start (LOKI_COST_CONFIRM).\n"); return 1; }
   const capLine = !json ? [disclosureLine(provider), unenforceableNote(provider, cap.usd)].filter(Boolean).join("\n") : null; if (capLine) process.stdout.write(`${capLine}\n`);
-  try { const sl = standardsStartLines(repoDir, env.LOKI_E10_START_FROM || "HEAD", env); for (const l of sl.err) process.stderr.write(`${l}\n`); if (!json) for (const l of sl.out) process.stdout.write(`${l}\n`); } catch { /* D1: a start line is never a reason to stop */ } // D1 STANDARDS PACKS: nothing unless LOKI_STANDARDS=1 (or a stderr line when only LOKI_STANDARDS_PACKS is set) // LM-004: one line when the provider lacks a guarantee claude has; claude prints nothing extra
+  try { const sl = standardsStartLines(repoDir, env.LOKI_E10_START_FROM || "HEAD", env); for (const l of sl.err) process.stderr.write(`${l}\n`); for (const l of sl.out) (json ? process.stderr : process.stdout).write(`${l}\n`); } catch { /* D1: a start line is never a reason to stop */ } // D1 STANDARDS PACKS: nothing unless LOKI_STANDARDS=1 (or a stderr line when only LOKI_STANDARDS_PACKS is set) // LM-004: one line when the provider lacks a guarantee claude has; claude prints nothing extra
   const t0 = Date.now();
   const eventsPath = join(repoDir, eventsRelPath(runId));
   const cand = new CandidateView({ repoDir, columns: terminalWidth() }); // AWE-1: verbose mode shows the candidate diff and check ticks too

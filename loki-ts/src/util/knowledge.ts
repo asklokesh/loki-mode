@@ -3,7 +3,7 @@
 // selects document passages. Deterministic, no model call, no network. Used by the implement brief (knowledgePack) and `loki ask` (answerFrom).
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { listRepoFiles } from "../engine10/repomap.ts";
 import { identTokens, taskKeywords } from "./relevance.ts";
 import { redactSecrets } from "./redact.ts";
@@ -308,6 +308,12 @@ const offRe = /^(0|off|false|no)?$/i;
 export const standardsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !offRe.test((env["LOKI_STANDARDS"] ?? "").trim());
 /** LOKI_STANDARDS_REPO=1 (with the switch on): also the repository's .github/loki-standards/*.json, read from the run's BASE ref, never the working tree. */
 export const standardsRepoOn = (env: NodeJS.ProcessEnv = process.env): boolean => standardsOn(env) && !offRe.test((env["LOKI_STANDARDS_REPO"] ?? "").trim());
+/** Whether a path, after links are followed, sits inside the repository. A path that does not exist is judged by its nearest existing parent. */
+function insideRepo(abs: string, repoDir: string): boolean {
+  const real = (q: string): string => { let cur = q; for (;;) { try { return realpathSync(cur) + q.slice(cur.length); } catch { const up = dirname(cur); if (up === cur) return q; cur = up; } } };
+  const root = real(resolve(repoDir)), t = real(abs);
+  return t === root || t.startsWith(root.endsWith(sep) ? root : root + sep);
+}
 /** Whether a run uses packs at all. Reads only the environment: with the switch off nothing on disk is looked at. */
 export function standardsConfigured(_repoDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return standardsOn(env) && ((env["LOKI_STANDARDS_PACKS"] ?? "").trim() !== "" || standardsRepoOn(env));
@@ -315,7 +321,8 @@ export function standardsConfigured(_repoDir: string, env: NodeJS.ProcessEnv = p
 /** The run-start lines (the supervisor prints them once): with the switch off and LOKI_STANDARDS_PACKS set, one stderr line saying no pack is used;
  *  with packs in use, one stdout line per pack naming its source and its rule and check counts. Nothing at all otherwise. */
 export function standardsStartLines(repoDir: string, base: string, env: NodeJS.ProcessEnv = process.env): { out: string[]; err: string[] } {
-  if (!standardsOn(env)) return { out: [], err: (env["LOKI_STANDARDS_PACKS"] ?? "").trim() !== "" ? ["loki: LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off, so no standards pack is used (set LOKI_STANDARDS=1 to use them)"] : [] };
+  // the line is for someone who set packs and forgot the switch; an explicit LOKI_STANDARDS=0 (or off, false, no) is a decision and stays silent
+  if (!standardsOn(env)) return { out: [], err: (env["LOKI_STANDARDS"] ?? "").trim() === "" && (env["LOKI_STANDARDS_PACKS"] ?? "").trim() !== "" ? ["loki: LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off, so no standards pack is used (set LOKI_STANDARDS=1 to use them)"] : [] };
   if (!standardsConfigured(repoDir, env)) return { out: [], err: [] };
   const load = loadStandardsPacks(repoDir, env, undefined, base);
   return { out: load.packs.map((p) => `standards: ${p.name} ${p.version} from ${p.source}: ${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}, ${p.checks.length} check${p.checks.length === 1 ? "" : "s"} (reported only)`), err: load.rejected.map((r) => `loki: standards pack ${r.source} rejected: ${r.reason}`) };
@@ -350,6 +357,9 @@ export function loadStandardsPacks(repoDir: string, env: NodeJS.ProcessEnv = pro
   const entries = explicit ?? (env["LOKI_STANDARDS_PACKS"] ?? "").split(delimiter).map((s) => s.trim()).filter(Boolean);
   for (const e of entries) {
     const abs = resolve(repoDir, expand(e));
+    // a pack named by the setting must live outside the repository: one inside it is the working tree's copy, which the change under work can edit;
+    // repository packs come from the base ref only (LOKI_STANDARDS_REPO=1). A path given on the command line (explicit) is the operator's own choice.
+    if (explicit === undefined && insideRepo(abs, repoDir)) { reject(e, "is inside the repository; packs in the repository are read from the base ref only (set LOKI_STANDARDS_REPO=1 and keep them under .github/loki-standards)"); continue; }
     try { if (statSync(abs).isDirectory()) listDir(abs, e); else files.push({ abs, label: e }); } catch { reject(e, "no such file or directory"); }
   }
   for (const f of files) {
