@@ -554,6 +554,11 @@ BLOCKED_PATTERNS=(
     "rm .*\.loki/session\.lock"
     "> \.loki/council/"
     "> \.loki/config\.yaml"
+    # Policy self-protection: a build session must not read or change the policy files or the approval store
+    # (.loki/policy/, .loki/policies.*), nor approve a policy decision (loki policy approve, check.js --approve).
+    "\.loki/polic(y|ies)"
+    "loki[[:space:]]+policy[[:space:]]+approve"
+    "check\.js.*--approve"
     # Fork bomb patterns
     ":\(\)\{.*\|.*&"
     ":\(\) *\{.*\|.*&"
