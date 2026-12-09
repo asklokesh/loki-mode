@@ -83,6 +83,7 @@
 #   M2c buildAttestation: drop the version test; C1-24 unknown version builds.
 #   M3a verifyAttestation: say only "no AI-BOM" again; C1-25 wording and C1-13 fail.
 #   M3b receipt_bundle.ts auditVerifyScript: drop the AI-BOM file test; C1-25 archive without an AI-BOM reads RESULT: OK.
+#   S1c verify_cmd.ts verifyReceipt: drop the catch around checkEventLog; C1-26 is a stack trace, rc 1, no verdict line.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -878,5 +879,11 @@ c1arch() { # c1arch <name> <run> : an --attest audit archive of one C1 run, veri
 }
 r="$(c1arch arch-on on)"; case "$r" in "0|RESULT: OK|") ok "C1-25 an --attest archive of a run with its AI-BOM: verify.sh RESULT: OK" ;; *) bad "C1-25 archive with AI-BOM gave: $r" ;; esac
 r="$(c1arch arch-nobom s5)"; case "$r" in "1|FAIL c1-run: ai-bom.cdx.json missing (the archive was built with --attest; no signed log records that a run produced none, so it cannot be told apart from one removed)|RESULT: FAILED (tamper or inconsistency)|") ok "C1-25 an --attest archive whose run has no AI-BOM (deleted and the bundle re-signed without it): verify.sh FAILED rc 1, named" ;; *) bad "C1-25 archive without AI-BOM gave: $r" ;; esac
+
+# C1-26 (re-review S1; predates C1, LOKI_ATTEST unset): `loki verify <run-id>` with events.jsonl unreadable is UNCHECKED with the file named, never a stack trace.
+c1mk s1r; git -C "$C1/s1r" init -q; chmod 000 "$(RD s1r)/events.jsonl"
+out="$(cd "$C1/s1r" && env -u LOKI_ATTEST bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" c1-run 2>&1)"; rc=$?; chmod 600 "$(RD s1r)/events.jsonl"
+if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-26 unreadable log (running as root reads it anyway)"
+else [ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -qx '  events.jsonl cannot be read (EACCES)' <<< "$out" && [ "$(grep -c '    at ' <<< "$out")" = 0 ] && ok "C1-26 verify <run-id> with an unreadable events.jsonl: UNCHECKED rc 2, the file named, no stack trace" || bad "C1-26 unreadable log gave rc $rc: $(head -4 <<< "$out" | tr '\n' '|')"; fi
 
 finish
