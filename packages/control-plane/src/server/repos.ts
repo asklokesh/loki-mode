@@ -143,7 +143,8 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
 // the pass prints one stderr line. Text from GitHub is only matched by fixed regexes: no title, body,
 // branch or author is stored, printed or passed to a shell (gh runs with a fixed argv and no shell).
 // Revert rules, ported from autonomy/lib/outcome_ledger.py detect_revert: (1) trailer: a commit on the default branch whose message carries
-// "This reverts commit <sha>" for the pull request's merge commit or its head commit (40 hex, exact, as `git log --fixed-strings` matches);
+// git's own trailer line "This reverts commit <sha>." for the pull request's merge commit (stricter than detect_revert's --fixed-strings grep,
+// which also matched the phrase inside a changelog or a quoted line);
 // (2) revert_pr: a MERGED pull request of the same repo whose body says "Reverts owner/name#N" (GitHub's Revert button text; detect_revert has no
 // such rule). Where it differs from detect_revert: GitHub search covers the default branch only (detect_revert used `git log --all`), and it
 // reads GitHub, not a local clone. "none" is written only for a pull request merged into the default branch whose merge time the scan covered.
@@ -151,7 +152,9 @@ export const ACC = { REPO_INTERVAL_MS: 30 * 60_000, RETRY_MS: 5 * 60_000, REPOS_
 const SHA40 = /^[0-9a-f]{40}$/;
 const ISO = (x: unknown): string | null => (typeof x === "string" && x.length <= 40 && !Number.isNaN(Date.parse(x)) ? new Date(x).toISOString() : null);
 const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/;
-const TRAILER = /This reverts commit ([0-9a-f]{40})/g;
+// git's own line only: "This reverts commit <40-hex>." on a line of its own, or git's form for a merge commit ("This reverts commit <sha>, reversing"
+// then "changes made to <sha>." on the next line). A changelog, a quoted line or a sentence that names the sha is not a revert.
+const TRAILER = /^This reverts commit ([0-9a-f]{40})(?:\.|, reversing)?[ \t]*\r?$/gm;
 /** The jq filter gh applies to the revert pull request list: number, creation and merge times and the "Reverts owner/name#N" references of each
  *  body, so no body leaves gh and the output stays small. The search sorts by creation (newest first): a revert pull request is opened after the
  *  merge it reverts, so a full page covers every merge at or after the oldest creation time it holds. */
