@@ -111,7 +111,7 @@ const REPRO_LINE = "If the task reports a bug, first add a new test function tha
 function standardsBriefFor(ctx: RunContext, taskPaths: string[]): string {
   try {
     if (!standardsConfigured(ctx.repoDir)) return "";
-    const load = loadStandardsPacks(ctx.repoDir), b = standardsBlock(ctx.repoDir, load, taskPaths);
+    const load = loadStandardsPacks(ctx.repoDir, process.env, undefined, ctx.baseSha), b = standardsBlock(ctx.repoDir, load, taskPaths);
     writePackSnapshot(ctx.runDir, load);
     for (const r of load.rejected) process.stderr.write(`loki: standards pack ${r.source} rejected: ${r.reason}; the run continues without it\n`);
     if (b.record.dropped.length) process.stderr.write(`loki: standards: ${b.record.dropped.length} applicable rule(s) left out of the brief (cap ${b.record.cap} characters): ${b.record.dropped.slice(0, 5).join(", ")}${b.record.dropped.length > 5 ? ", ..." : ""}\n`);

@@ -3,12 +3,16 @@
 `example-pack.json` is an EXAMPLE, not a real organisation's rules. Copy it, edit it, and point Loki at it.
 
 A pack is one JSON file in the format of `schemas/standards-pack.schema.json` (`loki.standards-pack/1`): a name, a version, rules
-(short statements, optionally scoped by path globs and languages) and optional checks. Loki reads packs from:
+(short statements, optionally scoped by path globs and languages) and optional checks.
+
+Packs are off unless `LOKI_STANDARDS=1`. Unset or `0`, a run reads no pack at all, even with the settings below set or a pack directory
+present (with `LOKI_STANDARDS_PACKS` set it says so in one line). With the switch on, a run reads:
 
 - `LOKI_STANDARDS_PACKS`: files or directories of `*.json`, separated like `PATH`, relative to the repository or absolute;
-- `.github/loki-standards/*.json` in the repository.
+- with `LOKI_STANDARDS_REPO=1` as well, `.github/loki-standards/*.json` as committed at the run's base ref (never the working tree, so the
+  change under work cannot edit its own standards; a symlink is refused; an unreadable base skips them with a line).
 
-Nothing is fetched from a network. With neither present Loki does one existence check and nothing else.
+Nothing is fetched from a network. A run that uses packs prints one line per pack at the start: its name, version, source and counts.
 
 What a pack does in a run:
 
@@ -27,6 +31,7 @@ declares one is invalid. An invalid pack is rejected with its reason and the run
 
 Try a pack without a run:
 
+    LOKI_STANDARDS=1 LOKI_STANDARDS_PACKS=docs/examples/standards/example-pack.json loki start "..."
     loki knowledge standards validate --pack docs/examples/standards/example-pack.json
     loki knowledge standards list --pack docs/examples/standards/example-pack.json --paths src/app.ts
     loki knowledge standards check --pack docs/examples/standards/example-pack.json

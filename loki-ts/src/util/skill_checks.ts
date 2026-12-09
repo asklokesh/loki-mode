@@ -212,7 +212,7 @@ export function standardsHook(p: Parameters<typeof observeStandards>[0], env: No
 export async function observeStandards(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; changed: () => string[]; emit: (type: string, data: Record<string, unknown>) => void }, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   try {
     if (!standardsConfigured(p.repoDir, env)) return;
-    const load = readPackSnapshot(p.runDir) ?? loadStandardsPacks(p.repoDir, env);
+    const load = readPackSnapshot(p.runDir) ?? loadStandardsPacks(p.repoDir, env, undefined, p.baseSha);
     if (load.packs.length === 0 && load.rejected.length === 0) return;
     const results = await evaluateStandards(p.repoDir, load, { changed: p.changed(), budgetS: p.budgetS });
     for (const e of standardsEvents(load, results)) { const bad = standardsEventError(e.type, e.data); if (bad) process.stderr.write(`loki: standards event dropped: ${bad}\n`); else p.emit(e.type, e.data); }

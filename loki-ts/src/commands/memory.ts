@@ -377,7 +377,8 @@ export async function runMemory(argv: readonly string[]): Promise<number> {
 const STANDARDS_USAGE = `Usage: loki knowledge standards validate [--pack <file|dir>]... [--json]
        loki knowledge standards list [--paths a,b,...] [--pack <file|dir>]... [--json]
        loki knowledge standards check [--base <ref>] [--paths a,b,...] [--pack <file|dir>]... [--json]
-Packs come from LOKI_STANDARDS_PACKS (files or directories, separated like PATH) and ${STANDARDS_REPO_DIR}/*.json; --pack reads only the packs named.
+A run uses packs only with LOKI_STANDARDS=1: LOKI_STANDARDS_PACKS (files or directories, separated like PATH) and, with LOKI_STANDARDS_REPO=1,
+${STANDARDS_REPO_DIR}/*.json as committed at the base ref (--base, default HEAD). --pack reads only the packs named, with or without the switch.
 validate: each pack's schema check (exit 1 when any pack is rejected or none is configured).
 list:     the rules that apply to --paths (default: every tracked file), as the implement brief would carry them, and the checks.
 check:    the checks on the files changed from --base (default HEAD, the working tree included) or on --paths; exit 1 when a check fails.
@@ -393,15 +394,15 @@ async function runStandards(argv: readonly string[]): Promise<number> {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!, v = rest[i + 1];
     if (a === "--json") continue;
-    if ((a === "--pack" || (a === "--paths" && sub !== "validate") || (a === "--base" && sub === "check")) && v !== undefined && !v.startsWith("--")) {
+    if ((a === "--pack" || (a === "--paths" && sub !== "validate") || (a === "--base")) && v !== undefined && !v.startsWith("--")) {
       if (a === "--pack") packs.push(v); else if (a === "--paths") paths = v.split(",").map((x) => x.trim().replace(/^\.\//, "")).filter(Boolean); else base = v;
       i++; continue;
     }
     process.stderr.write(`Error: unknown or incomplete flag '${a}' for 'knowledge standards ${sub}'\n${STANDARDS_USAGE}`); return 2;
   }
   let repoDir = process.cwd(); try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim() || repoDir; } catch { /* not a git checkout: the current directory */ }
-  if (packs.length === 0 && !standardsConfigured(repoDir)) { process.stderr.write(`No standards pack is configured: set LOKI_STANDARDS_PACKS or add ${STANDARDS_REPO_DIR}/<name>.json, or name one with --pack.\n`); return 1; }
-  const load: PackLoad = loadStandardsPacks(repoDir, process.env, packs.length ? packs : undefined);
+  if (packs.length === 0 && !standardsConfigured(repoDir)) { process.stderr.write(`No standards pack is in use: a run reads packs only with LOKI_STANDARDS=1, from LOKI_STANDARDS_PACKS and, with LOKI_STANDARDS_REPO=1, ${STANDARDS_REPO_DIR}/*.json at the base ref. Name a pack with --pack to try it.\n`); return 1; }
+  const load: PackLoad = loadStandardsPacks(repoDir, process.env, packs.length ? packs : undefined, base);
   const out = (o: unknown, text: string): void => { process.stdout.write(json ? `${JSON.stringify(o, null, 2)}\n` : text); };
   const head = [...load.packs.map((p) => `VALID    ${p.name} ${p.version} (${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}, ${p.checks.length} check${p.checks.length === 1 ? "" : "s"}) from ${p.source}`), ...load.rejected.map((r) => `REJECTED ${r.source}: ${r.reason}`)].join("\n") + "\n";
   if (sub === "validate") { out({ packs: load.packs.map((p) => ({ name: p.name, version: p.version, source: p.source, rules: p.rules.length, checks: p.checks.length })), rejected: load.rejected }, head); return load.rejected.length || load.packs.length === 0 ? 1 : 0; }

@@ -9,6 +9,7 @@ import { identTokens, taskKeywords } from "./relevance.ts";
 import { redactSecrets } from "./redact.ts";
 import { fence } from "./pr_lessons.ts";
 import { lokiYamlTexts, yamlList } from "./yaml_key.ts";
+import { safeGit } from "./safe_git.ts";
 
 export const KNOWLEDGE_BUDGET_CHARS = 6000;
 const MAX_PASSAGES = 8, PASSAGE_CHARS = 1200, CHUNK_CHARS = 900, MAX_FILE_BYTES = 200_000, MAX_FILES = 300;
@@ -186,12 +187,13 @@ export function answerFrom(repoDir: string, question: string, env: NodeJS.Proces
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 // STANDARDS PACKS (enterprise D1): an organisation's engineering rules, written once as JSON (schemas/standards-pack.schema.json), read from
-// LOKI_STANDARDS_PACKS (files or directories, path-delimiter separated) and the repository's .github/loki-standards/ directory. Nothing is fetched.
+// LOKI_STANDARDS_PACKS (files or directories, path-delimiter separated) and, with LOKI_STANDARDS_REPO=1, the repository's .github/loki-standards/ at
+// the run's base ref. Nothing is fetched from a network.
 // The rules that apply to the task's files reach the implement brief as per-task UNTRUSTED DATA (after the task block, never in the cache-stable
 // prefix); the checks are evaluated after the build by skill_checks.ts evaluateStandards and are REPORTED ONLY: they never touch the verdict, the
 // label, the not-proven list or the exit code. A pack is data written by someone else, so: no pack text is ever compiled into a RegExp (globs run
 // through globMatch, a linear DP with a step budget; check patterns are literal text), nothing is ever run (checks only read), every size is capped, and every file read stays inside the repository with no symlink.
-// With LOKI_STANDARDS_PACKS unset and no .github/loki-standards/ directory, standardsConfigured does one existence check and nothing else runs.
+// One switch: LOKI_STANDARDS=1. Unset or 0, nothing is read (only the environment is looked at), even with LOKI_STANDARDS_PACKS set or the directory present.
 export const STANDARDS_SCHEMA = "loki.standards-pack/1";
 export const STANDARDS_REPO_DIR = ".github/loki-standards";
 export const STANDARDS_BRIEF_CHARS = 3000;
@@ -294,46 +296,71 @@ export const languageOf = (p: string): string | null => Object.keys(STD_LANGUAGE
 export const inScope = (f: string, s: { paths?: string[]; languages?: string[] }, budget: { steps: number }): boolean =>
   (!s.languages || s.languages.includes(languageOf(f) ?? "")) && (!s.paths || s.paths.some((g) => globMatch(g, f, budget)));
 
-const configuredMemo = new Map<string, boolean>();
-/** The one existence check of a run with no pack: LOKI_STANDARDS_PACKS set, or the repository's .github/loki-standards directory exists. Memoized
- *  per repository for the process, so the implement brief and the after-build check share it. */
-export function standardsConfigured(repoDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if ((env["LOKI_STANDARDS_PACKS"] ?? "").trim() !== "") return true;
-  const hit = configuredMemo.get(repoDir); if (hit !== undefined) return hit;
-  let on = false; try { on = existsSync(join(repoDir, STANDARDS_REPO_DIR)); } catch { on = false; }
-  configuredMemo.set(repoDir, on); return on;
+const offRe = /^(0|off|false|no)?$/i;
+/** LOKI_STANDARDS: the one switch. Unset or 0: no pack is read, whatever else is set or present. */
+export const standardsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !offRe.test((env["LOKI_STANDARDS"] ?? "").trim());
+/** LOKI_STANDARDS_REPO=1 (with the switch on): also the repository's .github/loki-standards/*.json, read from the run's BASE ref, never the working tree. */
+export const standardsRepoOn = (env: NodeJS.ProcessEnv = process.env): boolean => standardsOn(env) && !offRe.test((env["LOKI_STANDARDS_REPO"] ?? "").trim());
+/** Whether a run uses packs at all. Reads only the environment: with the switch off nothing on disk is looked at. */
+export function standardsConfigured(_repoDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return standardsOn(env) && ((env["LOKI_STANDARDS_PACKS"] ?? "").trim() !== "" || standardsRepoOn(env));
 }
-/** Read and validate every configured pack. Never throws: an unreadable or invalid pack is listed in rejected with its reason and the rest load. */
-export function loadStandardsPacks(repoDir: string, env: NodeJS.ProcessEnv = process.env, explicit?: string[]): PackLoad {
-  const res: PackLoad = { packs: [], rejected: [] }, files: { abs: string; label: string; inRepo: boolean }[] = [];
+/** The run-start lines (the supervisor prints them once): with the switch off and LOKI_STANDARDS_PACKS set, one stderr line saying no pack is used;
+ *  with packs in use, one stdout line per pack naming its source and its rule and check counts. Nothing at all otherwise. */
+export function standardsStartLines(repoDir: string, base: string, env: NodeJS.ProcessEnv = process.env): { out: string[]; err: string[] } {
+  if (!standardsOn(env)) return { out: [], err: (env["LOKI_STANDARDS_PACKS"] ?? "").trim() !== "" ? ["loki: LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off, so no standards pack is used (set LOKI_STANDARDS=1 to use them)"] : [] };
+  if (!standardsConfigured(repoDir, env)) return { out: [], err: [] };
+  const load = loadStandardsPacks(repoDir, env, undefined, base);
+  return { out: load.packs.map((p) => `standards: ${p.name} ${p.version} from ${p.source}: ${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}, ${p.checks.length} check${p.checks.length === 1 ? "" : "s"} (reported only)`), err: load.rejected.map((r) => `loki: standards pack ${r.source} rejected: ${r.reason}`) };
+}
+/** Read and validate every configured pack. Never throws: an unreadable or invalid pack is listed in rejected with its reason and the rest load.
+ *  `explicit`: only these paths (the CLI's --pack). Otherwise LOKI_STANDARDS_PACKS, and with LOKI_STANDARDS_REPO=1 the repository packs as committed at
+ *  `base` (git ls-tree and cat-file: a pack the change under work adds or edits is not read; a symlink entry is refused); no base, no repository packs. */
+export function loadStandardsPacks(repoDir: string, env: NodeJS.ProcessEnv = process.env, explicit?: string[], base?: string): PackLoad {
+  const res: PackLoad = { packs: [], rejected: [] }, files: { abs: string; label: string }[] = [], texts: { label: string; text: string }[] = [];
   const reject = (source: string, reason: string): void => { res.rejected.push({ source: stdText(source, 160), reason: stdText(reason, 240) }); };
-  const listDir = (dir: string, label: string, inRepo: boolean): void => {
+  const listDir = (dir: string, label: string): void => {
     let names: string[]; try { names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort(); } catch (e) { reject(label, `cannot list the directory: ${(e as Error).message}`); return; }
-    for (const n of names) files.push({ abs: join(dir, n), label: `${label}/${n}`, inRepo });
+    for (const n of names) files.push({ abs: join(dir, n), label: `${label}/${n}` });
   };
   const entries = explicit ?? (env["LOKI_STANDARDS_PACKS"] ?? "").split(delimiter).map((s) => s.trim()).filter(Boolean);
   for (const e of entries) {
     const abs = resolve(repoDir, expand(e));
-    try { if (statSync(abs).isDirectory()) listDir(abs, e, false); else files.push({ abs, label: e, inRepo: false }); } catch { reject(e, "no such file or directory"); }
+    try { if (statSync(abs).isDirectory()) listDir(abs, e); else files.push({ abs, label: e }); } catch { reject(e, "no such file or directory"); }
   }
-  if (!explicit) { const rd = join(repoDir, STANDARDS_REPO_DIR); try { if (lstatSync(rd).isDirectory()) listDir(rd, STANDARDS_REPO_DIR, true); else reject(STANDARDS_REPO_DIR, "is not a directory (a symlink is refused)"); } catch { /* absent: nothing from the repository */ } }
-  const seen = new Set<string>();
   for (const f of files) {
-    if (res.packs.length >= STD_LIMITS.packs) { reject(f.label, `more than ${STD_LIMITS.packs} packs are configured; this one was not read`); continue; }
-    let text: string;
     try {
-      const st = lstatSync(f.abs);
-      if (st.isSymbolicLink() && f.inRepo) { reject(f.label, "is a symlink (refused inside the repository)"); continue; }
-      if (f.inRepo && !readable(repoDir, relative(repoDir, f.abs))) { reject(f.label, "is not a regular file inside the repository"); continue; }
       const real = statSync(f.abs); if (!real.isFile()) { reject(f.label, "is not a regular file"); continue; }
       if (real.size > STD_LIMITS.packBytes) { reject(f.label, `is ${real.size} bytes; a pack is at most ${STD_LIMITS.packBytes}`); continue; }
-      text = readFileSync(f.abs, "utf8");
-    } catch (e) { reject(f.label, `cannot be read: ${(e as Error).message}`); continue; }
-    let parsed: unknown; try { parsed = JSON.parse(text); } catch (e) { reject(f.label, `is not valid JSON: ${(e as Error).message}`); continue; }
+      texts.push({ label: f.label, text: readFileSync(f.abs, "utf8") });
+    } catch (e) { reject(f.label, `cannot be read: ${(e as Error).message}`); }
+  }
+  if (!explicit && standardsRepoOn(env)) {
+    if (!base) reject(STANDARDS_REPO_DIR, "repository packs skipped: the run's base ref is not known");
+    else {
+      let listing: string | null = null;
+      try { listing = safeGit(repoDir, ["ls-tree", "-z", base, "--", `${STANDARDS_REPO_DIR}/`]); } catch { reject(`${STANDARDS_REPO_DIR} at ${base.slice(0, 12)}`, "repository packs skipped: the base ref cannot be read"); }
+      for (const row of (listing ?? "").split("\0").filter(Boolean).sort()) {
+        const m = /^(\d{6}) (\w+) ([0-9a-f]{7,64})\t(.+)$/.exec(row); if (!m || !m[4]!.endsWith(".json")) continue;
+        const label = `${m[4]} at ${base.slice(0, 12)}`;
+        if (m[1] === "120000") { reject(label, "is a symlink (refused)"); continue; }
+        if (m[2] !== "blob") { reject(label, "is not a file"); continue; }
+        try {
+          const size = Number(safeGit(repoDir, ["cat-file", "-s", m[3]!]).trim());
+          if (!(size <= STD_LIMITS.packBytes)) { reject(label, `is ${size} bytes; a pack is at most ${STD_LIMITS.packBytes}`); continue; }
+          texts.push({ label, text: safeGit(repoDir, ["cat-file", "blob", m[3]!]) });
+        } catch { reject(label, "cannot be read from the base ref"); }
+      }
+    }
+  }
+  const seen = new Set<string>();
+  for (const t of texts) {
+    if (res.packs.length >= STD_LIMITS.packs) { reject(t.label, `more than ${STD_LIMITS.packs} packs are configured; this one was not read`); continue; }
+    let parsed: unknown; try { parsed = JSON.parse(t.text); } catch (e) { reject(t.label, `is not valid JSON: ${(e as Error).message}`); continue; }
     const v = validatePack(parsed);
-    if ("error" in v) { reject(f.label, v.error); continue; }
-    if (seen.has(v.pack.name)) { reject(f.label, `a pack named "${v.pack.name}" is already loaded`); continue; }
-    seen.add(v.pack.name); res.packs.push({ ...v.pack, source: stdText(f.label, 160) });
+    if ("error" in v) { reject(t.label, v.error); continue; }
+    if (seen.has(v.pack.name)) { reject(t.label, `a pack named "${v.pack.name}" is already loaded`); continue; }
+    seen.add(v.pack.name); res.packs.push({ ...v.pack, source: stdText(t.label, 160) });
   }
   return res;
 }

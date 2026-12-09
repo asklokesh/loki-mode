@@ -58,7 +58,8 @@
 #  realpath refusals; escape.  S6b. entryExists: drop the parent realpath check; escape.  S7. globMatch: drop the step budget; glob_budget_stops.
 #  S8. inScope returns true; applies, applies_none.  S10. events.ts standardsEventError:
 #  allow verdict and not_proven keys; events_refuse.  S11. run_summary.ts composeHandoff: always set standards; report_none.
-#  (S9 and S12 covered the command check kind, removed in this release.)  S13. loadStandardsPacks throws on a pack; load_counts.
+#  (S9 and S12 covered the command check kind, removed in this release.)  S16. standardsOn always true; switch_off, hook_off.  S17. loadStandardsPacks
+#  reads the repository directory from the working tree instead of the base; repo_from_base.  S18. accept mode 120000 entries; repo_symlink.  S13. loadStandardsPacks throws on a pack; load_counts.
 #  S14. hooks.ts settleWithin: drop the timer from the race; settle hangs (the cell times out).  S15. standardsHook: skip standardsConfigured; hook_null.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -595,7 +596,19 @@ out("load_reasons", ld.rejected.map((r: { source: string; reason: string }) => `
 // 4 no pack: nothing configured means false (one existence check), and a repo directory turns it on
 out("configured_none", K.standardsConfigured(rA, {}));
 const rB = repo("std-b", { ".github/loki-standards/p.json": JSON.stringify({ ...base, rules: [{ id: "r", text: "REPO_PACK_RULE" }] }), "a.ts": "1\n" });
-out("configured_repo", K.standardsConfigured(rB, {}) + " " + K.loadStandardsPacks(rB, {}).packs.length);
+out("configured_repo", [K.standardsConfigured(rB, {}), K.standardsConfigured(rB, { LOKI_STANDARDS: "1" }), K.standardsConfigured(rB, { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }), K.loadStandardsPacks(rB, { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }, undefined, "HEAD").packs.length, K.loadStandardsPacks(rB, { LOKI_STANDARDS: "1" }, undefined, "HEAD").packs.length].join(" "));
+// 4b the switch: off beats LOKI_STANDARDS_PACKS and a pack directory; the start lines say so only when LOKI_STANDARDS_PACKS is set
+out("switch_off", [K.standardsConfigured(rB, { LOKI_STANDARDS_PACKS: pd }), K.standardsConfigured(rB, { LOKI_STANDARDS: "0", LOKI_STANDARDS_PACKS: pd, LOKI_STANDARDS_REPO: "1" }), JSON.stringify(K.standardsStartLines(rB, "HEAD", {})), K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS_PACKS: pd }).err.length, K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS_PACKS: pd }).out.length].join(" "));
+out("start_line", K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }).out.join("|"));
+// 4c repository packs come from the base ref: a working-tree edit, an uncommitted new pack and a symlink entry are not read; an unreadable base is said
+writeFileSync(join(rB, ".github/loki-standards/p.json"), JSON.stringify({ ...base, rules: [{ id: "r", text: "EDITED IN THE TREE" }] }));
+writeFileSync(join(rB, ".github/loki-standards/new.json"), JSON.stringify({ ...base, name: "new", rules: [{ id: "r", text: "NEW IN THE TREE" }] }));
+const rOn = { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }, fromBase = K.loadStandardsPacks(rB, rOn, undefined, "HEAD");
+out("repo_from_base", `${fromBase.packs.length} ${fromBase.packs[0]?.rules[0]?.text} ${fromBase.packs[0]?.source}`);
+const rS = repo("std-s", { "x.json": JSON.stringify({ ...base, rules: [{ id: "r", text: "VIA LINK" }] }) }); mkdirSync(join(rS, ".github/loki-standards"), { recursive: true }); symlinkSync("../../x.json", join(rS, ".github/loki-standards/l.json")); git(rS, "add", "-A"); git(rS, "commit", "-q", "-m", "link");
+const ls = K.loadStandardsPacks(rS, rOn, undefined, "HEAD");
+out("repo_symlink", `${ls.packs.length} ${ls.rejected.map((x: { reason: string }) => x.reason).join("|")}`);
+out("repo_bad_base", K.loadStandardsPacks(rB, rOn, undefined, "no-such-ref").rejected.map((x: { reason: string }) => x.reason).join("|"));
 // 5 applicability: a rule scoped to src/** or to typescript applies to src/app.ts; one scoped to migrations/** does not; an unscoped one always does
 const blk = K.standardsBlock(rA, { packs: [{ ...example, source: "x" }], rejected: [] }, ["src/app.ts"]);
 out("applies", ["log-through-logger", "no-moment", "pr-small"].every((id) => blk.text.includes(`/ ${id}]`)) && !blk.text.includes("migrations-reversible"));
@@ -659,7 +672,8 @@ out("settle", `${hang} ${hangMs >= 250 && hangMs < 1500} ${thr} ${await HK.settl
 const hookArgs = (d: string) => ({ repoDir: d, runDir: join(d, ".loki", "runs", "x"), baseSha: "HEAD", budgetS: 5, changed: () => [], emit: () => { throw new Error("no event expected"); } });
 const nullHook = S.standardsHook(hookArgs(rA), {});
 out("hook_null", `${nullHook === null} ${require("node:fs").existsSync(join(rA, ".loki"))}`);
-const liveHook = S.standardsHook({ ...hookArgs(rB), emit: () => {} }, {}); await liveHook;
+const liveHook = S.standardsHook({ ...hookArgs(rB), emit: () => {} }, { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }); await liveHook;
+out("hook_off", `${S.standardsHook(hookArgs(rB), { LOKI_STANDARDS_PACKS: pd, LOKI_STANDARDS_REPO: "1" }) === null}`);
 out("hook_live", `${liveHook instanceof Promise}`);
 STDEOF
 STD="$(ROOT="$ROOT" TD="$T/std" bun --no-env-file --config=/dev/null "$T/std-cells.ts" 2>&1)"
@@ -675,8 +689,14 @@ case "$(sv bad_regex_key)" in *"regular expressions are not supported"*) ok "sta
 std_is schema_agrees true "schemas/standards-pack.schema.json and validatePack agree on the schema id, kinds, commands, languages and limits"
 std_is load_counts "1 3" "one valid pack loads beside a broken, an invalid and a missing one"
 std_is load_reasons 'bad.json:checks[0]: command checks|broken.json:is not valid|missing.json:no such file' "each rejected pack is listed with its reason"
-std_is configured_none false "no LOKI_STANDARDS_PACKS and no .github/loki-standards: not configured"
-std_is configured_repo "true 1" "a pack in .github/loki-standards is found and loaded"
+std_is configured_none false "nothing set: not configured"
+std_is configured_repo "false false true 1 0" "a committed .github/loki-standards pack is used only with LOKI_STANDARDS=1 and LOKI_STANDARDS_REPO=1"
+std_is switch_off 'false false {"out":[],"err":[]} 1 0' "LOKI_STANDARDS unset or 0 beats LOKI_STANDARDS_PACKS and LOKI_STANDARDS_REPO; one stderr line only when LOKI_STANDARDS_PACKS is set"
+std_is start_line "standards: p 1 from .github/loki-standards/p.json at HEAD: 1 rule, 0 checks (reported only)" "with packs in use the start line names each pack, its source and its rule and check counts"
+std_is repo_from_base "1 REPO_PACK_RULE .github/loki-standards/p.json at HEAD" "repository packs are read at the base ref: a working-tree edit and an uncommitted new pack are not read"
+std_is repo_symlink "0 is a symlink (refused)" "a committed symlink in the pack directory is refused, never followed"
+std_is repo_bad_base "repository packs skipped: the base ref cannot be read" "an unreadable base ref skips the repository packs with a reason"
+std_is hook_off true "with the switch off the after-build hook is null even with LOKI_STANDARDS_PACKS and LOKI_STANDARDS_REPO set"
 std_is applies true "rules scoped to src/** and to typescript, and an unscoped rule, apply to src/app.ts; the migrations rule does not"
 std_is applies_record '3 task files' "the record counts the applicable rules and says the scope was the task's files"
 std_is applies_migration true "the migrations rule applies to migrations/001.sql and the src/** rule does not"

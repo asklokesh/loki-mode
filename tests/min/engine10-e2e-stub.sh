@@ -3660,7 +3660,7 @@ STDJ
 printf '{ "schema": "loki.standards-pack/1", "name": "bad", "version": "1", "checks": [ { "id": "x", "kind": "pattern_absent", "pattern": "a", "regex": true } ] }\n' > "$T/std-bad.json"
 rm -f "$T"/stdnp.prompt* "$T"/stdsp.prompt*
 E2E_STUB_PROMPT_LOG="$T/stdnp.prompt" run_engine done; NP_RC=$RC NP_OUT="$OUT" NP_DIR="$RUNDIR" NP_REPO="$REPO"; NP_V="$(verify_run)"
-E2E_STUB_PROMPT_LOG="$T/stdsp.prompt" LOKI_STANDARDS_PACKS="$T/std-good.json:$T/std-bad.json" run_engine done; SP_RC=$RC SP_OUT="$OUT" SP_DIR="$RUNDIR" SP_REPO="$REPO"; SP_V="$(verify_run)"
+E2E_STUB_PROMPT_LOG="$T/stdsp.prompt" LOKI_STANDARDS=1 LOKI_STANDARDS_PACKS="$T/std-good.json:$T/std-bad.json" run_engine done; SP_RC=$RC SP_OUT="$OUT" SP_DIR="$RUNDIR" SP_REPO="$REPO"; SP_V="$(verify_run)"
 std_facts() { python3 -I -c 'import json,sys
 d,repo=sys.argv[1],sys.argv[2]
 r=json.load(open(d+"/receipt.json"))
@@ -3699,6 +3699,22 @@ case "$NPB" in "") bad "standards: no no-pack brief captured" ;; *"Organisation 
 # dist); the status leg goes red.
 [ "$(jq_std "$SPF" tree receipt_head_is_commit_head)" = true ] && [ "$(jq_std "$NPF" tree receipt_head_is_commit_head)" = true ] && ok "standards: in both runs the receipt head_sha is the commit stage's head and the run branch (nothing committed after commit)" || bad "standards: head_sha moved after commit: pack $(jq_std "$SPF" tree) no-pack $(jq_std "$NPF" tree)"
 [ "$(jq_std "$SPF" tree)" = "$(jq_std "$NPF" tree | sed 's/"receipt_head_is_commit_head": [a-z]*/"receipt_head_is_commit_head": true/')" ] && ok "standards: the pack run's HEAD tree, index tree, branch, git status and receipt diff_sha256 equal the no-pack run's" || { bad "standards: the tree differs between the pack and no-pack runs"; printf '    | pack    %s\n    | no-pack %s\n' "$(jq_std "$SPF" tree)" "$(jq_std "$NPF" tree)"; }
+# The switch (review M2): LOKI_STANDARDS unset leaves a run without any trace of a pack directory committed in the repository or of
+# LOKI_STANDARDS_PACKS (that one says so in one stderr line); the pack run prints one start line per pack; with LOKI_STANDARDS_REPO=1 the committed
+# pack reaches the brief. Plant P8: standardsOn returns true (rebuild dist); the two switch-off legs go red.
+grep -q '^standards: e2e-pack 1.0.0 from .*std-good.json: 2 rules, 2 checks (reported only)$' <<< "$SP_OUT" && ok "standards: the pack run prints one start line naming the pack, its source and its rule and check counts" || bad "standards: no start line for the pack"
+std_repo_prep() { mkdir -p "$1/.github/loki-standards"; printf '{ "schema": "loki.standards-pack/1", "name": "repo-pack", "version": "1", "rules": [ { "id": "repo-rule", "text": "STD_MARK_REPO keep it small." } ], "checks": [ { "id": "calc", "kind": "file_exists", "path": "calc.ts" } ] }\n' > "$1/.github/loki-standards/p.json"; git -C "$1" add .github; git -C "$1" commit -q -m standards; }
+std_trace() { python3 -I -c 'import json,sys,os
+d,repo=sys.argv[1],sys.argv[2]
+ev=[json.loads(l) for l in open(d+"/events.jsonl") if l.strip()]
+h=open(repo+"/.loki/review/HANDOFF.md").read() if os.path.exists(repo+"/.loki/review/HANDOFF.md") else ""
+print(len([e for e in ev if e["type"].startswith("standards.")]), "## Standards" in h, os.path.exists(d+"/standards-packs.json"))' "$1" "$2" 2>&1; }
+rm -f "$T"/stdoff.prompt*; E2E_PREP=std_repo_prep E2E_STUB_PROMPT_LOG="$T/stdoff.prompt" run_engine done
+[ "$RC" = 0 ] && [ "$(std_trace "$RUNDIR" "$REPO")" = "0 False False" ] && ! grep -qi 'standards' <<< "$OUT" && ! grep -q 'STD_MARK_REPO\|untrusted-standards' "$T/stdoff.prompt.implement0" && ok "standards: a pack directory committed in the repository with LOKI_STANDARDS unset: no brief text, event, section, snapshot or output line" || bad "standards: switch unset with a pack directory left a trace: $(std_trace "$RUNDIR" "$REPO")"
+LOKI_STANDARDS_PACKS="$T/std-good.json" run_engine done
+[ "$RC" = 0 ] && [ "$(std_trace "$RUNDIR" "$REPO")" = "0 False False" ] && [ "$(grep -ci standards <<< "$OUT")" = 1 ] && grep -q 'LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off, so no standards pack is used' <<< "$OUT" && ok "standards: LOKI_STANDARDS_PACKS with the switch unset uses no pack and says so in one line" || bad "standards: PACKS without the switch: trace $(std_trace "$RUNDIR" "$REPO"), lines $(grep -ci standards <<< "$OUT")"
+rm -f "$T"/stdrepo.prompt*; E2E_PREP=std_repo_prep E2E_STUB_PROMPT_LOG="$T/stdrepo.prompt" LOKI_STANDARDS=1 LOKI_STANDARDS_REPO=1 run_engine done
+grep -q '\[repo-pack 1 / repo-rule\] STD_MARK_REPO' "$T/stdrepo.prompt.implement0" 2>/dev/null && grep -q '^standards: repo-pack 1 from .github/loki-standards/p.json at ' <<< "$OUT" && [ "$(std_trace "$RUNDIR" "$REPO")" = "3 True True" ] && ok "standards: with LOKI_STANDARDS=1 and LOKI_STANDARDS_REPO=1 the committed pack, read at the base ref, reaches the brief, the start line and the report" || bad "standards: repository pack run: trace $(std_trace "$RUNDIR" "$REPO")"
 # ---- end D1 STANDARDS PACKS ----
 
 finish
