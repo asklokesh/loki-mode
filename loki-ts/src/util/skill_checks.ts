@@ -152,38 +152,52 @@ function entryExists(repoDir: string, rel: string): boolean | null {
 }
 const lineOf = (text: string, at: number): number => { let n = 1; for (let i = text.indexOf("\n"); i !== -1 && i < at; i = text.indexOf("\n", i + 1)) n++; return n; };
 
+/** LOKI_STANDARDS_DEADLINE_S: the most the after-build evaluation may take, in seconds (default 20, at most 300); the caller's time left before seal
+ *  lowers it further. */
+export const STD_DEADLINE_S = 20;
+export const stdDeadlineS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_STANDARDS_DEADLINE_S"] ?? "").trim()); return Number.isFinite(n) && n > 0 ? Math.min(n, 300) : STD_DEADLINE_S; };
+const yieldNow = (): Promise<void> => new Promise((r) => setImmediate(r));
+/** Every check against a deadline of `o.budgetS` seconds, checked before each check and each file, yielding to the event loop between files, so the
+ *  promise exists at once and a caller's timer can run. A file is read and lowered once. A check the deadline stops reads could_not_run "time limit". */
 export async function evaluateStandards(repoDir: string, load: PackLoad, o: StdEvalOpts): Promise<StdCheckOutcome[]> {
-  const out: StdCheckOutcome[] = [], budget = { steps: 0 }, t0 = Date.now(), changed = [...new Set(o.changed)].filter((f) => safeRelative(f));
-  const cache = new Map<string, { text: string } | { why: string }>(); let bytes = 0;
-  const read = (rel: string): { text: string } | { why: string } => {
+  const out: StdCheckOutcome[] = [], budget = { steps: 0 }, deadline = Date.now() + Math.max(0, o.budgetS) * 1000, changed = [...new Set(o.changed)].filter((f) => safeRelative(f));
+  const late = (): boolean => Date.now() >= deadline;
+  const cache = new Map<string, { text: string; lower?: string } | { why: string }>(); let bytes = 0;
+  const read = (rel: string): { text: string; lower?: string } | { why: string } => {
     const hit = cache.get(rel); if (hit) return hit;
     const f = repoFile(repoDir, rel); let r: { text: string } | { why: string };
     if ("why" in f) r = f; else if (f.size > STD_EVAL.fileBytes) r = { why: `is ${f.size} bytes (over ${STD_EVAL.fileBytes}, not read)` }; else if (bytes + f.size > STD_EVAL.totalBytes) r = { why: `the ${STD_EVAL.totalBytes}-byte read budget is spent` };
     else { try { r = { text: readFileSync(f.abs, "utf8") }; bytes += f.size; } catch { r = { why: "cannot be read" }; } }
     cache.set(rel, r); return r;
   };
+  await yieldNow();
   for (const pack of load.packs) for (const c of pack.checks) {
     const res = (result: StdResult, evidence: string): void => { out.push({ pack: pack.name, version: pack.version, check: c.id, kind: c.kind, ...(c.rule ? { rule: c.rule } : {}), result, evidence: stdText(evidence, 400) }); };
+    if (late()) { res("could_not_run", "time limit: the evaluation deadline passed before this check"); continue; }
     try {
       if (c.kind === "file_exists" || c.kind === "file_absent") {
         const there = entryExists(repoDir, c.path!);
         if (there === null) res("could_not_run", `${c.path} resolves outside the repository (not checked)`);
         else if (c.kind === "file_exists") res(there ? "pass" : "fail", there ? `${c.path} exists` : `${c.path} does not exist`);
         else res(there ? "fail" : "pass", there ? `${c.path} exists` : `${c.path} is absent`);
-      } else if (c.kind === "pattern_present" || c.kind === "pattern_absent") {
+      } else {
         const scope = changed.filter((f) => inScope(f, c, budget));
         if (budget.steps > STD_LIMITS.matchSteps) { res("could_not_run", "the path matching budget was spent before this check"); continue; }
         if (scope.length === 0) { res("pass", "no changed file is in scope; nothing to check"); continue; }
         const look = scope.slice(0, STD_EVAL.files), needle = c.ignore_case ? c.pattern!.toLowerCase() : c.pattern!, hits: string[] = [], missing: string[] = [], unread: string[] = [];
+        let done = 0, stopped = false;
         for (const f of look) {
+          if (late()) { stopped = true; break; }
           const r = read(f);
-          if ("why" in r) { if (r.why !== "does not exist") unread.push(`${f} ${r.why}`); continue; } // a file the change deleted is not in scope
-          const hay = c.ignore_case ? r.text.toLowerCase() : r.text, at = hay.indexOf(needle);
+          if ("why" in r) { if (r.why !== "does not exist") unread.push(`${f} ${r.why}`); done++; continue; } // a file the change deleted is not in scope
+          const hay = c.ignore_case ? (r.lower ??= r.text.toLowerCase()) : r.text, at = hay.indexOf(needle);
           if (at >= 0) hits.push(`${f}:${lineOf(hay, at)}`); else missing.push(f);
+          done++; await yieldNow();
         }
+        if (stopped && !(c.kind === "pattern_absent" && hits.length)) { res("could_not_run", `time limit: ${done} of ${look.length} changed files in scope were checked before the deadline`); continue; }
         const more = scope.length > look.length ? `; ${scope.length - look.length} more changed files in scope were not read (cap ${STD_EVAL.files})` : "", ur = unread.length ? `; not read: ${unread.slice(0, 3).join(", ")}` : "";
         if (c.kind === "pattern_absent") {
-          if (hits.length) res("fail", `found in ${hits.length} file${hits.length === 1 ? "" : "s"}: ${hits.slice(0, STD_EVAL.evidenceHits).join(", ")}${more}`);
+          if (hits.length) res("fail", `found in ${hits.length} file${hits.length === 1 ? "" : "s"}: ${hits.slice(0, STD_EVAL.evidenceHits).join(", ")}${more}${stopped ? " (the deadline stopped the rest)" : ""}`);
           else if (unread.length || more) res("could_not_run", `not found in the ${look.length - unread.length} file(s) read${more}${ur}`);
           else res("pass", `not found in ${look.length} changed file${look.length === 1 ? "" : "s"} in scope`);
         } else if (missing.length) res("fail", `missing from ${missing.length} changed file${missing.length === 1 ? "" : "s"} in scope: ${missing.slice(0, STD_EVAL.evidenceHits).join(", ")}${more}`);
@@ -214,7 +228,7 @@ export async function observeStandards(p: { repoDir: string; runDir: string; bas
     if (!standardsConfigured(p.repoDir, env)) return;
     const load = readPackSnapshot(p.runDir) ?? loadStandardsPacks(p.repoDir, env, undefined, p.baseSha);
     if (load.packs.length === 0 && load.rejected.length === 0) return;
-    const results = await evaluateStandards(p.repoDir, load, { changed: p.changed(), budgetS: p.budgetS });
+    const results = await evaluateStandards(p.repoDir, load, { changed: p.changed(), budgetS: Math.min(p.budgetS, stdDeadlineS(env)) });
     for (const e of standardsEvents(load, results)) { const bad = standardsEventError(e.type, e.data); if (bad) process.stderr.write(`loki: standards event dropped: ${bad}\n`); else p.emit(e.type, e.data); }
   } catch (e) { process.stderr.write(`loki: standards checks skipped: ${stdText((e as Error).message, 200)}\n`); }
 }

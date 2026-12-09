@@ -15,7 +15,7 @@ import { GhError, orgKnowledgeBlock, type Lesson, formatLessonList, formatLesson
 import { learningsBlock } from "../engine10/stages/implement.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
-import { evaluateStandards } from "../util/skill_checks.ts";
+import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
 import { changedFiles } from "../util/check_result.ts";
 import { safeGit } from "../util/safe_git.ts";
 
@@ -414,7 +414,7 @@ async function runStandards(argv: readonly string[]): Promise<number> {
   }
   let changed: string[];
   try { changed = paths ?? changedFiles(repoDir, base); } catch (e) { process.stderr.write(`Error: cannot list the files changed from ${base}: ${stdText((e as Error).message, 160)}\n`); return 2; }
-  const results = await evaluateStandards(repoDir, load, { changed, budgetS: 20 });
+  const results = await evaluateStandards(repoDir, load, { changed, budgetS: stdDeadlineS() });
   const label: Record<string, string> = { pass: "PASS", fail: "FAIL", could_not_run: "COULD NOT RUN" };
   out({ changed: changed.length, results, rejected: load.rejected, note: STANDARDS_REPORTED_ONLY }, `${head}\n${results.map((r) => `${label[r.result]}: ${r.pack}/${r.check} (${r.kind}): ${r.evidence}`).join("\n") || "(no checks)"}\n${STANDARDS_REPORTED_ONLY} (this command's exit code is its own: 1 when a check fails).\n`);
   return results.some((r) => r.result === "fail") ? 1 : 0;

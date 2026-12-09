@@ -24,6 +24,8 @@ What a pack does in a run:
   event (pass, fail or could_not_run, with file:line evidence, never the matched text) and in the Standards section of
   `.loki/review/HANDOFF.md` and the pull request body. Standards checks are reported only; they do not affect the label in this release.
   Checks only read files: no process is spawned and nothing in the tree is written.
+  They have a deadline (`LOKI_STANDARDS_DEADLINE_S`, default 20 seconds); a check it stops reads could_not_run "time limit". A run cut
+  short by its cap or a stop skips them.
 
 Check kinds: `file_exists` and `file_absent` (a path inside the repository), `pattern_present` (every changed file in scope contains
 the text) and `pattern_absent` (no changed file in scope contains it), where the pattern is literal text, never a regular expression. Command checks are not available in this release: a pack that

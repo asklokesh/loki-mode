@@ -675,6 +675,21 @@ out("hook_null", `${nullHook === null} ${require("node:fs").existsSync(join(rA, 
 const liveHook = S.standardsHook({ ...hookArgs(rB), emit: () => {} }, { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }); await liveHook;
 out("hook_off", `${S.standardsHook(hookArgs(rB), { LOKI_STANDARDS_PACKS: pd, LOKI_STANDARDS_REPO: "1" }) === null}`);
 out("hook_live", `${liveHook instanceof Promise}`);
+// 14 the deadline (review M3): 8 packs of 50 case-insensitive checks over 30 changed files of 1 MB non-ASCII text (all done in about 0.4 s now that a
+// file is lowered once; the review measured 57 s before) stop at a 0.1 s deadline, the checks
+// not reached read could_not_run "time limit", the promise exists at once and a timer runs while it works (it yields between files)
+const rD = repo("std-d", { "a.txt": "x\n" }), heavyFiles: string[] = [];
+for (let i = 0; i < 30; i++) { const f = `h${i}.txt`; writeFileSync(join(rD, f), "\u00e9".repeat(520_000)); heavyFiles.push(f); }
+const heavy = Array.from({ length: 8 }, (_, pi) => ({ ...base, name: `p${pi}`, rules: [], source: "x", checks: Array.from({ length: 50 }, (_, ci) => ({ id: `c${ci}`, kind: "pattern_absent", pattern: `zz${ci}`, ignore_case: true })) }));
+let ticks = 0; const tick = setInterval(() => { ticks++; }, 5);
+t0 = Date.now(); const hp = S.evaluateStandards(rD, { packs: heavy, rejected: [] }, { changed: heavyFiles, budgetS: 0.1 }); const syncMs = Date.now() - t0;
+const hres = await hp; const heavyMs = Date.now() - t0; clearInterval(tick);
+out("deadline", `${heavyMs < 1000} ${syncMs < 50} ${ticks > 0} ${hres.length} ${hres.filter((x: { evidence: string }) => x.evidence.startsWith("time limit")).length > 0}`);
+const rD2 = repo("std-d2", { "a.txt": "x\n" }); for (const f of heavyFiles) writeFileSync(join(rD2, f), "\u00e9".repeat(520_000));
+const one = await S.evaluateStandards(rD2, { packs: [{ ...base, rules: [], source: "x", checks: [{ id: "one", kind: "pattern_absent", pattern: "zz", ignore_case: true }] }], rejected: [] }, { changed: heavyFiles, budgetS: 0.02 });
+out("deadline_in_check", `${one[0]?.result} ${(one[0]?.evidence ?? "").startsWith("time limit:")}`);
+out("deadline_ms", `${heavyMs} sync ${syncMs} ticks ${ticks}`);
+out("deadline_setting", `${S.stdDeadlineS({})} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "5" })} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "9999" })} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "x" })}`);
 STDEOF
 STD="$(ROOT="$ROOT" TD="$T/std" bun --no-env-file --config=/dev/null "$T/std-cells.ts" 2>&1)"
 printf '%s\n' "$STD" | cut -c1-220 | sed 's/^/    standards: /'
@@ -718,6 +733,9 @@ std_is report_section true "with events the handoff gains its own section with t
 std_is settle "timeout true error done" "settleWithin: a hook that never settles is left after its bound, one that throws reads error, neither rejects"
 std_is hook_null "true false" "with no pack the after-build hook is null at once: nothing to await, no file written, no event"
 std_is hook_live true "with a pack the hook returns the evaluation to wait on"
+std_is deadline "true true true 400 true" "8 packs x 50 checks over 30 files of 1 MB stop at a 0.1 s deadline within 1 s: all 400 checks reported, those not reached as time limit; the promise exists at once and a timer runs meanwhile"
+std_is deadline_in_check "could_not_run true" "the deadline is checked per file: one check over 30 large files stops part way and says how far it got"
+std_is deadline_setting "20 5 300 20" "LOKI_STANDARDS_DEADLINE_S: default 20 s, at most 300, a bad value is the default"
 std_is report_same_label true "the handoff outcome and not-proven list are what the run recorded"
 
 finish

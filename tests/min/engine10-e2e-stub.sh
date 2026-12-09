@@ -3715,6 +3715,12 @@ LOKI_STANDARDS_PACKS="$T/std-good.json" run_engine done
 [ "$RC" = 0 ] && [ "$(std_trace "$RUNDIR" "$REPO")" = "0 False False" ] && [ "$(grep -ci standards <<< "$OUT")" = 1 ] && grep -q 'LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off, so no standards pack is used' <<< "$OUT" && ok "standards: LOKI_STANDARDS_PACKS with the switch unset uses no pack and says so in one line" || bad "standards: PACKS without the switch: trace $(std_trace "$RUNDIR" "$REPO"), lines $(grep -ci standards <<< "$OUT")"
 rm -f "$T"/stdrepo.prompt*; E2E_PREP=std_repo_prep E2E_STUB_PROMPT_LOG="$T/stdrepo.prompt" LOKI_STANDARDS=1 LOKI_STANDARDS_REPO=1 run_engine done
 grep -q '\[repo-pack 1 / repo-rule\] STD_MARK_REPO' "$T/stdrepo.prompt.implement0" 2>/dev/null && grep -q '^standards: repo-pack 1 from .github/loki-standards/p.json at ' <<< "$OUT" && [ "$(std_trace "$RUNDIR" "$REPO")" = "3 True True" ] && ok "standards: with LOKI_STANDARDS=1 and LOKI_STANDARDS_REPO=1 the committed pack, read at the base ref, reaches the brief, the start line and the report" || bad "standards: repository pack run: trace $(std_trace "$RUNDIR" "$REPO")"
+# Cut short (review M3): a 95 s run deadline with an implement session that would sleep 200 s and a pack in use: the run hits its cap, the after-build
+# hook is skipped entirely (no standards.check or standards.checked event), and the run still seals a receipt and exits before the deadline, as the
+# RUN-DEADLINE leg does without a pack. Plant P9: machine.ts drops the cut-short skip (rebuild dist); the no-check-events leg goes red.
+SDTO=(${TO[@]+"${TO[@]}"}); SD0=$(date +%s); TO=(LOKI_RUN_DEADLINE_S=95 E2E_STUB_SLEEP=200 ${SDTO[@]+"${SDTO[@]}"}); LOKI_STANDARDS=1 LOKI_STANDARDS_PACKS="$T/std-good.json" run_engine done; TO=(${SDTO[@]+"${SDTO[@]}"}); SDW=$(( $(date +%s) - SD0 ))
+SDC="$(python3 -I -c 'import json,sys; ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(sum(e["type"]=="cap.hit" for e in ev)>0, sum(e["type"] in ("standards.check","standards.checked") for e in ev), sum(e["type"]=="standards.brief" for e in ev))' "$RUNDIR/events.jsonl" 2>&1)"
+[ "$SDC" = "True 0 1" ] && [ -f "$RUNDIR/receipt.json" ] && [ "$SDW" -lt 95 ] && ok "standards: a run cut short by its cap with a pack in use skips the after-build checks, seals a receipt and exits in ${SDW}s (deadline 95 s)" || bad "standards: cut-short run: cap.hit/check events/brief events '$SDC', receipt $([ -f "$RUNDIR/receipt.json" ] && echo yes || echo no), ${SDW}s"
 # ---- end D1 STANDARDS PACKS ----
 
 finish
