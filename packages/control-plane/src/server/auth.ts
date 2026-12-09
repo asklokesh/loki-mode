@@ -32,6 +32,8 @@ export function tokenMatches(header: string | undefined | null, token: string): 
 
 /** Message to print before exiting 2 when the env asks for a non-loopback bind with no token, else null. */
 export function bindRefusal(env: Record<string, string | undefined>): string | null {
+  // review 4 item 15: with tenancy on, an owner token shaped like an API token would be ambiguous in every log and check; refuse it on any bind
+  if (tenancyOn(env) && (env.LOKI_CONTROL_TOKEN ?? "").startsWith(TOKEN_PREFIX)) return `loki-control: refusing to start: LOKI_CONTROL_TOKEN begins with ${TOKEN_PREFIX}, the prefix of API tokens. Choose another owner token.`;
   const host = env.LOKI_CONTROL_HOST;
   if (!host || LOOPBACK_BINDS.has(host.toLowerCase())) return null;
   // tenancy (S2): with no owner token a request without a token is the owner, so a reachable server would hand anyone owner rights; the

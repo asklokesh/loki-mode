@@ -418,6 +418,9 @@ await leg("S2: a non-loopback bind with LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN
   eq(auth.bindRefusal({ ...ins, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "x" }), null, "tenancy with a token: allowed");
   eq(auth.bindRefusal({ LOKI_CONTROL_HOST: "127.0.0.1", LOKI_TENANCY: "1" }), null, "loopback: allowed");
   ok(/without LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0" }))), "no token, no escape: refused as before");
+  // review 4 item 15: an owner token shaped like an API token is refused at start (tenancy on), on any bind
+  for (const host of [undefined, "127.0.0.1", "0.0.0.0"]) ok(/begins with lkt_/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: host, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "lkt_abc" }))), `lkt_ owner token refused (host ${host ?? "default"})`);
+  eq(auth.bindRefusal({ LOKI_CONTROL_TOKEN: "lkt_abc" }), null, "tenancy off: unchanged");
 });
 await leg("review 2 nit: the legacy /api routes refuse a scoped token (tenancy on); the owner and a tenancy-off server are answered as before", async () => {
   const on = mk({ tenancy: true }); await seed(on); const k = tenants(on.db);
