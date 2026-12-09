@@ -91,6 +91,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/whoami", "org:read"],
   ["GET", "/v1/org/members", "org:read"],
   ["GET", "/v1/org/tokens", "org:admin"],
+  ["GET", "/v1/tenancy", "machine"], // the switch and token counts, for `loki control status` (owner only)
   // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
   // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
   ["GET", "/v1/runs/:source/:run/artifact/*", "machine"],

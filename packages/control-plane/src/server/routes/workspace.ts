@@ -146,6 +146,7 @@ export function mount(ctx: RouteCtx): void {
     const ownerNote = { error: "the owner token belongs to no organisation; use loki control tenancy", code: "owner_no_org" };
     app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner" }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId }); });
     app.get("/v1/org/members", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, members: listMembers(db, a.orgId) }) : c.json(ownerNote, 400); });
+    app.get("/v1/tenancy", (c) => { const ts = listTokens(db, { all: true }), now = Date.now(); return c.json({ on: true, tokens: ts.length, active: ts.filter((t) => !t.revoked_at && !(t.expires_at && !(Date.parse(t.expires_at) > now))).length }); });
     app.get("/v1/org/tokens", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, tokens: listTokens(db, { orgId: a.orgId, all: true }) }) : c.json(ownerNote, 400); });
   }
   app.get("/v1/repo/knowledge", (c) => {

@@ -617,6 +617,16 @@ export function serviceSummary(st: ServiceState, now: number = Date.now()): { re
   return { recent: recent.length, last, down, up };
 }
 
+/** The tenancy part of `loki control status`: "tenancy on (N tokens, M active)" when the server runs with LOKI_TENANCY=1, else null (the route
+ *  is not mounted, so a server with tenancy off is reported exactly as before). Sends the owner token when this shell has one. */
+export async function tenancyStatus(url: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): Promise<{ on: true; tokens: number; active: number } | null> {
+  try {
+    const r = await fetchImpl(`${url}/v1/tenancy`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return null;
+    const b = (await r.json()) as { on?: unknown; tokens?: unknown; active?: unknown };
+    return b.on === true && typeof b.tokens === "number" && typeof b.active === "number" ? { on: true, tokens: b.tokens, active: b.active } : null;
+  } catch { return null; }
+}
 async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const json = args.includes("--json");
   // #743: the record's URL first (the dashboard may have taken another free port), unless a URL or a fixed port is set in env (0 means any port)
@@ -643,12 +653,13 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     } catch (e) {
       runs = `runs: unknown (${(e as Error).message})`;
     }
+    const ten = await tenancyStatus(url, env); // null with tenancy off: the output below is then as before
     if (json) {
       const port = Number(new URL(url).port) || null;
-      process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null })}\n`);
+      process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null, ...(ten ? { tenancy: ten } : {}) })}\n`);
       return 0;
     }
-    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${sum.up ? `; ${sum.up}` : ""}\n`);
+    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${ten ? `; tenancy on (${ten.tokens} tokens, ${ten.active} active)` : ""}${sum.up ? `; ${sum.up}` : ""}\n`);
     return 0;
   } catch (e) {
     if (json) {

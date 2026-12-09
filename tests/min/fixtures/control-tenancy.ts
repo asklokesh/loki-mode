@@ -381,6 +381,16 @@ await leg("review 2 note: /health gives install_path (which helps compute a sour
   eq(await has(off), true, "tenancy off: unchanged, even with no token");
   on.close(); onNoTok.close(); off.close();
 });
+await leg("review 3: loki control status says tenancy is on and how many tokens exist; with tenancy off it says nothing new", async () => {
+  const { tenancyStatus } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  const via = (u: App) => ((url: string, init: RequestInit) => u.app.fetch(new Request(url, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch;
+  const on = mk({ token: OWNER, tenancy: true }); const k = tenants(on.db); ten.revokeToken(on.db, { ref: k.vic.id });
+  eq(await tenancyStatus("http://127.0.0.1", { LOKI_CONTROL_TOKEN: OWNER }, via(on)), { on: true, tokens: 5, active: 4 }, "on: 5 tokens, 4 active");
+  eq((await call(on, "GET", "/v1/tenancy", { tok: k.ada.token })).json.code, "scope_missing", "a scoped token cannot read it");
+  const off = mk({ token: OWNER });
+  eq(await tenancyStatus("http://127.0.0.1", { LOKI_CONTROL_TOKEN: OWNER }, via(off)), null, "off: nothing (the route is not mounted)");
+  on.close(); off.close();
+});
 await leg("workspace: switch off reads only workspace.json; on, the store's organisations win when it has any, and a save writes both", async () => {
   writeFileSync(join(T, "workspace.json"), JSON.stringify({ account: { name: "me" }, orgs: [{ id: "filed", name: "From file", projects: [] }] }));
   const off = mk({ token: OWNER }); tenants(off.db);
