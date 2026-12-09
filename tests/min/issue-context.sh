@@ -59,6 +59,7 @@
 #  S8. inScope returns true; applies, applies_none.  S9. restoreAfterCommand: keep new untracked files; cmd_fail.  S10. events.ts standardsEventError:
 #  allow verdict and not_proven keys; events_refuse.  S11. run_summary.ts composeHandoff: always set standards; report_none.  S12. evaluateStandards:
 #  run a command with too little time left; cmd_no_time.  S13. loadStandardsPacks throws on a pack; load_counts.
+#  S14. hooks.ts settleWithin: drop the timer from the race; settle hangs (the cell times out).  S15. standardsHook: skip standardsConfigured; hook_null.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -656,6 +657,16 @@ const h1 = H.composeHandoff(env0(ev1)), md1 = H.renderHandoff(h1);
 out("report_none", md0.includes("## Standards") === false && JSON.stringify(H.composeHandoff(env0([]))).includes("standards") === false);
 out("report_section", md1.includes("## Standards (") && md1.includes("standards checks are reported only; they do not affect the label in this release") && md1.includes("FAILED: p/pa-fail") && md1.replace(/\n## Standards[\s\S]*?(?=\n## Decide)/, "") === md0.replace(/\n(?=## Decide)/, "\n"));
 out("report_same_label", h1.outcome === "VERIFIED" && JSON.stringify(h1.notProven) === JSON.stringify(["n1"]));
+// 13 the seal-side wrapper: a hook that throws or never settles is waited on at most its bound and never rejects; with no pack the hook is null at once
+const HK = await import(R + "/loki-ts/src/engine10/hooks.ts");
+t0 = Date.now(); const hang = await HK.settleWithin(new Promise(() => {}), 300), hangMs = Date.now() - t0;
+const thr = await HK.settleWithin((async () => { throw new Error("boom"); })(), 300);
+out("settle", `${hang} ${hangMs >= 250 && hangMs < 1500} ${thr} ${await HK.settleWithin(Promise.resolve(), 300)}`);
+const hookArgs = (d: string) => ({ repoDir: d, runDir: join(d, ".loki", "runs", "x"), baseSha: "HEAD", budgetS: 5, runCommands: false, changed: () => [], emit: () => { throw new Error("no event expected"); } });
+const nullHook = S.standardsHook(hookArgs(rA), {});
+out("hook_null", `${nullHook === null} ${require("node:fs").existsSync(join(rA, ".loki"))}`);
+const liveHook = S.standardsHook({ ...hookArgs(rB), emit: () => {} }, {}); await liveHook;
+out("hook_live", `${liveHook instanceof Promise}`);
 STDEOF
 STD="$(ROOT="$ROOT" TD="$T/std" bun --no-env-file --config=/dev/null "$T/std-cells.ts" 2>&1)"
 printf '%s\n' "$STD" | cut -c1-220 | sed 's/^/    standards: /'
@@ -691,6 +702,9 @@ std_is events_valid true "every standards event passes the event log's validateE
 std_is events_refuse true "a standards event carrying verdict or not_proven, or an unknown result, is refused"
 std_is report_none true "with no standards events the handoff has no Standards section and no standards key"
 std_is report_section true "with events the handoff gains its own section with the reported-only line; every other line is unchanged"
+std_is settle "timeout true error done" "settleWithin: a hook that never settles is left after its bound, one that throws reads error, neither rejects"
+std_is hook_null "true false" "with no pack the after-build hook is null at once: nothing to await, no file written, no event"
+std_is hook_live true "with a pack the hook returns the evaluation to wait on"
 std_is report_same_label true "the handoff outcome and not-proven list are what the run recorded"
 
 finish

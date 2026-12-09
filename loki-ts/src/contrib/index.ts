@@ -12,7 +12,7 @@ import { buildTime, firstEventMs, reconciledTotalS } from "./receipt_time.ts";
 import { stageCapability } from "./stage_capability.ts";
 import { repairRewrites, restoreRewrites, sysEditEnabled } from "../e10ext/systematic_edit.ts";
 import { changedFiles } from "../util/check_result.ts";
-import { observeStandards } from "../util/skill_checks.ts";
+import { standardsHook } from "../util/skill_checks.ts";
 import { fragmentWriterOn, scaffoldRecord, writeReleaseNoteFragment } from "../project_model/conventions.ts";
 import { changedSinceBase, MANIFESTS, snapshotTree } from "./wall_snapshot.ts";
 
@@ -27,7 +27,7 @@ export function registerContrib(): void {
   hooks.runtimeEvidence = (task) => extractRuntimeEvidence(task) as unknown as Record<string, unknown> | null;
   hooks.sysEdit = (repoDir, baseSha) => { if (!sysEditEnabled()) return null; const rep = repairRewrites(repoDir, baseSha); return rep.rewrites.length ? { rewrites: rep.rewrites as unknown as Record<string, unknown>[], undo: () => { restoreRewrites(repoDir, rep); } } : null; };
   hooks.scaffold = (repoDir, baseSha, task, summary) => { if (!fragmentWriterOn()) return null; const r = writeReleaseNoteFragment(repoDir, changedFiles(repoDir, baseSha), task, summary, { base: baseSha }); return scaffoldRecord(r); }; // TR: a skip reason comes back as { skipped }
-  hooks.standards = (p) => observeStandards(p); // D1: organisation standards packs, observed after the build and reported only
+  hooks.standards = (p) => standardsHook(p); // D1: organisation standards packs, observed after the build and reported only
   registerModule("./status.ts", () => import("./status.ts"));
   registerModule("./plan_cmd.ts", () => import("./plan_cmd.ts"));
   registerModule("./eta.ts", () => import("./eta.ts"));

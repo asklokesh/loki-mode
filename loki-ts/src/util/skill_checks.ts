@@ -198,10 +198,10 @@ export async function evaluateStandards(repoDir: string, load: PackLoad, o: StdE
         if (!o.runCommands) res("could_not_run", o.whyNoCommands ?? "commands are not run here");
         else if (!cmd) res("could_not_run", `the repository has no discovered ${c.command} command`);
         else if (commandsRun >= STD_EVAL.commands) res("could_not_run", `at most ${STD_EVAL.commands} command checks run per evaluation`);
-        else if (left < 10) res("could_not_run", `not enough run time left (${Math.max(0, Math.floor(left))}s)`);
+        else if (left < Math.min(10, stdCommandS())) res("could_not_run", `not enough run time left (${Math.max(0, Math.floor(left))}s)`);
         else {
           commandsRun++;
-          const before = new Set(untracked(repoDir)), dirty = new Set(trackedChanges(repoDir)), limitMs = Math.floor(Math.min(STD_EVAL.commandS, left) * 1000);
+          const before = new Set(untracked(repoDir)), dirty = new Set(trackedChanges(repoDir)), limitMs = Math.floor(Math.min(stdCommandS(), left) * 1000);
           const why = await runCommand(cmd, limitMs);
           const put = restoreAfterCommand(repoDir, before, dirty);
           res(why === null ? "pass" : /^timed out/.test(why) || /^spawn error/.test(why) ? "could_not_run" : "fail", `${cmd}: ${why === null ? "exit 0" : why}${put ? `; ${put}` : ""}`);
@@ -233,6 +233,9 @@ export function standardsEvents(load: PackLoad, results: StdCheckOutcome[]): { t
 /** The after-build observer (hooks.standards, called by engine10/machine.ts right before seal). Reads the packs as the implement stage read them
  *  (the run-directory snapshot) or, with none, as configured now; evaluates them on the change (base..working tree); emits the events. Never throws
  *  and never touches a stage output: a failure prints one stderr line and the run seals exactly as it would have. */
+export function standardsHook(p: Parameters<typeof observeStandards>[0], env: NodeJS.ProcessEnv = process.env): Promise<void> | null { try { return standardsConfigured(p.repoDir, env) ? observeStandards(p, env) : null; } catch { return null; } }
+/** LOKI_STANDARDS_COMMAND_S: a shorter per-command limit than the default 120 s (1 to 120); a longer value is ignored. */
+export const stdCommandS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_STANDARDS_COMMAND_S"] ?? "").trim()); return Number.isFinite(n) && n >= 1 && n < STD_EVAL.commandS ? n : STD_EVAL.commandS; };
 export async function observeStandards(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; runCommands: boolean; whyNoCommands?: string; changed: () => string[]; emit: (type: string, data: Record<string, unknown>) => void }, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   try {
     if (!standardsConfigured(p.repoDir, env)) return;

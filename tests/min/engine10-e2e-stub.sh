@@ -3670,7 +3670,7 @@ st=[e for e in ev if e["type"].startswith("standards.")]
 chk={e["data"]["check"]:e["data"]["result"] for e in st if e["type"]=="standards.check"}
 summ=[e["data"] for e in st if e["type"]=="standards.checked"]
 h=open(repo+"/.loki/review/HANDOFF.md").read() if __import__("os").path.exists(repo+"/.loki/review/HANDOFF.md") else ""
-print(json.dumps({"verdict":r.get("verdict"),"not_proven":r.get("not_proven"),"types":sorted({e["type"] for e in st}),"checks":chk,"rejected":len(summ[0]["rejected"]) if summ else None,"stage_keys":sorted(k for e in ev if e["type"]=="stage.completed" for k in e["data"] if "standard" in k),"section":"## Standards (" in h,"line":"standards checks are reported only; they do not affect the label in this release" in h,"failed_row":"FAILED: e2e-pack/no-multiply" in h}))' "$1" "$2" 2>&1; }
+print(json.dumps({"verdict":r.get("verdict"),"not_proven":r.get("not_proven"),"receipt_keys":sorted(r),"receipt_checks":sorted((c.get("name"),c.get("result")) for c in r.get("checks") or [] if isinstance(c,dict)),"types":sorted({e["type"] for e in st}),"checks":chk,"rejected":len(summ[0]["rejected"]) if summ else None,"stage_keys":sorted(k for e in ev if e["type"]=="stage.completed" for k in e["data"] if "standard" in k),"section":"## Standards (" in h,"line":"standards checks are reported only; they do not affect the label in this release" in h,"failed_row":"FAILED: e2e-pack/no-multiply" in h}))' "$1" "$2" 2>&1; }
 NPF="$(std_facts "$NP_DIR" "$NP_REPO")"; SPF="$(std_facts "$SP_DIR" "$SP_REPO")"
 echo "    standards no-pack: rc=$NP_RC verify=$NP_V $NPF" | cut -c1-400
 echo "    standards pack:    rc=$SP_RC verify=$SP_V $SPF" | cut -c1-400
@@ -3690,6 +3690,29 @@ print(t.replace(repo,"<REPO>").replace(rid,"<RID>"), end="")' "$1" "$2" "$3" 2>/
 [ -n "$NPB" ] && [ "$(std_norm "$T/stdsp.prompt.implement0" "$SP_DIR" "$SP_REPO")" = "$(std_norm "$T/stdnp.prompt.implement0" "$NP_DIR" "$NP_REPO")" ] && ok "standards: with its one block removed the pack run's brief is the no-pack brief byte for byte (the block is per-task text, the cache-stable prefix is untouched)" || { bad "standards: the briefs differ beyond the standards block"; diff <(std_norm "$T/stdnp.prompt.implement0" "$NP_DIR" "$NP_REPO") <(std_norm "$T/stdsp.prompt.implement0" "$SP_DIR" "$SP_REPO") | head -8 | sed 's/^/    | /'; }
 case "$NPB" in "") bad "standards: no no-pack brief captured" ;; *"Organisation standards"*|*untrusted-standards*) bad "standards: the no-pack brief carries standards text" ;; *) ok "standards: with no pack the brief carries no standards text" ;; esac
 [ "$(jq_std "$NPF" types)" = "[]" ] && [ "$(jq_std "$NPF" section)" = false ] && [ ! -e "$NP_DIR/standards-packs.json" ] && ! grep -qi 'standards' <<< "$NP_OUT" && ok "standards: with no pack the run records no standards event, no HANDOFF section, no snapshot file and prints no standards line" || bad "standards: the no-pack run left a standards trace: $NPF"
+# D1 command check inside a run: the repository's own lint script (committed by the prep) runs as a pack command check before seal; a second run with
+# the same prep and no pack is the comparison. The lint script writes a file; the check removes it. Plant P4: skill_checks.ts restoreAfterCommand
+# keeps new untracked files (rebuild dist); the clean-tree leg goes red. Plant P5: machine.ts runCommands always false; the lint pass leg goes red.
+std_lint_prep() { printf '{ "name": "calc", "private": true, "scripts": { "lint": "echo LINT_RAN > lint-ran.txt" } }\n' > "$1/package.json"; git -C "$1" add package.json; git -C "$1" commit -q -m lint; }
+printf '{ "schema": "loki.standards-pack/1", "name": "cmd-pack", "version": "1", "checks": [ { "id": "lint", "kind": "command", "command": "lint" } ] }\n' > "$T/std-cmd.json"
+E2E_PREP=std_lint_prep run_engine done; CN_RC=$RC CN_DIR="$RUNDIR" CN_REPO="$REPO"; CN_V="$(verify_run)"; CN_PORC="$(git -C "$CN_REPO" status --porcelain | grep -v '^?? .loki/' | sort)"
+E2E_PREP=std_lint_prep LOKI_STANDARDS_PACKS="$T/std-cmd.json" run_engine done; CP_RC=$RC CP_DIR="$RUNDIR" CP_REPO="$REPO"; CP_V="$(verify_run)"; CP_PORC="$(git -C "$CP_REPO" status --porcelain | grep -v '^?? .loki/' | sort)"
+CNF="$(std_facts "$CN_DIR" "$CN_REPO")"; CPF="$(std_facts "$CP_DIR" "$CP_REPO")"
+echo "    standards command: no-pack rc=$CN_RC verify=$CN_V; pack rc=$CP_RC verify=$CP_V checks=$(jq_std "$CPF" checks) tree='$CP_PORC'/'$CN_PORC'" | cut -c1-400
+[ "$(jq_std "$CPF" checks)" = '{"lint": "pass"}' ] && ok "standards: inside a run a command check runs the repository's own lint script and passes" || bad "standards: in-run command check was $(jq_std "$CPF" checks)"
+[ "$CP_RC" = "$CN_RC" ] && [ "$CP_V" = "$CN_V" ] && [ "$(jq_std "$CPF" verdict)" = "$(jq_std "$CNF" verdict)" ] && [ "$(jq_std "$CPF" not_proven)" = "$(jq_std "$CNF" not_proven)" ] && [ "$(jq_std "$CPF" receipt_keys)" = "$(jq_std "$CNF" receipt_keys)" ] && [ "$(jq_std "$CPF" receipt_checks)" = "$(jq_std "$CNF" receipt_checks)" ] && ok "standards: a run whose command check ran seals the same exit code, verify result, verdict and not-proven list as the same run without a pack ($CP_V)" || bad "standards: the command-check run differs: rc $CP_RC/$CN_RC verify '$CP_V'/'$CN_V' not_proven $(jq_std "$CPF" not_proven | cut -c1-160)"
+[ "$CP_PORC" = "$CN_PORC" ] && [ ! -e "$CP_REPO/lint-ran.txt" ] && ok "standards: the file the command check's script wrote is removed; the tree matches the no-pack run's" || bad "standards: the command check left the tree different: '$CP_PORC' vs '$CN_PORC'"
+# A command check that hangs: the lint script sleeps 30 s, LOKI_STANDARDS_COMMAND_S=2 is its limit; it is killed, reads could_not_run, and the run seals
+# exactly as the no-pack run with the same prep (exit code, verify, verdict, not-proven, receipt keys and checks). Plant P6: skill_checks.ts
+# observeStandards throws on entry (rebuild dist): the run still seals the same (the throw is caught and named on stderr).
+std_hang_prep() { printf '{ "name": "calc", "private": true, "scripts": { "lint": "sleep 30" } }\n' > "$1/package.json"; git -C "$1" add package.json; git -C "$1" commit -q -m lint; }
+E2E_PREP=std_hang_prep run_engine done; HN_RC=$RC HN_DIR="$RUNDIR" HN_REPO="$REPO"; HN_V="$(verify_run)"
+SECONDS=0; E2E_PREP=std_hang_prep LOKI_STANDARDS_COMMAND_S=2 LOKI_STANDARDS_PACKS="$T/std-cmd.json" run_engine done; HP_S=$SECONDS HP_RC=$RC HP_DIR="$RUNDIR" HP_REPO="$REPO" HP_OUT="$OUT"; HP_V="$(verify_run)"
+HNF="$(std_facts "$HN_DIR" "$HN_REPO")"; HPF="$(std_facts "$HP_DIR" "$HP_REPO")"
+echo "    standards hang: no-pack rc=$HN_RC verify=$HN_V; pack rc=$HP_RC verify=$HP_V ${HP_S}s checks=$(jq_std "$HPF" checks)" | cut -c1-300
+[ "$(jq_std "$HPF" checks)" = '{"lint": "could_not_run"}' ] && [ "$HP_S" -lt 30 ] && ok "standards: a command check that hangs is killed at its limit and reads could_not_run (run took ${HP_S}s)" || bad "standards: hanging check gave $(jq_std "$HPF" checks) in ${HP_S}s"
+[ "$HP_RC" = "$HN_RC" ] && [ "$HP_V" = "$HN_V" ] && [ "$(jq_std "$HPF" verdict)" = "$(jq_std "$HNF" verdict)" ] && [ "$(jq_std "$HPF" not_proven)" = "$(jq_std "$HNF" not_proven)" ] && [ "$(jq_std "$HPF" receipt_keys)" = "$(jq_std "$HNF" receipt_keys)" ] && [ "$(jq_std "$HPF" receipt_checks)" = "$(jq_std "$HNF" receipt_checks)" ] \
+    && ok "standards: with a hanging pack check the run seals the same exit code, verify result, verdict, not-proven list, receipt keys and receipt checks as without the pack ($HP_V)" || bad "standards: the hanging-check run differs: rc $HP_RC/$HN_RC verify '$HP_V'/'$HN_V' np $(jq_std "$HPF" not_proven | cut -c1-120)"
 # ---- end D1 STANDARDS PACKS ----
 
 finish

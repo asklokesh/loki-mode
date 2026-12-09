@@ -362,7 +362,8 @@ export function standardsBlock(repoDir: string, load: PackLoad, taskPaths: strin
 }
 /** Every tracked file, the default scope of `loki knowledge standards list`. */
 export const listRepoFilesForStandards = (repoDir: string): string[] => listRepoFiles(repoDir, 2000).files;
-/** The packs as read before the build, kept in the run directory so a session that edits a pack cannot change what the after-build check reads. */
+/** The packs as read before the build, kept in the run directory, so an edit to a pack file during the session does not change what the after-build
+ *  check reads. It guards pack files only: the run directory itself is not protected from the session. */
 export const STANDARDS_SNAPSHOT = "standards-packs.json";
 export function writePackSnapshot(runDir: string, load: PackLoad): void { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, STANDARDS_SNAPSHOT), JSON.stringify(load) + "\n", "utf8"); } catch { /* the after-build check reads the packs again */ } }
 export function readPackSnapshot(runDir: string): PackLoad | null {
