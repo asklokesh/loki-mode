@@ -1,6 +1,6 @@
 // Driver for tests/min/control-ui.sh: the runner registry (Loki Hub). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-queue.ts owns the work queue and control-tenancy.ts auth; no fixture owns runner identity, its report route or GET /v1/runners.
-// Route legs use createApp in-process with registerRunners pushed onto routeModules (the integrator registers it in routes/index.ts later); the
+// Route legs use createApp in-process (routes/index.ts registers registerRunners in routeModules; RN15 checks that and the scopes); the
 // end-to-end legs run the real ship hook (e10ext/ship_hook.ts startShip) against a real server on 127.0.0.1:<random>, with a throwaway HOME.
 // Usage: bun control-runners.ts <repo root> <temp dir>
 //
@@ -24,7 +24,8 @@ const { actorStore } = await import(join(CP, "server/actor.ts"));
 const { createOrg, addProjectRepos } = await import(join(CP, "db/tenancy.ts"));
 const { makeEvent } = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
 const RR = await import(join(ROOT, "loki-ts/src/e10ext/runner_report.ts"));
-(routeModules as unknown as unknown[]).push(R.registerRunners);
+if (!(routeModules as unknown as unknown[]).includes(R.registerRunners)) throw new Error("routes/index.ts does not register registerRunners");
+const AUTH = await import(join(CP, "server/auth.ts"));
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
@@ -52,6 +53,10 @@ const ingest = async (a: App, source: string, run: string, o: { repo?: string; d
   eq(r.status, 200, `ingest ${run}`);
 };
 const list = async (a: App) => { const r = await call(a, "GET", "/v1/runners"); eq(r.status, 200, "GET /v1/runners"); return r.body.runners as Record<string, unknown>[]; };
+
+await leg("RN15 registered: routes/index.ts mounts registerRunners and auth.ts ROUTE_SCOPES declares exactly RUNNER_ROUTE_SCOPES", () => {
+  eq(R.RUNNER_ROUTE_SCOPES.map(([m, p]: readonly string[]) => AUTH.requiredScope(m, p)), R.RUNNER_ROUTE_SCOPES.map((x: readonly string[]) => x[2]), "declared scopes");
+});
 
 await leg("RN1 two runs from one runner are one row; running counts the open run only; a repeated report is idempotent", async () => {
   const a = mk();

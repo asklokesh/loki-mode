@@ -2,7 +2,7 @@
 // packages/control-plane/src/server/routes/steer.ts. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts owns the dashboard, control-tenancy.ts auth and organisations, control-queue.ts the queue; none owns steering.
 // The routes are mounted here with registerSteer on a Hono app carrying the same guards app.ts applies (tokenGuard, or tenancyGuard with
-// LOKI_TENANCY), because routes/index.ts does not list the module yet (a later lane wires it). Nothing is bound; requests go through app.request
+// LOKI_TENANCY), so each leg owns its app (S6 checks routes/index.ts registers the module). Nothing is bound; requests go through app.request
 // with the socket peer Bun.serve would report. A "live" run is a sleep child whose pid and start time are in run.pid (verifyRunPid's three checks).
 // Usage: bun control-steer.ts <repo root> <temp dir>
 //        bun control-steer.ts live <repo root> <db file> <checkout> <run id> <text file>   POST one direction to a running engine run; prints the reply
@@ -189,7 +189,7 @@ await leg("S5 late runs are refused: implement started (409 too_late), a Wall th
   ok(!existsSync(a.inbox) && !existsSync(b.inbox), "nothing written when refused");
 });
 
-await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403; no bearer is 401; a scoped API token is 403 scope_undeclared; unknown source, unknown run and a traversal id are refused", async () => {
+await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403; no bearer is 401; a scoped API token is 403 scope_missing (auth.ts declares the steer routes machine); unknown source, unknown run and a traversal id are refused", async () => {
   const s = await setup({ token: "owner-tok" });
   eq((await call(s.app, "POST", s.path(), { body: { text: "x" }, tok: "owner-tok", far: true })).body.code, "loopback_only", "remote peer");
   eq((await call(s.app, "POST", s.path(), { body: { text: "x" }, tok: "owner-tok", origin: "https://evil.example" })).body.code, "origin_not_allowed", "origin");
@@ -202,8 +202,11 @@ await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403
   const t = await setup({ token: "owner-tok", tenancy: true });
   ten.createOrg(t.db, { id: "acme" }); ten.createUser(t.db, { id: "ada" }); ten.setMembership(t.db, { orgId: "acme", userId: "ada", role: "admin" });
   const tok = ten.createToken(t.db, { orgId: "acme", name: "ada", userId: "ada" }).token;
-  eq((await call(t.app, "POST", t.path(), { body: { text: "x" }, tok })).body.code, "scope_undeclared", "scoped token steer");
-  eq((await call(t.app, "POST", t.path("stop-after-step"), { tok })).body.code, "scope_undeclared", "scoped token stop");
+  eq((await call(t.app, "POST", t.path(), { body: { text: "x" }, tok })).body.code, "scope_missing", "scoped token steer");
+  eq((await call(t.app, "GET", t.path(), { tok })).body.code, "scope_missing", "scoped token feed");
+  eq((await call(t.app, "POST", t.path("stop-after-step"), { tok })).body.code, "scope_missing", "scoped token stop");
+  const { routeModules } = await import(join(ROOT, "packages/control-plane/src/server/routes/index.ts"));
+  eq((routeModules as unknown[]).includes(S.registerSteer), true, "routes/index.ts registers registerSteer");
   eq((await call(t.app, "POST", t.path(), { body: { text: "x" }, tok: "owner-tok" })).status, 202, "owner under tenancy");
 });
 

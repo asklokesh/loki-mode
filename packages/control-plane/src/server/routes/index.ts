@@ -33,6 +33,10 @@ import { mount as stats } from "./stats.ts";
 import { mount as stream } from "./stream.ts";
 import { mount as verify } from "./verify.ts";
 import { mount as workspace } from "./workspace.ts";
+import { registerContract } from "./contract.ts";
+import { registerDecisions } from "./decisions.ts";
+import { registerRunners } from "./runners.ts";
+import { registerSteer } from "./steer.ts";
 
 export interface RouteCtx {
   app: Hono;
@@ -70,7 +74,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue, campaigns];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue, campaigns, registerDecisions, registerRunners, registerContract, registerSteer];
 
 export function registerRoutes(ctx: RouteCtx): void {
   mountRepos(ctx.act, ctx.db, ctx.peerIsLoopback, ctx.repoDir, ctx.ghImpl);

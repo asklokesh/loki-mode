@@ -1,6 +1,6 @@
 // HUB STEER: direct a running run from the Hub, and ask it to stop after its current step.
 // New file: no route owns steering. routes/control.ts owns stop/retry/resume (a signal or a spawn) and routes/session_control.ts the legacy
-// signal files; steering writes neither. The lane brief asks for one register function a later agent wires into routes/index.ts.
+// signal files; steering writes neither. routes/index.ts lists registerSteer in routeModules.
 //
 // One channel, the CLI's own: `loki steer` (autonomy/loki cmd_steer, also chat /steer and `loki chat --attach`) appends a numbered directive to
 // <repo>/.loki/HUMAN_INPUT.md, and the engine (loki-ts/src/util/steer.ts withSteer, called from engine10/machine.ts sessions.run) consumes it
@@ -14,8 +14,8 @@
 // util/run_control.ts writeRunControl "cancel"), read by the engine at the next stage boundary; the run completes CANCELLED. Nothing is killed.
 //
 // Guards, as routes/control.ts: registered on `act` only (a non-loopback bind never has these routes), the real loopback peer plus a JSON
-// content type (ctx.local), the bearer or tenancy guard upstream (a scoped API token gets scope_undeclared 403 until auth.ts ROUTE_SCOPES
-// declares these routes; the owner passes), same-origin for a browser. The run is resolved only through the server's records: the repo from
+// content type (ctx.local), the bearer or tenancy guard upstream (auth.ts ROUTE_SCOPES declares these routes machine: a scoped API token
+// gets 403 scope_missing; the owner passes), same-origin for a browser. The run is resolved only through the server's records: the repo from
 // local_repos by source id, the run row from runs, the live process from <run dir>/run.pid (verifyRunPid: run id, pid alive, start time).
 // Every accepted or refused request writes one actions row (audit) with the actor and time. The text never reaches a shell; it is capped at
 // 2000 characters, cleaned, quoted line by line and marked as user direction, so it cannot forge a directive header or close the guidance block.

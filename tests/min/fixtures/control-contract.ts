@@ -1,7 +1,7 @@
 // Driver for tests/min/control-ui.sh: the Hub's contract preview (packages/control-plane/src/server/routes/contract.ts) and the
 // `loki start --dry-run --json` form it reads (loki-ts/src/commands/dry_run_contract.ts, bin/loki). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts owns the dashboard and the Start route, control-tenancy.ts the guards; no fixture owns a stored preview or the dry run's
-// JSON. Route legs mount routes/start.ts and registerContract on one in-process Hono (the module is not in routes/index.ts yet) with a stub dry run
+// JSON. Route legs mount routes/start.ts and registerContract on one in-process Hono (L5 checks routes/index.ts registers it) with a stub dry run
 // and a stub spawn; one leg runs the real bin/loki dry run in a temp repository (no model call). Nothing is bound and no run is started.
 // Usage: bun control-contract.ts <repo root> <temp dir>
 //
@@ -128,14 +128,14 @@ await leg("L4 a failed dry run is a 422 with its plain reason (refusal JSON, an 
   }
 });
 
-await leg("L5 tenancy: a scoped token is refused by the real guard (scope_undeclared); a preview answers only the organisation that made it", async () => {
+await leg("L5 tenancy: a scoped token is refused by the real guard (auth.ts declares the contract routes machine: scope_missing); a preview answers only the organisation that made it", async () => {
   const app = createApp({ dbPath: ":memory:", repoDir: R, loopbackOnly: true, tenancy: true, token: "owner-secret" });
   ten.createOrg(app.db, { id: "acme" });
   const tok = ten.createToken(app.db, { orgId: "acme", name: "t", role: "admin" }).token;
-  const ctx = { app: app.app, act: app.app, db: app.db, repoDir: R, peerIsLoopback: auth.peerIsLoopback, local: () => true, startBin: "loki" };
-  C.registerContract(ctx, { runDryRun: async () => okDry() });
   const r = await app.app.fetch(new Request("http://127.0.0.1/v1/contract", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: `Bearer ${tok}` }, body: JSON.stringify({ input: "acme/api#7", repo: R }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
-  eq([r.status, (await r.json() as { code: string }).code], [403, "scope_undeclared"], "scoped token on the real guard");
+  eq([r.status, (await r.json() as { code: string }).code], [403, "scope_missing"], "scoped token on the real guard");
+  for (const [m, p] of [["POST", "/v1/contract"], ["GET", "/v1/contract/ctr_x"], ["POST", "/v1/contract/ctr_x/start"]]) eq(auth.requiredScope(m, p), "machine", `${m} ${p} declared`);
+  eq((app.app.routes as { path: string }[]).some((x) => x.path === "/v1/contract/:id/start"), true, "routes/index.ts registers registerContract");
   const a = mk({ fakeOrg: true });
   const id = (await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, { "x-test-org": "acme" })).json() as { id: string }).id;
   eq((await a.req("GET", `/v1/contract/${id}`, undefined, { "x-test-org": "evil" })).status, 404, "another organisation cannot read it");

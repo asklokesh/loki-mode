@@ -4,7 +4,7 @@
 // caller's own peer and credentials, so its guards, in-flight lock and audit row apply unchanged). GET /v1/contract/:id reads the preview back.
 // New file: no route owns a stored preview; start.ts owns starting a run and is reused, not copied.
 // Loopback only (registered on `act`, so a non-loopback bind never has these routes), JSON and same-origin for the two POSTs, every action audited.
-// Tenancy: these routes are not declared in auth.ts ROUTE_SCOPES, so a scoped API token is refused by the guard (scope_undeclared). Each preview
+// Tenancy: auth.ts ROUTE_SCOPES declares these routes machine (owner only), so a scoped API token is refused by the guard (scope_missing). Each preview
 // also records who made it (the owner, or a token's organisation) and answers only that caller, so declaring the routes later keeps the isolation.
 // Nothing here can change a verdict: it spawns nothing but the dry run, and the run it starts is the one /v1/start would start.
 import { execFile } from "node:child_process";

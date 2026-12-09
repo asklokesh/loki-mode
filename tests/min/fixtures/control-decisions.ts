@@ -42,7 +42,10 @@ const gh = async (argv: string[]) => { ghCalls.push(argv); return { code: 0, std
 let policyMode: "allow" | "approval" | "deny" = "allow";
 const policy = () => (policyMode === "allow" ? { decision: "allow", reason: "no policy file" } : policyMode === "deny" ? { decision: "deny", reason: "pr denied by rule r1" } : { decision: "approval", reason: "needs approval", record: { id: "b".repeat(64) } });
 const deps = { pushScript: SCRIPT, gh, policy, originOf: () => "https://github.com/o/r.git" };
-(routeModules as unknown as Array<(ctx: unknown) => void>).push((ctx) => dec.registerDecisions(ctx as never, deps as never)); // how routes/index.ts will register it
+// routes/index.ts registers registerDecisions in routeModules; the legs put the stubbed push script, gh and policy gate in its place.
+const mods = routeModules as unknown as Array<(ctx: unknown) => void>, decAt = mods.indexOf(dec.registerDecisions as never);
+if (decAt < 0) throw new Error("routes/index.ts does not register registerDecisions");
+mods[decAt] = (ctx) => dec.registerDecisions(ctx as never, deps as never);
 
 // ---- the run: FireLater#101 (display-label-run.json, one hold: an edited existing test), with run.started, a receipt sha and run.completed ----
 const fx = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")) as { events: { type: string; stage: string | null; ts: string; data: Record<string, unknown> }[] };
@@ -177,8 +180,8 @@ await leg("a new receipt makes the old decisions stale: all_fair false, ready re
   eq([r.status, r.json.code], [409, "not_all_fair"], "ready after new receipt");
 });
 
-// ---- tenancy: through the real guard the routes are not declared yet, so every scoped token is refused before the handler; with the actor set
-// as the guard sets it (an app that declares them), another tenant's token gets the unknown-run 404 and a member cannot approve ----
+// ---- tenancy: through the real guard (auth.ts declares GET and POST decisions as runs:read and runs:write, ready as machine) another tenant's
+// token is refused before the handler; with the actor set as the guard sets it, another tenant's token gets the unknown-run 404 and a member cannot approve ----
 await leg("tenancy (real guard): a scoped token of another tenant is refused and nothing is stored", async () => {
   ten.createOrg(t.db, { id: "acme" }); ten.createOrg(t.db, { id: "beta" });
   ten.addProjectRepos(t.db, { orgId: "acme", repos: ["o/r"] }); ten.addProjectRepos(t.db, { orgId: "beta", repos: ["beta/web"] });
@@ -207,9 +210,30 @@ await leg("tenancy (handler): another tenant gets 404 run_not_found; a member de
   const dr = await call(as(acme.ada.token), "POST", READY, { body: {} });
   ok(dr.json.code !== "role_cannot_approve" && dr.status !== 404, `admin: ${dr.status} ${dr.text.slice(0, 200)}`);
 });
+await leg("registered: through the real guard an organisation member reads and decides on its run; ready is the owner's (machine, 403 scope_missing)", async () => {
+  const m = ten.createToken(t.db, { orgId: "acme", name: "reg-alice", userId: "alice" });
+  const g = await call(t.app, "GET", D, { tok: m.token });
+  eq([g.status, g.json.display_label], [200, "READY FOR REVIEW"], "member reads");
+  const p = await call(t.app, "POST", D, { tok: m.token, body: { item: itemId, decision: "fair" } });
+  eq([p.status, (p.json.decision as { by?: string } | undefined)?.by], [200, "user:alice@acme"], "member decides");
+  const r = await call(t.app, "POST", READY, { tok: m.token, body: {} });
+  eq([r.status, r.json.code], [403, "scope_missing"], "member on ready");
+});
+await leg("removing a run removes its decisions and ready record, so the same run ingested again starts undecided", async () => {
+  await ingest("hub-r3", runEvents("hub-r3"));
+  const D3 = "/v1/runs/srcH/hub-r3/decisions";
+  eq((await call(t.app, "POST", D3, { tok: OWNER, body: { item: itemId, decision: "fair" } })).status, 200, "decide");
+  const count = () => (t.db.$client.query("select count(*) n from run_decisions where run_id = 'hub-r3'").get() as { n: number }).n;
+  ok(count() > 0, "a decision row exists");
+  eq((await call(t.app, "DELETE", "/v1/runs/srcH/hub-r3", { tok: OWNER, body: {} })).status, 200, "owner removes the run");
+  eq(count(), 0, "decision rows after removal");
+  await ingest("hub-r3", runEvents("hub-r3"));
+  const g = await call(t.app, "GET", D3, { tok: OWNER });
+  eq([g.status, (g.json.items as { decision: unknown }[]).map((i) => i.decision), g.json.all_fair], [200, [null], false], "undecided again");
+});
 await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/:run is identical with and without the module registered", async () => {
   const with1 = (await call(t.app, "GET", "/v1/runs/srcH/hub-r2", { tok: OWNER })).text;
-  (routeModules as unknown as unknown[]).pop();
+  mods.splice(decAt, 1);
   const d2 = join(T, "app2"); mkdirSync(join(d2, "repo"), { recursive: true });
   const t2 = createApp({ dbPath: join(d2, "control.db"), repoDir: join(d2, "repo"), answerDir: join(d2, "answers"), loopbackOnly: true, token: OWNER, tenancy: true });
   const r = await call(t2.app, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcH", run_id: "hub-r2", events: runEvents("hub-r2", (e) => { if (e.type === "stage.completed" && e.stage === "seal") (e.data.issue_acceptance as { status: string }[])[3]!.status = "unmet"; }) } });

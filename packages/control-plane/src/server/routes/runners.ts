@@ -1,7 +1,7 @@
 // Runner registry (Loki Hub). New file: no route module owns the machines that report runs. A CLI run, a queue worker, or a CI run with
 // LOKI_CONTROL_URL set reports a small identity (loki-ts/src/e10ext/runner_report.ts) to POST /v1/runners/report at start and every 60 s; this
 // module keeps the runners table from those reports and serves GET /v1/runners and DELETE /v1/runners/:id (forget a gone runner).
-// Trust: the report is the owner's (not declared in auth.ts ROUTE_SCOPES, so a scoped token is refused before a handler runs, as for /v1/ingest).
+// Trust: the report is the owner's (declared machine in auth.ts ROUTE_SCOPES, so a scoped token is refused before a handler runs, as for /v1/ingest).
 // A run link names a source and a run id the caller chose; it is stored as a claim and counted only where the server's own runs table holds that
 // run, and a scoped reader's organisation comes from that runs row (origin_repo), never from report text. First claim of a run wins.
 // Mounted as the work queue is: a non-loopback bind needs the owner token (else nothing is mounted); a loopback bind answers loopback requests only.
