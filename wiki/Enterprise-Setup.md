@@ -149,21 +149,21 @@ export LOKI_TLS_KEY="/path/to/key.pem"
 export LOKI_JIRA_URL="https://company.atlassian.net"
 export LOKI_JIRA_EMAIL="user@company.com"
 export LOKI_JIRA_TOKEN="your-api-token"
-export LOKI_JIRA_EPIC_KEY="PROJ-1"   # optional
+export LOKI_JIRA_DONE_TRANSITION="31"   # optional: transition id for a finished run (also STARTED, BLOCKED)
 ```
 
-The sync subscriber (`src/integrations/sync-subscriber.js`) pushes Loki status
-to Jira. It does not pull changes back from Jira.
+Write-back (`loki-ts/src/integrations/writeback.ts`) comments the run's outcome on
+the issue the run came from and, when a transition id is set, moves it. It does not
+pull changes back from Jira.
 
 ### Linear Integration
 
 ```bash
 export LOKI_LINEAR_TOKEN="lin_api_your_key"
-export LOKI_LINEAR_TEAM_ID="your-team-id"
-export LOKI_LINEAR_PROJECT_ID="your-project-id"   # optional
+export LOKI_LINEAR_DONE_STATE="state-id"   # optional: workflow state id for a finished run (also STARTED, BLOCKED)
 ```
 
-Like Jira, Linear sync is one-way (Loki status pushed to Linear).
+Like Jira, Linear write-back is one-way (the outcome is pushed to Linear).
 
 ### GitHub Integration
 
