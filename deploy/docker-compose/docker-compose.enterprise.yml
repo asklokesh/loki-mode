@@ -1,0 +1,70 @@
+# Enterprise override for docker-compose.yml (one Control Plane on one host).
+# New file because compose merges an override onto the base; editing the base
+# would change what `docker compose up` does for everyone.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.enterprise.yml up -d
+#
+# What it adds to the base service `autonomi`:
+#   - read-only root filesystem; /tmp and /home/loki are tmpfs. The store
+#     (LOKI_CONTROL_DB=/workspace/.loki/control/control.db) stays on the named
+#     volume `projects`, so it survives restarts and upgrades.
+#   - no new privileges, every capability dropped, uid 1000, CPU and memory caps.
+#   - LOKI_TENANCY passed through from .env (off unless you set it to 1).
+#   - every switch that turns off nonessential outbound traffic.
+#   - LOKI_IMAGE: point at your private registry, by digest
+#     (registry.example.internal/loki/loki-mode@sha256:...); default is the base image.
+#
+# What it does not change: the token still comes from .env (LOKI_CONTROL_TOKEN,
+# required by the base file; the server reads it from the environment only),
+# so keep .env readable by its owner alone (chmod 600 .env). The port stays on
+# loopback unless you set LOKI_BIND_ADDRESS.
+#
+# Version 1 bound: one SQLite Control Plane per organisation. One container
+# writes the store; never run two against the same volume. Not built: a server
+# database, high availability, OIDC sign-in, SCIM. This file has been checked
+# with `docker compose config` only, not started.
+#
+# BACKUP. Never copy control.db while the server runs. SQLite's online backup
+# API takes a consistent copy of a live database (https://www.sqlite.org/backup.html).
+# The copy is written to /workspace/.loki/backups on the `projects` volume (disk,
+# not the store directory, and not /tmp: /tmp is a tmpfs here, which counts
+# against mem_limit, and `docker cp` cannot copy files on a tmpfs mount), then
+# streamed out with `exec -T ... cat` and removed:
+#   DC="docker compose -f docker-compose.yml -f docker-compose.enterprise.yml"
+#   $DC exec -T autonomi mkdir -p /workspace/.loki/backups
+#   $DC exec -T autonomi python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); r=d.execute("pragma integrity_check").fetchone()[0]; d.close(); s.close(); print(r); sys.exit(r != "ok")' \
+#     /workspace/.loki/control/control.db /workspace/.loki/backups/control-backup.db
+#   $DC exec -T autonomi cat /workspace/.loki/backups/control-backup.db > ./control-backup-$(date +%Y%m%d%H%M%S).db
+#   $DC exec -T autonomi rm -f /workspace/.loki/backups/control-backup.db
+#
+# RESTORE (written, not exercised). Stop the service first so nothing holds the
+# store open, replace the file through a one-off container of the same service
+# (it runs as uid 1000, so the new file is owned by uid 1000, as the server
+# expects; `ls -ln` shows it), remove the -wal and -shm files, start again:
+#   $DC stop autonomi
+#   $DC run --rm --no-deps -v "$PWD/control-backup.db:/restore/control.db:ro" --entrypoint sh autonomi -c \
+#     'cp /restore/control.db /workspace/.loki/control/control.db.restore && mv /workspace/.loki/control/control.db.restore /workspace/.loki/control/control.db && rm -f /workspace/.loki/control/control.db-wal /workspace/.loki/control/control.db-shm && ls -ln /workspace/.loki/control'
+#   $DC start autonomi
+
+services:
+  autonomi:
+    image: ${LOKI_IMAGE:-asklokesh/loki-mode:latest}
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/loki:uid=1000,gid=1000,mode=0700
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cpus: "1"
+    mem_limit: 1g
+    environment:
+      - LOKI_TENANCY=${LOKI_TENANCY:-}
+      - LOKI_AIRGAP=true
+      - LOKI_TELEMETRY=off
+      - DO_NOT_TRACK=1
+      - LOKI_NO_UPDATE_CHECK=1
+      - CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+      - DISABLE_AUTOUPDATER=1

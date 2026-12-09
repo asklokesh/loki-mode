@@ -14600,6 +14600,73 @@ for name, e in (v.get("mcpServers") or {}).items() if isinstance(v, dict) and is
     done
 }
 
+# _loki_airgap_profile_checks -- one TSV line per thing the air-gapped and enterprise
+# install profiles (deploy/helm/autonomi/values-airgap.yaml, values-enterprise.yaml,
+# deploy/docker-compose/docker-compose.enterprise.yml) depend on inside the container:
+# name, ok|no, detail. Reads this process's environment and files only, no network, never
+# prints a token. Informational: it does not change airgap_ready or the exit code.
+_loki_airgap_profile_checks() {
+    local v
+    [ "${LOKI_AIRGAP:-}" = "true" ] && v="ok" || v="no"
+    printf 'LOKI_AIRGAP=true\t%s\tloki sends no telemetry and makes no update check (config.airgap sets it)\n' "$v"
+    [ "${LOKI_NO_UPDATE_CHECK:-}" = "1" ] && v="ok" || v="no"
+    printf 'LOKI_NO_UPDATE_CHECK=1\t%s\tno npm registry lookup for a newer loki\n' "$v"
+    v="ok"
+    if declare -f _loki_telemetry_enabled >/dev/null 2>&1 && _loki_telemetry_enabled; then v="no"; fi
+    printf 'telemetry off\t%s\tthe same gate loki uses before it sends an event\n' "$v"
+    [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ] && v="ok" || v="no"
+    printf 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set\t%s\tthe Claude Code CLI makes no auto-update, telemetry or error-report call\n' "$v"
+    { [ -n "${DISABLE_AUTOUPDATER:-}" ] || [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ]; } && v="ok" || v="no"
+    printf 'Claude Code auto-update off\t%s\tDISABLE_AUTOUPDATER=1 or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\n' "$v"
+    [ "${LOKI_CP_ASK:-}" = "1" ] && v="no" || v="ok"
+    printf 'Control Plane Ask off\t%s\tLOKI_CP_ASK=1 lets the Control Plane run the claude CLI, which needs a model endpoint\n' "$v"
+    local host="${LOKI_CONTROL_HOST:-127.0.0.1}"
+    case "$host" in
+        127.0.0.1|localhost|::1|\[::1\]) v="ok"; printf 'Control Plane token\t%s\tbinds loopback (%s); no token needed\n' "$v" "$(_loki_airgap_clean "$host")" ;;
+        *) [ -n "${LOKI_CONTROL_TOKEN:-}" ] && v="ok" || v="no"
+           printf 'Control Plane token\t%s\tbinds %s, so LOKI_CONTROL_TOKEN must be set (the server refuses to start without it)\n' "$v" "$(_loki_airgap_clean "$host")" ;;
+    esac
+    local bundle="$_LOKI_SCRIPT_DIR/../packages/control-plane/dist/server.js"
+    [ -f "$bundle" ] && v="ok" || v="no"
+    printf 'Control Plane bundle present\t%s\twithout it `loki control serve` runs the source with bun --install=fallback, which can fetch packages\n' "$v"
+    local db="${LOKI_CONTROL_DB:-${HOME:-/nonexistent}/.loki/control/control.db}"
+    local store
+    store="$(python3 -I -c '
+import os, sys
+d = os.path.dirname(os.path.abspath(sys.argv[1]))
+if not os.path.isdir(d):
+    print("no\t%s does not exist" % d); sys.exit(0)
+if not os.access(d, os.W_OK):
+    print("no\t%s is not writable" % d); sys.exit(0)
+try:
+    other = os.stat(d).st_dev != os.stat("/").st_dev
+except OSError as e:
+    print("no\tcannot stat %s (%s)" % (d, e.__class__.__name__)); sys.exit(0)
+if not other:
+    print("no\t%s is on the container root filesystem: the store is lost with the container" % d); sys.exit(0)
+fstype = ""
+try:
+    best = ""
+    for line in open("/proc/self/mountinfo", encoding="utf-8", errors="replace"):
+        left, _, right = line.partition(" - ")
+        f = left.split()
+        mp = f[4].replace("\\040", " ") if len(f) > 4 else ""
+        if mp and (d == mp or d.startswith(mp.rstrip("/") + "/")) and len(mp) >= len(best):
+            best, fstype = mp, (right.split() or [""])[0]
+except OSError:
+    pass
+if fstype in ("tmpfs", "ramfs"):
+    print("no\t%s is on %s (an emptyDir or tmpfs): the store is lost with the pod" % (d, fstype)); sys.exit(0)
+print("ok\t%s is writable and not on the container root filesystem%s" % (d, " (%s)" % fstype if fstype else ""))
+' "$db" 2>/dev/null)" || store=""
+    local tab=$'\t'
+    case "$store" in
+        ok"$tab"*|no"$tab"*) ;;
+        *) store="no${tab}could not inspect the store directory (python3 failed)" ;;
+    esac
+    printf 'Control Plane store on a volume\t%s\t%s\n' "${store%%"$tab"*}" "$(_loki_airgap_clean "${store#*"$tab"}")"
+}
+
 # Check system prerequisites
 # _loki_airgap_audit <json?> -- enumerate every network egress this engine can
 # perform, classify each as REQUIRED or optional, and say how to disable it.
@@ -14719,13 +14786,14 @@ _loki_airgap_audit() {
     local upd_state="on"
     [ "${LOKI_NO_UPDATE_CHECK:-0}" = "1" ] && upd_state="off"
 
-    local cfg_egress
+    local cfg_egress prof_checks
     cfg_egress="$(_loki_airgap_configured_egress)"
+    prof_checks="$(_loki_airgap_profile_checks)"
 
     if [ "$as_json" = "true" ]; then
         _AG_PROV="$provider" _AG_PSRC="$provider_src" _AG_HOST="$model_host" _AG_REQ="$model_required" \
         _AG_NOTE="$model_note" _AG_TEL="$tel_state" _AG_TELHOST="$tel_host" _AG_UPD="$upd_state" \
-        _AG_SC="$sidecall_required" _AG_SCHOST="$sidecall_host" _AG_CFG="$cfg_egress" \
+        _AG_SC="$sidecall_required" _AG_SCHOST="$sidecall_host" _AG_CFG="$cfg_egress" _AG_PROF="$prof_checks" \
         python3 -c '
 import json, os
 req = os.environ["_AG_REQ"] == "yes"
@@ -14763,6 +14831,12 @@ if os.environ["_AG_SC"] == "yes":
         "note": "LOKI_ALLOW_CLAUDE_SIDECALLS=1 lets engine steps prompt the claude CLI under this provider",
     })
 blockers = [e for e in egress if e.get("required")]
+checks = []
+for line in os.environ["_AG_PROF"].split("\n"):
+    parts = line.split("\t")
+    if len(parts) != 3:
+        continue
+    checks.append({"name": parts[0], "ok": parts[1] == "ok", "detail": parts[2]})
 print(json.dumps({
     "provider": os.environ["_AG_PROV"],
     "provider_source": os.environ["_AG_PSRC"],
@@ -14777,7 +14851,27 @@ print(json.dumps({
         "name": "delegate_pr",
         "note": "git push and gh pr create to your remote after a successful run, when gh is installed",
         "disable": "LOKI_DELEGATE_PR=0",
+    }, {
+        "name": "image_registry_and_digests",
+        "note": "which registry the running image came from and whether it was pinned by digest; helm template with values-airgap.yaml refuses an image that is not under airgap.registry by digest",
+    }, {
+        "name": "network_policy_enforcement",
+        "note": "whether the cluster network plugin enforces NetworkPolicy; a plugin that ignores it lets every egress through",
+    }, {
+        "name": "store_survives_pod_deletion",
+        "note": "a store directory off the container root, and not tmpfs, is seen; a disk-backed emptyDir looks the same as a persistent volume, and whether a volume outlives the pod depends on the storage class and reclaim policy",
+    }, {
+        "name": "model_gateway_location",
+        "note": "whether a model gateway host (ANTHROPIC_BASE_URL, OPENAI_BASE_URL, OLLAMA_HOST) is inside your network; only its name is read",
+    }, {
+        "name": "outbound_reachability",
+        "note": "whether a public host is actually unreachable from here; no connection is attempted",
     }],
+    "install_profile": {
+        "note": "what values-airgap.yaml, values-enterprise.yaml and docker-compose.enterprise.yml depend on inside the container; informational, does not change airgap_ready or the exit code",
+        "ready": bool(checks) and all(c["ok"] for c in checks),
+        "checks": checks,
+    },
 }, indent=2))
 '
         [ "$blocked" = "yes" ] && return 1
@@ -14822,6 +14916,29 @@ print(json.dumps({
     echo "                    disable: LOKI_APP_RUNNER=false, LOKI_DASHBOARD=false"
     echo "  delegate PR       git push and gh pr create to your remote after a successful run,"
     echo "                    when gh is installed. disable: LOKI_DELEGATE_PR=0"
+    echo ""
+    echo -e "${BOLD}Install profile checks${NC} (what values-airgap.yaml, values-enterprise.yaml and"
+    echo "docker-compose.enterprise.yml depend on in this container; informational, the verdict below"
+    echo "is about egress only)"
+    local p_name p_ok p_detail
+    while IFS=$'\t' read -r p_name p_ok p_detail; do
+        [ -n "$p_name" ] || continue
+        if [ "$p_ok" = "ok" ]; then
+            echo -e "  ${GREEN}ok${NC}        $p_name"
+        else
+            echo -e "  ${YELLOW}no${NC}        $p_name"
+        fi
+        echo "            $p_detail"
+    done <<< "$prof_checks"
+    echo ""
+    echo -e "${BOLD}Could not check here${NC}"
+    echo "  the registry the running image came from and whether it is pinned by digest"
+    echo "    (helm template with values-airgap.yaml refuses an image that is not)"
+    echo "  whether the cluster network plugin enforces NetworkPolicy"
+    echo "  whether the store's directory is a persistent volume or a disk-backed emptyDir, and"
+    echo "    whether that volume outlives the pod (storage class, reclaim policy)"
+    echo "  whether a model gateway host is inside your network (only its name is read)"
+    echo "  whether a public host is actually unreachable (no connection is attempted)"
     echo ""
     if [ "$sidecall_required" = "yes" ] && [ "$model_required" != "yes" ]; then
         echo -e "${YELLOW}Not air-gap ready in this configuration.${NC}"

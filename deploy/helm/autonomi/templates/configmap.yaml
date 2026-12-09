@@ -20,6 +20,17 @@ data:
   {{- if .Values.config.dashboardAllowedHosts }}
   LOKI_DASHBOARD_ALLOWED_HOSTS: {{ .Values.config.dashboardAllowedHosts | quote }}
   {{- end }}
+  {{- if include "autonomi.on" (list .Values "config" "airgap") }}
+  # config.airgap: every switch that turns off nonessential outbound traffic
+  # (loki telemetry and update check; the Claude Code CLI's auto-update,
+  # telemetry and error reporting). Model inference is not one of them.
+  LOKI_AIRGAP: "true"
+  LOKI_TELEMETRY: "off"
+  DO_NOT_TRACK: "1"
+  LOKI_NO_UPDATE_CHECK: "1"
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+  DISABLE_AUTOUPDATER: "1"
+  {{- end }}
   {{- if .Values.config.otelEndpoint }}
   LOKI_OTEL_ENDPOINT: {{ .Values.config.otelEndpoint | quote }}
   {{- end }}

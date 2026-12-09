@@ -21,7 +21,7 @@ meaningless for a run-to-completion worker Job (pod loss is handled by the
 durable volume + Job retry). The worker PDB renders ONLY in the
 (not-yet-implemented) Deployment mode.
 */}}
-{{- if eq .Values.worker.mode "deployment" }}
+{{- if eq (include "autonomi.workerMode" .) "deployment" }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

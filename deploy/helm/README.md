@@ -131,7 +131,7 @@ See `values.yaml` for the full list of configurable parameters.
 
 | Section | Description |
 |---------|-------------|
-| `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic; HA applies here. |
+| `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic. Runs one replica: the store is single-writer SQLite, and high availability is not built. |
 | `worker` | RARV worker. A run-to-completion batch Job (one build per release): `backoffLimit`, `activeDeadlineSeconds`, `spec`, resources. Not a Deployment, no replicas, no autoscaling. |
 | `persistence` | PVC settings for the worker `/workspace` durable volume (checkpoints + worker audit) and the control-plane audit volume |
 | `ingress` | Ingress with TLS and cert-manager support |
@@ -239,7 +239,7 @@ helm install autonomi ./deploy/helm/autonomi \
 ```
 
 Production values include:
-- 2 control plane replicas (the control plane is a Deployment and serves traffic)
+- 1 control plane replica (the Control Plane store is single-writer SQLite; see the profiles below)
 - Larger resource limits
 - Network policies enabled
 - Audit logging at WARNING level
@@ -250,7 +250,7 @@ worker autoscaling. To run more builds, run more Jobs via separate releases (see
 "Triggering a build" below). The worker `resources` requests/limits are still
 worth raising for production-sized builds.
 
-## High Availability
+## values-ha.yaml (not high availability)
 
 ```bash
 helm install autonomi ./deploy/helm/autonomi \
@@ -261,9 +261,23 @@ helm install autonomi ./deploy/helm/autonomi \
   --set secrets.existingSecret=autonomi-api-keys
 ```
 
-High availability applies to the control plane only. The control plane is a
-Deployment that serves the dashboard/API, so HA values add:
-- 3 control plane replicas with pod anti-affinity
+Despite its name, `values-ha.yaml` scales nothing. High availability is not
+built: the Control Plane store is one SQLite file with one writer. What the file
+does today:
+- keeps `controlplane.replicas: 1`;
+- adds a required pod anti-affinity for the control plane, which has no effect
+  with one replica;
+- enlarges the `/workspace` and audit volumes, turns on the NetworkPolicy
+  and keeps RBAC on (already the default);
+- adds a PodDisruptionBudget with `minAvailable: 1`. With one replica that
+  blocks every voluntary eviction of the Control Plane pod, so a node drain
+  waits until you delete the PDB or the pod yourself.
+
+Raising `controlplane.replicas` above 1 is refused at render time when
+`persistence.controlDb.enabled=true` (two pods would write one SQLite file), and
+by the audit-volume check while the audit volume is the default ReadWriteOnce.
+Without persistence each replica would hold its own empty store, so requests
+would see different data depending on the pod that answered.
 
 The worker build is not made "highly available" by replicas: it is a single
 run-to-completion Job whose durability comes from the crash-resume + exit-code
@@ -277,9 +291,11 @@ per release; ReadWriteMany shared checkpoints are not used by the Job model.
 helm test autonomi --namespace autonomi
 ```
 
-This runs two test pods:
-1. `test-connection` - verifies the `/health` endpoint responds
-2. `test-health` - verifies `/api/status` returns valid JSON
+This runs one test pod, `<release>-autonomi-test-controlplane-health`
+(`templates/tests/test-controlplane-health.yaml`): it requests the readiness
+path (`/ready`) on the control-plane Service and retries for a minute. The
+files under `deploy/helm/autonomi/tests/` are outside `templates/`, so Helm
+does not render or run them.
 
 ## Architecture
 
@@ -287,7 +303,7 @@ This runs two test pods:
 +------------------+       +-------------------------+
 |    Ingress       |------>|  Control Plane          |
 |  (optional TLS)  |       |  Deployment (serves      |
-+------------------+       |  traffic, HA-capable)   |
++------------------+       |  traffic, 1 replica)    |
                            |  Control Plane   : 47821  |
                            +-------------------------+
                                     |
@@ -432,6 +448,107 @@ running with no worker at all and no error anywhere.
 - `pdb` keeps a minimum available during voluntary disruptions such as node
   drains. It does not protect against a node failing outright.
 
+## Install profiles: enterprise and air-gapped
+
+Two values files sit beside `values-production.yaml` and `values-ha.yaml`.
+`values.yaml` gained new keys, all off or empty by default, and the default
+render is unchanged: with neither file, `helm template` renders the same bytes
+as before these profiles existed (also with `values-production.yaml` and
+`values-ha.yaml`).
+
+| File | For |
+| --- | --- |
+| `values-enterprise.yaml` | A Control Plane inside your own network that keeps its data and is not open |
+| `values-airgap.yaml` | Layered on the enterprise file, for a site with no route to the internet |
+
+```bash
+kubectl create secret generic loki-control -n loki \
+  --from-literal=LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+helm install loki ./deploy/helm/autonomi -n loki \
+  -f deploy/helm/autonomi/values-enterprise.yaml \
+  --set secrets.existingSecret=loki-control
+```
+
+What the enterprise profile gives you. Items marked (refused) fail the render
+when a value breaks them (`autonomi.profile.preflight` in
+`templates/_helpers.tpl`); where an item names a `profile.allow` value, setting
+it to true turns off that one guarantee on purpose, as a recorded exception.
+Items not marked are what the profile sets, and a later values file can change
+them without a refusal.
+
+- (refused) The owner token comes from your existing Secret
+  (`secrets.controlTokenFromExistingSecret=true`). Setting `secrets.controlToken`
+  or any provider key as a value fails the render, and so does an entry in
+  `controlplane.extraEnv`, `worker.extraEnv`, `queue.extraEnv` or
+  `workspace.initClone.extraEnv` that carries a literal `value` and is named the
+  control token key or ends in `_TOKEN`, `_API_KEY`, `_SECRET`, `_PASSWORD` or
+  `_KEY` (`valueFrom` is allowed). Free text the chart passes through (pod
+  annotations, `queue.command`) is not inspected: do not put a credential there.
+- (refused) Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
+  directory of `config.controlDb`.
+- (refused) One replica with the Recreate strategy. SQLite is single-writer; a render
+  with `controlplane.replicas` above 1 and persistence on fails with a message
+  saying so (in every profile, not only this one). That is a render-time guard:
+  scaling by hand (`kubectl scale`) is not prevented by the chart. The profile
+  sets the store claim to `ReadWriteOncePod` as the runtime guard, so a second
+  pod cannot mount it; that access mode needs CSI volumes (stable in Kubernetes
+  1.29). On storage that is not CSI, set
+  `persistence.controlDb.accessMode=ReadWriteOnce`, which still lets two pods
+  on one node mount the store.
+- (refused) No Ingress (`ingress.enabled=false`).
+- (refused, `profile.allow.loadBalancer`, `profile.allow.nodePort`) The Service
+  is not LoadBalancer or NodePort.
+- (refused, `profile.allow.networkPolicyOff`) A NetworkPolicy is on. As set by
+  the profile it admits only pods in the release namespace
+  (`security.networkPolicy.ingressFrom`) and lets the Control Plane reach only
+  port 53 (DNS, any destination) and that namespace; those rules are not
+  themselves refused if you change them.
+- (refused, `profile.allow.writableRootFilesystem`) A read-only root filesystem
+  for the Control Plane container only (`controlplane.containerSecurityContext`),
+  with disk-backed emptyDirs at `/tmp` and `/home/loki`
+  (`controlplane.writableDirs`, `controlplane.writableDirSizeLimit`).
+- (refused, `profile.allow.runAsRoot`) Non-root: `security.podSecurityContext.runAsNonRoot`
+  true, not undone by the container. All capabilities dropped and seccomp
+  RuntimeDefault are set, not refused.
+- (refused, no override) The store directory is not also one of the emptyDirs
+  (`config.controlDb=/tmp/control.db` would put the store off its volume).
+- Resource requests and limits, and liveness and readiness probes on the
+  Control Plane's own routes: `/health`, and `/ready`, which queries the store.
+- `LOKI_TENANCY` as a value (`controlplane.tenancy`), off unless you set it.
+- No Kubernetes API token in the Control Plane pod
+  (`controlplane.automountServiceAccountToken=false`) and no Role
+  (`security.rbac.enabled=false`): the Control Plane never calls the API.
+- No worker (`worker.enabled=false`): runs are made where Loki runs and ship
+  here. The unused dashboard audit volume is off; the Control Plane's audit is
+  the `audit` table in the store.
+- A documented backup command (in `values-enterprise.yaml`) that uses SQLite's
+  online backup API through Python's `sqlite3`, never a raw copy of the open file.
+
+The air-gapped profile refuses to render until `airgap.registry` is set and
+every image the chart renders (`image`, the `helm test` probe `tests.image`,
+and `workspace.initClone.image` when the init clone is on) is under it and
+pinned by digest (`image.digest`). It also refuses to render without the
+enterprise file, without `config.airgap` (every switch that turns off
+nonessential outbound traffic; exception `profile.allow.nonessentialTraffic`),
+without the NetworkPolicy (`profile.allow.networkPolicyOff`), or with an
+`config.otelEndpoint`, `storage.endpoint` or init-clone repository whose host is
+not in `airgap.allowedHosts` or below an entry (`profile.allow.unlistedHosts`). [docs/air-gapped.md](../../docs/air-gapped.md)
+lists every outbound reach and what the profile does about each.
+
+What this is and is not:
+
+- Version 1 bound: one SQLite Control Plane per organisation, persistence on.
+- Not built: a server database, high availability, OIDC sign-in, SCIM.
+- Rendered and linted (`helm lint`, `helm template`, the legs in
+  `tests/min/docker-and-zip-sources.sh`), not installed on a real cluster. The
+  read-only root filesystem was derived from what `loki control serve` writes
+  on a development machine, not from running this image read-only; if the pod
+  fails with a read-only file system error, set
+  `controlplane.containerSecurityContext.readOnlyRootFilesystem=false` and
+  report it.
+- `deploy/helm/control-plane` (the standalone Control Plane chart) has no
+  profile; these files are for `deploy/helm/autonomi`.
+
 ## Air-gapped and restricted-egress installs
 
 ### What is actually air-gappable
@@ -511,6 +628,8 @@ anything and the symptom looks like the provider being down.
 image:
   repository: registry.internal.example.com/autonomi/loki-mode
   tag: "8.5.2"
+  # or pin the exact image; when set the tag is ignored
+  # digest: "sha256:<64 hex>"
 imagePullSecrets:
   - name: internal-registry
 ```

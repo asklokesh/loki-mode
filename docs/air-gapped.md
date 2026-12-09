@@ -114,3 +114,46 @@ than one that declines.
 
 See [Kubernetes air-gapped install](../deploy/helm/README.md) for the
 cluster-side path.
+
+## Installing the Control Plane with no route out
+
+Version 1 bound: one SQLite Control Plane per organisation, persistence on.
+Not built: a server database, high availability, OIDC sign-in, SCIM.
+
+`deploy/helm/autonomi/values-airgap.yaml`, layered on `values-enterprise.yaml`,
+installs the Control Plane only (no worker). Every outbound reach we found at
+install or start, and what the profile does about each:
+
+| Reach | When | What the profile does |
+|---|---|---|
+| Pull of the loki image (Docker Hub `asklokesh/loki-mode`) | install | `image.repository` and `image.digest` must be under `airgap.registry`, by digest, or the render fails |
+| Pull of the `helm test` probe (`curlimages/curl`) | `helm test` | `tests.image` must be under `airgap.registry`, by digest |
+| Init clone: `alpine/git` image and a `git clone` of `workspace.initClone.repo` | worker start, only when enabled | off; when on, the image must be under the registry by digest and the repository host must be in `airgap.allowedHosts` (exception: `profile.allow.unlistedHosts`) |
+| Model inference (Anthropic API, or whatever provider and gateway you set) | every build | **required**, cannot be switched off. The profile runs no worker. A worker you turn on needs a model inside your network and a `security.networkPolicy.workerEgress` rule for it |
+| loki telemetry (PostHog) | any `loki` command | already off in a pod (no terminal); `config.airgap` also sets `LOKI_AIRGAP=true`, `LOKI_TELEMETRY=off`, `DO_NOT_TRACK=1` |
+| loki update check (npm registry) | any `loki` command | already off in a pod (no terminal); `config.airgap` sets `LOKI_NO_UPDATE_CHECK=1` |
+| Claude Code CLI auto-update, telemetry, error reporting | when the `claude` CLI runs | `config.airgap` sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` (Claude Code's own switches, code.claude.com/docs/en/env-vars) |
+| `bun --install=fallback` package fetch | Control Plane start, only when the server bundle is missing | the image ships the bundle; `loki doctor --airgap` checks it is present |
+| Ask (`LOKI_CP_ASK=1`) runs the `claude` CLI from the Control Plane | on request | off unless set; the profile's egress policy would block its model call; the doctor check reports it |
+| A run started from the dashboard in the Control Plane pod | on request | needs a model endpoint like any build; the profile's egress policy blocks it. Start runs where Loki runs and ship them here |
+| Dashboard fonts, scripts, styles | page load | none: the UI loads nothing from another host (a leg in `tests/min/docker-and-zip-sources.sh` keeps it so) |
+| OTEL (`config.otelEndpoint`) and object-store sync (`storage.endpoint`) | only when configured | the render refuses a host not in `airgap.allowedHosts` (exception: `profile.allow.unlistedHosts`) |
+| Slack, Teams, Jira, syslog, webhooks | only when configured through `extraEnv` | not checked by the render (env names vary); `loki doctor --airgap` names each one that is set |
+| Delegate PR, issue mode, app runner, quality-gate `npx`, dashboard venv | worker builds | not in this profile (no worker); switches as listed above: `LOKI_DELEGATE_PR=0`, `LOKI_APP_RUNNER=false`, `LOKI_DASHBOARD=false`. Issue mode (`owner/repo#N`) needs GitHub |
+| Compose: the `autonomi` image `${LOKI_IMAGE:-asklokesh/loki-mode:latest}` | `docker compose up` | pulled from Docker Hub by the `latest` tag unless `LOKI_IMAGE` names your registry image by digest |
+| Compose: the base file's `build:` section (context `../..`, `docker/Dockerfile`) | `docker compose up` when the image is not present, or `docker compose build` | builds the image, which fetches from the hosts in the next row; pull or load the mirrored image first so no build runs |
+| Compose: the `observability` profile images `otel/opentelemetry-collector-contrib:0.96.0` and `jaegertracing/all-in-one:1.54` | `docker compose --profile observability up` | pulled from Docker Hub; not used by the enterprise override. Mirror them or leave the profile off |
+| Image build (`docker/Dockerfile` fetches from NodeSource, GitHub, bun.sh, claude.ai, PyPI, npm) | build, not install or start | build the image where it can reach those, then mirror it into your registry |
+
+Inside the running Control Plane, `loki doctor --airgap` adds an "Install
+profile checks" section (and `install_profile` in `--json`): the switches above,
+the token when the bind is not loopback, the server bundle, and whether the
+store directory is writable and on its own mounted volume. It is informational
+and does not change `airgap_ready` or the exit code. It says what it could not
+check: which registry the image came from and whether it was pinned, whether the
+network plugin enforces NetworkPolicy, whether the volume outlives the pod,
+whether a model gateway host is inside your network, and whether a public host
+is actually unreachable (it opens no connection).
+
+This was rendered and linted, not installed on a real cluster, and no build has
+been run disconnected.

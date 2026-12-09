@@ -23,6 +23,43 @@
 #      the control-plane bundle leg fails with Could not resolve.
 #   4. docker/docker-compose.yml: publish "57374:57374" again: the no-57374 leg fails.
 #   5. docker/Dockerfile.sandbox: drop `ENV LOKI_IN_CONTAINER=1`: its EXPOSE/ENV leg fails.
+#
+# Also (lane E3): the install profiles. Static legs (stdlib only, always run) read values-enterprise.yaml,
+# values-airgap.yaml, the default values.yaml, the compose override and the Control Plane UI source. Helm legs
+# (helm lint and helm template; SKIP, said out loud, when helm is not installed) render each profile and assert on
+# the manifests. The compose leg runs `docker compose config` (renders, starts nothing). Doctor legs run the
+# bash `loki doctor --airgap --json` with and without the profile's environment. Plants used (each reverted):
+#   6. values-enterprise.yaml: persistence.controlDb.enabled: false: the static leg and the render (preflight) fail.
+#   7. values-enterprise.yaml: drop `- podSelector: {}` under ingressFrom: the static leg and the NetworkPolicy leg fail.
+#   8. _helpers.tpl: delete the `set as a plain value` range: the plain-token leg fails (the render succeeds).
+#   9. _helpers.tpl: delete the SQLite single-writer check in autonomi.controlplane.preflight: the replicas legs fail.
+#  10. _helpers.tpl autonomi.image: drop the digest branch: the air-gapped image leg fails (image renders by tag).
+#  11. templates/tests/test-controlplane-health.yaml: hard-code curlimages/curl again: the air-gapped image leg fails.
+#  12. deployment-controlplane.yaml: use security.containerSecurityContext only: the read-only root leg fails.
+#  13. packages/control-plane/ui/index.html: add a fonts.googleapis.com stylesheet link: the UI leg fails.
+#  14. autonomy/loki _loki_airgap_profile_checks: always print ok for the token check: the doctor token leg fails.
+#  15. docker-compose.enterprise.yml: drop read_only: the static and compose legs fail.
+#  16. _helpers.tpl: delete the existing-Secret refusal: the "without an existing Secret" leg fails.
+#  17. _helpers.tpl: delete the ingress refusal: the ingress.enabled=true leg fails.
+#  18. deployment-controlplane.yaml: delete the LOKI_TENANCY block: the tenancy leg fails.
+#  19. values-enterprise.yaml: readiness path /v1/runs: the probes leg fails.
+#  20. _helpers.tpl: delete the image.repository registry-prefix check: the public image.repository leg fails.
+#  21. configmap.yaml: drop CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: the ConfigMap switches leg fails.
+#  22. autonomy/loki: clear the required-egress verdict when LOKI_AIRGAP=true: the doctor exit-code leg fails.
+#  23. autonomy/loki: drop network_policy_enforcement from not_audited: the could-not-check leg fails.
+#  24. values-enterprise.yaml: swap the backup for shutil.copyfile: the backup leg fails.
+#  25. configmap.yaml: read config.airgap as truthy again: the old-typed values leg fails.
+#  26. _helpers.tpl: refuse only the control token key in env lists: 20 route-and-name legs fail.
+#  27. docker-compose.enterprise.yml: backup copy to /tmp again: the compose backup-location leg fails.
+#  28. values-enterprise.yaml: writableDirSizeLimit "": the backup-location and sizeLimit legs fail.
+#  29. _helpers.tpl: skip the LoadBalancer refusal: its refuse-and-allow leg fails.
+#  30. _helpers.tpl: skip the store-on-an-emptyDir refusal: its leg fails.
+#  31. deployment-controlplane.yaml: hard-code automountServiceAccountToken: true: the no-API-token leg fails.
+#  32. values-enterprise.yaml: accessMode ReadWriteOnce: the ReadWriteOncePod leg fails.
+#  33. _helpers.tpl: skip the allowedHosts refusal: 5 air-gapped host legs fail.
+#  34. _helpers.tpl: skip "airgap needs enterprise": its leg fails.
+#  35. _helpers.tpl: match an allowed host as a bare suffix (no dot): the notexample.internal leg fails.
+# The doctor tmpfs-store leg runs on Linux only (it reads /proc/self/mountinfo); it was not run or planted on macOS.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need python3
@@ -163,6 +200,298 @@ if command -v bun >/dev/null 2>&1; then
     fi
 else
     echo "  SKIP: control-plane bundle: bun is not installed"
+fi
+
+# --- Lane E3: install profiles -------------------------------------------------------------------------------------
+H="$ROOT/deploy/helm/autonomi"
+e3res() { while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; *) [ -n "$l" ] && bad "unexpected output: $l" ;; esac; done; }
+python3 -I - "$ROOT" > "$T/e3-static.res" 2>&1 <<'PY'
+import os, re, sys
+root = sys.argv[1]
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+def need(text, pats):
+    return [p for p in pats if not re.search(p, text, re.M)]
+ent = open(os.path.join(root, "deploy/helm/autonomi/values-enterprise.yaml")).read()
+res("values-enterprise.yaml: profile on, persistence on, 1 replica, token from an existing Secret, no Ingress, namespace-only ingress, read-only root",
+    need(ent, [r"^profile:\n  enterprise: true$", r"^  controlDb:\n    enabled: true$", r"^  replicas: 1$",
+               r"^  controlTokenFromExistingSecret: true$", r"^ingress:\n  enabled: false$", r"^    ingressFrom:\n      - podSelector: \{\}$",
+               r"^    readOnlyRootFilesystem: true$", r"^  tenancy: false$", r"^worker:\n  enabled: false$"])
+    + re.findall(r"(?m)^\s*controlToken:\s*\S+", ent))
+air = open(os.path.join(root, "deploy/helm/autonomi/values-airgap.yaml")).read()
+res("values-airgap.yaml: air-gapped profile and every nonessential-traffic switch on, no init clone",
+    need(air, [r"^profile:\n  airgap: true$", r"^config:\n(  #.*\n)*  airgap: true$", r"^  initClone:\n    enabled: false$"]))
+dv = open(os.path.join(root, "deploy/helm/autonomi/values.yaml")).read()
+res("values.yaml: every profile switch is off by default and the test image is the one hard-coded before",
+    need(dv, [r"^profile:\n  enterprise: false\n  airgap: false$", r"^  enabled: true\n  # Seconds Kubernetes waits", r'^  image: "curlimages/curl:8\.11\.1"$',
+              r'^  digest: ""$', r"^  tenancy: false$", r"^  airgap: false$", r"^    ingressFrom: \[\]$", r"^    workerEgress: \[\]$"]))
+co = open(os.path.join(root, "deploy/docker-compose/docker-compose.enterprise.yml")).read()
+res("docker-compose.enterprise.yml: read-only root, tmpfs, no capabilities, tenancy passthrough, no token value",
+    need(co, [r"^    read_only: true$", r"^      - /tmp$", r"^      - ALL$", r"^      - LOKI_TENANCY=\$\{LOKI_TENANCY:-\}$", r"^      - LOKI_AIRGAP=true$"])
+    + re.findall(r"LOKI_CONTROL_TOKEN=\S+", co))
+rst = []
+for rel, text, stop in (("values-enterprise.yaml", ent, "--replicas=0"), ("docker-compose.enterprise.yml", co, "stop autonomi")):
+    i = text.find("RESTORE")
+    body = text[i:] if i >= 0 else ""
+    if not (body and stop in body and "control.db-wal" in body and "control.db-shm" in body and body.index(stop) < body.index("control.db-wal")):
+        rst.append(rel)
+res("both enterprise files document a restore that stops the server first and removes -wal and -shm", rst)
+bound = []
+for rel in ("deploy/helm/README.md", "docs/air-gapped.md", "deploy/docker-compose/README.md", "wiki/Enterprise-Setup.md"):
+    t = re.sub(r"\s+", " ", open(os.path.join(root, rel)).read())
+    if "one SQLite Control Plane per organisation" not in t or not all(w in t for w in ("server database", "high availability", "OIDC", "SCIM")):
+        bound.append(rel)
+res("install docs state the version 1 bound and what is not built (4 files)", bound)
+# The backup copy lands on a disk the tool can read back: compose writes it to the projects volume (not the store
+# directory, not the tmpfs /tmp, which docker cp cannot copy and which counts against mem_limit) and streams it out;
+# the Helm profile writes to a disk-backed emptyDir /tmp with a sizeLimit.
+bk = [l for l in co.split("\n") if l.startswith("#") and ("python3 -c" in l or "control-backup" in l)]
+cobad = [] if any("/workspace/.loki/backups/control-backup.db" in l for l in bk) else ["no copy on the projects volume"]
+cobad += [l.strip()[:60] for l in bk if "/tmp/" in l or " cp " in l or "/workspace/.loki/control/control-backup" in l]
+res("docker-compose.enterprise.yml: the backup copy goes to the projects volume and is streamed out (not tmpfs, not docker cp)", cobad)
+res("values-enterprise.yaml: the backup writes to the disk-backed /tmp emptyDir with a size limit",
+    need(ent, [r"^  writableDirSizeLimit: \d+Gi$", r"python3 -c .* /tmp/control-backup\.db$", r"-- cat /tmp/control-backup\.db > "]))
+# The dashboard loads nothing from another host (fonts, scripts, styles): an air-gapped browser would wait on it.
+ext = re.compile(r"""(?:src|href)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""", re.I)
+hits = []
+ui = os.path.join(root, "packages/control-plane/ui")
+files = [os.path.join(ui, "index.html")] + [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(ui, "src")) for f in fs if f.endswith((".ts", ".tsx", ".css", ".html"))]
+for f in files:
+    for i, line in enumerate(open(f, encoding="utf-8"), 1):
+        if ext.search(line):
+            hits.append("%s:%d" % (os.path.relpath(f, root), i))
+res("Control Plane UI loads no font, script or style from another host (%d files)" % len(files), hits if len(files) > 3 else ["parse"])
+PY
+e3res < "$T/e3-static.res"
+
+# The documented backup takes a consistent copy of a live WAL database: run the exact one-liner from each file under a
+# concurrent writer, then check it calls SQLite's online backup API and that the copy passes integrity_check.
+python3 -I - "$ROOT" "$T" > "$T/e3-backup.res" 2>&1 <<'PY'
+import os, re, sqlite3, subprocess, sys
+root, tmp = sys.argv[1], sys.argv[2]
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+for rel in ("deploy/helm/autonomi/values-enterprise.yaml", "deploy/docker-compose/docker-compose.enterprise.yml"):
+    m = re.search(r"python3 -c '([^']+)'", open(os.path.join(root, rel)).read())
+    if not m:
+        res("%s: documented backup command found" % rel, ["missing"]); continue
+    code = m.group(1)
+    bad = [] if ".backup(" in code and not re.search(r"shutil|copyfile|open\(", code) else ["not the online backup API"]
+    db, out = os.path.join(tmp, "e3-live.db"), os.path.join(tmp, "e3-copy.db")
+    for f in (db, db + "-wal", db + "-shm", out):
+        if os.path.exists(f): os.remove(f)
+    c = sqlite3.connect(db); c.execute("pragma journal_mode=wal"); c.execute("create table t(i integer, pad text)"); c.commit(); c.close()
+    w = subprocess.Popen([sys.executable, "-I", "-c", "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1],timeout=5)\nfor i in range(4000):\n c.execute('insert into t values(?,?)',(i,'x'*200)); c.commit()", db])
+    r = subprocess.run([sys.executable, "-I", "-c", code, db, out], capture_output=True, text=True, timeout=120)
+    w.wait()
+    if r.returncode != 0 or r.stdout.strip() != "ok":
+        bad.append("rc=%d out=%s" % (r.returncode, (r.stdout + r.stderr).strip()[:120]))
+    elif sqlite3.connect(out).execute("pragma integrity_check").fetchone()[0] != "ok":
+        bad.append("copy fails integrity_check")
+    res("%s: the documented backup uses SQLite's online backup API and copies a live WAL database consistently" % rel, bad)
+PY
+e3res < "$T/e3-backup.res"
+
+if command -v helm >/dev/null 2>&1; then
+    E=(-f "$H/values-enterprise.yaml" --set secrets.existingSecret=loki-control)
+    D64="$(printf '%064d' 0 | tr 0 a)"
+    REG="registry.example.internal/loki"
+    A=("${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.repository=$REG/loki-mode" --set "image.digest=sha256:$D64" --set "tests.image=$REG/curl@sha256:$D64")
+    check "helm lint: default values" helm lint "$H"
+    check "helm lint: enterprise profile" helm lint "$H" "${E[@]}"
+    check "helm lint: air-gapped profile" helm lint "$H" "${A[@]}"
+    # Values that were valid before the profiles existed still lint and switch nothing on (keys of another type are ignored).
+    printf 'profile: prod\nairgap: true\nconfig:\n  airgap: "yes"\nworker:\n  enabled: "true"\ncontrolplane:\n  tenancy: "yes"\n' > "$T/old-values.yaml"
+    check "helm lint: a values file valid before the profiles (profile: prod, airgap: true, string switches)" helm lint "$H" -f "$T/old-values.yaml"
+    t="$(helm template rel "$H" -f "$T/old-values.yaml" --set-string config.airgap=true --set-string image.digest=latest 2>&1)"
+    case "$t" in *LOKI_AIRGAP*|*LOKI_TENANCY*|*@latest*|*"Error"*) bad "old-typed values switched a profile setting on or failed to render" ;; *) ok "old-typed values switch no profile setting on (string config.airgap, tenancy, malformed digest ignored)" ;; esac
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED > "$T/def.yaml" 2>"$T/def.err"; then
+        d="$(cat "$T/def.yaml")"
+        case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*seccompProfile*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, seccomp, ingress from, digest)" ;; esac
+        has "default render still has the chart-made token Secret" "$d" "name: rel-autonomi-control-token"
+        has "default render still has the worker Job" "$d" "name: rel-autonomi-worker"
+        has "default render still mounts the service account token in the Control Plane pod" "$d" "automountServiceAccountToken: true"
+    else
+        bad "default render failed: $(head -c 200 "$T/def.err")"
+    fi
+    if helm template rel "$H" "${E[@]}" > "$T/ent.yaml" 2>"$T/ent.err"; then
+        python3 -I - "$T/ent.yaml" > "$T/ent.res" 2>&1 <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+docs = t.split("\n---\n")
+def doc(kind, name=None):
+    return [x for x in docs if re.search(r"(?m)^kind: %s$" % kind, x) and (name is None or re.search(r"(?m)^  name: %s$" % re.escape(name), x))]
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+dep = doc("Deployment", "rel-autonomi-controlplane")
+dep = dep[0] if dep else ""
+res("enterprise: PVC for the store, mounted at the store directory", [m for m, ok in (("pvc", doc("PersistentVolumeClaim", "rel-autonomi-control-db")), ("mount", "mountPath: /home/loki/.loki/control" in dep)) if not ok])
+pvc = doc("PersistentVolumeClaim", "rel-autonomi-control-db")
+res("enterprise: the store claim is ReadWriteOncePod, the runtime single-writer guard", [] if pvc and "- ReadWriteOncePod" in pvc[0] else ["access mode"])
+res("enterprise: 1 replica, Recreate", [m for m, ok in (("replicas", re.search(r"(?m)^  replicas: 1$", dep)), ("recreate", re.search(r"(?m)^    type: Recreate$", dep))) if not ok])
+res("enterprise: token from the existing Secret, no Secret rendered, no token data anywhere",
+    [m for m, ok in (("secretKeyRef", re.search(r"- name: LOKI_CONTROL_TOKEN\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: loki-control\n", dep)),
+                     ("no Secret", not doc("Secret")), ("no data", "LOKI_CONTROL_TOKEN:" not in t)) if not ok])
+res("enterprise: no Ingress", ["ingress"] if doc("Ingress") else [])
+npol = doc("NetworkPolicy", "rel-autonomi-controlplane")
+npol = npol[0] if npol else ""
+res("enterprise: NetworkPolicy admits only this namespace and limits egress to DNS and this namespace",
+    [m for m, ok in (("policy", npol), ("from", re.search(r"(?m)^      from:\n        - podSelector: \{\}$", npol)), ("no allow-all egress", not re.search(r"(?m)^    - \{\}$", npol))) if not ok])
+res("enterprise: Control Plane runs non-root with a read-only root filesystem and writable /tmp and /home/loki",
+    [m for m, ok in (("readOnlyRoot", "readOnlyRootFilesystem: true" in dep), ("runAsNonRoot", "runAsNonRoot: true" in dep), ("drop ALL", "- ALL" in dep),
+                     ("/tmp", "mountPath: /tmp" in dep), ("/home/loki", "mountPath: /home/loki\n" in dep)) if not ok])
+res("enterprise: resources and probes on /ready and /health",
+    [m for m, ok in (("limits", "limits:" in dep), ("requests", "requests:" in dep), ("ready", re.search(r"readinessProbe:\n\s+httpGet:\n\s+path: /ready", dep)),
+                     ("health", re.search(r"livenessProbe:\n\s+httpGet:\n\s+path: /health", dep))) if not ok])
+tmpvol = re.search(r"- name: writable-0\n\s+emptyDir:\n\s+sizeLimit: \d+Gi\n", dep)
+res("enterprise: the /tmp emptyDir has a sizeLimit", [] if tmpvol and "mountPath: /tmp" in dep else ["no sizeLimit"])
+res("enterprise: no Kubernetes API token in the Control Plane pod and no Role",
+    [m for m, ok in (("automount false", "automountServiceAccountToken: false" in dep), ("no Role", not doc("Role")), ("no RoleBinding", not doc("RoleBinding"))) if not ok])
+res("enterprise: no worker, no tenancy unless set", [m for m, ok in (("no Job", not doc("Job")), ("no tenancy", "LOKI_TENANCY" not in t)) if not ok])
+PY
+        e3res < "$T/ent.res"
+    else
+        bad "enterprise render failed: $(head -c 300 "$T/ent.err")"
+    fi
+    # Each guarantee with a recorded exception: refused as set, rendered with its profile.allow override.
+    while IFS='|' read -r setv allow; do
+        t="$(helm template rel "$H" "${E[@]}" --set "$setv" 2>&1)"; rc=$?
+        if [ "$rc" -ne 0 ] && case "$t" in *"$allow"*) true ;; *) false ;; esac; then
+            if helm template rel "$H" "${E[@]}" --set "$setv" --set "$allow=true" >/dev/null 2>&1; then ok "enterprise refuses $setv and names $allow, which allows it"; else bad "enterprise with $setv and $allow=true still refused"; fi
+        else
+            bad "enterprise rendered $setv, or did not name $allow (rc=$rc)"
+        fi
+    done <<'ALLOW'
+security.networkPolicy.enabled=false|profile.allow.networkPolicyOff
+controlplane.containerSecurityContext.readOnlyRootFilesystem=false|profile.allow.writableRootFilesystem
+security.podSecurityContext.runAsNonRoot=false|profile.allow.runAsRoot
+controlplane.containerSecurityContext.runAsNonRoot=false|profile.allow.runAsRoot
+service.type=LoadBalancer|profile.allow.loadBalancer
+service.type=NodePort|profile.allow.nodePort
+ALLOW
+    t="$(helm template rel "$H" "${E[@]}" --set config.controlDb=/tmp/control.db 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"There is no override"*) true ;; *) false ;; esac; then ok "enterprise refuses a store directory that is also an emptyDir (config.controlDb=/tmp/control.db)"; else bad "enterprise rendered the store on an emptyDir (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" --set controlplane.tenancy=true 2>&1)"
+    has "enterprise: controlplane.tenancy=true sets LOKI_TENANCY=1" "$t" $'- name: LOKI_TENANCY\n              value: "1"'
+    t="$(helm template rel "$H" -f "$H/values-enterprise.yaml" 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"must come from an existing Secret"*) true ;; *) false ;; esac; then ok "enterprise without an existing Secret refuses to render"; else bad "enterprise without an existing Secret rendered or gave another message (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" --set secrets.controlToken=E3PLANTEDTOKEN 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *E3PLANTEDTOKEN*) false ;; *"set as a plain value"*) true ;; *) false ;; esac; then ok "enterprise refuses a plain token value and never prints it"; else bad "enterprise accepted or echoed a plain token value (rc=$rc)"; fi
+    # Every env list the chart renders: a literal credential is refused, and the planted literal appears nowhere in the output.
+    for route in controlplane.extraEnv worker.extraEnv queue.extraEnv workspace.initClone.extraEnv; do
+        for nm in LOKI_CONTROL_TOKEN GITHUB_TOKEN OPENAI_API_KEY WEBHOOK_SECRET DB_PASSWORD SIGNING_KEY; do
+            t="$(helm template rel "$H" "${E[@]}" --set worker.enabled=true --set "$route[0].name=$nm" --set "$route[0].value=E3PLANTLITERAL" 2>&1)"; rc=$?
+            case "$t" in *E3PLANTLITERAL*) bad "enterprise: $route $nm literal appears in the output (rc=$rc)"; continue ;; esac
+            [ "$rc" -ne 0 ] || bad "enterprise: $route $nm with a literal value rendered"
+        done
+    done
+    t="$(helm template rel "$H" "${E[@]}" --set 'controlplane.extraEnv[0].name=LOKI_CONTROL_TOKEN' --set 'controlplane.extraEnv[0].valueFrom.secretKeyRef.name=other' --set 'controlplane.extraEnv[0].valueFrom.secretKeyRef.key=k' 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ]; then ok "enterprise: env lists refuse every literal credential (4 routes x 6 names, literal never printed) and allow valueFrom"; else bad "enterprise: a valueFrom entry was refused (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" --set secrets.anthropicApiKey=E3PLANTEDKEY 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *E3PLANTEDKEY*) false ;; *"set as a plain value"*) true ;; *) false ;; esac; then ok "enterprise refuses a plain provider key value"; else bad "enterprise accepted a plain provider key (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" --set controlplane.replicas=2 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "enterprise with replicas=2 refuses to render with the single-writer message"; else bad "enterprise with replicas=2 rendered or gave another message (rc=$rc)"; fi
+    t="$(helm template rel "$H" --set persistence.controlDb.enabled=true --set controlplane.replicas=2 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "default values with persistence on and replicas=2 refuse to render with the single-writer message"; else bad "persistence on with replicas=2 rendered or gave another message (rc=$rc)"; fi
+    if helm template rel "$H" "${A[@]}" > "$T/air.yaml" 2>"$T/air.err"; then
+        imgs="$(grep -E '^[[:space:]]+image:' "$T/air.yaml" | sed 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')"
+        n="$(printf '%s\n' "$imgs" | grep -c .)"
+        stray="$(printf '%s\n' "$imgs" | grep -v -E "^$REG/[^[:space:]]+@sha256:[a-f0-9]{64}$" || true)"
+        if [ "$n" -ge 2 ] && [ -z "$stray" ]; then ok "air-gapped: every image ($n) is under the private registry and pinned by digest"; else bad "air-gapped images not all pinned under $REG (n=$n): $stray"; fi
+        has "air-gapped: nonessential-traffic switches in the ConfigMap" "$(cat "$T/air.yaml")" 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"'
+    else
+        bad "air-gapped render failed: $(head -c 300 "$T/air.err")"
+    fi
+    # The air-gapped profile is more than images: it needs the enterprise file and config.airgap, and every outbound
+    # host the chart passes on must be listed in airgap.allowedHosts (or allowed as a recorded exception).
+    t="$(helm template rel "$H" -f "$H/values-airgap.yaml" --set secrets.existingSecret=loki-control 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"needs profile.enterprise"*) true ;; *) false ;; esac; then ok "air-gapped without the enterprise file refuses to render"; else bad "air-gapped rendered without the enterprise file (rc=$rc)"; fi
+    while IFS='|' read -r setv want allow; do
+        read -r -a sv <<< "$setv"
+        t="$(helm template rel "$H" "${A[@]}" "${sv[@]}" 2>&1)"; rc=$?
+        if [ "$rc" -ne 0 ] && case "$t" in *"$want"*) true ;; *) false ;; esac; then
+            if helm template rel "$H" "${A[@]}" "${sv[@]}" --set "$allow=true" >/dev/null 2>&1; then ok "air-gapped refuses [$setv] and $allow allows it"; else bad "air-gapped [$setv] still refused with $allow=true"; fi
+        else
+            bad "air-gapped rendered [$setv] or gave another message (rc=$rc)"
+        fi
+    done <<'AIR'
+--set config.airgap=false|config.airgap must be true|profile.allow.nonessentialTraffic
+--set security.networkPolicy.enabled=false|networkPolicy.enabled must be true|profile.allow.networkPolicyOff
+--set config.otelEndpoint=https://otel.public.example.com:4318|"otel.public.example.com", which is not in airgap.allowedHosts|profile.allow.unlistedHosts
+--set config.otelEndpoint=https://user@otel.evil.example.com/x --set airgap.allowedHosts[0]=example.internal|"otel.evil.example.com"|profile.allow.unlistedHosts
+--set config.otelEndpoint=http://notexample.internal:4318 --set airgap.allowedHosts[0]=example.internal|"notexample.internal"|profile.allow.unlistedHosts
+--set storage.endpoint=https://s3.public.example.com|storage.endpoint points at|profile.allow.unlistedHosts
+--set workspace.initClone.enabled=true --set workspace.initClone.repo=https://github.example.com/o/r.git --set workspace.initClone.image=registry.example.internal/loki/git@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|workspace.initClone.repo points at|profile.allow.unlistedHosts
+AIR
+    if helm template rel "$H" "${A[@]}" --set config.otelEndpoint=http://otel.obs.example.internal:4318 --set 'airgap.allowedHosts[0]=example.internal' >/dev/null 2>&1; then ok "air-gapped renders an OTEL endpoint below an allowed host"; else bad "air-gapped refused an OTEL endpoint below an allowed host"; fi
+    t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.repository=$REG/loki-mode" --set "tests.image=$REG/curl@sha256:$D64" 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"image.digest must be"*) true ;; *) false ;; esac; then ok "air-gapped without an image digest refuses to render"; else bad "air-gapped rendered without an image digest (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.repository=$REG/loki-mode" --set "image.digest=sha256:$D64" 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *curlimages*) true ;; *) false ;; esac; then ok "air-gapped with the public helm test image refuses to render"; else bad "air-gapped rendered the public test image (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.digest=sha256:$D64" --set "tests.image=$REG/curl@sha256:$D64" 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"is not under airgap.registry"*asklokesh*|*asklokesh*"is not under airgap.registry"*) true ;; *) false ;; esac; then ok "air-gapped with the public image.repository refuses to render"; else bad "air-gapped rendered the public image.repository (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" --set ingress.enabled=true 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"ingress.enabled must be false"*) true ;; *) false ;; esac; then ok "enterprise with ingress.enabled=true refuses to render"; else bad "enterprise rendered an Ingress (rc=$rc)"; fi
+else
+    echo "  SKIP: install profile render legs: helm is not installed (the static legs above still ran)"
+fi
+
+# The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
+DC=()
+if docker compose version >/dev/null 2>&1; then DC=(docker compose); elif docker-compose version >/dev/null 2>&1; then DC=(docker-compose); fi
+if [ "${#DC[@]}" -gt 0 ]; then
+    C="$ROOT/deploy/docker-compose"
+    if t="$(LOKI_CONTROL_TOKEN=e3-not-a-secret "${DC[@]}" -f "$C/docker-compose.yml" -f "$C/docker-compose.enterprise.yml" config 2>&1)"; then
+        case "$t" in
+            *"read_only: true"*) case "$t" in *LOKI_TENANCY*) ok "compose: the enterprise override merges (read-only root, tenancy passthrough)" ;; *) bad "compose override lost LOKI_TENANCY" ;; esac ;;
+            *) bad "compose override lost read_only" ;;
+        esac
+    else
+        bad "compose: docker compose config failed with the override: ${t:0:200}"
+    fi
+else
+    echo "  SKIP: compose override leg: docker compose is not installed"
+fi
+
+# loki doctor --airgap: the profile's checks are reported and change neither airgap_ready nor the exit code.
+mkdir -p "$T/store"
+dj() { (cd "$T" && env "$@" bash "$ROOT/autonomy/loki" doctor --airgap --json 2>/dev/null); }
+dj HOME="$T/home" > "$T/dj-plain.json"; rc_plain=$?
+dj HOME="$T/home" LOKI_AIRGAP=true LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY=off CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 \
+    LOKI_CONTROL_HOST=0.0.0.0 LOKI_CONTROL_DB="$T/store/control.db" > "$T/dj-prof.json"; rc_prof=$?
+python3 -I - "$T/dj-plain.json" "$T/dj-prof.json" > "$T/dj.res" 2>&1 <<'PY'
+import json, sys
+a, b = (json.load(open(f)) for f in sys.argv[1:3])
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+c = {x["name"]: x["ok"] for x in b["install_profile"]["checks"]}
+res("doctor --airgap --json: install_profile checks the switches the profile sets",
+    [k for k in ("LOKI_AIRGAP=true", "LOKI_NO_UPDATE_CHECK=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set", "Claude Code auto-update off", "telemetry off") if not c.get(k)])
+res("doctor --airgap --json: a non-loopback bind with no token is reported as not ok", [] if c.get("Control Plane token") is False else ["token check passed or missing"])
+res("doctor --airgap --json: says what it could not check",
+    [k for k in ("image_registry_and_digests", "network_policy_enforcement", "store_survives_pod_deletion", "model_gateway_location", "outbound_reachability") if k not in [n["name"] for n in b["not_audited"]]])
+res("doctor --airgap --json: airgap_ready is unchanged by the profile checks", [] if a["airgap_ready"] == b["airgap_ready"] else ["changed"])
+PY
+e3res < "$T/dj.res"
+if [ "$rc_plain" = "$rc_prof" ]; then ok "doctor --airgap: exit code unchanged by the profile checks ($rc_plain)"; else bad "doctor --airgap exit code changed: $rc_plain vs $rc_prof"; fi
+tok="$(dj HOME="$T/home" LOKI_CONTROL_HOST=0.0.0.0 LOKI_CONTROL_TOKEN=E3PLANTEDTOKEN)"
+case "$tok" in
+    *E3PLANTEDTOKEN*) bad "doctor --airgap printed the token" ;;
+    *'"name": "Control Plane token"'*) ok "doctor --airgap never prints the token" ;;
+    *) bad "doctor --airgap token check missing" ;;
+esac
+# A store on tmpfs (an emptyDir with medium Memory, or the profile's /home/loki emptyDir on a tmpfs node) is not a
+# volume. Linux only: it reads /proc/self/mountinfo and uses /dev/shm as the tmpfs.
+if [ -r /proc/self/mountinfo ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+    shm="$(mktemp -d /dev/shm/loki-e3.XXXXXX)"
+    tj="$(dj HOME="$T/home" LOKI_CONTROL_DB="$shm/control.db")"
+    rm -rf -- "$shm"
+    case "$tj" in
+        *'is on tmpfs'*) ok "doctor --airgap reports a store on tmpfs as not a volume" ;;
+        *) bad "doctor --airgap passed or missed a store on tmpfs" ;;
+    esac
+else
+    echo "  SKIP: doctor tmpfs store leg: needs Linux /proc/self/mountinfo and a writable /dev/shm"
 fi
 
 finish

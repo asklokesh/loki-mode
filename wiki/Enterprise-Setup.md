@@ -19,6 +19,24 @@ curl http://127.0.0.1:47821/health
 That is all you need. The Control Plane serves its UI and the `/v1` API on 127.0.0.1:47821 (`loki control status` prints the real URL);
 with `LOKI_CONTROL_TOKEN` set, `/v1` requests need `Authorization: Bearer <token>`. The classic API on port 57374 was removed (#677).
 
+## Installing inside your network
+
+To run one Control Plane for an organisation inside your own network or an
+air-gapped site, use the install profiles in the Helm chart
+(`deploy/helm/autonomi/values-enterprise.yaml`, then `values-airgap.yaml`) or
+the compose override (`deploy/docker-compose/docker-compose.enterprise.yml`).
+The Helm profiles turn persistence on, take the owner token from an existing
+Kubernetes Secret, run one replica (the store is single-writer SQLite), add a
+NetworkPolicy and a read-only root filesystem, and document a consistent backup
+and a restore. The compose override keeps the store on a named volume, adds a
+read-only root filesystem and drops privileges, and documents the same backup
+and restore; it takes the token from `.env` and adds no network policy. Version 1 bound:
+one SQLite Control Plane per organisation. Not built: a server database, high
+availability, OIDC sign-in, SCIM. The profiles were rendered and linted, not
+installed on a real cluster. Details:
+[deploy/helm/README.md](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)
+and [docs/air-gapped.md](https://github.com/asklokesh/loki-mode/blob/main/docs/air-gapped.md).
+
 ## Feature Activation Checklist
 
 Check the features you need and set the corresponding environment variables.

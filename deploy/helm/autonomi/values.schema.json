@@ -15,6 +15,7 @@
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
         "tag": { "type": "string" },
+        "digest": { "description": "sha256:<64 hex>. Used only when it has that form (values-airgap.yaml refuses any other); untyped so a values file valid before this key existed still lints." },
         "pullPolicy": {
           "type": "string",
           "enum": ["Always", "IfNotPresent", "Never"],
@@ -24,6 +25,10 @@
     },
 
     "imagePullSecrets": { "type": "array", "items": { "type": "object" } },
+
+    "profile": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+    "airgap": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+    "tests": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
 
     "serviceAccount": {
       "type": "object",
@@ -38,6 +43,11 @@
       "type": "object",
       "properties": {
         "replicas": { "type": "integer", "minimum": 0 },
+        "automountServiceAccountToken": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+        "tenancy": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+        "containerSecurityContext": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+        "writableDirSizeLimit": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+        "writableDirs": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "resources": { "type": "object" },
         "extraEnv": { "type": "array" },
         "nodeSelector": { "type": "object" },
@@ -51,6 +61,7 @@
     "worker": {
       "type": "object",
       "properties": {
+        "enabled": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "mode": {
           "type": "string",
           "enum": ["job", "deployment", "serverless"],
@@ -118,7 +129,10 @@
     },
 
     "persistence": { "type": "object" },
-    "config": { "type": "object" },
+    "config": {
+      "type": "object",
+      "properties": { "airgap": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." } }
+    },
     "secrets": { "type": "object" },
     "observability": { "type": "object" },
 

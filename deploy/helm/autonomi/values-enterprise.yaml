@@ -1,0 +1,225 @@
+# Autonomi Loki Mode - Enterprise install profile (private network)
+# -------------------------------------------------------------------
+# A Control Plane that keeps its data and is not open, installed inside your
+# own network. Use with:
+#
+#   kubectl create namespace loki
+#   kubectl create secret generic loki-control -n loki \
+#     --from-literal=LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+#   helm install loki ./deploy/helm/autonomi -n loki \
+#     -f deploy/helm/autonomi/values-enterprise.yaml \
+#     --set secrets.existingSecret=loki-control
+#
+# WHAT THIS IS, PLAINLY
+#   - Version 1 bound: ONE SQLite Control Plane per organisation, persistence
+#     on. SQLite is single-writer: the store is one file on one volume, written
+#     by one process. controlplane.replicas is therefore 1 and the rollout
+#     strategy is Recreate (the old pod stops before the new one mounts the
+#     volume). A render with replicas above 1 fails with a message.
+#   - That guard is at render time only. `kubectl scale --replicas=2` (or an
+#     autoscaler) is not prevented by the chart. The runtime guard is the
+#     volume's access mode, ReadWriteOncePod (below), where the cluster supports
+#     it; with ReadWriteOnce two pods on the same node can still mount the store.
+#     The store has no lock of its own that spans machines.
+#   - Not built: a server database, high availability, OIDC sign-in, SCIM.
+#   - This profile has been rendered and linted (helm lint, helm template, the
+#     legs in tests/min/docker-and-zip-sources.sh). It has NOT been installed on
+#     a real cluster. The read-only root filesystem is derived from the paths
+#     `loki control serve` was seen to write (HOME and the store directory) on
+#     a development machine, not from running this image read-only.
+#
+# What `profile.enterprise: true` enforces at render time (templates/_helpers.tpl,
+# autonomi.profile.preflight): the token comes from your existing Secret and no
+# token or credential is a plain value (secrets.* or any extraEnv); persistence
+# on; one replica; no Ingress; the store is not on an emptyDir; and, unless the
+# named profile.allow exception is set, the NetworkPolicy is on
+# (networkPolicyOff), the Control Plane root filesystem is read-only
+# (writableRootFilesystem), it runs as non-root (runAsRoot), and the Service is
+# not LoadBalancer (loadBalancer) or NodePort (nodePort).
+
+profile:
+  enterprise: true
+
+# The Secret named here holds LOKI_CONTROL_TOKEN (the owner token). It is also
+# loaded with envFrom, so provider keys you put in it reach the Control Plane as
+# environment. Never set secrets.controlToken or any *ApiKey value with this
+# profile: the render refuses it, because a value ends up in the rendered
+# manifests and in the Helm release record.
+secrets:
+  existingSecret: ""
+  controlTokenFromExistingSecret: true
+  controlTokenKey: "LOKI_CONTROL_TOKEN"
+
+controlplane:
+  # SQLite is single-writer. Do not raise this; the render fails if you do.
+  replicas: 1
+
+  # The Control Plane never calls the Kubernetes API: no service account token
+  # in the pod, and no Role (security.rbac.enabled below).
+  automountServiceAccountToken: false
+
+  # Organisations, roles and scoped API tokens (LOKI_TENANCY=1). Off unless you
+  # set it. See docs/authentication.md before turning it on.
+  tenancy: false
+
+  # Control-plane-only security context: read-only root filesystem. The worker
+  # keeps security.containerSecurityContext.
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+  # Writable emptyDir mounts the read-only root needs: /home/loki holds the
+  # serve wrapper's state and bun's cache; the store directory under it
+  # (/home/loki/.loki/control) is the persistent volume, mounted on top.
+  writableDirs:
+    - /tmp
+    - /home/loki
+  # The emptyDirs above are disk-backed: "The storage medium (such as Disk or
+  # SSD) of an emptyDir volume is determined by the medium of the filesystem
+  # holding the kubelet root dir" and "There is no limit on how much space an
+  # emptyDir ... can consume" unless sizeLimit is set
+  # (https://kubernetes.io/docs/concepts/storage/volumes/). They count as the
+  # pod's ephemeral storage, not its memory. The backup below writes one copy of
+  # the store to /tmp, so keep this above the store's size: past it the kubelet
+  # evicts the pod.
+  writableDirSizeLimit: 4Gi
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # The real health routes of the Control Plane (packages/control-plane/src/server/app.ts):
+  # /ready runs `select 1` against the store and answers 503 when it cannot;
+  # /health answers while the process is up. Both are outside /v1, so no token.
+  probes:
+    readiness:
+      path: /ready
+      port: ""
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    liveness:
+      path: /health
+      port: ""
+      initialDelaySeconds: 15
+      periodSeconds: 20
+      timeoutSeconds: 5
+      failureThreshold: 5
+
+# A Control Plane only install. Runs are made where Loki runs (laptops, CI) and
+# ship here with LOKI_CONTROL_URL and the owner token. Set true to also run a
+# build Job in the cluster; that Job needs a model endpoint (see values-airgap.yaml).
+worker:
+  enabled: false
+
+persistence:
+  # The Control Plane store: runs, events, changes, audit table, tenancy.
+  controlDb:
+    enabled: true
+    storageClass: ""
+    # ReadWriteOncePod: "the volume can be mounted as read-write by a single Pod
+    # ... only one pod across the whole cluster can read that PVC or write to
+    # it", stable since Kubernetes v1.29, and "only supported for CSI volumes and
+    # Kubernetes version 1.22+" with csi-provisioner v3.0.0+, csi-attacher
+    # v3.3.0+ and csi-resizer v1.3.0+
+    # (https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes).
+    # A second Control Plane pod then cannot start against the store, even when
+    # scaled by hand. If your storage class is not CSI, the claim does not bind:
+    # set ReadWriteOnce and accept the weaker guard described at the top.
+    accessMode: ReadWriteOncePod
+    size: 10Gi
+    existingClaim: ""
+  # Off in this profile: nothing on the `loki control serve` path writes the
+  # dashboard audit directory. The Control Plane's audit is the `audit` table in
+  # the store above, so it is persisted and backed up with it.
+  auditLogs:
+    enabled: false
+
+# No Ingress. Expose the Service through your own gateway, and admit that
+# gateway in security.networkPolicy.ingressFrom.
+ingress:
+  enabled: false
+
+config:
+  # Turns off loki telemetry, the update check and the Claude Code CLI's
+  # nonessential traffic. Telemetry and the update check are already off in a
+  # pod (no terminal), this states it.
+  airgap: true
+
+security:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+
+  # The chart's Role grants pod, log, configmap and event reads that nothing in
+  # a Control Plane only install uses.
+  rbac:
+    enabled: false
+
+  networkPolicy:
+    enabled: true
+    # Only pods in this release's namespace may connect to the Control Plane.
+    # A Prometheus that scrapes /metrics from another namespace needs its own
+    # entry here too, as does an ingress controller. For example:
+    #   - namespaceSelector:
+    #       matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+    ingressFrom:
+      - podSelector: {}
+    # The Control Plane calls nothing outside. Egress: port 53 to any destination
+    # (DNS), and pods in this namespace.
+    egress:
+      - ports:
+          - port: 53
+            protocol: UDP
+          - port: 53
+            protocol: TCP
+      - to:
+          - podSelector: {}
+
+# BACKUP. The store is SQLite in WAL mode (packages/control-plane/src/db/migrate.ts).
+# Never copy control.db while the server runs: a copy taken mid-transaction, or
+# without its -wal file, can be corrupt (https://www.sqlite.org/howtocorrupt.html,
+# section 1.2). Use SQLite's online backup API, which "make[s] the destination a
+# bit-wise identical copy of the source database as it was when the copying
+# commenced" and restarts if the source is written meanwhile
+# (https://www.sqlite.org/backup.html); Python's sqlite3 Connection.backup
+# "works even if the database is being accessed by other clients"
+# (https://docs.python.org/3/library/sqlite3.html). python3 is in the image:
+#
+#   POD=$(kubectl get pod -n loki -l app.kubernetes.io/component=controlplane -o name | head -n 1)
+#   kubectl exec -n loki "$POD" -- python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); r=d.execute("pragma integrity_check").fetchone()[0]; d.close(); s.close(); print(r); sys.exit(r != "ok")' /home/loki/.loki/control/control.db /tmp/control-backup.db
+#   kubectl exec -n loki "$POD" -- cat /tmp/control-backup.db > ./control-backup-$(date +%Y%m%d%H%M%S).db
+#   kubectl exec -n loki "$POD" -- rm -f /tmp/control-backup.db
+#
+# /tmp is a disk-backed emptyDir in this profile (see writableDirSizeLimit), so
+# the copy uses neither the store's volume nor the container's memory.
+#
+# RESTORE (written, not exercised). Release `loki` in namespace `loki`; the
+# claim is <release>-autonomi-control-db. Stop the Control Plane first (with
+# ReadWriteOncePod no second pod can mount the claim while it runs), mount the
+# claim in a short-lived pod running the same image as uid 1000, replace the
+# store, remove its -wal and -shm files, start again:
+#
+#   kubectl scale -n loki deploy/loki-autonomi-controlplane --replicas=0
+#   kubectl wait -n loki --for=delete pod -l app.kubernetes.io/component=controlplane --timeout=120s
+#   IMAGE=$(kubectl get deploy -n loki loki-autonomi-controlplane -o jsonpath='{.spec.template.spec.containers[0].image}')
+#   kubectl run loki-restore -n loki --restart=Never --image="$IMAGE" --overrides='{"apiVersion":"v1","spec":{"securityContext":{"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"runAsNonRoot":true},"containers":[{"name":"loki-restore","image":"'"$IMAGE"'","command":["sleep","3600"],"volumeMounts":[{"name":"store","mountPath":"/store"}]}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"loki-autonomi-control-db"}}]}}'
+#   kubectl wait -n loki --for=condition=Ready pod/loki-restore --timeout=120s
+#   kubectl exec -i -n loki loki-restore -- sh -c 'cat > /store/control.db.restore' < ./control-backup.db
+#   kubectl exec -n loki loki-restore -- sh -c 'mv /store/control.db.restore /store/control.db && rm -f /store/control.db-wal /store/control.db-shm && ls -ln /store'
+#   kubectl delete pod -n loki loki-restore
+#   kubectl scale -n loki deploy/loki-autonomi-controlplane --replicas=1

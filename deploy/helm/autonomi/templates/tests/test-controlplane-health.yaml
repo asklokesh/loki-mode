@@ -47,7 +47,7 @@ spec:
   {{- end }}
   containers:
     - name: probe
-      image: curlimages/curl:8.11.1
+      image: {{ include "autonomi.testImage" . }}
       {{- with .Values.security.containerSecurityContext }}
       securityContext:
         {{- toYaml . | nindent 8 }}

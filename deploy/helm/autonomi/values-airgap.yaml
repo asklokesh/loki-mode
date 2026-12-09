@@ -1,0 +1,69 @@
+# Autonomi Loki Mode - Air-gapped install profile
+# ------------------------------------------------
+# Layer it on the enterprise profile:
+#
+#   helm install loki ./deploy/helm/autonomi -n loki \
+#     -f deploy/helm/autonomi/values-enterprise.yaml \
+#     -f deploy/helm/autonomi/values-airgap.yaml \
+#     --set secrets.existingSecret=loki-control \
+#     --set airgap.registry=registry.example.internal/loki \
+#     --set image.repository=registry.example.internal/loki/loki-mode \
+#     --set image.digest=sha256:<64 hex of the image you mirrored> \
+#     --set tests.image=registry.example.internal/loki/curl@sha256:<64 hex>
+#
+# `profile.airgap: true` refuses to render without the enterprise file, without
+# config.airgap, or with an OTEL, object-store or init-clone host that is not
+# in airgap.allowedHosts (recorded exceptions: profile.allow.nonessentialTraffic,
+# profile.allow.unlistedHosts). It also refuses until airgap.registry is set and
+# every image the chart renders is under it and pinned by digest (image, the
+# `helm test` probe, and workspace.initClone.image when the init clone is on).
+# The chart has no default for these on purpose: a profile that rendered with
+# public images or placeholders would be installed by mistake.
+#
+# Rendered and linted only; NOT installed on a real cluster, and no build has
+# been run disconnected. See docs/air-gapped.md for every outbound reach and
+# what this profile does about each.
+
+profile:
+  airgap: true
+
+airgap:
+  registry: ""
+  # Your in-network hosts the chart may point at: an OTEL collector, an object
+  # store endpoint, a git server for the init clone. An entry also allows every
+  # name below it (example.internal allows git.example.internal).
+  allowedHosts: []
+
+image:
+  pullPolicy: IfNotPresent
+
+config:
+  # loki telemetry, update check, Claude Code CLI auto-update, telemetry and
+  # error reporting: all off.
+  airgap: true
+
+# Never clone from a public git host at start. If you turn it on, point repo at
+# your internal git server and image at a mirrored image pinned by digest.
+workspace:
+  initClone:
+    enabled: false
+
+# The worker stays off (values-enterprise.yaml). Model inference is the one
+# REQUIRED egress of any build: if you set worker.enabled=true, give the worker
+# a model endpoint inside your network (ANTHROPIC_BASE_URL to an in-network
+# gateway, or provider opencode with a local ollama/ model via worker.extraEnv)
+# and allow exactly that in security.networkPolicy.workerEgress, for example:
+#   workerEgress:
+#     - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+#     - to: [{ipBlock: {cidr: 10.0.0.0/8}}]
+security:
+  networkPolicy:
+    enabled: true
+    workerEgress:
+      - ports:
+          - port: 53
+            protocol: UDP
+          - port: 53
+            protocol: TCP
+      - to:
+          - podSelector: {}

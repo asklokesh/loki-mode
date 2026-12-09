@@ -5,7 +5,7 @@ depth. KEDA must be installed in-cluster (keda.sh CRDs); the chart renders the
 CRD, it does not install the operator. Mutually exclusive with the plain HPA:
 KEDA creates and owns its own HPA, so do not also set worker.autoscaling.enabled.
 */}}
-{{- if and (eq .Values.worker.mode "deployment") .Values.keda.enabled }}
+{{- if and (eq (include "autonomi.workerMode" .) "deployment") .Values.keda.enabled }}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:

@@ -20,6 +20,12 @@ spec:
     - ports:
         - port: {{ include "autonomi.controlPort" . }}
           protocol: TCP
+      {{- $from := .Values.security.networkPolicy.ingressFrom }}
+      {{- if and (kindIs "slice" $from) $from }}
+      # security.networkPolicy.ingressFrom: only these sources may connect.
+      from:
+        {{- toYaml $from | nindent 8 }}
+      {{- end }}
   # EGRESS DEFAULTS TO ALLOW-ALL, and that is a deliberate default rather than an
   # oversight: the engine must reach a hosted provider API (see
   # `loki doctor --airgap` for the exact host inventory), and a chart that
@@ -49,6 +55,7 @@ spec:
     {{- else }}
     - {}
     {{- end }}
+{{- if ne (include "autonomi.workerMode" .) "none" }}
 ---
 # Workers: accept ingress only from the control plane
 apiVersion: networking.k8s.io/v1
@@ -71,5 +78,11 @@ spec:
             matchLabels:
               {{- include "autonomi.controlplane.selectorLabels" . | nindent 14 }}
   egress:
+    {{- $we := .Values.security.networkPolicy.workerEgress }}
+    {{- if and (kindIs "slice" $we) $we }}
+    {{- toYaml $we | nindent 4 }}
+    {{- else }}
     - {}
+    {{- end }}
+{{- end }}
 {{- end }}

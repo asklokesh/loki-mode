@@ -81,9 +81,197 @@ Create the name of the service account to use
 {{/*
 Return the container image reference
 */}}
+{{/*
+Reads of the values added for the install profiles. A values file that was
+valid before they existed could hold the same key with another type
+(`profile: prod`, `airgap: true`, `config.airgap: "yes"`, `worker.enabled:
+"true"`). Such a key was ignored then and is ignored now: only a real boolean
+turns a switch on or off, and only a string is read as a string.
+  autonomi.on  (list .Values "a" "b") -> "true" when .Values.a.b is boolean true, else ""
+  autonomi.str (list .Values "a" "b") -> .Values.a.b when it is a string, else ""
+*/}}
+{{- define "autonomi.on" -}}
+{{- $v := index . 0 -}}
+{{- range $k := rest . -}}{{- if kindIs "map" $v -}}{{- $v = get $v $k -}}{{- else -}}{{- $v = "" -}}{{- end -}}{{- end -}}
+{{- if and (kindIs "bool" $v) $v -}}true{{- end -}}
+{{- end }}
+{{- define "autonomi.str" -}}
+{{- $v := index . 0 -}}
+{{- range $k := rest . -}}{{- if kindIs "map" $v -}}{{- $v = get $v $k -}}{{- else -}}{{- $v = "" -}}{{- end -}}{{- end -}}
+{{- if kindIs "string" $v -}}{{- $v -}}{{- end -}}
+{{- end }}
+
 {{- define "autonomi.image" -}}
+{{- $digest := include "autonomi.str" (list .Values "image" "digest") -}}
+{{- if regexMatch "^sha256:[a-f0-9]{64}$" $digest -}}
+{{- printf "%s@%s" .Values.image.repository $digest }}
+{{- else -}}
 {{- $tag := default .Chart.AppVersion .Values.image.tag -}}
 {{- printf "%s:%s" .Values.image.repository $tag }}
+{{- end }}
+{{- end }}
+
+{{/*
+Image of the `helm test` probe pod. tests.image defaults to the reference that
+was hard-coded here before, so a default render is unchanged.
+*/}}
+{{- define "autonomi.testImage" -}}
+{{- include "autonomi.str" (list .Values "tests" "image") | default "curlimages/curl:8.11.1" }}
+{{- end }}
+
+{{/*
+Worker mode as rendered: the configured worker.mode, or "none" when
+worker.enabled is false (a Control Plane only install: no Job, Deployment,
+ScaledJob, HPA, worker Service, worker PDB, worker NetworkPolicy or
+/workspace claim). worker.enabled defaults to true, so nothing changes unless
+it is set to false.
+*/}}
+{{- define "autonomi.workerMode" -}}
+{{- $on := get .Values.worker "enabled" -}}
+{{- if and (kindIs "bool" $on) (not $on) }}none{{ else }}{{ .Values.worker.mode }}{{ end }}
+{{- end }}
+
+{{/*
+Install profile preflight (values-enterprise.yaml sets profile.enterprise,
+values-airgap.yaml sets profile.airgap). Both default to false, and then this
+renders nothing and checks nothing. When set, a profile refuses to render a
+configuration that breaks what it promises, with a message naming the value.
+
+enterprise:
+  - the Control Plane token comes from an existing Secret the operator created
+    (secrets.existingSecret with secrets.controlTokenFromExistingSecret=true),
+    never from a value: secrets.controlToken and the provider key values must
+    be empty, so no token or key is ever in the rendered manifests;
+  - the SQLite store is persisted (persistence.controlDb.enabled=true) and has
+    exactly one writer (controlplane.replicas=1);
+  - no Ingress (ingress.enabled=false): exposure is the operator's decision;
+  - the store directory (dir of config.controlDb) is not also one of
+    controlplane.writableDirs (two volumes on one path; no override);
+  and, each with an explicit override under profile.allow for a recorded
+  exception:
+  - the NetworkPolicy is on (allow.networkPolicyOff);
+  - the Control Plane container has a read-only root filesystem
+    (allow.writableRootFilesystem);
+  - the pod runs as non-root and the container does not undo it (allow.runAsRoot);
+  - the Service is not LoadBalancer (allow.loadBalancer) or NodePort
+    (allow.nodePort).
+airgap (on top of enterprise):
+  - profile.enterprise is on too (the air-gapped file is layered on it; no
+    override), and with it the NetworkPolicy;
+  - config.airgap is true (allow.nonessentialTraffic);
+  - every outbound host the chart passes on (config.otelEndpoint,
+    storage.endpoint, workspace.initClone.repo when the init clone is on) is
+    an entry of airgap.allowedHosts or below one (allow.unlistedHosts);
+  - airgap.registry is set and every image the chart renders is under it and
+    pinned by digest: image.digest, tests.image, and workspace.initClone.image
+    when the init clone is enabled.
+*/}}
+{{- define "autonomi.profile.preflight" -}}
+{{- $ent := include "autonomi.on" (list .Values "profile" "enterprise") }}
+{{- $air := include "autonomi.on" (list .Values "profile" "airgap") }}
+{{- if and $air (not $ent) }}
+{{- fail "profile.airgap needs profile.enterprise: layer values-airgap.yaml on values-enterprise.yaml (-f values-enterprise.yaml -f values-airgap.yaml). Without it egress is allow-all and a worker Job renders. There is no override." }}
+{{- end }}
+{{- if or $ent $air }}
+{{- if not (and .Values.secrets.existingSecret .Values.secrets.controlTokenFromExistingSecret) }}
+{{- fail "profile: the Control Plane token must come from an existing Secret. Create it (kubectl create secret generic <name> --from-literal=LOKI_CONTROL_TOKEN=...) and set secrets.existingSecret=<name> and secrets.controlTokenFromExistingSecret=true." }}
+{{- end }}
+{{- range $k := list "controlToken" "anthropicApiKey" "openaiApiKey" "googleApiKey" "slackBotToken" "githubToken" }}
+{{- if get $.Values.secrets $k }}
+{{- fail (printf "profile: secrets.%s is set as a plain value, which would put it in the rendered manifests and the Helm release record. Put it in the Secret named by secrets.existingSecret and leave secrets.%s empty." $k $k) }}
+{{- end }}
+{{- end }}
+{{- /* A literal in an env list would put the token in the manifests and, for the control token key, override the secretKeyRef. valueFrom is allowed. */}}
+{{- $tokKey := upper (.Values.secrets.controlTokenKey | default "LOKI_CONTROL_TOKEN") }}
+{{- range $src := list (list "controlplane.extraEnv" .Values.controlplane.extraEnv) (list "worker.extraEnv" .Values.worker.extraEnv) (list "queue.extraEnv" .Values.queue.extraEnv) (list "workspace.initClone.extraEnv" .Values.workspace.initClone.extraEnv) }}
+{{- $env := index $src 1 }}
+{{- if kindIs "slice" $env }}
+{{- range $e := $env }}
+{{- if and (kindIs "map" $e) (hasKey $e "value") }}
+{{- $n := upper (toString (get $e "name")) }}
+{{- if or (eq $n $tokKey) (regexMatch "(_TOKEN|_API_KEY|_SECRET|_PASSWORD|_KEY)$" $n) }}
+{{- fail (printf "profile: %s sets %s with a plain value, which would put a credential in the rendered manifests. Use valueFrom.secretKeyRef to read it from a Secret." (index $src 0) (get $e "name")) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not .Values.persistence.controlDb.enabled }}
+{{- fail "profile: persistence.controlDb.enabled must be true. Without it the Control Plane SQLite store lives in the pod filesystem and is lost on every restart." }}
+{{- end }}
+{{- if ne (int .Values.controlplane.replicas) 1 }}
+{{- fail (printf "profile: controlplane.replicas must be 1, got %d. The Control Plane store is one SQLite file with a single writer; a second replica cannot share it. High availability is not built." (int .Values.controlplane.replicas)) }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+{{- fail "profile: ingress.enabled must be false. The profile renders no Ingress; expose the Service through your own gateway and add it to security.networkPolicy.ingressFrom." }}
+{{- end }}
+{{- $storeDir := dir .Values.config.controlDb }}
+{{- $wd := ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs) }}
+{{- range $d := $wd }}
+{{- if eq (trimSuffix "/" (toString $d)) $storeDir }}
+{{- fail (printf "profile: config.controlDb is in %s, which controlplane.writableDirs also mounts as an emptyDir: the store would not be on its persistent volume (and two volumes cannot share one mountPath). Put config.controlDb in its own directory, for example /home/loki/.loki/control/control.db. There is no override." $storeDir) }}
+{{- end }}
+{{- end }}
+{{- if and (not .Values.security.networkPolicy.enabled) (not (include "autonomi.on" (list .Values "profile" "allow" "networkPolicyOff"))) }}
+{{- fail "profile: security.networkPolicy.enabled must be true. To run without the NetworkPolicy on purpose, set profile.allow.networkPolicyOff=true." }}
+{{- end }}
+{{- $csc := .Values.controlplane.containerSecurityContext }}
+{{- $eff := ternary $csc .Values.security.containerSecurityContext (and (kindIs "map" $csc) (gt (len $csc) 0)) }}
+{{- $ro := ternary (get $eff "readOnlyRootFilesystem") false (kindIs "map" $eff) }}
+{{- if and (not (and (kindIs "bool" $ro) $ro)) (not (include "autonomi.on" (list .Values "profile" "allow" "writableRootFilesystem"))) }}
+{{- fail "profile: the Control Plane container must have readOnlyRootFilesystem: true (controlplane.containerSecurityContext). To run it with a writable root filesystem on purpose, set profile.allow.writableRootFilesystem=true." }}
+{{- end }}
+{{- $podNonRoot := get .Values.security.podSecurityContext "runAsNonRoot" }}
+{{- $ctrNonRoot := ternary (get $eff "runAsNonRoot") true (and (kindIs "map" $eff) (hasKey $eff "runAsNonRoot")) }}
+{{- if and (not (and (kindIs "bool" $podNonRoot) $podNonRoot (kindIs "bool" $ctrNonRoot) $ctrNonRoot)) (not (include "autonomi.on" (list .Values "profile" "allow" "runAsRoot"))) }}
+{{- fail "profile: security.podSecurityContext.runAsNonRoot must be true and controlplane.containerSecurityContext must not set it false. To run as root on purpose, set profile.allow.runAsRoot=true." }}
+{{- end }}
+{{- if and (eq (toString .Values.service.type) "LoadBalancer") (not (include "autonomi.on" (list .Values "profile" "allow" "loadBalancer"))) }}
+{{- fail "profile: service.type is LoadBalancer, which exposes the Control Plane outside the cluster. Use ClusterIP and your own gateway, or set profile.allow.loadBalancer=true on purpose." }}
+{{- end }}
+{{- if and (eq (toString .Values.service.type) "NodePort") (not (include "autonomi.on" (list .Values "profile" "allow" "nodePort"))) }}
+{{- fail "profile: service.type is NodePort, which opens the Control Plane port on every node. Use ClusterIP and your own gateway, or set profile.allow.nodePort=true on purpose." }}
+{{- end }}
+{{- end }}
+{{- if $air }}
+{{- if and (not (include "autonomi.on" (list .Values "config" "airgap"))) (not (include "autonomi.on" (list .Values "profile" "allow" "nonessentialTraffic"))) }}
+{{- fail "profile.airgap: config.airgap must be true (it turns off telemetry, the update check and the Claude Code CLI's nonessential traffic). To leave that traffic on on purpose, set profile.allow.nonessentialTraffic=true." }}
+{{- end }}
+{{- $allowed := ternary .Values.airgap.allowedHosts (list) (and (kindIs "map" .Values.airgap) (kindIs "slice" (get .Values.airgap "allowedHosts"))) }}
+{{- $urls := list (list "config.otelEndpoint" (toString .Values.config.otelEndpoint)) (list "storage.endpoint" (toString .Values.storage.endpoint)) }}
+{{- if .Values.workspace.initClone.enabled }}{{ $urls = append $urls (list "workspace.initClone.repo" (toString .Values.workspace.initClone.repo)) }}{{ end }}
+{{- range $u := $urls }}
+{{- $url := index $u 1 }}
+{{- if $url }}
+{{- $host := lower (regexReplaceAll "^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/]*@)?(\\[[^\\]]*\\]|[^/:?#]*).*$" $url "${1}") }}
+{{- $ok := false }}
+{{- range $a := $allowed }}{{- $a = lower (trimPrefix "." (toString $a)) }}{{- if and $a (or (eq $host $a) (hasSuffix (printf ".%s" $a) $host)) }}{{- $ok = true }}{{- end }}{{- end }}
+{{- if and (not $ok) (not (include "autonomi.on" (list $.Values "profile" "allow" "unlistedHosts"))) }}
+{{- fail (printf "profile.airgap: %s points at %q, which is not in airgap.allowedHosts. Add your in-network host there, or set profile.allow.unlistedHosts=true on purpose." (index $u 0) $host) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $reg := trimSuffix "/" (include "autonomi.str" (list .Values "airgap" "registry")) }}
+{{- if not $reg }}
+{{- fail "profile.airgap: airgap.registry must name your private registry (for example registry.example.internal/loki)." }}
+{{- end }}
+{{- if not (hasPrefix (printf "%s/" $reg) .Values.image.repository) }}
+{{- fail (printf "profile.airgap: image.repository %q is not under airgap.registry %q." .Values.image.repository $reg) }}
+{{- end }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (include "autonomi.str" (list .Values "image" "digest"))) }}
+{{- fail "profile.airgap: image.digest must be the sha256:<64 hex> digest of the image in your registry (a tag can be moved; a digest cannot)." }}
+{{- end }}
+{{- $images := list (include "autonomi.testImage" .) }}
+{{- if .Values.workspace.initClone.enabled }}{{ $images = append $images .Values.workspace.initClone.image }}{{ end }}
+{{- range $img := $images }}
+{{- if not (hasPrefix (printf "%s/" $reg) $img) }}
+{{- fail (printf "profile.airgap: image %q is not under airgap.registry %q (tests.image, workspace.initClone.image)." $img $reg) }}
+{{- end }}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $img) }}
+{{- fail (printf "profile.airgap: image %q is not pinned by digest; use <registry>/<name>@sha256:<64 hex>." $img) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -145,6 +333,10 @@ silently-corrupt audit log. Included once by the control-plane Deployment.
       out of band.
 */}}
 {{- define "autonomi.controlplane.preflight" -}}
+{{- /* Checked first so this, not the audit message below, is what a persisted store with more than one replica prints. */}}
+{{- if and .Values.persistence.controlDb.enabled (gt (int .Values.controlplane.replicas) 1) }}
+{{- fail (printf "controlplane.replicas=%d with persistence.controlDb.enabled: the Control Plane store is one SQLite file with a single writer on a ReadWriteOnce volume, so it runs exactly one replica. Set controlplane.replicas=1. High availability is not built." (int .Values.controlplane.replicas)) }}
+{{- end }}
 {{- if and (gt (int .Values.controlplane.replicas) 1) .Values.persistence.auditLogs.enabled (not .Values.persistence.auditLogs.existingClaim) (eq .Values.persistence.auditLogs.accessMode "ReadWriteOnce") }}
 {{- fail (printf "controlplane.replicas=%d with the chart-created ReadWriteOnce audit volume cannot run HA: a RWO volume attaches to one node, so extra replicas hang Pending (Multi-Attach), and the hash-chain audit log is single-writer (sharing it RWM corrupts the chain). Set controlplane.replicas=1, or supply persistence.auditLogs.existingClaim with an independent per-replica chain, or set persistence.auditLogs.enabled=false." (int .Values.controlplane.replicas)) }}
 {{- end }}
