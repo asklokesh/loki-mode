@@ -15,90 +15,32 @@ All enterprise features are **opt-in** and disabled by default. This ensures:
 
 ---
 
-## Token-Based Authentication
+## Authentication, Organisations and Roles
 
-Secure API access with scoped, expiring tokens.
-
-### Enable Authentication
-
-```bash
-export LOKI_ENTERPRISE_AUTH=true
-```
-
-### Generate Tokens
+The Control Plane (`loki dashboard`, port 47821) authenticates with one owner token, `LOKI_CONTROL_TOKEN`. Organisations, roles and scoped API
+tokens are new and off by default: set `LOKI_TENANCY=1` on the Control Plane to turn them on.
 
 ```bash
-# Basic token
-loki enterprise token generate my-token
-
-# With scopes and expiration
-loki enterprise token generate ci-bot --scopes "read,write" --expires 30
-```
-
-**Output:**
-```
-Token generated successfully!
-
-Name:    ci-bot
-ID:      tok-abc123
-Token:   loki_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-Scopes:  read, write
-Expires: 2026-03-02
-
-IMPORTANT: Save this token - it won't be shown again!
-```
-
-### Manage Tokens
-
-```bash
-# List active tokens
+export LOKI_TENANCY=1
+loki enterprise org create acme --name "Acme"
+loki enterprise org repos acme --add acme/api
+loki enterprise user create alice
+loki enterprise member add acme alice --role member      # owner, admin, member or viewer
+loki enterprise token create alice-laptop --org acme --user alice --expires 90
 loki enterprise token list
+loki enterprise token revoke alice-laptop --org acme
 
-# List all tokens (including revoked)
-loki enterprise token list --all
-
-# Revoke a token
-loki enterprise token revoke ci-bot
+curl -H "Authorization: Bearer lkt_..." http://127.0.0.1:47821/v1/runs   # only acme's runs
 ```
 
-### Use Tokens with API
+Tokens are printed once and stored only as a sha256 hash; they can expire and be revoked. Roles and scopes: viewer reads runs; member also
+writes and ingests; admin and owner also list the organisation's tokens. Views that span organisations or act on the machine stay with the
+`LOKI_CONTROL_TOKEN` holder. Full detail: [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md) and
+[docs/authorization.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authorization.md).
 
-```bash
-curl -H "Authorization: Bearer loki_xxx..." \
-     http://localhost:57374/api/status
-```
-
-### Token Storage
-
-Tokens are stored in `~/.loki/dashboard/tokens.json` with:
-- SHA256 hashed token values
-- 0600 file permissions
-- Constant-time comparison (timing attack protection)
-
-### RBAC Roles (v5.37.1)
-
-Tokens can be assigned roles that map to permission scopes:
-
-| Role | Scopes | Description |
-|------|--------|-------------|
-| `admin` | `*` (all) | Full access to all endpoints |
-| `operator` | `control`, `read`, `write` | Start/stop sessions, manage tasks |
-| `viewer` | `read` | Read-only dashboard access |
-| `auditor` | `read`, `audit` | Read access plus audit log viewing |
-
-**Scope Hierarchy:**
-- `*` includes all scopes
-- `control` includes `write` and `read`
-- `write` includes `read`
-
-```bash
-# Generate a read-only token (the CLI takes scopes; role names resolve to
-# scopes only through the dashboard API)
-loki enterprise token generate ci-bot --scopes read
-
-# Generate token with custom scopes
-loki enterprise token generate admin-bot --scopes "*" --expires 90
-```
+Not implemented: OIDC or SSO login, SCIM provisioning, role mapping from identity provider groups, per-team permissions. The old
+`LOKI_ENTERPRISE_AUTH` token auth, `~/.loki/dashboard/tokens.json` and the admin, operator, viewer and auditor roles belonged to the classic
+dashboard server, which was removed (#677); nothing reads them now.
 
 ---
 
@@ -205,35 +147,11 @@ export LOKI_TLS_KEY=key.pem
 
 ---
 
-## OIDC/SSO Authentication (v5.37.0)
+## OIDC/SSO Authentication
 
-Enterprise identity provider integration (experimental).
-
-### Enable OIDC
-
-```bash
-# Google Workspace
-export LOKI_OIDC_ISSUER=https://accounts.google.com
-export LOKI_OIDC_CLIENT_ID=your-client-id.apps.googleusercontent.com
-
-# Azure AD
-export LOKI_OIDC_ISSUER=https://login.microsoftonline.com/{tenant}/v2.0
-export LOKI_OIDC_CLIENT_ID=your-application-id
-
-# Okta
-export LOKI_OIDC_ISSUER=https://your-org.okta.com
-export LOKI_OIDC_CLIENT_ID=your-client-id
-```
-
-OIDC works alongside token auth -- both methods can be active simultaneously. OIDC-authenticated users receive full access scopes.
-
-### OIDC Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_OIDC_ISSUER` | - | OIDC issuer URL |
-| `LOKI_OIDC_CLIENT_ID` | - | OIDC client/application ID |
-| `LOKI_OIDC_AUDIENCE` | *(client_id)* | Expected JWT audience claim |
+Not implemented. The OIDC login of the classic dashboard server was removed with that server (#677). `LOKI_OIDC_ISSUER` and
+`LOKI_OIDC_CLIENT_ID` no longer enable a login; on a Control Plane with no `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes
+refuse every request. Use `LOKI_CONTROL_TOKEN` and, for several people or services, scoped tokens (above).
 
 ---
 

@@ -102,15 +102,17 @@ curl http://localhost:57374/api/audit/verify
 ### Authentication
 
 ```bash
-# Enable token auth
-export LOKI_ENTERPRISE_AUTH=true
+# The owner token: every /v1 request needs it; required for a non-loopback bind
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 
-# Create an admin API key (first time only)
-curl -X POST http://localhost:57374/api/keys \
-  -H "Content-Type: application/json" \
-  -d '{"name": "admin", "role": "admin"}'
-# Save the returned token
+# Optional, off by default: organisations, roles and scoped API tokens in the Control Plane store
+export LOKI_TENANCY=1
+loki enterprise org create acme && loki enterprise org repos acme --add acme/api
+loki enterprise user create alice && loki enterprise member add acme alice --role member
+loki enterprise token create alice-laptop --org acme --user alice   # printed once
 ```
+
+See [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). OIDC login and SCIM are not implemented.
 
 ### TLS
 
@@ -183,7 +185,8 @@ curl -X POST "$LOKI_TEAMS_WEBHOOK_URL" \
 |----------|---------|-------------|
 | `LOKI_OTEL_ENDPOINT` | -- | OTLP/HTTP endpoint |
 | `LOKI_SERVICE_NAME` | `loki-mode` | OTEL service name |
-| `LOKI_ENTERPRISE_AUTH` | -- | Enable token auth |
+| `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
+| `LOKI_TENANCY` | -- | `1` turns on organisations, roles and scoped API tokens (off by default) |
 | `LOKI_TLS_CERT` | -- | TLS certificate path |
 | `LOKI_TLS_KEY` | -- | TLS key path |
 | `LOKI_DASHBOARD_CORS` | localhost | Allowed CORS origins (comma-separated) |
@@ -203,11 +206,8 @@ curl -X POST "$LOKI_TEAMS_WEBHOOK_URL" \
 
 ### OIDC
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_OIDC_ISSUER` | -- | OIDC issuer URL |
-| `LOKI_OIDC_CLIENT_ID` | -- | OIDC client ID |
-| `LOKI_OIDC_AUDIENCE` | client ID | Expected token audience |
+OIDC login is not implemented (it was part of the removed classic dashboard server). `LOKI_OIDC_ISSUER` and `LOKI_OIDC_CLIENT_ID` enable no
+login; on a Control Plane without `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes refuse every request.
 
 ### Integrations
 
