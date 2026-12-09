@@ -102,12 +102,12 @@ Logs are stored in JSONL format at `~/.loki/dashboard/audit/`:
 
 ```bash
 # Get audit entries
-curl -H "Authorization: Bearer $TOKEN" \
-     "http://localhost:57374/api/enterprise/audit?limit=100"
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+     "http://127.0.0.1:47821/v1/audit?limit=100"
 
 # Get summary
-curl -H "Authorization: Bearer $TOKEN" \
-     "http://localhost:57374/api/enterprise/audit/summary"
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+     "http://127.0.0.1:47821/v1/audit/summary"
 ```
 
 ### Log Rotation
@@ -199,7 +199,7 @@ OpenMetrics-compatible endpoint for monitoring with Prometheus, Grafana, or Data
 ### Endpoint
 
 ```bash
-curl http://localhost:57374/metrics
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://127.0.0.1:47821/v1/metrics
 ```
 
 ### Available Metrics
@@ -223,8 +223,11 @@ curl http://localhost:57374/metrics
 scrape_configs:
   - job_name: 'loki-mode'
     scrape_interval: 15s
+    metrics_path: /v1/metrics
+    authorization:
+      credentials: <LOKI_CONTROL_TOKEN>
     static_configs:
-      - targets: ['localhost:57374']
+      - targets: ['127.0.0.1:47821']
 ```
 
 ### Grafana Dashboard
@@ -350,11 +353,8 @@ loki projects sync
 
 ### Cross-Project Tasks
 
-Query tasks across all registered projects:
-
-```bash
-curl "http://localhost:57374/api/registry/tasks?status=in_progress"
-```
+Not served by the Control Plane: the classic server's `/api/registry/tasks` route is retired (it answers 410). `GET /v1/tasks` lists the
+tasks of one project: the one the Control Plane serves (the directory it was started in, or the focused project).
 
 ### Shared Learnings
 
@@ -365,8 +365,7 @@ Access learnings from all projects:
 loki memory list
 loki memory search "authentication"
 
-# API
-curl "http://localhost:57374/api/registry/learnings"
+# API: the classic /api/registry/learnings route is retired (410); there is no cross-project learnings route
 ```
 
 ---
@@ -540,7 +539,7 @@ spec:
 
 ### Security Checklist
 
-- [ ] Enable `LOKI_ENTERPRISE_AUTH` for API access
+- [ ] Set `LOKI_CONTROL_TOKEN` for API access (and `LOKI_TENANCY=1` with scoped tokens for several people or services)
 - [ ] Enable `LOKI_ENTERPRISE_AUDIT` for compliance
 - [ ] Use `LOKI_SANDBOX_MODE` for untrusted code
 - [ ] Enable `LOKI_SANDBOX_MODE` first: SANDBOX-SCOPED, so `LOKI_ALLOWED_PATHS`
@@ -554,7 +553,6 @@ spec:
 - [ ] Rotate tokens regularly
 - [ ] Review audit logs periodically
 - [ ] Enable `LOKI_TLS_CERT` and `LOKI_TLS_KEY` for HTTPS
-- [ ] Configure `LOKI_OIDC_ISSUER` for SSO integration
 - [ ] Enable `LOKI_BRANCH_PROTECTION` for feature branch workflow
 - [ ] Set up `/metrics` endpoint monitoring
 - [ ] Configure syslog forwarding for SIEM integration

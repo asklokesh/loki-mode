@@ -13,10 +13,11 @@ The fastest way to get enterprise features running:
 loki dashboard
 
 # 2. Verify it is running
-curl http://localhost:57374/api/status
+curl http://127.0.0.1:47821/health
 ```
 
-That is all you need. Audit logging is enabled by default. The API serves on port 57374.
+That is all you need. The Control Plane serves its UI and the `/v1` API on 127.0.0.1:47821 (`loki control status` prints the real URL);
+with `LOKI_CONTROL_TOKEN` set, `/v1` requests need `Authorization: Bearer <token>`. The classic API on port 57374 was removed (#677).
 
 ## Feature Activation Checklist
 
@@ -37,7 +38,7 @@ export LOKI_SERVICE_NAME="loki-mode-prod"
 **Verify:**
 ```bash
 # Check OTEL is active
-curl http://localhost:57374/api/status | python3 -c "import sys,json; print(json.load(sys.stdin))"
+curl http://127.0.0.1:47821/health | python3 -c "import sys,json; print(json.load(sys.stdin))"
 ```
 
 ### Policy Engine
@@ -92,11 +93,10 @@ export LOKI_AUDIT_MAX_FILES="10"
 
 **Verify:**
 ```bash
-# Check audit is enabled
-curl http://localhost:57374/api/audit?limit=5
+# Recent actions recorded by the Control Plane (start, stop, answers, settings; with LOKI_TENANCY=1 also the token holder)
+curl "http://127.0.0.1:47821/v1/audit?limit=5"
 
-# Verify chain integrity
-curl http://localhost:57374/api/audit/verify
+# There is no HTTP route that verifies the hash chain: that chain is written only on the legacy engine route
 ```
 
 ### Authentication
