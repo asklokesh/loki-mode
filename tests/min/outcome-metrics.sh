@@ -48,6 +48,11 @@
 #   check: C1, C8. P5 db/prune.ts: no re-fold after a delete: C10. P6 runs.ts rebuildRun: a change stream gets a runs row: C8, C9. P7 changes.ts
 #   foldChange: cost sums the priced runs only: C6, C10. P8 reconcile.ts: no re-fold after stopping a run: C10. P9 events.ts changeIdFor:
 #   hash the issue ref as given: C2.
+#   Review fixes (each run against the driver on 2026-12-09 and restored; each failed only its own leg): S6 events.ts: check change_id on every
+#   type again: C11. S2 events.ts: touch data before the try: C12. S5 events.ts: canonicalize issue URLs only, not pull: C13. M1 changes.ts:
+#   one OR term per member run: C14. M1 changes.ts refoldSafely: rethrow: C15. S3 changes.ts: count events of unattested or unsealed runs: C16.
+#   S4 changes.ts: the stored verdict: C17. S1 db/prune.ts: skip the ids the events name: C18. N1 routes/changes.ts: no floor on limit: C19.
+#   N2 changes.ts: write rolled_back for a rolled back deploy: C20.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -600,8 +605,9 @@ case "$res" in *PASS*) ;; *) bad "improve causes driver printed no legs: $(head 
 # change_id and change event validation (C1), the change_id a run records (C2), the emitter that never throws (C3), a store written at 11.208.0
 # migrating with every run a Change of its own (C4), the 11.208.0 migrator opening the 0009 store and its rows folded in on the next start (C5),
 # one issue's runs as one Change with cost null when one run is unpriced (C6), which change events count (C7), a change stream with no runs row
-# (C8), GET /v1/changes filters, order, paging and 404 (C9), and prune, run removal and reconcile re-folding Changes (C10). Planted defects are
-# listed in the header of this file.
+# (C8), GET /v1/changes filters, order, paging and 404 (C9), prune, run removal and reconcile re-folding Changes (C10), and the review fixes
+# C11 to C20 (worker change_id, emitter, pull request ids, 1200-run Change, failing fold, effective verdict, unsigned counts, prune of named
+# Changes, limit and cursor, status names). Planted defects are listed in the header of this file.
 mkdir -p "$T/change-graph"
 res="$(bun "$ROOT/tests/min/fixtures/change-graph.ts" "$T/change-graph" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"
 while IFS= read -r l; do
