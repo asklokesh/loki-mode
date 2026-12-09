@@ -7,6 +7,8 @@ import type { Db } from "../../db/migrate.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
 import { effectiveVerdict, pubkeysFromEnv } from "../integrity.ts";
 import { prKeyOf } from "../repos.ts";
+import { actorLabel } from "../actor.ts";
+import { audit } from "../audit.ts";
 import type { Hono } from "hono";
 
 export interface Stats {
@@ -249,7 +251,11 @@ export interface LedgerRow {
   /** an earlier finished run of this Change (before the run that gives the label) has an effective verdict other than VERIFIED */
   earlier_not_verified: boolean;
   pr_state: "merged" | "open" | "closed" | null; merged_at: string | null; merge_sha: string | null; merged_into_default: boolean | null;
-  revert_rule: string | null; revert_ref: string | null; revert_at: string | null; observed_at: string | null; checked_at: string | null; source: "pr_outcomes" | "pr_state" | null;
+  revert_rule: string | null; revert_ref: string | null; revert_at: string | null; observed_at: string | null; checked_at: string | null; source: "pr_outcomes" | "pr_state" | "override" | null;
+  /** an owner correction in effect (source "override"), shown as such; the scan's own finding stays in the other fields */
+  override: { outcome: string; by: string | null; at: string | null; reason: string | null } | null;
+  /** a revert the scan recorded and later withdrew (two consecutive complete scans covering its time no longer found it) */
+  withdrawn: { at: string; rule: string | null; ref: string | null } | null;
 }
 export interface LedgerRate { value: number | null; n: number; label: "measured" | "below minimum sample" | "not measured"; text: string }
 export interface LedgerBucket {
@@ -259,6 +265,8 @@ export interface LedgerBucket {
   merged: number; reverted: number; kept: number; too_recent: number; revert_unknown: number; merge_rate: LedgerRate; revert_rate: LedgerRate;
   /** Changes in this bucket whose earlier finished runs include one that was not VERIFIED (a failed or partial attempt the label leaves out) */
   prior_attempts_not_verified: number;
+  /** pull requests whose outcome comes from an owner override */
+  overridden: number;
 }
 export const ledgerDefinitions = (minAgeDays: number) => ({
   label: "effective verdict of the latest finished run that carries the Change's pull request (TAMPERED, UNVERIFIED and signature-unchecked runs are never VERIFIED); one row per Change; earlier finished runs of the same Change (failed or partial attempts) are not counted in the label; prior_attempts_not_verified counts the Changes that had one",
@@ -290,6 +298,7 @@ export function ledgerBucket(rows: readonly LedgerRow[], ctx: { minAgeDays: numb
     changes: rows.length, no_pr, with_pr: rows.length - no_pr, pull_requests: per.size, changes_sharing_a_pr: [...per.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0), pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, too_recent: recent, revert_unknown: ru,
     merge_rate: ledgerRate(merged, merged + closed, pr_unknown, `, ${open} open, ${no_pr} with no pull request`), revert_rate: ledgerRate(reverted, reverted + kept, ru, `, ${recent} too recent; kept = no revert found within ${ctx.minAgeDays} days of merge as of ${ctx.lastChecked ?? "(never checked)"}`),
     prior_attempts_not_verified: rows.filter((r) => r.earlier_not_verified).length,
+    overridden: prs.filter((r) => r.source === "override").length,
   };
 }
 const byLabel = (rows: readonly LedgerRow[], ctx: { minAgeDays: number; lastChecked: string | null }): Record<string, LedgerBucket> => {
@@ -330,12 +339,19 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
     const k = prKeyOf(c.pr);
     const earlier = !!run && (notVerifiedAt.get(c.id) ?? []).some((e) => e < run.endedAt!);
     const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: c.pr, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [], earlier_not_verified: earlier };
-    const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null } as const;
+    const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null, override: null, withdrawn: null } as const;
     if (!c.pr || !k) return { ...base, ...none, outcome: "no_pr" };
     const o = outs.get(k.url);
+    const withdrawn = o?.withdrawnAt ? { at: o.withdrawnAt, rule: o.withdrawnRule, ref: o.withdrawnRef } : null;
+    const scan = o ? { merged_at: o.mergedAt, merge_sha: o.mergeSha, merged_into_default: o.baseDefault === null ? null : o.baseDefault === 1, revert_rule: o.revertRule, revert_ref: o.revertRef, revert_at: o.revertAt, observed_at: o.observedAt, checked_at: o.checkedAt, withdrawn } : null;
+    // an owner override decides the revert outcome of a merged (or not yet answered) pull request, and the row says so
+    if (o && (o.override === "reverted" || o.override === "not_reverted") && (o.state === "merged" || o.state === null)) {
+      const outcome: LedgerOutcome = o.override === "reverted" ? "reverted" : unreverted(o.mergedAt, "none", o.overrideAt);
+      return { ...base, ...scan!, outcome, pr_state: o.state as "merged" | null, source: "override", override: { outcome: o.override, by: o.overrideBy, at: o.overrideAt, reason: o.overrideReason } };
+    }
     if (o?.state === "merged" || o?.state === "open" || o?.state === "closed") {
       const outcome: LedgerOutcome = o.state === "open" ? "open" : o.state === "closed" ? "closed_unmerged" : o.revert === "reverted" ? "reverted" : unreverted(o.mergedAt, o.revert, o.revertCheckedAt);
-      return { ...base, outcome, pr_state: o.state, merged_at: o.mergedAt, merge_sha: o.mergeSha, merged_into_default: o.baseDefault === null ? null : o.baseDefault === 1, revert_rule: o.revertRule, revert_ref: o.revertRef, revert_at: o.revertAt, observed_at: o.observedAt, checked_at: o.checkedAt, source: "pr_outcomes" };
+      return { ...base, ...scan!, outcome, pr_state: o.state, source: "pr_outcomes", override: null };
     }
     const p = cache.get(c.pr) ?? cache.get(k.url);
     if (p?.state === "merged" || p?.state === "open" || p?.state === "closed") {
@@ -384,6 +400,33 @@ export function mount(ctx: { app: Hono; db: Db }): void {
     const iso = since === null ? null : new Date(since).toISOString();
     const rows = ctx.db.select().from(runs).all().filter((r) => (!iso || (r.startedAt !== null && r.startedAt >= iso)) && (repo === null || (r.originRepo ?? "(unknown)") === repo));
     return c.json({ since: iso, repo, ...outcomesReport(rows), accuracy: safeAccuracy(ctx.db, iso, repo) });
+  });
+  // D3: an owner correction of one pull request's revert outcome (`loki outcomes override`). Owner only (ROUTE_SCOPES "machine"), JSON only, a
+  // browser Origin must match the host. Recorded on the row with who, when and why, audited, and shown as an override; "clear" removes it.
+  ctx.app.post("/v1/stats/accuracy/override", async (c) => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const origin = c.req.header("origin");
+    if (origin !== undefined) {
+      let oh = "";
+      try { oh = new URL(origin).host.toLowerCase(); } catch { /* refused below */ }
+      if (!oh || oh !== (c.req.header("host") ?? "").toLowerCase()) return c.json({ error: "origin not allowed" }, 403);
+    }
+    const text = await c.req.text();
+    if (text.length > 4000) return c.json({ error: "body too large" }, 413);
+    let b: { pr_url?: unknown; outcome?: unknown; reason?: unknown; by?: unknown };
+    try { b = JSON.parse(text) as typeof b; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const k = typeof b?.pr_url === "string" ? prKeyOf(b.pr_url) : null;
+    if (!k) return c.json({ error: "pr_url must be a GitHub pull request URL" }, 400);
+    if (b.outcome !== "reverted" && b.outcome !== "not_reverted" && b.outcome !== "clear") return c.json({ error: "outcome must be reverted, not_reverted or clear" }, 400);
+    if (typeof b.reason !== "string" || !/^[^\u0000-\u001f\u007f]{1,300}$/.test(b.reason)) return c.json({ error: "reason must be 1 to 300 printable characters" }, 400);
+    if (b.by !== undefined && (typeof b.by !== "string" || !/^[A-Za-z0-9._@-]{1,64}$/.test(b.by))) return c.json({ error: "by must be 1 to 64 of A-Z a-z 0-9 . _ @ -" }, 400);
+    const at = new Date().toISOString(), who = `${actorLabel("owner")}${b.by ? ` (${b.by})` : ""}`;
+    const set = b.outcome === "clear" ? { override: null, overrideBy: null, overrideAt: null, overrideReason: null } : { override: b.outcome, overrideBy: who, overrideAt: at, overrideReason: b.reason };
+    try {
+      ctx.db.insert(prOutcomes).values({ prUrl: k.url, repo: k.repo, checkedAt: at, ...set }).onConflictDoUpdate({ target: prOutcomes.prUrl, set }).run();
+    } catch (err) { return c.json({ error: `accuracy ledger unavailable: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` }, 503); }
+    audit(ctx.db, { actor: who, kind: "accuracy.override", target: k.url, result: "ok", detail: JSON.stringify({ outcome: b.outcome, reason: b.reason }) });
+    return c.json({ pr_url: k.url, pr_key: k.key, outcome: b.outcome, by: who, at, reason: b.reason });
   });
   // D3: the per-Change rows behind the accuracy block. Owner only (auth.ts ROUTE_SCOPES "machine"), like /v1/stats/outcomes.
   ctx.app.get("/v1/stats/accuracy", (c) => {

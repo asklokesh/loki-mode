@@ -194,11 +194,19 @@ export const prOutcomes = sqliteTable("pr_outcomes", {
   mergeSha: text("merge_sha"), // GitHub's mergeCommit oid: the merge, squash or last rebased commit
   headSha: text("head_sha"), // the pull request's head commit (headRefOid)
   baseDefault: integer("base_default"), // 1 merged into the default branch, 0 another base, null not known
-  revert: text("revert"), // reverted | none (the scan covered the merge and found no revert) | null not determined; reverted is never downgraded
+  revert: text("revert"), // reverted | none (the scan covered the merge and found no revert) | null not determined; reverted changes only by withdrawal (two complete covering scans without it) or an owner override
   revertRule: text("revert_rule"), // trailer ("This reverts commit <sha>" on the default branch) | revert_pr (a merged pull request whose body says "Reverts owner/name#N")
   revertRef: text("revert_ref"), // the reverting commit sha, or the reverting pull request number
   revertAt: text("revert_at"), // when the reverting commit was committed or the reverting pull request merged
   observedAt: text("observed_at"), // when the current revert value was first observed
+  revertMisses: integer("revert_misses").notNull().default(0), // consecutive complete scans covering the recorded revert's time that no longer found it
+  withdrawnAt: text("withdrawn_at"), // a recorded revert withdrawn after two such scans: when, and the rule and reference it had
+  withdrawnRule: text("withdrawn_rule"),
+  withdrawnRef: text("withdrawn_ref"),
+  override: text("override"), // an owner correction: reverted | not_reverted, null for none (POST /v1/stats/accuracy/override, audited)
+  overrideBy: text("override_by"),
+  overrideAt: text("override_at"),
+  overrideReason: text("override_reason"),
   revertCheckedAt: text("revert_checked_at"), // the last revert scan that covered this merge and confirmed the current value (kept needs it N days after the merge)
   checkedAt: text("checked_at").notNull(), // the last refresh that wrote this row
 }, (t) => [index("pr_outcomes_repo").on(t.repo)]);

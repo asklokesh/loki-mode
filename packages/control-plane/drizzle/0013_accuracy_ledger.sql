@@ -12,6 +12,14 @@ CREATE TABLE `pr_outcomes` (
 	`revert_at` text,
 	`observed_at` text,
 	`revert_checked_at` text,
+	`revert_misses` integer DEFAULT 0 NOT NULL,
+	`withdrawn_at` text,
+	`withdrawn_rule` text,
+	`withdrawn_ref` text,
+	`override` text,
+	`override_by` text,
+	`override_at` text,
+	`override_reason` text,
 	`checked_at` text NOT NULL
 );
 --> statement-breakpoint

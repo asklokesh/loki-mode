@@ -487,7 +487,7 @@ await leg("R11 the reviewer's cases: ten fresh merges; twelve with ten no-PR; FA
 rv.close();
 
 // ---- CLI: the real bin/loki against this process's server (LOKI_CONTROL_URL), in a checkout with an empty .loki
-const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => app.request(new URL(req.url).pathname + new URL(req.url).search, { method: req.method, headers: req.headers }) });
+const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => app.request(new URL(req.url).pathname + new URL(req.url).search, { method: req.method, headers: req.headers, ...(req.method === "GET" ? {} : { body: await req.text() }) }) });
 const url = `http://127.0.0.1:${srv.port}`;
 const CWD = join(TMP, "checkout");
 mkdirSync(join(CWD, ".loki"), { recursive: true });
@@ -530,6 +530,21 @@ await leg("D14 switch on: loki trust --check keeps its stdout and exit code byte
   eq([c.o, c.rc], [off["trust --check"]!.o, off["trust --check"]!.rc], "--check stdout and exit");
   ok(c.o.split("\n").filter(Boolean).every((l) => /^(ok|refuse)\t/.test(l)), `--check stdout lines: ${c.o}`);
   ok(c.e.includes("display only; the decisions above come from the local Seal record") && c.e.includes("Accuracy ledger"), `--check stderr: ${c.e}`);
+});
+await leg("R3c loki outcomes override records an owner correction through the CLI (switch on), refuses bad usage, and does nothing new with the switch unset", async () => {
+  const on = { LOKI_CONTROL_URL: url, LOKI_OUTCOMES_SOURCE: "control", USER: "qa-lead" };
+  const o = await sh(["outcomes", "override", PR("lk/svc", 2), "--not-reverted", "--reason", "checked by hand"], on);
+  eq(o.rc, 0, `override rc: ${o.e}`);
+  ok(/^override recorded: lk\/svc#2 -> not_reverted by owner \(qa-lead\) at \d{4}-/.test(o.o), o.o);
+  const r = (await rowsOf())["chg-b"];
+  eq([r?.source, r?.override?.outcome, r?.override?.reason], ["override", "not_reverted", "checked by hand"], "chg-b row");
+  eq((await sh(["outcomes", "override", PR("lk/svc", 2), "--reverted", "--not-reverted", "--reason", "x"], on)).rc, 2, "two outcomes: usage");
+  eq((await sh(["outcomes", "override", PR("lk/svc", 2), "--reverted", "--reason", "x"], { ...on, LOKI_CONTROL_URL: dead })).rc, 1, "no Control Plane: exit 1, never the local ledger");
+  const u = await sh(["outcomes", "override", PR("lk/svc", 2), "--reverted", "--reason", "x"], { LOKI_CONTROL_URL: url });
+  eq([u.o, u.rc], [off["outcomes"]!.o, off["outcomes"]!.rc], "switch unset: the local ledger as before");
+  eq((await rowsOf())["chg-b"]?.override?.outcome, "not_reverted", "the unset call recorded nothing");
+  eq((await sh(["outcomes", "override", PR("lk/svc", 2), "--clear", "--reason", "done"], on)).rc, 0, "clear");
+  eq((await rowsOf())["chg-b"]?.source, "pr_outcomes", "cleared");
 });
 srv.stop(true);
 cp.close();

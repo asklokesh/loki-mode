@@ -229,7 +229,7 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
           baseDefault: kind === "merged" && dflt?.branch && typeof base === "string" ? Number(base === dflt.branch) : null, checkedAt: stamp,
         };
         db.insert(prOutcomes).values(row).onConflictDoUpdate({ target: prOutcomes.prUrl, set: row }).run();
-        rows.set(url, { ...(rows.get(url) ?? { revert: null, revertRule: null, revertRef: null, revertAt: null, observedAt: null }), ...row });
+        rows.set(url, { ...(rows.get(url) ?? { revert: null, revertRule: null, revertRef: null, revertAt: null, observedAt: null, revertCheckedAt: null, revertMisses: 0, withdrawnAt: null, withdrawnRule: null, withdrawnRef: null, override: null, overrideBy: null, overrideAt: null, overrideReason: null }), ...row });
         return true;
       };
       const needsState = (url: string): boolean => {
@@ -310,9 +310,20 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             const tr = (trailers.get(r.mergeSha!) ?? []).filter((h) => after(h.at)).sort((a, b) => a.at!.localeCompare(b.at!))[0];
             const rp = (revertPrs.get(self) ?? []).filter((h) => h.number !== self && after(h.at)).sort((a, b) => a.at!.localeCompare(b.at!))[0];
             const hit = tr ? { rule: "trailer", ...tr } : rp ? { rule: "revert_pr", ...rp } : null;
-            if (hit) {
-              db.update(prOutcomes).set({ revert: "reverted", revertRule: hit.rule, revertRef: hit.ref, revertAt: hit.at, observedAt: stamp, revertCheckedAt: stamp, checkedAt: stamp })
+            // re-derived on every scan: a recorded revert whose evidence is still there is confirmed; one that two consecutive complete scans
+            // covering its time no longer find is withdrawn (recorded, never silent). A failed scan never reaches this loop, so it changes nothing.
+            const coversRevert = r.revert === "reverted" && (cut === null || (!!r.revertAt && r.revertAt >= cut));
+            if (hit && r.revert === "reverted") {
+              db.update(prOutcomes).set({ revertMisses: 0, revertCheckedAt: stamp, checkedAt: stamp }).where(and(eq(prOutcomes.prUrl, r.prUrl), eq(prOutcomes.revert, "reverted"))).run();
+            } else if (hit) {
+              db.update(prOutcomes).set({ revert: "reverted", revertRule: hit.rule, revertRef: hit.ref, revertAt: hit.at, observedAt: stamp, revertCheckedAt: stamp, revertMisses: 0, checkedAt: stamp })
                 .where(and(eq(prOutcomes.prUrl, r.prUrl), sql`coalesce(${prOutcomes.revert}, '') <> 'reverted'`)).run();
+            } else if (coversRevert && r.revertMisses + 1 < 2) {
+              db.update(prOutcomes).set({ revertMisses: r.revertMisses + 1, checkedAt: stamp }).where(and(eq(prOutcomes.prUrl, r.prUrl), eq(prOutcomes.revert, "reverted"), eq(prOutcomes.revertMisses, r.revertMisses))).run();
+            } else if (coversRevert) {
+              const none = r.baseDefault === 1 && (cut === null || (r.mergedAt !== null && r.mergedAt >= cut));
+              db.update(prOutcomes).set({ revert: none ? "none" : null, withdrawnAt: stamp, withdrawnRule: r.revertRule, withdrawnRef: r.revertRef, revertRule: null, revertRef: null, revertAt: null, revertMisses: 0, observedAt: stamp, revertCheckedAt: none ? stamp : null, checkedAt: stamp })
+                .where(and(eq(prOutcomes.prUrl, r.prUrl), eq(prOutcomes.revert, "reverted"), eq(prOutcomes.revertMisses, r.revertMisses))).run();
             } else if (r.baseDefault === 1 && (cut === null || (r.mergedAt !== null && r.mergedAt >= cut))) {
               db.update(prOutcomes).set({ revert: "none", revertRule: null, revertRef: null, revertAt: null, observedAt: sql`case when ${prOutcomes.revert} = 'none' then ${prOutcomes.observedAt} else ${stamp} end`, revertCheckedAt: stamp, checkedAt: stamp })
                 .where(and(eq(prOutcomes.prUrl, r.prUrl), sql`coalesce(${prOutcomes.revert}, '') <> 'reverted'`)).run();
