@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.207.1 (2026-12-08)
+
+### Changed
+
+- The dashboard palette is deeper and calmer. The sidebar is now ink (a very dark violet-navy) in the light theme too, the violet used for buttons and selection is one step deeper than before, and the greys are cool neutrals instead of lavender tints. Green, amber and red still mean status only. Looked at in a browser at 1440 wide, light and dark; the dashboard suite passes.
+
 ## v11.207.0 (2026-12-08)
 
 ### Changed
