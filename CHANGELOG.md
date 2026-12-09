@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.211.2 (2026-12-09)
+
+### Fixed
+
+- A failed test suite can no longer drop out of a result (#761). After a fix round Loki runs a quick re-verify that reruns only some checks. A failure the earlier complete verify recorded, such as a failing full suite, is now carried into the quick result with its evidence, marked "carried from the complete verify", and listed as not proven, until a verify that actually reruns that check shows it passing. Before, the run could be delivered PARTIAL with the suite failure missing from the receipt.
+- `LOKI_E10_CARRY_FAILURES=0` restores the old behavior.
+
+### How likely you were to hit it
+
+- With default settings it was not reproduced in four fixtures: each ended FAILED correctly. It reproduces on 11.210.0 with `LOKI_E10_COLLATERAL_RERUN=0`, and one narrow default-settings route remains possible by reading the code.
+
+### Checked and not checked
+
+- Checked: the calibration gate on the merged tree: 32 runs, none invalid, 30 right labels (29 in the previous committed calibration), 0 false VERIFIED. The run-safety suite passes on the merged tree, including the defect case with the fix on (FAILED, suite carried into the receipt) and off (the old PARTIAL). Four planted defects each turned a test red in the lane.
+- Not checked: carrying a failure into a verify that was stopped at its time limit is not built. The full end-to-end suite was not rerun on this tree (it passed on 11.211.1 apart from one test whose wording is corrected here). No run against a real repository.
+
 ## v11.211.1 (2026-12-09)
 
 Fixes for one case in 11.211.0: a continued draft pull request whose merge conflicts the build session leaves unresolved. Runs that merge cleanly or resolve their conflicts were not affected.
