@@ -5,7 +5,7 @@
 // With no probe, replay re-posts, so the poster itself must tolerate duplicates (pr.ts push-pr
 // reuses an existing PR for the branch).
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { atomicWriteJson } from "./atomic.ts";
@@ -109,15 +109,27 @@ function readEntry(file: string): SpoolEntry | null {
 const FREE_TEXT = new Set(["text", "title"]);
 const clean = (p: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, FREE_TEXT.has(k) ? redactSecrets(String(v)) : String(v)]));
 
+/** Entries hold comment text in clear, so the spool is private: the file 0600 inside a 0700 directory. */
+function writeEntry(f: string, e: SpoolEntry): void { atomicWriteJson(f, e); chmodSync(f, 0o600); }
+const warnedOpen = new Set<string>();
+/** The spool directory exists, is a directory and is closed to group and other. A directory someone left open is refused, never chmodded. */
+function privateDir(dir: string): boolean {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = statSync(dir);
+  if (st.isDirectory() && (st.mode & 0o077) === 0) return true;
+  if (!warnedOpen.has(dir)) { warnedOpen.add(dir); process.stderr.write(`writeback: outbox directory ${dir} is open to group or other users; not spooling there (chmod 700 it)\n`); }
+  return false;
+}
+
 /** Record a delivery. Idempotent on key: an existing entry (any state) is kept and returned. Never throws; null when the spool cannot be written. */
 export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string>; instance?: string }, now = Date.now()): SpoolEntry | null {
   if (!KEY_OK.test(e.key)) return null;
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!privateDir(dir)) return null;
     const f = entryFile(dir, e.key), had = existsSync(f) ? readEntry(f) : null;
     if (had) return had;
     const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, ...(e.instance ? { instance: e.instance } : {}), key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now, seq: seqNext++ };
-    atomicWriteJson(f, rec);
+    writeEntry(f, rec);
     return rec;
   } catch { return null; }
 }
@@ -202,7 +214,7 @@ export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () =
       const e = readEntry(f); // re-read under the lock: another drainer may have finished it
       if (!e || e.state !== "pending") continue;
       const replay = e.sending_at !== undefined;
-      try { atomicWriteJson(f, { ...e, sending_at: now() }); } catch { /* unrecorded: a crash now is replayed without the probe */ }
+      try { writeEntry(f, { ...e, sending_at: now() }); } catch { /* unrecorded: a crash now is replayed without the probe */ }
       delete e.sending_at;
       let r: AdapterResult<Record<string, string> | undefined>;
       try { r = await deliver(e, { replay }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
@@ -213,7 +225,7 @@ export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () =
         if (!r.retryable || e.attempts >= MAX_ATTEMPTS) { e.state = "dead"; res.dead++; }
         else { e.next_at = now() + spoolBackoffMs(e.attempts); res.retry++; }
       }
-      try { atomicWriteJson(f, e); } catch { /* the entry stays as it was: delivered again later (at least once) */ }
+      try { writeEntry(f, e); } catch { /* the entry stays as it was: delivered again later (at least once) */ }
     } finally { releaseLock(dir, key); }
   }
   return res;

@@ -41,6 +41,7 @@
 #   F4a. util/outbox.ts stale(): drop the LOCK_TTL_MS check; the F4 age-limit leg must fail.
 #   F4b. util/outbox.ts releaseLock(): unlink without comparing the token; the F4 release leg must fail.
 #   F5. integrations/writeback.ts ticketDeliverer: skip the hasNote probe on replay; the F5 leg must fail (the landed note posts again).
+#   F6. util/outbox.ts privateDir(): return true without the mode check; the F6 leg must fail (an entry lands in the open directory).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -244,6 +245,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(landed === 0 && st(kA)?.state === "done" && lost.length === 1 && String(lost[0]!.body.work_notes).endsWith(`[loki-delivery ${kB.slice(0, 16)}]`) && st(kB)?.state === "done" && st(kB)?.sending_at === undefined,
     `F5: a replayed note is probed by its marker: landed ${landed} PATCH, lost ${lost.length} PATCH`); }
 
+// F6: entries are 0600; a spool directory open to group or other is refused and the call falls back to its single attempt
+{ const open_ = T + "/spool-f6-open", priv = T + "/spool-f6"; fs.mkdirSync(open_, { mode: 0o755 }); fs.chmodSync(open_, 0o755);
+  const r = await run({ ...SPOOL, LOKI_OUTBOX_DIR: open_ }, { phase: "started" });
+  const files = fs.readdirSync(open_);
+  await run({ ...SPOOL, LOKI_OUTBOX_DIR: priv }, { phase: "started" });
+  const modes = fs.readdirSync(priv).filter((n) => n.endsWith(".json")).map((n) => (fs.statSync(path.join(priv, n)).mode & 0o777).toString(8));
+  say(files.length === 0 && r.reqs.some((q) => q.method === "PATCH") && /open to group or other/.test(r.err) && modes.length > 0 && modes.every((m) => m === "600") && (fs.statSync(priv).mode & 0o777) === 0o700,
+    `F6: an open spool directory is refused (files ${files.length}), entries are 0600 (${modes.join(",")})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -264,7 +274,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 28 ] || bad "expected 28 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 29 ] || bad "expected 29 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
