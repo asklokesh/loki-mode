@@ -423,18 +423,21 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   const theirs = isRec(pc["mapping"]) && isRec(pc["mapping"]["digest"]) ? pc["mapping"]["digest"]["sha256"] : undefined, ours = ((qc["mapping"] as Rec)["digest"] as Rec)["sha256"];
   if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`evidence bundle: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (${typeof theirs === "string" ? `sha256 ${theirs}` : "no digest"}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`.replace(/\(this Loki's is sha256 \)/, `(this verifier has no control mapping: ${"error" in lm ? lm.error : ""})`)] };
   for (const k of [...new Set([...Object.keys(pc), ...Object.keys(qc)])]) if (JSON.stringify(pc[k]) !== JSON.stringify(qc[k])) return T(`its controls.${k} does not match this verifier's control mapping`);
-  const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
-  // M3 (named limit): seal.ts takes events_sha256 before the sealed hook writes the AI-BOM and no event records it, so nothing signed shows one existed.
-  const absent = [q["aiBom"] === null ? "no AI-BOM (cannot be told apart from one removed after sealing)" : "", q["review"] === null ? "no review" : "", (q["evidence"] as string[]).includes("checks") ? "" : "no executed check", nd === 0 ? "0 policy decisions" : "", na === 0 ? "0 approvals" : ""].filter(Boolean);
-  // S5: what is missing is said every time, not left to a missing word. M1: what lies past the bundle's prefix is counted from the file on disk now,
-  // whatever the bundle says: the events it listed (equal to disk, checked above) and those appended after it was written; and when a signed end seal on
-  // disk reaches past a bundle made before it, the decisions and approvals that seal signs and the bundle does not count are named.
+  // Lead ruling on M1: what the line says about decisions, approvals and change events is computed from the disk under the strongest signed prefix
+  // verify itself validates (the first valid end seal when one exists, else the receipt-bound prefix), never from the bundle; the bundle is only checked
+  // for consistency with it above. An auditor reading the line never sees fewer signed decisions than the log holds.
   const evs = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
   const isChange = (e: Rec | null): boolean => typeof e?.["type"] === "string" && CHANGE_TYPES.includes(e["type"] as string);
-  const nu = (q["unsignedChangeEvents"] as unknown[]).length, more = evs.slice(seenAt).filter(isChange).length;
   const nR = boundPrefix(lines, String(r["events_sha256"])), end = nR === null ? null : endSealAt(r, lines, evs, nR);
-  const sealedPast = (t: string): number => (end !== null && end > n ? evs.slice(n, end).filter((e) => e?.["type"] === t).length : 0);
-  const md = sealedPast("policy.decided"), ma = sealedPast("approval.recorded");
-  const endNote = md + ma > 0 ? `; the end seal on disk signs ${md} more policy decision(s) and ${ma} more approval(s) this bundle, made before it, does not count` : "";
-  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}, ${madeBy}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} change event(s) after its signed prefix listed, not counted; ${more} more since the bundle was written, not counted${endNote}${notRead(fws)}` };
+  const strong = Math.max(n, end ?? nR ?? n), strongBy = end !== null && end >= n ? "log.sealed" : "receipt.events_sha256";
+  const onDisk = (t: string): number => evs.slice(0, strong).filter((e) => e?.["type"] === t).length;
+  const dd = onDisk("policy.decided"), da = onDisk("approval.recorded");
+  const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
+  const later = dd > nd || da > na ? `; ${dd - nd} decision(s) and ${da - na} approval(s) entered the signed log after this bundle was written, not counted by it` : "";
+  // M3 (named limit): seal.ts takes events_sha256 before the sealed hook writes the AI-BOM and no event records it, so nothing signed shows one existed.
+  const absent = [q["aiBom"] === null ? "no AI-BOM (cannot be told apart from one removed after sealing)" : "", q["review"] === null ? "no review" : "", (q["evidence"] as string[]).includes("checks") ? "" : "no executed check", dd === 0 ? "0 policy decisions" : "", da === 0 ? "0 approvals" : ""].filter(Boolean);
+  // S5: what is missing is said every time. M1: what lies past the bundle's prefix is counted from the file on disk now: the change events it listed
+  // (equal to disk, checked above) and those appended after it was written.
+  const nu = (q["unsignedChangeEvents"] as unknown[]).length, more = evs.slice(seenAt).filter(isChange).length;
+  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}, ${madeBy}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${dd} policy decision(s) and ${da} approval(s) in the signed log on disk (lines 1-${strong}, bound by ${strongBy})${later}; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} change event(s) after its signed prefix listed, not counted; ${more} more since the bundle was written, not counted${notRead(fws)}` };
 }
