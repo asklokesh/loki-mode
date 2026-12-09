@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Outbound adapters and the durable outbox spool (A3). New file: no existing tests/min test owns the adapter layer
+# (loki-ts/src/integrations) or a spool that outlives a process; engine10-e2e-stub.sh only checks the writeback text.
+# Offline: one in-process stub HTTP server on 127.0.0.1 plays Jira, Linear and ServiceNow; a stub push script plays
+# engine10-push.sh. No real outside service is called. Asserts:
+#   default:  with no adapter setting, writeBack makes no request and creates no spool directory, even with a ServiceNow
+#             number in LOKI_WRITEBACK_ISSUE.
+#   jira:     without LOKI_OUTBOX, the comment then the transition, the same paths, ADF body and Basic header as before;
+#             an HTTP 500 prints the same warning text as before and nothing is spooled.
+#   linear:   a 200 whose mutation says success:false is reported "not confirmed", never taken as delivered.
+#   servicenow: a GET by number (sysparm_query=number=...), one PATCH carrying work_notes and the phase's state, a change
+#             probe by correlation_id and a POST to change_request with type and correlation_id; a later run with the same
+#             pull request adopts the record (no second POST); an unknown number is a final failure with no PATCH.
+#   spool:    a 503 leaves the entry pending with a backoff; it is not sent before next_at and is sent after it; a 400 is
+#             dead at once. Crash replay: an entry left pending under the lock of a process that is gone is delivered once
+#             by a NEW process, and a second drain sends nothing; an entry locked by a live process is left alone.
+#   runOnce:  the PR create's per-run outbox file keeps its pre-A3 shape ({key, state, result}).
+#   github:   the adapter opens a PR through the push script (url, existing=false from "created"), maps a failed status call
+#             to ok:false, and passes the pinned origin to the script.
+#   secrets:  every credential reaches the stub as a header, and none appears in any stdout, stderr or spool file.
+#
+# Planted defects used to prove this test can fail (each reverted afterwards):
+#   1. util/outbox.ts claim(): return true without checking the lock owner; the live-lock assertion must fail.
+#   2. util/outbox.ts drain(): mark done on any result (drop the r.ok check); the 503 backoff assertion must fail.
+#   3. integrations/servicenow.ts createChangeRecord: skip the correlation_id probe; the adopt assertion must fail.
+#   4. util/outbox.ts enqueue(): store payload without clean(); the secrets assertion must fail (a token in comment text).
+#   5. integrations/writeback.ts: drop `kind === kindSkip` from the Jira/Linear loop; the jira-origin assertion must fail.
+
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+need bun
+cd "$ROOT" || exit 2
+
+echo "TEST: outbound adapters and the outbox spool (stub servers only)"
+
+cat > "$T/adapters.ts" <<'TS'
+const R = process.env.ROOT + "/loki-ts/src";
+const wb = await import(R + "/integrations/writeback.ts"), sn = await import(R + "/integrations/servicenow.ts");
+const ob = await import(R + "/util/outbox.ts"), gh = await import(R + "/integrations/github.ts");
+const fs = await import("node:fs"), path = await import("node:path");
+const T = process.env.T!, out: string[] = [];
+const say = (ok: boolean, d: string) => out.push(`${ok ? "OK" : "NO"} ${d}`);
+const SECRETS = { jira: "JIRATOKEN_canary_7f1c2a", linear: "lin_api_canary_93be1d", snpass: "SNPASS_canary_4d0e8b", sntoken: "SNBEARER_canary_c51a77" };
+
+// One stub for all three systems. Each request is recorded; behaviour is set per test through `mode`.
+type Req = { method: string; path: string; query: Record<string, string>; auth: string; body: any };
+let reqs: Req[] = [], mode: Record<string, number | string> = {}, changes: Record<string, { sys_id: string; number: string }> = {};
+const SYS = "0123456789abcdef0123456789abcdef";
+const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
+  const u = new URL(r.url), text = await r.text();
+  let body: any = null; try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+  reqs.push({ method: r.method, path: u.pathname, query: Object.fromEntries(u.searchParams), auth: r.headers.get("authorization") ?? "", body });
+  const j = (s: number, o: unknown) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json" } });
+  if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number(mode.jira ?? 201) });
+  if (u.pathname === "/graphql") return j(200, { data: { [body?.query?.includes("commentCreate") ? "commentCreate" : "issueUpdate"]: { success: mode.linear !== "false" } } });
+  if (u.pathname.startsWith("/api/now/table/")) {
+    if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
+    const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
+    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2" }] : [] });
+    if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
+    if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5] } });
+    if (r.method === "POST" && table === "change_request") { const c = { sys_id: "f".repeat(32), number: "CHG0030001" }; changes[body.correlation_id] = c; return j(201, { result: c }); }
+  }
+  return new Response("no", { status: 418 });
+} });
+const B = `http://127.0.0.1:${server.port}`;
+const base = { HOME: T + "/home", PATH: process.env.PATH, LOKI_OUTBOX_DIR: T + "/spool" } as Record<string, string | undefined>;
+let stderr = "";
+const realWrite = process.stderr.write.bind(process.stderr);
+(process.stderr as any).write = (s: string) => { stderr += String(s); return true; };
+const run = async (env: Record<string, string | undefined>, i: any) => { reqs = []; stderr = ""; await wb.writeBack({ verdict: "VERIFIED", prUrl: null, receiptSha256: null, task: "", ...i }, { ...base, ...env }); return { reqs: [...reqs], err: stderr }; };
+let allOut = "";
+const keep = (s: string) => { allOut += s + "\n"; };
+
+// default: nothing configured
+{ const r = await run({ LOKI_WRITEBACK_ISSUE: "INC0010001" }, { phase: "done" }); keep(r.err);
+  say(r.reqs.length === 0 && !fs.existsSync(T + "/spool"), "default: no adapter setting, no request and no spool directory (a ServiceNow number alone enables nothing)"); }
+
+// jira legacy path
+const JIRA = { LOKI_JIRA_URL: B, LOKI_JIRA_TOKEN: SECRETS.jira, LOKI_JIRA_EMAIL: "bot@example.com", LOKI_JIRA_DONE_TRANSITION: "31" };
+{ mode = {}; const r = await run(JIRA, { phase: "done", origin: { kind: "jira", ref: "OPS-12" }, prUrl: "https://github.com/o/r/pull/5" }); keep(r.err);
+  const [c, t] = r.reqs;
+  say(r.reqs.length === 2 && c!.path === "/rest/api/3/issue/OPS-12/comment" && t!.path === "/rest/api/3/issue/OPS-12/transitions" && t!.body.transition.id === "31"
+    && c!.body.body.type === "doc" && c!.body.body.content[0].content[0].text === "Loki outcome: VERIFIED" && c!.auth === `Basic ${Buffer.from(`bot@example.com:${SECRETS.jira}`).toString("base64")}`
+    && r.err === "" && !fs.existsSync(T + "/spool"), "jira: comment then transition, ADF body, Basic header, no warning, nothing spooled");
+  mode = { jira: 500 }; const f = await run(JIRA, { phase: "done", origin: { kind: "jira", ref: "OPS-12" } }); keep(f.err);
+  say(f.err === "writeback: Jira comment failed (HTTP 500)\nwriteback: Jira transition failed (HTTP 500)\n", "jira: an HTTP 500 prints the pre-A3 warning text");
+  mode = {}; const lo = await run({ ...JIRA, LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }, { phase: "started", origin: { kind: "linear", ref: "ENG-4" } }); keep(lo.err);
+  say(lo.reqs.length === 1 && lo.reqs[0]!.path === "/graphql", "jira-origin: a Linear-origin run never reaches Jira"); }
+
+// linear confirmation
+{ mode = { linear: "false" }; const r = await run({ LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }, { phase: "done", origin: { kind: "linear", ref: "ENG-4" } }); keep(r.err);
+  say(r.reqs.length === 1 && r.reqs[0]!.auth === SECRETS.linear && r.err === "writeback: Linear comment not confirmed\n", "linear: success:false on a 200 is not confirmed"); mode = {}; }
+
+// servicenow
+const SN = { LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_USER: "loki", LOKI_SERVICENOW_PASSWORD: SECRETS.snpass, LOKI_WRITEBACK_ISSUE: "INC0010001", LOKI_SERVICENOW_DONE_STATE: "6", LOKI_SERVICENOW_CHANGE: "1",
+  LOKI_JIRA_URL: B, LOKI_JIRA_TOKEN: SECRETS.jira, LOKI_JIRA_EMAIL: "bot@example.com" };
+{ const r = await run(SN, { phase: "done", prUrl: "https://github.com/o/r/pull/5", task: "fix OPS-77" }); keep(r.err);
+  const [g, p, probe, post] = r.reqs;
+  say(r.reqs.length === 4 && g!.method === "GET" && g!.path === "/api/now/table/incident" && g!.query.sysparm_query === "number=INC0010001" && g!.query.sysparm_limit === "1"
+    && p!.method === "PATCH" && p!.path === `/api/now/table/incident/${SYS}` && p!.body.state === "6" && p!.body.work_notes.startsWith("Loki outcome: VERIFIED") && !("comments" in p!.body)
+    && probe!.path === "/api/now/table/change_request" && probe!.query.sysparm_query.startsWith("correlation_id=loki-")
+    && post!.method === "POST" && post!.path === "/api/now/table/change_request" && post!.body.type === "normal" && post!.body.correlation_id === probe!.query.sysparm_query.slice(15) && post!.body.description.endsWith("Request: INC0010001")
+    && g!.auth === `Basic ${Buffer.from(`loki:${SECRETS.snpass}`).toString("base64")}` && r.err === "", "servicenow: lookup by number, one PATCH with work_notes and state, change probe then POST; no Jira call for a ServiceNow run");
+  const again = await run(SN, { phase: "done", prUrl: "https://github.com/o/r/pull/5" });
+  say(again.reqs.filter((q) => q.method === "POST").length === 0 && again.reqs.length === 3, "servicenow: a later run with the same pull request adopts the change record (no second POST)");
+  const nf = await run({ ...SN, LOKI_WRITEBACK_ISSUE: "INC0099999", LOKI_SERVICENOW_CHANGE: "0" }, { phase: "started" }); keep(nf.err);
+  say(nf.reqs.length === 1 && nf.err.includes("INC0099999 not found"), "servicenow: an unknown number is a final failure with no PATCH");
+  const bearer = await run({ LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_TOKEN: SECRETS.sntoken, LOKI_WRITEBACK_ISSUE: "INC0010001", LOKI_SERVICENOW_NOTE_FIELD: "comments" }, { phase: "started" });
+  say(bearer.reqs[0]!.auth === `Bearer ${SECRETS.sntoken}` && "comments" in bearer.reqs[1]!.body && !("state" in bearer.reqs[1]!.body), "servicenow: bearer token, comments field, no state when none is set");
+  const a = sn.serviceNowAdapter({ LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_TOKEN: SECRETS.sntoken }); const rd = await a.read!({ system: "servicenow", key: "INC0010001" });
+  say(rd.ok && rd.value.title === "Disk full" && rd.value.state === "2", "servicenow: read returns short_description and state"); }
+
+// spool: retry, backoff, dead
+const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_URL: undefined };
+{ fs.rmSync(T + "/spool", { recursive: true, force: true });
+  mode = { sn: 503 }; const r = await run(SPOOL, { phase: "done" }); keep(r.err);
+  const e = ob.listSpool(T + "/spool")[0]!;
+  say(e?.state === "pending" && e.attempts === 1 && e.next_at > Date.now() && r.err.includes("1 delivery(s) queued for retry"), "spool: a 503 stays pending with a backoff");
+  mode = {}; reqs = [];
+  const early = await ob.drain(T + "/spool", wb.ticketDeliverer({ ...base, ...SPOOL }));
+  const late = await ob.drain(T + "/spool", wb.ticketDeliverer({ ...base, ...SPOOL }), { now: () => Date.now() + 120_000 });
+  say(early.done === 0 && late.done === 1 && ob.listSpool(T + "/spool")[0]!.state === "done" && reqs.filter((q) => q.method === "PATCH").length === 1, "spool: not sent before next_at, sent once after it");
+  fs.rmSync(T + "/spool", { recursive: true, force: true }); mode = { sn: 400 };
+  await run(SPOOL, { phase: "done" }); mode = {};
+  say(ob.listSpool(T + "/spool")[0]?.state === "dead", "spool: a 400 is dead at once"); }
+
+// crash replay in a new process
+{ fs.rmSync(T + "/spool", { recursive: true, force: true });
+  const dir = T + "/spool", key = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "crash");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", key, payload: { ref: "INC0010001", text: "replayed note", status: "", internal: "1" } });
+  const dead = Bun.spawnSync(["bun", "-e", "console.log(process.pid)"]).stdout.toString().trim();
+  fs.writeFileSync(path.join(dir, `${key}.lock`), dead); // the crashed drainer's lock
+  const key2 = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "live");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", key: key2, payload: { ref: "INC0010001", text: "locked note", status: "", internal: "1" } });
+  fs.writeFileSync(path.join(dir, `${key2}.lock`), String(process.pid)); // held by a live process (this one)
+  reqs = [];
+  const child = (n: string) => Bun.spawn(["bun", "-e", `const ob = await import(${JSON.stringify(R + "/util/outbox.ts")}), wb = await import(${JSON.stringify(R + "/integrations/writeback.ts")}); console.log(JSON.stringify(await ob.drain(${JSON.stringify(dir)}, wb.ticketDeliverer(process.env))))`],
+    { env: Object.fromEntries(Object.entries({ ...base, ...SPOOL }).filter(([, v]) => v !== undefined)) as any, stdout: "pipe", stderr: "pipe" });
+  const c1 = child("1"); await c1.exited; const o1 = await new Response(c1.stdout).text(); keep(o1 + await new Response(c1.stderr).text());
+  const c2 = child("2"); await c2.exited; const o2 = await new Response(c2.stdout).text(); keep(o2 + await new Response(c2.stderr).text());
+  const posted = reqs.filter((q) => q.method === "PATCH").map((q) => q.body.work_notes);
+  say(JSON.parse(o1).done === 1 && JSON.parse(o2).done === 0 && posted.length === 1 && posted[0] === "replayed note", "crash replay: a new process delivers the orphaned entry once; a second drain sends nothing");
+  say(JSON.parse(o1).busy === 1 && !posted.includes("locked note") && ob.listSpool(dir).find((e) => e.key === key2)?.state === "pending", "crash replay: an entry locked by a live process is left alone"); }
+
+// runOnce shape
+{ const d = T + "/runonce", k = ob.idempotencyKey("pr", "run1", "loki/run1");
+  const v = ob.runOnce({ dir: d, key: k, keep: (x: any) => x.ok, post: () => ({ ok: true, url: "u" }) });
+  const f = JSON.parse(fs.readFileSync(path.join(d, `outbox-${k}.json`), "utf8"));
+  say(v.url === "u" && JSON.stringify(Object.keys(f)) === '["key","state","result"]' && f.state === "done", "runOnce: the per-run PR outbox file keeps its shape"); }
+
+// github adapter through a stub push script
+{ const sh = T + "/push.sh"; fs.writeFileSync(sh, '#!/usr/bin/env bash\necho "$1 $_LOKI_PINNED_ORIGIN" >> "$(dirname "$0")/push.log"\ncase "$1" in push-pr) echo created; echo https://github.com/o/r/pull/5 ;; status) exit 1 ;; esac\n', { mode: 0o755 });
+  const a = gh.githubAdapter({ scriptPath: sh });
+  const pr = a.openOrUpdatePr({ repoDir: T, branch: "loki/x", title: "t", bodyFile: T + "/b.md", draft: true, pinnedOrigin: "https://github.com/o/r.git" });
+  const st = a.setStatus({ repoDir: T, sha: "a".repeat(40), state: "success", description: "d", pinnedOrigin: "https://github.com/o/r.git" });
+  const log = fs.readFileSync(T + "/push.log", "utf8");
+  say(pr.ok && pr.value.url === "https://github.com/o/r/pull/5" && pr.value.existing === false && !st.ok && log.includes("push-pr https://github.com/o/r.git"), "github: PR through the push script, failed status is ok:false, pinned origin passed"); }
+
+// secrets
+{ const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
+  fs.rmSync(T + "/spool2", { recursive: true, force: true });
+  await run({ ...SPOOL, LOKI_OUTBOX_DIR: T + "/spool2" }, { phase: "blocked", reason: `token ${"ghp_" + "A".repeat(36)} leaked` }); // a secret in the text is redacted before it is spooled
+  const spool2 = ob.listSpool(T + "/spool2").map((e) => JSON.stringify(e)).join("\n");
+  const leaked = Object.values(SECRETS).filter((s) => (allOut + out.join("\n") + spoolText + spool2).includes(s));
+  say(leaked.length === 0 && !spool2.includes("ghp_" + "A".repeat(36)) && spool2.includes("REDACTED"), `secrets: no credential in any output or spool file${leaked.length ? ` (found ${leaked.join(",")})` : ""}`); }
+
+server.stop(true);
+(process.stderr as any).write = realWrite;
+console.log(out.join("\n"));
+TS
+
+out="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun "$T/adapters.ts" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] || bad "adapter script exited $rc: $(tail -5 <<< "$out" | tr '\n' ' ')"
+n=0
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
+done <<< "$out"
+[ "$n" -eq 18 ] || bad "expected 18 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+# The secret check above covers the script's own capture; the bash-visible output is checked too.
+case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
+
+finish
