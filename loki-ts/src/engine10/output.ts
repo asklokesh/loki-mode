@@ -1,6 +1,6 @@
 // E-13: live stage lines, the 60s heartbeat line, and the 5-line final summary (ENGINE.md section 11). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
 import { type EventEnvelope, type Verdict, STAGE_BUDGETS } from "./types.ts";
-import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens } from "../util/term_width.ts";
+import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { registryLoader } from "./registry.ts";
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
@@ -106,6 +106,8 @@ export interface SummaryInput {
   notProven: string[];
   /** Flaky tests (section 9); rendered as a separate "; flaky ..." clause. */
   flaky: string[];
+  /** The kinds seal recorded as holding the label (receipt.sealed held_by, heldByKindsOf): those NOT PROVEN items print first, one per line. */
+  heldByKinds?: string[];
   cost: {
     usd: number | null; // null is unmeasured, never 0 (section 10)
     provider: string;
@@ -126,6 +128,21 @@ export interface SummaryInput {
 /** The one wording for a cost known for some sessions only (E-69): shared by the receipt and the split rows, so a partial figure never reads NOT RECORDED. */
 export const partialCostText = (usd: number, measured: number, total: number, digits = 4): string => `partial: $${usd.toFixed(digits)} for ${measured} of ${total} sessions`;
 export function labelCol(text: string): string { return `${text}:`.padEnd(LABEL_WIDTH); }
+/** The kinds a sealed run's label is held by (receipt.sealed held_by), for notProvenForDisplay; [] when none was recorded. */
+export const heldByKindsOf = (events: readonly EventEnvelope[]): string[] => { const h = events.findLast((e) => e.type === "receipt.sealed")?.data.held_by; return Array.isArray(h) ? h.map((x) => String((x as { kind?: unknown } | null)?.kind ?? "")).filter(Boolean) : []; };
+/** NOT PROVEN for a person (the terminal summary, the issue comment): reviewer flags first, then split into the items that hold the label (hold_labels.ts
+ *  plainHold, the dashboard's own reading) and the rest, each in its recorded order. Lines are cleaned and a list of code names keeps 5 (shortenNameList).
+ *  Display only: receipt.json keeps every line in full and nothing here reads or moves a label. */
+export function notProvenForDisplay(notProven: readonly string[], verdict: string | null, heldByKinds: readonly string[] = []): { holding: string[]; rest: string[] } {
+  const holding: string[] = [], rest: string[] = [];
+  for (const n of collapseNotProven(flagsFirst(notProven)).map((l) => shortenNameList(l.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/ {2,}/g, " ").trim()))) (plainHold(n, { verdict, heldByKinds }).holds === "yes" ? holding : rest).push(n);
+  return { holding, rest };
+}
+/** The stderr line of a FAILED run with no pull request. When the summary prints NOT PROVEN (listShown) the list is said once, there; under --json or
+ *  --quiet this line is the only place, so it carries the reason. */
+export const failedNoPrLine = (runId: string, reason: string, listShown: boolean): string => `engine10: run ${runId} ended FAILED with no PR${listShown ? " (NOT PROVEN below says why)" : `: ${reason}`}`;
+const HOLD_LINES = 5; // the D48 default output stays short: at most this many holding items get a line of their own
+const ALSO_ITEMS = 5; // the "also:" line under them names at most this many, then a count
 function cacheText(c: SummaryInput["cost"]): string {
   if (c.cacheReadTokens === undefined && c.cacheSavedUsd === undefined) return "";
   return c.cacheReadTokens == null || c.cacheSavedUsd == null ? "; cache not measured" : `; cache read ${formatTokens(c.cacheReadTokens)} tokens, saved $${c.cacheSavedUsd.toFixed(2)}`;
@@ -138,8 +155,15 @@ export function formatSummary(input: SummaryInput): string {
   const verdictLine = `${labelCol("Outcome")}${input.outcome ?? input.verdict}${reviewerFlagsSuffix(input.notProven)}${couldNotRunSuffix(input.notProven)}`; // RW-03: the reviewer's open findings are counted beside the label; the label rule is unchanged
   const r = input.receipt;
   const receiptLine = r ? [`${labelCol("Receipt")}${r.tampered ? "TAMPERED (event log modified; receipt not trustworthy)" : r.sha ? `sha256:${r.sha}${r.signed === false ? " (UNSIGNED)" : r.signed === null ? " (UNCHECKED)" : ""}` : "none (UNCHECKED)"}`] : [];
-  const npText = collapseNotProven(flagsFirst(input.notProven)).map((n) => n.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/ {2,}/g, " ").trim()).join(", ") || (input.receipt && !input.receipt.sha ? "everything (no receipt sealed)" : "");
-  const npBody = [npText, input.flaky.length > 8 ? `flaky ${input.flaky.length} tests (listed in receipt.json)` : input.flaky.length ? `flaky ${input.flaky.join(", ")}` : ""].filter(Boolean).join("; "); // FC-OUTCOME-FLOOD; an empty list prints no line
+  const np = notProvenForDisplay(input.notProven, input.verdict, input.heldByKinds), flaky = input.flaky.length > 8 ? `flaky ${input.flaky.length} tests (listed in receipt.json)` : input.flaky.length ? `flaky ${input.flaky.join(", ")}` : "";
+  const restText = np.rest.join(", ") || (np.holding.length === 0 && input.receipt && !input.receipt.sha ? "everything (no receipt sealed)" : "");
+  const restBody = [restText, flaky].filter(Boolean).join("; "); // FC-OUTCOME-FLOOD; an empty list prints no line
+  // Printed once: with no item holding the label (a VERIFIED run) the one comma-joined line it always was; otherwise each holding item on its own line
+  // (at most HOLD_LINES, then a count), and everything else on one "also:" line under them.
+  const pad = " ".repeat(LABEL_WIDTH), held = np.holding.length > HOLD_LINES ? [...np.holding.slice(0, HOLD_LINES), `and ${np.holding.length - HOLD_LINES} more that hold the label (listed in receipt.json)`] : np.holding;
+  const alsoText = np.rest.length > ALSO_ITEMS ? `${np.rest.slice(0, ALSO_ITEMS).join(", ")} and ${np.rest.length - ALSO_ITEMS} more; see the receipt or the dashboard` : np.rest.join(", "), alsoBody = [alsoText, flaky].filter(Boolean).join("; ");
+  const npLines = held.length > 0 ? [...held.map((l, i) => `${i === 0 ? labelCol("NOT PROVEN") : pad}${l}`), ...(alsoBody ? [`${pad}also: ${alsoBody}`] : [])]
+    : restBody ? [`${labelCol("NOT PROVEN")}${restBody}`] : [];
   const costLine =
     input.cost.usd != null
       ? `${labelCol("Cost")}$${input.cost.usd.toFixed(2)} (${input.cost.provider}, ${input.cost.tokens != null ? `${formatTokens(input.cost.tokens)} tokens` : "tokens not measured"}${cacheText(input.cost)}${input.cost.note ? `; ${input.cost.note}` : ""}${input.cost.capUsd ? `; ${Math.round((input.cost.usd / input.cost.capUsd) * 100)}% of cap $${input.cost.capUsd.toFixed(2)}` : ""})`
@@ -148,7 +172,7 @@ export function formatSummary(input: SummaryInput): string {
         : `${labelCol("Cost")}not measured${input.cost.note ? ` (${input.cost.note})` : ""}`;
   const stagesStr = input.stages.map((s) => `${s.label} ${formatDuration(s.seconds)}`).join(", ") + ((slow) => (slow ? `; slowest: ${slow.label} ${Math.min(100, Math.round((slow.seconds / input.wallS) * 100))}%` : ""))(input.wallS > 0 ? input.stages.filter((s) => s.seconds > 0).reduce<{ label: string; seconds: number } | null>((a, s) => (a && a.seconds >= s.seconds ? a : s), null) : null); // TEN-SPEED-03: slowest stage share of wall; needs real durations and wall
   const timeLine = `${labelCol("Time")}${formatDuration(input.wallS)} (${stagesStr})${input.firstSealed === true ? " - first sealed PR in this repo" : ""}`;
-  return [verdictLine, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...receiptLine, ...(npBody ? [`${labelCol("NOT PROVEN")}${npBody}`] : []), costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
+  return [verdictLine, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...receiptLine, ...npLines, costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
 }
 /** Section 3: eta.ts is optional; when absent, ETAs are omitted. */
 export type EtaEstimator = (targetS: number | null, elapsedS: number) => number | null;

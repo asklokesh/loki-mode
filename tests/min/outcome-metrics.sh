@@ -590,4 +590,19 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "improve causes driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# The dashboard's run cost equals the terminal's Cost line. The terminal and run.completed sum the stage cost events plus this run's child sessions
+# (util/child_ledger.ts runCost with the repo's .loki: the reviewer and other tool-less calls); the server cannot read that ledger, so projectRun
+# takes a finished run's total from run.completed and keeps the events for a live or a tampered run. FireLater#101 on 11.208.0 read 5.01 on the
+# dashboard and 6.08 in the terminal. Planted defect (fails the leg, run 2026-12-08): projectRun ignores run.completed cost_usd again.
+cat > "$T/cp-child.ts" <<'TS'
+const { projectRun } = await import(process.argv[2]! + "/packages/control-plane/src/server/runs.ts");
+const ev = (seq: number, type: string, stage: string | null, data: Record<string, unknown>) => ({ v: 1, seq, ts: `2026-12-01T10:00:${String(seq).padStart(2, "0")}.000Z`, run: "cp-child", type, stage, data });
+const head = [ev(0, "run.started", null, { provider: "claude", model: "sonnet" }), ev(1, "cost", "implement", { session_id: "a", usd: 1.25 }), ev(2, "cost", "prove", { session_id: "b", usd: 2 })];
+const done = ev(3, "run.completed", null, { verdict: "FAILED", not_proven: [], cost_usd: 4.5, wall_s: 10 });
+const live = projectRun(head, "s", "cp-child"), fin = projectRun([...head, done], "s", "cp-child"), tam = projectRun([...head, ev(3, "tamper.detected", null, {}), { ...done, seq: 4 }], "s", "cp-child");
+console.log(JSON.stringify([[live.costUsd, live.partialUsd], [fin.costUsd, fin.partialUsd, fin.measuredSessions], [tam.costUsd]]));
+TS
+CPC="$(bun "$T/cp-child.ts" "$ROOT" 2>&1)"
+[ "$CPC" = '[[3.25,3.25],[4.5,4.5,2],[3.25]]' ] && ok "dashboard cost: a finished run reads the run.completed total (child sessions included), a live or tampered run reads its cost events" || bad "dashboard cost with child sessions: $CPC"
+
 finish

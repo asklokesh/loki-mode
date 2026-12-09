@@ -201,6 +201,43 @@ header=true'
 [ "$RW3B" = "$RW3B_WANT" ] && ok "rw-03 unit: reviewer findings are counted beside the label and read first; no finding leaves the summary as it was; verified mode has its switch, bounds and receipt block" || bad "rw-03 step 2 unit gave: $RW3B"
 # ---- end RW-03 step 2 unit ----
 
+# ---- NOT PROVEN ONCE (FireLater#101 on 11.208.0) ----
+# Unit, from source. The terminal printed the whole not-proven list twice (on the "ended FAILED with no PR" line and after NOT PROVEN:) and a
+# changed-symbol line with 99 names on one line. Now the items that hold the label print first, one per line (at most 5, then a count), the rest
+# on one "also:" line (at most 5, then a count); a list of code names keeps 5 and says how many more; the FAILED line points at the summary unless it is the only place
+# (--json, --quiet); a run where nothing holds prints the one line it always did. Display only: the caller's array is not changed.
+# Planted defects (each fails this unit, run 2026-12-08): shortenNameList returns its input (names=); notProvenForDisplay puts every line in rest
+# (failed=, many=); ALSO_ITEMS 50 (also=); failedNoPrLine always appends the reason (stderr=).
+NP1="$(cd "$ROOT/loki-ts" && bun -e '
+const o = await import("./src/engine10/output.ts"), t = await import("./src/util/term_width.ts");
+const syms = Array.from({ length: 12 }, (_, i) => `sym${i + 1}`);
+const np = ["full suite", "one reviewer", `no passing check references a changed symbol and no Wall file ran: ${syms.join(", ")}`, "weakened test: a.test.ts", "quick re-verify only: the complete verify did not run after the last fix round"];
+const kept = JSON.stringify(np);
+const base = { pr: null, flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [{ label: "implement", seconds: 10 }] };
+const failed = o.formatSummary({ ...base, verdict: "FAILED", notProven: np }).split("\n").filter((l) => /^(NOT PROVEN:| {12})/.test(l));
+const many = o.formatSummary({ ...base, verdict: "FAILED", notProven: Array.from({ length: 7 }, (_, i) => `weakened test: t${i}.test.ts`) }).split("\n").filter((l) => /^(NOT PROVEN:| {12})/.test(l));
+const alsoLine = o.formatSummary({ ...base, verdict: "FAILED", notProven: ["weakened test: a.test.ts", ...Array.from({ length: 7 }, (_, i) => `note ${i + 1}`)] }).split("\n").find((l) => l.includes("also: "));
+const ok = o.formatSummary({ ...base, verdict: "VERIFIED", notProven: ["full suite", "one reviewer"] }).split("\n").filter((l) => l.startsWith("NOT PROVEN"));
+console.log([
+  "failed=" + failed.join("|"),
+  "many=" + many.length + ":" + many.at(-1).trim(),
+  "verified=" + ok.join("|"),
+  "also=" + alsoLine.trim(),
+  "names=" + t.shortenNameList("no passing check references a changed symbol and no Wall file ran (disclosed, does not cap): a, b, c, d, e, f") + "|" + t.shortenNameList("no agent-independent passing test calls these added public functions: a, b") + "|" + t.shortenNameList("other: a, b, c, d, e, f"),
+  "stderr=" + o.failedNoPrLine("e10-x", "weakened test: a.test.ts", true) + "|" + o.failedNoPrLine("e10-x", "weakened test: a.test.ts", false),
+  "kept=" + (JSON.stringify(np) === kept),
+].join("\n"));
+' 2>&1)"
+NP1_WANT='failed=NOT PROVEN: no passing check references a changed symbol and no Wall file ran: sym1, sym2, sym3, sym4, sym5 and 7 more|            weakened test: a.test.ts|            quick re-verify only: the complete verify did not run after the last fix round|            also: full suite, one reviewer
+many=6:and 2 more that hold the label (listed in receipt.json)
+verified=NOT PROVEN: full suite, one reviewer
+also=also: note 1, note 2, note 3, note 4, note 5 and 2 more; see the receipt or the dashboard
+names=no passing check references a changed symbol and no Wall file ran (disclosed, does not cap): a, b, c, d, e and 1 more|no agent-independent passing test calls these added public functions: a, b|other: a, b, c, d, e, f
+stderr=engine10: run e10-x ended FAILED with no PR (NOT PROVEN below says why)|engine10: run e10-x ended FAILED with no PR: weakened test: a.test.ts
+kept=true'
+[ "$NP1" = "$NP1_WANT" ] && ok "not proven once: holding items first, one per line, at most 5; the rest on one also line; code-name lists keep 5; the FAILED line points at the summary; nothing holds reads as before" || bad "not proven once unit gave: $NP1"
+# ---- end NOT PROVEN ONCE ----
+
 # Unit: ENCLOSING-DECL. An edit inside an indented method whose @@ context is a template-literal line (git's default funcname for .js) names the
 # enclosing method from the head file; a context that names something keeps that name only; column-0 code names nothing (commander.js run).
 U="$(cd "$ROOT/loki-ts" && bun -e '
