@@ -123,6 +123,9 @@ await leg("threat: a token of one organisation cannot read or write another orga
   eq(list.json.total, 1, "total");
   eq(((await call(t, "GET", "/v1/runs", { tok: tk.bob.token })).json.runs as { run_id: string }[]).map((r) => r.run_id), ["rb1"], "beta sees only its run");
   eq(((await call(t, "GET", "/v1/runs?repo=beta/web", { tok: tk.alice.token })).json.runs as unknown[]).length, 0, "a repo filter cannot widen the list");
+  ten.createOrg(t.db, { id: "gamma" }); ten.addProjectRepos(t.db, { orgId: "gamma", repos: [] }); ten.createUser(t.db, { id: "gus" }); ten.setMembership(t.db, { orgId: "gamma", userId: "gus", role: "viewer" });
+  const gus = ten.createToken(t.db, { orgId: "gamma", name: "gus", userId: "gus" });
+  eq([(await call(t, "GET", "/v1/runs", { tok: gus.token })).json.total], [0], "an organisation with no repositories sees no runs");
   for (const p of ["/v1/runs/srcB/rb1", "/v1/runs/srcB:rb1", "/v1/runs/srcB/rb1/events", "/v1/runs/srcB/rb1/stream", "/v1/runs/srcN/rn1"]) {
     const r = await call(t, "GET", p, { tok: tk.alice.token });
     eq([r.status, r.json?.code], [404, "run_not_found"], `GET ${p}`);
@@ -258,7 +261,7 @@ await leg("workspace: switch off reads only workspace.json; on, the store's orga
   eq(((await call(off, "GET", "/v1/workspace", { tok: OWNER })).json.orgs as { id: string }[]).map((o) => o.id), ["filed"], "off: file");
   const onEmpty = mk({ token: OWNER, tenancy: true });
   eq(((await call(onEmpty, "GET", "/v1/workspace", { tok: OWNER })).json.orgs as { id: string }[]).map((o) => o.id), ["filed"], "on, empty store: file");
-  eq(((await call(t, "GET", "/v1/workspace", { tok: OWNER })).json.orgs as { id: string }[]).map((o) => o.id), ["acme", "beta"], "on, store has orgs: store");
+  eq(((await call(t, "GET", "/v1/workspace", { tok: OWNER })).json.orgs as { id: string }[]).map((o) => o.id), ["acme", "beta", "gamma"], "on, store has orgs: store");
   const put = await call(t, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs: [{ id: "acme", name: "Acme Inc", projects: [{ id: "core", name: "Core", repos: ["acme/api", "acme/web"] }] }] } });
   eq(put.status, 200, `save: ${put.text.slice(0, 200)}`);
   eq(JSON.parse(readFileSync(join(T, "workspace.json"), "utf8")).orgs[0].name, "Acme Inc", "file written as before");
