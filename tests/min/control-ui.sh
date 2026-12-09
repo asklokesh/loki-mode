@@ -20,6 +20,9 @@
 #   first, Details are closed" leg fails.
 #   Tenancy (lane A4, fixtures/control-tenancy.ts and the loki enterprise legs below; each committed first, then reverted by file): P1 to P24,
 #   listed in fixtures/control-tenancy.ts.
+#   F2 #760 (display label; each turned its leg red on the final F2 commit): model.ts labelOf returns the verdict (chip leg); tone gives
+#   "bad" for READY FOR REVIEW (chip leg); runs.ts displayFor ignores pre_red_checks in hold_labels.ts displayFactsOf (the FireLater#101 leg
+#   reads PARTIAL, 2 checks fail).
 #   Work queue (lane B1, fixtures/control-queue.ts and the two-process proof below; plants listed in fixtures/control-queue.ts).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

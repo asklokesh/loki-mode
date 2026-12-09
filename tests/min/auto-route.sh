@@ -78,6 +78,11 @@
 #  39. providers.ts buildSdkLoopOptions: settingSources back to ["project"] under engine10 (#665 leg: first field). 40. projectGuidance: read a symlink (fifth field true).
 #      41. sdkQueryProvider: drop the projectGuidance prefix (eighth field false). 42. doctor.ts defaultRoundTrip: drop the home-folder cwd (tenth field false).
 #  43. route.sh loki_route_dispatch: drop the `_route_role_preview || return 8` call (issue dry-run legs: rc 0, "nothing was started").
+#  44. route.sh (#759): put the task back in front of the flags with no `--` (DASH router legs: -h, --dangerously-skip-permissions, -x, PRD -h).
+#  45. route.sh (#759): drop the --brief type override (DASH brief-words legs: issue, issue, prd, PRD file not found).
+#  46. supervisor.ts (#759): drop the `if (eoo)` guard (DASH engine leg: `-- --json` reads as the flag, "no goal given").
+#  47. start.ts engineArgv (#759): drop the `--` separator (DASH twin leg). 48. start.ts: drop the brief marker (DASH twin leg: brief=undefined).
+#  49. route.sh (#759): decide the bare verb on the --brief type instead of the classified one (DASH brief words: the flag-first --brief acme/x#5 is no longer run).
 #   Equivalent, not killable here: childEnv sending a role pin through routerSessionPin (it differs only with the router on and the advisor
 #   unavailable, which the stub does not produce); the run() cap guard (childEnv pins opts.roleModel either way).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -876,5 +881,37 @@ case "$TS_OLD" in "call:ss=none:instr=0 call:ss=none:instr=0 call:ss=none:instr=
 grep -q '(process.env\["LOKI_E10_STAGE"\] || process.env\["LOKI_PROJECT_SETTINGS"\] !== "1") && !resumeId ? projectGuidance(call.cwd) + call.prompt' "$ROOT/loki-ts/src/runner/providers.ts" \
     && ok "#668 SDK route: the instruction files lead a fresh session's first prompt whenever the project source is dropped (not a resumed one)" || bad "#668 SDK route: the projectGuidance condition is not widened"
 # RM7 end
+
+
+# DASH (#759): a task that is one flag-shaped token, or a --brief value, is task text: the router puts it after `--` (a typed
+# positional keeps its place), the engine reads everything after `--` as words, and a --brief value is never an issue, PRD or tracker key.
+DR="$T/dash-repo"; mkdir -p "$DR" && git -C "$DR" init -q && printf '%s\n' '-h' > "$DR/prd-h.md" && printf '# readme\n' > "$DR/README.md"
+DS="$(cd "$DR" && env -u LOKI_ENGINE -u LOKI_PROVIDER -u LOKI_PRD_FILE /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; shift
+for row in "start --brief=-h" "start --brief=--dangerously-skip-permissions" "start --brief -x" "start prd-h.md" "start add-x --no-pr" "start --no-pr" "quick --brief=-h --deep"; do
+  set -- $row; loki_route_dispatch "$@" 2>/dev/null; printf "%s:%s:%s;" "$R_INPUT_TYPE" "$(printf "%s," ${R_E10_ARGS[@]+"${R_E10_ARGS[@]}"})" "$R_ERR"
+done' _ "$ROOT" 2>&1)"
+[ "$DS" = "brief:--,-h,:;brief:--,--dangerously-skip-permissions,:;brief:--,-x,:;prd:--,-h,:;brief:add-x,--no-pr,:;none:--no-pr,--,:;brief:--no-pr,--deep,--,-h,:;" ] \
+    && ok "DASH router: --brief=-h, --brief=--dangerously-skip-permissions, --brief -x (words, not refused) and a PRD holding only -h go after --; a typed positional and the no-task shape are unchanged" || bad "DASH router gave: $DS"
+DB="$(cd "$DR" && env -u LOKI_ENGINE -u LOKI_PROVIDER -u LOKI_PRD_FILE /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; shift
+for b in "In src/app.ts rename foo to bar, as discussed in #12" "update docs/README and close acme/x#5" README.md plan.md "$(printf "line one\nline two")"; do
+  loki_route_dispatch start --brief "$b" 2>/dev/null; printf "%s:%s:%s;" "$R_INPUT_TYPE" "${R_E10_ARGS[*]}" "$R_ERR"
+done; loki_route_dispatch --brief acme/x#5 2>/dev/null; printf "bare=%s:%s:%s" "$R_DECIDED" "$R_INPUT_TYPE" "${R_E10_ARGS[*]}"' _ "$ROOT" 2>&1)"
+[ "$DB" = "task:-- In src/app.ts rename foo to bar, as discussed in #12:;task:-- update docs/README and close acme/x#5:;brief:-- README.md:;brief:-- plan.md:;task:-- line one
+line two:;bare=1:brief:-- acme/x#5" ] \
+    && ok "DASH brief words: a --brief value is never an issue ref, a PRD path (present or missing) or split, a multi-line brief stays one task; the flag-first bare form still runs it" || bad "DASH brief words gave: $DB"
+DE="$T/dash-norepo"; mkdir -p "$DE" && printf 'x\n' > "$DE/keep.txt"
+de_run() { (cd "$DE" && env -u LOKI_PROVIDER "${TO[@]}" bun "$ROOT/loki-ts/dist/loki.js" engine10 "$@" 2>&1; printf 'rc=%s' "$?") | tr '\n' ' '; }
+DE1="$(de_run -- -h)"; DE2="$(de_run --no-pr -- --json)"; DE3="$(de_run -- --dangerously-skip-permissions)"; DE4="$(de_run -h)"
+case "$DE1|$DE2|$DE3" in
+    *"not a git repository"*"rc=2|"*"not a git repository"*"rc=2|"*"not a git repository"*"rc=2") case "$DE4" in *"Usage:"*"rc=0") true ;; *) false ;; esac && ok "DASH engine: after -- the tokens -h, --json and --dangerously-skip-permissions are the task (the run goes on to the repository check); a leading -h is still the help" || bad "DASH engine: a leading -h no longer prints the help ($DE4)" ;;
+    *) bad "DASH engine gave: $DE1 | $DE2 | $DE3" ;;
+esac
+DT="$(cd "$ROOT/loki-ts" && bun -e '
+import { parseStartArgs, engineArgv } from "./src/commands/start.ts";
+const p = (a) => parseStartArgs(a, () => {}, () => {}, () => {});
+const b = p(["--brief", "README.md", "--dry-run"]), q = p(["README.md", "--dry-run"]), h = p(["--brief=-h", "--no-pr", "--attempts", "2"]), w = p(["fix x", "--attempts", "2"]);
+console.log([b.brief, q.brief, engineArgv(b, b.prdPath, false).slice(2).join(","), engineArgv(h, h.prdPath, true).slice(2).join(","), engineArgv(w, w.prdPath, false).slice(2).join(","), engineArgv(q, "Add x.", false).slice(2).join(",")].join("|"));' 2>&1)"
+[ "$DT" = "true||--,README.md|--no-pr,--,-h|fix x|--,Add x." ] \
+    && ok "DASH twin start.ts: a --brief value is marked as words (never read as a file) and goes after --, as does a PRD's content; a typed positional keeps its place" || bad "DASH twin start.ts gave: $DT"
 
 finish

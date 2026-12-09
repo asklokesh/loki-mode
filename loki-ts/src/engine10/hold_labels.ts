@@ -1,8 +1,9 @@
 // #746: one plain sentence per hold kind, for the dashboard and `loki status`. New file: no existing module owns user-facing wording for hold
 // kinds (closure.ts owns their classification and is a calibration-list label file; a display table there would force a calibration run for a
 // change that cannot move a label). Display only: nothing here reads or changes a verdict. The raw receipt line is always kept beside it.
+import { readFileSync } from "node:fs";
 import { openItems } from "./closure.ts";
-import { firstSentence } from "../util/term_width.ts";
+import { collapseNotProven, firstSentence } from "../util/term_width.ts";
 
 /** Each row: the kind names that mean it (the closure.ts RULES name, its seal.ts held_by name, a deep check item), and the plain sentence. */
 export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[] = [
@@ -88,4 +89,133 @@ export function plainHold(raw: string, r: { verdict: string | null; heldByKinds:
   const held = !!row && row.kinds.some((k) => r.heldByKinds.includes(k));
   const holds: PlainHold["holds"] = given || !item ? "no" : kind !== "other" || held ? "yes" : "unknown"; // a line openItems keeps is a hold; one no rule names is "unknown", never called a hold or information
   return { kind, plain, holds, raw: line };
+}
+
+// #760 F2: the display label a person reads (terminal, pull request, dashboard), derived from the signed receipt and the run's own records and never
+// stored in them. VERIFIED, FAILED and every other verdict show as they are; a receipt verdict of PARTIAL shows READY FOR REVIEW only when every
+// acceptance line is met, Loki's own proof passed or did not run, no check fails on the change, the branch is not known to conflict with its target,
+// and every item that holds the label is a check that did not run or a call for the person (at most five). Nothing that gates reads this.
+export type HoldClass = "work" | "proof" | "decision" | "disclosure";
+/** The class of each hold kind (closure.ts RULES names, openItems kinds, seal.ts held_by kinds, the deep items). A kind not listed is "work" (cautious). */
+export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
+  "Loki could not finish checking": "proof", "verify stopped at its time limit": "proof", "verify stopped at the run cap": "proof", "suite or check timed out": "proof",
+  "suite aborted": "proof", "quick re-verify only": "proof", "reverse-dependent tests dropped": "proof", "base not measured": "proof", "holdout not executed": "proof",
+  "acceptance check did not answer": "proof", "fails the same way on base (environment)": "proof", "no runner or no test command": "proof", "runner config": "proof",
+  "harness-owned failure": "proof", "system interpreter": "proof", "Wall test not executed or discarded": "proof", "review did not run": "proof", "check not run": "proof",
+  "app boot": "proof",
+  "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
+  "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
+  "conflict claimed, not measured": "disclosure", "disclosure": "disclosure",
+};
+export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
+export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
+/** One item that holds the label, for a person: what it is, the file or check it names (null when it names none), and the one thing to do. */
+export interface DisplayItem { kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string }
+export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[] }
+/** What the receipt and the run already hold. heldBy is receipt.json held_by (null when the receipt could not be read or predates it: then notProven
+ *  is classified line by line). baselineLine is verify's baseline_line, which seal lists whole and never holds. prScopeOk false: the pull request
+ *  stage found the branch would merge something the run did not measure (a hold the receipt cannot name). branchMerges: lane F1's fact, null unknown. */
+export interface DisplayFacts {
+  verdict: string | null; outcome?: string | null; receiptRead?: boolean;
+  notProven: readonly string[]; heldBy?: readonly { kind?: unknown; detail?: unknown }[] | null; baselineLine?: string | null;
+  acceptance?: readonly { status?: unknown }[] | null; proofExit?: number | null; failingChecks?: readonly string[];
+  prExists?: boolean; branchMerges?: boolean | null; target?: string | null; prScopeOk?: boolean; prScopeReason?: string | null;
+}
+const DO_DECIDE: Readonly<Record<string, [string, string]>> = {
+  "weakened or changed tests": ["an existing test was changed", "Check the edit in the pull request; if it is right, this is ready"],
+  "config in commit": ["test, build or lint settings were changed", "Check the settings change in the pull request; if it is right, this is ready"],
+  "open choice the issue does not decide": ["the issue left a choice open and Loki picked one", "Confirm the choice in the pull request; if it is the one you want, this is ready"],
+};
+const lower1 = (t: string): string => t.replace(/\.$/, "").replace(/^(?!Loki\b)[A-Z](?![A-Z])/, (c) => c.toLowerCase());
+/** Kinds whose held_by detail is the file or check name itself. */
+const NAME_DETAIL = new Set(["check fails", "check not run", "weakened test", "Wall test fails at its committed path", "changed symbol not referenced", "public function not exercised", "spec site uncovered"]);
+function itemOf(kind0: string, detail: string): DisplayItem {
+  if (detail.startsWith(NO_MERGE_NOTE)) return { kind: "branch does not merge", class: "work", what: detail.slice(0, detail.indexOf(":") > 0 ? detail.indexOf(":") : undefined).trim(), file: detail.includes(": ") ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: detail };
+  const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
+  const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
+  const file = ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
+  const d = DO_DECIDE[kind], row = BY_KIND.get(kind);
+  const what = d ? d[0] : row ? lower1(row.plain) : lower1(firstSentence(detail, 160));
+  const todo = d ? d[1] : cls === "proof" ? "Run this check yourself before you merge" : cls === "decision" ? "Check it in the pull request" : "Run loki start on this task again to finish it";
+  return { kind, class: cls, what, file, todo, raw: detail };
+}
+const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
+/** The display label and its one-clause reason. Pure: the same facts always give the same label. */
+export function displayLabel(f: DisplayFacts): DisplayLabel {
+  const base = String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
+  const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
+  const items: DisplayItem[] = [], seen = new Set<string>();
+  const add = (it: DisplayItem): void => { const k = `${it.kind}\n${it.file ?? it.raw}`; if (it.class !== "disclosure" && !seen.has(k)) { seen.add(k); items.push(it); } };
+  const isBaseline = (l: string): boolean => (f.baselineLine ?? "") !== "" && (l === f.baselineLine || seg.has(l));
+  if (Array.isArray(f.heldBy)) { for (const h of f.heldBy) { const k = String(h?.kind ?? ""), d = String(h?.detail ?? ""); if (k && k !== "review note" && !isBaseline(d)) add(itemOf(k, d)); } }
+  else for (const l of lines) if (!isBaseline(l) && openItems({ not_proven: [l] }).length) add(itemOf("verify not proven", l));
+  if (f.prScopeOk === false) add({ kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" });
+  const held = new Set(items.map((i) => i.raw)), key = (l: string): string => { const it = itemOf("verify not proven", l); return `${it.kind}\n${it.file ?? it.raw}`; };
+  const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
+  const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
+  if (base !== "PARTIAL") return { label: base, reason: null, items, reviewerNotes, disclosures, rest };
+  const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
+  const work = items.filter((i) => i.class === "work").length;
+  const why = (f.outcome ?? "PARTIAL") !== "PARTIAL" || f.receiptRead === false ? "the run did not finish normally"
+    : acc.length === 0 ? "no acceptance line was checked"
+    : met < acc.length ? `${acc.length - met} of ${acc.length} acceptance lines not met`
+    : failing.length ? `${failing.length} check${failing.length === 1 ? " fails" : "s fail"} on the change`
+    : f.prExists && f.branchMerges === false ? `does not merge into ${(f.target || "its target").replace(/^origin\//, "")}`
+    : typeof f.proofExit === "number" && f.proofExit !== 0 ? "Loki's own proof did not pass"
+    : work ? `${work} item${work === 1 ? "" : "s"} left to finish`
+    : items.length > MAX_READY_ITEMS ? `${items.length} items to check, more than ${MAX_READY_ITEMS}`
+    : items.length === 0 ? "the receipt does not say what held the label"
+    : null;
+  return why ? { label: "PARTIAL", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest };
+}
+/** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
+export const itemLine = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
+/** Lane F1's fact: does the run's branch merge cleanly into its target. null (unknown) until F1 records it; unknown never demotes a label. */
+/** Lane F1's fact branch_merges = { state: true | false | "unknown", target, target_sha, conflicts, behind }. Read order: the run directory file
+ *  merge-state.json (latest; written at start, at seal and before the pull request is opened or updated), else the receipt at pr_base.branch_merges,
+ *  else unknown. Only state false demotes; absent or "unknown" never does. */
+export function branchMergesOf(mergeState: unknown, receipt: Record<string, unknown> | null): { state: boolean | null; target: string | null } {
+  const pick = (x: unknown): { state?: unknown; target?: unknown } | null => (x && typeof x === "object" ? (x as { state?: unknown; target?: unknown }) : null);
+  const bm = pick(pick(mergeState) ? (mergeState as Record<string, unknown>)["branch_merges"] : null) ?? pick((receipt?.["pr_base"] as Record<string, unknown> | undefined)?.["branch_merges"]);
+  return { state: bm?.state === true ? true : bm?.state === false ? false : null, target: typeof bm?.target === "string" ? bm.target : null };
+}
+/** merge-state.json of a run directory, or null when absent or unreadable. */
+export function readMergeState(runDir: string): unknown { return readReceiptJson(`${runDir}/merge-state.json`); }
+/** F1's open note when the branch conflicts with its target ("does not merge into main: conflicts in a.ts, b.ts"): work incomplete, matched before the open-note rule. */
+export const NO_MERGE_NOTE = "does not merge into ";
+type Ev = { type: string; stage?: string | null; data: Record<string, unknown> };
+/** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
+ *  the terminal, the pull request and the dashboard, so they cannot disagree. The receipt's verdict wins over the events' when both exist. */
+export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null, mergeState: unknown = null): DisplayFacts {
+  const done = (s: string): Record<string, unknown> | undefined => events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data;
+  const v = done("verify"), seal = done("seal"), pr = done("pr"), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data;
+  const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
+  const preRed = new Set(arr(v?.["pre_red_checks"]).map(String));
+  const checks = (receipt ? arr(receipt["checks"]) : arr(v?.["checks"])) as { name?: unknown; result?: unknown; pre_red?: unknown }[];
+  const failing = checks.filter((c) => c?.result === "fail" && c.pre_red !== true && !preRed.has(String(c.name ?? ""))).map((c) => String(c.name ?? ""));
+  const acc = receipt && Array.isArray(receipt["issue_acceptance"]) ? receipt["issue_acceptance"] : Array.isArray(seal?.["issue_acceptance"]) ? seal!["issue_acceptance"] : null;
+  const pExit = receipt ? (receipt["proof_rerun"] as { exit?: unknown } | null | undefined)?.exit : events.findLast((e) => e.type === "proof.rerun")?.data["exit"];
+  const scope = pr?.["pr_scope"] as { ok?: unknown; reason?: unknown } | undefined;
+  const verdict = typeof receipt?.["verdict"] === "string" ? (receipt["verdict"] as string) : typeof sealed?.["verdict"] === "string" ? (sealed["verdict"] as string) : null;
+  const np = receipt && Array.isArray(receipt["not_proven"]) ? receipt["not_proven"] : Array.isArray(seal?.["not_proven"]) ? seal!["not_proven"] : arr(sealed?.["not_proven"]);
+  const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
+  const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
+  return {
+    verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: (np as unknown[]).filter((x): x is string => typeof x === "string"),
+    heldBy: receipt && Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
+    baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
+    acceptance: acc as { status?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
+    prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
+    prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null,
+  };
+}
+/** receipt.json at a sealed path, or null when there is none or it does not parse (the label then falls back to the events, never to READY on less). */
+export function readReceiptJson(path: unknown): Record<string, unknown> | null {
+  if (typeof path !== "string" || path === "") return null;
+  try { const r = JSON.parse(readFileSync(path, "utf8")) as unknown; return r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null; } catch { return null; }
+}
+/** "8 reviewer notes and 3 disclosures" (either part left out at zero; "" when both are zero): the one wording of what holds nothing. */
+export function holdsNothingText(lines: readonly string[]): string {
+  const n = lines.filter((l) => REVIEWER_NOTE.test(l)).length, m = lines.length - n;
+  return [n ? `${n} reviewer note${n === 1 ? "" : "s"}` : "", m ? `${m} disclosure${m === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
 }

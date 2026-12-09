@@ -131,7 +131,12 @@ export function estimateFromHistory(shape: string | null, key: string, cacheRoot
 const median = (v: number[]): number => { const a = [...v].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };
 const fmtUsd = (v: number): string => (v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`);
 const minOf = (s: number): number => Math.max(1, Math.round(s / 60));
-const timeClause = (mid: number, lo: number, hi: number): string => `about ${minOf(mid)} min (range ${minOf(lo)}-${minOf(hi)} min)`;
+/** #760 (a): a range whose high end is more than WIDE_RANGE times its low end tells the reader nothing ("range 1-999 min"): the range is dropped and the
+ *  line says it is too wide; the median stays. Minutes only: a wide dollar range still says how far a run can cost (the cap warning reads its high end). */
+export const WIDE_RANGE = 10;
+const tooWide = (lo: number, hi: number, floor: number): boolean => hi > WIDE_RANGE * Math.max(lo, floor);
+const timeClause = (mid: number, lo: number, hi: number): string => tooWide(minOf(lo), minOf(hi), 1) ? `about ${minOf(mid)} min (range too wide to quote)` : `about ${minOf(mid)} min (range ${minOf(lo)}-${minOf(hi)} min)`;
+
 
 export function startText(r: EstimateResult, capUsd = 0): string {
   const base = startBase(r), high = r.ok ? r.est.usd[1] : r.thin ? r.thin.usd[1] : r.other ? undefined : r.prior?.usd[1]; // RM9: a range warns only when it comes from matching rows
@@ -140,7 +145,7 @@ export function startText(r: EstimateResult, capUsd = 0): string {
 
 /** Why the benchmark prior was quoted, short enough for a header line (PR-BASE: at most 130 characters): the count of this shape's finished runs, or the reason as is. */
 const priorWhy = (reason: string): string => { const m = /^(\d+) finished runs? for shape .+, need (\d+)$/.exec(reason); return m ? `${m[1]} of ${m[2]} runs of this shape here` : reason === "no project shape recorded for this repo" ? "no project shape here" : reason; };
-const bandTime = (b: PipelineBand): string => (b.wall_s ? `${minOf(b.wall_s[0])}-${minOf(b.wall_s[1])} min` : "time NOT RECORDED");
+const bandTime = (b: PipelineBand): string => (b.wall_s ? (tooWide(minOf(b.wall_s[0]), minOf(b.wall_s[1]), 1) ? "minutes range too wide to quote" : `${minOf(b.wall_s[0])}-${minOf(b.wall_s[1])} min`) : "time NOT RECORDED");
 
 function startBase(r: EstimateResult): string {
   if (!r.ok && r.thin) { const b = r.thin; return `estimate: no median yet, ${b.matched} of ${MIN_RUNS} finished runs of this pipeline (${b.pipeline}): ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
@@ -283,6 +288,12 @@ export function sizedText(rows: readonly SizedRow[], size: string, carried?: Est
   return `${startText(carried ?? { ok: false, reason: "no estimate carried from the run start" }, capUsd)}; ${count}`;
 }
 
+/** #760 (e): a run that holds its quote back for sizing (quoteAfterSizing) and reaches its first stage after sizing with no sized variant event
+ *  prints the estimate carried from the start, so it never ends with no estimate at all. "" with the preview off, under --json, or with nothing carried. */
+export function carriedQuoteLine(env: Env, json: boolean, carriedRaw?: string, capUsd = 0): string {
+  if (!previewOn(env) || json || !carriedRaw) return "";
+  try { return `${startText(JSON.parse(carriedRaw) as EstimateResult, capUsd)}; the run did not size its task`; } catch { return ""; }
+}
 /** The line to print when a worker event is a `variant` carrying a size: once per run, only with the preview on and not under --json, and "" when there is nothing to say.
  *  carriedRaw is the start estimate as encodeEstimate wrote it (LOKI_E10_COST_ESTIMATE); unreadable reads as no estimate. */
 export function sizedQuoteLine(env: Env, json: boolean, alreadyPrinted: boolean, eventType: unknown, size: unknown, runsDir: string, carriedRaw?: string, capUsd = 0): string {

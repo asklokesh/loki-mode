@@ -931,6 +931,7 @@ case "v10" in
                 keys|export|status|verify|dashboard|plan) ;;
                 *)
                     for _e10_v in ${_e10_args[@]+"${_e10_args[@]}"}; do
+                        [ "$_e10_v" != "--" ] || break # #759: after `--` is task text, never a flag
                         if [ "$_e10_v" = "--verbose" ]; then _loki_f2p_banner; _loki_print_autonomy; break; fi
                     done
                     unset _e10_v

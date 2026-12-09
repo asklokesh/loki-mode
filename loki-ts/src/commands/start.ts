@@ -133,6 +133,8 @@ function posNum(v: string | undefined): number | undefined {
 
 export interface ParsedStartOpts {
   prdPath: string;
+  /** #759: prdPath came from --brief, so it is the words: never read as a file, whatever it names. */
+  brief?: true;
   /** --fresh: no resume offer (LOKI_NO_RESUME), and an issue with an open Loki draft starts over; its pull request names the one it replaces. */
   fresh?: boolean;
   provider?: ProviderName;
@@ -402,6 +404,7 @@ export function parseStartArgs(
     ...(specFlag ? { specPath: specFlag } : {}),
     ...(specFirst ? { specFirst: true } : {}),
     prdPath: resolvedSpec,
+    ...(prdFlag === undefined && briefFlag !== undefined ? { brief: true as const } : {}),
     provider: providerRaw as ProviderName | undefined,
     maxIterations: posNum(argVal(args, "--max-iterations")),
     maxRetries: posNum(argVal(args, "--max-retries")),
@@ -554,20 +557,23 @@ export const PRD_MAX = 100000;
 
 /** The engine10 argv for one start (pure; the cap flag reaches the plan route too). */
 export function engineArgv(o: ParsedStartOpts, task: string, forceNoPr: boolean): string[] {
-  const argv = o.specFirst ? [process.argv[1] ?? "", "engine10", "plan", task, "--spec"] : [process.argv[1] ?? "", "engine10", ...(task ? [task] : [])];
+  // #759 (as autonomy/route.sh): a --brief value, a spec file's content or a dash-leading task goes last, after `--`, so it is never read as a flag or an engine10 command word
+  const sep = !o.specFirst && task !== "" && (o.brief === true || task !== o.prdPath || task.startsWith("-"));
+  const argv = o.specFirst ? [process.argv[1] ?? "", "engine10", "plan", task, "--spec"] : [process.argv[1] ?? "", "engine10", ...(task && !sep ? [task] : [])];
   if (o.specPath) argv.push("--spec", o.specPath);
   if (o.specFirst) { if (o.provider) argv.push("--provider", o.provider); if (o.budgetLimit !== undefined) argv.push("--max-cost", String(o.budgetLimit)); return argv; }
   if (forceNoPr || o.noPr) argv.push("--no-pr");
   if (o.fresh) argv.push("--fresh");
   if (o.provider) argv.push("--provider", o.provider);
   if (o.budgetLimit !== undefined) argv.push("--max-cost", String(o.budgetLimit)); // FC-37: per-run cap, never dropped
+  if (sep) argv.push("--", task);
   return argv;
 }
 /** One engine10 run (FC-38: the only engine `start --attempts` may reach; it seals a receipt). */
 async function runEngine10(cwd: string, o: ParsedStartOpts, env: NodeJS.ProcessEnv, forceNoPr: boolean): Promise<number> {
   const { existsSync, readFileSync, statSync } = await import("node:fs");
   const spec = o.prdPath;
-  const task = spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
+  const task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
   env = writebackEnv(task, env);
   return await spawnEngine(cwd, engineArgv(o, task, forceNoPr), env);
 }
@@ -688,7 +694,7 @@ export async function offerInterruptedRun(o: ParsedStartOpts, cwd: string): Prom
   if (process.env["LOKI_NO_RESUME"] === "1") return null;
   try {
     const { existsSync, readFileSync, statSync } = await import("node:fs"), { safeGit } = await import("../util/safe_git.ts"), { startRecovery } = await import("../util/run_outputs.ts");
-    const spec = o.prdPath, task = spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
+    const spec = o.prdPath, task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
     const rec = await startRecovery(safeGit(cwd, ["rev-parse", "--show-toplevel"]).trim(), task, o.noPr === true || o.attempts !== undefined, startRecoveryHooks.deps ?? {});
     if (rec !== null) return rec;
   } catch { /* not a repo: nothing to offer */ }
@@ -782,13 +788,13 @@ export async function runStart(args: readonly string[]): Promise<number> {
     return 2;
   }
   for (const k of ["prdPath", "specPath"] as const) { // FC-BINARY-SPEC-READ-AS-UTF8
-    const v = parsed[k];
+    const v = k === "prdPath" && parsed.brief ? "" : parsed[k]; // #759: a --brief value is the words, never a file
     const t = v ? textSpecPath(v, process.cwd(), process.env) : null;
     if (t && "error" in t) { process.stderr.write(t.error); return 2; }
     if (t) parsed[k] = t.path;
   }
   { // PRD_MAX: this command runs only engine10 (attempts, --spec, or the --dry-run preview of one), which cannot carry a bigger PRD.
-    const p = parsed.prdPath, sz = p !== "" && pathExists(p) && statSync(p).isFile() ? statSync(p).size : 0;
+    const p = parsed.brief ? "" : parsed.prdPath, sz = p !== "" && pathExists(p) && statSync(p).isFile() ? statSync(p).size : 0;
     if (sz > PRD_MAX) {
       const how = parsed.attempts !== undefined || parsed.specPath !== undefined || parsed.specFirst
         ? "trim it below 100 KB, or run it without --attempts or --spec (the legacy engine takes it)"

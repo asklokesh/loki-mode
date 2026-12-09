@@ -33,6 +33,11 @@
 #               implement's edit is committed on loki/<run>.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
+#   F2 (#760, display label; each turned its leg red on the final F2 commit): hold_labels.ts displayLabel drops the acceptance clause (the unmet
+#   leg reads READY); drops the failing-check clause (fails leg); MAX_READY_ITEMS 99 (six leg); ignores branchMerges (merge leg); stops listing a
+#   "verify not proven" line no rule knows (#760 f leg); HOLD_CLASS "weakened or changed tests" to "work" (the real run reads PARTIAL); pr.ts
+#   receiptStatusOf returns success for READY FOR REVIEW (status leg); output.ts passes the display label for VERIFIED (verified leg); the
+#   "(draft)" fix reverted (draft leg); model.ts imports displayLabel into a gate-free file not on the list (no-gate leg).
 #   1. tests/min/fixtures/e2e/bin/claude: in the done branch print LOKI_DONE
 #      without appending multiply() (the run must stop reading VERIFIED).
 #   2. this script: pass LOKI_ALLOW_AGENT_GITHUB_TOKEN=1 to the engine (the
@@ -1930,7 +1935,7 @@ case "$w2" in *" files=0 obs=fail entry=FAILED left=0 committed=0 disclosed") [ 
 ! grep -qs 'loki_wall' "$T"/wobs.prompt.implement* && ok "V3 W2: no implement or fix brief names a loki_wall file" || bad "V3 W2: an implement or fix brief named the observed Wall file"
 E2E_PREP=wobs_prep E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 run_engine wrong
 w3="$(wobs_facts) $(python3 -I -c 'import json, sys; ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]; w = [e for e in ev if e.get("stage") == "wall" and e["type"] == "stage.completed"]; print("wallran=%d" % len((w[-1].get("data") or {}).get("files") or []) if w else "wallran=none")' "$RUNDIR/events.jsonl")"
-case "$w3" in "PARTIAL files=0 obs=none entry=none left=0 committed=0 undisclosed wallran=1") grep -q 'wall test discarded: loki_wall_multiply.test.ts (only Loki' <<< "$OUT" && ok "V3 W3: LOKI_E10_WALL=1 is today's Wall: it runs, its red test is set aside as a Wall-only failure (PARTIAL), and nothing is observed ($w3)" || bad "V3 W3: no Wall-only set-aside line ($w3)" ;; *) bad "V3 W3 gave: $w3" ;; esac
+case "$w3" in "PARTIAL files=0 obs=none entry=none left=0 committed=0 undisclosed wallran=1") grep -Eq '(wall test discarded|did not run or was thrown out): loki_wall_multiply.test.ts \(only Loki' <<< "$OUT" && ok "V3 W3: LOKI_E10_WALL=1 is today's Wall: it runs, its red test is set aside as a Wall-only failure (PARTIAL), and nothing is observed ($w3)" || bad "V3 W3: no Wall-only set-aside line ($w3)" ;; *) bad "V3 W3 gave: $w3" ;; esac
 W46="$(cd "$ROOT/loki-ts" && bun -e '
 import { wallMode } from "./src/engine10/sizing.ts"; import { observeWall } from "./src/engine10/stages/wall.ts";
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
@@ -2472,7 +2477,7 @@ has "PR-BASE d: the run says before any session that the label will be held" "$O
 [ "$1" = PARTIAL ] && grep -qF "$PRB_WHY" "$RUNDIR/receipt.json" && ok "PR-BASE d: the receipt is sealed PARTIAL with the reason" || { bad "PR-BASE d: verdict $1, reason in receipt: $(grep -cF "$PRB_WHY" "$RUNDIR/receipt.json" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$2 $3" = "1 True" ] && ok "PR-BASE d: the pull request opens as a draft" || bad "PR-BASE d: pr.opened $2, draft $3"
 [ "$7" = "3/1" ] && [ "$4" = no ] && ok "PR-BASE d: the receipt records 3 files in the pull request against 1 measured" || bad "PR-BASE d: files pr/measured $7, base is main: $4"
-grep -qF "$PRB_WHY" "$RUNDIR/pr-body.md" && grep -q '^## Not proven' "$RUNDIR/pr-body.md" && ok "PR-BASE d: the pull request body leads with the reason" || bad "PR-BASE d: the body does not carry the reason under Not proven"
+grep -qF "$PRB_WHY" "$RUNDIR/pr-body.md" && grep -Eq '^## (Not proven|Loki: PARTIAL)' "$RUNDIR/pr-body.md" && ok "PR-BASE d: the pull request body leads with the reason (F2: under the display label head)" || bad "PR-BASE d: the body does not carry the reason under Not proven or the display label head"
 grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" && ok "PR-BASE d: the console outcome is PARTIAL, the same as the receipt" || bad "PR-BASE d: console outcome: $(grep -m1 '^Outcome:' <<< "$OUT")"
 prb_same "PR-BASE d" # a detached start returns to its commit, detached, after the background deep verify too (branch.json start_sha)
 
@@ -2835,11 +2840,76 @@ import { pushArgv } from "./src/engine10/types.ts";
 const fs = await import("node:fs"), pr = fs.readFileSync("./src/engine10/stages/pr.ts", "utf8"), sh = fs.readFileSync("../autonomy/lib/engine10-push.sh", "utf8"), S = "a".repeat(40);
 console.log([pushArgv({ cmd: "status", sha: S, state: "pending", description: "d" }).length,
   pushArgv({ cmd: "status", sha: S, state: "success", description: "d", context: "loki/receipt" }).join("|") === `status|${S}|success|d|loki/receipt`,
-  pr.includes(`context: "loki/receipt"`) && pr.includes(`const green = verdict === "VERIFIED" && !draft`),
+  pr.includes(`context: "loki/receipt"`) && pr.includes(`if (verdict === "VERIFIED" && !draft) return { state: "success"`),
   sh.includes("loki/deep-verify | loki/receipt) ;;") && sh.includes(`-f "context=$_e10_ctx"`) && !sh.includes("-f context=loki/deep-verify")].join(","));' 2>&1)"
 [ "$RS" = "4,true,true,true" ] \
     && ok "receipt status: deep verify keeps the three-argument status call, loki/receipt rides as a fourth, the pull request stage sets it green only for a VERIFIED non-draft, and the push script accepts only the two contexts" \
     || bad "receipt status gave: $RS"
+
+# --- #760 F2: the display label (engine10/hold_labels.ts displayLabel). The FireLater#101 run reproduced in fixtures/display-label-run.json (PARTIAL,
+# 17 of 17 acceptance lines met, proof passed, one hold: an edited existing test) reads READY FOR REVIEW with one item in the terminal and on the pull
+# request; each planted fact keeps PARTIAL with its reason; VERIFIED and FAILED keep their output; loki/receipt is pending, never success, for READY
+# FOR REVIEW; no gate reads the display label. Planted defects (each turned its leg red on the final commit): see the F2 list at the top of this file.
+F2="$(cd "$ROOT/loki-ts" && FX="$ROOT/tests/min/fixtures/display-label-run.json" bun -e '
+const h = await import("./src/engine10/hold_labels.ts"), o = await import("./src/engine10/output.ts"), p = await import("./src/engine10/stages/pr.ts");
+const fx = JSON.parse(require("node:fs").readFileSync(process.env.FX, "utf8")), C = (x) => structuredClone(x);
+const dlOf = (rc, ev = fx.events, extra = {}) => h.displayLabel({ ...h.displayFactsOf(ev, rc, "PARTIAL"), ...extra });
+const base = { pr: { url: "https://github.com/o/r/pull/106", draft: true }, verdict: "PARTIAL", outcome: "PARTIAL", receipt: { sha: "ab".repeat(32), signed: true }, notProven: fx.receipt.not_proven, flaky: [], cost: { usd: 2.05, provider: "claude", tokens: 4258143 }, wallS: 815, stages: [{ label: "implement", seconds: 707 }] };
+const real = dlOf(fx.receipt), term = o.formatSummary({ ...base, display: real });
+console.log("TERM<<" + term + ">>TERM");
+const line = (dl) => `${dl.label}|${dl.reason}|${dl.items.length}`;
+const unmet = C(fx.receipt); unmet.issue_acceptance[3].status = "unmet";
+const fails = C(fx.receipt); fails.checks.push({ name: "vitest:new.test.ts", result: "fail" });
+const six = C(fx.receipt); for (let i = 1; i <= 5; i++) six.held_by.push({ kind: "weakened test", detail: `t${i}.test.ts` });
+const open = C(fx.receipt); open.held_by.push({ kind: "verify not proven", detail: "reviewer finding still open after the fix: the escalation timer can fire twice" });
+console.log("real=" + line(real));
+console.log("unmet=" + line(dlOf(unmet)) + " fails=" + line(dlOf(fails)) + " six=" + line(dlOf(six)));
+console.log("merge=" + line(dlOf(fx.receipt, fx.events, { branchMerges: false })) + " unknown=" + line(dlOf(fx.receipt, fx.events, { branchMerges: null })) + " scope=" + line(dlOf(fx.receipt, fx.events, { prScopeOk: false })));
+const ot = o.formatSummary({ ...base, display: dlOf(open) });
+console.log("open=" + line(dlOf(open)) + " listed=" + ot.split("\n").some((l) => /^ {12}reviewer finding still open after the fix: the escalation timer can fire twice\. Run loki start/.test(l)) + " notOnCount=" + !ot.split("\n").some((l) => l.includes("hold nothing") && l.includes("escalation timer")));
+const ver = { ...base, verdict: "VERIFIED", outcome: "VERIFIED", pr: { url: base.pr.url, draft: false }, notProven: ["one reviewer"] };
+console.log("verified=" + (o.formatSummary(ver) === o.formatSummary({ ...ver, display: real })) + " title=" + p.prTitle("VERIFIED", "/nonexistent", "add search", [], "READY FOR REVIEW") + " label=" + p.lokiLabelFor("VERIFIED", "READY FOR REVIEW").name);
+const rn = "reviewer note, not handed back and not a hold: the README example is long (disclosed, does not cap: INFO)";
+const fl = o.formatSummary({ ...base, verdict: "FAILED", outcome: "FAILED", notProven: ["not run: vitest:a.test.ts", rn] });
+console.log("failed=" + JSON.stringify(fl.split("\n").filter((l) => /NOT PROVEN|also:/.test(l))));
+const st = (v, d, dl) => { const r = p.receiptStatusOf(v, d, dl, "ab".repeat(32)); return `${r.state}:${r.description}`; };
+console.log("status=" + [st("PARTIAL", true, real), st("PARTIAL", true, dlOf(unmet)), st("VERIFIED", false, null), st("VERIFIED", true, null), st("FAILED", true, null)].join(" | "));
+console.log("titles=" + [p.prTitle("PARTIAL", "/nonexistent", "add search", [], "READY FOR REVIEW"), p.prTitle("PARTIAL", "/nonexistent", "add search", [], "PARTIAL"), p.prTitle("PARTIAL", "/nonexistent", "add search")].join(" | ") + " labels=" + [p.lokiLabelFor("PARTIAL", "READY FOR REVIEW").name, p.lokiLabelFor("PARTIAL", "PARTIAL").name, p.lokiLabelFor("PARTIAL").name].join(","));
+console.log("BODY<<" + p.displayHead(real, fx.receipt.not_proven).split("\n").slice(0, 8).join("\n") + ">>BODY");
+console.log("draft=" + o.formatSummary({ ...base, display: null }).split("\n").find((l) => l.startsWith("PR:")));
+const ms = JSON.parse(require("node:fs").readFileSync(process.env.FX.replace("display-label-run.json", "display-label-merge-state.json"), "utf8"));
+const rcFalse = C(fx.receipt); rcFalse.pr_base = { target: "origin/main", branch_merges: { state: false, target: "origin/main" } };
+const msUnknown = { branch_merges: { state: "unknown", target: "origin/main" } }, msTrue = { branch_merges: { state: true, target: "origin/main" } };
+const note = C(fx.receipt); note.held_by.push({ kind: "open note", detail: "does not merge into main: conflicts in a.ts, b.ts" });
+const nd = h.displayLabel(h.displayFactsOf(fx.events, note, "PARTIAL"));
+const mf = (rc, m) => line(h.displayLabel(h.displayFactsOf(fx.events, rc, "PARTIAL", m)));
+console.log("mfile=" + mf(fx.receipt, ms) + " mreceipt=" + mf(rcFalse, null) + " mfilewins=" + mf(rcFalse, msTrue) + " munknown=" + mf(fx.receipt, msUnknown));
+console.log("mnote=" + line(nd) + " class=" + nd.items.find((i) => i.kind === "branch does not merge")?.class + " dedupe=" + real.items.length + ":" + fx.receipt.held_by.length);
+' 2>&1)"
+TERM_WANT="$(printf '%s\n' \
+  'Outcome:    READY FOR REVIEW (1 item to check)' \
+  '            an existing test was changed: backend/tests/unit/jobs/index.test.ts. Check the edit in the pull request; if it is right, this is ready' \
+  '            7 disclosures hold nothing: see .loki/review/HANDOFF.md' \
+  'PR:         https://github.com/o/r/pull/106 (draft)')"
+case "$F2" in *"TERM<<$TERM_WANT"*) ok "F2: the FireLater#101 run prints Outcome READY FOR REVIEW, its one item with the file and the one thing to do, then one count line" ;; *) bad "F2: terminal block of the FireLater#101 run gave: $F2" ;; esac
+has "F2: the FireLater#101 run reads READY FOR REVIEW with one item" "$F2" "real=READY FOR REVIEW|1 item to check|1"
+has "F2: an unmet acceptance line, a check failing on the change and more than five items each stay PARTIAL with the reason" "$F2" "unmet=PARTIAL|1 of 17 acceptance lines not met|1 fails=PARTIAL|1 check fails on the change|1 six=PARTIAL|6 items to check, more than 5|6"
+has "F2: a branch that does not merge stays PARTIAL; unknown (no F1 fact) does not demote; a post-seal scope difference stays PARTIAL" "$F2" "merge=PARTIAL|does not merge into main|1 unknown=READY FOR REVIEW|1 item to check|1 scope=PARTIAL|1 item left to finish|2"
+has "F2 (#760 f): a not-proven line no rule knows that holds the label is listed with the holding items, never on the count line" "$F2" "open=PARTIAL|1 item left to finish|2 listed=true notOnCount=true"
+has "F2: a VERIFIED summary, title and label are unchanged whatever display label is passed" "$F2" "verified=true title=add search label=loki: safe to merge"
+has "F2: a FAILED run counts its reviewer notes and keeps every other line" "$F2" 'failed=["NOT PROVEN: not run: vitest:a.test.ts","            also: 1 reviewer note: see .loki/review/HANDOFF.md"]'
+has "F2: loki/receipt is pending for READY FOR REVIEW, failure for PARTIAL and FAILED and a VERIFIED draft, success only for a VERIFIED non-draft" "$F2" "status=pending:ready for review: 1 item(s) to check | failure:Loki run PARTIAL, receipt sha256:abababababab | success:Loki run VERIFIED, receipt sha256:abababababab | failure:Loki run VERIFIED, receipt sha256:abababababab | failure:Loki run FAILED, receipt sha256:abababababab"
+has "F2: the title prefix is the display label and READY FOR REVIEW gets its own GitHub label" "$F2" "titles=[READY FOR REVIEW] add search | [PARTIAL] add search | [PARTIAL] add search labels=loki: ready for review,loki: needs you,loki: needs you"
+has "F2: the pull request body opens with the label, the reason and the item" "$F2" "BODY<<## Loki: READY FOR REVIEW"
+has "F2 (#760 b): a draft with no reason reads (draft), never (draft: draft)" "$F2" "draft=PR:         https://github.com/o/r/pull/106 (draft)"
+has "F2 (F1 fact): merge-state.json says false: PARTIAL, does not merge into main" "$F2" "mfile=PARTIAL|does not merge into main|1"
+has "F2 (F1 fact): the receipt pr_base.branch_merges says false and there is no file: PARTIAL; a file saying true wins over the receipt; unknown never demotes" "$F2" "mreceipt=PARTIAL|does not merge into main|1 mfilewins=READY FOR REVIEW|1 item to check|1 munknown=READY FOR REVIEW|1 item to check|1"
+has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomplete and keeps PARTIAL; the same file held twice is one item" "$F2" "mnote=PARTIAL|1 item left to finish|2 class=work dedupe=1:2"
+# No gate reads the display label: every tracked file that names it is a display-layer file (a new reader in a merge, trust, policy or auto-merge path fails here).
+F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|labelOf\(|receiptStatusOf|READY FOR REVIEW' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
+[ "$F2_READERS" = "loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/util/receipt_surface.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
+    && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
+    && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
 # --- MANY: the digest counts merge-ready work, and the combined pull request head carries loki/receipt ------------------------------------------
 # Planted defects: digestSummary counts a VERIFIED row with no pull request (1st field false); counts an unreported or partial cost as exact (2nd field false);
