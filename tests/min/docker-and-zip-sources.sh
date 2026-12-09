@@ -34,7 +34,7 @@
 #   8. _helpers.tpl: delete the `set as a plain value` range: the plain-token leg fails (the render succeeds).
 #   9. _helpers.tpl: delete the SQLite single-writer check in autonomi.controlplane.preflight: the replicas legs fail.
 #  10. _helpers.tpl autonomi.image: drop the digest branch: the air-gapped image leg fails (image renders by tag).
-#  11. templates/tests/test-controlplane-health.yaml: hard-code curlimages/curl again: the air-gapped legs fail.
+#  11. templates/tests/test-controlplane-health.yaml: hard-code curlimages/curl again: the air-gapped image leg fails.
 #  12. deployment-controlplane.yaml: use security.containerSecurityContext only: the read-only root leg fails.
 #  13. packages/control-plane/ui/index.html: add a fonts.googleapis.com stylesheet link: the UI leg fails.
 #  14. autonomy/loki _loki_airgap_profile_checks: always print ok for the token check: the doctor token leg fails.
@@ -310,7 +310,7 @@ if [ "${#DC[@]}" -gt 0 ]; then
             *) bad "compose override lost read_only" ;;
         esac
     else
-        bad "compose: docker compose config failed with the override: $(printf '%s' "$t" | head -c 200)"
+        bad "compose: docker compose config failed with the override: ${t:0:200}"
     fi
 else
     echo "  SKIP: compose override leg: docker compose is not installed"
