@@ -67,7 +67,8 @@ export interface PagingAdapter {
   resolve?(incidentId: string): Promise<AdapterResult>;
 }
 
-/** Pipelines (GitHub Actions, Harness, Jenkins). A typed seam for the delivery lane; no implementation in this lane. */
+/** Pipelines (GitHub Actions, Harness, Jenkins). C2 built one read-only implementation, the GitHub Actions observer (github.ts
+ *  githubActionsObserver, used by integrations/delivery.ts); Harness and Jenkins are not built. */
 export interface PipelineAdapter {
   readonly system: string;
   enabled(): boolean;

@@ -36,10 +36,11 @@ export function listChanges(db: Db, q: ChangeQuery) {
   return { changes: rows.map((r) => parseChange(r, pr)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
 }
 
-const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, data: f.data });
+const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, source: f.source, signed: f.signed, not_counted_reason: f.not_counted_reason, data: f.data });
 /** The Change with its runs (oldest first) and every change event that names it. decision_count, approval_count, deploy and the links count only
  *  events in a signed, untampered run log (in_signed_log true). Every other change event (an unsigned or running run, a line after the seal, a change
- *  stream) is listed with counted false and summed in the unsigned_* counts. Nothing may gate a decision, a merge or a deploy on the unsigned_* numbers
+ *  stream) is listed with counted false and summed in the unsigned_* counts. C2: a deploy.recorded in a change stream whose data signature verifies
+ *  (source performed:loki) counts, with in_signed_log false and signed true; each fact carries source and signed. Nothing may gate a decision, a merge or a deploy on the unsigned_* numbers
  *  or on an event with counted false: anyone who can reach ingest can write one. Null when the Change is unknown. */
 export const DETAIL_RUNS = 200;
 export function changeDetail(db: Db, id: string) {
@@ -52,7 +53,7 @@ export function changeDetail(db: Db, id: string) {
     ...parseChange(r, prStates(db, [r.prUrl])),
     runs: newest.map(parseRun), runs_truncated: r.runCount > newest.length,
     unsigned_decision_count: facts.filter((f) => !f.in_signed_log && f.type === "policy.decided").length, unsigned_approval_count: facts.filter((f) => !f.in_signed_log && f.type === "approval.recorded").length,
-    unsigned_deploy_count: facts.filter((f) => !f.in_signed_log && f.type === "deploy.recorded").length, unsigned_link_count: facts.filter((f) => !f.in_signed_log && f.type === "change.linked").length,
+    unsigned_deploy_count: facts.filter((f) => !f.counted && f.type === "deploy.recorded").length, unsigned_link_count: facts.filter((f) => !f.in_signed_log && f.type === "change.linked").length,
     policy_decisions: of("policy.decided"), approvals: of("approval.recorded"), deploys: of("deploy.recorded"), links: of("change.linked"),
   };
 }

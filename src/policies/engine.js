@@ -1479,4 +1479,4 @@ class PolicyEngine {
 // Exports
 // -------------------------------------------------------------------
 
-module.exports = { PolicyEngine, parseSimpleYaml, allowedActions, canonicalJson, repoFromRemote, policyLogPath, approvalsPath };
+module.exports = { PolicyEngine, parseSimpleYaml, allowedActions, canonicalJson, repoFromRemote, policyLogPath, approvalsPath, runChangeIdForCommit };

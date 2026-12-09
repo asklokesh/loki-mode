@@ -4,6 +4,10 @@
 // The fold reads runs rows, not raw run events, so a run whose events are gone still counts. Change events count only when they are inside the
 // end-sealed prefix of a run that is attested and not tampered (review S3: a signed log). Any other change event (a running or unsigned run, a
 // line after the seal, a change stream, which carries no signature) is listed with counted false and only ever reported as unsigned.
+// C2 DELIVERY: one exception, a deploy.recorded in a change stream whose data is signed (source performed:loki, written by `loki deploy
+// --execute` through loki-ts integrations/delivery.ts) counts when that signature verifies against the receipt key set the integrity check uses
+// (integrity.ts pubkeysFromEnv). It stays in_signed_log false (it is not in a run log) and carries signed true. An observed pipeline deploy
+// (source observed:*) has no signature and never counts.
 // Cost (review M1): the runs of a Change are summed by SQL aggregates on the runs_change index and the few rows the fold names are read by
 // ordered LIMIT 1 queries, so a fold never loads its member rows; its change events are found through the events_type_ts index. No query
 // grows with the number of runs in its expression tree.
@@ -11,18 +15,19 @@ import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-o
 import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
-import { effectiveVerdict } from "./integrity.ts";
+import { effectiveVerdict, pubkeysFromEnv, type KeyResolver } from "./integrity.ts";
+import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
 
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
 const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
 type RunRow = typeof runs.$inferSelect;
-type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown };
-export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean }
+type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown; receivedAt?: string };
+export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean; source: string; signed: boolean; not_counted_reason: string | null }
 
 const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
 const key = (s: string, r: string): string => `${s}\u0000${r}`;
 const objOf = (x: unknown): Obj => (typeof x === "object" && x !== null && !Array.isArray(x) ? (x as Obj) : {});
-const evCols = { sourceId: events.sourceId, runId: events.runId, seq: events.seq, ts: events.ts, type: events.type, data: events.data };
+const evCols = { sourceId: events.sourceId, runId: events.runId, seq: events.seq, ts: events.ts, type: events.type, data: events.data, receivedAt: events.receivedAt };
 const typesIn = (ts: readonly string[]): SQL => sql.join(ts.map((t) => sql`${t}`), sql`, `);
 
 /** The seq of each run's end seal (a log.sealed whose previous line is not receipt.sealed, integrity.ts isCheckpoint); a run without one is absent. */
@@ -39,7 +44,7 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys()): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
@@ -47,10 +52,55 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     if (!changeId) continue;
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
-    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed, in_signed_log: signed });
+    // C2: a performed deploy in a change stream counts when its signature holds, it carries a signed finished_at no later than its arrival plus
+    // FUTURE_SKEW_MS (M2: an unsigned time never orders it) and it is bound to its sealing run (M3). signed says only that the signature holds.
+    const performed = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE;
+    const sigOk = performed && signatureHolds(data, keys);
+    const why = !performed ? null : !sigOk ? "the signature does not verify with a key this server holds" : !signedTimeOk(data, e.receivedAt) ? "no signed finished_at, or one later than its arrival plus 5 min"
+      : !bound(e, data, changeId) ? "not bound to a sealing run of this Change (run_id and receipt_sha256)" : null;
+    const delivered = performed && why === null;
+    const source = str(data.source) ?? (stream ? "change_stream" : "run_log");
+    const reason = signed || delivered ? null : performed ? why : stream && e.type === "deploy.recorded" && String(data.source ?? "").startsWith("observed:") ? "observed, never counted" : null;
+    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || sigOk, not_counted_reason: reason });
   }
-  return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
+  out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
+  // C2: a signed deploy copied into another event (another source, a later ts) is listed but counts once
+  const sigs = new Map<string, string>();
+  for (const f of out) {
+    if (!f.from_stream || !f.counted) continue;
+    // M1: the signed bytes, never the signature string (it has more than one spelling)
+    const sig = signedBodyHash(f.data);
+    // N2: a replay keeps signed (its signature does verify) and says what it repeats
+    const first = sigs.get(sig);
+    if (first) { f.counted = false; f.not_counted_reason = `replay of ${first}`; } else sigs.set(sig, `${f.source_id}/${f.run_id}/${f.seq}`);
+  }
+  return out;
 }
+/** C2: when a counted deploy happened. A run log line by its ts (inside the signed log); a stream deploy by its signed finished_at, which it must
+ *  carry to count (signedTimeOk). Never an envelope ts, which is not signed. */
+const deployAt = (f: ChangeFact): string => (f.from_stream ? String(f.data.finished_at) : f.ts);
+/** A signed finished_at may be at most this far past the time the server received the event (clock skew between the deploying machine and the server). */
+export const FUTURE_SKEW_MS = 5 * 60_000;
+const ISO_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+function signedTimeOk(d: Obj, receivedAt: string | undefined): boolean {
+  const f = str(d.finished_at);
+  if (!f || !ISO_Z.test(f) || !Number.isFinite(Date.parse(f))) return false;
+  const got = receivedAt ? Date.parse(receivedAt) : Date.now();
+  return Date.parse(f) <= (Number.isFinite(got) ? got : Date.now()) + FUTURE_SKEW_MS;
+}
+/** M2: at one finish time a failure outranks a rollback, and a rollback a success, so a failure is never hidden behind a success that ends at the same
+ *  second; the same status at the same time is ordered by the signed body's hash, never by arrival order. */
+const STATUS_RANK: Record<string, number> = { succeeded: 0, rolled_back: 1, failed: 2 };
+const laterDeploy = (a: ChangeFact, b: ChangeFact): boolean => {
+  const ta = Date.parse(deployAt(a)), tb = Date.parse(deployAt(b));
+  if (ta !== tb) return ta > tb;
+  const ra = STATUS_RANK[String(a.data.status)] ?? 3, rb = STATUS_RANK[String(b.data.status)] ?? 3;
+  if (ra !== rb) return ra > rb;
+  return signedBodyHash(a.data) > signedBodyHash(b.data);
+};
+let keyMemo: { at: number; fn: KeyResolver } | null = null;
+/** The receipt key set, read at most every 5 s (a boot sync folds every Change). */
+const receiptKeys = (): KeyResolver => { const now = Date.now(); if (!keyMemo || now - keyMemo.at > 5000) keyMemo = { at: now, fn: pubkeysFromEnv() }; return keyMemo.fn; };
 
 /** What a fold needs from the runs of one Change: sums and the few rows it names, never the member list. */
 export interface MemberAgg {
@@ -82,7 +132,7 @@ const DEPLOY_STATUS = (s: string): string => (s === "succeeded" ? "deployed" : `
 export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]): typeof changes.$inferInsert | null {
   if (m.n === 0 && facts.length === 0) return null;
   const counted = facts.filter((f) => f.counted), link = (rel: string) => counted.findLast((f) => f.type === "change.linked" && f.data.rel === rel);
-  const pr = link("pr"), deploy = counted.findLast((f) => f.type === "deploy.recorded");
+  const pr = link("pr"), deploy = counted.filter((f) => f.type === "deploy.recorded").reduce<ChangeFact | undefined>((a, f) => (a === undefined || laterDeploy(f, a) ? f : a), undefined);
   const prUrl = m.prUrl ?? (pr ? (str(pr.data.url) ?? str(pr.data.ref)) : null);
   const status = m.running > 0 ? "running" : deploy ? DEPLOY_STATUS(String(deploy.data.status)) : prUrl ? "pr_opened" : m.n ? "completed" : "recorded";
   const seen = [m.firstSeen, m.lastSeen, ...facts.map((f) => f.ts)].filter((t): t is string => !!t).sort();
@@ -98,7 +148,7 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
     partialUsd: m.partialUsd, measuredSessions: m.measured, totalSessions: m.total,
     inputTokens: m.input, outputTokens: m.output, cacheReadTokens: m.cacheRead, cacheCreationTokens: m.cacheCreation,
     decisionCount: counted.filter((f) => f.type === "policy.decided").length, approvalCount: counted.filter((f) => f.type === "approval.recorded").length,
-    deployStatus: deploy ? String(deploy.data.status) : null, deployEnv: deploy ? String(deploy.data.environment) : null, deployAt: deploy?.ts ?? null,
+    deployStatus: deploy ? String(deploy.data.status) : null, deployEnv: deploy ? String(deploy.data.environment) : null, deployAt: deploy ? deployAt(deploy) : null,
     firstSeen: seen[0] ?? null, lastSeen: seen[seen.length - 1] ?? null,
   };
 }
@@ -113,7 +163,29 @@ export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId}))`;
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
-  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals)).filter((f) => f.change_id === changeId);
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs)).filter((f) => f.change_id === changeId);
+}
+
+/** M3: a stream deploy counts on a Change only through the run that sealed its commit. The runs projection holds no head sha, so the server cannot
+ *  compare the commit itself; the signed event names the sealing run (run_id) and that run's receipt digest (receipt_sha256), and it binds when the
+ *  run is in the same source, belongs to the Change the event names, is attested and untampered, and its receipt.sealed inside the end-sealed
+ *  prefix carries that digest. The commit is bound to that receipt by the writer, which checked receipt.head_sha against it (and the receipt
+ *  signature, delivery.ts). Cost: one lookup of the named runs and their seal lines, bounded by the number of stream deploy events. */
+function sealingRunBinds(db: Db, evs: EvRow[]): (e: EvRow, d: Obj, changeId: string) => boolean {
+  const named = evs.filter((e) => e.type === "deploy.recorded" && e.runId.startsWith(CHANGE_STREAM_PREFIX)).map((e) => ({ s: e.sourceId, r: str(objOf(e.data).run_id) }))
+    .filter((x): x is { s: string; r: string } => x.r !== null);
+  if (named.length === 0) return () => false;
+  const pairs = sql.join([...new Map(named.map((x) => [key(x.s, x.r), x])).values()].map((x) => sql`(${x.s}, ${x.r})`), sql`, `);
+  const rows = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in (values ${pairs})`).all().map((r) => [key(r.sourceId, r.runId), r]));
+  const sealEvs = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in (values ${pairs})`)).all();
+  const cuts = endSeals(sealEvs);
+  return (e, d, changeId) => {
+    const rid = str(d.run_id), digest = str(d.receipt_sha256);
+    if (!rid || !digest) return false;
+    const k = key(e.sourceId, rid), run = rows.get(k), cut = cuts.get(k);
+    if (!run || run.changeId !== changeId || run.attested !== 1 || run.tampered === 1 || cut === undefined) return false;
+    return sealEvs.some((x) => x.type === "receipt.sealed" && x.sourceId === e.sourceId && x.runId === rid && x.seq <= cut && objOf(x.data).receipt_sha256 === digest);
+  };
 }
 
 /** Re-folds one Change (deletes its row when nothing belongs to it). Callers run it inside the transaction that wrote the runs rows. */

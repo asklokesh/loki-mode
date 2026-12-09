@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { loadDeliverySettings } from "../../../../loki-ts/src/integrations/delivery.ts";
 import { backfill } from "./backfill.ts";
 import { discoveryRefusal } from "./discover.ts";
 import { shipRun, sourceId } from "./ship.ts";
@@ -41,14 +42,18 @@ export async function ingestAndWatch(o: WatchOpts): Promise<Watcher> {
     if (busy) return 0;
     busy = true;
     let sent = 0;
+    // C2 S1: the delivery stream ships only while the delivery settings file is present and valid (read once per tick)
+    const shipDelivery = loadDeliverySettings(env).settings !== null;
     try {
       for (const repoDir of repos) {
         const root = join(repoDir, ".loki", "runs");
         let ids: string[] = [];
-        try { ids = readdirSync(root); } catch { continue; }
+        try { ids = readdirSync(root); } catch { if (!shipDelivery || sig(join(repoDir, ".loki", "delivery", "events.jsonl")) === "") continue; }
         const source = sourceId(repoDir);
-        for (const id of ids) {
-          const runDir = join(root, id), f = join(runDir, "events.jsonl"), s = sig(f);
+        const dirs = ids.map((id) => join(root, id));
+        if (shipDelivery && sig(join(repoDir, ".loki", "delivery", "events.jsonl")) !== "") dirs.push(join(repoDir, ".loki", "delivery")); // C2: the delivery change stream
+        for (const runDir of dirs) {
+          const f = join(runDir, "events.jsonl"), s = sig(f);
           if (s === "" || seen.get(f) === s) continue;
           try {
             const r = await shipRun({ runDir, url: o.url, source, token: env.LOKI_CONTROL_TOKEN, fetchImpl: o.fetchImpl });

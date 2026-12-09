@@ -236,7 +236,18 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
   const next = json ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
-  process.stdout.write(json ? `${JSON.stringify(s)}\n` : `${render(s)}${next ? `\n  ${next}` : ""}\n`);
+  // C2: the run's Change's deploys from .loki/delivery/events.jsonl, read only when the delivery settings file is present and valid
+  const deploys = await (async () => {
+    try {
+      const cid = hit.events.find((e) => e.type === "run.started")?.data["change_id"];
+      if (typeof cid !== "string" || !existsSync(join(repoDir, ".loki", "delivery", "events.jsonl"))) return [];
+      const dl = await import("../integrations/delivery.ts");
+      // S1: no valid settings file, no reader
+      return dl.loadDeliverySettings(env).settings ? dl.deployLines(repoDir, cid) : [];
+    } catch { return []; }
+  })();
+  const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
+  process.stdout.write(json ? `${JSON.stringify(withDeploys ?? s)}\n` : `${render(s)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n`);
   return 0;
 }
 
