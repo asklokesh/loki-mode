@@ -344,3 +344,49 @@ export function pageOf<T>(list: readonly T[], page: number, size = 50): { rows: 
   const pages = Math.max(1, Math.ceil(list.length / size)), p = Math.min(Math.max(0, page), pages - 1);
   return { rows: list.slice(p * size, p * size + size), pages, page: p };
 }
+
+// ---- Hub work list (GET /v1/work): one row per piece of work. The server buckets and labels; these only word and colour what it sent. ----
+export type WorkTone = Tone | "rev";
+/** The colour of a piece of work's label as the server wrote it (the latest attempt's display label, or RUNNING). Same rule as tone, plus READY FOR REVIEW. */
+export function workTone(label: string | null | undefined): WorkTone {
+  const v = workLabelText(label);
+  if (v === "RUNNING") return "run";
+  if (v === "READY FOR REVIEW") return "rev";
+  if (v === "VERIFIED") return "ok";
+  if (/^(PARTIAL|SPEC CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
+  if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
+  return "idle";
+}
+/** A work label in the one spelling the chip shows (upper case, spaces for underscores); "" when the server sent none. */
+export function workLabelText(label: string | null | undefined): string { return String(label ?? "").trim().toUpperCase().replace(/_/g, " "); }
+/** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; READY FOR REVIEW uses the accent (c-rev). */
+export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; };
+
+/** The label pills over a list. They filter the rows the server returned (the route takes no label parameter). */
+export type WorkFilter = "all" | "review" | "work" | "verified";
+export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Ready for review"], ["work", "Needs work"], ["verified", "Verified"]];
+export function workMatches(label: string | null | undefined, f: WorkFilter): boolean {
+  const t = workTone(label);
+  if (f === "review") return t === "rev";
+  if (f === "work") return t === "warn" || t === "bad";
+  if (f === "verified") return t === "ok";
+  return true;
+}
+/** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
+export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
+export const attemptsText = (n: number): string => `${n} attempt${n === 1 ? "" : "s"}`;
+/** The list a title names (App passes the VIEWS titles), or null for any other title. */
+export const bucketOfTitle = (title: string): "needs" | "running" | "delivered" | "all" | null =>
+  (Object.entries(VIEWS) as ["needs" | "running" | "delivered" | "all", [string, string]][]).find(([, v]) => v[0] === title)?.[0] ?? null;
+/** The line under a list's heading from the rows on screen: "3 pieces of work. The 11 runs behind them are folded into these 3." */
+export function workSub(items: number, runs: number, fallback: string): string {
+  if (items === 0) return fallback;
+  const head = `${items} piece${items === 1 ? "" : "s"} of work.`;
+  return runs > items ? `${head} The ${runs} runs behind ${items === 1 ? "it are folded into this one" : `them are folded into these ${items}`}.` : head;
+}
+/** The line for rows that are not work (a Loki command recorded as a run). */
+export const hiddenText = (count: number, shown: boolean): string =>
+  shown ? `Showing ${count} row${count === 1 ? "" : "s"} that ${count === 1 ? "is" : "are"} not work.` : `Hidden: ${count} row${count === 1 ? "" : "s"} that ${count === 1 ? "is" : "are"} not work.`;
+/** A string that changes when any run on screen changes: refetch on it, never on a rows array (App makes a new one each render). */
+export const rowsSignature = (rows: readonly Pick<RunRow, "source_id" | "run_id" | "last_seq" | "status" | "verdict">[]): string =>
+  rows.map((r) => `${r.source_id}/${r.run_id}:${r.last_seq}:${r.status ?? ""}:${r.verdict ?? ""}`).join("|");

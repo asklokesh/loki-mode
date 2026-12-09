@@ -1,22 +1,159 @@
-// The list pane: a heading, a search box and label filters, and one row per piece of work with its earlier attempts folded under it. Rows are links to #run/<source>/<run>.
-import type { RunRow } from "../api";
+// The list pane. On a Control Plane that serves GET /v1/work it shows one row per piece of work (title, label, issue, attempts, total spend and
+// the one-line ask), with the search, the repository filter and the rows that are not work all asked of the server. On an older Control Plane
+// (the route answers 404) it shows the per-run list built from the rows App loaded, as before. Rows are links to #run/<source>/<run>: App's
+// keyboard handler steps J and K or the arrows over `.list a.row` by aria-selected, and Enter follows the focused link.
+import type { RunRow, WorkItem } from "../api";
 import { href } from "../lib/router";
-import { useState } from "react";
-import { ago, chipText, groupRuns, LIST_FILTERS, matchesFilter, money, prKind, repoName, runKey, runTitle, tone, type ListFilter, type PrView, type Tone, type WorkGroup } from "../lib/model";
+import { useEffect, useMemo, useState } from "react";
+import { useWork } from "../lib/data";
+import {
+  ago, attemptsText, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, repoName, rowsSignature, runKey, runTitle, tone,
+  workChipClass, workLabelText, workMatches, workMoney, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
+} from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
 const GLYPH: Record<Tone, IconId | null> = { ok: "done", bad: "x", warn: "pause", idle: "done", run: null };
 export const Dot = ({ t }: { t: Tone }) => <span className={`st ${t}`}>{GLYPH[t] ? <Icon id={GLYPH[t]!} /> : null}</span>;
 export const Chip = ({ r }: { r: RunRow }) => <span className={`chip ${tone(r)}`}>{chipText(r)}</span>;
+/** A piece of work's label as the server wrote it. */
+export const WorkChip = ({ label }: { label: string }) => <span className={workChipClass(label)}>{workLabelText(label) || "NO LABEL"}</span>;
 
+/** A piece of work is in a repository given by its short name when its origin, or the repository its issue names, is that name or ends in /name. */
+const workInRepo = (i: WorkItem, name: string): boolean => { const r = repoName(i); return r === name || r.endsWith(`/${name}`); };
+/** The status dot for a work label: READY FOR REVIEW takes the waiting dot (the chip carries its own colour). */
+const dotTone = (label: string): Tone => { const t = workTone(label); return t === "rev" ? "warn" : t; };
 const sourceOf = (r: RunRow): string => r.issue_ref ?? (r.task_source ?? "brief");
 const PR_WORDS = { merged: "PR merged", open: "PR open", closed: "PR closed", checking: "PR checking", unknown: "PR state unknown", none: "" } as const;
+const EMPTY: Record<"needs" | "running" | "delivered" | "all", string> = {
+  needs: "Nothing is waiting on you.",
+  running: "Nothing is running right now.",
+  delivered: "Nothing delivered yet.",
+  all: "No work recorded yet. New work starts from the button at the top.",
+};
+const SHOW = 200;
 
-export function WorkList({ title, sub, rows, selected, filter, onClearFilter, empty, more, onMore, prs }: {
+type Props = {
   title: string; sub: string; rows: RunRow[]; selected: string | null; filter: string | null; onClearFilter: () => void; empty: string; more: number; onMore: () => void;
   /** Delivered view only: the pull request state read from GitHub, shown on each row that has a PR link. */
   prs?: PrView | null;
+  /** The list to ask GET /v1/work for. Absent: read from the title App passes (one of the VIEWS titles). */
+  bucket?: "needs" | "running" | "delivered" | "all";
+  /** Changes whenever the runs change (App's event-stream tick). Absent: a signature of the rows App passes. */
+  tick?: number;
+};
+
+export function WorkList(p: Props) {
+  const b = p.bucket ?? bucketOfTitle(p.title);
+  const [q, setQ] = useState("");
+  const [sent, setSent] = useState("");
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSent(q.trim()), 250); return () => clearTimeout(t); }, [q]);
+  const sig = useMemo(() => p.tick ?? rowsSignature(p.rows), [p.tick, p.rows]);
+  // The route matches a repository by its full origin name (owner/name). A short name (a checkout folder) is matched here instead, the way App
+  // matches the runs: the name itself or any owner's repository of that name.
+  const w = useWork({ bucket: b ?? "all", repo: p.filter && p.filter.includes("/") ? p.filter : null, q: sent, include_hidden: hidden }, sig, b !== null);
+  if (b === null || !w.served) return <RunList {...p} />;
+  return <Work {...p} bucket={b} q={q} setQ={setQ} hidden={hidden} setHidden={setHidden} w={w} />;
+}
+
+function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { title: string; sub: string; q: string; setQ: (s: string) => void; filter: string | null; onClearFilter: () => void; children?: React.ReactNode }) {
+  return (
+    <div className="lh">
+      <h1>{title}</h1>
+      <p>{sub}</p>
+      <input className="lfind" type="search" placeholder="Search work, repositories, issues" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search work" />
+      {children}
+      {filter ? <div className="filter">Repository: {filter}<button className="iconbtn" style={{ width: 22, height: 22 }} onClick={onClearFilter} aria-label="Clear repository filter"><Icon id="x" /></button></div> : null}
+    </div>
+  );
+}
+
+function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w }: Props & {
+  bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>;
 }) {
+  const [f, setF] = useState<WorkFilter>("all");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [shown, setShown] = useState(SHOW);
+  useEffect(() => { setF("all"); setShown(SHOW); }, [bucket, filter]);
+  const short = filter && !filter.includes("/") ? filter : null;
+  const all = (w.data?.work ?? []).filter((i) => !short || workInRepo(i, short));
+  const extra = w.data as { truncated?: unknown; considered?: unknown } | null, truncated = extra?.truncated === true;
+  const considered = typeof extra?.considered === "number" ? extra.considered : null;
+  const items = all.filter((i) => workMatches(i.label, f));
+  const runs = items.reduce((n, i) => n + i.attempts, 0);
+  const pills = bucket !== "running";
+  const searching = q.trim() !== "" || f !== "all";
+  const line = w.data ? workSub(items.length, runs, sub) : w.loading ? "Loading" : sub;
+  const key = (s: { source_id: string; run_id: string }): string => `${s.source_id}/${s.run_id}`;
+
+  const row = (i: WorkItem) => {
+    const lk = key(i.latest), earlier = i.runs.filter((r) => key(r) !== lk);
+    const open = openId === i.id || earlier.some((r) => key(r) === selected);
+    const t = workTone(i.label), pk = prs !== undefined && i.latest.pr_url ? prKind({ pr_url: i.latest.pr_url }, prs ?? null) : "none";
+    const where = i.issue_ref ?? (i.origin_repo ? `${i.origin_repo} · brief` : "brief");
+    return (
+      <div key={i.id} className="wg">
+        <a className="row" href={href.run(i.latest.source_id, i.latest.run_id)} aria-selected={selected === lk} data-run={lk}>
+          <span className="ic"><Dot t={dotTone(i.label)} /></span>
+          <span className="t">{i.title || i.issue_ref || i.latest.run_id}</span>
+          <span className="r"><WorkChip label={i.label} /><small>{workMoney(i.cost_usd_total)}</small></span>
+          <span className="m">
+            {where} · {attemptsText(i.attempts)}{t === "run" && i.latest.current_stage ? ` · ${i.latest.current_stage.replace(/_/g, " ")}` : ""} · {ago(i.latest.started_at)}
+            {pk !== "none" ? <> · <span className={`prmark ${pk}`}>{PR_WORDS[pk]}</span></> : null}
+          </span>
+          {i.reason ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{i.reason}</span> : null}
+        </a>
+        {earlier.length > 0 ? <button className="attempts" aria-expanded={open} onClick={() => setOpenId(open ? null : i.id)}>{open ? "Hide" : "Show"} {earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</button> : null}
+        {open ? earlier.map((r) => (
+          <a key={key(r)} className="row sub" href={href.run(r.source_id, r.run_id)} aria-selected={selected === key(r)} data-run={key(r)}>
+            <span className="ic"><Dot t={dotTone(r.label)} /></span>
+            <span className="t">Attempt from {ago(r.started_at) || "an unknown time"}</span>
+            <span className="r"><WorkChip label={r.label} /><small>{typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : "unpriced"}</small></span>
+            <span className="m">{r.run_id}</span>
+          </a>
+        )) : null}
+      </div>
+    );
+  };
+
+  const hid = w.data?.hidden;
+  const ex = (hid?.examples ?? []).slice(0, 2);
+  let body: React.ReactNode;
+  if (w.error && !w.data) body = <div className="err" role="alert">{w.error} <button className="btn" onClick={w.retry}>Try again</button></div>;
+  else if (!w.data) body = <div className="empty" aria-busy="true">Loading</div>;
+  else if (all.length === 0) body = <div className="empty">{q.trim() ? "Nothing matches this search." : filter ? `Nothing here for ${filter}.` : EMPTY[bucket]}</div>;
+  else if (items.length === 0) body = <div className="empty">Nothing here has this label. Pick All to see the rest.</div>;
+  else body = items.slice(0, shown).map(row);
+
+  return (
+    <section className="list" aria-label="Work" aria-busy={w.loading}>
+      <Header title={title} sub={line} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
+        {pills && all.length > 0 ? (
+          <div className="filters" role="group" aria-label="Filter by label">
+            {WORK_FILTERS.map(([k, label]) => <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{label}</button>)}
+          </div>
+        ) : null}
+      </Header>
+      {w.error && w.data ? <div className="err" role="alert">Could not refresh: {w.error} <button className="btn" onClick={w.retry}>Try again</button></div> : null}
+      {body}
+      {truncated ? <p className="msg" style={{ padding: "0 16px" }}>{`Only the newest ${considered ?? ""} runs were read, so older work is not in this list.`.replace("  ", " ")}</p> : null}
+      {items.length > shown ? <button className="more" onClick={() => setShown((n) => n + SHOW)}>Show {items.length - shown} more</button> : null}
+      {hid && (hid.count > 0 || hidden) ? (
+        <div className="row" style={{ cursor: "default", display: "block" }}>
+          <span className="m" style={{ whiteSpace: "normal", display: "block" }}>
+            {hiddenText(hid.count, hidden)}
+            {!hidden && ex.length > 0 ? <> Commands such as {ex.map((e, n) => <span key={n}>{n > 0 ? ", " : ""}<span className="mono">{e}</span></span>)}, recorded as runs.</> : null}
+            {" "}<button className="attempts" style={{ display: "inline", margin: 0 }} aria-pressed={hidden} onClick={() => setHidden(!hidden)}>{hidden ? "Hide them" : "Show"}</button>
+          </span>
+        </div>
+      ) : null}
+      {searching && w.loading && w.data ? <p className="msg" aria-live="polite">Searching</p> : null}
+    </section>
+  );
+}
+
+/** The per-run list: what an older Control Plane (no GET /v1/work) shows, built from the rows App loaded. Earlier attempts fold under the latest. */
+function RunList({ title, sub, rows, selected, filter, onClearFilter, empty, more, onMore, prs }: Props) {
   const [f, setF] = useState<ListFilter>("all");
   const [q, setQ] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -42,15 +179,11 @@ export function WorkList({ title, sub, rows, selected, filter, onClearFilter, em
   };
   return (
     <section className="list" aria-label="Work">
-      <div className="lh">
-        <h1>{title}</h1>
-        <p>{sub}</p>
-        <input className="lfind" type="search" placeholder="Search work" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search work" />
+      <Header title={title} sub={sub} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
         <div className="lchips" role="group" aria-label="Filter by label">
           {LIST_FILTERS.map(([k, label]) => <button key={k} className="lchip" aria-pressed={f === k} onClick={() => setF(k)}>{label}</button>)}
         </div>
-        {filter ? <div className="filter">Repository: {filter}<button className="iconbtn" style={{ width: 22, height: 22 }} onClick={onClearFilter} aria-label="Clear repository filter"><Icon id="x" /></button></div> : null}
-      </div>
+      </Header>
       {rows.length === 0 ? <div className="empty">{empty}</div> : groups.length === 0 ? <div className="empty">Nothing matches. Clear the search or pick All.</div> : groups.map(group)}
       {more > 0 ? <button className="more" onClick={onMore}>Show {more} more</button> : null}
     </section>

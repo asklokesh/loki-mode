@@ -1,6 +1,6 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getPrState, getRunDetail, getWorkspace, listAllRuns, probeWhoami, watchRuns, type RunRow, type WhoAmI } from "../api";
+import { getPrState, getRunDetail, getWork, getWorkspace, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type WhoAmI, type WorkQuery, type WorkResponse } from "../api";
 import { isRunning, runKey, repoName, tenancyFrom, type PrView } from "./model";
 
 export interface Data { runs: RunRow[]; repos: string[]; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
@@ -46,6 +46,33 @@ export function usePrState(tick: number): PrView | null {
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, [tick]);
   return pr;
+}
+
+/** One list of work from GET /v1/work. refresh is any value that changes when the runs change (the event stream's tick, or a signature of the rows).
+ *  The last answer stays on screen while a new one loads, and an answer that arrives after a newer request started is dropped. served is false once the
+ *  server answered that it has no such route (an older Control Plane): the caller then shows the per-run list it already has. Another failure is error. */
+export interface WorkState { data: WorkResponse | null; error: string | null; loading: boolean; served: boolean; retry: () => void }
+export function useWork(q: WorkQuery, refresh: unknown, enabled = true): WorkState {
+  const [data, setData] = useState<WorkResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [served, setServed] = useState(true);
+  const [again, setAgain] = useState(0);
+  const seq = useRef(0);
+  // A new list (bucket, repository, hidden rows) clears the rows on screen; a new search text keeps them until its answer comes.
+  const list = `${q.bucket ?? ""}|${q.repo ?? ""}|${q.include_hidden ? 1 : 0}`, key = `${list}|${q.q ?? ""}`;
+  const lastList = useRef(list);
+  useEffect(() => {
+    if (!enabled || !served) return;
+    const my = ++seq.current;
+    if (lastList.current !== list) { lastList.current = list; setData(null); setError(null); }
+    setLoading(true);
+    getWork(q).then((w) => { if (my !== seq.current) return; setData(w); setError(null); })
+      .catch((e: unknown) => { if (my !== seq.current) return; if (notServed(e)) setServed(false); else setError((e as Error).message || "Could not load the work list."); })
+      .finally(() => { if (my === seq.current) setLoading(false); });
+  }, [key, refresh, again, enabled, served]);
+  const retry = useCallback((): void => setAgain((n) => n + 1), []);
+  return { data, error, loading, served, retry };
 }
 
 /** Repositories the runs name, for the sidebar filter; when no run names one, the checkouts the workspace knows. */
