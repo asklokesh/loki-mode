@@ -10,8 +10,8 @@ import { clipWords, stderrIsTty } from "./term_width.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
 import { conflictReasonOf, fold, partialCost, readEvents, recordChangeEvent, type Folded } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { renderProofCard } from "./receipt_surface.ts";
@@ -627,24 +627,31 @@ export function unmergedLokiWorkNote(events: EventEnvelope[]): string | null {
 }
 
 // Moved from engine10/supervisor.ts (core line budget); supervisor re-exports both.
-/** The checkout whose .loki holds the policy for repoDir: the main worktree, as src/policies/engine.js policyRoot reads it (review A2 item 3: .loki is
- *  gitignored, so a run in a linked worktree saw no policies file and opened its PR ungoverned). Not in git, or a bare common dir: repoDir. */
+/** The directory whose .loki holds the policy for repoDir, as src/policies/engine.js policyRoot reads it (review A2 item 3: .loki is gitignored, so a run in a
+ *  linked worktree saw no policies file and opened its PR ungoverned). Only a linked worktree is redirected, to the same relative path in the main worktree. */
 export function policyRootDir(repoDir: string): string {
   const git = (args: string[]): string | null => { const r = spawnSync("git", ["-C", repoDir, ...args], { encoding: "utf8", timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, "") : null; };
-  let common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  if (!common || common.includes("\n") || !common.startsWith("/")) {
+  const one = (x: string | null): string | null => (x && !x.includes("\n") && x.startsWith("/") ? x : null);
+  const real = (x: string): string => { try { return realpathSync(x); } catch { return resolve(x); } };
+  let gdir = one(git(["rev-parse", "--path-format=absolute", "--git-dir"]));
+  let common = gdir ? one(git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) : null;
+  if (!gdir || !common) {
     const gd = git(["rev-parse", "--git-dir"]);
     if (!gd || gd.includes("\n")) return repoDir;
-    const gdir = resolve(repoDir, gd);
+    gdir = resolve(repoDir, gd);
     let rel: string | null = null; try { rel = readFileSync(join(gdir, "commondir"), "utf8").trim(); } catch { rel = null; }
     common = rel ? resolve(gdir, rel) : gdir;
   }
-  return basename(common) === ".git" ? resolve(common, "..") : repoDir;
+  if (real(gdir) === real(common) || basename(common) !== ".git") return repoDir;
+  const top = one(git(["rev-parse", "--show-toplevel"]));
+  if (!top) return repoDir;
+  const rel = relative(real(top), real(repoDir));
+  return join(resolve(common, ".."), rel.startsWith("..") ? "" : rel);
 }
 /** The policies file policyGate reads (first of the main checkout's .loki, then the data dir; json before yaml), or null when there is none. */
 export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const dataDir = env.LOKI_DATA_DIR || join(env.HOME ?? "", ".loki");
-  for (const d of [join(policyRootDir(repoDir), ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f))) return join(d, f);
+  for (const d of [join(repoDir, ".loki"), join(policyRootDir(repoDir), ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f))) return join(d, f); // a file in a linked worktree itself is found so the engine refuses it
   return null;
 }
 /** run.started intent record: who asked (LOKI_ACTOR, else the repo user.name), under which policy (sha256 of the policies file, null when none) and,

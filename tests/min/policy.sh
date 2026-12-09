@@ -28,7 +28,7 @@
 #   P3. engine.js approve(): drop the require_approval check (a deny could be approved): the approve-a-deny leg fails.
 #   P4. autonomy/loki _merge_policy_refusal: drop the named check: the gates file (does not name merge) refuses the merge.
 #   P5. check.js: always add the record key: the no-file byte-identical leg fails.
-#   P6 (M3). engine.js structuralErrors: return [] at once: the flow-list, actions-flow-map, json-rules-object and unknown-actions-key legs fail.
+#   P6 (M3). engine.js structuralErrors: return [] at once: the json-rules-object and unknown-actions-key legs fail (flow-list and actions-flow-map are load errors since A2 item 1).
 #   P7 (M6). engine.js _evaluateRules: an unresolved scope key skips the rule again: the no-git, no-origin and no-scope-block legs fail.
 #   P10 (M1a). engine.js findApproval: skip the signature check: the hand-written, edited and other-key legs fail.
 #   P11 (M1b). engine.js approve: drop the build-session refusal: the check.js --approve in a session leg fails.
@@ -54,9 +54,12 @@
 #   P28 (A2 item 2). engine.js readPolicyFile: drop jsonDuplicateKey: the JSON duplicate key leg fails.
 #   P32 (A2 item 4). engine.js decide(): answer every local requirement with the approval of the decision id (the old single lookup): the B and E legs allow.
 #   P33 (A2 item 4). engine.js _decideAction: drop the gate from the requirements: the C leg allows on the local approval alone.
-#   P34 (A2 item 4). engine.js _evaluateRules: drop the global scope value for an inherited rule: the C scope leg allows.
+#   P34 (A2 item 4). engine.js _decideAction: match inherited rules against the project scope (pass meta.inputScope twice): the three C scope legs allow.
+#   P36 (A2 item 1). engine.js readPolicyFile: drop the empty-file refusal: the empty, spaces and comments legs allow.
+#   P37 (A2 item 4). engine.js structuralErrors: drop the rule name checks: the dup, global and prefix legs fail.
+#   P38 (A2 item 3). engine.js _init: drop the linked-worktree own-file refusal: the worktree own-file legs allow.
 #   P35 (A2 item 6). autonomy/loki _merge_policy_refusal: drop scope_unresolved from the context: the fork-origin unreadable-PR leg merges.
-#   P29 (A2 item 3). autonomy/loki _merge_pr_gated: pol_top from git rev-parse --show-toplevel again: the linked worktree merge legs merge.
+#   P29 (A2 item 3). autonomy/loki _policy_files_present: drop the main-checkout (_policy_root) lines: the linked worktree merge legs merge.
 #   P30 (A2 item 3). engine.js constructor: _projectDir = the given dir (no policyRoot): the linked worktree deploy and pull request gate legs allow.
 #   P31 (A2 item 3). autonomy/loki _policy_root: drop the --git-dir/commondir fallback: the old-git leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -206,6 +209,11 @@ y1() { # y1 <label> <content> <reason substring>: merge is refused (exit 1) with
     if [ "$RC" = 1 ] && [ "$(field "$OUT" record)" = '<absent>' ]; then has "item 1 $1: refused as a load error ($3)" "$OUT" "$3"; else bad "item 1 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"; fi
 }
 TAILD=$'\nactions:\n  merge: deny'
+for e in empty spaces comments; do
+    case "$e" in empty) c='' ;; spaces) c=$'   \n\n' ;; comments) c=$'# torn\n' ;; esac
+    d="$(mkfx "y1-$e" policies.yaml "$c")"; : > "$d/.loki/policies.yaml"; printf '%s' "$c" > "$d/.loki/policies.yaml"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    [ "$RC" = 1 ] && has "item 1: a policies.yaml that is $e is a load error (a torn write is a deny)" "$OUT" "the file holds no policy" || bad "item 1 $e yaml: rc $RC $OUT"
+done
 y1 plain-two-line $'description: merges are locked until the audit\n  is finished'"$TAILD" "line 2: a line indented deeper than its block"
 y1 anchor-map $'defaults: &d\n  team: payments'"$TAILD" "line 1: an anchor (&)"
 y1 version-block $'version: 1\n  extra: x'"$TAILD" "line 2: a line indented deeper than its block"
@@ -225,6 +233,8 @@ d="$(mkfx y1-json-dup policies.json '{"actions":{"merge":"deny","merge":"allow"}
 [ "$RC" = 1 ] && has "item 2: a duplicate key in JSON is a load error, not a silent replace" "$OUT" 'duplicate key \"merge' || bad "item 2 json dup: rc $RC $OUT"
 d="$(mkfx y2-quoted policies.yaml $'"actions":\n  "merge": "deny"')"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
 [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = actions.merge ] && ok "item 2: quoted keys are read (\"actions\": \"merge\": \"deny\" denies merge)" || bad "item 2 quoted keys: rc $RC $(field "$OUT" reason)"
+d="$(mkfx y1-json-esc policies.json '{"actions":{"merge":"deny","m\u0065rge":"allow"}}')"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+[ "$RC" = 1 ] && has "item 2: an escaped spelling of a key is the same key (m\\u0065rge repeats merge)" "$OUT" 'duplicate key \"merge' || bad "item 2 json escaped dup: rc $RC $OUT"
 y2() { # y2 <label> <file> <content> <unknown key>: every action is denied naming the unknown top-level key and the allowed keys
     local d; d="$(mkfx "y2-$1" "$2" "$3")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
     [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = policy-file ] && has "item 2 $1: unknown top-level key \"$4\" denies, naming the allowed keys" "$OUT" "unknown top-level key \\\"$4\\\"" && has "item 2 $1: names the allowed keys" "$OUT" "allowed: autonomy, actions, rules" || bad "item 2 $1: rc $RC $(field "$OUT" reason | cut -c1-200)"
@@ -498,7 +508,21 @@ printf '%s' '{"rules":[{"name":"two-person","action":"merge","result":"require_a
 C5="$(mkfx a4c-scope policies.json '{"scope":{"risk_tier":"low"},"actions":{"merge":"allow"}}')"
 chk "$C5" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}'
 [ "$RC" = 2 ] && [ "$(field "$OUT" record.rule)" = global:two-person ] && ok "item 4 C: a project scope block cannot move a global rule out of its scope (risk_tier low over the global high)" || bad "item 4 C scope: rc $RC $(field "$OUT" reason)"
+printf '%s' '{"rules":[{"name":"org-review","action":"merge","org":"acme","result":"require_approval","approval_source":"github_review"},{"name":"pay-deploy","action":"deploy","repo":"acme/pay","result":"deny"}]}' > "$HOME/.loki/policies.json"
+C6="$(mkfx a4c-noglobalscope policies.json '{"scope":{"org":"other","repo":"other/x"},"actions":{"merge":"allow","deploy":"allow"}}')"
+chk "$C6" pre_deployment '{"action":"merge","subject":"hb"}'
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.rule)" = global:org-review ] && ok "item 4 C: with no global scope value, a project scope.org does not move a global org rule out of scope (unresolved, so it applies)" || bad "item 4 C org: rc $RC $(field "$OUT" reason)"
+git -C "$C6" init -q && git -C "$C6" remote add origin https://github.com/acme/pay.git
+chk "$C6" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = global:pay-deploy ] && ok "item 4 C: a project scope.repo does not replace the origin for a global repo rule (deploy denied)" || bad "item 4 C repo: rc $RC $(field "$OUT" reason)"
 rm -f "$HOME/.loki/policies.json"
+for nm in dup global prefix; do
+    case "$nm" in dup) pol='{"rules":[{"name":"r","action":"merge","result":"require_approval"},{"name":"r","action":"merge","result":"require_approval","approval_source":"github_review"}]}' ; want='is used by rules[0] too' ;;
+        global) pol='{"rules":[{"name":"global:two-person","action":"merge","result":"require_approval"}]}' ; want='is reserved' ;;
+        prefix) pol='{"rules":[{"name":"actions.merge","action":"merge","result":"require_approval"}]}' ; want='is reserved' ;; esac
+    d="$(mkfx "a4-name-$nm" policies.json "$pol")"; chk "$d" pre_deployment '{"action":"merge","subject":"h"}'
+    [ "$RC" = 1 ] && has "item 4: a rule name that would share a requirement id ($nm) makes the file invalid" "$OUT" "$want" || bad "item 4 name $nm: rc $RC $(field "$OUT" reason)"
+done
 # (E) two local require_approval rules: one approval covered both
 E4="$(mkfx a4e policies.json '{"rules":[{"name":"r1","action":"deploy","result":"require_approval"},{"name":"r2","action":"deploy","result":"require_approval"}]}')"
 chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}' LOKI_POLICY_RECORD=1
@@ -843,16 +867,26 @@ for where in "$WT" "$WT/sub/deeper"; do
     [ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "item 3: loki merge pr from $lab is refused by the main checkout's actions.merge deny" "$MOUT" "gate: policy (denied by actions.merge" || bad "item 3 merge from $lab: rc $MRC '$MOUT'"
     o="$(cd "$where" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
     [ "$rc" = 1 ] && has "item 3: loki policy check merge from $lab reads the main checkout's policy" "$o" "rule: actions.merge" || bad "item 3 policy check from $lab: rc $rc $o"
-    o="$(dep "$T/deploy-new.sh" "$where")"
-    has "item 3: the deploy refusal from $lab reads the main checkout's policy" "$o" "policy denied deploy: actions.deploy is deny"
-    o="$(cd "$where" && bun "$T/gate.ts" "$ROOT" "$where" run-wt 2>/dev/null)"
+    o="$(cd "$where" && dep "$T/deploy-new.sh" "$WT")" # deploy and the PR gate take the worktree top as their directory, as they do in a main checkout
+    has "item 3: the deploy refusal run from $lab reads the main checkout's policy" "$o" "policy denied deploy: actions.deploy is deny"
+    o="$(cd "$where" && bun "$T/gate.ts" "$ROOT" "$WT" run-wt 2>/dev/null)"
     has "item 3: the pull request gate from $lab is denied by the main checkout's actions.pr deny" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
 done
 [ -s "$M/.loki/policy/events.jsonl" ] && [ ! -e "$WT/.loki/policy/events.jsonl" ] && ok "item 3: decisions made in the linked worktree are recorded in the main checkout" || bad "item 3: decision log location"
 o="$(cd "$M" && node -e 'process.stdout.write(require(process.argv[1]).PolicyEngine.policyRoot(process.argv[2]))' "$ROOT/src/policies/engine.js" "$WT/sub" 2>&1)"
-[ "$(cd "$o" 2>/dev/null && pwd -P)" = "$(cd "$M" && pwd -P)" ] && ok "item 3: engine policyRoot of a linked worktree subdirectory is the main checkout" || bad "item 3 policyRoot: '$o'"
+[ "$o" = "$(cd "$M" && pwd -P)/sub" ] && ok "item 3: engine policyRoot maps a linked worktree subdirectory to the same path in the main checkout" || bad "item 3 policyRoot: '$o'"
 o="$(cd "$WT" && PATH="$T/oldgit:$PATH" bash -c '. "$1"; _policy_root "$2"' _ "$T/root-fn.sh" "$WT/sub" 2>&1)"
-[ "$(cd "$o" 2>/dev/null && pwd -P)" = "$(cd "$M" && pwd -P)" ] && ok "item 3: _policy_root on a git without --path-format (it echoes the flag) still finds the main checkout by hand" || bad "item 3 old git root: '$o'"
+[ "$o" = "$(cd "$M" && pwd -P)/sub" ] && ok "item 3: _policy_root on a git without --path-format (it echoes the flag) still finds the main checkout by hand" || bad "item 3 old git root: '$o'"
+mkdir -p "$WT/.loki" && printf '%s' '{"actions":{"merge":"allow"}}' > "$WT/.loki/policies.json"
+o="$(cd "$WT" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "item 3: a policies file inside a linked worktree is refused, naming the main checkout, never read or skipped" "$OUT$o" "is in a linked git worktree" || bad "item 3 worktree own file: rc $rc $o"
+MOUT="$(cd "$WT" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && ok "item 3: ... and merge from that worktree is refused" || bad "item 3 worktree own file merge: rc $MRC '$MOUT'"
+rm -f "$WT/.loki/policies.json"
+SP="$T/merge/subproj"; mkdir -p "$SP/app/.loki"; git -C "$SP" init -q; printf '%s' '{"actions":{"deploy":"deny","merge":"deny"}}' > "$SP/app/.loki/policies.json"
+chk "$SP/app" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 1 ] && has "item 3: a subproject's own policies file (main worktree, not linked) is still read as before" "$(dep "$T/deploy-new.sh" "$SP/app")" "policy denied deploy: actions.deploy is deny" || bad "item 3 subproject: rc $RC $(field "$OUT" reason)"
+
 
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done
