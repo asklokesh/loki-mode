@@ -6,7 +6,7 @@
 // the durable spool (util/outbox.ts): one attempt now, the rest retried with backoff by the next writeBack in any later process. ServiceNow (servicenow.ts)
 // joins only for a ServiceNow number in LOKI_WRITEBACK_ISSUE; a ServiceNow number never reaches Jira or Linear and a Jira key never reaches ServiceNow.
 import { randomUUID } from "node:crypto";
-import { type AdapterResult, type TicketRef, type TicketingAdapter, hostOf, httpFailure, secureUrl, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, thrownFailure } from "./adapter.ts";
 import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
 import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, listSpool, outboxOn, spoolDir } from "../util/outbox.ts";
 
@@ -59,7 +59,7 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
   return {
     system: "jira",
     enabled: () => { const c = cfg(); return !!(c.base && c.token && c.email); },
-    instance: () => hostOf(cfg().base),
+    instance: () => instanceOf(cfg().base, (cfg().email ?? "").trim().toLowerCase()),
     owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
     async read(ref) {
       try {
@@ -96,7 +96,7 @@ export function linearAdapter(env: Env = process.env): TicketingAdapter {
   return {
     system: "linear",
     enabled: () => !!token(),
-    instance: () => hostOf(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql"),
+    instance: () => instanceOf(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", secretFingerprint(token() ?? "")), // a token names its workspace
     owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
     async read(ref) {
       try {
@@ -109,11 +109,17 @@ export function linearAdapter(env: Env = process.env): TicketingAdapter {
   };
 }
 
-/** The adapter for a spooled entry, or null when its target is not configured in this process or points at another instance (the entry waits). */
+const warnedOther = new Set<string>();
+/** The adapter for a spooled entry, or null when its target is not configured in this process or points at another instance or account (the entry
+ *  waits, and that is said once per entry per process). */
 export function ticketDeliverer(env: Env = process.env): DeliverFor {
   return (entry) => {
     const t = entry.target, a = t === "jira" ? jiraAdapter(env) : t === "linear" ? linearAdapter(env) : t === "servicenow" ? serviceNowAdapter(env) : null;
-    if (!a || !a.enabled() || !entry.instance || a.instance() !== entry.instance) return null;
+    if (!a || !a.enabled()) return null;
+    if (!entry.instance || a.instance() !== entry.instance) {
+      if (!warnedOther.has(entry.key)) { warnedOther.add(entry.key); process.stderr.write(`writeback: a spooled ${entry.kind} for ${entry.payload["ref"] ?? "?"} was made for another ${t} instance or account; not delivered with the current settings\n`); }
+      return null;
+    }
     return async (e: SpoolEntry, ctx: { replay: boolean }): Promise<AdapterResult<Record<string, string> | undefined>> => {
       const ref: TicketRef = { system: a.system, key: e.payload["ref"] ?? "" };
       if (!a.owns(ref.key)) return { ok: false, reason: `${a.system}: not a ${a.system} key`, retryable: false };

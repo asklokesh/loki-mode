@@ -4,6 +4,8 @@
 // writes a credential, and never throws: a failure comes back as { ok: false } and the caller warns and goes on.
 // No adapter result changes a verdict, an exit code or a stage status.
 
+import { createHash } from "node:crypto";
+
 /** One outside call's outcome. `retryable` says whether the same call may succeed later (network error, 5xx, 429). */
 export type AdapterResult<T = undefined> =
   | { ok: true; value: T }
@@ -33,7 +35,8 @@ export interface TicketingAdapter {
   enabled(): boolean;
   /** Whether this key belongs to this system (format only; no network). */
   owns(key: string): boolean;
-  /** Which instance the settings point at, never a secret: the host of the base URL. A spooled entry is delivered only to the instance it was made for. */
+  /** Which instance and account the settings point at, never a secret: "<host><base path>#<account>" (instanceOf). A spooled entry is delivered
+   *  only while this is the same as when it was made. */
   instance(): string | null;
   read?(ref: TicketRef): Promise<AdapterResult<Ticket>>;
   /** internal: a ServiceNow work note rather than a customer-visible comment; other systems ignore it. */
@@ -72,9 +75,21 @@ export interface PipelineAdapter {
   status?(runId: string): Promise<AdapterResult<{ state: "queued" | "running" | "success" | "failure" | "cancelled"; url: string | null }>>;
 }
 
-/** The host of a URL (the instance fingerprint), or null when it does not parse. */
-export function hostOf(url: string | undefined): string | null {
-  try { return url ? new URL(url).host.toLowerCase() || null : null; } catch { return null; }
+/** The instance fingerprint: host plus base path (an instance can serve several tenants under paths) plus the account. null when the URL does not
+ *  parse. The account is a non-secret name (a Jira email, a ServiceNow user) or, for a token-only credential, secretFingerprint(token). */
+export function instanceOf(url: string | undefined, account: string): string | null {
+  try {
+    if (!url) return null;
+    const u = new URL(url);
+    return u.host ? `${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, "")}#${account}` : null;
+  } catch { return null; }
+}
+/** A short one-way fingerprint of a credential that has no non-secret name: "h:" plus the first 12 hex characters (48 bits) of
+ *  sha256("loki-outbox-fingerprint" NUL token). It cannot be turned back into the token, and matching it needs the token itself: the API tokens
+ *  it covers carry far more than 48 bits of randomness, so guessing from the spool alone is not practical. It tells two tokens apart; it is
+ *  not a secret and not an authenticator. */
+export function secretFingerprint(token: string): string {
+  return `h:${createHash("sha256").update(`loki-outbox-fingerprint\0${token}`).digest("hex").slice(0, 12)}`;
 }
 
 /** https, or http to a loopback host (a local stub or tunnel). Anything else would send credentials in clear. */

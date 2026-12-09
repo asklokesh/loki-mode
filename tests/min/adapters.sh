@@ -58,6 +58,7 @@
 #   R3. outbox.ts drainNow(): drop the drainableDir check; the F6 drain-side leg must fail.
 #   R4. writeback.ts perform: drop the deferred line; the deferral leg must fail.
 #   R5. outbox.ts drainNow(): drop the pending expiry branch; the F9 leg must fail.
+#   M1. writeback.ts jiraAdapter and linearAdapter instance(): use the host only (drop the base path and account); the M1 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -85,7 +86,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
   const j = (s: number, o: unknown) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json" } });
   if (u.pathname === "/captured") return new Response(null, { status: 201 });
   if (mode.redirect && r.method !== "GET") return new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${server.port}/captured` } });
-  if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number((u.pathname.endsWith("/comment") ? mode.jiraComment : undefined) ?? mode.jira ?? 201) });
+  if (u.pathname.includes("/rest/api/3/issue/")) return new Response(null, { status: Number((u.pathname.endsWith("/comment") ? mode.jiraComment : undefined) ?? mode.jira ?? 201) });
+  if (u.pathname === "/graphql" && mode.linear503) return j(503, { errors: [{ message: "stub" }] });
   if (u.pathname === "/graphql" && mode.stall) return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"data":')); } }), { status: 200, headers: { "content-type": "application/json" } });
   if (u.pathname === "/graphql") return j(200, { data: { [body?.query?.includes("commentCreate") ? "commentCreate" : "issueUpdate"]: { success: mode.linear !== "false" } } });
   if (u.pathname.startsWith("/api/now/table/")) {
@@ -152,6 +154,8 @@ const SN = { LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_USER: "loki", LOKI_SERVICEN
   const a = sn.serviceNowAdapter({ LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_TOKEN: SECRETS.sntoken }); const rd = await a.read!({ system: "servicenow", key: "INC0010001" });
   say(rd.ok && rd.value.title === "Disk full" && rd.value.state === "2", "servicenow: read returns short_description and state"); }
 
+const SNI = sn.serviceNowAdapter({ ...SN }).instance(); // the fingerprint hand-made ServiceNow entries carry
+
 // spool: retry, backoff, dead
 const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_URL: undefined };
 { fs.rmSync(T + "/spool", { recursive: true, force: true });
@@ -184,11 +188,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 // crash replay in a new process
 { fs.rmSync(T + "/spool", { recursive: true, force: true });
   const dir = T + "/spool", key = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "crash");
-  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: new URL(B).host, key, payload: { ref: "INC0010001", text: "replayed note", status: "", internal: "1" } });
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key, payload: { ref: "INC0010001", text: "replayed note", status: "", internal: "1" } });
   const dead = Bun.spawnSync(["bun", "-e", "console.log(process.pid)"]).stdout.toString().trim();
   fs.writeFileSync(path.join(dir, `${key}.lock`), dead); // the crashed drainer's lock
   const key2 = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "live");
-  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: new URL(B).host, key: key2, payload: { ref: "INC0010001", text: "locked note", status: "", internal: "1" } });
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: key2, payload: { ref: "INC0010001", text: "locked note", status: "", internal: "1" } });
   fs.writeFileSync(path.join(dir, `${key2}.lock`), String(process.pid)); // held by a live process (this one)
   reqs = [];
   const child = (n: string) => Bun.spawn(["bun", "-e", `const ob = await import(${JSON.stringify(R + "/util/outbox.ts")}), wb = await import(${JSON.stringify(R + "/integrations/writeback.ts")}); console.log(JSON.stringify(await ob.drain(${JSON.stringify(dir)}, wb.ticketDeliverer(process.env))))`],
@@ -227,6 +231,21 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const a = ob.claimLock(dir, k), b = ob.claimLock(dir, k); ob.releaseLock(dir, k);
   say(a === true && b === false && !fs.existsSync(path.join(dir, k + ".lock")), `F1: a held lock is refused to a second claim in this process (first ${a}, second ${b})`); }
 
+// M1: the fingerprint is host, base path and account: an entry made for /tenant-a as account A is never posted to /tenant-b as B; a Linear entry made
+// under token A is never posted with token B (two workspaces share identifiers)
+{ const dir = T + "/spool-m1"; mode = { jira: 503 };
+  const JA = { ...JIRA, LOKI_JIRA_URL: B + "/tenant-a", LOKI_JIRA_EMAIL: "a@example.com", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir, LOKI_JIRA_DONE_TRANSITION: undefined };
+  await run(JA, { phase: "done", origin: { kind: "jira", ref: "OPS-70" } });
+  const LA = { LOKI_LINEAR_TOKEN: "lin_api_tokenA_0123456789", LOKI_LINEAR_URL: B + "/graphql", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir }; mode = { linear503: 1 };
+  await run(LA, { phase: "done", origin: { kind: "linear", ref: "ENG-70" } }); mode = {};
+  for (const e of ob.listSpool(dir)) fs.writeFileSync(path.join(dir, e.key + ".json"), JSON.stringify({ ...e, next_at: 0 }), { mode: 0o600 });
+  const jb = await run({ ...JA, LOKI_JIRA_URL: B + "/tenant-b", LOKI_JIRA_EMAIL: "b@example.com" }, { phase: "done", origin: { kind: "jira", ref: "OPS-71" } });
+  const lb = await run({ ...LA, LOKI_LINEAR_TOKEN: "lin_api_tokenB_9876543210" }, { phase: "done", origin: { kind: "linear", ref: "ENG-71" } });
+  const leakJ = jb.reqs.some((q) => q.path.includes("OPS-70")), leakL = lb.reqs.some((q) => q.body?.variables?.issueId === "ENG-70");
+  const spoolText = ob.listSpool(dir).map((e) => JSON.stringify(e)).join("\n");
+  say(!leakJ && !leakL && /another jira instance or account/.test(jb.err) && /another linear instance or account/.test(lb.err) && !spoolText.includes("tokenA") && !spoolText.includes("tokenB"),
+    `M1: an entry is delivered only to the instance and account it was made for (jira leak ${leakJ}, linear leak ${leakL}; ${JSON.stringify(jb.err + lb.err)})`); }
+
 // F2: an entry spooled for one instance is never delivered to another instance's URL with that instance's credentials
 { const dir = T + "/spool-f2"; mode = {};
   await run({ ...JIRA, LOKI_JIRA_URL: "http://127.0.0.2:1", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir }, { phase: "done", origin: { kind: "jira", ref: "OPS-90" } });
@@ -247,7 +266,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(!h.reqs.some((q) => q.method === "POST") && /ServiceNow change lookup/.test(h.err), `F3: a 200 with a non-JSON body on the change probe is not read as "no record" (${JSON.stringify(h.err)})`); }
 
 // F4: lock age limit, an empty lock is not a stale one, release only removes our own lock
-{ const dir = T + "/spool-f4", inst = new URL(B).host; fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+{ const dir = T + "/spool-f4", inst = SNI; fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const sl = Bun.spawn(["sleep", "60"]), mk = (k: string, text: string) => ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k, payload: { ref: "INC0010001", text, status: "", internal: "1" } });
   const kA = ob.idempotencyKey("t", "f4", "a"), kB = ob.idempotencyKey("t", "f4", "b"), kC = ob.idempotencyKey("t", "f4", "c");
   mk(kA, "aged lock note"); mk(kB, "empty lock note");
@@ -261,7 +280,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(c, "F4: release leaves a lock that another process now owns"); sl.kill(); }
 
 // F5: a note whose call landed before a crash (the entry still carries sending_at) is found by its marker and not posted again
-{ const dir = T + "/spool-f5", inst = new URL(B).host;
+{ const dir = T + "/spool-f5", inst = SNI;
   const kA = ob.idempotencyKey("t", "f5", "landed"), kB = ob.idempotencyKey("t", "f5", "lost");
   for (const k of [kA, kB]) { ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k, payload: { ref: "INC0010001", text: "crash note " + k.slice(0, 4), status: "", internal: "1" } });
     const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), sending_at: Date.now() - 5000 })); }
@@ -293,7 +312,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
     `F7: redirects (ServiceNow ${cap(sn7)}, Jira off ${cap(jOff)}, Jira outbox ${cap(jOn)} followed), plain http to a remote host refused (${plain.reqs.length} requests)`); }
 
 // F8: this run's entries go before older ones against a hung host; a later step for a ticket waits while an earlier one is pending
-{ const dir = T + "/spool-f8", inst = new URL(B).host, t0 = Date.now() - 60_000;
+{ const dir = T + "/spool-f8", inst = SNI, t0 = Date.now() - 60_000;
   const olds = [0, 1, 2, 3, 4].map((i) => { const k = ob.idempotencyKey("t", "f8", "old" + i); ob.enqueue(dir, { kind: "ticket.comment", target: "jira", instance: inst, key: k, payload: { ref: "OLD-" + (i + 1), text: "old" } }, t0 + i); return k; });
   const mine = ob.idempotencyKey("t", "f8", "mine"); ob.enqueue(dir, { kind: "ticket.comment", target: "jira", instance: inst, key: mine, payload: { ref: "NEW-1", text: "mine" } });
   const sent: string[] = [];
@@ -306,7 +325,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
     `F8: this run first (${JSON.stringify(sent)}), no transition while its comment is pending (${JSON.stringify(r.reqs.map((q) => q.path))})`); }
 
 // F9: a run-start writeBack with nothing of its own drains older due entries; old done and dead entries are pruned
-{ const dir = T + "/spool-f9", inst = new URL(B).host, day = 86_400_000;
+{ const dir = T + "/spool-f9", inst = SNI, day = 86_400_000;
   const k = (n: string) => ob.idempotencyKey("t", "f9", n), put = (n: string, extra: any) => { ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k(n), payload: { ref: "INC0010001", text: "f9 " + n, status: "", internal: "1" } });
     const f = path.join(dir, k(n) + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), ...extra }), { mode: 0o600 }); };
   put("due", {}); put("olddone", { state: "done", done_at: Date.now() - 8 * day }); put("newdone", { state: "done", done_at: Date.now() - day }); put("olddead", { state: "dead", created_at: Date.now() - 31 * day }); put("oldpending", { instance: "gone.example", created_at: Date.now() - 31 * day });
@@ -356,7 +375,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 
 // F6 (drain side): entries in a spool directory open to group or other are not delivered with this user's credentials
 { const dir = T + "/spool-f6b"; fs.mkdirSync(dir, { mode: 0o700 }); const k = ob.idempotencyKey("t", "f6", "planted");
-  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: new URL(B).host, key: k, payload: { ref: "INC0010001", text: "planted by someone else", status: "", internal: "1" } });
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010001", text: "planted by someone else", status: "", internal: "1" } });
   fs.chmodSync(dir, 0o777); reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); fs.chmodSync(dir, 0o700); keep(stderr);
   say(reqs.length === 0 && ob.listSpool(dir)[0]?.state === "pending", `F6: drain refuses an open spool directory (${reqs.length} requests)`); }
 
@@ -384,7 +403,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 40 ] || bad "expected 40 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 41 ] || bad "expected 41 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

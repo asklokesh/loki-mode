@@ -21,7 +21,7 @@
 // Off unless LOKI_SERVICENOW_URL (https, or http only to a loopback host) and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow
 // number. Requests never follow a redirect. Never throws.
 import { createHash } from "node:crypto";
-import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, hostOf, httpFailure, secureUrl, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, thrownFailure } from "./adapter.ts";
 import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
@@ -118,7 +118,7 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
   return {
     system: "servicenow",
     enabled,
-    instance: () => hostOf(base()),
+    instance: () => instanceOf(base(), env.LOKI_SERVICENOW_TOKEN ? secretFingerprint(env.LOKI_SERVICENOW_TOKEN) : (env.LOKI_SERVICENOW_USER ?? "").trim().toLowerCase()),
     owns: (k) => NUMBER_RE.test(k),
     async read(ref): Promise<AdapterResult<Ticket>> {
       const r = await lookup(ref, "ServiceNow read");
