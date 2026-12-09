@@ -40,7 +40,7 @@ import { alreadyDoneTextComment, policyGate, prGate, renderMainOutput, runIntent
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
 import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
-import { encodeEstimate, quoteAfterSizing, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
+import { carriedQuoteLine, encodeEstimate, quoteAfterSizing, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
 export const BARE_START_LINE = "Build session: bare (one tool, short prompt; Loki still proves the result).";
@@ -272,6 +272,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     const e = log.ingest(line); if (e) { lastEventMs = Date.now(); stuck.event(String(e.stage ?? "unknown"), Date.now()); quiet.event(e.stage ?? null, e.type, Date.now()); }
     if (e?.type === "session.started" && typeof e.data.pgid === "number") sessionGroups.add(e.data.pgid); if (e?.type === "receipt.sealed") { sealed = e.data; log.checkpoint(e.data["receipt_sha256"]); }
     if (e?.type === "variant" && !sizedQuoteSaid) { const sl = sizedQuoteLine(env, opts.sizedQuote !== true, false, e.type, e.data.size, join(opts.repoDir, ".loki", "runs"), env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (typeof e.data.size === "string") sizedQuoteSaid = true; if (sl) process.stdout.write(`${sl}\n`); } // #694: once the run has sized its task, a second quote from finished runs of that size
+    else if (e?.type === "stage.started" && !sizedQuoteSaid && opts.sizedQuote === true && !["intake", "plan", "wall"].includes(String(e.stage))) { sizedQuoteSaid = true; const cl = carriedQuoteLine(env, false, env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (cl) process.stdout.write(`${cl}\n`); } // #760 (e): no sized variant by the first stage after sizing: the carried start estimate, once
     if (e?.type === "variant" && e.data.intent_confirm === true && workerEnv.LOKI_INTENT_TTY === "1") {
       void askIntent(String(e.data.card ?? ""), join(opts.repoDir, ".loki", "runs", opts.runId));
     }

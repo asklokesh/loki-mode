@@ -131,7 +131,12 @@ export function estimateFromHistory(shape: string | null, key: string, cacheRoot
 const median = (v: number[]): number => { const a = [...v].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };
 const fmtUsd = (v: number): string => (v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`);
 const minOf = (s: number): number => Math.max(1, Math.round(s / 60));
-const timeClause = (mid: number, lo: number, hi: number): string => `about ${minOf(mid)} min (range ${minOf(lo)}-${minOf(hi)} min)`;
+/** #760 (a): a range whose high end is more than WIDE_RANGE times its low end tells the reader nothing ("range 1-999 min"): the range is dropped and the
+ *  line says it is too wide; the median stays. Applies to the minutes and to the dollars. */
+export const WIDE_RANGE = 10;
+const tooWide = (lo: number, hi: number, floor: number): boolean => hi > WIDE_RANGE * Math.max(lo, floor);
+const timeClause = (mid: number, lo: number, hi: number): string => tooWide(minOf(lo), minOf(hi), 1) ? `about ${minOf(mid)} min (range too wide to quote)` : `about ${minOf(mid)} min (range ${minOf(lo)}-${minOf(hi)} min)`;
+const usdRange = (lo: number, hi: number): string => tooWide(lo, hi, 0.01) ? "range too wide to quote" : `range ${fmtUsd(lo)}-${fmtUsd(hi)}`;
 
 export function startText(r: EstimateResult, capUsd = 0): string {
   const base = startBase(r), high = r.ok ? r.est.usd[1] : r.thin ? r.thin.usd[1] : r.other ? undefined : r.prior?.usd[1]; // RM9: a range warns only when it comes from matching rows
@@ -145,11 +150,11 @@ const bandTime = (b: PipelineBand): string => (b.wall_s ? `${minOf(b.wall_s[0])}
 function startBase(r: EstimateResult): string {
   if (!r.ok && r.thin) { const b = r.thin; return `estimate: no median yet, ${b.matched} of ${MIN_RUNS} finished runs of this pipeline (${b.pipeline}): ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
   if (!r.ok && r.other) { const b = r.other; return `estimate: NOT AVAILABLE for this pipeline (${b.pipeline}): 0 of ${MIN_RUNS} finished runs; ${b.runs} earlier run${b.runs === 1 ? "" : "s"} of shape ${b.shape} ran other steps and cost ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
-  if (!r.ok && r.prior) { const p = r.prior; return `estimate: about ${fmtUsd(p.usd_mid)} (range ${fmtUsd(p.usd[0])}-${fmtUsd(p.usd[1])}), ${timeClause(p.wall_mid_s, p.wall_s[0], p.wall_s[1])}, prior (${p.tier}): ${priorWhy(r.reason)}`; } // #694: a prior says it is one and what history it found, never "first run in this repo"
+  if (!r.ok && r.prior) { const p = r.prior; return `estimate: about ${fmtUsd(p.usd_mid)} (${usdRange(p.usd[0], p.usd[1])}), ${timeClause(p.wall_mid_s, p.wall_s[0], p.wall_s[1])}, prior (${p.tier}): ${priorWhy(r.reason)}`; } // #694: a prior says it is one and what history it found, never "first run in this repo"
   if (!r.ok) return `estimate: NOT AVAILABLE (${r.reason})`;
   const { est: e } = r, mid = e.usd_mid ?? (e.usd[0] + e.usd[1]) / 2;
   const time = e.wall_s ? timeClause(e.wall_mid_s ?? (e.wall_s[0] + e.wall_s[1]) / 2, e.wall_s[0], e.wall_s[1]) : "time NOT RECORDED";
-  return `estimate: about ${fmtUsd(mid)} (range ${fmtUsd(e.usd[0])}-${fmtUsd(e.usd[1])}), ${time}, from ${e.runs} finished runs of ${e.pipeline !== undefined ? `this pipeline (${e.pipeline}) and ` : ""}shape ${e.shape}`;
+  return `estimate: about ${fmtUsd(mid)} (${usdRange(e.usd[0], e.usd[1])}), ${time}, from ${e.runs} finished runs of ${e.pipeline !== undefined ? `this pipeline (${e.pipeline}) and ` : ""}shape ${e.shape}`;
 }
 
 /** The estimate as carried from the supervisor to the sealing worker, or null when the preview is off. */
@@ -275,7 +280,7 @@ export function sizedText(rows: readonly SizedRow[], size: string, carried?: Est
   const same = rows.filter((r) => r.size === size);
   if (same.length >= MIN_RUNS) {
     const usd = same.map((r) => r.usd), wall = same.map((r) => r.wallS), high = Math.max(...usd);
-    const base = `estimate: about ${fmtUsd(median(usd))} (range ${fmtUsd(Math.min(...usd))}-${fmtUsd(high)}), ${timeClause(median(wall), Math.min(...wall), Math.max(...wall))}, from ${same.length} finished ${size} runs in this repository`;
+    const base = `estimate: about ${fmtUsd(median(usd))} (${usdRange(Math.min(...usd), high)}), ${timeClause(median(wall), Math.min(...wall), Math.max(...wall))}, from ${same.length} finished ${size} runs in this repository`;
     return capUsd > 0 && high > capUsd ? `${base}; WARNING estimate high $${high.toFixed(2)} exceeds cap $${capUsd.toFixed(2)}` : base;
   }
   if (rows.length === 0) return "";
@@ -283,6 +288,12 @@ export function sizedText(rows: readonly SizedRow[], size: string, carried?: Est
   return `${startText(carried ?? { ok: false, reason: "no estimate carried from the run start" }, capUsd)}; ${count}`;
 }
 
+/** #760 (e): a run that holds its quote back for sizing (quoteAfterSizing) and reaches its first stage after sizing with no sized variant event
+ *  prints the estimate carried from the start, so it never ends with no estimate at all. "" with the preview off, under --json, or with nothing carried. */
+export function carriedQuoteLine(env: Env, json: boolean, carriedRaw?: string, capUsd = 0): string {
+  if (!previewOn(env) || json || !carriedRaw) return "";
+  try { return `${startText(JSON.parse(carriedRaw) as EstimateResult, capUsd)}; the run did not size its task`; } catch { return ""; }
+}
 /** The line to print when a worker event is a `variant` carrying a size: once per run, only with the preview on and not under --json, and "" when there is nothing to say.
  *  carriedRaw is the start estimate as encodeEstimate wrote it (LOKI_E10_COST_ESTIMATE); unreadable reads as no estimate. */
 export function sizedQuoteLine(env: Env, json: boolean, alreadyPrinted: boolean, eventType: unknown, size: unknown, runsDir: string, carriedRaw?: string, capUsd = 0): string {
