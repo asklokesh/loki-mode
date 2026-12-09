@@ -38,6 +38,8 @@
 #   F2. integrations/writeback.ts ticketDeliverer: drop the instance comparison; the F2 leg must fail (OPS-90 posted to the other URL).
 #   F3a. integrations/servicenow.ts serviceNowWriteback: drop `key:` from the change step (back to the per-process nonce key); the F3 two-process leg must fail.
 #   F3b. integrations/servicenow.ts findOne: read a body without a result list as no record; the F3 non-JSON leg must fail.
+#   F4a. util/outbox.ts stale(): drop the LOCK_TTL_MS check; the F4 age-limit leg must fail.
+#   F4b. util/outbox.ts releaseLock(): unlink without comparing the token; the F4 release leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -214,6 +216,20 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   mode = { html: 1 }; const h = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_OUTBOX_DIR: T + "/spool-f3c" }, { phase: "done", prUrl: "https://github.com/o/r/pull/33" }); mode = {};
   say(!h.reqs.some((q) => q.method === "POST") && /ServiceNow change lookup/.test(h.err), `F3: a 200 with a non-JSON body on the change probe is not read as "no record" (${JSON.stringify(h.err)})`); }
 
+// F4: lock age limit, an empty lock is not a stale one, release only removes our own lock
+{ const dir = T + "/spool-f4", inst = new URL(B).host; fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const sl = Bun.spawn(["sleep", "60"]), mk = (k: string, text: string) => ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k, payload: { ref: "INC0010001", text, status: "", internal: "1" } });
+  const kA = ob.idempotencyKey("t", "f4", "a"), kB = ob.idempotencyKey("t", "f4", "b"), kC = ob.idempotencyKey("t", "f4", "c");
+  mk(kA, "aged lock note"); mk(kB, "empty lock note");
+  const lA = path.join(dir, kA + ".lock"), lB = path.join(dir, kB + ".lock"), lC = path.join(dir, kC + ".lock");
+  fs.writeFileSync(lA, String(sl.pid)); const old = (Date.now() - 11 * 60_000) / 1000; fs.utimesSync(lA, old, old); // a live foreign pid, 11 minutes old
+  fs.writeFileSync(lB, ""); // just created, empty
+  reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { only: [kA, kB] });
+  const notes = reqs.filter((q) => q.method === "PATCH").map((q) => q.body.work_notes), st = (k: string) => ob.listSpool(dir).find((e) => e.key === k)?.state;
+  say(st(kA) === "done" && notes.includes("aged lock note") && st(kB) === "pending" && !notes.includes("empty lock note") && fs.existsSync(lB), `F4: a lock past the age limit is taken over, a fresh empty one is not (${JSON.stringify(notes)} ${st(kA)} ${st(kB)})`);
+  let c = false; try { c = (ob as any).claimLock(dir, kC) === true; fs.writeFileSync(lC, "99999 1 another-owner"); (ob as any).releaseLock(dir, kC); c = c && fs.existsSync(lC) && fs.readFileSync(lC, "utf8") === "99999 1 another-owner"; } catch { c = false; }
+  say(c, "F4: release leaves a lock that another process now owns"); sl.kill(); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -234,7 +250,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 25 ] || bad "expected 25 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 27 ] || bad "expected 27 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

@@ -5,7 +5,7 @@
 // With no probe, replay re-posts, so the poster itself must tolerate duplicates (pr.ts push-pr
 // reuses an existing PR for the branch).
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { atomicWriteJson } from "./atomic.ts";
@@ -52,8 +52,8 @@ export function runOnce<T>(a: { dir: string; key: string; post: (key: string) =>
 // one: the adapter reads its credentials from the environment when it delivers. Text and errors are redacted before
 // they are written. Delivery is at least once, the shipper's pattern (packages/control-plane/src/shipper/ship.ts):
 // an entry is marked done only on the adapter's parsed confirmation; a retryable failure backs off 1, 2, 4 ... 60 s
-// with jitter; a final failure or MAX_ATTEMPTS marks it dead (kept for inspection). A per-entry lock file holding the
-// drainer's pid stops two processes posting the same entry; a lock whose pid is gone is taken over. Off unless
+// with jitter; a final failure or MAX_ATTEMPTS marks it dead (kept for inspection). A per-entry lock file (claimLock) stops two
+// drainers posting the same entry; a lock whose pid is gone, or older than LOCK_TTL_MS, is taken over. Off unless
 // LOKI_OUTBOX=1: with it unset nothing is written here and callers make the one attempt they made before.
 
 export type OutboxKind = "ticket.comment" | "ticket.status" | "ticket.note_status" | "ticket.change" | "scm.pr" | "scm.status" | "paging" | "pipeline";
@@ -119,29 +119,60 @@ export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key:
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
 }
-/** Locks this process holds right now. Two drains in one process (the supervisor fires the "started" writeBack without await, so a later
- *  writeBack overlaps it) share the pid, so the pid alone cannot tell a held lock from one an earlier process with the same pid left. */
-const held = new Set<string>();
-/** Take the entry's lock. A lock left by a process that is gone (a crash) is taken over; a lock with our own pid is held unless it is not ours. */
-function claim(dir: string, key: string): boolean {
+/** A lock older than this is taken over even when its pid is alive (a reused pid, or a spool shared across containers where the pid means another
+ *  process). One delivery is a few adapter calls of at most 10 s each, so a live holder never comes near it. */
+export const LOCK_TTL_MS = 10 * 60_000;
+/** A lock that cannot be read as "<pid> <ms> <nonce>" (empty, truncated by another writer) is left alone for this long before it counts as stale. */
+const LOCK_GRACE_MS = 30_000;
+/** Locks this process holds right now, with the token written into each. Two drains in one process (the supervisor fires the "started" writeBack
+ *  without await, so a later writeBack overlaps it) share the pid, so the pid alone cannot tell a held lock from one an earlier process with the
+ *  same pid left. */
+const held = new Map<string, string>();
+const nonce = (): string => Math.random().toString(16).slice(2, 10);
+function readLock(lock: string): { text: string; pid: number; ms: number } | null {
+  try {
+    const text = readFileSync(lock, "utf8"), [p, t] = text.trim().split(/\s+/), pid = Number(p);
+    const ms = t !== undefined && /^\d+$/.test(t) ? Number(t) : statSync(lock).mtimeMs; // a pid-only lock (pre-F4 format) is aged by its mtime
+    return { text, pid: Number.isInteger(pid) && pid > 0 ? pid : NaN, ms };
+  } catch { return null; }
+}
+function stale(lock: string, l: { pid: number; ms: number }, now: number): boolean {
+  if (Number.isNaN(l.pid)) return now - l.ms > LOCK_GRACE_MS; // unreadable: give a writer time, then take it
+  if (now - l.ms > LOCK_TTL_MS) return true;
+  if (l.pid === process.pid) return !held.has(lock); // our pid but not our lock: left by an earlier process that had this pid
+  return !alive(l.pid);
+}
+/** Take the entry's lock. The lock file is created whole (written to a temp file, then hard-linked into place, which fails if it exists), so it
+ *  is never seen half-written. A stale lock is moved aside by rename (only one process can move a given file) and checked to be the one judged
+ *  stale; a fresh lock moved by mistake is put back. */
+export function claimLock(dir: string, key: string, now: () => number = Date.now): boolean {
   const lock = join(dir, `${key}.lock`);
   if (held.has(lock)) return false;
   for (let i = 0; i < 2; i++) {
+    const token = `${process.pid} ${now()} ${nonce()}`, tmp = `${lock}.${process.pid}.${nonce()}.tmp`;
     try {
-      const fd = openSync(lock, "wx", 0o600);
-      try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      held.add(lock);
-      return true;
-    } catch {
-      let pid = NaN;
-      try { pid = Number(readFileSync(lock, "utf8").trim()); } catch { /* vanished: retry */ }
-      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid)) return false;
-      try { unlinkSync(lock); } catch { /* raced: retry once */ }
-    }
+      writeFileSync(tmp, token, { mode: 0o600 });
+      try { linkSync(tmp, lock); held.set(lock, token); return true; } catch { /* exists: judge it below */ } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+    } catch { return false; }
+    const l = readLock(lock);
+    if (l === null) continue; // vanished between the link and the read: try again
+    if (!stale(lock, l, now())) return false;
+    const aside = `${lock}.stale.${process.pid}.${nonce()}`;
+    try { renameSync(lock, aside); } catch { continue; } // another process moved it first
+    let movedText: string | null = null;
+    try { movedText = readFileSync(aside, "utf8"); } catch { /* gone */ }
+    if (movedText !== l.text) { try { linkSync(aside, lock); } catch { /* a third process holds it now */ } try { unlinkSync(aside); } catch { /* gone */ } return false; }
+    try { unlinkSync(aside); } catch { /* gone */ }
   }
   return false;
 }
-const release = (dir: string, key: string): void => { const lock = join(dir, `${key}.lock`); held.delete(lock); try { unlinkSync(lock); } catch { /* gone */ } };
+/** Release only a lock that still holds our token: one taken over by another process (after the age limit) is theirs now. */
+export function releaseLock(dir: string, key: string): void {
+  const lock = join(dir, `${key}.lock`), token = held.get(lock);
+  held.delete(lock);
+  if (token === undefined) return;
+  try { if (readFileSync(lock, "utf8") === token) unlinkSync(lock); } catch { /* gone */ }
+}
 
 export interface DrainResult { done: number; retry: number; dead: number; busy: number }
 /** Deliver due pending entries. deliverFor returns null for an entry whose adapter is not configured now or points at another instance: it waits.
@@ -159,7 +190,7 @@ export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () =
     if (!e0 || e0.state !== "pending" || e0.next_at > now()) continue;
     const deliver = deliverFor(e0);
     if (!deliver) continue;
-    if (!claim(dir, key)) { res.busy++; continue; }
+    if (!claimLock(dir, key)) { res.busy++; continue; }
     tried++;
     try {
       const e = readEntry(f); // re-read under the lock: another drainer may have finished it
@@ -174,7 +205,7 @@ export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () =
         else { e.next_at = now() + spoolBackoffMs(e.attempts); res.retry++; }
       }
       try { atomicWriteJson(f, e); } catch { /* the entry stays as it was: delivered again later (at least once) */ }
-    } finally { release(dir, key); }
+    } finally { releaseLock(dir, key); }
   }
   return res;
 }
