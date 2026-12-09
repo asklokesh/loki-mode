@@ -212,3 +212,10 @@ e086611894ff60dfc93b5b74ab6b2f0081ec6169:loki-ts/tests/util/redact.test.ts:gener
 # Reviewed false positive (11.197.0): the CHANGELOG Unreleased entry for #682 quoted the start of a JWT header
 # ({"alg":"HS256"} base64, no payload or signature) from the FireLater#74 example; the entry was emptied in 3895e2edb.
 d04fd96fbebba805a617bea1e2f31c3673a4c2d2:CHANGELOG.md:generic-api-key:12
+
+# Reviewed false positives (11.210.0), each read by the release lead before listing:
+# wiki/Enterprise.md:10 is a sentence about scoped API tokens that names the switch LOKI_TENANCY=1; it holds no credential.
+3dafde7012ead18b846c79ad3d5e6ba8bf68cbf3:wiki/Enterprise.md:generic-api-key:10
+# src/policies/engine.js:84 is the file name of the receipt key (a constant string), not key material.
+95cf186a8f77f4329b74637d666e0b5a45051ba5s.sh:42 holds four invented canary strings (each contains the word canary) that the test plants to prove no credential reaches a log.
+8c1946f1d32dd3557c129a309c06044108d99614ests/min/adapters.sh:generic-api-key:42
