@@ -41,7 +41,7 @@
 #   stepbackhalf: the STEP BACK round also adds a failing extra.test.ts (the round moved and the run is still red).
 # E2E_STUB_FIX (fix sessions, told apart by LOKI_E10_STAGE=fix): conflict answers LOKI_SPEC_CONFLICT and edits
 # nothing; wallconflict does the same citing loki_wall_multiply.test.ts; noprogress edits calc.ts without fixing multiply();
-# fixit turns the wrong multiply() right; twostep needs two rounds. E2E_STUB_ITER_LOG gets "<stage> <iteration> <prompt bytes>"
+# fixit turns the wrong multiply() right; twostep needs two rounds; replace swaps E2E_STUB_FIX_FROM for E2E_STUB_FIX_TO in E2E_STUB_FIX_FILE. E2E_STUB_ITER_LOG gets "<stage> <iteration> <prompt bytes>"
 # per call; E2E_STUB_USAGE=<n> records n output tokens per session (input = prompt bytes / 4) as the session's cost.
 # E2E_STUB_SECRET=1: the implement session also appends a searchConfig line to calc.ts that the security scan matches as a secret (tests/min/engine10-e2e-stub.sh).
 # E2E_STUB_LIMIT=<engine stage> with E2E_STUB_LIMIT_MARK=<file>: that stage's first session hits a weekly usage limit (stderr line, exit 1).
@@ -299,6 +299,8 @@ fi
 if [ "${LOKI_E10_STAGE:-}" = "fix" ]; then # before the implement branch: a fix brief also carries the implement rules text
   case "${E2E_STUB_FIX:-}" in
     conflict) echo "LOKI_SPEC_CONFLICT: calc.test.ts:7 expects multiply(3, 4) to be 12"; exit 0 ;;
+    replace) if [ -n "${E2E_STUB_FIX_MARK:-}" ] && [ ! -e "$E2E_STUB_FIX_MARK" ]; then : > "$E2E_STUB_FIX_MARK"; printf '// first fix round\n' >> "$E2E_STUB_FIX_FIRST"; echo "LOKI_DONE"; exit 0; fi # E2E_STUB_FIX_MARK (a path outside the repo): the first round only appends a comment to E2E_STUB_FIX_FIRST
+      python3 -I -c 'import os; p=os.environ["E2E_STUB_FIX_FILE"]; s=open(p).read(); open(p,"w").write(s.replace(os.environ["E2E_STUB_FIX_FROM"], os.environ["E2E_STUB_FIX_TO"], 1))'; echo "LOKI_DONE"; exit 0 ;; # E2E_STUB_FIX_FILE: replace E2E_STUB_FIX_FROM with E2E_STUB_FIX_TO once (tests/min/scope-and-fix.sh PRE-RED-UNTOUCHED)
     prered) echo "LOKI_SPEC_CONFLICT: the named failures exist identically on clean HEAD (2 failing tests in both trees); they pre-exist on base and come from tests asserting old classes"; exit 0 ;; # fl24: FireLater#24's fix-round stop
     wallconflict) echo "LOKI_SPEC_CONFLICT: loki_wall_multiply.test.ts:5 calls multiplyAll, which the task never asks for"; exit 0 ;;
     consultfix) if printf '%s' "$prompt" | grep -q "STUB_ADVICE"; then python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])'; echo "ASSUMPTION: the reviewer says multiply means a * b"; else printf '// stub fix pass\n' >> calc.ts; fi; echo "LOKI_DONE"; exit 0 ;; # LOKI_E10_OPUS_CONSULT: only the consult advice fixes multiply()
