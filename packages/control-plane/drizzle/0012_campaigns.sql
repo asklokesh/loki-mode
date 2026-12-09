@@ -3,6 +3,7 @@ CREATE TABLE `campaign_items` (
 	`seq` integer NOT NULL,
 	`ref` text NOT NULL,
 	`repo` text NOT NULL,
+	`path` text,
 	`state` text NOT NULL,
 	`queue_item_id` text,
 	`change_id` text,
@@ -20,6 +21,8 @@ CREATE INDEX `campaign_items_change` ON `campaign_items` (`campaign_id`,`change_
 CREATE TABLE `campaigns` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
+	`kind` text DEFAULT 'issues' NOT NULL,
+	`instruction` text,
 	`spec_sha256` text NOT NULL,
 	`state` text NOT NULL,
 	`sealed` integer DEFAULT 0 NOT NULL,

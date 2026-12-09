@@ -135,3 +135,15 @@ export function sanitizeReason(s: string): string {
 export const UNSAFE_TERMINAL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 /** Quoted outside text (issue lines, closing-table cells) put in a brief or report: control and bidi format characters become a space, secrets are redacted, whitespace collapses, and the result is clipped to max characters. Shared by the drift report and the contract block. */
 export const cleanQuoted = (t: string, max: number): string => { const x = redactSecrets(t.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u061c\u180e\ufeff]+/g, " ")).replace(/\s+/g, " ").trim(); return x.length > max ? `${x.slice(0, max - 3)}...` : x; };
+/** Caps on an instruction (stored once on its campaign): at most 8000 characters. */
+export const INSTRUCTION_MAX = 8000;
+/** B2 campaigns: why an instruction is refused, or null (the Control Plane at create, `loki queue campaign` at create and before a run). Empty, over the cap, a control character other than newline and tab, a first non-blank character that is
+ *  a dash (the engine would read a lone dash-leading word as a flag; lead ruling: refused, not changed in loki start), or text the redactor changes. */
+export function instructionProblem(text: unknown): string | null {
+  if (typeof text !== "string" || text.trim() === "") return "the instruction is empty";
+  if (text.length > INSTRUCTION_MAX) return `the instruction is ${text.length} characters; at most ${INSTRUCTION_MAX}`;
+  if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text)) return "the instruction holds a control character (only newline and tab are allowed)";
+  if (text.trimStart().startsWith("-")) return "the instruction starts with a dash, which a run could read as a flag; start the instruction with a word";
+  if (redactSecrets(text) !== text) return "a secret-looking value (a token, a key or a password) was found in the instruction; remove it";
+  return null;
+}

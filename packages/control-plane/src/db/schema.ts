@@ -297,6 +297,8 @@ export const queueItems = sqliteTable("queue_items", {
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  kind: text("kind").notNull().default("issues"), // issues: each item is an issue | instruction: one instruction applied to each item's repository checkout
+  instruction: text("instruction"), // kind instruction: the text, stored once here and never copied into an item
   specSha256: text("spec_sha256").notNull(),
   state: text("state").notNull(),
   sealed: integer("sealed").notNull().default(0),
@@ -324,6 +326,7 @@ export const campaignItems = sqliteTable("campaign_items", {
   seq: integer("seq").notNull(),
   ref: text("ref").notNull(),
   repo: text("repo").notNull(),
+  path: text("path"), // kind instruction: the local checkout the worker runs in (its working directory only)
   state: text("state").notNull(),
   queueItemId: text("queue_item_id"),
   changeId: text("change_id"),

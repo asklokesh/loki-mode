@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "96e68785-483d-45e8-8618-d87093be6f45",
+  "id": "05e0e75b-ab96-4ab3-9284-eb55cef5dd1e",
   "prevId": "5d00140a-9f06-46dc-bc20-2cb346180f7c",
   "tables": {
     "actions": {
@@ -528,6 +528,13 @@
           "notNull": true,
           "autoincrement": false
         },
+        "path": {
+          "name": "path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "state": {
           "name": "state",
           "type": "text",
@@ -641,6 +648,21 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'issues'"
+        },
+        "instruction": {
+          "name": "instruction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "spec_sha256": {
