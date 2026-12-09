@@ -553,6 +553,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const over = page("overview");
     if (!over.includes("2 of 2 promises proven")) throw new Error("the reason line does not count promises alone");
     if (!over.includes("An existing test was changed.")) throw new Error("the item that holds the label is not on the overview");
+    const fl = [...list, { kind: "other", plain: "These checks failed: vitest:a.test.ts", holds: "unknown" as const, raw: "these failing checks label the run FAILED: vitest:a.test.ts" }];
+    const fd = { ...d, verdict: "FAILED", issue_ref: "o/r#7", stop_reason: "The run failed: 1 check did not pass.", not_proven: fl.map((x) => x.raw), not_proven_plain: fl };
+    const failed: string = renderToStaticMarkup(createElement(wd.RunPage, { r: fd, d: fd, err: null, section: "overview", back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {} }));
+    if (!failed.includes("These checks failed: vitest:a.test.ts")) throw new Error("a failed run does not show its unclassed lines on the overview");
+    if (failed.indexOf("Why this label") > failed.indexOf("An existing test was changed.")) throw new Error("the reason for the label does not come before the open items");
+    if (!failed.includes("loki start o/r#7")) throw new Error("a failed run with no pull request does not say how to try again");
+    if (over.includes("These checks failed")) throw new Error("fixture leak");
     if (over.includes("renders search input")) throw new Error("an information line is on the overview");
     for (const s of ["promised", "open", "cost"]) if (!over.includes(`#run/s/r/${s}`)) throw new Error(`no link to the ${s} section`);
     const open = page("open");

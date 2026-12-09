@@ -88,12 +88,12 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone }:
             <Actions r={r} d={d} running={running} bucket={bucket} reason={reason} onDismiss={onDismiss} onGone={onGone} />
             <div className="tiles">
               {has.promised ? <a className={`tile ${proven === acc.length ? "ok" : "warn"}`} href={to("promised")}><small>Promised</small><b>{proven} of {acc.length}</b><span>{proven === acc.length ? "Every promise is proven" : `${acc.length - proven} not proven yet`}</span></a> : null}
-              {has.open ? <a className={`tile ${counts.holding ? "warn" : ""}`} href={to("open")}><small>Open items</small><b>{counts.holding}</b><span>{counts.holding === 1 ? "holds the label" : "hold the label"}{counts.info + counts.unknown > 0 ? `, ${counts.info + counts.unknown} for your information` : ""}</span></a> : null}
+              {has.open ? <a className={`tile ${counts.holding ? "warn" : ""}`} href={to("open")}><small>Open items</small><b>{counts.holding}</b><span>{counts.holding === 1 ? "keeps" : "keep"} it from VERIFIED{counts.info + counts.unknown > 0 ? `, ${counts.info + counts.unknown} more to read` : ""}</span></a> : null}
               {has.change && r.diff_stat ? <a className="tile" href={to("change")}><small>Change</small><b>{files.length} file{files.length === 1 ? "" : "s"}</b><span><em className="a">+{r.diff_stat.added}</em> <em className="d">-{r.diff_stat.removed}</em> lines</span></a> : null}
               <a className="tile" href={to("cost")}><small>{running ? "Spent so far" : "Cost and time"}</small><b>{money(r)}</b><span>{!running && typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "see details"}</span></a>
             </div>
-            {groups.filter((g) => g.holds === "yes").map((g) => <Group key={g.key} g={g} open />)}
             {why.length > 0 ? <div className="blk"><h4>Why this label</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
+            {groups.filter((g) => g.holds === "yes" || (g.holds === "unknown" && tone(r) !== "ok")).map((g) => <Group key={g.key} g={g} open />)}
           </>
         ) : null}
 
@@ -214,7 +214,7 @@ function Actions({ r, d, running, bucket, reason, onDismiss, onGone }: { reason:
           ? <><button className="btn bad" disabled={busy} onClick={() => void (async () => { setBusy(true); try { await deleteRun(r.source_id, r.run_id); onGone(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); setConfirm(null); } finally { setBusy(false); } })()}>Delete for good</button><button className="btn" onClick={() => setConfirm(null)}>Cancel</button></>
           : <button className="btn" onClick={() => setConfirm("delete")}>Delete run</button>) : null}
       </div>
-      {!r.pr_url && !running ? <p className="msg">Merging stays on GitHub. This run has no pull request link.</p> : null}
+      {!r.pr_url && !running ? <p className="msg">No pull request was opened for this run.{tone(r) !== "ok" && r.issue_ref ? <> To try again, run <code className="cmd">loki start {r.issue_ref}</code> in the repository.</> : null}</p> : null}
       {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
     </div>
   );
@@ -225,6 +225,6 @@ export function reasonLine(r: RunRow, d: RunDetail | null, total: number, proven
   if (d?.blocked_question) return null;
   if (isRunning(r)) return r.current_stage ? `Working in the ${r.current_stage.replace(/_/g, " ")} stage.` : null;
   const v = String(verdictOf(r) ?? "").trim();
-  const parts = [v ? `Loki labelled this ${v}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 ? `${holding} open item${holding === 1 ? " holds" : "s hold"} the label.` : ""].filter(Boolean);
+  const parts = [v ? `Loki labelled this ${v}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "PARTIAL" ? `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.` : ""].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }
