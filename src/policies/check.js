@@ -55,8 +55,8 @@ if (!enforcementPoint) {
 var context = {};
 if (process.argv[3]) {
     try {
-        // "-" reads the context JSON from stdin (lane D2: the trigger server asks about an incident without putting payload values on a command line).
-        context = JSON.parse(process.argv[3] === '-' ? require('fs').readFileSync(0, 'utf8') : process.argv[3]);
+        // "-" reads the context JSON from stdin, at most 64 KiB (lane D2: no payload value on a command line); too big is a malformed context.
+        context = JSON.parse(process.argv[3] === '-' ? (function () { var b = require('fs').readFileSync(0); if (b.length > 65536) throw new Error('context on stdin is over 65536 bytes'); return b.toString('utf8'); })() : process.argv[3]);
     } catch (e) {
         process.stderr.write('Invalid context JSON: ' + e.message + '\n');
         process.exit(1);

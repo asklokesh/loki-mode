@@ -32,7 +32,10 @@
 #   B1 consumer       drop the LOKI_QUEUE check in queue-consumer.sh main: the switch-off consumer cell runs loki queue work
 #   D2 (PagerDuty incident intake; each plant turns the named leg red):
 #     D2 one-job        drop LOKI_PR_DRAFT from run_incident_job's extra_env (or its cwd): the one-job leg sees no draft or the wrong checkout
-#     D2 link           make record_incident_link return at once: the change.linked leg finds no line
+#     D2 link           drop LOKI_CHANGE_LINK from run_incident_job's extra_env: the link leg finds no link in the run's env
+#     D2 limits         default LOKI_INCIDENT_MAX_COST to "" instead of "10": the default-bounds leg sees no --max-cost
+#     D2 redact         make redact_incident_text return its input: the token reaches the brief
+#     D2 store-refused  drop the 400/409 "refused" branch in ControlQueue.enqueue: the incident job falls back to memory
 #     D2 sig-bad        accept any v1= entry (drop the constant_time_equals test): the bad-signature leg gets 202
 #     D2 sig-missing    return True from verify_pagerduty_signature on an empty header: the missing-signature leg gets 202
 #     D2 replay-restart drop the `dup_event or dup_incident` return: a replay after a restart makes a second job
@@ -642,6 +645,31 @@ check("controls: no control or format character reaches the brief", st == "queue
 st, b = hostile("A" * 10000)
 check("long: a 10,000-character title is cut to 400 bytes and the brief fits 4096", st == "queued" and b is not None
       and len(b.encode("utf-8")) <= 4096 and "title: " + "A" * 397 + "..." in b and "A" * 398 not in b)
+
+st, b = hostile("db down, token ghp_" + "a1B2" * 9 + " leaked in logs")
+check("redact: a secret-looking value in the title is redacted before it enters the brief", st == "queued" and b is not None
+      and "[REDACTED:GITHUB_TOKEN]" in b and "ghp_a1B2" not in b)
+
+# limits: an explicit value replaces the default, 0 removes it, a bad value starts nothing
+def limit_args(cost, tm):
+    calls.write_text(""); os.environ["LOKI_INCIDENT_MAX_COST"], os.environ["LOKI_INCIDENT_MAX_TIME"] = cost, tm
+    s, st = intake(ev(svc="PSVC2")); got = wait_starts(1) if st == "queued" else []
+    return st, (got[0][2].split(" --pr", 1)[1] if got else None)
+r1, r2, r3 = limit_args("25", "2h"), limit_args("0", "0"), limit_args("-5", "")
+os.environ.pop("LOKI_INCIDENT_MAX_COST"); os.environ.pop("LOKI_INCIDENT_MAX_TIME")
+check("limits: explicit values replace the defaults, 0 removes each, a bad value starts nothing",
+      r1 == ("queued", " --max-cost 25 --max-time 2h") and r2 == ("queued", "") and r3[0].startswith("no job (LOKI_INCIDENT_MAX_COST must be"))
+
+# store refusal: with LOKI_QUEUE=control a 409 (already held) or 400 (refused) for an incident job drops it; any other job keeps the memory fallback
+def mkq(code):
+    q = m.ControlQueue("http://127.0.0.1:9"); q._call = lambda method, path, body=None: (code, {}); return q
+check("store-refused: 409 and 400 drop an incident job (no memory fallback); other jobs still fall back",
+      [mkq(c).enqueue({"spec": "x", "job_id": "j", "incident": {"id": "Q1", "service": "PSVC1"}}) for c in (409, 400)] == ["refused", "refused"]
+      and [mkq(c).enqueue({"spec": "x", "job_id": "j"}) for c in (409, 400)] == ["error", "error"])
+dq = m.Dispatcher(workers=1, dry_run=True); dq.cpq = mkq(409)
+check("store-refused: Dispatcher.submit refuses the incident job instead of queueing it in memory",
+      dq.submit(m.JOB_EVENT, {"spec": "x", "job_id": "j", "incident": {"id": "Q1", "service": "PSVC1"}}) is False and dq.queue.qsize() == 0)
+dq.shutdown()
 
 # storm caps: 2 at once (third dropped while two run), 2 per service per hour (third dropped)
 calls.write_text(""); os.environ.update(LOKI_INCIDENT_MAX_ACTIVE="2", STUB_SLEEP="3"); m.INCIDENT_SLOTS = m.IncidentSlots()

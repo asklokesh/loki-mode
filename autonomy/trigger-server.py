@@ -1659,6 +1659,8 @@ def verify_pagerduty_signature(secret, body, header):
     """True when one v1= entry of X-PagerDuty-Signature is the hex HMAC-SHA256 of the raw body under secret (constant-time compare)."""
     if not secret or not isinstance(header, str) or not header or len(header) > 4096:
         return False
+    # NOT CONFIRMED by the documentation: the secret's byte encoding (UTF-8 here; the docs' Python sample uses ASCII, the same bytes for an
+    # ASCII secret) and the hex case (the examples are lowercase; the received value is lowercased before the compare).
     want = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
     matched = False
     for part in header.split(",")[:16]:
@@ -1697,9 +1699,38 @@ def incident_job_id(secret, incident_id, service, spec):
     return base64.urlsafe_b64encode(mac.digest()).decode("ascii")[:16]
 
 
+def _load_redactor():
+    """autonomy/lib/proof_redact.py redact_value, the existing Python redactor; None when it cannot be loaded."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("loki_proof_redact", Path(__file__).resolve().parent / "lib" / "proof_redact.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.redact_value
+    except Exception as e:
+        logging.warning("Secret redactor unavailable (%s): incident titles are withheld from briefs", e.__class__.__name__)
+        return None
+
+
+_REDACT = _load_redactor()
+
+
+def redact_incident_text(value):
+    """Secret-looking values in an alert field replaced before it enters the brief (a process argument). Fails closed: no redactor, no text."""
+    if not isinstance(value, str):
+        return ""
+    if _REDACT is None:
+        return "(withheld: the secret redactor could not be loaded)"
+    try:
+        return _REDACT(value[:20000])
+    except Exception:
+        return "(withheld: the secret redactor failed)"
+
+
 def build_incident_brief(incident_id, urgency, service_name, title, url):
     fields = ["id: %s" % incident_text(incident_id, 32), "urgency: %s" % incident_text(urgency, 16),
-              "service: %s" % incident_text(service_name, 120), "title: %s" % incident_text(title, 400)]
+              "service: %s" % incident_text(redact_incident_text(service_name), 120),
+              "title: %s" % incident_text(redact_incident_text(title), 400)]
     if url:
         fields.append("url: %s" % incident_text(url, 200))
     return "%s %s %s %s %s" % (INCIDENT_BRIEF_LEAD, INCIDENT_FENCE_OPEN, "; ".join(fields), INCIDENT_FENCE_CLOSE, INCIDENT_BRIEF_TAIL)
@@ -2352,6 +2383,10 @@ class ControlQueue:
             return "ok"
         if status == 429:
             return "full"
+        if status in (400, 409) and "incident" in job:
+            # D2: 409 means the store already holds this key, 400 that it refused the item: an incident job then never runs from memory too.
+            logging.warning("Control Plane work queue answered HTTP %d for incident job %s; dropping it (not kept in memory)", status, job.get("job_id", "?"))
+            return "refused"
         if status == 0:
             # review M3: no answer can still mean the store committed the job (the answer was lost after the 5 s timeout). Ask by the job's key
             # before keeping it in memory, so it never runs from both.
@@ -2741,7 +2776,7 @@ class Dispatcher:
                 got = "error"
             if got == "ok":
                 return True
-            if got == "full":
+            if got in ("full", "refused"):
                 return False
         try:
             self.queue.put_nowait((event_type, payload))
