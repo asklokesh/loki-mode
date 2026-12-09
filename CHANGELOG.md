@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.209.1 (2026-12-09)
+
+### Fixed
+
+- A run in a repository that has a policies file (`.loki/policies.json` or `.loki/policies.yaml`) was refused its pull request with "policy file present but check.js is missing (fail-closed)". The installed product looked for its policy checker in the wrong place, so the pull-request gate denied every such run whatever the policy said. It now finds the checker, and these runs get the decision their policy file states. Repositories without a policies file were not affected.
+
+### Checked, and not checked
+
+- The fast checks pass. The fix is one line; it was found by a new end-to-end case that runs a pull-request run with a policies file from the built product, which ships with the policy work in a later release. It has not been re-run on a real repository.
+
 ## v11.209.0 (2026-12-09)
 
 ### Fixed
