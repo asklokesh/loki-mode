@@ -20,6 +20,7 @@ import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
+import { runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 
 export interface QueueItem {
   ref: string;
@@ -836,6 +837,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   let spent = 0, last = 0, held: string | null = null, end: string | null = null, busy = 0;
   const lockId = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   let lastHolder: string | null = null, taskLoki: string | null = null;
+  // Runner registry: with LOKI_CONTROL_URL set the worker reports itself (capacity 1, the item it holds) on its own timer, idle included; else nothing
+  const reportsOn = !!runnerReportsOn(o.env), stopReports = reportsOn ? startWorkerReports({ env: o.env, holding: () => (held ? 1 : 0), fetchImpl: o.ci.fetchImpl }) : null;
   try {
     while (!stop.signal.aborted) {
       if (cap !== null && spent >= cap) { end = `total cost cap $${cap.toFixed(2)} reached (spent $${spent.toFixed(2)})`; break; }
@@ -945,7 +948,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let res: RunResult;
       try {
         const itemPr = typeof item.request?.pr === "boolean" ? item.request.pr : pr;
-        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), signal: runAbort.signal, env: { ...(o.ci.env ?? process.env), ...(item.change_id ? { LOKI_CHANGE_ID: item.change_id } : {}) } });
+        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), signal: runAbort.signal, env: { ...(o.ci.env ?? process.env), ...(item.change_id ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}) } });
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       } finally {
@@ -987,6 +990,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (once) break;
     }
   } finally {
+    stopReports?.();
     for (const [s, f] of sigs) process.off(s, f);
     dropCheckoutLock(d.lokiDir, lockId);
     if (taskLoki) dropCheckoutLock(taskLoki, lockId);

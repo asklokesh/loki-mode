@@ -1,6 +1,6 @@
 // CP-02: live shipping hook (docs/v10/CONTROL-PLANE.md section 5), started by supervisor.ts unless LOKI_CONTROL=0. Ships when LOKI_CONTROL_URL is set
 // or a live local instance is discovered; fire-and-forget (never throws), and `loki control backfill` replays whatever is unshipped at exit.
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { discoverControlUrl, discoveryRefusal, gitOrigin } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { shipEnabled, sourceId, startShipLoop } from "../../../packages/control-plane/src/shipper/ship.ts";
 export async function startShip(repoDir: string, eventsPath: string, env: NodeJS.ProcessEnv): Promise<void> {
@@ -11,4 +11,6 @@ export async function startShip(repoDir: string, eventsPath: string, env: NodeJS
   }
   if (!url) return;
   startShipLoop({ runDir: dirname(eventsPath), url, source: sourceId(repoDir), token: env.LOKI_CONTROL_TOKEN });
+  // Runner registry: identity goes only to an operator-named Control Plane (LOKI_CONTROL_URL), never to a discovered local one
+  if (shipEnabled(env)) void import("./runner_report.ts").then((m) => m.startRunReports({ env, source: sourceId(repoDir), runId: basename(dirname(eventsPath)) })).catch(() => {});
 }

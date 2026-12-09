@@ -304,4 +304,15 @@ eg="$(ent env LOKI_ENTERPRISE_AUTH=true bash "$ROOT/autonomy/loki" enterprise to
 grep -q 'tokens.json are not read by the Control Plane' <<< "$eg" && ! grep -q 'LOKI_TENANCY' <<< "$eg" \
     && ok "truth fix: token generate says the token file is not read (even with LOKI_ENTERPRISE_AUTH=true) and names no tenancy switch" || bad "token generate warning: $(head -c 300 <<< "$eg")"
 
+# ---- Runner registry (lane RUNNERS, routes/runners.ts registerRunners, e10ext/runner_report.ts): driver tests/min/fixtures/control-runners.ts ----
+# In-process routes plus two real loopback servers (the ship hook and `loki queue work --once`, stub runner); throwaway HOME; no model run.
+# Planted defects: listed in the fixture header, each turned its leg red.
+echo "TEST: control plane runner registry (runner identity, GET /v1/runners, forget)"
+mkdir -p "$T/runners"
+res="$(LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/control-runners.ts" "$ROOT" "$T/runners" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "runners: ${l#PASS }" ;; FAIL\ *) bad "runners: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "runners driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 finish
