@@ -40,6 +40,17 @@
 #   R2e beforeAfterSection: drop the vid(...) suffix; the with-video R2-7 cell fails.
 #   R2f videoRels: use the raw route instead of screenName; R2-4 fails.
 #   R2g e2eRels: drop the out/ .webm fallback (keep only saved page videos); the second R2-8 case fails.
+#
+# C1 attestation bundle legs (loki-ts/src/features/receipt_dsse.ts buildAttestation, writeAttestation, verifyAttestation; contrib/index.ts
+# hooks.sealed; engine10/verify_cmd.ts; util/receipt_bundle.ts --attest) and the defects planted to prove them (each reverted afterwards):
+#   C1a contrib/index.ts: gate on LOKI_ATTEST !== "0" instead of === "1"; C1-1 (switch off writes nothing new) fails.
+#   C1b buildAttestation: put receipt_sha256 where the receipt.json file sha256 goes; C1-2 and C1-3a fail.
+#   C1c verifyAttestation: drop the ai-bom.cdx.json digest check; C1-3c fails (the rebuild still says TAMPERED, but not why).
+#   C1d verifyAttestation: drop the signer kid == receipt kid test; C1-4c (signed by a second known key) reads VERIFIED.
+#   C1e buildAttestation: count a decision outside the signed prefix (drop the i >= n branch); C1-5 late-only shows PO.4.2.
+#   C1f buildAttestation: copy data.reason into each decision; C1-6 finds the canary.
+#   C1g writeAttestation: rethrow instead of the one stderr line; C1-7 (no key) sees the hook throw.
+#   C1h verifyAttestation: skip the claimed-row evidence test; C1-5 forged row reads VERIFIED.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -427,5 +438,172 @@ has "R2-5 verify rechecks a video hash: untouched passes, a changed byte or a sy
 has "R2-6 the PR Evidence section lists each page video under its screenshot; a trace stays top-level" "$R2OUT" "R2-6 nested"
 has "R2-8 receipt files: saved page videos win, the runner's own out/ video is the fallback, video off keeps only traces, a missing video is named" "$R2OUT" "R2-8 e/a.webm,e/e2e/out/t/trace.zip>null | e/e2e/out/t/video.webm,e/e2e/out/t/trace.zip>null | e/e2e/out/t/trace.zip>null | x.zip>playwright e2e video skipped: no video was produced | >playwright e2e video and trace skipped: no video or trace was produced"
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
+
+# ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----
+C1="$T/c1"
+mkdir -p "$C1"
+export RT_ROOT="$ROOT" CANARY="canary-C1-7f3a9e"
+cat > "$C1/keys.ts" <<'TS'
+import { generateKeyPairSync, createPublicKey } from "node:crypto";
+import { writeFileSync } from "node:fs";
+const { publicJwk } = await import(`${process.env.RT_ROOT}/loki-ts/src/util/receipt_bundle.ts`), d = process.argv[2]!;
+for (const n of ["k", "k2"]) { const { privateKey } = generateKeyPairSync("ed25519"); const pub = createPublicKey(privateKey); writeFileSync(`${d}/${n}.pem`, privateKey.export({ type: "pkcs8", format: "pem" }) as string, { mode: 0o600 }); writeFileSync(`${d}/${n}.jwk`, `${publicJwk(pub)}\n`); writeFileSync(`${d}/${n}.pub.pem`, pub.export({ type: "spki", format: "pem" }) as string); }
+TS
+cat > "$C1/mk.ts" <<'TS'
+// mk.ts <out>: a signed run c1-run under <out>/.loki/runs from the demo receipt, signed with LOKI_RECEIPT_SIGNING_KEY_FILE.
+// C1_DECISIONS=1: a policy.decided and an approval.recorded inside the signed prefix. C1_LATE=1: a policy.decided after it.
+// C1_REVIEW=1: a review that ran. CANARY lands in the receipt's free text and in event data (actor, prompt, reason, inputs).
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, out = process.argv[2]!, can = process.env.CANARY!;
+const v = await import(`${root}/loki-ts/src/engine10/verify_cmd.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
+const fx = `${root}/skills/fixtures/demo-receipt`, rid = "c1-run", dir = `${out}/.loki/runs/${rid}`;
+mkdirSync(dir, { recursive: true });
+const all = readFileSync(`${fx}/events.jsonl`, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+const pre = all.slice(0, 22), post = all.slice(22, 25);
+pre[0].data.change_id = "CHG0030001"; pre[0].data.actor = can; pre[2].data.prompt = can;
+const ev = (type: string, data: Record<string, unknown>) => ({ v: 1, seq: 0, ts: "2026-10-17T05:41:00.000Z", run: rid, type, stage: null, data });
+if (process.env.C1_DECISIONS === "1") pre.push(ev("policy.decided", { action: "deploy", decision: "require_approval", reason: `because ${can}`, policy_revision: "a".repeat(64), inputs: { token: can } }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com", via: "cli", reason: can }));
+const tail = process.env.C1_LATE === "1" ? [ev("policy.decided", { action: "pr", decision: "allow", reason: can }), ...post] : post;
+const lines = [...pre, ...tail].map((e, i) => JSON.stringify({ ...e, seq: i, run: rid }));
+const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
+r.run_id = rid; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
+r.evidence = [`ran with ${can}`]; r.not_proven = [...(r.not_proven ?? []), can];
+r.events_sha256 = createHash("sha256").update(lines.slice(0, pre.length).join("\n") + "\n").digest("hex");
+if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
+r.receipt_sha256 = v.computeReceiptHash(r);
+const s = sg.signReceipt(rid, r.receipt_sha256); r.verification = { jwt: s.jwt, kid: s.kid };
+writeFileSync(`${dir}/receipt.json`, JSON.stringify(r, null, 2) + "\n");
+writeFileSync(`${dir}/events.jsonl`, lines.join("\n") + "\n");
+TS
+cat > "$C1/hook.ts" <<'TS'
+// hook.ts <runDir>: fill the hook slots as the CLI does, then call hooks.sealed with the sealed receipt, as seal.ts does.
+import { readFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, dir = process.argv[2]!;
+(await import(`${root}/loki-ts/src/contrib/index.ts`)).registerContrib();
+const { hooks } = await import(`${root}/loki-ts/src/engine10/hooks.ts`);
+try { hooks.sealed?.(dir, JSON.parse(readFileSync(`${dir}/receipt.json`, "utf8"))); console.log("HOOK returned"); } catch (e) { console.log(`HOOK threw ${(e as Error).message}`); }
+TS
+cat > "$C1/resign.ts" <<'TS'
+// resign.ts <in> <out> <keyfile> <edit>: decode an attestation, apply one edit, sign it again with keyfile (edit "none": only the signer changes).
+import { createPrivateKey, createPublicKey } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, [inp, outp, keyf, edit] = process.argv.slice(2) as [string, string, string, string];
+const d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
+const st = JSON.parse(Buffer.from(JSON.parse(readFileSync(inp, "utf8")).payload, "base64").toString("utf8"));
+if (edit === "addrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PO.4.2", framework: "nist-ssdf", control: "PO.4.2", evidence: ["policyDecisions", "eventLog"] });
+const k = createPrivateKey(readFileSync(keyf));
+writeFileSync(outp, JSON.stringify(d.signStatement(st, k, sg.kidOf(createPublicKey(k)))) + "\n");
+TS
+(cd "$ROOT/loki-ts" && bun "$C1/keys.ts" "$C1")
+c1mk() { # c1mk <name> [VAR=val...] -> a signed run at $C1/<name>/.loki/runs/c1-run
+    local n="$1"; shift
+    (cd "$ROOT/loki-ts" && env LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" "$@" bun "$C1/mk.ts" "$C1/$n")
+}
+c1hook() { # c1hook <name> [VAR=val...] -> the hook's own line; stderr in $C1/<name>.err
+    local n="$1"; shift
+    (cd "$ROOT/loki-ts" && env -u LOKI_ATTEST LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" "$@" bun "$C1/hook.ts" "$C1/$n/.loki/runs/c1-run" 2>"$C1/$n.err")
+}
+c1pred() { # c1pred <attestation file> <python expression over p (predicate) and st (statement)>
+    python3 -I -c 'import json, base64, sys
+st = json.loads(base64.b64decode(json.load(open(sys.argv[1]))["payload"])); p = st["predicate"]
+print(eval(sys.argv[2]))' "$1" "$2" 2>&1
+}
+c1v() { # c1v <args...> -> "<rc> <verdict line>|<first indented reason>"
+    local out rc
+    out="$(cd "$C1" && bash "$ROOT/bin/loki" verify "$@" 2>&1)"; rc=$?
+    printf '%s %s|%s\n' "$rc" "$(printf '%s\n' "$out" | sed -n 's/^verdict: //p' | head -1)" "$(printf '%s\n' "$out" | sed -n 's/^  //p' | head -1)"
+}
+RD() { printf '%s/%s/.loki/runs/c1-run' "$C1" "$1"; }
+
+# C1-1: switch off writes exactly what writeAiBom writes (no new file, no stderr); switch on adds attestation.dsse.json.
+c1mk off; c1mk on C1_DECISIONS=1 C1_REVIEW=1
+r="$(c1hook off)"; offls="$(ls "$(RD off)" | tr '\n' ' ')"; offerr="$(cat "$C1/off.err")"
+[ "$r" = "HOOK returned" ] && [ "$offls" = "ai-bom.cdx.json events.jsonl receipt.json " ] && [ -z "$offerr" ] && ok "C1-1 LOKI_ATTEST unset: the sealed hook writes only the AI-BOM, no attestation, no stderr" || bad "C1-1 switch off gave: $r | $offls | $offerr"
+r="$(c1hook on LOKI_ATTEST=1)"; onls="$(ls "$(RD on)" | tr '\n' ' ')"
+[ "$r" = "HOOK returned" ] && [ "$onls" = "ai-bom.cdx.json attestation.dsse.json events.jsonl receipt.json " ] && [ ! -s "$C1/on.err" ] && ok "C1-1 LOKI_ATTEST=1: the sealed hook adds attestation.dsse.json after the AI-BOM" || bad "C1-1 switch on gave: $r | $onls | $(cat "$C1/on.err")"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const a = await import("./src/contrib/ai_bom.ts"), d = await import("./src/features/receipt_dsse.ts"); console.log(a.AI_BOM_FILE === d.ATTEST_AI_BOM)' 2>&1)"
+[ "$r" = true ] && ok "C1-1 the attestation names the file the AI-BOM writer writes" || bad "C1-1 AI-BOM file name differs: $r"
+
+# C1-2: every digest in the predicate matches the file on disk; subject is the commit, tree and diff; both verify paths say VERIFIED.
+A="$(RD on)/attestation.dsse.json"
+want="$(python3 -I -c 'import hashlib, json, sys
+d = sys.argv[1]; r = json.load(open(d + "/receipt.json"))
+h = lambda b: hashlib.sha256(b).hexdigest()
+print(h(open(d + "/receipt.json", "rb").read()), h(open(d + "/ai-bom.cdx.json", "rb").read()), r["events_sha256"], r["head_sha"], r["tree"], r["diff_sha256"], r["receipt_sha256"])' "$(RD on)")"
+got="$(c1pred "$A" '" ".join([p["receipt"]["digest"]["sha256"], p["aiBom"]["digest"]["sha256"], p["eventLog"]["digest"]["sha256"], st["subject"][0]["digest"]["gitCommit"], st["subject"][0]["digest"]["gitTree"], st["subject"][1]["digest"]["sha256"], p["receipt"]["annotations"]["receiptSha256"]])')"
+[ -n "$want" ] && [ "$got" = "$want" ] && ok "C1-2 every digest matches its file: receipt.json bytes, AI-BOM, the receipt-bound event log prefix, commit, tree, diff" || bad "C1-2 digests: want '$want' got '$got'"
+r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"]["annotations"]["boundBy"], len(p["policyDecisions"]), len(p["approvals"])]')"
+[ "$r" = "['https://in-toto.io/Statement/v1', 'https://autonomi.dev/loki/attestation/v1', 'CHG0030001', 'receipt.events_sha256', 1, 1]" ] && ok "C1-2 an in-toto Statement v1 with Loki's own predicate type, the change id, and the decision and approval in the signed prefix" || bad "C1-2 statement shape: $r"
+r="$(c1v --pubkey "$C1/k.jwk" "$A")"
+case "$r" in "0 VERIFIED|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
+out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 5 control row(s)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
+
+# C1-3: an altered or missing referenced file, or an altered bundle, fails closed with the reason.
+c1copy() { rm -rf "${C1:?}/$1"; cp -R "$C1/on" "$C1/$1"; }
+c1copy t1; printf '\n' >> "$(RD t1)/receipt.json" # same receipt_sha256 and signature, different bytes
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD t1)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: receipt.json changed after the attestation"*) ok "C1-3a receipt.json re-written after the attestation: TAMPERED rc 1, named" ;; *) bad "C1-3a altered receipt gave: $r" ;; esac
+c1copy t2; python3 -I -c 'import sys
+p = sys.argv[1]; t = open(p).read(); assert "\"type\":\"cost\"" in t; open(p, "w").write(t.replace("\"type\":\"cost\"", "\"type\":\"cost\" ", 1))' "$(RD t2)/events.jsonl"
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD t2)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: the receipt beside it is TAMPERED: events.jsonl"*) ok "C1-3b one line of the signed event log edited: TAMPERED rc 1, the event log named" ;; *) bad "C1-3b altered log gave: $r" ;; esac
+c1copy t3; python3 -I -c 'import sys
+p = sys.argv[1]; open(p, "w").write(open(p).read().replace("CycloneDX", "CycloneDx", 1))' "$(RD t3)/ai-bom.cdx.json"
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD t3)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: ai-bom.cdx.json changed after the attestation"*) ok "C1-3c the AI-BOM edited: TAMPERED rc 1, named" ;; *) bad "C1-3c altered AI-BOM gave: $r" ;; esac
+c1copy t4; rm -f "$(RD t4)/ai-bom.cdx.json"
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD t4)/receipt.json")"
+case "$r" in "1 TAMPERED|attestation: ai-bom.cdx.json, which it references, is missing") ok "C1-3d the AI-BOM deleted: loki verify <receipt> fails closed, TAMPERED rc 1, named" ;; *) bad "C1-3d missing AI-BOM gave: $r" ;; esac
+c1copy t5; python3 -I -c 'import base64, json, sys
+p = sys.argv[1]; e = json.load(open(p)); b = base64.b64decode(e["payload"]).replace(b"\"require_approval\"", b"\"allow\"", 1)
+e["payload"] = base64.b64encode(b).decode(); json.dump(e, open(p, "w"))' "$(RD t5)/attestation.dsse.json"
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD t5)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: DSSE signature does not verify") ok "C1-3e the bundle itself edited (require_approval to allow): TAMPERED rc 1" ;; *) bad "C1-3e altered bundle gave: $r" ;; esac
+
+# C1-4: an unsigned bundle, or one signed by another key, never verifies.
+c1copy u1; python3 -I -c 'import json, sys; p = sys.argv[1]; e = json.load(open(p)); e["signatures"] = []; json.dump(e, open(p, "w"))' "$(RD u1)/attestation.dsse.json"
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD u1)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: DSSE signature does not verify") ok "C1-4a an unsigned attestation: TAMPERED rc 1" ;; *) bad "C1-4a unsigned bundle gave: $r" ;; esac
+c1copy u2; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD u2)/attestation.dsse.json" "$C1/k2.pem" none)
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD u2)/attestation.dsse.json")"
+case "$r" in "2 UNCHECKED|attestation: no key for keyid"*) ok "C1-4b signed by a key the verifier does not hold: UNCHECKED rc 2, never VERIFIED" ;; *) bad "C1-4b other-key bundle gave: $r" ;; esac
+r="$(cd "$C1" && LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" LOKI_RECEIPT_RETIRED_PUBKEYS="$C1/k2.pub.pem" bash "$ROOT/bin/loki" verify "$(RD u2)/attestation.dsse.json" 2>&1 | sed -n 's/^verdict: //p;s/^  //p' | tr '\n' '|')"
+case "$r" in "TAMPERED|attestation: it is signed by key "*", the receipt by key "*) ok "C1-4c signed by a second known key, not the receipt's: TAMPERED, both kids named" ;; *) bad "C1-4c second-key bundle gave: $r" ;; esac
+
+# C1-5: a control row appears only when its evidence is present; a decision outside the signed prefix is listed, never counted.
+c1mk plain; c1hook plain LOKI_ATTEST=1 >/dev/null; c1mk late C1_LATE=1; c1hook late LOKI_ATTEST=1 >/dev/null
+rows() { c1pred "$(RD "$1")/attestation.dsse.json" '",".join(r["control"] for r in p["controls"]["rows"])'; }
+[ "$(rows plain)" = "PO.3.3,PS.3.1,PW.8.2" ] && [ "$(rows on)" = "PO.3.3,PO.4.2,PS.3.1,PW.7.2,PW.8.2" ] && ok "C1-5 no decision and no review: no PO.4.2 and no PW.7.2 row; with both in the signed log, both rows" || bad "C1-5 rows: plain '$(rows plain)' on '$(rows on)'"
+r="$(c1pred "$(RD late)/attestation.dsse.json" '[len(p["policyDecisions"]), p["unsignedChangeEvents"], "policyDecisions" in p["evidence"]]')"
+[ "$r" = "[0, [{'seq': 22, 'type': 'policy.decided'}], False]" ] && [ "$(rows late)" = "PO.3.3,PS.3.1,PW.8.2" ] && ok "C1-5 a decision after the signed prefix is listed as unsigned, counted 0, and claims no row" || bad "C1-5 late decision: $r rows $(rows late)"
+r="$(c1pred "$A" '[(f["id"], f["status"]) for f in p["controls"]["frameworks"]]')"
+[ "$r" = "[('nist-ssdf', 'mapped'), ('soc2-tsc', 'not_mapped'), ('iso27001-2022', 'not_mapped')]" ] && ok "C1-5 SOC 2 and ISO 27001 say not_mapped (official text not read), never a row" || bad "C1-5 frameworks: $r"
+rm -rf "${C1:?}/f1"; cp -R "$C1/plain" "$C1/f1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f1)/attestation.dsse.json" "$C1/k.pem" addrow)
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD f1)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: control row nist-ssdf:PO.4.2 is claimed without its evidence") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
+
+# C1-6: no canary from the receipt's free text, event data (actor, prompt, reason, inputs) or the environment is in the bundle.
+r="$(cd "$ROOT/loki-ts" && env SOME_SECRET="$CANARY" bun -e 'const d = await import("./src/features/receipt_dsse.ts"), b = d.buildAttestation(process.argv[1], "export", "0.0.0"); console.log(b.ok ? JSON.stringify(b.statement) : b.error)' "$(RD on)" 2>&1)"
+n="$(cat "$(RD on)/receipt.json" "$(RD on)/events.jsonl" | grep -o "$CANARY" | grep -c .)"
+[ "$n" -ge 6 ] && case "$r" in *'"_type"'*) true ;; *) false ;; esac && ! grep -q "$CANARY" <<< "$r" && ! python3 -I -c 'import base64, json, sys; sys.exit(0 if sys.argv[2] in base64.b64decode(json.load(open(sys.argv[1]))["payload"]).decode() else 1)' "$A" "$CANARY" \
+    && ok "C1-6 the canary sits in $n places of the run's receipt and log and in the environment; the bundle holds none of it" || bad "C1-6 canary: in run $n, bundle: $(grep -o "$CANARY" <<< "$r" | head -1) $(head -c 200 <<< "$r")"
+
+# C1-7: a failure to write the bundle never fails the hook, the receipt or the AI-BOM: one stderr line.
+c1mk nokey; before="$(shasum -a 256 "$(RD nokey)/receipt.json")"
+r="$(c1hook nokey LOKI_ATTEST=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/absent.pem")"
+[ "$r" = "HOOK returned" ] && [ "$(wc -l < "$C1/nokey.err" | tr -d ' ')" = 1 ] && grep -q '^attestation skipped: ' "$C1/nokey.err" && [ -f "$(RD nokey)/ai-bom.cdx.json" ] && [ ! -e "$(RD nokey)/attestation.dsse.json" ] && [ "$(shasum -a 256 "$(RD nokey)/receipt.json")" = "$before" ] \
+    && ok "C1-7 no signing key: the hook returns, one stderr line, AI-BOM written, receipt unchanged, no attestation" || bad "C1-7 no key gave: $r | $(cat "$C1/nokey.err") | $(ls "$(RD nokey)" | tr '\n' ' ')"
+c1mk nolog; rm -f "$(RD nolog)/events.jsonl"; r="$(c1hook nolog LOKI_ATTEST=1)"
+[ "$r" = "HOOK returned" ] && [ "$(cat "$C1/nolog.err")" = "attestation skipped: events.jsonl is missing" ] && ok "C1-7 no event log: the hook returns and says why on one line" || bad "C1-7 no log gave: $r | $(cat "$C1/nolog.err")"
+
+# C1-8: after the fact, loki proof bundle --attest writes the attestation and the AI-BOM it references into the bundle, and it verifies there;
+# without --attest the bundle holds exactly the files it did before.
+(cd "$C1/on" && LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" proof bundle c1-run --out "$C1/b0" >/dev/null 2>&1; LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" proof bundle c1-run --attest --out "$C1/b1" >"$C1/b1.log" 2>&1)
+[ "$(ls "$C1/b0" | tr '\n' ' ')" = "VERIFY.md events.jsonl pubkey.jwk receipt.json " ] && ok "C1-8 proof bundle without --attest: the same four files as before" || bad "C1-8 plain bundle holds: $(ls "$C1/b0" 2>&1 | tr '\n' ' ')"
+r="$(cd "$C1/b1" && bash "$ROOT/bin/loki" verify --pubkey pubkey.jwk attestation.dsse.json 2>&1 | sed -n 's/^verdict: //p' | head -1)"
+[ "$(ls "$C1/b1" | tr '\n' ' ')" = "VERIFY.md ai-bom.cdx.json attestation.dsse.json events.jsonl pubkey.jwk receipt.json " ] && [ "$r" = VERIFIED ] && grep -q 'loki verify --pubkey pubkey.jwk attestation.dsse.json' "$C1/b1/VERIFY.md" \
+    && ok "C1-8 proof bundle --attest: attestation and AI-BOM in the bundle, VERIFY.md says how, and it verifies offline with the bundled key" || bad "C1-8 attest bundle: $(ls "$C1/b1" 2>&1 | tr '\n' ' ') verify '$r' log $(head -3 "$C1/b1.log" | tr '\n' '|')"
 
 finish

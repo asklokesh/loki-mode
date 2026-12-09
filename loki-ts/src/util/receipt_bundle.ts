@@ -7,7 +7,8 @@ import { basename, dirname, join, normalize } from "node:path";
 import { computeReceiptHash, verifyReceipt } from "../engine10/verify_cmd.ts";
 import { kidOf, loadSigningKey } from "./receipt_signer.ts";
 import { safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
-import { isEnvelope, outcomeOf, runIdGuard, signEnvelope } from "../features/receipt_dsse.ts";
+import { ATTEST_AI_BOM, ATTEST_FILE, buildAttestation, isEnvelope, outcomeOf, runIdGuard, signEnvelope, signStatement, verifyAttestation } from "../features/receipt_dsse.ts";
+import { getVersion } from "../version.ts";
 
 export type BundleResult = { ok: true; outDir: string; kid: string } | { ok: false; error: string };
 
@@ -48,8 +49,9 @@ export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = pro
 }
 
 /** Writes receipt.json, events.jsonl, pubkey.jwk (public half only) and VERIFY.md into outDir.
- *  Refuses, writing nothing, unless the run's receipt is signed and verifies locally against the signer's public key. */
-export async function buildReceiptBundle(runDir: string, outDir: string): Promise<BundleResult> {
+ *  Refuses, writing nothing, unless the run's receipt is signed and verifies locally against the signer's public key.
+ *  attest (C1, `--attest`): also attestation.dsse.json, built now over the sealed log, and the ai-bom.cdx.json it references; refuses unless it verifies in the bundle. */
+export async function buildReceiptBundle(runDir: string, outDir: string, opts: { attest?: boolean } = {}): Promise<BundleResult> {
   const receiptPath = join(runDir, "receipt.json"), eventsPath = join(runDir, "events.jsonl");
   if (!existsSync(receiptPath)) return { ok: false, error: `no receipt.json in ${runDir}` };
   const bound = runIdGuard(receiptPath, basename(runDir)); // same run-id binding as loki verify: a receipt copied under another run id is not bundled
@@ -80,6 +82,16 @@ export async function buildReceiptBundle(runDir: string, outDir: string): Promis
     writeFileSync(join(stage, "VERIFY.md"), `# Verify this Loki receipt\n\nRun from this directory with the Loki CLI installed (npm i -g loki-mode); no account is needed.\n\n\`\`\`\n${VERIFY_COMMAND}\n\`\`\`\n\nExpected: VERIFIED (exit 0). Key id: ${kid}\n\nreceipt.json and events.jsonl must stay together: verify checks the signed event log beside the receipt.\n`);
     const again = await verifyReceipt(join(stage, "receipt.json"), { pubkey: pub });
     if (again.verdict !== "VERIFIED") throw new Error(`bundle does not verify on its own: ${again.verdict}${again.reasons.length ? `: ${again.reasons.join("; ")}` : ""}`);
+    if (opts.attest) {
+      const b = buildAttestation(runDir, "export", getVersion());
+      if (!b.ok) throw new Error(`attestation not built: ${b.error}`);
+      if (b.kid !== kid) throw new Error(`attestation not built: the receipt is signed by key ${b.kid}, the signing key here is ${kid}`);
+      if (existsSync(join(runDir, ATTEST_AI_BOM))) copyFileSync(join(runDir, ATTEST_AI_BOM), join(stage, ATTEST_AI_BOM));
+      writeFileSync(join(stage, ATTEST_FILE), `${JSON.stringify(signStatement(b.statement, priv, kid))}\n`);
+      writeFileSync(join(stage, "VERIFY.md"), `${readFileSync(join(stage, "VERIFY.md"), "utf8")}\nattestation.dsse.json ties the receipt, the sealed event log, the AI-BOM, the checks, the policy decisions and approvals in the signed log, and the control rows they support into one signed in-toto statement. Verify it (verify above also checks it when it sits beside receipt.json):\n\n\`\`\`\nloki verify --pubkey pubkey.jwk attestation.dsse.json\n\`\`\`\n`);
+      const a = await verifyAttestation(join(stage, ATTEST_FILE), { pubFor: (k) => (k === kid ? pub : undefined), verifyReceipt: (p) => verifyReceipt(p, { pubkey: pub }) });
+      if (a.verdict !== "VERIFIED") throw new Error(`attestation does not verify in the bundle: ${a.verdict}${a.reasons.length ? `: ${a.reasons.join("; ")}` : ""}`);
+    }
     if (existsSync(outDir)) rmSync(outDir, { recursive: true, force: true }); // empty dir only, checked above
     mkdirSync(dirname(outDir), { recursive: true });
     renameSync(stage, outDir);
@@ -235,7 +247,7 @@ export function receiptsInRange(runsDir: string, commits: Map<string, string>): 
 }
 
 /** Writes one .tgz: receipts/<run-id>/ (each a full single-run bundle), index.csv (run_id,commit,verdict,date), verify.sh (checks index.csv and the range against the verifier's own view of each signed receipt). */
-export async function buildAuditBundle(runs: AuditRun[], commits: Map<string, string>, outFile: string): Promise<BundleResult> {
+export async function buildAuditBundle(runs: AuditRun[], commits: Map<string, string>, outFile: string, opts: { attest?: boolean } = {}): Promise<BundleResult> {
   if (runs.length === 0) return { ok: false, error: "no receipts found in that commit range" };
   if (existsSync(outFile)) return { ok: false, error: `${outFile} already exists; refusing to overwrite` };
   const stage = `${outFile}.tmp-${process.pid}`;
@@ -246,7 +258,7 @@ export async function buildAuditBundle(runs: AuditRun[], commits: Map<string, st
     const rows = ["run_id,commit,verdict,date"];
     for (const r of runs) {
       if (!SAFE_ID.test(r.runId)) throw new Error(`unsafe run id ${r.runId}`);
-      const b = await buildReceiptBundle(r.runDir, join(stage, "receipts", r.runId));
+      const b = await buildReceiptBundle(r.runDir, join(stage, "receipts", r.runId), opts); // --attest: each receipts/<run>/ also holds its attestation, which verify.sh's loki verify checks beside the receipt
       if (!b.ok) throw new Error(`${r.runId}: ${b.error}`);
       kid = b.kid; shas.push(computeReceiptHash(JSON.parse(readFileSync(join(stage, "receipts", r.runId, "receipt.json"), "utf8"))));
       rows.push([r.runId, r.commit, r.verdict, commits.get(r.commit) ?? ""].map(csvCell).join(","));

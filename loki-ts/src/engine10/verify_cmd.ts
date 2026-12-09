@@ -10,7 +10,7 @@ import { latestRunId } from "../commands/run_status.ts"; import { answeredBlocke
 import { readEvents } from "./events.ts"; import type { EventEnvelope } from "./types.ts";
 import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain, type ExplainRec } from "../util/check_result.ts";
 import { kidOf, loadSigningKey, receiptSha256, signReceipt } from "./stages/seal.ts";
-import { exportDsseReceipt, isEnvelope, outcomeOf, runIdGuard, verifyDsseReceipt } from "../features/receipt_dsse.ts";
+import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
 import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { receiptScreensProblem } from "../features/visual_evidence.ts";
 export type Verdict = "VERIFIED" | "UNSIGNED" | "TAMPERED" | "UNCHECKED";
 export interface VerifyResult { verdict: Verdict; reasons: string[]; receiptSha256?: string }
@@ -172,6 +172,21 @@ async function verifyCompositeFile(receiptPath: string, receipt: Record<string, 
   if (c.problem) return { verdict: c.problem.verdict, reasons: [c.problem.reason] };
   return { verdict: "VERIFIED", reasons: [], receiptSha256: computed };
 }
+const attestDeps = (deps: VerifyDeps): Parameters<typeof verifyAttestation>[1] => ({ pubFor: (k) => pubFor(k, deps.pubkey), verifyReceipt: (p) => verifyReceipt(p, deps) });
+/** C1 `loki verify <attestation file>`: the attestation, every file it names beside it, and the receipt through verifyReceipt. An intact attestation of a run that did not verify exits 4, as a receipt does. */
+async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, maxAge: boolean): Promise<number> {
+  if (maxAge) return (process.stderr.write("loki verify: --max-age is not supported for an attestation file; freshness was not checked\n"), 2);
+  const a = await verifyAttestation(path, attestDeps(deps));
+  rec.verdict = a.verdict; rec.reasons = a.reasons;
+  if (a.verdict === "VERIFIED") {
+    const outcome = (() => { try { return outcomeOf(JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8"))); } catch { return "UNREADABLE"; } })();
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; attestation integrity intact)\n${a.summary ?? ""}\n`); return 4; }
+  }
+  process.stdout.write(`run: ${path}\nverdict: ${a.verdict}\n`);
+  for (const r of a.reasons) process.stdout.write(`  ${r}\n`);
+  if (a.summary) process.stdout.write(`${a.summary}\n`);
+  return EXIT_BY_VERDICT[a.verdict];
+}
 /** `loki verify --seal-composite <run_dir>`: writes a signed composite.json, refusing unless every child repo has a receipt. */
 function sealCompositeCmd(runDir: string): number {
   let body;
@@ -226,10 +241,15 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   const receiptPath = isPath ? runId : join(runsRoot, runId, "receipt.json"); // a receipt file path works directly
   const byRunId = !isPath; rec.runId = runId; rec.receiptPath = receiptPath; // TEN-GATES-14
   if (exportDsse) return exportDsseReceipt({ receiptPath, runId: byRunId ? runId : null, deps, verify: verifyReceipt, key: loadSigningKey(false), kidOf }); // INTEL-1 / INTEL-1b
+  if (isPath && basename(receiptPath) !== "receipt.json" && isAttestationFile(receiptPath)) return attestFileCmd(receiptPath, deps, rec, ma.raw !== null); // C1: an attestation given as the file
   const bad = byRunId ? (runIdGuard(receiptPath, runId) ?? signedRunIdProblem(receiptPath, runId)) : null; // INTEL-1b: an envelope found under a run id must be for that run; a receipt must carry the run id it is found under
   if (bad) return (rec.verdict = "TAMPERED", rec.reasons = [bad], process.stdout.write(`run: ${runId}\nverdict: TAMPERED\n  ${bad}\n`), 1);
   let result = await verifyReceipt(receiptPath, deps); if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") { const d = (() => { try { return sealDrift(receiptPath, JSON.parse(readFileSync(receiptPath, "utf8"))); } catch { return null; } })(); if (d) result = { verdict: d.verdict, reasons: [d.reason] }; } // P12-01
   if (ma.raw !== null) result = applyMaxAge(result, receiptPath, ma.raw, ma.seconds, (deps.now ?? Date.now)());
+  if ((result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") && existsSync(join(dirname(receiptPath), ATTEST_FILE))) { // C1: an attestation beside the receipt is checked; none present changes nothing
+    const a = await verifyAttestation(join(dirname(receiptPath), ATTEST_FILE), attestDeps(deps));
+    result = a.verdict === "VERIFIED" ? { ...result, reasons: [...result.reasons, a.summary ?? "attestation: VERIFIED"] } : { verdict: a.verdict, reasons: a.reasons };
+  }
   { // --json identity for the audit verify.sh: read from the same parse the signature covers, never a text scan
     const id = (() => { try { const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>; const j = (r["verification"] as { jwt?: unknown } | undefined)?.jwt; const k = result.verdict === "VERIFIED" && typeof j === "string" ? (JSON.parse(Buffer.from(j.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid : null; return { kid: typeof k === "string" ? k : null, head: typeof r["head_sha"] === "string" ? r["head_sha"] : null, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, run: typeof r["run_id"] === "string" ? r["run_id"] : null }; } catch { return { kid: null, head: null, verdict: null, run: null }; } })();
     rec.signingKid = id.kid; rec.keyKid = deps.pubkey ? kidOf(deps.pubkey) : null; rec.headSha = id.head; rec.receiptVerdict = id.verdict; rec.signedRunId = id.run; rec.signedSha = result.receiptSha256 ?? null;

@@ -1,8 +1,10 @@
 // INTEL-1: export the Seal receipt as an in-toto Statement v1 inside a DSSE envelope, signed with the SAME
 // Ed25519 receipt key (the key type DSSE expresses natively: PureEdDSA over the PAE bytes). Reads seal.ts only.
-import { createPublicKey, sign, verify, type KeyObject } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { jsonTooDeep, receiptShapeProblem } from "../util/receipt_signer.ts";
+import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
+import controlMapping from "../../data/control-mapping.json" with { type: "json" };
 
 export const DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json";
 export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
@@ -22,7 +24,11 @@ export function buildStatement(receipt: Record<string, unknown>): Record<string,
   return { _type: STATEMENT_TYPE, subject: [{ name: `git+commit:${head}`, digest }], predicateType: PREDICATE_TYPE, predicate: receipt };
 }
 export function signEnvelope(receipt: Record<string, unknown>, priv: KeyObject, kid: string): DsseEnvelope {
-  const body = Buffer.from(JSON.stringify(buildStatement(receipt)), "utf8");
+  return signStatement(buildStatement(receipt), priv, kid);
+}
+/** Any in-toto Statement in a DSSE envelope, signed with the receipt key over PAE. signEnvelope (the receipt) and the C1 attestation both go through here. */
+export function signStatement(statement: Record<string, unknown>, priv: KeyObject, kid: string): DsseEnvelope {
+  const body = Buffer.from(JSON.stringify(statement), "utf8");
   return {
     payloadType: DSSE_PAYLOAD_TYPE,
     payload: body.toString("base64"),
@@ -34,6 +40,20 @@ export const isEnvelope = (x: unknown): x is DsseEnvelope => !!x && typeof x ===
 export type EnvelopeCheck = { ok: true; receipt: Record<string, unknown>; kid: string } | { ok: false; unchecked?: boolean; reason: string };
 /** Checks the signature over PAE (key chosen by keyid; threshold of one: any one good signature verifies; when no signature has a known keyid the result is UNCHECKED, never tried against other keys; a known key with a bad signature is TAMPERED), then the statement shape and subject binding. */
 export function verifyEnvelope(env: DsseEnvelope, pubFor: (kid: string) => KeyObject | undefined): EnvelopeCheck {
+  const sc = verifyStatementSig(env, pubFor);
+  if (!sc.ok) return sc;
+  const st = sc.statement, kid = sc.kid;
+  if (st["predicateType"] !== PREDICATE_TYPE) return { ok: false, reason: `unexpected predicateType: ${String(st["predicateType"])}` };
+  if (jsonTooDeep(st)) return { ok: false, unchecked: true, reason: "DSSE payload cannot be hashed (nested too deeply)" }; // signed but hostile: damaged, not tampered; checked before the receipt hash
+  const receipt = st["predicate"] as Record<string, unknown> | undefined;
+  if (!receipt || typeof receipt !== "object") return { ok: false, reason: "statement has no predicate" };
+  const dig = ((st["subject"] as { digest?: Record<string, unknown> }[] | undefined)?.[0]?.digest) ?? {};
+  if (dig["gitCommit"] !== receipt["head_sha"] || (dig["gitTree"] !== undefined && dig["gitTree"] !== receipt["tree"])) return { ok: false, reason: "subject digest does not match the receipt head_sha/tree" };
+  return { ok: true, receipt, kid };
+}
+export type StatementCheck = { ok: true; statement: Record<string, unknown>; kid: string } | { ok: false; unchecked?: boolean; reason: string };
+/** The DSSE signature and Statement v1 shape only, for any predicate type: the receipt envelope and the C1 attestation share it. */
+export function verifyStatementSig(env: DsseEnvelope, pubFor: (kid: string) => KeyObject | undefined): StatementCheck {
   if (env.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: `unexpected payloadType: ${env.payloadType}` };
   const body = Buffer.from(env.payload, "base64");
   let unknown = "", kid = "", known = 0;
@@ -48,13 +68,7 @@ export function verifyEnvelope(env: DsseEnvelope, pubFor: (kid: string) => KeyOb
   let st: Record<string, unknown>;
   try { st = JSON.parse(body.toString("utf8")); } catch { return { ok: false, reason: "payload is not JSON" }; }
   if (st["_type"] !== STATEMENT_TYPE) return { ok: false, reason: "payload is not an in-toto Statement v1" };
-  if (st["predicateType"] !== PREDICATE_TYPE) return { ok: false, reason: `unexpected predicateType: ${String(st["predicateType"])}` };
-  if (jsonTooDeep(st)) return { ok: false, unchecked: true, reason: "DSSE payload cannot be hashed (nested too deeply)" }; // signed but hostile: damaged, not tampered; checked before the receipt hash
-  const receipt = st["predicate"] as Record<string, unknown> | undefined;
-  if (!receipt || typeof receipt !== "object") return { ok: false, reason: "statement has no predicate" };
-  const dig = ((st["subject"] as { digest?: Record<string, unknown> }[] | undefined)?.[0]?.digest) ?? {};
-  if (dig["gitCommit"] !== receipt["head_sha"] || (dig["gitTree"] !== undefined && dig["gitTree"] !== receipt["tree"])) return { ok: false, reason: "subject digest does not match the receipt head_sha/tree" };
-  return { ok: true, receipt, kid };
+  return { ok: true, statement: st, kid };
 }
 /** The run outcome of a parsed receipt or DSSE envelope; "UNREADABLE" when it cannot be read. */
 export function outcomeOf(j: Record<string, unknown>): string {
@@ -118,4 +132,185 @@ export async function exportDsseReceipt(a: ExportArgs): Promise<number> {
   const signer = a.kidOf(createPublicKey(a.key)), rk = (parsed["verification"] as { kid?: unknown } | undefined)?.kid;
   if (rk !== signer) process.stderr.write(`loki verify --export-dsse: note: receipt kid ${String(rk)} differs from the current signing key ${signer}; the envelope keyid is the current key (the retired private key is not available), the receipt attestation stays under the receipt kid\n`);
   try { process.stdout.write(`${JSON.stringify(signEnvelope(parsed, a.key, signer))}\n`); return 0; } catch (e) { return fail(2, (e as Error).message); }
+}
+
+// ---- C1 attestation bundle. One in-toto Statement v1 per change (spec/v1 statement, resource_descriptor and digest_set of
+// github.com/in-toto/attestation, latest release v1.2.0), in a DSSE envelope signed with the receipt key through signStatement. The subject is the
+// commit (gitCommit, gitTree) and the diff (sha256). The predicate type is Loki's own and claims no SLSA provenance conformance. Its predicate
+// references by sha256 the signed receipt, the signed prefix of the event log, the AI-BOM, and lists the checks, the review, the policy decisions
+// and approvals inside the signed log, the change id and the control-mapping rows (data/control-mapping.json) whose evidence is present.
+// Digests, names, results and ids only: no reason or inputs text, task, prompt, environment value or source code is copied in.
+// Written at seal only with LOKI_ATTEST=1 (contrib/index.ts) and after the fact by `loki proof bundle --attest` (util/receipt_bundle.ts).
+export const ATTEST_FILE = "attestation.dsse.json";
+export const ATTEST_PREDICATE_TYPE = "https://autonomi.dev/loki/attestation/v1";
+export const ATTEST_AI_BOM = "ai-bom.cdx.json"; // contrib/ai_bom.ts AI_BOM_FILE: core never imports contrib/, so receipt-roundtrip C1 checks the two are equal
+type Rec = Record<string, unknown>;
+interface MappingRow { id: string; framework: string; control: string; controlText: string; evidence: string[]; supports: string; doesNotShow: string }
+const MAPPING = controlMapping as unknown as { schema: string; statement: string; frameworks: { id: string; name: string; status: string; source: string; reason?: string }[]; rows: MappingRow[] };
+const sha256Hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
+const HEX = /^[0-9a-f]{40,64}$/;
+const isRec = (x: unknown): x is Rec => !!x && typeof x === "object" && !Array.isArray(x);
+/** An id-like value (run id, change id, action, decision, approver, result) or null: never free text. */
+const idOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/.test(x) ? x : null);
+/** A check name or review wording: printable, short, no control characters; anything else is withheld. */
+const nameOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._:@/+()[\]=,#-]{0,199}$/.test(x) ? x : x == null ? null : "(withheld)");
+const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "string" ? idOf((JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as Rec)["kid"]) : null; } catch { return null; } };
+const prefixDigest = (lines: readonly string[], n: number): string => sha256Hex(n > 0 ? lines.slice(0, n).join("\n") + "\n" : "");
+/** The number of leading lines of the log that hash to `bound` (the receipt's events_sha256), the same walk checkEventLog makes; null when none does. */
+function boundPrefix(lines: readonly string[], bound: string): number | null {
+  const h = createHash("sha256");
+  for (let i = 0; i < lines.length; i++) { if (h.copy().digest("hex") === bound) return i; h.update(lines[i] + "\n"); }
+  return h.digest("hex") === bound ? lines.length : null;
+}
+export type AttestBuild = { ok: true; statement: Rec; kid: string } | { ok: false; error: string };
+/** The attestation Statement for the sealed run in runDir. mode "seal" binds the prefix the signed receipt hashes (events_sha256): the hook runs before
+ *  the supervisor writes log.sealed. mode "export" binds the longer prefix the signed log.sealed line covers when the receipt has one (log_seal true),
+ *  so decisions recorded after the seal and before run.completed count too. Pure read of the run dir; never writes. */
+export function buildAttestation(runDir: string, mode: "seal" | "export", version: string): AttestBuild {
+  const bad = (error: string): AttestBuild => ({ ok: false, error });
+  let rbytes: Buffer, raw: string;
+  try { rbytes = readFileSync(join(runDir, "receipt.json")); } catch { return bad("receipt.json is missing"); }
+  let r: unknown;
+  try { r = JSON.parse(rbytes.toString("utf8")); } catch { return bad("receipt.json is not valid JSON"); }
+  if (!isRec(r) || isEnvelope(r) || r["schema"] !== "loki.v10.receipt/1") return bad("receipt.json is not a loki.v10.receipt/1 receipt");
+  const head = r["head_sha"], tree = r["tree"], diff = r["diff_sha256"], rsha = r["receipt_sha256"], bound = r["events_sha256"];
+  if (typeof head !== "string" || !HEX.test(head)) return bad("the receipt has no head_sha to use as the subject");
+  if (typeof rsha !== "string" || !/^[0-9a-f]{64}$/.test(rsha) || typeof bound !== "string" || !/^[0-9a-f]{64}$/.test(bound)) return bad("the receipt has no receipt_sha256 or events_sha256");
+  const kid = jwtKid((r["verification"] as Rec | undefined)?.["jwt"]);
+  if (!kid) return bad("the receipt is unsigned; an attestation is built only over a signed receipt");
+  try { raw = readFileSync(join(runDir, "events.jsonl"), "utf8"); } catch { return bad("events.jsonl is missing"); }
+  const lines = raw.split("\n").filter((l) => l.trim() !== "");
+  let n = boundPrefix(lines, bound), digest = bound, boundBy = "receipt.events_sha256";
+  if (n === null) return bad("events.jsonl holds no prefix that hashes to the receipt's events_sha256");
+  const ev = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
+  if (mode === "export" && r["log_seal"] === true) {
+    const done = ev.findLastIndex((e) => e?.["type"] === "run.completed"), ls = done >= 0 ? ev[done + 1] : null;
+    const d = done >= 0 ? prefixDigest(lines, done + 1) : "";
+    if (ls?.["type"] === "log.sealed" && done + 1 >= n && isRec(ls["data"]) && ls["data"]["events_sha256"] === d) { n = done + 1; digest = d; boundBy = "log.sealed"; }
+  }
+  if (ev.slice(0, n).some((e) => e === null)) return bad("the signed prefix of events.jsonl holds a line that is not a JSON object");
+  let changeId: string | null = null;
+  const decisions: Rec[] = [], approvals: Rec[] = [], unsigned: Rec[] = [];
+  for (let i = 0; i < ev.length; i++) {
+    const e = ev[i], t = e?.["type"], d = isRec(e?.["data"]) ? (e!["data"] as Rec) : {};
+    if (i < n && t === "run.started" && changeId === null) changeId = idOf(d["change_id"]);
+    if (t !== "policy.decided" && t !== "approval.recorded") continue;
+    if (i >= n) { unsigned.push({ seq: i, type: t }); continue; } // lesson 5: outside the signed prefix it is listed, never counted
+    const line = { seq: i, lineSha256: sha256Hex(lines[i]!), changeId: idOf(d["change_id"]), action: idOf(d["action"]), decision: idOf(d["decision"]) };
+    if (t === "policy.decided") decisions.push({ ...line, policyRevision: idOf(d["policy_revision"]) });
+    else approvals.push({ ...line, approver: idOf(d["approver"]), via: idOf(d["via"]) });
+  }
+  const bomPath = join(runDir, ATTEST_AI_BOM);
+  const aiBom = existsSync(bomPath) ? { name: ATTEST_AI_BOM, digest: { sha256: sha256Hex(readFileSync(bomPath)) }, mediaType: "application/vnd.cyclonedx+json" } : null;
+  const checks = (Array.isArray(r["checks"]) ? (r["checks"] as unknown[]) : []).map((c) => (isRec(c) ? { name: nameOf(c["name"]), result: idOf(c["result"]), provenance: idOf(c["provenance"]) } : { name: null, result: null, provenance: null }));
+  const rv = isRec(r["review"]) ? r["review"] : null, ran = typeof rv?.["ran"] === "string" ? (rv["ran"] as string) : null;
+  const review = rv && ran && ran !== "none" && rv["level"] !== "not_run" ? { ran: nameOf(ran), level: idOf(rv["level"]), findings: Array.isArray(rv["findings"]) ? rv["findings"].length : 0 } : null;
+  const present = new Set(["signedReceipt", "eventLog"]);
+  if (checks.length > 0) present.add("checks");
+  if (review) present.add("codeReview");
+  if (aiBom) present.add("aiBom");
+  if (decisions.length > 0) present.add("policyDecisions");
+  if (approvals.length > 0) present.add("approvals");
+  const rows = MAPPING.rows.filter((row) => row.evidence.every((k) => present.has(k)));
+  const subject: Rec[] = [{ name: `git+commit:${head}`, digest: { gitCommit: head, ...(typeof tree === "string" && HEX.test(tree) ? { gitTree: tree } : {}) } }];
+  if (typeof diff === "string" && /^[0-9a-f]{64}$/.test(diff)) subject.push({ name: "diff", digest: { sha256: diff } });
+  const predicate = {
+    runId: idOf(r["run_id"]), changeId, verdict: idOf(r["verdict"]), baseSha: typeof r["base_sha"] === "string" && HEX.test(r["base_sha"]) ? r["base_sha"] : null,
+    receipt: { name: "receipt.json", digest: { sha256: sha256Hex(rbytes) }, annotations: { receiptSha256: rsha, kid } },
+    eventLog: { name: "events.jsonl", digest: { sha256: digest }, annotations: { lines: n, boundBy } },
+    aiBom, checks, review, policyDecisions: decisions, approvals, unsignedChangeEvents: unsigned,
+    evidence: [...present].sort(),
+    controls: {
+      statement: MAPPING.statement,
+      mapping: { name: "control-mapping.json", schema: MAPPING.schema, digest: { sha256: sha256Hex(JSON.stringify(MAPPING)) } },
+      frameworks: MAPPING.frameworks.map((f) => ({ id: f.id, name: f.name, source: f.source, status: f.status, ...(f.reason ? { reason: f.reason } : {}) })),
+      rows,
+    },
+    generator: { name: "loki-mode", version: idOf(version) },
+  };
+  return { ok: true, kid, statement: { _type: STATEMENT_TYPE, subject, predicateType: ATTEST_PREDICATE_TYPE, predicate } };
+}
+/** The seal-time writer (contrib/index.ts, LOKI_ATTEST=1). Never throws and never changes the run: any failure is one stderr line and no file. */
+export function writeAttestation(runDir: string, version: string, err: (m: string) => void = (m) => { process.stderr.write(m); }): boolean {
+  try {
+    const key = loadSigningKey(false);
+    if (!key) { err("attestation skipped: no receipt signing key on this machine\n"); return false; }
+    const b = buildAttestation(runDir, "seal", version);
+    if (!b.ok) { err(`attestation skipped: ${b.error}\n`); return false; }
+    const kid = kidOf(createPublicKey(key));
+    if (kid !== b.kid) { err(`attestation skipped: the receipt is signed by key ${b.kid}, the signing key here is ${kid}\n`); return false; }
+    const path = join(runDir, ATTEST_FILE), tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(signStatement(b.statement, key, kid))}\n`);
+    renameSync(tmp, path);
+    return true;
+  } catch (e) {
+    err(`attestation skipped: ${e instanceof Error ? e.message.split("\n")[0] : "error"}\n`);
+    return false;
+  }
+}
+/** True when the file at path is a DSSE envelope carrying a Loki attestation (dispatch for `loki verify FILE`); false for anything else, unreadable included. */
+export function isAttestationFile(path: string): boolean {
+  try { const j: unknown = JSON.parse(readFileSync(path, "utf8")); return isEnvelope(j) && (JSON.parse(Buffer.from(j.payload, "base64").toString("utf8")) as Rec)["predicateType"] === ATTEST_PREDICATE_TYPE; } catch { return false; }
+}
+export interface AttestVerifyDeps {
+  pubFor: (kid: string) => KeyObject | undefined;
+  verifyReceipt: (path: string) => Promise<{ verdict: string; reasons: string[] }>; // verify_cmd.ts verifyReceipt, injected so this module never imports it
+}
+export type AttestVerdict = { verdict: "VERIFIED" | "TAMPERED" | "UNCHECKED"; reasons: string[]; summary?: string };
+const COMPARED = ["runId", "changeId", "verdict", "baseSha", "receipt", "eventLog", "aiBom", "checks", "review", "policyDecisions", "approvals", "evidence"] as const;
+/** Verifies an attestation and every file it names beside it. Fails closed: an unreadable, missing or altered file, a different signer, or a claim
+ *  the files do not back is TAMPERED with the reason; an unknown signing key or a receipt that cannot be checked is UNCHECKED. */
+export async function verifyAttestation(path: string, d: AttestVerifyDeps): Promise<AttestVerdict> {
+  const T = (m: string): AttestVerdict => ({ verdict: "TAMPERED", reasons: [`attestation: ${m}`] });
+  if (!existsSync(path)) return { verdict: "UNCHECKED", reasons: [`attestation: not found: ${path}`] };
+  let env: unknown;
+  try { env = JSON.parse(readFileSync(path, "utf8")); } catch { return T("the file is not valid JSON"); }
+  if (!isEnvelope(env)) return T("the file is not a DSSE envelope");
+  const sc = verifyStatementSig(env, d.pubFor);
+  if (!sc.ok) return sc.unchecked ? { verdict: "UNCHECKED", reasons: [`attestation: ${sc.reason}`] } : T(sc.reason);
+  const st = sc.statement;
+  if (st["predicateType"] !== ATTEST_PREDICATE_TYPE) return T(`unexpected predicateType: ${String(st["predicateType"])}`);
+  if (jsonTooDeep(st)) return { verdict: "UNCHECKED", reasons: ["attestation: payload cannot be read (nested too deeply)"] };
+  const p = st["predicate"];
+  if (!isRec(p) || !isRec(p["receipt"]) || !isRec(p["eventLog"]) || !isRec(p["controls"])) return T("the statement has no usable predicate");
+  const pr = p["receipt"] as Rec, pe = p["eventLog"] as Rec, pb = p["aiBom"];
+  // The files are fixed names beside the attestation, never paths taken from the statement.
+  if (pr["name"] !== "receipt.json" || pe["name"] !== "events.jsonl" || (pb !== null && (!isRec(pb) || pb["name"] !== ATTEST_AI_BOM))) return T("it names a file other than receipt.json, events.jsonl and ai-bom.cdx.json");
+  const dir = dirname(path), rp = join(dir, "receipt.json"), ep = join(dir, "events.jsonl"), bp = join(dir, ATTEST_AI_BOM);
+  const want = (x: Rec): unknown => (isRec(x["digest"]) ? x["digest"]["sha256"] : undefined);
+  if (!existsSync(rp)) return T("receipt.json, which it references, is missing");
+  const rsha = sha256Hex(readFileSync(rp));
+  if (want(pr) !== rsha) return T(`receipt.json changed after the attestation: attested sha256 ${String(want(pr))}, on disk ${rsha}`);
+  if (!existsSync(ep)) return T("events.jsonl, which it references, is missing");
+  if (isRec(pb)) {
+    if (!existsSync(bp)) return T(`${ATTEST_AI_BOM}, which it references, is missing`);
+    const bsha = sha256Hex(readFileSync(bp));
+    if (want(pb) !== bsha) return T(`${ATTEST_AI_BOM} changed after the attestation: attested sha256 ${String(want(pb))}, on disk ${bsha}`);
+  }
+  const rv = await d.verifyReceipt(rp); // signature, events_sha256 binding, the signed log.sealed chain, run id: the receipt verifier, not a second copy of it
+  if (rv.verdict !== "VERIFIED") return { verdict: rv.verdict === "TAMPERED" ? "TAMPERED" : "UNCHECKED", reasons: [`attestation: the receipt beside it is ${rv.verdict}${rv.reasons.length ? `: ${rv.reasons.join("; ")}` : ""}`] };
+  let r: Rec;
+  try { r = JSON.parse(readFileSync(rp, "utf8")) as Rec; } catch { return T("receipt.json is not valid JSON"); }
+  const rkid = jwtKid((r["verification"] as Rec | undefined)?.["jwt"]);
+  if (rkid !== sc.kid) return T(`it is signed by key ${sc.kid}, the receipt by key ${String(rkid)}`);
+  const ann = isRec(pe["annotations"]) ? pe["annotations"] : {}, n = ann["lines"], boundBy = ann["boundBy"];
+  const lines = readFileSync(ep, "utf8").split("\n").filter((l) => l.trim() !== "");
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > lines.length) return T("events.jsonl is shorter than the signed prefix it attests");
+  const dg = prefixDigest(lines, n);
+  if (dg !== want(pe)) return T(`events.jsonl does not hold the attested prefix: attested sha256 ${String(want(pe))}, on disk ${dg}`);
+  if (boundBy === "receipt.events_sha256") { if (r["events_sha256"] !== dg) return T("the event log it names is not the one the signed receipt binds (events_sha256)"); }
+  else if (boundBy === "log.sealed") {
+    let ls: unknown; try { ls = JSON.parse(lines[n] ?? ""); } catch { ls = null; }
+    if (r["log_seal"] !== true || !isRec(ls) || ls["type"] !== "log.sealed" || !isRec(ls["data"]) || ls["data"]["events_sha256"] !== dg) return T("the event log it names is not the prefix the signed log.sealed line covers");
+  } else return T(`unknown event log binding ${JSON.stringify(boundBy)}`);
+  const re = buildAttestation(dir, boundBy === "log.sealed" ? "export" : "seal", "");
+  if (!re.ok) return T(`it cannot be rebuilt from the files beside it: ${re.error}`);
+  const q = re.statement["predicate"] as Rec;
+  if (JSON.stringify(st["subject"]) !== JSON.stringify(re.statement["subject"])) return T("its subject (commit, tree, diff) does not match the receipt");
+  for (const k of COMPARED) if (JSON.stringify(p[k] ?? null) !== JSON.stringify(q[k] ?? null)) return T(`its ${k} does not match the files beside it`);
+  const have = new Set(q["evidence"] as string[]), rows = Array.isArray(p["controls"]["rows"]) ? (p["controls"]["rows"] as unknown[]) : null;
+  if (!rows) return T("it carries no control rows list");
+  for (const row of rows) if (!isRec(row) || !Array.isArray(row["evidence"]) || !(row["evidence"] as unknown[]).every((k) => typeof k === "string" && have.has(k))) return T(`control row ${isRec(row) ? String(row["id"]) : "?"} is claimed without its evidence`);
+  const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
+  return { verdict: "VERIFIED", reasons: [], summary: `attestation: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s)` };
 }

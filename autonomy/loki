@@ -18869,10 +18869,11 @@ cmd_verify() {
     # exec bin/loki from here: under LOKI_LEGACY_BASH=1 bin/loki execs this script straight
     # back, an unbounded exec loop. A workspace composite (composite.json, or --seal-composite
     # RUN_DIR) is verified by the engine10 verifier directly; bin/loki sends a bare verify here.
+    # C1: an attestation bundle file (attestation.dsse.json, written only with LOKI_ATTEST=1 or proof bundle --attest) goes there too.
     local _pk_arg _pk_rc
     for _pk_arg in "$@"; do
         case "$_pk_arg" in
-            --pubkey|--pubkey=*|--require-exogenous|--sign-deploy|--sign-provenance|--url|--receipt|composite.json|*/composite.json|--seal-composite|--seal-composite=*|--max-age|--max-age=*|.loki/groups/*/receipt.json|*/.loki/groups/*/receipt.json|.loki/runs/e10-*/receipt.json|*/.loki/runs/e10-*/receipt.json)
+            --pubkey|--pubkey=*|--require-exogenous|--sign-deploy|--sign-provenance|--url|--receipt|composite.json|*/composite.json|--seal-composite|--seal-composite=*|--max-age|--max-age=*|.loki/groups/*/receipt.json|*/.loki/groups/*/receipt.json|.loki/runs/e10-*/receipt.json|*/.loki/runs/e10-*/receipt.json|attestation.dsse.json|*/attestation.dsse.json)
                 # The delegate execs on success, so reaching the next line means it refused.
                 _pk_rc=0
                 _loki_bun_delegate engine10 verify "$@" || _pk_rc=$?

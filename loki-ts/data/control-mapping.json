@@ -1,0 +1,111 @@
+{
+  "schema": "loki.control-mapping/1",
+  "statement": "Each row names a piece of evidence a Loki run produced and a control it can support, quoting the control text from the framework's official source. It is not a claim of compliance, an audit opinion or a certification. Every row says what the evidence does not show.",
+  "evidence": {
+    "signedReceipt": "receipt.json for the change, its receipt_sha256 signed with the receipt key (Ed25519); names the commit, tree and diff sha256 it covers",
+    "eventLog": "the prefix of events.jsonl that the signed receipt (events_sha256) or the signed log.sealed line binds",
+    "checks": "the checks the run executed on the change and each result, recorded in the signed receipt",
+    "codeReview": "a review of the change that ran (a model reviewer or a deterministic check), recorded in the signed receipt",
+    "aiBom": "ai-bom.cdx.json: a CycloneDX list of the models and tools that built the change",
+    "policyDecisions": "policy.decided events inside the signed event log prefix",
+    "approvals": "approval.recorded events inside the signed event log prefix"
+  },
+  "frameworks": [
+    {
+      "id": "nist-ssdf",
+      "name": "NIST SP 800-218, Secure Software Development Framework (SSDF) Version 1.1",
+      "published": "February 2022",
+      "source": "https://doi.org/10.6028/NIST.SP.800-218",
+      "readFrom": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-218.pdf",
+      "status": "mapped"
+    },
+    {
+      "id": "soc2-tsc",
+      "name": "AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022)",
+      "source": "https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022",
+      "status": "not_mapped",
+      "reason": "the official criteria text is a download behind an AICPA account and was not read; no row is listed until it is"
+    },
+    {
+      "id": "iso27001-2022",
+      "name": "ISO/IEC 27001:2022 Annex A",
+      "source": "https://www.iso.org/standard/27001",
+      "status": "not_mapped",
+      "reason": "the official control text is sold by ISO and was not readable (iso.org returned 403); no row is listed until it is"
+    }
+  ],
+  "rows": [
+    {
+      "id": "nist-ssdf:PO.3.3",
+      "framework": "nist-ssdf",
+      "control": "PO.3.3",
+      "controlText": "Configure tools to generate artifacts of their support of secure software development practices as defined by the organization.",
+      "evidence": [
+        "signedReceipt",
+        "eventLog"
+      ],
+      "supports": "Loki generated a signed receipt and a signed event log for this change: artifacts of the checks and decisions it ran.",
+      "doesNotShow": "That the organization defined the practices these artifacts support, or that Loki was configured to that definition."
+    },
+    {
+      "id": "nist-ssdf:PO.4.2",
+      "framework": "nist-ssdf",
+      "control": "PO.4.2",
+      "controlText": "Implement processes, mechanisms, etc. to gather and safeguard the necessary information in support of the criteria.",
+      "evidence": [
+        "policyDecisions",
+        "eventLog"
+      ],
+      "supports": "The policy decisions for this change are recorded, with the action and the policy revision, inside a signed event log.",
+      "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki."
+    },
+    {
+      "id": "nist-ssdf:PS.3.1",
+      "framework": "nist-ssdf",
+      "control": "PS.3.1",
+      "controlText": "Securely archive the necessary files and supporting data (e.g., integrity verification information, provenance data) to be retained for each software release.",
+      "evidence": [
+        "signedReceipt",
+        "eventLog"
+      ],
+      "supports": "This attestation packages the integrity verification information (sha256 digests, Ed25519 signatures) and provenance data of the change in one file that can be retained.",
+      "doesNotShow": "That the file is archived securely or retained, where or for how long it is kept, or which software release the change shipped in."
+    },
+    {
+      "id": "nist-ssdf:PW.7.2",
+      "framework": "nist-ssdf",
+      "control": "PW.7.2",
+      "controlText": "Perform the code review and/or code analysis based on the organization’s secure coding standards, and record and triage all discovered issues and recommended remediations in the development team’s workflow or issue tracking system.",
+      "evidence": [
+        "codeReview"
+      ],
+      "supports": "A review of the change ran and is recorded, with any findings, in the signed receipt.",
+      "doesNotShow": "That the review followed the organization's secure coding standards, that a person reviewed the change, or that findings were triaged in the team's issue tracker."
+    },
+    {
+      "id": "nist-ssdf:PW.8.2",
+      "framework": "nist-ssdf",
+      "control": "PW.8.2",
+      "controlText": "Scope the testing, design the tests, perform the testing, and document the results, including recording and triaging all discovered issues and recommended remediations in the development team’s workflow or issue tracking system.",
+      "evidence": [
+        "checks"
+      ],
+      "supports": "The checks run on the change and the result of each are recorded in the signed receipt.",
+      "doesNotShow": "That the test scope is adequate, that the tests cover the software's security, or that failures were triaged in the team's issue tracker."
+    }
+  ],
+  "consideredNotMapped": [
+    {
+      "control": "nist-ssdf:PS.2.1",
+      "reason": "the task is making release integrity information available to software acquirers; Loki attests a change, not a release, and publishes nothing to acquirers"
+    },
+    {
+      "control": "nist-ssdf:PS.3.2",
+      "reason": "the task is provenance for all components of a release (e.g. an SBOM); the AI-BOM lists only the models and tools that built the change, not the software's components (#384)"
+    },
+    {
+      "control": "approvals",
+      "reason": "no SSDF task read here is an approval control; the SOC 2 change control criterion would be, and its official text was not read"
+    }
+  ]
+}
