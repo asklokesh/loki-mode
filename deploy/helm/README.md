@@ -472,7 +472,13 @@ them without a refusal.
   directory of `config.controlDb`.
 - (refused) One replica with the Recreate strategy. SQLite is single-writer; a render
   with `controlplane.replicas` above 1 and persistence on fails with a message
-  saying so (in every profile, not only this one).
+  saying so (in every profile, not only this one). That is a render-time guard:
+  scaling by hand (`kubectl scale`) is not prevented by the chart. The profile
+  sets the store claim to `ReadWriteOncePod` as the runtime guard, so a second
+  pod cannot mount it; that access mode needs CSI volumes (stable in Kubernetes
+  1.29). On storage that is not CSI, set
+  `persistence.controlDb.accessMode=ReadWriteOnce`, which still lets two pods
+  on one node mount the store.
 - (refused) No Ingress (`ingress.enabled=false`).
 - (refused, `profile.allow.loadBalancer`, `profile.allow.nodePort`) The Service
   is not LoadBalancer or NodePort.

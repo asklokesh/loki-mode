@@ -12,10 +12,15 @@
 #
 # WHAT THIS IS, PLAINLY
 #   - Version 1 bound: ONE SQLite Control Plane per organisation, persistence
-#     on. SQLite is single-writer: the store is one file on one ReadWriteOnce
-#     volume, written by one process. controlplane.replicas is therefore 1 and
-#     the rollout strategy is Recreate (the old pod stops before the new one
-#     mounts the volume). A render with replicas above 1 fails with a message.
+#     on. SQLite is single-writer: the store is one file on one volume, written
+#     by one process. controlplane.replicas is therefore 1 and the rollout
+#     strategy is Recreate (the old pod stops before the new one mounts the
+#     volume). A render with replicas above 1 fails with a message.
+#   - That guard is at render time only. `kubectl scale --replicas=2` (or an
+#     autoscaler) is not prevented by the chart. The runtime guard is the
+#     volume's access mode, ReadWriteOncePod (below), where the cluster supports
+#     it; with ReadWriteOnce two pods on the same node can still mount the store.
+#     The store has no lock of its own that spans machines.
 #   - Not built: a server database, high availability, OIDC sign-in, SCIM.
 #   - This profile has been rendered and linted (helm lint, helm template, the
 #     legs in tests/min/docker-and-zip-sources.sh). It has NOT been installed on
@@ -122,7 +127,16 @@ persistence:
   controlDb:
     enabled: true
     storageClass: ""
-    accessMode: ReadWriteOnce
+    # ReadWriteOncePod: "the volume can be mounted as read-write by a single Pod
+    # ... only one pod across the whole cluster can read that PVC or write to
+    # it", stable since Kubernetes v1.29, and "only supported for CSI volumes and
+    # Kubernetes version 1.22+" with csi-provisioner v3.0.0+, csi-attacher
+    # v3.3.0+ and csi-resizer v1.3.0+
+    # (https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes).
+    # A second Control Plane pod then cannot start against the store, even when
+    # scaled by hand. If your storage class is not CSI, the claim does not bind:
+    # set ReadWriteOnce and accept the weaker guard described at the top.
+    accessMode: ReadWriteOncePod
     size: 10Gi
     existingClaim: ""
   # Off in this profile: nothing on the `loki control serve` path writes the

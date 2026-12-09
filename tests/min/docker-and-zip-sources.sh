@@ -302,6 +302,8 @@ def res(label, bad):
 dep = doc("Deployment", "rel-autonomi-controlplane")
 dep = dep[0] if dep else ""
 res("enterprise: PVC for the store, mounted at the store directory", [m for m, ok in (("pvc", doc("PersistentVolumeClaim", "rel-autonomi-control-db")), ("mount", "mountPath: /home/loki/.loki/control" in dep)) if not ok])
+pvc = doc("PersistentVolumeClaim", "rel-autonomi-control-db")
+res("enterprise: the store claim is ReadWriteOncePod, the runtime single-writer guard", [] if pvc and "- ReadWriteOncePod" in pvc[0] else ["access mode"])
 res("enterprise: 1 replica, Recreate", [m for m, ok in (("replicas", re.search(r"(?m)^  replicas: 1$", dep)), ("recreate", re.search(r"(?m)^    type: Recreate$", dep))) if not ok])
 res("enterprise: token from the existing Secret, no Secret rendered, no token data anywhere",
     [m for m, ok in (("secretKeyRef", re.search(r"- name: LOKI_CONTROL_TOKEN\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: loki-control\n", dep)),
