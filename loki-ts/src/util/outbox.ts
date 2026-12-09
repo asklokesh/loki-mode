@@ -51,7 +51,10 @@ export function runOnce<T>(a: { dir: string; key: string; post: (key: string) =>
 // An entry holds intent only: kind, target adapter, ticket ref and text. Never a header, a token or a URL built from
 // one: the adapter reads its credentials from the environment when it delivers. Text and errors are redacted before
 // they are written. Delivery is at least once, the shipper's pattern (packages/control-plane/src/shipper/ship.ts):
-// an entry is marked done only on the adapter's parsed confirmation; a retryable failure backs off 1, 2, 4 ... 60 s
+// an entry is marked done only on the adapter's parsed confirmation. A kill after the outside call landed and before the
+// entry was marked done leaves it pending with sending_at set: the next drain passes replay=true, and an adapter that can
+// read its notes back (ServiceNow, by the marker line each spooled note carries) checks before posting again. Jira and
+// Linear comments are not probed: at least once, so a duplicate comment is possible after a crash; a retryable failure backs off 1, 2, 4 ... 60 s
 // with jitter; a final failure or MAX_ATTEMPTS marks it dead (kept for inspection). A per-entry lock file (claimLock) stops two
 // drainers posting the same entry; a lock whose pid is gone, or older than LOCK_TTL_MS, is taken over. Off unless
 // LOKI_OUTBOX=1: with it unset nothing is written here and callers make the one attempt they made before.
@@ -75,8 +78,11 @@ export interface SpoolEntry {
   seq?: number;
   last_error?: string;
   result?: Record<string, string>;
+  /** Set just before the outside call and cleared with its result: still set on a pending entry means a process died mid-call. */
+  sending_at?: number;
 }
-export type Deliver = (e: SpoolEntry) => Promise<AdapterResult<Record<string, string> | undefined>>;
+/** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows). */
+export type Deliver = (e: SpoolEntry, ctx: { replay: boolean }) => Promise<AdapterResult<Record<string, string> | undefined>>;
 /** The deliverer for an entry, or null when its adapter is not configured here or points at another instance: the entry waits. */
 export type DeliverFor = (e: SpoolEntry) => Deliver | null;
 export const MAX_ATTEMPTS = 8;
@@ -195,8 +201,11 @@ export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () =
     try {
       const e = readEntry(f); // re-read under the lock: another drainer may have finished it
       if (!e || e.state !== "pending") continue;
+      const replay = e.sending_at !== undefined;
+      try { atomicWriteJson(f, { ...e, sending_at: now() }); } catch { /* unrecorded: a crash now is replayed without the probe */ }
+      delete e.sending_at;
       let r: AdapterResult<Record<string, string> | undefined>;
-      try { r = await deliver(e); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
+      try { r = await deliver(e, { replay }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
       e.attempts++;
       if (r.ok) { e.state = "done"; if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
       else {

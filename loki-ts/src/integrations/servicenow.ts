@@ -40,6 +40,8 @@ export function serviceNowKeyOf(env: Env = process.env, _origin?: unknown): stri
 const tableOf = (key: string): "incident" | "change_request" => TABLE[key.slice(0, 3)]!;
 
 export type ServiceNowAdapter = TicketingAdapter & {
+  /** Whether the record's work notes or comments contain this text. Read with sysparm_display_value=true, which returns the full journal text (KB0860915). */
+  hasNote(ref: TicketRef, text: string): Promise<AdapterResult<boolean>>;
   /** One PATCH carrying the note and, when given, the state: a single update so a phase is one write. */
   noteAndState(ref: TicketRef, text: string, state: string | null, internal?: boolean): Promise<AdapterResult>;
 };
@@ -103,6 +105,16 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
       if (!r.ok) return r;
       const s = (k: string): string => (typeof r.value[k] === "string" ? (r.value[k] as string) : "");
       return { ok: true, value: { ref, title: s("short_description"), body: s("description"), state: s("state") || null, url: null } };
+    },
+    async hasNote(ref, text) {
+      if (!NUMBER_RE.test(ref.key)) return { ok: false, reason: "ServiceNow note probe: not a ServiceNow number", retryable: false };
+      const q = new URLSearchParams({ sysparm_query: `number=${ref.key}`, sysparm_limit: "1", sysparm_fields: "sys_id,work_notes,comments", sysparm_display_value: "true" });
+      const r = await req("GET", `/api/now/table/${tableOf(ref.key)}?${q.toString()}`, "ServiceNow note probe");
+      if (!r.ok) return r;
+      const list = (r.value.json as { result?: unknown } | null)?.result;
+      if (!Array.isArray(list)) return { ok: false, reason: "ServiceNow note probe unreadable", retryable: true };
+      const row = (list[0] ?? {}) as Row, s = (k: string): string => (typeof row[k] === "string" ? (row[k] as string) : "");
+      return { ok: true, value: s("work_notes").includes(text) || s("comments").includes(text) };
     },
     comment: (ref, text, o) => patch(ref, { [noteField(o?.internal)]: text }, "ServiceNow note"),
     setStatus: (ref, state) => patch(ref, { state }, "ServiceNow state change"),

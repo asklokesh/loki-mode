@@ -40,6 +40,7 @@
 #   F3b. integrations/servicenow.ts findOne: read a body without a result list as no record; the F3 non-JSON leg must fail.
 #   F4a. util/outbox.ts stale(): drop the LOCK_TTL_MS check; the F4 age-limit leg must fail.
 #   F4b. util/outbox.ts releaseLock(): unlink without comparing the token; the F4 release leg must fail.
+#   F5. integrations/writeback.ts ticketDeliverer: skip the hasNote probe on replay; the F5 leg must fail (the landed note posts again).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -71,7 +72,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (mode.slow) await Bun.sleep(Number(mode.slow));
     if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
     const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
-    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2" }] : [] });
+    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? ""), comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
     if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5] } });
@@ -170,7 +171,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
     { env: Object.fromEntries(Object.entries({ ...base, ...SPOOL }).filter(([, v]) => v !== undefined)) as any, stdout: "pipe", stderr: "pipe" });
   const c1 = child("1"); await c1.exited; const o1 = await new Response(c1.stdout).text(); keep(o1 + await new Response(c1.stderr).text());
   const c2 = child("2"); await c2.exited; const o2 = await new Response(c2.stdout).text(); keep(o2 + await new Response(c2.stderr).text());
-  const posted = reqs.filter((q) => q.method === "PATCH").map((q) => q.body.work_notes);
+  const posted = reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]);
   say(JSON.parse(o1).done === 1 && JSON.parse(o2).done === 0 && posted.length === 1 && posted[0] === "replayed note", "crash replay: a new process delivers the orphaned entry once; a second drain sends nothing");
   say(JSON.parse(o1).busy === 1 && !posted.includes("locked note") && ob.listSpool(dir).find((e) => e.key === key2)?.state === "pending", "crash replay: an entry locked by a live process is left alone"); }
 
@@ -225,10 +226,23 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   fs.writeFileSync(lA, String(sl.pid)); const old = (Date.now() - 11 * 60_000) / 1000; fs.utimesSync(lA, old, old); // a live foreign pid, 11 minutes old
   fs.writeFileSync(lB, ""); // just created, empty
   reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { only: [kA, kB] });
-  const notes = reqs.filter((q) => q.method === "PATCH").map((q) => q.body.work_notes), st = (k: string) => ob.listSpool(dir).find((e) => e.key === k)?.state;
+  const notes = reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]), st = (k: string) => ob.listSpool(dir).find((e) => e.key === k)?.state;
   say(st(kA) === "done" && notes.includes("aged lock note") && st(kB) === "pending" && !notes.includes("empty lock note") && fs.existsSync(lB), `F4: a lock past the age limit is taken over, a fresh empty one is not (${JSON.stringify(notes)} ${st(kA)} ${st(kB)})`);
   let c = false; try { c = (ob as any).claimLock(dir, kC) === true; fs.writeFileSync(lC, "99999 1 another-owner"); (ob as any).releaseLock(dir, kC); c = c && fs.existsSync(lC) && fs.readFileSync(lC, "utf8") === "99999 1 another-owner"; } catch { c = false; }
   say(c, "F4: release leaves a lock that another process now owns"); sl.kill(); }
+
+// F5: a note whose call landed before a crash (the entry still carries sending_at) is found by its marker and not posted again
+{ const dir = T + "/spool-f5", inst = new URL(B).host;
+  const kA = ob.idempotencyKey("t", "f5", "landed"), kB = ob.idempotencyKey("t", "f5", "lost");
+  for (const k of [kA, kB]) { ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k, payload: { ref: "INC0010001", text: "crash note " + k.slice(0, 4), status: "", internal: "1" } });
+    const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), sending_at: Date.now() - 5000 })); }
+  mode = { notes: `2026-12-09 00:00:00 - Loki (Work notes)\ncrash note ${kA.slice(0, 4)}\n[loki-delivery ${kA.slice(0, 16)}]\n` }; reqs = [];
+  await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { only: [kA] }); const landed = reqs.filter((q) => q.method === "PATCH").length;
+  mode = { notes: "" }; reqs = [];
+  await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { only: [kB] }); const lost = reqs.filter((q) => q.method === "PATCH"); mode = {};
+  const st = (k: string) => ob.listSpool(dir).find((e) => e.key === k);
+  say(landed === 0 && st(kA)?.state === "done" && lost.length === 1 && String(lost[0]!.body.work_notes).endsWith(`[loki-delivery ${kB.slice(0, 16)}]`) && st(kB)?.state === "done" && st(kB)?.sending_at === undefined,
+    `F5: a replayed note is probed by its marker: landed ${landed} PATCH, lost ${lost.length} PATCH`); }
 
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
@@ -250,7 +264,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 27 ] || bad "expected 27 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 28 ] || bad "expected 28 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

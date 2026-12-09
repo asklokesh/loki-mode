@@ -53,7 +53,7 @@ The chain detects corruption and truncation. It is NOT tamper-proof: the hash is
 
 ### Integrations
 
-One-way write-back from a run to the Jira or Linear issue it came from: a comment with the outcome and an optional status move (`loki-ts/src/integrations/writeback.ts`; changes are not pulled back). ServiceNow work notes, state changes and change records behind their own settings (`loki-ts/src/integrations/servicenow.ts`; built to the Table API and tested against a stub only, never against a real instance). Slack notifications for run events. There is no outbound Teams notification.
+One-way write-back from a run to the Jira or Linear issue it came from: a comment with the outcome and an optional status move (`loki-ts/src/integrations/writeback.ts`; changes are not pulled back). ServiceNow work notes, state changes and change records behind their own settings (`loki-ts/src/integrations/servicenow.ts`; built to the Table API and tested against a stub only, never against a real instance). Slack notifications for run events. There is no outbound Teams notification. With `LOKI_OUTBOX=1` each write-back call is kept in a spool under `~/.loki/outbox` and retried with backoff by later runs. Delivery is at least once: a ServiceNow note carries a delivery marker that a retry checks before posting again, but a Jira or Linear comment can be posted twice if Loki is killed between the post and recording it.
 
 **Activate:** Set integration-specific env vars (see Integration Cookbook).
 

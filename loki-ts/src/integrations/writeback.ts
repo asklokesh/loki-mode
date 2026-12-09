@@ -106,12 +106,16 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
   return (entry) => {
     const t = entry.target, a = t === "jira" ? jiraAdapter(env) : t === "linear" ? linearAdapter(env) : t === "servicenow" ? serviceNowAdapter(env) : null;
     if (!a || !a.enabled() || !entry.instance || a.instance() !== entry.instance) return null;
-    return async (e: SpoolEntry) => {
+    return async (e: SpoolEntry, ctx: { replay: boolean }): Promise<AdapterResult<Record<string, string> | undefined>> => {
       const ref: TicketRef = { system: a.system, key: e.payload["ref"] ?? "" };
       if (!a.owns(ref.key)) return { ok: false, reason: `${a.system}: not a ${a.system} key`, retryable: false };
       if (e.kind === "ticket.comment") return a.comment(ref, e.payload["text"] ?? "", { internal: e.payload["internal"] === "1" });
       if (e.kind === "ticket.status" && a.setStatus) return a.setStatus(ref, e.payload["status"] ?? "");
-      if (e.kind === "ticket.note_status" && a.system === "servicenow") return serviceNowAdapter(env).noteAndState(ref, e.payload["text"] ?? "", e.payload["status"] || null, e.payload["internal"] !== "0");
+      if (e.kind === "ticket.note_status" && a.system === "servicenow") { // the marker line lets a replay find a note that landed before a crash
+        const s = serviceNowAdapter(env), marker = `[loki-delivery ${e.key.slice(0, 16)}]`, internal = e.payload["internal"] !== "0";
+        if (ctx.replay) { const seen = await s.hasNote(ref, marker); if (seen.ok && seen.value) return { ok: true, value: { probe: "found" } }; }
+        return s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
+      }
       if (e.kind === "ticket.change" && a.createChangeRecord) {
         const r = await a.createChangeRecord({ correlationId: e.payload["correlation_id"] ?? "", title: e.payload["title"] ?? "", description: e.payload["text"] ?? "", request: ref.key ? ref : undefined });
         return r.ok ? { ok: true, value: { key: r.value.key, id: r.value.id } } : r;
