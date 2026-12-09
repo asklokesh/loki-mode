@@ -18,6 +18,7 @@
 #       run URL is dropped and a non-numeric run id is ignored.
 #   D8. no policy file and no LOKI_CHANGE_ID: a commit a sealed run produced is on that run's Change; a malformed override is not used.
 #   D9. a commit no run produced is not linked: no event, one stderr line naming why, the deploy unchanged.
+#   D11. a hand-written or badly signed receipt never links a deploy; a VERIFIED one does.
 #   D10. LOKI_CHANGE_ID is honoured only when a run of that Change sealed the commit; otherwise ignored with one line and the receipt rule applies.
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
 # Planted defects (each reverted; each turned the named legs red; rerun on the final HEAD):
@@ -32,6 +33,7 @@
 #   commit, fall back to the change on the deploy's policy decision (the pre-(a) rule): the D9 leg.
 #   Q23 delivery.ts recordPerformedDeploy: sign an event with no finished_at: the D2 no-finished_at leg.
 #   Q25 delivery.ts linkDeploy: honour any well-formed LOKI_CHANGE_ID: the D10 legs.
+#   Q26 delivery.ts verified: trust any receipt: the D11 hand and badsig legs.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -189,7 +191,14 @@ run "$T/new.sh" "$R"
 [ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$RC" = 0 ] && [ "$(grep -c 'not linked to a Change: no Loki run receipt' <<< "$ERR")" = 1 ] && ok "D9 a commit no run sealed is not linked: no event, one stderr line naming why, exit 0" || bad "D9 unlinked: rc $RC err $ERR"
 # an unsigned record (the signing key is gone) gives an unsigned event
 R="$(mkrepo d2u)"; sealrun "$R" chg-d2u; run "$T/new.sh" "$R" LOKI_RECEIPT_SIGNING_KEY="not a key"; S="$(stream "$R")"
-[ "$(jf data.signature <<< "$S")" = "<absent>" ] && [ "$(jf data.change_id <<< "$S")" = chg-d2u ] && ok "D2 an unsigned deploy record gives an unsigned event (listed, never counted)" || bad "D2 unsigned record: $S"
+[ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$(grep -c 'does not verify' <<< "$ERR")" = 1 ] && ok "D2 with no usable key the sealing receipt cannot be verified, so the deploy is not linked (one line)" || bad "D2 no key: $ERR $S"
+# D11 (S2): the link is trusted only through a receipt that verifies
+for m in hand badsig; do
+    R="$(mkrepo "d11-$m")"; sealrun "$R" "chg-$m" "$m"; run "$T/new.sh" "$R"
+    [ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$(grep -c 'does not verify' <<< "$ERR")" = 1 ] && [ "$RC" = 0 ] && ok "D11 a $m receipt naming the commit does not link the deploy: nothing recorded, one line" || bad "D11 $m: rc $RC err $ERR stream $(stream "$R")"
+done
+R="$(mkrepo d11-ok)"; sealrun "$R" chg-ok11; run "$T/new.sh" "$R"; S="$(stream "$R")"
+[ "$(jf data.change_id <<< "$S")" = chg-ok11 ] && [ "$(jf data.receipt_sha256 <<< "$S")" = "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).receipt_sha256)' "$R/.loki/runs/e10-20261209T090000Z-chg-ok11/receipt.json")" ] && ok "D11 a VERIFIED receipt links the deploy and its digest is the one the verifier computed" || bad "D11 ok: $(jf data <<< "$S")"
 # a record with no signature while this machine has a key: the event is not signed either
 R="$(mkrepo d2h)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/deploys"
 printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":"unchecked","rollback_attempted":false}\n' "$H" > "$R/.loki/deploys/hand.json"
@@ -229,7 +238,7 @@ cp.close();
 console.log(JSON.stringify(out));
 TS
 NR="$T/repo-norun"; mkdir -p "$NR/.loki/delivery"; sed 's/"change_id":"chg-d2"/"change_id":"chg-norun"/' "$T/repo-d2/.loki/delivery/events.jsonl" > "$NR/.loki/delivery/events.jsonl"
-cpres="$(cd "$T" && LOKI_CONTROL_ALLOW_TEMP_SOURCES=1 bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2" "$NR" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2u/.loki/delivery/events.jsonl" 2>/dev/null)"
+cpres="$(cd "$T" && LOKI_CONTROL_ALLOW_TEMP_SOURCES=1 bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2" "$NR" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2h/.loki/delivery/events.jsonl" 2>/dev/null)"
 [ "$cpres" = '[["no-runs",1,"recorded",false],["shipped",2,0,"deployed",true],[200,"deployed",false,false,"performed:loki",1],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 backfill ships a stream from a repo with no .loki/runs (listed, nothing to bind it); it ships the sealing run and the stream, and the Control Plane counts the signed deploy (deployed); the same event posted again is uncounted; the unsigned one is uncounted" || bad "D2 control plane: $cpres"
 
 # D10 (M3a): LOKI_CHANGE_ID names a Change only when a run of that Change sealed the deployed commit

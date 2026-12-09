@@ -154,7 +154,7 @@ export async function linkDeploy(repoDir: string, commit: string, env: NodeJS.Pr
   const set = env.LOKI_CHANGE_ID?.trim();
   if (set) {
     const hit = CHANGE_ID_RE.test(set) ? sealing.find((r) => r.changeId === set) : undefined;
-    if (hit) return { changeId: set, run: hit, note };
+    if (hit) return verified(set, hit, note);
     note = CHANGE_ID_RE.test(set) ? `LOKI_CHANGE_ID=${set} was ignored: no run of that Change sealed commit ${commit.slice(0, 12)}; ` : "LOKI_CHANGE_ID is not a change id (1 to 128 of A-Z a-z 0-9 . _ : -), so it was ignored; ";
   }
   const r = a2Resolver();
@@ -163,7 +163,16 @@ export async function linkDeploy(repoDir: string, commit: string, env: NodeJS.Pr
   try { cid = r(repoDir, commit); } catch { cid = null; }
   const run = cid ? sealing.find((x) => x.changeId === cid) : undefined;
   if (!cid || !run) return { why: `${note}no Loki run receipt in .loki/runs sealed commit ${commit.slice(0, 12)} (a deploy of something Loki did not build)` };
-  return { changeId: cid, run, note };
+  return verified(cid, run, note);
+}
+/** S2: a link is trusted only when the run's receipt verifies (engine10 verify_cmd verifyReceipt: its digest, its log and its signature against this
+ *  machine's keys). A hand-written receipt.json, a bogus signature or one no key here can check means not linked. The digest the event carries is the
+ *  one the verifier computed, not the file's own field. */
+async function verified(changeId: string, run: SealingRun, note: string): Promise<{ changeId: string; run: SealingRun; note: string } | { why: string }> {
+  let v: { verdict: string; reasons: string[]; receiptSha256?: string };
+  try { v = await (await import("../engine10/verify_cmd.ts")).verifyReceipt(run.receiptPath); } catch (e) { v = { verdict: "UNCHECKED", reasons: [(e as Error).message] }; }
+  if (v.verdict !== "VERIFIED" || !v.receiptSha256) return { why: `${note}the receipt of run ${run.runId}, which sealed this commit, does not verify (${v.verdict}${v.reasons[0] ? `: ${v.reasons[0].slice(0, 160)}` : ""})` };
+  return { changeId, run: { ...run, receiptSha256: v.receiptSha256 }, note };
 }
 
 /** Append one envelope to the delivery stream under an exclusive-create lock (5 s wait, a lock older than 30 s is taken over). Throws on failure. */
