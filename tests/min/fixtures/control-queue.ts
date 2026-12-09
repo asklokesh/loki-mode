@@ -430,6 +430,7 @@ await leg("C14 review S1: an issue of another repository is refused by add (exit
   eq(await c.run(["add", "acme/web#5"]), 2, "exit 2");
   ok(c.errs.join("").includes("acme/web#5 belongs to acme/web, not this checkout's repository (acme/api)"), c.errs.join(""));
   eq(await c.run(["add", "acme/api#6"]), 0, "this checkout's repository is taken");
+  mkdirSync(join(d, ".loki"), { recursive: true });
   writeFileSync(join(d, ".loki/issue-queue.json"), JSON.stringify({ version: 1, items: [{ ref: "acme/web#9", added_at: "2026-12-09T00:00:00.000Z" }] }));
   await c.run(["list"]);
   eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["acme/web#9"], "left in the file");
