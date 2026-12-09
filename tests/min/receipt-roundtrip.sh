@@ -53,6 +53,8 @@
 #       contrib/index.ts wraps the call too, so the hook still returns with one line.)
 #   C1h verifyAttestation: compare only the old field list (drop unsignedChangeEvents and the unknown-key test); C1-9 extra key reads VERIFIED.
 #   C1j buildAttestation: drop the mappedIds test (rows from any framework); the C1-5 'source not read' build leg shows 2 rows.
+#   S1a readRef: drop the regular-file test; C1-10 AI-BOM and log directories read UNCHECKED (EISDIR), not the named TAMPERED.
+#   S1b verifyStatementSig: drop the null/array/scalar guard; C1-10 null payload is a stack trace again.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -497,6 +499,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 const root = process.env.RT_ROOT!, [inp, outp, keyf, edit] = process.argv.slice(2) as [string, string, string, string];
 const d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
 const st = JSON.parse(Buffer.from(JSON.parse(readFileSync(inp, "utf8")).payload, "base64").toString("utf8"));
+if (edit === "nullpayload") { const k0 = createPrivateKey(readFileSync(keyf)); writeFileSync(outp, JSON.stringify(d.signStatement(null as never, k0, sg.kidOf(createPublicKey(k0)))) + "\n"); process.exit(0); }
 if (edit === "compliant") { const c = st.predicate.controls; c.frameworks[1].status = "mapped"; c.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", controlText: "SOC 2 CC8.1 compliant", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }); c.statement = "This change is SOC 2 and ISO 27001 compliant."; }
 if (edit === "compliantflag") st.predicate.compliant = true;
 if (edit === "zerodigest") st.predicate.controls.mapping.digest.sha256 = "0".repeat(64);
@@ -642,5 +645,15 @@ r="$(m1 generator)"; case "$r" in "1 TAMPERED|"*"generator"*) ok "C1-9 a re-sign
 r="$(m1 dropreview)"; case "$r" in "1 TAMPERED|"*"its review does not match"*) ok "C1-9 a re-signed bundle that drops the review the receipt records: TAMPERED" ;; *) bad "C1-9 dropped review gave: $r" ;; esac
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD late)/attestation.dsse.json")"
 case "$r" in "0 VERIFIED|") true ;; *) false ;; esac && ok "C1-9 an honest bundle listing an unsigned change event still verifies" || bad "C1-9 late bundle gave: $r"
+
+# C1-10 (review S1): an unreadable input is a verdict with the file named, never a stack trace; a signed null payload too.
+s1() { local out rc; out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$@" 2>&1)"; rc=$?; printf '%s %s|%s|%s\n' "$rc" "$(sed -n 's/^verdict: //p' <<< "$out" | head -1)" "$(sed -n 's/^  //p' <<< "$out" | head -1)" "$(grep -c '    at ' <<< "$out")"; }
+c1copy s1a; rm -f "$(RD s1a)/ai-bom.cdx.json"; mkdir "$(RD s1a)/ai-bom.cdx.json"
+r="$(s1 "$(RD s1a)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|attestation: ai-bom.cdx.json is not a regular file|0") ok "C1-10 the AI-BOM replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 AI-BOM directory gave: $r" ;; esac
+c1copy s1b; rm -f "$(RD s1b)/events.jsonl"; mkdir "$(RD s1b)/events.jsonl"
+r="$(s1 "$(RD s1b)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|attestation: events.jsonl is not a regular file|0") ok "C1-10 the event log replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 log directory gave: $r" ;; esac
+c1copy s1c; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s1c)/attestation.dsse.json" "$C1/k.pem" nullpayload)
+r="$(s1 "$(RD s1c)/attestation.dsse.json")"; j="$(cd "$C1" && bash "$ROOT/bin/loki" verify --json --pubkey "$C1/k.jwk" "$(RD s1c)/attestation.dsse.json" 2>/dev/null | grep -c '"verdict":"TAMPERED"')"
+case "$r" in "1 TAMPERED|"*"payload is not an in-toto Statement v1|0") [ "$j" = 1 ] && ok "C1-10 a signed null payload: TAMPERED rc 1 with a verdict line and the --json object" || bad "C1-10 null payload --json: $j" ;; *) bad "C1-10 null payload gave: $r" ;; esac
 
 finish

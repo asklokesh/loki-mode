@@ -1,7 +1,7 @@
 // INTEL-1: export the Seal receipt as an in-toto Statement v1 inside a DSSE envelope, signed with the SAME
 // Ed25519 receipt key (the key type DSSE expresses natively: PureEdDSA over the PAE bytes). Reads seal.ts only.
 import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
 import controlMapping from "../../data/control-mapping.json" with { type: "json" };
@@ -67,7 +67,7 @@ export function verifyStatementSig(env: DsseEnvelope, pubFor: (kid: string) => K
   if (!kid) return unknown && known === 0 ? { ok: false, unchecked: true, reason: `no key for keyid ${unknown} on this machine (use --pubkey FILE)` } : { ok: false, reason: "DSSE signature does not verify" };
   let st: Record<string, unknown>;
   try { st = JSON.parse(body.toString("utf8")); } catch { return { ok: false, reason: "payload is not JSON" }; }
-  if (st["_type"] !== STATEMENT_TYPE) return { ok: false, reason: "payload is not an in-toto Statement v1" };
+  if (!st || typeof st !== "object" || Array.isArray(st) || st["_type"] !== STATEMENT_TYPE) return { ok: false, reason: "payload is not an in-toto Statement v1" }; // S1: a signed null, array or scalar payload no longer throws
   return { ok: true, statement: st, kid };
 }
 /** The run outcome of a parsed receipt or DSSE envelope; "UNREADABLE" when it cannot be read. */
@@ -171,6 +171,16 @@ export type AttestBuild = { ok: true; statement: Rec; kid: string } | { ok: fals
  *  so decisions recorded after the seal and before run.completed count too. Pure read of the run dir; never writes. */
 export interface BuildOpts { mapping?: ControlMapping; linesSeen?: number }
 export function buildAttestation(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts = {}): AttestBuild {
+  try { return buildAttestationInner(runDir, mode, version, opts); } catch (e) { return { ok: false, error: e instanceof Error ? e.message.split("\n")[0]! : "error" }; }
+}
+/** A file the bundle references: its bytes, or why not (missing, not a regular file, unreadable), naming it. */
+function readRef(path: string, label: string): { bytes: Buffer } | { missing: string } | { unreadable: string } {
+  let st;
+  try { st = statSync(path); } catch { return { missing: `${label}, which it references, is missing` }; }
+  if (!st.isFile()) return { missing: `${label} is not a regular file` };
+  try { return { bytes: readFileSync(path) }; } catch (e) { return { unreadable: `${label} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})` }; }
+}
+function buildAttestationInner(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts): AttestBuild {
   const mapping = opts.mapping ?? MAPPING;
   const bad = (error: string): AttestBuild => ({ ok: false, error });
   let rbytes: Buffer, raw: string;
@@ -209,7 +219,9 @@ export function buildAttestation(runDir: string, mode: "seal" | "export", versio
     else approvals.push({ ...line, approver: idOf(d["approver"]), via: idOf(d["via"]) });
   }
   const bomPath = join(runDir, ATTEST_AI_BOM);
-  const aiBom = existsSync(bomPath) ? { name: ATTEST_AI_BOM, digest: { sha256: sha256Hex(readFileSync(bomPath)) }, mediaType: "application/vnd.cyclonedx+json" } : null;
+  const bomRef = existsSync(bomPath) ? readRef(bomPath, ATTEST_AI_BOM) : null;
+  if (bomRef && !("bytes" in bomRef)) return bad("missing" in bomRef ? bomRef.missing : bomRef.unreadable);
+  const aiBom = bomRef ? { name: ATTEST_AI_BOM, digest: { sha256: sha256Hex(bomRef.bytes) }, mediaType: "application/vnd.cyclonedx+json" } : null;
   const checks = (Array.isArray(r["checks"]) ? (r["checks"] as unknown[]) : []).map((c) => (isRec(c) ? { name: nameOf(c["name"]), result: idOf(c["result"]), provenance: idOf(c["provenance"]) } : { name: null, result: null, provenance: null }));
   const rv = isRec(r["review"]) ? r["review"] : null, ran = typeof rv?.["ran"] === "string" ? (rv["ran"] as string) : null;
   const review = rv && ran && ran !== "none" && rv["level"] !== "not_run" ? { ran: nameOf(ran), level: idOf(rv["level"]), findings: Array.isArray(rv["findings"]) ? rv["findings"].length : 0 } : null;
@@ -278,10 +290,16 @@ const STATEMENT_KEYS = ["_type", "subject", "predicateType", "predicate"];
 /** Verifies an attestation and every file it names beside it. Fails closed: an unreadable, missing or altered file, a different signer, or a claim
  *  the files do not back is TAMPERED with the reason; an unknown signing key or a receipt that cannot be checked is UNCHECKED. */
 export async function verifyAttestation(path: string, d: AttestVerifyDeps): Promise<AttestVerdict> {
+  try { return await verifyAttestationInner(path, d); } catch (e) { return { verdict: "UNCHECKED", reasons: [`attestation: could not be checked: ${e instanceof Error ? e.message.split("\n")[0] : "error"}`] }; } // S1: never a stack trace
+}
+async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promise<AttestVerdict> {
   const T = (m: string): AttestVerdict => ({ verdict: "TAMPERED", reasons: [`attestation: ${m}`] });
-  if (!existsSync(path)) return { verdict: "UNCHECKED", reasons: [`attestation: not found: ${path}`] };
+  const U = (m: string): AttestVerdict => ({ verdict: "UNCHECKED", reasons: [`attestation: ${m}`] });
+  const self = readRef(path, path);
+  if ("missing" in self) return U(existsSync(path) ? `${path} is not a regular file` : `not found: ${path}`);
+  if ("unreadable" in self) return U(self.unreadable);
   let env: unknown;
-  try { env = JSON.parse(readFileSync(path, "utf8")); } catch { return T("the file is not valid JSON"); }
+  try { env = JSON.parse(self.bytes.toString("utf8")); } catch { return T("the file is not valid JSON"); }
   if (!isEnvelope(env)) return T("the file is not a DSSE envelope");
   const sc = verifyStatementSig(env, d.pubFor);
   if (!sc.ok) return sc.unchecked ? { verdict: "UNCHECKED", reasons: [`attestation: ${sc.reason}`] } : T(sc.reason);
@@ -302,23 +320,27 @@ export async function verifyAttestation(path: string, d: AttestVerifyDeps): Prom
   if (pr["name"] !== "receipt.json" || pe["name"] !== "events.jsonl" || (pb !== null && (!isRec(pb) || pb["name"] !== ATTEST_AI_BOM))) return T("it names a file other than receipt.json, events.jsonl and ai-bom.cdx.json");
   const dir = dirname(path), rp = join(dir, "receipt.json"), ep = join(dir, "events.jsonl"), bp = join(dir, ATTEST_AI_BOM);
   const want = (x: Rec): unknown => (isRec(x["digest"]) ? x["digest"]["sha256"] : undefined);
-  if (!existsSync(rp)) return T("receipt.json, which it references, is missing");
-  const rsha = sha256Hex(readFileSync(rp));
+  const fail = (x: { missing: string } | { unreadable: string }): AttestVerdict => ("missing" in x ? T(x.missing) : U(x.unreadable));
+  const rref = readRef(rp, "receipt.json");
+  if (!("bytes" in rref)) return fail(rref);
+  const rsha = sha256Hex(rref.bytes);
   if (want(pr) !== rsha) return T(`receipt.json changed after the attestation: attested sha256 ${String(want(pr))}, on disk ${rsha}`);
-  if (!existsSync(ep)) return T("events.jsonl, which it references, is missing");
+  const eref = readRef(ep, "events.jsonl");
+  if (!("bytes" in eref)) return fail(eref);
   if (isRec(pb)) {
-    if (!existsSync(bp)) return T(`${ATTEST_AI_BOM}, which it references, is missing`);
-    const bsha = sha256Hex(readFileSync(bp));
+    const bref = readRef(bp, ATTEST_AI_BOM);
+    if (!("bytes" in bref)) return fail(bref);
+    const bsha = sha256Hex(bref.bytes);
     if (want(pb) !== bsha) return T(`${ATTEST_AI_BOM} changed after the attestation: attested sha256 ${String(want(pb))}, on disk ${bsha}`);
   }
   const rv = await d.verifyReceipt(rp); // signature, events_sha256 binding, the signed log.sealed chain, run id: the receipt verifier, not a second copy of it
   if (rv.verdict !== "VERIFIED") return { verdict: rv.verdict === "TAMPERED" ? "TAMPERED" : "UNCHECKED", reasons: [`attestation: the receipt beside it is ${rv.verdict}${rv.reasons.length ? `: ${rv.reasons.join("; ")}` : ""}`] };
   let r: Rec;
-  try { r = JSON.parse(readFileSync(rp, "utf8")) as Rec; } catch { return T("receipt.json is not valid JSON"); }
+  try { r = JSON.parse(rref.bytes.toString("utf8")) as Rec; } catch { return T("receipt.json is not valid JSON"); }
   const rkid = jwtKid((r["verification"] as Rec | undefined)?.["jwt"]);
   if (rkid !== sc.kid) return T(`it is signed by key ${sc.kid}, the receipt by key ${String(rkid)}`);
   const ann = isRec(pe["annotations"]) ? pe["annotations"] : {}, n = ann["lines"], boundBy = ann["boundBy"];
-  const lines = readFileSync(ep, "utf8").split("\n").filter((l) => l.trim() !== "");
+  const lines = eref.bytes.toString("utf8").split("\n").filter((l) => l.trim() !== "");
   if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > lines.length) return T("events.jsonl is shorter than the signed prefix it attests");
   const dg = prefixDigest(lines, n);
   if (dg !== want(pe)) return T(`events.jsonl does not hold the attested prefix: attested sha256 ${String(want(pe))}, on disk ${dg}`);
