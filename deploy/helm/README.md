@@ -131,7 +131,7 @@ See `values.yaml` for the full list of configurable parameters.
 
 | Section | Description |
 |---------|-------------|
-| `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic; HA applies here. |
+| `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic. Runs one replica: the store is single-writer SQLite, and high availability is not built. |
 | `worker` | RARV worker. A run-to-completion batch Job (one build per release): `backoffLimit`, `activeDeadlineSeconds`, `spec`, resources. Not a Deployment, no replicas, no autoscaling. |
 | `persistence` | PVC settings for the worker `/workspace` durable volume (checkpoints + worker audit) and the control-plane audit volume |
 | `ingress` | Ingress with TLS and cert-manager support |
@@ -250,7 +250,7 @@ worker autoscaling. To run more builds, run more Jobs via separate releases (see
 "Triggering a build" below). The worker `resources` requests/limits are still
 worth raising for production-sized builds.
 
-## High Availability
+## values-ha.yaml (not high availability)
 
 ```bash
 helm install autonomi ./deploy/helm/autonomi \
@@ -261,11 +261,23 @@ helm install autonomi ./deploy/helm/autonomi \
   --set secrets.existingSecret=autonomi-api-keys
 ```
 
-High availability applies to the control plane only. The control plane is a
-Deployment that serves the dashboard/API, so HA values add:
-- pod anti-affinity for the control plane and a PodDisruptionBudget. It still
-  runs 1 replica: the store and the audit chain are single-writer, and high
-  availability is not built.
+Despite its name, `values-ha.yaml` scales nothing. High availability is not
+built: the Control Plane store is one SQLite file with one writer. What the file
+does today:
+- keeps `controlplane.replicas: 1`;
+- adds a required pod anti-affinity for the control plane, which has no effect
+  with one replica;
+- enlarges the `/workspace` and audit volumes, turns on the NetworkPolicy
+  and keeps RBAC on (already the default);
+- adds a PodDisruptionBudget with `minAvailable: 1`. With one replica that
+  blocks every voluntary eviction of the Control Plane pod, so a node drain
+  waits until you delete the PDB or the pod yourself.
+
+Raising `controlplane.replicas` above 1 is refused at render time when
+`persistence.controlDb.enabled=true` (two pods would write one SQLite file), and
+by the audit-volume check while the audit volume is the default ReadWriteOnce.
+Without persistence each replica would hold its own empty store, so requests
+would see different data depending on the pod that answered.
 
 The worker build is not made "highly available" by replicas: it is a single
 run-to-completion Job whose durability comes from the crash-resume + exit-code
@@ -279,9 +291,11 @@ per release; ReadWriteMany shared checkpoints are not used by the Job model.
 helm test autonomi --namespace autonomi
 ```
 
-This runs two test pods:
-1. `test-connection` - verifies the `/health` endpoint responds
-2. `test-health` - verifies `/api/status` returns valid JSON
+This runs one test pod, `<release>-autonomi-test-controlplane-health`
+(`templates/tests/test-controlplane-health.yaml`): it requests the readiness
+path (`/ready`) on the control-plane Service and retries for a minute. The
+files under `deploy/helm/autonomi/tests/` are outside `templates/`, so Helm
+does not render or run them.
 
 ## Architecture
 
@@ -289,7 +303,7 @@ This runs two test pods:
 +------------------+       +-------------------------+
 |    Ingress       |------>|  Control Plane          |
 |  (optional TLS)  |       |  Deployment (serves      |
-+------------------+       |  traffic, HA-capable)   |
++------------------+       |  traffic, 1 replica)    |
                            |  Control Plane   : 47821  |
                            +-------------------------+
                                     |
