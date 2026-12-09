@@ -59,9 +59,27 @@ const BY_KIND = new Map<string, { kinds: readonly string[]; plain: string }>(HOL
 /** holds: "yes" the line holds the label, "no" for your information (the run was labelled VERIFIED or ALREADY_SATISFIED, or the line is a
  *  disclosure), "unknown" a line no rule knows on a run below VERIFIED (shown with no tag). */
 export interface PlainHold { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
+/** The two lines seal.ts writes when a session claims a spec conflict (seal.ts CLAIM_REFUTED and CLAIM_NOT_MEASURED, each followed by ": "). Literal
+ *  copies, so the dashboard server never loads seal.ts; tests/min/fixtures/control-ui.ts checks they still equal the seal.ts constants. */
+export const CLAIM_REFUTED_LINE = "conflict claimed by the session; these failing checks label the run FAILED, as they would with no claim";
+export const CLAIM_NOT_MEASURED_LINE = "conflict claimed by the session and not measured by Loki, so it labels nothing";
+export const CLAIM_CHECKS_FAILED = "checks failed under a claimed conflict", CLAIM_NOT_MEASURED_KIND = "conflict claimed, not measured";
+const SHOWN_CHECKS = 3;
+/** "a, b, c and N more": at most `max` names of a comma list, then how many were left out. */
+export const namesAndMore = (names: readonly string[], max: number): string => names.length <= max ? names.join(", ") : `${names.slice(0, max).join(", ")} and ${names.length - max} more`;
+/** The two conflict-claim lines: the refuted one names the failing checks that label the run FAILED (it holds), the unmeasured one changes nothing. */
+function claimLine(line: string, given: boolean): PlainHold | null {
+  if (line.startsWith(`${CLAIM_REFUTED_LINE}: `)) {
+    const checks = line.slice(CLAIM_REFUTED_LINE.length + 2).split(", ").map((c) => c.trim()).filter(Boolean);
+    return { kind: CLAIM_CHECKS_FAILED, plain: `These checks failed: ${namesAndMore(checks, SHOWN_CHECKS)}.`, holds: given ? "no" : "yes", raw: line };
+  }
+  if (line.startsWith(`${CLAIM_NOT_MEASURED_LINE}: `) || line === CLAIM_NOT_MEASURED_LINE) return { kind: CLAIM_NOT_MEASURED_KIND, plain: "The session said these failures were already there. Loki did not measure that claim, so it changed nothing.", holds: "no", raw: line };
+  return null;
+}
 /** One raw receipt line to its plain sentence, per line (never merged). A line no rule knows keeps its own first sentence, never a generic label. */
 export function plainHold(raw: string, r: { verdict: string | null; heldByKinds: readonly string[] }): PlainHold {
   const line = String(raw ?? "");
+  const claim = claimLine(line, r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED"); if (claim) return claim;
   const exact = BY_KIND.get(line.trim()), item = openItems({ not_proven: [line] })[0];
   const kind = exact ? exact.kinds[0]! : item ? (item.kind.startsWith("other: ") ? "other" : item.kind) : "disclosure";
   const row = exact ?? BY_KIND.get(kind);

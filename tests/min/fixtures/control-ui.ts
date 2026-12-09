@@ -350,6 +350,18 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const v = (await detail("e10-q746verified")).not_proven_plain as { holds: string }[];
       eq(v.map((x) => x.holds), ["no", "no", "no", "no"], "verified");
     });
+    await leg("plain not-proven lines: a refuted conflict claim names at most 3 failing checks and holds; an unmeasured claim changes nothing; the literal lines equal seal.ts", async () => {
+      // Planted defects (each fails this leg, run 2026-12-08): claimLine returns null (both lines fall back to kind "other", holds "unknown"); SHOWN_CHECKS 5 (the "and 2 more" tail is gone).
+      const hl = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts")), seal = await import(join(ROOT, "loki-ts/src/engine10/stages/seal.ts"));
+      eq([hl.CLAIM_REFUTED_LINE, hl.CLAIM_NOT_MEASURED_LINE], [seal.CLAIM_REFUTED, seal.CLAIM_NOT_MEASURED], "literal copies match seal.ts");
+      const failed = { verdict: "FAILED", heldByKinds: [] as string[] };
+      const one = hl.plainHold(`${seal.CLAIM_REFUTED}: vitest:frontend/src/components/layout/__tests__/Header.test.tsx`, failed);
+      eq([one.kind, one.plain, one.holds], ["checks failed under a claimed conflict", "These checks failed: vitest:frontend/src/components/layout/__tests__/Header.test.tsx.", "yes"], "one refuted check");
+      const five = hl.plainHold(`${seal.CLAIM_REFUTED}: a, b, c, d, e`, failed);
+      eq([five.plain, five.holds, five.raw], ["These checks failed: a, b, c and 2 more.", "yes", `${seal.CLAIM_REFUTED}: a, b, c, d, e`], "five refuted checks, raw kept");
+      const nm = hl.plainHold(`${seal.CLAIM_NOT_MEASURED}: the Header failures predate this branch`, failed);
+      eq([nm.kind, nm.plain, nm.holds], ["conflict claimed, not measured", "The session said these failures were already there. Loki did not measure that claim, so it changed nothing.", "no"], "unmeasured claim");
+    });
     await leg("question card markup (#746 C5): the summary shows, the raw text is only inside Details, Let Loki decide shows only when decidable", async () => {
       const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
       const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
