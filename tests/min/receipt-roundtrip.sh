@@ -670,7 +670,7 @@ r="$(c1v --pubkey "$C1/k.jwk" "$(RD late)/attestation.dsse.json")"
 case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|") true ;; *) false ;; esac && ok "C1-9 an honest bundle listing an unsigned change event still verifies" || bad "C1-9 late bundle gave: $r"
 
 # C1-10 (review S1): an unreadable input is a verdict with the file named, never a stack trace; a signed null payload too.
-s1() { local out rc; out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$@" 2>&1)"; rc=$?; printf '%s %s|%s|%s\n' "$rc" "$(sed -n 's/^verdict: //p' <<< "$out" | head -1)" "$(sed -n 's/^  //p' <<< "$out" | head -1)" "$(grep -c '    at ' <<< "$out")"; }
+s1() { local out rc; out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$@" 2>&1)"; rc=$?; printf '%s %s|%s|%s\n' "$rc" "$(sed -n 's/^verdict: //p' <<< "$out" | sed -n 1p)" "$(sed -n 's/^  //p' <<< "$out" | sed -n 1p)" "$(grep -c '    at ' <<< "$out")"; }
 c1copy s1a; rm -f "$(RD s1a)/ai-bom.cdx.json"; mkdir "$(RD s1a)/ai-bom.cdx.json"
 r="$(s1 "$(RD s1a)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|evidence bundle: ai-bom.cdx.json is not a regular file|0") ok "C1-10 the AI-BOM replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 AI-BOM directory gave: $r" ;; esac
 c1copy s1b; rm -f "$(RD s1b)/events.jsonl"; mkdir "$(RD s1b)/events.jsonl"
