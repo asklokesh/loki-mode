@@ -35,6 +35,7 @@
 #      alone left a 32-hex id intact; the plant stands in for a rule that would not); the spooled ServiceNow assertion must fail.
 #   8. util/outbox.ts drain(): sort pending entries by key only; the spooled Jira order assertion fails in most runs (4 of 6).
 #   F1. util/outbox.ts claim(): drop the `held` check; the F1 leg must fail (the started note posts twice).
+#   F2. integrations/writeback.ts ticketDeliverer: drop the instance comparison; the F2 leg must fail (OPS-90 posted to the other URL).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -153,11 +154,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 // crash replay in a new process
 { fs.rmSync(T + "/spool", { recursive: true, force: true });
   const dir = T + "/spool", key = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "crash");
-  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", key, payload: { ref: "INC0010001", text: "replayed note", status: "", internal: "1" } });
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: new URL(B).host, key, payload: { ref: "INC0010001", text: "replayed note", status: "", internal: "1" } });
   const dead = Bun.spawnSync(["bun", "-e", "console.log(process.pid)"]).stdout.toString().trim();
   fs.writeFileSync(path.join(dir, `${key}.lock`), dead); // the crashed drainer's lock
   const key2 = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "live");
-  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", key: key2, payload: { ref: "INC0010001", text: "locked note", status: "", internal: "1" } });
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: new URL(B).host, key: key2, payload: { ref: "INC0010001", text: "locked note", status: "", internal: "1" } });
   fs.writeFileSync(path.join(dir, `${key2}.lock`), String(process.pid)); // held by a live process (this one)
   reqs = [];
   const child = (n: string) => Bun.spawn(["bun", "-e", `const ob = await import(${JSON.stringify(R + "/util/outbox.ts")}), wb = await import(${JSON.stringify(R + "/integrations/writeback.ts")}); console.log(JSON.stringify(await ob.drain(${JSON.stringify(dir)}, wb.ticketDeliverer(process.env))))`],
@@ -191,6 +192,13 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const notes = reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]);
   say(notes.filter((n) => n.startsWith("Loki started")).length === 1 && notes.filter((n) => n.startsWith("Loki run failed")).length === 1, `F1: overlapping writeBacks in one process post each note once (${JSON.stringify(notes)})`); }
 
+// F2: an entry spooled for one instance is never delivered to another instance's URL with that instance's credentials
+{ const dir = T + "/spool-f2"; mode = {};
+  await run({ ...JIRA, LOKI_JIRA_URL: "http://127.0.0.2:1", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir }, { phase: "done", origin: { kind: "jira", ref: "OPS-90" } });
+  for (const e of ob.listSpool(dir)) fs.writeFileSync(path.join(dir, e.key + ".json"), JSON.stringify({ ...e, next_at: 0 })); // due now
+  const r = await run({ ...JIRA, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir }, { phase: "done", origin: { kind: "jira", ref: "OPS-91" } });
+  say(r.reqs.length > 0 && !r.reqs.some((q) => q.path.includes("OPS-90")) && ob.listSpool(dir).filter((e) => e.payload.ref === "OPS-90").every((e) => e.state === "pending"), `F2: an entry for another instance is not delivered here (${JSON.stringify(r.reqs.map((q) => q.path))})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -211,7 +219,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 22 ] || bad "expected 22 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 23 ] || bad "expected 23 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

@@ -33,6 +33,8 @@ export interface TicketingAdapter {
   enabled(): boolean;
   /** Whether this key belongs to this system (format only; no network). */
   owns(key: string): boolean;
+  /** Which instance the settings point at, never a secret: the host of the base URL. A spooled entry is delivered only to the instance it was made for. */
+  instance(): string | null;
   read?(ref: TicketRef): Promise<AdapterResult<Ticket>>;
   /** internal: a ServiceNow work note rather than a customer-visible comment; other systems ignore it. */
   comment(ref: TicketRef, text: string, opts?: { internal?: boolean }): Promise<AdapterResult>;
@@ -68,6 +70,11 @@ export interface PipelineAdapter {
   enabled(): boolean;
   trigger?(a: { ref: string; inputs?: Record<string, string> }): Promise<AdapterResult<{ runId: string }>>;
   status?(runId: string): Promise<AdapterResult<{ state: "queued" | "running" | "success" | "failure" | "cancelled"; url: string | null }>>;
+}
+
+/** The host of a URL (the instance fingerprint), or null when it does not parse. */
+export function hostOf(url: string | undefined): string | null {
+  try { return url ? new URL(url).host.toLowerCase() || null : null; } catch { return null; }
 }
 
 /** HTTP status to a result: 2xx ok, 408/429/5xx retryable, anything else final. */

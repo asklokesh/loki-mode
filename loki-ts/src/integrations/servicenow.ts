@@ -20,7 +20,7 @@
 //   LOKI_SERVICENOW_CHANGE=1                    on a finished run with a pull request, create one change_request (type LOKI_SERVICENOW_CHANGE_TYPE, default normal)
 // Off unless LOKI_SERVICENOW_URL and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow number. Never throws.
 import { createHash } from "node:crypto";
-import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, httpFailure, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, hostOf, httpFailure, thrownFailure } from "./adapter.ts";
 import type { OutboxKind } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
@@ -95,6 +95,7 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
   return {
     system: "servicenow",
     enabled,
+    instance: () => hostOf(base()),
     owns: (k) => NUMBER_RE.test(k),
     async read(ref): Promise<AdapterResult<Ticket>> {
       const r = await lookup(ref, "ServiceNow read");
@@ -127,17 +128,17 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
   };
 }
 
-type Step = { kind: OutboxKind; target: "servicenow"; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
+type Step = { kind: OutboxKind; target: "servicenow"; instance: string | null; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
 /** The ServiceNow calls for one writeBack phase: the note (plus the phase's state, in the same PATCH), and on a finished run with a pull request, when
  *  LOKI_SERVICENOW_CHANGE=1, one change_request keyed on the pull request so every replay and every later run finds the same record. */
 export function serviceNowWriteback(key: string, i: { phase?: string; verdict: string; prUrl: string | null }, text: string, env: Env = process.env): Step[] {
   const a = serviceNowAdapter(env), ref: TicketRef = { system: "servicenow", key };
   const P = (i.phase ?? "done").toUpperCase(), state = P === "STARTED" || P === "BLOCKED" || P === "DONE" ? (env[`LOKI_SERVICENOW_${P}_STATE`] ?? "").trim() : "";
   const internal = env.LOKI_SERVICENOW_NOTE_FIELD !== "comments";
-  const steps: Step[] = [{ kind: "ticket.note_status", target: "servicenow", payload: { ref: key, text, status: state, internal: internal ? "1" : "0" }, now: () => a.noteAndState(ref, text, state || null, internal) }];
+  const steps: Step[] = [{ kind: "ticket.note_status", target: "servicenow", instance: a.instance(), payload: { ref: key, text, status: state, internal: internal ? "1" : "0" }, now: () => a.noteAndState(ref, text, state || null, internal) }];
   if (env.LOKI_SERVICENOW_CHANGE === "1" && P === "DONE" && i.prUrl) {
     const correlationId = `loki-${createHash("sha256").update(i.prUrl).digest("hex").slice(0, 32)}`, title = `Loki Mode change (${i.verdict}): ${i.prUrl}`;
-    steps.push({ kind: "ticket.change", target: "servicenow", payload: { ref: key, correlation_id: correlationId, title, text }, now: () => a.createChangeRecord!({ correlationId, title, description: text, request: ref }) });
+    steps.push({ kind: "ticket.change", target: "servicenow", instance: a.instance(), payload: { ref: key, correlation_id: correlationId, title, text }, now: () => a.createChangeRecord!({ correlationId, title, description: text, request: ref }) });
   }
   return steps;
 }

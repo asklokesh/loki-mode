@@ -62,6 +62,8 @@ export interface SpoolEntry {
   kind: OutboxKind;
   /** The adapter that delivers it ("jira", "linear", "servicenow", "github"). */
   target: string;
+  /** The instance it was made for (adapter instance(): the base URL host). Delivered only while the settings point at the same instance. */
+  instance?: string;
   key: string;
   /** Intent only, redacted. Never a credential. */
   payload: Record<string, string>;
@@ -75,6 +77,8 @@ export interface SpoolEntry {
   result?: Record<string, string>;
 }
 export type Deliver = (e: SpoolEntry) => Promise<AdapterResult<Record<string, string> | undefined>>;
+/** The deliverer for an entry, or null when its adapter is not configured here or points at another instance: the entry waits. */
+export type DeliverFor = (e: SpoolEntry) => Deliver | null;
 export const MAX_ATTEMPTS = 8;
 const KEY_OK = /^[0-9a-f]{32}$/;
 let seqNext = 0;
@@ -100,13 +104,13 @@ const FREE_TEXT = new Set(["text", "title"]);
 const clean = (p: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, FREE_TEXT.has(k) ? redactSecrets(String(v)) : String(v)]));
 
 /** Record a delivery. Idempotent on key: an existing entry (any state) is kept and returned. Never throws; null when the spool cannot be written. */
-export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string> }, now = Date.now()): SpoolEntry | null {
+export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string>; instance?: string }, now = Date.now()): SpoolEntry | null {
   if (!KEY_OK.test(e.key)) return null;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const f = entryFile(dir, e.key), had = existsSync(f) ? readEntry(f) : null;
     if (had) return had;
-    const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now, seq: seqNext++ };
+    const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, ...(e.instance ? { instance: e.instance } : {}), key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now, seq: seqNext++ };
     atomicWriteJson(f, rec);
     return rec;
   } catch { return null; }
@@ -140,9 +144,9 @@ function claim(dir: string, key: string): boolean {
 const release = (dir: string, key: string): void => { const lock = join(dir, `${key}.lock`); held.delete(lock); try { unlinkSync(lock); } catch { /* gone */ } };
 
 export interface DrainResult { done: number; retry: number; dead: number; busy: number }
-/** Deliver due pending entries. deliverFor returns null for a target that is not configured now: its entries wait.
+/** Deliver due pending entries. deliverFor returns null for an entry whose adapter is not configured now or points at another instance: it waits.
  *  only: restrict to these keys. deadlineMs: start no new delivery after it (a stage has a time limit). Never throws. */
-export async function drain(dir: string, deliverFor: (target: string) => Deliver | null, o: { now?: () => number; only?: string[]; deadlineMs?: number; max?: number } = {}): Promise<DrainResult> {
+export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () => number; only?: string[]; deadlineMs?: number; max?: number } = {}): Promise<DrainResult> {
   const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
   const want = o.only ? new Set(o.only) : null;
   const order = listSpool(dir).filter((e) => e.state === "pending" && (!want || want.has(e.key)))
@@ -153,7 +157,7 @@ export async function drain(dir: string, deliverFor: (target: string) => Deliver
     if (o.max !== undefined && tried >= o.max) break;
     const f = entryFile(dir, key), e0 = readEntry(f);
     if (!e0 || e0.state !== "pending" || e0.next_at > now()) continue;
-    const deliver = deliverFor(e0.target);
+    const deliver = deliverFor(e0);
     if (!deliver) continue;
     if (!claim(dir, key)) { res.busy++; continue; }
     tried++;

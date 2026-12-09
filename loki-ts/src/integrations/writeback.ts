@@ -6,9 +6,9 @@
 // the durable spool (util/outbox.ts): one attempt now, the rest retried with backoff by the next writeBack in any later process. ServiceNow (servicenow.ts)
 // joins only for a ServiceNow number in LOKI_WRITEBACK_ISSUE; a ServiceNow number never reaches Jira or Linear and a Jira key never reaches ServiceNow.
 import { randomUUID } from "node:crypto";
-import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type TicketRef, type TicketingAdapter, hostOf, httpFailure, thrownFailure } from "./adapter.ts";
 import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
-import { type Deliver, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, outboxOn, spoolDir } from "../util/outbox.ts";
+import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, outboxOn, spoolDir } from "../util/outbox.ts";
 
 export type WritebackPhase = "started" | "blocked" | "done" | "failed";
 export interface WritebackInput {
@@ -56,6 +56,7 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
   return {
     system: "jira",
     enabled: () => { const c = cfg(); return !!(c.base && c.token && c.email); },
+    instance: () => hostOf(cfg().base),
     owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
     async read(ref) {
       try {
@@ -87,6 +88,7 @@ export function linearAdapter(env: Env = process.env): TicketingAdapter {
   return {
     system: "linear",
     enabled: () => !!token(),
+    instance: () => hostOf(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql"),
     owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
     async read(ref) {
       try {
@@ -99,11 +101,11 @@ export function linearAdapter(env: Env = process.env): TicketingAdapter {
   };
 }
 
-/** The adapter for a spooled entry's target, or null when it is not configured in this process (its entries wait). */
-export function ticketDeliverer(env: Env = process.env): (target: string) => Deliver | null {
-  return (target) => {
-    const a = target === "jira" ? jiraAdapter(env) : target === "linear" ? linearAdapter(env) : target === "servicenow" ? serviceNowAdapter(env) : null;
-    if (!a || !a.enabled()) return null;
+/** The adapter for a spooled entry, or null when its target is not configured in this process or points at another instance (the entry waits). */
+export function ticketDeliverer(env: Env = process.env): DeliverFor {
+  return (entry) => {
+    const t = entry.target, a = t === "jira" ? jiraAdapter(env) : t === "linear" ? linearAdapter(env) : t === "servicenow" ? serviceNowAdapter(env) : null;
+    if (!a || !a.enabled() || !entry.instance || a.instance() !== entry.instance) return null;
     return async (e: SpoolEntry) => {
       const ref: TicketRef = { system: a.system, key: e.payload["ref"] ?? "" };
       if (!a.owns(ref.key)) return { ok: false, reason: `${a.system}: not a ${a.system} key`, retryable: false };
@@ -121,7 +123,7 @@ export function ticketDeliverer(env: Env = process.env): (target: string) => Del
 
 /** A per-process nonce in each spool key: within a process the same call is one entry; a later run posts its own (as before the spool). */
 const NONCE = randomUUID();
-type Step = { kind: OutboxKind; target: TicketRef["system"]; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
+type Step = { kind: OutboxKind; target: TicketRef["system"]; instance: string | null; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
 /** Run the steps in order. Without the spool: each once, warning on failure (the pre-A3 behaviour). With it: enqueue all, then drain them (and any older due
  *  entries whose adapter is configured), bounded so a stage time limit is never at risk; what is left is retried by a later writeBack. */
 async function perform(steps: Step[], env: Env): Promise<void> {
@@ -132,7 +134,7 @@ async function perform(steps: Step[], env: Env): Promise<void> {
   const dir = spoolDir(env as NodeJS.ProcessEnv), keys: string[] = [];
   for (const s of steps) {
     const key = idempotencyKey(s.kind, `${s.target}:${s.payload["ref"] ?? ""}`, `${NONCE}\0${JSON.stringify(s.payload)}`);
-    if (enqueue(dir, { kind: s.kind, target: s.target, key, payload: s.payload })) keys.push(key);
+    if (s.instance && enqueue(dir, { kind: s.kind, target: s.target, instance: s.instance, key, payload: s.payload })) keys.push(key);
     else { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); } // spool not writable: the one attempt, as before
   }
   const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20 });
@@ -156,9 +158,9 @@ export async function writeBack(i: WritebackInput, env: Env = process.env): Prom
         for (const [a, on, kindSkip, statusVar] of [[jira, jiraOn, "linear", `LOKI_JIRA_${P}_TRANSITION`], [linear, linearOn, "jira", `LOKI_LINEAR_${P}_STATE`]] as const) {
           if (!on || kind === kindSkip || kind === "github") continue;
           const ref: TicketRef = { system: a.system, key };
-          steps.push({ kind: "ticket.comment", target: a.system, payload: { ref: key, text }, now: () => a.comment(ref, text) });
+          steps.push({ kind: "ticket.comment", target: a.system, instance: a.instance(), payload: { ref: key, text }, now: () => a.comment(ref, text) });
           const sid = moves ? env[statusVar] : undefined;
-          if (sid) steps.push({ kind: "ticket.status", target: a.system, payload: { ref: key, status: sid }, now: () => a.setStatus!(ref, sid) });
+          if (sid) steps.push({ kind: "ticket.status", target: a.system, instance: a.instance(), payload: { ref: key, status: sid }, now: () => a.setStatus!(ref, sid) });
         }
       }
     }
