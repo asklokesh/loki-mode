@@ -225,7 +225,7 @@ await leg("D2 the JSON preview: an issue's own acceptance list (source issue), t
   eq(t.acceptance.length, 0, "a one-line task shows no acceptance lines");
   yes(t.cannot.some((c) => c.includes("written by the plan step")), `cannot: ${t.cannot.join("|")}`);
 });
-// bin/loki for real, in a temp repository with gh and curl shimmed to fail and the claude login probe off (LOKI_PREFLIGHT_PROBE=0): without LOKI_CONTRACT_PREVIEW an issue dry run is the route preview, as
+// bin/loki for real, in a temp repository with gh and curl shimmed to fail and the Claude sign-in probe off (LOKI_PREFLIGHT_PROBE=0): without LOKI_CONTRACT_PREVIEW an issue dry run is the route preview, as
 // at v11.211.2; with it the Bun JSON preview runs (and says it could not read the issue). The server route then runs the real dry run end to end.
 const NONET = join(T, "nonet"); mkdirSync(NONET, { recursive: true });
 for (const c of ["gh", "curl"]) { writeFileSync(join(NONET, c), `#!/bin/sh\necho "${c} $*" >> "${T}/nonet.log"\nexit 1\n`, { mode: 0o755 }); }
@@ -244,7 +244,7 @@ await leg("B1 bin/loki: an issue dry run with --json and no LOKI_CONTRACT_PREVIE
 });
 await leg("E1 end to end: POST /v1/contract runs the real bin/loki dry run for a task, then start spawns the previewed argv (stub spawn)", async () => {
   const a = mk({ realDry: true, bin: join(ROOT, "bin/loki") });
-  process.env.BUN_FROM_SOURCE = "1"; process.env.PATH = `${NONET}:${process.env.PATH}`; process.env.LOKI_E10_NO_FETCH = "1"; process.env.LOKI_PREFLIGHT_PROBE = "0"; // the throwaway HOME has no claude login; the probe is not what this leg tests
+  process.env.BUN_FROM_SOURCE = "1"; process.env.PATH = `${NONET}:${process.env.PATH}`; process.env.LOKI_E10_NO_FETCH = "1"; process.env.LOKI_PREFLIGHT_PROBE = "0"; // the throwaway HOME is not signed in to Claude; the probe is not what this leg tests
   const r = await a.req("POST", "/v1/contract", { input: "add a hello function", repo: R });
   const j = await r.json() as { id: string; acceptance: unknown[]; cannot: string[]; raw: { lines: string[] }; reason?: string };
   eq(r.status, 200, `preview status (${j.reason ?? ""})`);
