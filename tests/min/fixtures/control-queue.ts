@@ -497,6 +497,26 @@ await leg("C17 review S4: the default runner starts a worker's run in its own pr
   if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
   ok(gc > 1 && !alive, `the run's own child ${gc} is ${alive ? "still running" : "gone"}`);
 });
+await leg("C18 review S5: a worker whose heartbeats go unanswered stops its run before its lease runs out (10 s lease: within 11 s) and records nothing for it", async () => {
+  const a = mk({ queue: true }), d = checkout("c18"), c = cli(a, d);
+  await c.run(["add", "#1"]);
+  const stop = new AbortController(); let abortedAt = 0; const t0 = Date.now();
+  const f = (async (u: string, i: RequestInit) => {
+    if (new URL(u).pathname.endsWith("/heartbeat")) throw new Error("cut off");
+    return a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+  }) as unknown as typeof fetch;
+  const runner = (_r: string, o: { signal?: AbortSignal }) => new Promise((res) => {
+    o.signal?.addEventListener("abort", () => { abortedAt = Date.now() - t0; res({ rc: 143, output: "" }); setTimeout(() => stop.abort(), 10); });
+    setTimeout(() => { res({ rc: 0, output: "" }); stop.abort(); }, 20_000);
+  });
+  const errs: string[] = [];
+  await queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (x: string) => errs.push(x), runner: runner as never,
+    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: f, cwd: d, stop: stop.signal, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) } });
+  ok(abortedAt > 0 && abortedAt <= 11_000, `run stopped at ${abortedAt} ms`);
+  ok(errs.join("").includes("no heartbeat"), errs.join(""));
+  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "leased", "not completed; it expires back to the queue");
+  a.close();
+});
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
   mkdirSync(join(d, ".loki"), { recursive: true });

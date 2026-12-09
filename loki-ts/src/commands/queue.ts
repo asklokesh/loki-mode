@@ -825,12 +825,21 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let lost = false;
       const onStop = () => runAbort.abort();
       stop.signal.addEventListener("abort", onStop, { once: true });
+      // review S5: a beat every third of the lease. A beat that is not answered is retried at the next one, but once the lease would run out
+      // before the next beat with none answered since the last good one, the run is stopped: a worker cut off from the store never runs on past
+      // its lease while another worker may already hold the item.
+      const beatMs = Math.max(1000, Math.floor((leaseSec * 1000) / 3));
+      let lastOk = Date.now(), cutOff = false;
       const hb = setInterval(async () => {
+        let okBeat = false;
         try {
           const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec });
-          if (h.status === 409 || h.status === 404) { lost = true; runAbort.abort(); }
-        } catch { /* the next beat retries; the lease outlives several missed beats */ }
-      }, Math.max(1000, Math.floor((leaseSec * 1000) / 3)));
+          if (h.status === 409 || h.status === 404) { lost = true; runAbort.abort(); return; }
+          okBeat = h.status === 200;
+        } catch { /* unanswered */ }
+        if (okBeat) { lastOk = Date.now(); return; }
+        if (Date.now() - lastOk + beatMs > leaseSec * 1000) { cutOff = true; lost = true; runAbort.abort(); }
+      }, beatMs);
       const t0 = Date.now();
       let res: RunResult;
       try {
@@ -847,7 +856,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         d.err(`loki queue ${name}: stopped by ${stopReason}; ${item.ref} (${item.id}) stays leased until its lease expires, then returns to the queue\n`);
         break;
       }
-      if (lost) { d.err(`loki queue ${name}: the lease on ${item.ref} (${item.id}) was lost (cancelled, or expired and taken); its run was stopped\n`); held = null; continue; }
+      if (lost) { d.err(cutOff ? `loki queue ${name}: no heartbeat for ${item.ref} (${item.id}) was answered for a whole lease; its run was stopped (the item returns to the queue when its lease expires)\n` : `loki queue ${name}: the lease on ${item.ref} (${item.id}) was lost (cancelled, or expired and taken); its run was stopped\n`); held = null; continue; }
       if (res.rc !== 0 && ACTIVE_RUN_RE.test(res.output)) {
         // review S4: another run is active in this checkout (one this worker did not start): hand the item back and wait, with a growing pause
         try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/release`, { lease_token: token, reason: "another loki run is active in this checkout" }); } catch { /* the lease expires */ }
