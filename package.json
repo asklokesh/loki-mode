@@ -67,6 +67,7 @@
     "plugins/",
     ".claude-plugin/marketplace.json",
     "docs/examples/loki-issue-to-pr.yml.example",
+    "docs/examples/standards/example-pack.json",
     ".github/actions/issue-to-pr/",
     "claude/hooks/",
     "autonomy/",

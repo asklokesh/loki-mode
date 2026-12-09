@@ -1,0 +1,19 @@
+{
+  "schema": "loki.standards-pack/1",
+  "name": "example-backend-standards",
+  "version": "0.1.0",
+  "description": "EXAMPLE ONLY: a small standards pack to copy and edit. Not a real organisation's rules.",
+  "rules": [
+    { "id": "log-through-logger", "text": "Log through the shared logger module; do not call console.log in application code.", "paths": ["src/**"], "languages": ["typescript", "javascript"] },
+    { "id": "migrations-reversible", "text": "Every database migration has a down step that reverses its up step.", "paths": ["migrations/**"] },
+    { "id": "no-moment", "text": "Do not add the moment library; use the platform date APIs.", "languages": ["typescript", "javascript"] },
+    { "id": "pr-small", "text": "Keep a change to one concern; split unrelated edits into their own change." }
+  ],
+  "checks": [
+    { "id": "no-console-log", "kind": "pattern_absent", "rule": "log-through-logger", "pattern": "console.log(", "paths": ["src/**"] },
+    { "id": "migration-has-down", "kind": "pattern_present", "rule": "migrations-reversible", "pattern": "down", "paths": ["migrations/**"], "ignore_case": true },
+    { "id": "no-moment-import", "kind": "pattern_absent", "rule": "no-moment", "pattern": "from \"moment\"" },
+    { "id": "has-codeowners", "kind": "file_exists", "path": ".github/CODEOWNERS" },
+    { "id": "no-env-file", "kind": "file_absent", "path": ".env" }
+  ]
+}

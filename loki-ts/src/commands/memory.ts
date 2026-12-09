@@ -14,6 +14,10 @@ import { run } from "../util/shell.ts";
 import { GhError, orgKnowledgeBlock, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
 import { learningsBlock } from "../engine10/stages/implement.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
+import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
+import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
+import { changedFiles } from "../util/check_result.ts";
+import { safeGit } from "../util/safe_git.ts";
 
 const LEARNINGS_DIR = resolve(homeLokiDir(), "learnings");
 
@@ -208,8 +212,9 @@ function unknownFlag(sub: string, rest: readonly string[], allowed: readonly str
 }
 
 /** `loki knowledge`: what Loki has verified about this repository (the repo card, e10ext/repomemory.ts). `export` writes the one file a team commits. */
-export function runKnowledge(argv: readonly string[]): number {
-  const usage = "Usage: loki knowledge [--json]   show what Loki has verified about this repository\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n";
+export function runKnowledge(argv: readonly string[]): number | Promise<number> {
+  if (argv[0] === "standards") return runStandards(argv.slice(1)); // D1 standards packs: validate, list what applies, check the working tree
+  const usage = "Usage: loki knowledge [--json]   show what Loki has verified about this repository\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n       loki knowledge standards  validate, list or check the organisation standards packs (loki knowledge standards --help)\n";
   const sub = argv.find((a) => !a.startsWith("-")), bad = argv.find((a) => a.startsWith("-") && a !== "--json");
   if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(usage); return 0; }
   if (bad || (sub !== undefined && sub !== "show" && sub !== "export")) { process.stderr.write(`Error: unknown ${bad ? `flag '${bad}'` : `subcommand '${sub}'`} for 'knowledge'\n${usage}`); return 2; }
@@ -367,4 +372,50 @@ export async function runMemory(argv: readonly string[]): Promise<number> {
       }
     }
   }
+}
+
+const STANDARDS_USAGE = `Usage: loki knowledge standards validate [--pack <file|dir>]... [--json]
+       loki knowledge standards list [--paths a,b,...] [--pack <file|dir>]... [--json]
+       loki knowledge standards check [--base <ref>] [--paths a,b,...] [--pack <file|dir>]... [--json]
+A run uses packs only with LOKI_STANDARDS=1: LOKI_STANDARDS_PACKS (files or directories, separated like PATH) and, with LOKI_STANDARDS_REPO=1,
+${STANDARDS_REPO_DIR}/*.json as committed at the base ref (--base, default HEAD). --pack reads only the packs named, with or without the switch.
+validate: each pack's schema check (exit 1 when any pack is rejected or none is configured).
+list:     the rules that apply to --paths (default: every tracked file), as the implement brief would carry them, and the checks.
+check:    the checks on the files changed from --base (default HEAD, the working tree included) or on --paths; exit 1 when a check fails.
+          Checks only read files; nothing is run.
+${STANDARDS_REPORTED_ONLY}.
+`;
+/** `loki knowledge standards`: try a pack without a run. */
+async function runStandards(argv: readonly string[]): Promise<number> {
+  const sub = argv[0], rest = argv.slice(1), packs: string[] = [], json = rest.includes("--json");
+  if (!sub || sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { process.stdout.write(STANDARDS_USAGE); return sub ? 0 : 2; }
+  if (!["validate", "list", "check"].includes(sub)) { process.stderr.write(`Error: unknown subcommand '${sub}' for 'knowledge standards'\n${STANDARDS_USAGE}`); return 2; }
+  let paths: string[] | null = null, base = "HEAD";
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!, v = rest[i + 1];
+    if (a === "--json") continue;
+    if ((a === "--pack" || (a === "--paths" && sub !== "validate") || (a === "--base")) && v !== undefined && !v.startsWith("--")) {
+      if (a === "--pack") packs.push(v); else if (a === "--paths") paths = v.split(",").map((x) => x.trim().replace(/^\.\//, "")).filter(Boolean); else base = v;
+      i++; continue;
+    }
+    process.stderr.write(`Error: unknown or incomplete flag '${a}' for 'knowledge standards ${sub}'\n${STANDARDS_USAGE}`); return 2;
+  }
+  let repoDir = process.cwd(); try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim() || repoDir; } catch { /* not a git checkout: the current directory */ }
+  if (packs.length === 0 && !standardsConfigured(repoDir)) { process.stderr.write(`No standards pack is in use: a run reads packs only with LOKI_STANDARDS=1, from LOKI_STANDARDS_PACKS and, with LOKI_STANDARDS_REPO=1, ${STANDARDS_REPO_DIR}/*.json at the base ref. Name a pack with --pack to try it.\n`); return 1; }
+  const load: PackLoad = loadStandardsPacks(repoDir, process.env, packs.length ? packs : undefined, base);
+  const out = (o: unknown, text: string): void => { process.stdout.write(json ? `${JSON.stringify(o, null, 2)}\n` : text); };
+  const head = [...load.packs.map((p) => `VALID    ${p.name} ${p.version} (${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}, ${p.checks.length} check${p.checks.length === 1 ? "" : "s"}) from ${p.source}`), ...load.rejected.map((r) => `REJECTED ${r.source}: ${r.reason}`)].join("\n") + "\n";
+  if (sub === "validate") { out({ packs: load.packs.map((p) => ({ name: p.name, version: p.version, source: p.source, rules: p.rules.length, checks: p.checks.length })), rejected: load.rejected }, head); return load.rejected.length || load.packs.length === 0 ? 1 : 0; }
+  if (sub === "list") {
+    const files = paths ?? listRepoFilesForStandards(repoDir), b = standardsBlock(repoDir, load, paths ?? []), budget = { steps: 0 };
+    const checks = load.packs.flatMap((p) => p.checks.map((c) => ({ pack: p.name, check: c.id, kind: c.kind, ...(c.rule ? { rule: c.rule } : {}), in_scope: c.kind.startsWith("pattern_") ? files.filter((f) => inScope(f, c, budget)).length : null })));
+    out({ ...b.record, brief: b.text, checks, descriptions: Object.fromEntries(load.packs.map((p) => [p.name, p.description ?? null])) }, `${head}${load.packs.filter((p) => p.description).map((p) => `  ${p.name}: ${stdText(p.description!, 300)}\n`).join("")}\nRules that apply to ${paths ? `${paths.length} given path(s)` : `the ${files.length} tracked files`} (${b.record.applicable} of ${b.record.rules}; the brief block is ${b.record.chars} of at most ${b.record.cap} characters${b.record.dropped.length ? `, ${b.record.dropped.length} left out` : ""}):\n${b.text || "(no rule applies)"}\n\nChecks (run after the build, reported only):\n${checks.map((c) => `- ${c.pack}/${c.check} ${c.kind}${c.in_scope === null ? "" : ` (${c.in_scope} of the paths in scope)`}`).join("\n") || "(none)"}\n`);
+    return 0;
+  }
+  let changed: string[];
+  try { changed = paths ?? changedFiles(repoDir, base); } catch (e) { process.stderr.write(`Error: cannot list the files changed from ${base}: ${stdText((e as Error).message, 160)}\n`); return 2; }
+  const results = await evaluateStandards(repoDir, load, { changed, budgetS: stdDeadlineS() });
+  const label: Record<string, string> = { pass: "PASS", fail: "FAIL", could_not_run: "COULD NOT RUN" };
+  out({ changed: changed.length, results, rejected: load.rejected, note: STANDARDS_REPORTED_ONLY }, `${head}\n${results.map((r) => `${label[r.result]}: ${r.pack}/${r.check} (${r.kind}): ${r.evidence}`).join("\n") || "(no checks)"}\n${STANDARDS_REPORTED_ONLY} (this command's exit code is its own: 1 when a check fails).\n`);
+  return results.some((r) => r.result === "fail") ? 1 : 0;
 }

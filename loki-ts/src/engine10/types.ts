@@ -94,6 +94,7 @@ export const EVENT_TYPES = [
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
   "proof.rerun", "proof.base", "proof.relevance", "acceptance.round", "review.early", "repo.card", "knowledge.pack", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "already.attested", "cancel_requested", "cancel_effective", "loop.repeat", "deps.install", "scaffold.applied", "watchdog.silent", "sysedit.kept", "sysedit.undone", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
+  "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -145,6 +146,11 @@ export type ChangeEventType = keyof ChangeEventDataOf;
 export const CHANGE_EVENT_REQUIRED: { readonly [K in ChangeEventType]: readonly string[] } = {
   "policy.decided": ["action", "decision"], "approval.recorded": ["action", "decision", "approver"], "deploy.recorded": ["environment", "status"], "change.linked": ["rel", "ref"],
 };
+/* STANDARDS PACKS (D1): observe-only records. standards.brief: the rules the implement brief carried; standards.check: one pack check on the change
+ * (result pass, fail or could_not_run, evidence as file:line); standards.checked: the counts and the reported-only note. They never carry a verdict,
+ * a label or a not_proven key: they are reports, and nothing reads them to decide anything (events.ts standardsEventError). */
+export const STANDARDS_EVENT_REQUIRED: { readonly [k: string]: readonly string[] } = { "standards.brief": [], "standards.check": ["pack", "version", "check", "kind", "result", "evidence"], "standards.checked": ["note"] };
+export const STANDARDS_RESULTS = ["pass", "fail", "could_not_run"] as const;
 /** One line of events.jsonl. All keys required; stage is null for run-level events; readers tolerate unknown `type` values. */
 export interface EventEnvelope<D extends Record<string, unknown> = Record<string, unknown>> {
   v: 1; seq: number; ts: string; run: string;

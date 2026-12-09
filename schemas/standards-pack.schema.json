@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.autonomi.dev/schemas/standards-pack.schema.json",
+  "title": "Loki standards pack (loki.standards-pack/1)",
+  "description": "An organisation's engineering standards for Loki Mode. Rules reach the implement brief as untrusted data; checks run after the build and are reported only (they never change the verdict, the label, the not-proven list or the exit code). Patterns are literal text, never regular expressions; checks only read files; command checks are not available in this release. Loaded from LOKI_STANDARDS_PACKS and .github/loki-standards/*.json; validated by loki-ts/src/util/knowledge.ts validatePack, which this file mirrors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "name",
+    "version"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "rules"
+      ],
+      "properties": {
+        "rules": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "required": [
+        "checks"
+      ],
+      "properties": {
+        "checks": {
+          "minItems": 1
+        }
+      }
+    }
+  ],
+  "properties": {
+    "schema": {
+      "const": "loki.standards-pack/1"
+    },
+    "name": {
+      "$ref": "#/$defs/id"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "checks": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "relpath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "^[/\\\\~]"
+          },
+          {
+            "pattern": "^[A-Za-z]:"
+          },
+          {
+            "pattern": "(^|[/\\\\])\\.\\.([/\\\\]|$)"
+          }
+        ]
+      },
+      "pattern": "^[A-Za-z0-9._/*?-]+$"
+    },
+    "glob": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/relpath"
+        },
+        {
+          "not": {
+            "pattern": "(\\*[^*]*){9,}"
+          }
+        }
+      ]
+    },
+    "globs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/$defs/glob"
+      }
+    },
+    "language": {
+      "enum": [
+        "typescript",
+        "javascript",
+        "python",
+        "go",
+        "java",
+        "kotlin",
+        "ruby",
+        "rust",
+        "csharp",
+        "php",
+        "swift",
+        "scala",
+        "c",
+        "cpp",
+        "shell",
+        "sql",
+        "terraform",
+        "yaml",
+        "markdown"
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "paths": {
+          "$ref": "#/$defs/globs"
+        },
+        "languages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "$ref": "#/$defs/language"
+          }
+        }
+      }
+    },
+    "check": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "enum": [
+                "file_exists",
+                "file_absent"
+              ]
+            },
+            "rule": {
+              "$ref": "#/$defs/id"
+            },
+            "path": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/relpath"
+                },
+                {
+                  "not": {
+                    "pattern": "[*?]"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "kind",
+            "pattern"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "enum": [
+                "pattern_present",
+                "pattern_absent"
+              ]
+            },
+            "rule": {
+              "$ref": "#/$defs/id"
+            },
+            "pattern": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\r\\n]+$"
+            },
+            "paths": {
+              "$ref": "#/$defs/globs"
+            },
+            "ignore_case": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

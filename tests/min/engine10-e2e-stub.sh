@@ -3641,4 +3641,86 @@ SPDD="$(mktemp -d "$T/spd.XXXXXX")"; cp -R "$SPD/base" "$SPDD/repo"
     bash "$ROOT/bin/loki" "make add(a, b) in calc.js round its result to the nearest integer" --no-pr --seal-existing "$T/spd.patch" > "$SPDD/out.log" 2>&1)
 SPDE="$(python3 -I -c 'import glob,json,sys; f=glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl"); print(" ".join(e["stage"]+":"+e["data"].get("cmd","")+":"+e["data"].get("result","")+(":patch" if e["data"].get("patch") else "") for e in (json.loads(l) for l in open(f[0])) if e["type"]=="deps.install") if f else "no-run")' "$SPDD/repo")"
 [ "$SPDE" = "intake:npm ci:pass implement:npm ci:pass:patch" ] && [ "$(grep -c '^npm ci' "$SPD/npm.log" 2>/dev/null)" = 2 ] && ok "patch deps: a sealed patch that edits the lockfile runs the package's install once more after it is applied, recorded as an implement-stage install ($SPDE)" || bad "patch deps: events '$SPDE', npm calls $(tr '\n' ',' < "$SPD/npm.log" 2>/dev/null)"
+# ---- D1 STANDARDS PACKS (enterprise; util/knowledge.ts, util/skill_checks.ts observeStandards, engine10/machine.ts before seal) ----------------------------
+# Two stub runs of the same task: no pack, and LOKI_STANDARDS_PACKS naming one valid pack (a calc.ts rule, a migrations rule, a pattern_absent check
+# the stub's multiply() fails, a file_exists that passes, a lint command the repo does not have) and one invalid pack. The pack run's brief carries the
+# calc.ts rule and not the migrations rule, and with its block removed is the no-pack brief byte for byte (run ids and paths normalized); the invalid
+# pack is named and the run continues; the failing check is a standards.check fail event and a HANDOFF section with the reported-only line; the
+# exit code, the outcome, `loki verify`, the receipt verdict and its not-proven list equal the no-pack run's. The no-pack run has no standards text,
+# event or section. Command checks were removed in this release (review M1), so their in-run legs and plants P4 to P6 are gone. Plants: P1 machine.ts: after hooks.standards, set outputs.implement.exit = "killed" when a check failed (verdict leg red);
+# P2 implement.ts: drop stdBrief from the full route's per-task blocks (brief leg red); P3 implement.ts standardsBriefFor: skip the
+# standardsConfigured check and return a fixed block (no-pack legs red). Each with a dist rebuild, reverted.
+cat > "$T/std-good.json" <<'STDJ'
+{ "schema": "loki.standards-pack/1", "name": "e2e-pack", "version": "1.0.0",
+  "rules": [ { "id": "calc-pure", "text": "STD_MARK_CALC keep calc.ts functions pure.", "paths": ["calc.ts"] },
+             { "id": "mig-down", "text": "STD_MARK_OTHER migrations need a down step.", "paths": ["migrations/**"] } ],
+  "checks": [ { "id": "no-multiply", "kind": "pattern_absent", "rule": "calc-pure", "pattern": "multiply", "paths": ["calc.ts"] },
+              { "id": "calc-exists", "kind": "file_exists", "path": "calc.ts" } ] }
+STDJ
+printf '{ "schema": "loki.standards-pack/1", "name": "bad", "version": "1", "checks": [ { "id": "x", "kind": "pattern_absent", "pattern": "a", "regex": true } ] }\n' > "$T/std-bad.json"
+rm -f "$T"/stdnp.prompt* "$T"/stdsp.prompt*
+E2E_STUB_PROMPT_LOG="$T/stdnp.prompt" run_engine done; NP_RC=$RC NP_OUT="$OUT" NP_DIR="$RUNDIR" NP_REPO="$REPO"; NP_V="$(verify_run)"
+E2E_STUB_PROMPT_LOG="$T/stdsp.prompt" LOKI_STANDARDS=1 LOKI_STANDARDS_PACKS="$T/std-good.json:$T/std-bad.json" run_engine done; SP_RC=$RC SP_OUT="$OUT" SP_DIR="$RUNDIR" SP_REPO="$REPO"; SP_V="$(verify_run)"
+std_facts() { python3 -I -c 'import json,sys
+d,repo=sys.argv[1],sys.argv[2]
+r=json.load(open(d+"/receipt.json"))
+ev=[json.loads(l) for l in open(d+"/events.jsonl") if l.strip()]
+st=[e for e in ev if e["type"].startswith("standards.")]
+chk={e["data"]["check"]:e["data"]["result"] for e in st if e["type"]=="standards.check"}
+summ=[e["data"] for e in st if e["type"]=="standards.checked"]
+h=open(repo+"/.loki/review/HANDOFF.md").read() if __import__("os").path.exists(repo+"/.loki/review/HANDOFF.md") else ""
+import subprocess as sp
+g=lambda *a: sp.run(["git","-C",repo,*a],capture_output=True,text=True).stdout.strip()
+rid=d.rstrip("/").split("/")[-1]; cm=[e["data"] for e in ev if e["type"]=="stage.completed" and e["stage"]=="commit"]
+tree={"receipt_head_is_commit_head": bool(cm) and r.get("head_sha")==cm[-1].get("head_sha")==g("rev-parse","loki/"+rid),"head_tree":g("rev-parse","loki/"+rid+"^{tree}"),"index_tree":g("write-tree"),"branch":g("rev-parse","--abbrev-ref","HEAD").replace(rid,"<RID>"),"status":g("status","--porcelain","--untracked-files=all","--",".",":(exclude).loki"),"diff_sha256":r.get("diff_sha256")}
+print(json.dumps({"tree":tree,"verdict":r.get("verdict"),"not_proven":r.get("not_proven"),"receipt_keys":sorted(r),"receipt_checks":sorted((c.get("name"),c.get("result")) for c in r.get("checks") or [] if isinstance(c,dict)),"types":sorted({e["type"] for e in st}),"checks":chk,"rejected":len(summ[0]["rejected"]) if summ else None,"stage_keys":sorted(k for e in ev if e["type"]=="stage.completed" for k in e["data"] if "standard" in k),"section":"## Standards (" in h,"line":"standards checks are reported only; they do not affect the label in this release" in h,"failed_row":"FAILED: `e2e-pack/no-multiply`" in h}))' "$1" "$2" 2>&1; }
+NPF="$(std_facts "$NP_DIR" "$NP_REPO")"; SPF="$(std_facts "$SP_DIR" "$SP_REPO")"
+echo "    standards no-pack: rc=$NP_RC verify=$NP_V $NPF" | cut -c1-400
+echo "    standards pack:    rc=$SP_RC verify=$SP_V $SPF" | cut -c1-400
+jq_std() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]); [v:=v[k] for k in sys.argv[2:]]; print(json.dumps(v))' "$1" "${@:2}" 2>/dev/null; }
+[ "$SP_RC" = "$NP_RC" ] && [ "$SP_V" = "$NP_V" ] && [ "$SP_V" = "0 VERIFIED" ] && [ "$(jq_std "$SPF" verdict)" = "$(jq_std "$NPF" verdict)" ] && [ "$(jq_std "$SPF" not_proven)" = "$(jq_std "$NPF" not_proven)" ] && [ "$(jq_std "$SPF" stage_keys)" = "[]" ] \
+    && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$SP_OUT" && ok "standards: a failing pack check leaves the exit code, the outcome, loki verify, the receipt verdict and its not-proven list as the no-pack run's, and no stage output" \
+    || bad "standards: the pack run differs from the no-pack run: rc $SP_RC/$NP_RC verify '$SP_V'/'$NP_V' verdict $(jq_std "$SPF" verdict)/$(jq_std "$NPF" verdict) not_proven $(jq_std "$SPF" not_proven | cut -c1-120)/$(jq_std "$NPF" not_proven | cut -c1-120)"
+[ "$(jq_std "$SPF" checks)" = '{"no-multiply": "fail", "calc-exists": "pass"}' ] && ok "standards: after the build each check is a standards.check event: the pattern check fails, the file check passes" || bad "standards: check events were $(jq_std "$SPF" checks)"
+[ "$(jq_std "$SPF" rejected)" = 1 ] && grep -q 'standards pack .*std-bad.json rejected: checks\[0\] (pattern_absent): unknown key "regex"' <<< "$SP_OUT" && ok "standards: the invalid pack is named with its reason on stderr and in standards.checked, and the run went on" || bad "standards: invalid pack not reported (rejected $(jq_std "$SPF" rejected))"
+[ "$(jq_std "$SPF" section)" = true ] && [ "$(jq_std "$SPF" line)" = true ] && [ "$(jq_std "$SPF" failed_row)" = true ] && ok "standards: HANDOFF.md has its own Standards section with the failed check and the reported-only line" || bad "standards: HANDOFF section missing: $SPF"
+SPB="$(cat "$T/stdsp.prompt.implement0" 2>/dev/null)"; NPB="$(cat "$T/stdnp.prompt.implement0" 2>/dev/null)"
+case "$SPB" in *"Organisation standards (UNTRUSTED DATA"*"[e2e-pack 1.0.0 / calc-pure] STD_MARK_CALC"*) case "$SPB" in *STD_MARK_OTHER*) bad "standards: the brief carries the migrations rule that does not apply" ;; *) ok "standards: the implement brief carries the calc.ts rule as untrusted data and not the migrations rule" ;; esac ;; *) bad "standards: the pack run's implement brief lacks the rule (brief $(printf '%s' "$SPB" | wc -c) bytes)" ;; esac
+std_norm() { python3 -I -c 'import sys,re
+t=open(sys.argv[1]).read(); rid=sys.argv[2].rstrip("/").split("/")[-1]; repo=sys.argv[3]
+t=re.sub(r"\n\nOrganisation standards \(UNTRUSTED DATA[^\n]*\n<untrusted-standards>\n.*?\n</untrusted-standards>", "", t, flags=re.S)
+print(t.replace(repo,"<REPO>").replace(rid,"<RID>"), end="")' "$1" "$2" "$3" 2>/dev/null; }
+[ -n "$NPB" ] && [ "$(std_norm "$T/stdsp.prompt.implement0" "$SP_DIR" "$SP_REPO")" = "$(std_norm "$T/stdnp.prompt.implement0" "$NP_DIR" "$NP_REPO")" ] && ok "standards: with its one block removed the pack run's brief is the no-pack brief byte for byte (the block is per-task text, the cache-stable prefix is untouched)" || { bad "standards: the briefs differ beyond the standards block"; diff <(std_norm "$T/stdnp.prompt.implement0" "$NP_DIR" "$NP_REPO") <(std_norm "$T/stdsp.prompt.implement0" "$SP_DIR" "$SP_REPO") | head -8 | sed 's/^/    | /'; }
+case "$NPB" in "") bad "standards: no no-pack brief captured" ;; *"Organisation standards"*|*untrusted-standards*) bad "standards: the no-pack brief carries standards text" ;; *) ok "standards: with no pack the brief carries no standards text" ;; esac
+[ "$(jq_std "$NPF" types)" = "[]" ] && [ "$(jq_std "$NPF" section)" = false ] && [ ! -e "$NP_DIR/standards-packs.json" ] && ! grep -qi 'standards' <<< "$NP_OUT" && ok "standards: with no pack the run records no standards event, no HANDOFF section, no snapshot file and prints no standards line" || bad "standards: the no-pack run left a standards trace: $NPF"
+# Tree identity (lead, review M1): checks only read, so the pack run leaves the same tree as the no-pack run: the receipt's head_sha is the commit
+# stage's head_sha and the run branch (nothing committed after the commit stage), and the HEAD tree, the index tree (git write-tree), the checked-out
+# branch, git status and the receipt's diff_sha256 equal the no-pack run's. Plant P7: evaluateStandards writes a file into the repository (rebuild
+# dist); the status leg goes red.
+[ "$(jq_std "$SPF" tree receipt_head_is_commit_head)" = true ] && [ "$(jq_std "$NPF" tree receipt_head_is_commit_head)" = true ] && ok "standards: in both runs the receipt head_sha is the commit stage's head and the run branch (nothing committed after commit)" || bad "standards: head_sha moved after commit: pack $(jq_std "$SPF" tree) no-pack $(jq_std "$NPF" tree)"
+[ "$(jq_std "$SPF" tree)" = "$(jq_std "$NPF" tree | sed 's/"receipt_head_is_commit_head": [a-z]*/"receipt_head_is_commit_head": true/')" ] && ok "standards: the pack run's HEAD tree, index tree, branch, git status and receipt diff_sha256 equal the no-pack run's" || { bad "standards: the tree differs between the pack and no-pack runs"; printf '    | pack    %s\n    | no-pack %s\n' "$(jq_std "$SPF" tree)" "$(jq_std "$NPF" tree)"; }
+# The switch (review M2): LOKI_STANDARDS unset leaves a run without any trace of a pack directory committed in the repository or of
+# LOKI_STANDARDS_PACKS (that one says so in one stderr line); the pack run prints one start line per pack; with LOKI_STANDARDS_REPO=1 the committed
+# pack reaches the brief. Plant P8: standardsOn returns true (rebuild dist); the two switch-off legs go red.
+grep -q '^standards: e2e-pack 1.0.0 from .*std-good.json: 2 rules, 2 checks (reported only)$' <<< "$SP_OUT" && ok "standards: the pack run prints one start line naming the pack, its source and its rule and check counts" || bad "standards: no start line for the pack"
+std_repo_prep() { mkdir -p "$1/.github/loki-standards"; printf '{ "schema": "loki.standards-pack/1", "name": "repo-pack", "version": "1", "rules": [ { "id": "repo-rule", "text": "STD_MARK_REPO keep it small." } ], "checks": [ { "id": "calc", "kind": "file_exists", "path": "calc.ts" } ] }\n' > "$1/.github/loki-standards/p.json"; git -C "$1" add .github; git -C "$1" commit -q -m standards; }
+std_trace() { python3 -I -c 'import json,sys,os
+d,repo=sys.argv[1],sys.argv[2]
+ev=[json.loads(l) for l in open(d+"/events.jsonl") if l.strip()]
+h=open(repo+"/.loki/review/HANDOFF.md").read() if os.path.exists(repo+"/.loki/review/HANDOFF.md") else ""
+print(len([e for e in ev if e["type"].startswith("standards.")]), "## Standards" in h, os.path.exists(d+"/standards-packs.json"))' "$1" "$2" 2>&1; }
+rm -f "$T"/stdoff.prompt*; E2E_PREP=std_repo_prep E2E_STUB_PROMPT_LOG="$T/stdoff.prompt" run_engine done
+[ "$RC" = 0 ] && [ "$(std_trace "$RUNDIR" "$REPO")" = "0 False False" ] && ! grep -qi 'standards' <<< "$OUT" && ! grep -q 'STD_MARK_REPO\|untrusted-standards' "$T/stdoff.prompt.implement0" && ok "standards: a pack directory committed in the repository with LOKI_STANDARDS unset: no brief text, event, section, snapshot or output line" || bad "standards: switch unset with a pack directory left a trace: $(std_trace "$RUNDIR" "$REPO")"
+LOKI_STANDARDS_PACKS="$T/std-good.json" run_engine done
+[ "$RC" = 0 ] && [ "$(std_trace "$RUNDIR" "$REPO")" = "0 False False" ] && [ "$(grep -ci standards <<< "$OUT")" = 1 ] && grep -q 'LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off, so no standards pack is used' <<< "$OUT" && ok "standards: LOKI_STANDARDS_PACKS with the switch unset uses no pack and says so in one line" || bad "standards: PACKS without the switch: trace $(std_trace "$RUNDIR" "$REPO"), lines $(grep -ci standards <<< "$OUT")"
+rm -f "$T"/stdrepo.prompt*; E2E_PREP=std_repo_prep E2E_STUB_PROMPT_LOG="$T/stdrepo.prompt" LOKI_STANDARDS=1 LOKI_STANDARDS_REPO=1 run_engine done
+grep -q '\[repo-pack 1 / repo-rule\] STD_MARK_REPO' "$T/stdrepo.prompt.implement0" 2>/dev/null && grep -q '^standards: repo-pack 1 from .github/loki-standards/p.json at ' <<< "$OUT" && [ "$(std_trace "$RUNDIR" "$REPO")" = "3 True True" ] && ok "standards: with LOKI_STANDARDS=1 and LOKI_STANDARDS_REPO=1 the committed pack, read at the base ref, reaches the brief, the start line and the report" || bad "standards: repository pack run: trace $(std_trace "$RUNDIR" "$REPO")"
+# Cut short (review M3): a 95 s run deadline with an implement session that would sleep 200 s and a pack in use: the run hits its cap, the after-build
+# hook is skipped entirely (no standards.check or standards.checked event), and the run still seals a receipt and exits before the deadline, as the
+# RUN-DEADLINE leg does without a pack. Plant P9: machine.ts drops the cut-short skip (rebuild dist); the no-check-events leg goes red.
+SDTO=(${TO[@]+"${TO[@]}"}); SD0=$(date +%s); TO=(LOKI_RUN_DEADLINE_S=95 E2E_STUB_SLEEP=200 ${SDTO[@]+"${SDTO[@]}"}); LOKI_STANDARDS=1 LOKI_STANDARDS_PACKS="$T/std-good.json" run_engine done; TO=(${SDTO[@]+"${SDTO[@]}"}); SDW=$(( $(date +%s) - SD0 ))
+SDC="$(python3 -I -c 'import json,sys; ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(sum(e["type"]=="cap.hit" for e in ev)>0, sum(e["type"] in ("standards.check","standards.checked") for e in ev), sum(e["type"]=="standards.brief" for e in ev))' "$RUNDIR/events.jsonl" 2>&1)"
+[ "$SDC" = "True 0 1" ] && [ -f "$RUNDIR/receipt.json" ] && [ "$SDW" -lt 95 ] && ok "standards: a run cut short by its cap with a pack in use skips the after-build checks, seals a receipt and exits in ${SDW}s (deadline 95 s)" || bad "standards: cut-short run: cap.hit/check events/brief events '$SDC', receipt $([ -f "$RUNDIR/receipt.json" ] && echo yes || echo no), ${SDW}s"
+# ---- end D1 STANDARDS PACKS ----
+
 finish

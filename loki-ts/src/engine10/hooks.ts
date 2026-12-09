@@ -14,5 +14,13 @@ export interface Hooks {
   runtimeEvidence?(task: string): Rec | null;
   sysEdit?(repoDir: string, baseSha: string): { rewrites: Rec[]; undo(): void } | null; // zero-model systematic-edit repair after a red first verify (on by default, LOKI_E10_SYSEDIT=0 opts out): writes the completions; undo() restores the touched files byte for byte; null when off or nothing to complete
   scaffold?(repoDir: string, baseSha: string, task: string, summary: string): Rec | null; // zero-model release-note fragment, run once on the implemented tree right before the first verify; null when off or nothing written
+  standards?(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; changed: () => string[]; emit: (type: string, data: Rec) => void }): Promise<void> | null; // D1 standards packs: after the build, right before seal; null (synchronously, nothing awaited) when no pack is configured; reported only (events), never an output, the verdict or the label
 }
 export const hooks: Hooks = {};
+/** D1: wait for a hook's promise at most `ms`; never rejects. "error" when it rejected, "timeout" when it did not settle in time (the caller goes on;
+ *  a command check still running is killed by its own timeout, which is never longer than the time it was given). */
+export function settleWithin(p: Promise<unknown>, ms: number): Promise<"done" | "error" | "timeout"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const t = new Promise<"timeout">((res) => { timer = setTimeout(() => res("timeout"), Math.max(0, ms)); });
+  return Promise.race([p.then(() => "done" as const, () => "error" as const), t]).finally(() => { if (timer) clearTimeout(timer); });
+}
