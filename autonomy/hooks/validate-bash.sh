@@ -557,7 +557,7 @@ BLOCKED_PATTERNS=(
     # Policy self-protection: a build session must not approve a policy decision (loki policy approve,
     # check.js --approve). Changing .loki/policy or .loki/policies.* is refused by _policy_path_non_reader below.
     "loki[[:space:]]+policy[[:space:]]+approve"
-    "check\.js.*--approve"
+    "check\.js[\"']?[[:space:]]+[\"']?--approve" # check.js approves only when --approve is its first argument
     # Fork bomb patterns
     ":\(\)\{.*\|.*&"
     ":\(\) *\{.*\|.*&"
