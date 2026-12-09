@@ -230,6 +230,28 @@ export interface HandoffInput {
   merge?: { outcome: string; gate?: string | null; checks?: string | null } | null;
   /** First engine10 stage that never settled; set only for a run that stopped early (D07, P12-07). */
   resumeFrom?: string | null;
+  /** D1 STANDARDS PACKS: the after-build checks, from the standards.check and standards.checked events; absent when no pack was configured. Reported only. */
+  standards?: HandoffStandards;
+}
+export interface HandoffStandards { pass: number; fail: number; could_not_run: number; note: string; results: { pack: string; check: string; result: string; evidence: string }[]; rejected: { source: string; reason: string }[] }
+/** D1: the standards section from the run's events, or undefined when the run recorded none (the handoff is then byte-identical to a run without packs). */
+export function standardsOf(events: EventEnvelope[]): HandoffStandards | undefined {
+  const sum = events.findLast((e) => e.type === "standards.checked")?.data as Record<string, unknown> | undefined;
+  if (!sum) return undefined;
+  const s = (v: unknown): string => (typeof v === "string" ? v : ""), n = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
+  const results = events.filter((e) => e.type === "standards.check").map((e) => ({ pack: s(e.data.pack), check: s(e.data.check), result: s(e.data.result), evidence: s(e.data.evidence) }));
+  const rejected = Array.isArray(sum.rejected) ? (sum.rejected as unknown[]).filter((r): r is Record<string, unknown> => !!r && typeof r === "object").map((r) => ({ source: s(r.source), reason: s(r.reason) })) : [];
+  return { pass: n(sum.pass), fail: n(sum.fail), could_not_run: n(sum.could_not_run), note: s(sum.note), results, rejected };
+}
+const STD_LABEL: Record<string, string> = { pass: "PASSED", fail: "FAILED", could_not_run: "COULD NOT RUN" };
+function standardsLines(st: HandoffStandards): string[] {
+  const order = ["fail", "could_not_run", "pass"], rows = [...st.results].sort((a, b) => order.indexOf(a.result) - order.indexOf(b.result));
+  const L = ["", `## Standards (${st.pass} passed, ${st.fail} failed, ${st.could_not_run} could not run)`, clip(st.note || "standards checks are reported only; they do not affect the label in this release", 120)];
+  for (const r of rows.slice(0, 10)) L.push(`- ${STD_LABEL[r.result] ?? "NOT RECORDED"}: ${clip(`${r.pack}/${r.check}`, 60)}: ${clip(r.evidence, 90)}`);
+  if (rows.length > 10) L.push(`- +${rows.length - 10} more (events.jsonl standards.check)`);
+  for (const r of st.rejected.slice(0, 3)) L.push(`- PACK REJECTED: ${clip(r.source, 50)}: ${clip(r.reason, 80)}`);
+  if (st.rejected.length > 3) L.push(`- +${st.rejected.length - 3} more packs rejected`);
+  return L;
 }
 const W = 110, clip = (s: string, n = W): string => { const t = redactSecrets(String(s)).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
 /** Spend text: measured dollars, a partial figure, or "not measured". Never $0.00 for an unknown. */
@@ -286,6 +308,7 @@ export function renderHandoff(i: HandoffInput): string {
   for (const n of notChecked.slice(0, 8)) L.push(`- ${n}`);
   if (notChecked.length === 0) L.push(i.checks.length === 0 ? "- no checks were recorded, so nothing is verified" : "- nothing recorded as skipped or uncovered");
   if (notChecked.length > 8) L.push(`- +${notChecked.length - 8} more`);
+  if (i.standards) L.push(...standardsLines(i.standards)); // D1: its own section, after Not checked; nothing in it is a check of the label
   if (i.resumeFrom) {
     L.push("", `Stopped before stage ${clip(i.resumeFrom, 20)} completed (run ${i.runId}).`);
     L.push(`No stage is re-entered, so stage ${clip(i.resumeFrom, 20)} and every later stage rerun only in a new run: loki start.`);
@@ -350,6 +373,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     filesChanged: f.stats?.files ?? null, insertions: f.stats?.ins ?? null, deletions: f.stats?.del ?? null, hunks, riskTier: risk ?? null, deferred,
     usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
     resumeFrom: ["BUDGET_STOP", "CANCELLED", "STALLED", "FAILED"].includes(f.outcome) ? firstIncompleteStage(f.events, true) : null,
+    ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
   };
 }
 /** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. */

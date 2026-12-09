@@ -3,7 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname } from "node:path";
 import { costUsdOf, runCost } from "../util/child_ledger.ts";
 import { createHash } from "node:crypto";
-import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX } from "./types.ts";
+import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, STANDARDS_EVENT_REQUIRED, STANDARDS_RESULTS } from "./types.ts";
 import type { ChangeEventDataOf, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { clipWords, firstSentence } from "../util/term_width.ts";
@@ -28,7 +28,15 @@ export function validateEnvelope(x: unknown): string | null {
   // A1: change_id is checked only where it is read (run.started and the four change types); on any other type it is inert, as before change_id existed, so a worker line carrying one is never refused
   const changeTyped = Object.hasOwn(CHANGE_EVENT_REQUIRED, x.type);
   if ((changeTyped || x.type === "run.started") && "change_id" in x.data && (typeof x.data.change_id !== "string" || !CHANGE_ID_RE.test(x.data.change_id))) return "change_id must be 1 to 128 of A-Z a-z 0-9 . _ : -";
+  if (Object.hasOwn(STANDARDS_EVENT_REQUIRED, x.type)) return standardsEventError(x.type, x.data);
   return changeTyped ? changeEventError(x.type as ChangeEventType, x.data, x.run) : null;
+}
+/** D1 STANDARDS PACKS: why this standards event data is unusable, or null. A report never carries a verdict, label or not_proven key. */
+export function standardsEventError(type: string, data: Obj): string | null {
+  for (const k of STANDARDS_EVENT_REQUIRED[type] ?? []) if (typeof data[k] !== "string" || (data[k] === "" && k !== "evidence")) return `${type}: ${k} must be a non-empty string`;
+  for (const k of ["verdict", "label", "not_proven"]) if (k in data) return `${type}: must not carry a ${k} key (standards are reported only)`;
+  if (type === "standards.check" && !(STANDARDS_RESULTS as readonly string[]).includes(data.result as string)) return `${type}: result must be one of ${STANDARDS_RESULTS.join(", ")}`;
+  return null;
 }
 
 /** A1 CHANGE GRAPH: why this change event data is unusable, or null (types.ts ChangeEventData block). In a change stream data.change_id is required. */

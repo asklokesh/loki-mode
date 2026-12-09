@@ -135,7 +135,7 @@ export const REGISTRY: readonly CmdSpec[] = [
     ], example: "loki lessons approve prl-0123456789ab",
   }),
   cmd("knowledge", "HIDE", "bun", "What Loki has verified about this repository (the repo card); export writes it for a team to commit", "Shown by doctor --repo; the visible command list stays at 11", {
-    flags: [json], subcommands: [sub("show", "Print the repo card"), sub("export", "Write .github/loki-repo-card.md")], example: "loki knowledge export",
+    flags: [json], subcommands: [sub("show", "Print the repo card"), sub("export", "Write .github/loki-repo-card.md"), sub("standards", "Organisation standards packs: validate, list the rules for paths, check the working tree (reported only)", { flags: [str("--pack", "<file|dir>", "Read only this pack (repeatable)"), str("--paths", "a,b", "Paths to list rules for or to check"), str("--base", "<ref>", "check: compare against this ref (default HEAD)"), bool("--no-commands", "check: skip command checks")] })], example: "loki knowledge export",
   }),
   cmd("ask", "HIDE", "bun", "Cited answer from the project's docs, decision records and workspace repositories (no model call)", "Reads the same knowledge sources as the first implement brief; the visible command list stays at 11", {
     flags: [json], positionals: [{ name: "question", type: "string" }], example: "loki ask \"why are invoice totals rounded half to even\"",

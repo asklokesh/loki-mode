@@ -14,5 +14,6 @@ export interface Hooks {
   runtimeEvidence?(task: string): Rec | null;
   sysEdit?(repoDir: string, baseSha: string): { rewrites: Rec[]; undo(): void } | null; // zero-model systematic-edit repair after a red first verify (on by default, LOKI_E10_SYSEDIT=0 opts out): writes the completions; undo() restores the touched files byte for byte; null when off or nothing to complete
   scaffold?(repoDir: string, baseSha: string, task: string, summary: string): Rec | null; // zero-model release-note fragment, run once on the implemented tree right before the first verify; null when off or nothing written
+  standards?(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; runCommands: boolean; whyNoCommands?: string; changed: () => string[]; emit: (type: string, data: Rec) => void }): Promise<void>; // D1 standards packs: after the build, right before seal; reported only (events), never an output, the verdict or the label; never throws
 }
 export const hooks: Hooks = {};
