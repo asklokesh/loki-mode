@@ -570,7 +570,9 @@ await leg("C6 a stop signal mid-run aborts the stub's run and leaves the item le
   await c.run(["add", "#1"]);
   const stop = new AbortController(); let aborted = false;
   const runner = (_r: string, o: { signal?: AbortSignal }) => new Promise((res) => { o.signal?.addEventListener("abort", () => { aborted = true; res({ rc: 143, output: "" }); }); setTimeout(() => stop.abort(), 30); });
+  const deadline = setTimeout(() => stop.abort(), 10_000); // a run that never starts still ends the leg
   eq(await c.run(["work"], { runner, stop: stop.signal }), 143, "exit");
+  clearTimeout(deadline);
   ok(aborted, "the run was aborted");
   const it = ((await call(a, "GET", "/v1/queue/items")).body.items as { id: string; state: string }[])[0]!;
   eq(it.state, "leased", "still leased, not lost");
