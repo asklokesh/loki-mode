@@ -60,6 +60,8 @@
 #  allow verdict and not_proven keys; events_refuse.  S11. run_summary.ts composeHandoff: always set standards; report_none.
 #  (S9 and S12 covered the command check kind, removed in this release.)  S16. standardsOn always true; switch_off, hook_off.  S17. loadStandardsPacks
 #  reads the repository directory from the working tree instead of the base; repo_from_base.  S18. accept mode 120000 entries; repo_symlink.  S13. loadStandardsPacks throws on a pack; load_counts.
+#  S19. standardsStartLines: drop the LOKI_STANDARDS unset test (print the line on any off); explicit_off.  S20. loadStandardsPacks: drop the insideRepo
+#  refusal; inside_repo.  S21. writeStandardsStartLines: write pack lines to out under --json; json_route.
 #  S14. hooks.ts settleWithin: drop the timer from the race; settle hangs (the cell times out).  S15. standardsHook: skip standardsConfigured; hook_null.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -600,6 +602,18 @@ out("configured_repo", [K.standardsConfigured(rB, {}), K.standardsConfigured(rB,
 // 4b the switch: off beats LOKI_STANDARDS_PACKS and a pack directory; the start lines say so only when LOKI_STANDARDS_PACKS is set
 out("switch_off", [K.standardsConfigured(rB, { LOKI_STANDARDS_PACKS: pd }), K.standardsConfigured(rB, { LOKI_STANDARDS: "0", LOKI_STANDARDS_PACKS: pd, LOKI_STANDARDS_REPO: "1" }), JSON.stringify(K.standardsStartLines(rB, "HEAD", {})), K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS_PACKS: pd }).err.length, K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS_PACKS: pd }).out.length].join(" "));
 out("start_line", K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }).out.join("|"));
+// 4c an explicit off is a decision: no line for 0, off, false or no; unset with packs set prints the one stderr line
+out("explicit_off", [...["0", "off", "false", "no", "OFF"].map((v) => { const l = K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS: v, LOKI_STANDARDS_PACKS: pd }); return l.out.length + l.err.length; }),
+  K.standardsStartLines(rB, "HEAD", { LOKI_STANDARDS_PACKS: pd }).err.filter((l: string) => l.includes("LOKI_STANDARDS_PACKS is set but LOKI_STANDARDS is off")).length].join(" "));
+// 4d a pack named by LOKI_STANDARDS_PACKS whose real path is inside the repository is refused naming LOKI_STANDARDS_REPO; one outside is used
+const outPd = join(T, "outside-packs"); mkdirSync(outPd, { recursive: true }); writeFileSync(join(outPd, "o.json"), JSON.stringify({ ...base, name: "outside", rules: [{ id: "r", text: "OUT" }] }));
+symlinkSync(join(rB, ".github/loki-standards"), join(T, "link-into-repo"));
+const inWhy = (e: string): string => { const l = K.loadStandardsPacks(rB, { LOKI_STANDARDS: "1", LOKI_STANDARDS_PACKS: e }); return l.packs.length === 0 && l.rejected.length === 1 && l.rejected[0].reason.includes("LOKI_STANDARDS_REPO") ? "refused" : `used ${l.packs.length} ${JSON.stringify(l.rejected)}`; };
+const outL = K.loadStandardsPacks(rB, { LOKI_STANDARDS: "1", LOKI_STANDARDS_PACKS: join(outPd, "o.json") });
+out("inside_repo", [inWhy(".github/loki-standards/p.json"), inWhy(join(rB, ".github/loki-standards/p.json")), inWhy(join(T, "link-into-repo")), inWhy(join(T, "link-into-repo", "p.json")), `${outL.packs.map((x: { name: string }) => x.name).join(",")} ${outL.rejected.length}`].join(" "));
+// 4e the start line under --json goes to stderr (stdout stays one JSON document); without --json it goes to stdout
+const route = (json: boolean): string => { const o: string[] = [], e: string[] = []; K.writeStandardsStartLines(rB, "HEAD", { LOKI_STANDARDS: "1", LOKI_STANDARDS_REPO: "1" }, json, (l: string) => { o.push(l); }, (l: string) => { e.push(l); }); return `${o.length}/${e.length}/${e.concat(o).every((l) => l.startsWith("standards: p 1"))}`; };
+out("json_route", `${route(true)} ${route(false)}`);
 // 4c repository packs come from the base ref: a working-tree edit, an uncommitted new pack and a symlink entry are not read; an unreadable base is said
 writeFileSync(join(rB, ".github/loki-standards/p.json"), JSON.stringify({ ...base, rules: [{ id: "r", text: "EDITED IN THE TREE" }] }));
 writeFileSync(join(rB, ".github/loki-standards/new.json"), JSON.stringify({ ...base, name: "new", rules: [{ id: "r", text: "NEW IN THE TREE" }] }));
@@ -751,6 +765,9 @@ std_is configured_none false "nothing set: not configured"
 std_is configured_repo "false false true 1 0" "a committed .github/loki-standards pack is used only with LOKI_STANDARDS=1 and LOKI_STANDARDS_REPO=1"
 std_is switch_off 'false false {"out":[],"err":[]} 1 0' "LOKI_STANDARDS unset or 0 beats LOKI_STANDARDS_PACKS and LOKI_STANDARDS_REPO; one stderr line only when LOKI_STANDARDS_PACKS is set"
 std_is start_line "standards: p 1 from .github/loki-standards/p.json at HEAD: 1 rule, 0 checks (reported only)" "with packs in use the start line names each pack, its source and its rule and check counts"
+std_is explicit_off "0 0 0 0 0 1" "an explicit LOKI_STANDARDS=0, off, false or no with LOKI_STANDARDS_PACKS set prints nothing; unset prints the one stderr line"
+std_is inside_repo "refused refused refused refused outside 0" "a LOKI_STANDARDS_PACKS entry inside the repository (relative, absolute, a symlink from outside to the pack directory or to a pack) is refused naming LOKI_STANDARDS_REPO; a pack outside is used"
+std_is json_route "0/1/true 1/0/true" "with --json the pack line goes to stderr; without it to stdout"
 std_is repo_from_base "1 REPO_PACK_RULE .github/loki-standards/p.json at HEAD" "repository packs are read at the base ref: a working-tree edit and an uncommitted new pack are not read"
 std_is repo_symlink "0 is a symlink (refused)" "a committed symlink in the pack directory is refused, never followed"
 std_is repo_bad_base "repository packs skipped: the base ref cannot be read" "an unreadable base ref skips the repository packs with a reason"
