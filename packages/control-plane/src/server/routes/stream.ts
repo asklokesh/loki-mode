@@ -14,18 +14,32 @@ const num = (v: string | undefined, d: number) => { const n = Number(v); return 
 export type SseTick = () => string[] | { frames: string[]; end: true };
 
 /** Bounded SSE responder (shared by the run streams and the Ask stream). Each instance has its own slot count; a slot is freed exactly once on abort, cancel, end or error. */
+/** Stream caps for scoped callers (tenancy, review 4 item 2), all derived from the pool size: slots kept for the owner, and the most one
+ *  organisation or one token may hold. With max 32: 8 kept for the owner, 12 per organisation, 4 per token. */
+export function scopedStreamCaps(maxStreams: number): { ownerReserve: number; perOrg: number; perToken: number } {
+  const ownerReserve = Math.max(1, Math.ceil(maxStreams / 4)), perOrg = Math.max(1, Math.floor((maxStreams - ownerReserve) / 2));
+  return { ownerReserve, perOrg, perToken: Math.max(1, Math.min(4, perOrg)) };
+}
+
 export function createSse(opts: { pollMs: number; heartbeatMs: number; maxStreams: number }) {
   const enc = new TextEncoder();
   let open = 0;
+  // scoped streams only (a key is passed only for an API token): owner streams and every stream with tenancy off use the one pool, as before
+  const caps = scopedStreamCaps(opts.maxStreams), scopedOpen = { all: 0, org: new Map<string, number>(), token: new Map<string, number>() };
   const headers = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" };
 
-  return (signal: AbortSignal, hello: string, tick: SseTick): Response => {
+  return (signal: AbortSignal, hello: string, tick: SseTick, key?: { org: string; token: string }): Response => {
     if (open >= opts.maxStreams) return Response.json({ error: "too many streams" }, { status: 429, headers: { "retry-after": "5" } });
+    if (key && (open >= opts.maxStreams - caps.ownerReserve || (scopedOpen.org.get(key.org) ?? 0) >= caps.perOrg || (scopedOpen.token.get(key.token) ?? 0) >= caps.perToken)) {
+      return Response.json({ error: "too many streams for this token or organisation", code: "stream_cap" }, { status: 429, headers: { "retry-after": "5" } });
+    }
     open++;
+    const bump = (d: number) => { if (!key) return; scopedOpen.all += d; scopedOpen.org.set(key.org, (scopedOpen.org.get(key.org) ?? 0) + d); scopedOpen.token.set(key.token, (scopedOpen.token.get(key.token) ?? 0) + d); };
+    bump(1);
     let freed = false;
     let poll: ReturnType<typeof setInterval> | undefined;
     let beat: ReturnType<typeof setInterval> | undefined;
-    const free = () => { if (freed) return; freed = true; clearInterval(poll); clearInterval(beat); open--; };
+    const free = () => { if (freed) return; freed = true; clearInterval(poll); clearInterval(beat); open--; bump(-1); };
     const body = new ReadableStream<Uint8Array>({
       start(ctrl) {
         const send = (s: string) => { try { ctrl.enqueue(enc.encode(s)); } catch { free(); } };
@@ -75,7 +89,7 @@ export function mount(ctx: RouteCtx): void {
     };
     const first = tick(); // replay for a resuming client is flushed with the hello
     if (!Array.isArray(first)) return c.json({ error: "unauthorized" }, 401);
-    return sse(c.req.raw.signal, `retry: 3000\n: connected\n\n${first.join("")}`, tick);
+    return sse(c.req.raw.signal, `retry: 3000\n: connected\n\n${first.join("")}`, tick, scoped ? { org: scoped.orgId, token: scoped.tokenId } : undefined);
   });
 
   ctx.app.get("/v1/stream", (c) => {

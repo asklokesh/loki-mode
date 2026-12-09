@@ -272,6 +272,25 @@ await leg("threat (S5): a stream opened before a revoke stops delivering at the 
   ok(b.includes("after-revoke") && !b.includes("access ended"), `kept stream: ${b.slice(-160)}`);
   revoked.cancel(); kept.cancel(); u.close();
 });
+await leg("review 4 item 2: stream slots: a scoped token and an organisation are capped and the owner keeps reserved slots; tenancy off keeps the single pool", async () => {
+  const { scopedStreamCaps } = await import(join(CP, "server/routes/stream.ts"));
+  eq(scopedStreamCaps(32), { ownerReserve: 8, perOrg: 12, perToken: 4 }, "caps for the default pool");
+  process.env.LOKI_CONTROL_STREAM_MAX = "8"; // reserve 2, 3 per organisation, 3 per token
+  const u = mk({ token: OWNER, tenancy: true }), off = mk({ token: OWNER }); delete process.env.LOKI_CONTROL_STREAM_MAX;
+  await seed(u, OWNER); await seed(off, OWNER); const k = tenants(u.db);
+  const open: Response[] = [];
+  const st = async (a: App, tok: string, p = "/v1/runs/srcA/ra1/stream") => { const r = await a.app.fetch(new Request(`http://127.0.0.1${p}`, { headers: { host: "127.0.0.1", authorization: `Bearer ${tok}` } }), LOOP); if (r.status === 200) open.push(r); return r.status; };
+  const a3 = [await st(u, k.alice.token), await st(u, k.alice.token), await st(u, k.alice.token), await st(u, k.alice.token)];
+  eq(a3, [200, 200, 200, 429], "a token gets 3, then 429");
+  eq(await st(u, k.vic.token), 429, "its organisation is at its cap too");
+  const b = () => st(u, k.bob.token, "/v1/runs/srcB/rb1/stream");
+  eq([await b(), await b(), await b(), await b()], [200, 200, 200, 429], "another organisation still opens its own 3; then scoped streams have reached the owner's reserve");
+  eq([await st(u, OWNER), await st(u, OWNER), await st(u, OWNER)], [200, 200, 429], "the owner gets the reserved slots, then the pool is full");
+  const offRes: number[] = []; for (let i = 0; i < 9; i++) offRes.push(await st(off, OWNER));
+  eq(offRes, [200, 200, 200, 200, 200, 200, 200, 200, 429], "tenancy off: one pool of 8, as before");
+  for (const r of open) await r.body?.cancel().catch(() => {});
+  u.close(); off.close();
+});
 await leg("threat: the secret is compared in constant time (every lookup goes through digestEqual, which uses timingSafeEqual)", () => {
   let calls = 0;
   const spy = (a: string, b: string) => { calls++; return ten.digestEqual(a, b); };
