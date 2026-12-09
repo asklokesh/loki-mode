@@ -561,6 +561,21 @@ await leg("C18 review S5: a worker whose heartbeats go unanswered stops its run 
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "leased", "not completed; it expires back to the queue");
   a.close();
 });
+await leg("C19 review 2 item 6: with a 100-character owner/repo a finished issue added again is a new item that runs (the add says it ran before), and another issue is not refused", async () => {
+  const owner = "o".repeat(39), name = "r".repeat(60), long = `${owner}/${name}`;
+  ok(long.length === 100, "100 characters");
+  const a = mk({ queue: true }), d = checkout("c19", `https://github.com/${long}.git`), c = cli(a, d);
+  let runs = 0; const runner = async () => { runs++; return { rc: 0, output: "" }; };
+  eq(await c.run(["add", "#1"]), 0, "add"); eq(await c.run(["work", "--once"], { runner }), 0, "ran");
+  c.outs.length = 0; eq(await c.run(["add", "#1"]), 0, "add again");
+  ok(c.outs.join("").includes(`queued: ${long}#1 (it ran `) && c.outs.join("").includes("this queues it again)"), c.outs.join(""));
+  eq(await c.run(["work", "--once"], { runner }), 0, "ran again"); eq(runs, 2, "the re-added issue ran");
+  c.outs.length = 0; c.errs.length = 0; eq(await c.run(["add", "#2"]), 0, "another issue");
+  ok(c.outs.join("").includes(`queued: ${long}#2\n`), c.outs.join("") + c.errs.join(""));
+  const keys = ((await call(a, "GET", "/v1/queue/items")).body.items as { dedupe_key: string }[]).map((i) => i.dedupe_key);
+  ok(keys.every((k) => /^q:[0-9a-f]{64}$/.test(k)) && new Set(keys).size === 3, JSON.stringify(keys));
+  a.close();
+});
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
   mkdirSync(join(d, ".loki"), { recursive: true });

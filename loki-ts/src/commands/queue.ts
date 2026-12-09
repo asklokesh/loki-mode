@@ -9,6 +9,7 @@
 //                               before the next item once cumulative recorded spend reaches the cap.
 // The runner and the governor are injectable so tests never call claude.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
@@ -588,7 +589,6 @@ async function checkoutRepo(cwd: string, env: NodeJS.ProcessEnv): Promise<string
     if (gh) return gh;
   } catch { /* no origin read: a checkout of its own */ }
   const { realpathSync } = await import("node:fs");
-  const { createHash } = await import("node:crypto");
   let real = cwd; try { real = realpathSync(cwd); } catch { /* as given */ }
   return `${LOCAL_REPO_OWNER}/${createHash("sha256").update(`${hostname()}:${real}`).digest("hex").slice(0, 24)}`;
 }
@@ -611,7 +611,8 @@ function qualify(ref: string, repo: string | null): { ref: string; repo: string 
 /** review M3: the idempotency key of one queued item: its repository, ref and the moment it was added. A file queue entry keeps that moment
  *  (added_at), so the add that wrote it and every later move of it send the same key, and the store answers a replay with the item it already
  *  has (open or finished) instead of a second one. */
-const itemKey = (q: { ref: string; repo: string | null }, addedAt: string): string => `q:${q.repo ?? "-"}:${q.ref}:${addedAt}`.slice(0, 200);
+// review 2 item 6: a sha256, so a long repository name never cuts the moment (or the issue number) off the key.
+const itemKey = (q: { ref: string; repo: string | null }, addedAt: string): string => `q:${createHash("sha256").update(`${q.repo ?? "-"}\n${q.ref}\n${addedAt}`).digest("hex")}`;
 
 async function enqueueRef(cp: Cp, q: { ref: string; repo: string | null }, addedAt: string, pr?: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
   return cp.call("POST", "/v1/queue/items", { kind: "start", ref: q.ref, repo: q.repo, request: pr === undefined ? {} : { pr }, dedupe_key: itemKey(q, addedAt) });
@@ -669,7 +670,18 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
     let r: { status: number; body: Record<string, unknown> };
     try { r = await enqueueRef(cp, q, q.at); }
     catch (e) { r = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
-    if (r.status === 201) { added++; d.out(`queued: ${q.ref}\n`); continue; }
+    if (r.status === 201) {
+      added++;
+      // review 2 item 6: an issue that already ran is queued again on purpose (a new item, it runs again); say so when the store still has that run
+      let ran = "";
+      try {
+        const f = await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", ref: q.ref, ...(q.repo ? { repo: q.repo } : {}), state: "done,failed", limit: "1" })}`);
+        const prev = ((f.body.items as CpItem[] | undefined) ?? [])[0] as (CpItem & { finished_at?: string | null }) | undefined;
+        if (f.status === 200 && prev?.finished_at) ran = ` (it ran ${formatAge(prev.finished_at, d.now())} ago; this queues it again)`;
+      } catch { /* the note is optional */ }
+      d.out(`queued: ${q.ref}${ran}\n`);
+      continue;
+    }
     if (r.status === 200) { d.out(`already queued: ${q.ref}\n`); continue; }
     if (r.status === 400 || r.status === 409) { d.err(`loki queue add: the Control Plane refused ${q.ref}: HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}\n`); return 1; }
     // review M3: 429, 5xx or no answer. Only the refs the store did not take go to the file queue, each with the moment used in its key, so if the
