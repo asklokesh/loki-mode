@@ -262,14 +262,16 @@ export const isChangeSection = (s: string | undefined): s is ChangeSection => CH
 
 export type FactKind = "decision" | "approval" | "deploy" | "link";
 export interface KindFact { kind: FactKind; f: ChangeFact }
-/** Splits a Change's events into the signed record and everything else. Only in_signed_log === true is signed: a missing or false field (an older
+/** Splits a Change's events into the signed record and everything else. An entry is signed only when the server counted it and it is in a signed
+ *  run log (in_signed_log === true) or was verified signed outside a run log (signed === true, a deploy record). A missing or false field (an older
  *  server, a running or unsigned run, a change stream) is unsigned. Nothing unsigned may be shown or counted as a decision, approval or deploy. */
 export function splitFacts(d: Pick<ChangeDetail, "policy_decisions" | "approvals" | "deploys" | "links">): { signed: KindFact[]; unsigned: KindFact[] } {
   const all: KindFact[] = [
     ...(d.policy_decisions ?? []).map((f) => ({ kind: "decision" as const, f })), ...(d.approvals ?? []).map((f) => ({ kind: "approval" as const, f })),
     ...(d.deploys ?? []).map((f) => ({ kind: "deploy" as const, f })), ...(d.links ?? []).map((f) => ({ kind: "link" as const, f })),
   ].sort((a, b) => String(a.f.ts).localeCompare(String(b.f.ts)));
-  const isSigned = (x: KindFact): boolean => x.f.counted === true && x.f.in_signed_log === true; // both flags: the server sets them together, and a future server that splits them must not promote an uncounted entry
+  // counted is required with either signed flag: a server that splits them must never promote an uncounted entry
+  const isSigned = (x: KindFact): boolean => x.f.counted === true && (x.f.in_signed_log === true || x.f.signed === true);
   return { signed: all.filter(isSigned), unsigned: all.filter((x) => !isSigned(x)) };
 }
 const clipText = (v: unknown, n = 160): string => { const s = typeof v === "string" ? v : v === null || v === undefined ? "" : JSON.stringify(v) ?? ""; return s.length > n ? `${s.slice(0, n)}...` : s; };

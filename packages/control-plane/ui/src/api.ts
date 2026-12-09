@@ -306,8 +306,8 @@ export interface ChangeRow {
   decision_count: number; approval_count: number; deploy: { status: string; environment: string | null; at: string | null } | null; first_seen: string | null; last_seen: string | null;
 }
 export interface ChangesResponse { changes: ChangeRow[]; total: number; next_cursor: string | null }
-/** A change event (policy.decided, approval.recorded, deploy.recorded, change.linked). in_signed_log true only inside a signed, untampered run log. */
-export interface ChangeFact { ts: string; source_id: string; run_id: string; seq: number; from_stream: boolean; counted: boolean; in_signed_log?: boolean; data: Record<string, unknown> }
+/** A change event (policy.decided, approval.recorded, deploy.recorded, change.linked). in_signed_log true only inside a signed, untampered run log; signed true for an entry verified signed outside a run log (a deploy record). */
+export interface ChangeFact { ts: string; source_id: string; run_id: string; seq: number; from_stream: boolean; counted: boolean; in_signed_log?: boolean; signed?: boolean; data: Record<string, unknown> }
 export interface ChangeDetail extends ChangeRow {
   runs: RunRow[]; runs_truncated: boolean;
   unsigned_decision_count: number; unsigned_approval_count: number; unsigned_deploy_count: number; unsigned_link_count: number;
