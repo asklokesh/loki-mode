@@ -67,6 +67,9 @@
 #   X1 buildAttestation: copy the mapping rows whole again; C1-5 finds nistCrossReference in a signed row.
 #   7a buildAttestation: bind up to the last run.completed again; C1-18 binds the later prefix (lines differ).
 #   N1 verifyAttestation: summary starts with attestation: again; C1-19 fails.
+#   A4a verify_cmd.ts attestFileCmd: drop the run-outcome test; C1-20 exits 0 for a PARTIAL run.
+#   A4b verify_cmd.ts: check a bundle beside a VERIFIED receipt only; C1-21 lets an unsigned receipt through (rc 3, no bundle check).
+#   A4c verifyAttestation: drop the nested-too-deeply test; C1-22 reads TAMPERED (unknown key), not UNCHECKED with the reason.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -491,6 +494,7 @@ r.run_id = rid; delete r.log_seal; delete r.verification; delete r.receipt_sha25
 r.evidence = [`ran with ${can}`]; r.not_proven = [...(r.not_proven ?? []), can];
 r.events_sha256 = createHash("sha256").update(lines.slice(0, pre.length).join("\n") + "\n").digest("hex");
 if (process.env.C1_LEAKY === "1") { r.checks = [{ name: "run /Users/bob/work/secret.test.ts", result: "fail" }]; }
+if (process.env.C1_VERDICT) r.verdict = process.env.C1_VERDICT;
 if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, unknown>) => ({ ...c, result: "not_run" }));
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
 r.receipt_sha256 = v.computeReceiptHash(r);
@@ -515,6 +519,7 @@ const root = process.env.RT_ROOT!, [inp, outp, keyf, edit] = process.argv.slice(
 const d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
 const st = JSON.parse(Buffer.from(JSON.parse(readFileSync(inp, "utf8")).payload, "base64").toString("utf8"));
 if (edit === "nullpayload") { const k0 = createPrivateKey(readFileSync(keyf)); writeFileSync(outp, JSON.stringify(d.signStatement(null as never, k0, sg.kidOf(createPublicKey(k0)))) + "\n"); process.exit(0); }
+if (edit === "deep") { let o: Record<string, unknown> = {}; const top = o; for (let i = 0; i < 300; i++) { const n = {}; o.x = n; o = n; } st.predicate.deep = top; }
 if (edit === "nobom") { st.predicate.aiBom = null; st.predicate.evidence = st.predicate.evidence.filter((e: string) => e !== "aiBom"); }
 if (edit === "compliant") { const c = st.predicate.controls; c.frameworks[1].status = "mapped"; c.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", controlText: "SOC 2 CC8.1 compliant", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }); c.statement = "This change is SOC 2 and ISO 27001 compliant."; }
 if (edit === "compliantflag") st.predicate.compliant = true;
@@ -752,5 +757,25 @@ const b = d.buildAttestation(dir, "export", "0.0.0"); console.log(b.ok ? [b.stat
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"
 [ "$(grep -cE '^ *attestation:' <<< "$out")" = 1 ] && grep -q '^attestation: VERIFIED against the supplied key' <<< "$out" && [ "$(grep -c '^  evidence bundle: VERIFIED' <<< "$out")" = 1 ] \
     && ok "C1-19 verify output: one 'attestation:' line (the receipt key line) and one 'evidence bundle:' line" || bad "C1-19 output words: $(grep -nE 'attestation:|evidence bundle:' <<< "$out" | cut -c1-60 | tr '\n' '|')"
+
+# C1-20 (review addendum 4): an intact bundle of a run whose outcome is not VERIFIED exits 4 on both paths and says so.
+c1mk partial C1_VERDICT=PARTIAL; c1hook partial LOKI_ATTEST=1 >/dev/null
+o1="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD partial)/attestation.dsse.json" 2>&1)"; r1=$?
+o2="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD partial)/receipt.json" 2>&1)"; r2=$?
+[ "$r1" = 4 ] && grep -qx 'verdict: NOT VERIFIED (run outcome PARTIAL; evidence bundle integrity intact) (head drift not checked: no checkout beside this file)' <<< "$o1" && grep -q '^evidence bundle: VERIFIED (kid ' <<< "$o1" \
+    && [ "$r2" = 4 ] && grep -qx 'verdict: NOT VERIFIED (run outcome PARTIAL; receipt integrity intact)' <<< "$o2" \
+    && ok "C1-20 a PARTIAL run's intact bundle: rc 4 with 'NOT VERIFIED (run outcome PARTIAL; evidence bundle integrity intact)'; the receipt path says rc 4 as before" || bad "C1-20 not-VERIFIED outcome: rc $r1 $(tr '\n' '|' <<< "${o1:0:300}") / rc $r2 $(tr '\n' '|' <<< "${o2:0:200}")"
+# C1-21 (review addendum 4): an UNSIGNED receipt with a bundle beside it never passes: the bundle was signed over the signed receipt's bytes.
+c1copy un; python3 -I -c 'import json, sys; p = sys.argv[1]; r = json.load(open(p)); r["verification"] = {"jwt": None, "kid": None}; json.dump(r, open(p, "w"), indent=2)' "$(RD un)/receipt.json"
+o1="$(cd "$C1" && bash "$ROOT/bin/loki" verify --allow-unsigned --pubkey "$C1/k.jwk" "$(RD un)/receipt.json" 2>&1)"; r1=$?
+o0="$(cd "$C1" && bash "$ROOT/bin/loki" verify --allow-unsigned "$(RD un)/receipt.json" 2>&1)"; r0=$?
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD un)/attestation.dsse.json")"
+[ "$r1" = 1 ] && grep -qx 'verdict: TAMPERED' <<< "$o1" && grep -q '^  evidence bundle: receipt.json changed after the bundle was signed' <<< "$o1" && case "$r" in "1 TAMPERED|evidence bundle: receipt.json changed after the bundle was signed"*) true ;; *) false ;; esac \
+    && [ "$r0" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$o0" \
+    && ok "C1-21 an unsigned receipt beside a bundle: TAMPERED rc 1 on both paths with --pubkey, even with --allow-unsigned; with no key for the bundle's signer, UNCHECKED rc 2"  || bad "C1-21 unsigned receipt: rc $r1 $(tr '\n' '|' <<< "${o1:0:300}") / $r"
+# C1-22 (review addendum 4): a signed payload nested too deeply is UNCHECKED with the reason, not a crash.
+c1copy deep; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD deep)/attestation.dsse.json" "$C1/k.pem" deep)
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD deep)/attestation.dsse.json")"
+case "$r" in "2 UNCHECKED|evidence bundle: payload cannot be read (nested too deeply)") ok "C1-22 a signed payload nested 300 deep: UNCHECKED rc 2 with the reason" ;; *) bad "C1-22 nested payload gave: $r" ;; esac
 
 finish
