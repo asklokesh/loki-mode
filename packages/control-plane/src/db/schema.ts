@@ -287,3 +287,57 @@ export const queueItems = sqliteTable("queue_items", {
   index("queue_items_dedupe").on(t.dedupeKey),
   uniqueIndex("queue_items_dedupe_open").on(t.dedupeKey).where(sql`${t.state} in ('queued', 'leased') and ${t.dedupeKey} is not null`),
 ]);
+
+// B2 CAMPAIGNS (migration 0012; created only, 0011's queue_items is untouched). Dark: routes/campaigns.ts is the only reader and writer, and it
+// runs only on a server started with LOKI_QUEUE=control. A campaign is a named, sealed set of issue items run through the work queue with a
+// concurrency limit and optional stop conditions. state: draft | running | paused | done | stopped. spec_sha256 is the sha256 of the item list
+// as the client sent it (one ref per line, in order); a create replayed with the same name and spec answers with this row, a different spec is a
+// 409. sealed: 1 once every expected item is stored and their hash equals spec_sha256; only a sealed campaign starts. generation counts resumes:
+// the queue dedupe key of an item is camp:<id>:<seq>:<generation>, so an enqueue replayed inside one generation never doubles an item.
+export const campaigns = sqliteTable("campaigns", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  kind: text("kind").notNull().default("issues"), // issues: each item is an issue | instruction: one instruction applied to each item's repository checkout
+  instruction: text("instruction"), // kind instruction: the text, stored once here and never copied into an item
+  specSha256: text("spec_sha256").notNull(),
+  state: text("state").notNull(),
+  sealed: integer("sealed").notNull().default(0),
+  itemsExpected: integer("items_expected").notNull(),
+  concurrency: integer("concurrency").notNull(),
+  stopAfterFailures: integer("stop_after_failures"),
+  maxRuns: integer("max_runs"),
+  pr: integer("pr"), // 1 open a PR, 0 --no-pr, null the worker's own choice
+  generation: integer("generation").notNull().default(0),
+  stopReason: text("stop_reason"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  startedAt: text("started_at"),
+  finishedAt: text("finished_at"),
+}, (t) => [
+  uniqueIndex("campaigns_name").on(t.name),
+  index("campaigns_state").on(t.state),
+]);
+
+// One row per campaign item. state: pending (not in the queue) | queued (its queue item is open: queued or leased) | done | failed | cancelled |
+// skipped (the issue was already open in the queue outside this campaign; never linked, never cancelled by it). The terminal state is copied here
+// from the queue item when it finishes, so the queue's retention never makes a finished item read as pending. change_id is the queue item's.
+export const campaignItems = sqliteTable("campaign_items", {
+  campaignId: text("campaign_id").notNull(),
+  seq: integer("seq").notNull(),
+  ref: text("ref").notNull(),
+  repo: text("repo").notNull(),
+  path: text("path"), // kind instruction: the local checkout the worker runs in (its working directory only)
+  state: text("state").notNull(),
+  queueItemId: text("queue_item_id"),
+  changeId: text("change_id"),
+  runs: integer("runs").notNull().default(0),
+  lastError: text("last_error"),
+  updatedAt: text("updated_at").notNull(),
+  finishedAt: text("finished_at"),
+}, (t) => [
+  primaryKey({ columns: [t.campaignId, t.seq] }),
+  uniqueIndex("campaign_items_ref").on(t.campaignId, t.ref),
+  index("campaign_items_state").on(t.campaignId, t.state, t.seq),
+  index("campaign_items_queue").on(t.queueItemId),
+  index("campaign_items_change").on(t.campaignId, t.changeId),
+]);

@@ -208,6 +208,87 @@ PY
 echo "  store race: $hv"
 case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
 
+# ---- B2 campaigns across processes: one real server, the real `loki queue campaign` CLI and real worker processes (stub runner) ----
+# 1. kill -9 of the client half way through a create (its batches go through a proxy that holds each items POST 0.3 s, so the kill lands after
+#    two or more of 15 batches); 2. two clients then run the same create, and then the same start, at once; 3. a campaign run by three workers is
+#    killed with every process (server and workers) mid-way and continues when they are started again. Read back from the store.
+echo "TEST: campaigns across processes (kill the client half way, two clients at once, kill every process and restart)"
+KD="$T/camp"; mkdir -p "$KD"; kpids=()
+trap 'for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; _min_cleanup' EXIT
+kserve() { (cd "$KD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$KD/control.db" PORT="${2:-0}" LOKI_QUEUE_MAX_ACTIVE=4 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
+    bun "$CP/src/server/serve.ts" >"$KD/$1.log" 2>&1) & kpids+=("$!"); KSRV="$!"; }
+kurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$KD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+    sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$KD/$1.log" | head -1 | sed 's:/*$::'; }
+kcli() { env -u LOKI_CONTROL_TOKEN LOKI_QUEUE=control LOKI_CONTROL_URL="$1" bun "$ROOT/loki-ts/src/cli.ts" queue campaign "${@:2}"; }
+kq() { python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchone()[0])' "$KD/control.db" "$1"; }
+kserve s1; KU="$(kurl s1)"
+if [ -z "$KU" ]; then bad "campaign server did not start: $(head -c 300 "$KD/s1.log" | tr '\n' ' ')"; else
+    python3 -I - "$KU" "$KD/proxy.port" >"$KD/proxy.log" 2>&1 <<'PY' & kpids+=("$!")
+import http.server, sys, time, urllib.request, urllib.error
+up = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def go(self):
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)) if self.command == "POST" else None
+        if self.command == "POST" and self.path.endswith("/items"): time.sleep(0.3)
+        req = urllib.request.Request(up + self.path, data=body, method=self.command, headers={"content-type": "application/json"} if body is not None else {})
+        try: r = urllib.request.urlopen(req); code, data = r.status, r.read()
+        except urllib.error.HTTPError as e: code, data = e.code, e.read()
+        self.send_response(code); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    do_GET = do_POST = go
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); open(sys.argv[2], "w").write(str(s.server_address[1])); s.serve_forever()
+PY
+    i=0; while [ $i -lt 50 ] && [ ! -s "$KD/proxy.port" ]; do sleep 0.1; i=$((i + 1)); done
+    PX="http://127.0.0.1:$(cat "$KD/proxy.port" 2>/dev/null)"
+    for r in b1 b2 b3; do for n in $(seq 1 1000); do echo "acme/$r#$n"; done; done > "$KD/big.txt"
+    kcli "$PX" create big --file "$KD/big.txt" --concurrency 4 >"$KD/cut.log" 2>&1 & cutpid=$!; kpids+=("$cutpid")
+    i=0; while [ $i -lt 200 ] && [ "$(kq "select count(*) from campaign_items" 2>/dev/null || echo 0)" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+    kill -9 "$cutpid" 2>/dev/null; wait "$cutpid" 2>/dev/null
+    cut_items="$(kq "select count(*) from campaign_items")"; cut_sealed="$(kq "select coalesce(max(sealed), -1) from campaigns")"
+    kcli "$KU" start big >"$KD/start-cut.log" 2>&1; start_cut_rc=$?
+    kcli "$KU" create big --file "$KD/big.txt" --concurrency 4 >"$KD/c1.log" 2>&1 & p1=$!
+    kcli "$KU" create big --file "$KD/big.txt" --concurrency 4 >"$KD/c2.log" 2>&1 & p2=$!
+    wait "$p1"; r1=$?; wait "$p2"; r2=$?
+    kcli "$KU" start big >"$KD/st1.log" 2>&1 & p1=$!; kcli "$KU" start big >"$KD/st2.log" 2>&1 & p2=$!
+    wait "$p1"; s1=$?; wait "$p2"; s2=$?
+    got="$(kq "select count(*) from campaigns")/$(kq "select count(*) from campaign_items")/$(kq "select sealed from campaigns where name = 'big'")/$(kq "select count(*) from queue_items")/$(kq "select count(*) from actions where kind = 'campaign.start'")"
+    echo "  cut at $cut_items of 3000 items (sealed $cut_sealed); start of the cut campaign rc $start_cut_rc; two creates rc $r1 $r2; two starts rc $s1 $s2; campaigns/items/sealed/queue items/starts = $got"
+    { [ "$cut_items" -ge 400 ] && [ "$cut_items" -lt 3000 ] && [ "$cut_sealed" = 0 ] && [ "$start_cut_rc" = 1 ]; } \
+        && ok "kill -9 of the client half way ($cut_items of 3000 stored): the campaign is not sealed and does not start" || bad "cut: items $cut_items sealed $cut_sealed start rc $start_cut_rc"
+    { [ "$r1$r2$s1$s2" = 0000 ] && [ "$got" = "1/3000/1/4/1" ]; } \
+        && ok "two clients run the same create and the same start at once: one sealed campaign of 3000 items, started once, 4 queue items (its concurrency)" || bad "two clients: rc $r1 $r2 $s1 $s2, got $got"
+    kcli "$KU" stop big >/dev/null 2>&1
+    # 3. kill every process mid-run, start them again, the campaign finishes; every item done once except those held at the kill (at least once)
+    for r in w1 w2 w3; do for n in $(seq 1 20); do echo "acme/$r#$n"; done; done > "$KD/run.txt"
+    kcli "$KU" create run --file "$KD/run.txt" --concurrency 4 >/dev/null 2>&1 && kcli "$KU" start run >/dev/null 2>&1
+    kwork() { for r in w1 w2 w3; do
+        [ -d "$KD/$r" ] || { mkdir -p "$KD/$r" && git -C "$KD/$r" init -q && git -C "$KD/$r" remote add origin "https://github.com/acme/$r.git"; }
+        B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
+    kwork "$KU"
+    i=0; while [ $i -lt 300 ] && [ "$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")" -lt 12 ]; do sleep 0.05; i=$((i + 1)); done
+    for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()
+    at_kill="$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")"
+    kserve s2; KU2="$(kurl s2)"; kwork "$KU2"
+    i=0; while [ $i -lt 600 ] && [ "$(kq "select state from campaigns where name = 'run'")" != done ]; do sleep 0.1; i=$((i + 1)); done
+    : > "$KD/stop"; sleep 0.3
+    rv="$(python3 -I - "$KD/control.db" "$KD" <<'PY'
+import glob, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+st = c.execute("select state from campaigns where name = 'run'").fetchone()[0]
+states = dict(c.execute("select ci.state, count(*) from campaign_items ci join campaigns k on k.id = ci.campaign_id where k.name = 'run' group by ci.state").fetchall())
+ran = [l for f in glob.glob(sys.argv[2] + "/ran-w*.txt") for l in open(f).read().split()]
+twice = sorted(set(r for r in ran if ran.count(r) > 1))
+expired = c.execute("select count(*) from actions where kind = 'queue.expire'").fetchone()[0]
+ok = st == "done" and states.get("done") == 60 and len(set(ran)) == 60 and len(twice) <= 4
+print(("OK " if ok else "BAD ") + "state=%s items=%s distinct_ran=%d ran_twice=%d (%s) expired_leases=%d" % (st, states, len(set(ran)), len(twice), " ".join(twice), expired))
+PY
+)"
+    echo "  killed with $at_kill of 60 done; after restart: $rv"
+    case "$rv" in OK\ *) ok "kill every process mid-campaign ($at_kill of 60 done), start server and workers again: the campaign finishes, all 60 done, only items held at the kill ran twice" ;; *) bad "restart: $rv" ;; esac
+fi
+for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+trap _min_cleanup EXIT
+
 eg="$(ent env LOKI_ENTERPRISE_AUTH=true bash "$ROOT/autonomy/loki" enterprise token generate truth-check | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'tokens.json are not read by the Control Plane' <<< "$eg" && ! grep -q 'LOKI_TENANCY' <<< "$eg" \
     && ok "truth fix: token generate says the token file is not read (even with LOKI_ENTERPRISE_AUTH=true) and names no tenancy switch" || bad "token generate warning: $(head -c 300 <<< "$eg")"

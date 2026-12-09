@@ -40,7 +40,7 @@ if (mode === "worker") {
   const rc = await queueCmd.runQueue(["work", "--no-pr"], {
     lokiDir: join(checkout!, ".loki"), governor: stubGovernor, out: () => {}, err: () => {},
     runner: async (ref: string) => { await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 40))); writeFileSync(outFile!, `${ref}\n`, { flag: "a" }); return { rc: 0, output: "" }; },
-    control: { env: { ...process.env, LOKI_QUEUE: "control", LOKI_CONTROL_URL: url!, LOKI_QUEUE_POLL_SEC: "0.05", LOKI_QUEUE_LEASE_SEC: "300" }, cwd: checkout!, stop: stop.signal, owner: `w-${process.pid}` },
+    control: { env: { ...process.env, LOKI_QUEUE: "control", LOKI_CONTROL_URL: url!, LOKI_QUEUE_POLL_SEC: "0.05", LOKI_QUEUE_LEASE_SEC: process.env.B2_WORKER_LEASE_SEC ?? "300" }, cwd: checkout!, stop: stop.signal, owner: `w-${process.pid}` },
   });
   process.exit(rc);
 }
@@ -759,6 +759,424 @@ await leg("C8 run with the switch on drains this repository's items through the 
   const o = c.outs.join(""); ok(o.includes("Processed: 2   Skipped: 0") && o.includes("acme/api#1") && o.includes("cost:    $0.25"), o);
   ok(existsSync(join(d, ".loki/queue-digest-latest.txt")), "digest");
   a.close();
+});
+
+// ---------- B2 campaigns (routes/campaigns.ts, migration 0012) ----------
+const K = await import(join(CP, "server/routes/campaigns.ts"));
+const KLIM = { maxActive: 50, maxActivePerRepo: 50, maxOpen: 100_000, retentionDays: 30 };
+const refsOf = (n: number, repo = "acme/api") => Array.from({ length: n }, (_, i) => `${repo}#${i + 1}`);
+/** A sealed campaign of refs in batches of 200, as the CLI sends it. */
+const camp = (db: unknown, name: string, refs: string[], o: Record<string, unknown> = {}) => {
+  const c = K.createCampaign(db, { name, spec_sha256: K.specSha256(refs), items_expected: refs.length, ...o }, { now: at(0) });
+  if (c.status !== 201 && c.status !== 200) throw new Error(`create ${c.status} ${JSON.stringify(c.body)}`);
+  const id = c.body.campaign.id as string;
+  for (let i = 0; i < refs.length; i += 200) { const r = K.addItems(db, id, { items: refs.slice(i, i + 200).map((ref, k) => ({ seq: i + k, ref })) }); if (r.status !== 200) throw new Error(`items ${r.status} ${JSON.stringify(r.body)}`); }
+  eq(K.sealCampaign(db, id).status, 200, "seal");
+  return id;
+};
+type DB = { query: (s: string) => { all: (...a: unknown[]) => unknown[]; get: (...a: unknown[]) => unknown } };
+const ci = (db: DB, id: string) => db.query("select seq, ref, state, queue_item_id, runs, last_error from campaign_items where campaign_id = ? order by seq").all(id) as { seq: number; ref: string; state: string; queue_item_id: string | null; runs: number; last_error: string | null }[];
+const openOf = (db: DB, id: string) => (db.query("select count(*) n from campaign_items ci join queue_items q on q.id = ci.queue_item_id where ci.campaign_id = ? and q.state in ('queued', 'leased')").get(id) as { n: number }).n;
+/** Lease and finish every item the queue hands out until nothing is left; returns the refs run, in order. fail(ref) true fails that one. */
+const drain = (db: unknown, o: { fail?: (ref: string) => boolean; maxOpen?: { id: string; cap: number }; t0?: number } = {}) => {
+  const ran: string[] = []; let s = o.t0 ?? 10;
+  for (let k = 0; k < 20_000; k++) {
+    const l = Q.lease(db, { owner: "w" }, { now: at(s++), limits: KLIM });
+    if (!l.body.item) break;
+    if (o.maxOpen) ok(openOf(db as DB, o.maxOpen.id) <= o.maxOpen.cap, `more than ${o.maxOpen.cap} open`);
+    ran.push(l.body.item.ref);
+    Q.finish(db, l.body.item.id, o.fail?.(l.body.item.ref) ? "fail" : "complete", { lease_token: l.body.lease_token, error: "tests red" }, { now: at(s++) });
+  }
+  return ran;
+};
+await leg("K1 create, seal, start: a sealed campaign starts and the pump queues its first items up to the concurrency, each with key camp:<id>:<seq>:0 and the issue's change id", () => {
+  const db = store(), id = camp(db, "deps-bump", refsOf(5), { concurrency: 2, pr: false });
+  const s = K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  eq([s.status, s.body.changed, s.body.campaign.state], [200, true, "running"], "start");
+  const rows = ci(db as DB, id);
+  eq(rows.map((r) => r.state), ["queued", "queued", "pending", "pending", "pending"], "two queued");
+  const qi = db.query("select ref, dedupe_key, change_id, request from queue_items order by rowid").all() as { ref: string; dedupe_key: string; change_id: string; request: string }[];
+  eq(qi.map((q) => [q.ref, q.dedupe_key]), [["acme/api#1", `camp:${id}:0:0`], ["acme/api#2", `camp:${id}:1:0`]], "queue items");
+  eq(JSON.parse(qi[0]!.request), { pr: false, campaign: id }, "request carries pr and the campaign id");
+  eq((db.query("select change_id from campaign_items where seq = 0").get() as { change_id: string }).change_id, qi[0]!.change_id, "change id copied");
+  eq(db.query("select kind from actions where kind like 'campaign.%' order by id").all().map((r) => (r as { kind: string }).kind), ["campaign.create", "campaign.seal", "campaign.start"], "campaign actions rows");
+});
+await leg("K2 idempotent create (kill-half-way at the store): a replayed create answers with the campaign, a replayed batch adds nothing, a cut create cannot start; conflicts and duplicates are 409 and say which", () => {
+  const db = store(), refs = refsOf(450);
+  const c1 = K.createCampaign(db, { name: "big", spec_sha256: K.specSha256(refs), items_expected: 450 }), id = c1.body.campaign.id;
+  K.addItems(db, id, { items: refs.slice(0, 200).map((ref, k) => ({ seq: k, ref })) });
+  eq(K.sealCampaign(db, id).body.code, "items_missing", "half stored: no seal");
+  eq(K.transition(db, id, "start").body.code, "not_sealed", "half stored: no start");
+  const c2 = K.createCampaign(db, { name: "big", spec_sha256: K.specSha256(refs), items_expected: 450 });
+  eq([c2.status, c2.body.existing, c2.body.campaign.id], [200, true, id], "replayed create");
+  for (let i = 0; i < 450; i += 200) K.addItems(db, id, { items: refs.slice(i, i + 200).map((ref, k) => ({ seq: i + k, ref })) });
+  eq(K.sealCampaign(db, id).status, 200, "sealed after the replay");
+  eq((db.query("select count(*) n from campaign_items where campaign_id = ?").get(id) as { n: number }).n, 450, "450 items, none doubled");
+  eq(K.createCampaign(db, { name: "big", spec_sha256: K.specSha256(refsOf(3)), items_expected: 3 }).body.code, "name_taken", "same name, other items");
+  const d = K.createCampaign(db, { name: "dup", spec_sha256: K.specSha256(["acme/a#1", "acme/a#1"]), items_expected: 2 }).body.campaign.id;
+  const dup = K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#1" }, { seq: 1, ref: "acme/a#1" }] });
+  eq([dup.status, dup.body.code, dup.body.error], [409, "duplicate_item", "acme/a#1 is listed twice (items 0 and 1)"], "duplicate");
+  eq((db.query("select count(*) n from campaign_items where campaign_id = ?").get(d) as { n: number }).n, 0, "the whole batch or nothing");
+  K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#1" }] });
+  eq(K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#2" }] }).body.code, "item_conflict", "another ref at a stored seq");
+  eq(K.transition(db, id, "start").body.changed, true, "start"); eq(K.transition(db, id, "start").body.changed, false, "a second start changes nothing");
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api#1" }] }).body.code, "campaign_sealed", "sealed items cannot change");
+});
+await leg("K3 item validation as the queue's: only owner/repo#N issues; flags, paths, text, bare #N, #0 and a secret-looking ref are refused (400 bad_ref) and nothing is stored", () => {
+  const db = store(), tok = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB";
+  for (const ref of ["--dangerously-skip-permissions", "./prd.md", "/etc/passwd", "fix the login bug", "#3", "acme/api#0", "acme/..#3", "acme/api#3 --pr", `acme/${tok}#1`, "ACME/Api#3"]) {
+    const id = K.createCampaign(db, { name: `v${Math.random().toString(36).slice(2, 8)}`, spec_sha256: K.specSha256([ref]), items_expected: 1 }).body.campaign.id;
+    eq(K.addItems(db, id, { items: [{ seq: 0, ref }] }).body.code, "bad_ref", JSON.stringify(ref));
+  }
+  eq((db.query("select count(*) n from campaign_items").get() as { n: number }).n, 0, "nothing stored");
+  eq(K.campaignRef("ACME/Api.git#3"), { ref: "acme/api#3", repo: "acme/api" }, "canonical form");
+  eq(K.createCampaign(db, { name: "-x", spec_sha256: "0".repeat(64), items_expected: 1 }).status, 400, "name");
+  eq(K.createCampaign(db, { name: "x", spec_sha256: "0".repeat(64), items_expected: 5001 }).status, 400, "5000 item cap");
+  eq(K.createCampaign(db, { name: "x", spec_sha256: "0".repeat(64), items_expected: 1, concurrency: 101 }).status, 400, "concurrency cap");
+});
+await leg("K4 workers alone drive it: leases and finishes run every item exactly once with never more than the concurrency open, then the campaign is done", () => {
+  const db = store(), id = camp(db, "all", refsOf(23), { concurrency: 3 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const ran = drain(db, { maxOpen: { id, cap: 3 } });
+  eq([...ran].sort(), [...refsOf(23)].sort(), "each once");
+  eq((K.campaignStatus(db, id).body.campaign as { state: string }).state, "done", "done");
+  eq(ci(db as DB, id).every((r) => r.state === "done" && r.runs === 1), true, "all done, one run each");
+});
+await leg("K5 pause lets running items finish and leases nothing new; resume continues with a new key generation and runs nothing twice", () => {
+  const db = store(), id = camp(db, "p", refsOf(6), { concurrency: 2 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const l = Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM });
+  eq(K.transition(db, id, "pause", {}, { now: at(3) }).body.campaign.state, "paused", "paused");
+  eq(ci(db as DB, id).map((r) => r.state), ["queued", "pending", "pending", "pending", "pending", "pending"], "the queued one is back to pending, the running one stays");
+  eq(K.campaignStatus(db, id).body.counts.cancelled, 0, "status never shows a paused item as cancelled");
+  eq(Q.lease(db, { owner: "w2" }, { now: at(4), limits: KLIM }).body.item, null, "nothing new is leased while paused");
+  Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(5) });
+  eq(ci(db as DB, id)[0]!.state, "done", "the running item finished and was recorded");
+  eq(K.transition(db, id, "resume", {}, { now: at(6), limits: KLIM }).body.campaign.generation, 1, "generation 1");
+  ok((db.query("select dedupe_key from queue_items where state = 'queued'").all() as { dedupe_key: string }[]).every((q) => q.dedupe_key.endsWith(":1")), "new keys");
+  const ran = drain(db, { t0: 20 });
+  eq([l.body.item.ref, ...ran].sort(), [...refsOf(6)].sort(), "every issue ran once");
+  eq(K.campaignStatus(db, id).body.campaign.state, "done", "done");
+});
+await leg("K6 stop cancels queued and pending items, lets a running one finish and status names it; stop with cancel_running also stops the running one (its heartbeat is 409)", () => {
+  const db = store(), id = camp(db, "s", refsOf(5), { concurrency: 2 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const l = Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM });
+  eq(K.transition(db, id, "stop", {}, { now: at(3) }).body.campaign.state, "stopped", "stopped");
+  const st = K.campaignStatus(db, id).body;
+  eq([st.counts.cancelled, st.counts.queued, st.running.length, st.running[0].ref], [4, 1, 1, l.body.item.ref], "four cancelled, one still running");
+  eq(Q.lease(db, { owner: "w" }, { now: at(4), limits: KLIM }).body.item, null, "nothing left to lease");
+  Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(5) });
+  eq(K.campaignStatus(db, id).body.counts.done, 1, "the running one finished and counts");
+  const db2 = store(), id2 = camp(db2, "s2", refsOf(3), { concurrency: 2 });
+  K.transition(db2, id2, "start", {}, { now: at(1), limits: KLIM });
+  const l2 = Q.lease(db2, { owner: "w" }, { now: at(2), limits: KLIM });
+  K.transition(db2, id2, "stop", { cancel_running: true }, { now: at(3) });
+  eq(Q.heartbeat(db2, l2.body.item.id, { lease_token: l2.body.lease_token }, { now: at(4) }).body.code, "lease_lost", "the worker learns at its heartbeat");
+  eq(K.campaignStatus(db2, id2).body.counts.cancelled, 3, "all three cancelled");
+});
+await leg("K7 stop conditions: stop_after_failures 2 stops the campaign at the second failure and cancels what was left; max_runs 3 starts three items and stops", () => {
+  const db = store(), id = camp(db, "f", refsOf(10), { concurrency: 1, stop_after_failures: 2 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const ran = drain(db, { fail: (r) => r === "acme/api#2" || r === "acme/api#4" });
+  eq(ran, refsOf(4), "four ran");
+  const st = K.campaignStatus(db, id).body;
+  eq([st.campaign.state, st.campaign.stop_reason, st.counts.failed, st.counts.cancelled], ["stopped", "stopped after 2 failed items (stop_after_failures 2)", 2, 6], "stopped");
+  eq(st.failed.items.map((f: { ref: string; why: string }) => `${f.ref}: ${f.why}`), ["acme/api#2: tests red", "acme/api#4: tests red"], "why, one line each");
+  const db2 = store(), id2 = camp(db2, "m", refsOf(10), { concurrency: 2, max_runs: 3 });
+  K.transition(db2, id2, "start", {}, { now: at(1), limits: KLIM });
+  eq(drain(db2).length, 3, "three ran");
+  const s2 = K.campaignStatus(db2, id2).body.campaign;
+  eq([s2.state, s2.stop_reason], ["stopped", "run cap reached (3 of max_runs 3 started)"], "run cap");
+});
+await leg("K8 an issue already open in the queue outside the campaign is skipped (named, never linked) and a stop never cancels it; a queue row gone by retention reads failed, never pending", () => {
+  const db = store();
+  const outside = add(db, "acme/api#2");
+  const id = camp(db, "x", refsOf(3), { concurrency: 3 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const r = ci(db as DB, id);
+  eq([r[1]!.state, r[1]!.queue_item_id], ["skipped", null], "skipped");
+  ok(r[1]!.last_error!.includes(outside.body.item.id), r[1]!.last_error!);
+  K.transition(db, id, "stop", {}, { now: at(2) });
+  eq((db.query("select state from queue_items where id = ?").get(outside.body.item.id) as { state: string }).state, "queued", "the outside item is untouched");
+  const db2 = store(), id2 = camp(db2, "g", refsOf(2), { concurrency: 2 });
+  K.transition(db2, id2, "start", {}, { now: at(1), limits: KLIM });
+  db2.exec("delete from queue_items where ref = 'acme/api#1'");
+  K.campaignTick(db2, at(2).toISOString(), null, KLIM);
+  eq(ci(db2 as DB, id2)[0]!.state, "failed", "gone reads failed");
+  ok(ci(db2 as DB, id2)[0]!.last_error!.includes("no longer in the store"), "says why");
+});
+const change = (db: DB & { exec: (s: string) => void }, ref: string, o: { cost?: number | null; verdict?: string; pr?: string | null; tampered?: number }) => {
+  const { changeIdFor } = { changeIdFor: (db.query("select change_id from queue_items where ref = ?").get(ref) as { change_id: string }).change_id } as never as { changeIdFor: string };
+  (db as unknown as { query: (s: string) => { run: (...a: unknown[]) => void } }).query(`insert into changes (change_id, request_ref, repo, status, pr_url, verdict, run_count, tampered, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, decision_count, approval_count)
+    values (?, ?, 'acme/api', 'completed', ?, ?, 1, ?, ?, ?, 1, 1, 100, 10, 0, 0, 0, 0)`).run(changeIdFor, ref, o.pr ?? null, o.verdict ?? "VERIFIED", o.tampered ?? 0, o.cost === undefined ? 1 : o.cost, o.cost === null ? 0.4 : 0);
+};
+await leg("K9 roll-up from the Changes: verdicts, PRs, tampered, waiting on a person (BLOCKED, SPEC_CONFLICT); the cost is a total only when every finished item has a known cost, else null with the known part", () => {
+  const db = store(), id = camp(db, "r", refsOf(4), { concurrency: 4 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  drain(db, { fail: (r) => r === "acme/api#3" });
+  const D = db as never as DB & { exec: (s: string) => void };
+  const before = K.campaignStatus(db, id).body.changes;
+  eq([before.cost_usd, before.cost_unknown_items, before.verdicts["unknown (no Change recorded yet)"]], [null, 4, 4], "no Change yet: cost and verdict unknown");
+  change(D, "acme/api#1", { cost: 1.5, pr: "https://github.com/acme/api/pull/9" });
+  change(D, "acme/api#2", { cost: 2, verdict: "BLOCKED" });
+  change(D, "acme/api#3", { cost: null, verdict: "FAILED" });
+  change(D, "acme/api#4", { cost: 0.5, tampered: 1 });
+  const s = K.campaignStatus(db, id).body;
+  eq([s.changes.cost_usd, s.changes.known_usd, s.changes.cost_unknown_items, s.changes.partial_usd], [null, 4, 1, 0.4], "one unpriced: no total");
+  eq([s.changes.verdicts.VERIFIED, s.changes.verdicts.BLOCKED, s.changes.verdicts.FAILED, s.changes.verdicts.TAMPERED, s.changes.pull_requests, s.changes.tampered], [1, 1, 1, 1, 1, 1], "verdicts");
+  eq([s.waiting_on_person.total, (s.waiting_on_person.items as { ref: string }[])[0]!.ref], [1, "acme/api#2"], "waiting on a person");
+  D.exec("update changes set cost_usd = 3 where request_ref = 'acme/api#3'");
+  eq(K.campaignStatus(db, id).body.changes.cost_usd, 7, "all known: the total");
+  const p = K.campaignItems(db, id, { limit: 2 }).body;
+  eq([p.items.length, p.total, p.next_cursor, p.items[0].pr_url], [2, 4, "2", "https://github.com/acme/api/pull/9"], "items page with the PR link");
+});
+await leg("K10 cost at 5000 items: create and seal, the pump inside a lease, status and an items page, each from bounded or indexed queries", () => {
+  const db = store(), refs = refsOf(5000, "acme/big");
+  let t = performance.now(); const id = camp(db, "huge", refs, { concurrency: 50 }); const createMs = performance.now() - t;
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  for (let i = 0; i < 4000; i++) db.query("update campaign_items set state = 'done', finished_at = ? where campaign_id = ? and seq = ?").run(at(2).toISOString(), id, 100 + i);
+  t = performance.now(); const l = Q.lease(db, { owner: "w" }, { now: at(3), limits: KLIM }); const leaseMs = performance.now() - t;
+  ok(!!l.body.item, "leased");
+  t = performance.now(); Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(4) }); const finMs = performance.now() - t;
+  t = performance.now(); const st = K.campaignStatus(db, id); const stMs = performance.now() - t;
+  t = performance.now(); const pg = K.campaignItems(db, id, { cursor: "4800", limit: 200 }); const pgMs = performance.now() - t;
+  eq([st.body.total, pg.body.items.length], [5000, 200], "sizes");
+  const plan = (sql: string) => JSON.stringify(db.query(`explain query plan ${sql}`).all());
+  ok(/campaign_items_state/.test(plan("select * from campaign_items where campaign_id = 'x' and state = 'pending' order by seq limit 50")), "pending pick uses campaign_items_state");
+  ok(/campaign_items_queue/.test(plan("select campaign_id from campaign_items where queue_item_id = 'q' limit 1")), "finish hook uses campaign_items_queue");
+  ok(leaseMs < 500 && finMs < 500 && stMs < 1000 && pgMs < 500, `too slow: lease ${leaseMs.toFixed(1)} finish ${finMs.toFixed(1)} status ${stMs.toFixed(1)} page ${pgMs.toFixed(1)}`);
+  out.push(`COST campaign of 5000 items: create and seal in 25 batches ${createMs.toFixed(0)} ms, lease with the pump ${leaseMs.toFixed(1)} ms, finish with the pump ${finMs.toFixed(1)} ms, status ${stMs.toFixed(1)} ms, items page ${pgMs.toFixed(1)} ms`);
+});
+await leg("K11 rule 2: with campaigns and campaign_items dropped, enqueue, lease, finish and cancel work as before, with one stderr line", () => {
+  const db = store(); db.exec("drop table campaign_items; drop table campaigns");
+  captured.length = 0;
+  add(db, "acme/api#1"); add(db, "acme/api#2");
+  const l = Q.lease(db, { owner: "w" }, { limits: LIM });
+  eq(Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }).body.item.state, "done", "finish");
+  const l2 = Q.lease(db, { owner: "w" }, { limits: LIM });
+  eq(Q.cancel(db, l2.body.item.id).body.item.state, "cancelled", "cancel");
+  ok(captured.filter((x) => x.includes("campaigns unavailable")).length <= 1, `stderr: ${captured.join("")}`);
+});
+await leg("K12 a campaign item whose lease expires at max_attempts is failed by the sweep, and that same lease records it and leases the next item", () => {
+  const db = store(), id = camp(db, "exp", refsOf(2), { concurrency: 1 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  for (let k = 0; k < 3; k++) eq(Q.lease(db, { owner: "w", lease_seconds: 1 }, { now: at(10 + k * 10), limits: KLIM }).body.item.ref, "acme/api#1", `attempt ${k + 1}`);
+  const next = Q.lease(db, { owner: "w" }, { now: at(100), limits: KLIM });
+  eq(next.body.item?.ref, "acme/api#2", "the next item is leased in the same call");
+  const r = ci(db as DB, id)[0]!;
+  ok(r.state === "failed" && /expired/.test(r.last_error ?? ""), `${r.state} ${r.last_error}`);
+});
+await leg("K13 a campaign item cancelled from outside (loki queue remove) is recorded cancelled and the campaign moves on to its next item", () => {
+  const db = store(), id = camp(db, "rm", refsOf(2), { concurrency: 1 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  Q.cancel(db, ci(db as DB, id)[0]!.queue_item_id!, { now: at(2) });
+  eq(ci(db as DB, id).map((r) => r.state), ["cancelled", "queued"], "recorded and topped up");
+});
+const KROUTES: [string, string][] = [["GET", "/v1/campaigns"], ["POST", "/v1/campaigns"], ["GET", "/v1/campaigns/cmp-1"], ["GET", "/v1/campaigns/cmp-1/items"], ["POST", "/v1/campaigns/cmp-1/items"], ["POST", "/v1/campaigns/cmp-1/seal"], ["POST", "/v1/campaigns/cmp-1/start"], ["POST", "/v1/campaigns/cmp-1/pause"], ["POST", "/v1/campaigns/cmp-1/resume"], ["POST", "/v1/campaigns/cmp-1/stop"]];
+await leg("KR1 switch off: every /v1/campaigns route is 404 and nothing is written", async () => {
+  const a = mk();
+  for (const [m, p] of KROUTES) eq((await call(a, m, p, { body: m === "POST" ? {} : undefined })).status, 404, `${m} ${p}`);
+  eq((a.db as unknown as { $client: DB }).$client.query("select count(*) n from campaigns").get() as { n: number }, { n: 0 }, "empty");
+  a.close();
+});
+await leg("KR2 every campaign route is declared machine; a scoped token (admin role) gets 403 on each; loopback guard: a foreign Origin, a text/plain POST and a remote peer are 403", async () => {
+  for (const [m, p] of KROUTES) eq(auth.requiredScope(m, p), "machine", `${m} ${p}`);
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  ten.createOrg(a.db, { id: "acme" }); ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
+  const tok = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" }).token as string;
+  for (const [m, p] of KROUTES) eq((await call(a, m, p, { tok, body: m === "POST" ? { name: "x" } : undefined })).status, 403, `${m} ${p} scoped`);
+  a.close();
+  const b = mk({ queue: true }), body = { name: "g", spec_sha256: "0".repeat(64), items_expected: 1 };
+  eq((await call(b, "POST", "/v1/campaigns", { body, headers: { origin: "https://evil.example" } })).status, 403, "origin");
+  eq((await call(b, "POST", "/v1/campaigns", { body, headers: { "content-type": "text/plain" } })).status, 403, "text/plain");
+  eq((await call(b, "POST", "/v1/campaigns", { body, peer: "10.0.0.5" })).status, 403, "remote peer");
+  eq((await call(b, "POST", "/v1/campaigns", { body })).status, 201, "a loopback client passes");
+  b.close();
+});
+await leg("KR3 over HTTP: create, items, seal, start, status; two clients creating and starting one campaign at once make one campaign and one set of queue items", async () => {
+  const a = mk({ queue: true }), refs = refsOf(30), body = { name: "twin", spec_sha256: K.specSha256(refs), items_expected: 30, concurrency: 30 };
+  const client = async () => {
+    const c = await call(a, "POST", "/v1/campaigns", { body }); const id = (c.body.campaign as { id: string }).id;
+    for (let i = 0; i < 30; i += 10) await call(a, "POST", `/v1/campaigns/${id}/items`, { body: { items: refs.slice(i, i + 10).map((ref, k) => ({ seq: i + k, ref })) } });
+    await call(a, "POST", `/v1/campaigns/${id}/seal`, { body: {} });
+    return (await call(a, "POST", `/v1/campaigns/${id}/start`, { body: {} })).body;
+  };
+  const [x, y] = await Promise.all([client(), client()]);
+  eq([(x.campaign as { id: string }).id === (y.campaign as { id: string }).id, [x.changed, y.changed].sort()], [true, [false, true]], "one campaign, started once");
+  const S = (a.db as unknown as { $client: DB }).$client;
+  eq([(S.query("select count(*) n from campaigns").get() as { n: number }).n, (S.query("select count(*) n from campaign_items").get() as { n: number }).n, (S.query("select count(*) n from queue_items").get() as { n: number }).n], [1, 30, 30], "one set");
+  const st = await call(a, "GET", `/v1/campaigns/${(x.campaign as { id: string }).id}`);
+  eq([st.status, (st.body.counts as Record<string, number>).queued], [200, 30], "status");
+  a.close();
+});
+
+// ---------- B2 loki queue campaign (CLI) ----------
+const camps = (a: ReturnType<typeof mk>) => (a.db as unknown as { $client: DB }).$client;
+await leg("KC1 switch off: loki queue campaign refuses with one usage line (exit 2) and makes no request; with the switch on and no queue on the server (404) it says so and exits 2", async () => {
+  const a = mk({ queue: true }), d = checkout("kc1");
+  const c = cli(a, d, { LOKI_QUEUE: undefined });
+  eq(await c.run(["campaign", "create", "x", "acme/api#1"]), 2, "rc"); eq(c.calls, [], "no request");
+  ok(c.errs.join("").startsWith("loki queue campaign: campaigns need the Control Plane work queue (LOKI_QUEUE=control"), c.errs.join(""));
+  const off = mk(), c2 = cli(off, checkout("kc1b"));
+  eq(await c2.run(["campaign", "status", "x"]), 2, "404 server"); ok(c2.errs.join("").includes("has no work queue"), c2.errs.join(""));
+  a.close(); off.close();
+});
+await leg("KC2 dry run prints exactly what would be queued in order, the effective concurrency, and every refused line with why (a duplicate names both lines); it creates nothing", async () => {
+  const a = mk({ queue: true }), d = checkout("kc2"), c = cli(a, d), f = join(d, "list.txt");
+  writeFileSync(f, "# deps bump\nacme/api#1\nhttps://github.com/Acme/Web/issues/2\n\n--pr\nacme/api#1\n#7\nfix the bug\n");
+  eq(await c.run(["campaign", "create", "deps", "--file", f, "--concurrency", "8", "--dry-run"]), 2, "refusals exit 2");
+  const o = c.outs.join("");
+  ok(o.includes("2 items in 2 repositories") && o.includes("  1  acme/api#1\n  2  acme/web#2\n") && o.includes("concurrency 8, effective 2 (work queue: at most 4 at once, 1 per repository)"), o);
+  for (const want of [`${f}:5: not an issue`, `${f}:6: acme/api#1 is a duplicate of ${f}:2`, `${f}:7: not an issue`, `${f}:8: not an issue`]) ok(o.includes(`refused: ${want}`), `missing ${want} in ${o}`);
+  eq((camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, 0, "nothing created");
+  c.outs.length = 0;
+  eq(await c.run(["campaign", "create", "deps", "--file", f]), 2, "create refuses the whole list");
+  ok(c.errs.join("").includes("nothing was created (4 refused lines)"), c.errs.join(""));
+  a.close();
+});
+await leg("KC3 create, start, then loki queue work in a checkout runs every item with its change id; status shows counts, cost unknown until Changes exist, and done", async () => {
+  const a = mk({ queue: true }), d = checkout("kc3"), c = cli(a, d), f = join(d, "l.txt");
+  writeFileSync(f, ["acme/api#1", "acme/api#2", "acme/api#3"].join("\n"));
+  eq(await c.run(["campaign", "create", "three", "--file", f, "--concurrency", "2", "--no-pr"]), 0, "create");
+  ok(c.outs.join("").includes("created campaign three") && c.outs.join("").includes("next: loki queue campaign start three"), c.outs.join(""));
+  eq(await c.run(["campaign", "start", "three"]), 0, "start");
+  const seen: string[] = [];
+  eq(await c.run(["run"], { runner: async (ref: string, o: { env?: Record<string, string>; pr?: boolean }) => { seen.push(`${ref} ${o.pr} ${o.env?.LOKI_CHANGE_ID?.slice(0, 4)}`); return { rc: 0, output: "", verdict: "VERIFIED" }; } }), 0, "worker drains");
+  eq(seen, ["acme/api#1 false chg-", "acme/api#2 false chg-", "acme/api#3 false chg-"], "every item once, pr false, change id set");
+  c.outs.length = 0;
+  eq(await c.run(["campaign", "status", "three"]), 0, "status");
+  const o = c.outs.join("");
+  ok(o.includes(": done\n") && o.includes("items: 3  pending 0  in queue 0  done 3") && o.includes("cost: unknown (3 of 3 finished items have no known cost; known so far $0.00)"), o);
+  c.outs.length = 0; eq(await c.run(["campaign", "status"]), 0, "list"); ok(c.outs.join("").startsWith("three  done  3 items"), c.outs.join(""));
+  a.close();
+});
+await leg("KC4 kill half way: the client dies after two of five batches; the same command again ends with one sealed campaign of exactly 1000 items; a second create is a no-op", async () => {
+  const a = mk({ queue: true }), d = checkout("kc4"), f = join(d, "l.txt");
+  writeFileSync(f, refsOf(1000).join("\n"));
+  let posts = 0;
+  const dying = cli(a, d);
+  const fetchDie = (async (u: string, init: RequestInit) => {
+    if (new URL(u).pathname.endsWith("/items") && init?.method === "POST" && ++posts > 2) throw new Error("killed");
+    return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+  }) as unknown as typeof fetch;
+  const rc1 = await queueCmd.runQueue(["campaign", "create", "big", "--file", f], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (s: string) => dying.errs.push(s), control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl: fetchDie, cwd: d } });
+  eq(rc1, 1, "cut"); ok(dying.errs.join("").includes("run the same command again"), dying.errs.join(""));
+  eq((camps(a).query("select count(*) n from campaign_items").get() as { n: number }).n, 400, "two batches stored");
+  const c = cli(a, d);
+  eq(await c.run(["campaign", "start", "big"]), 1, "a cut campaign cannot start"); ok(c.errs.join("").includes("not sealed"), c.errs.join(""));
+  eq(await c.run(["campaign", "create", "big", "--file", f]), 0, "again");
+  eq(await c.run(["campaign", "create", "big", "--file", f]), 0, "and again"); ok(c.outs.join("").includes("already exists with these items"), c.outs.join(""));
+  eq([(camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, (camps(a).query("select count(*) n from campaign_items").get() as { n: number }).n, (camps(a).query("select sealed from campaigns").get() as { sealed: number }).sealed], [1, 1000, 1], "one sealed campaign, 1000 items");
+  a.close();
+});
+await leg("KC5 pause, resume and stop from the CLI: each says what it did and what keeps running; a second stop says it is already stopped; status names the item still running", async () => {
+  const a = mk({ queue: true }), d = checkout("kc5"), c = cli(a, d);
+  eq(await c.run(["campaign", "create", "s", "acme/api#1", "acme/api#2", "acme/api#3"]), 0, "create from argv");
+  await c.run(["campaign", "start", "s"]);
+  const l = await call(a, "POST", "/v1/queue/lease", { body: { owner: "w", repo: "acme/api" } });
+  c.outs.length = 0;
+  eq(await c.run(["campaign", "pause", "s"]), 0, "pause"); ok(c.outs.join("").includes("campaign s: paused\nitems already running finish"), c.outs.join(""));
+  eq(await c.run(["campaign", "resume", "s"]), 0, "resume");
+  eq(await c.run(["campaign", "stop", "s"]), 0, "stop"); eq(await c.run(["campaign", "stop", "s"]), 0, "stop again");
+  ok(c.outs.join("").includes("campaign s is already stopped"), c.outs.join(""));
+  c.outs.length = 0; await c.run(["campaign", "status", "s"]);
+  ok(c.outs.join("").includes(`running now: ${(l.body.item as { ref: string }).ref} (w`) && c.outs.join("").includes("still running after the stop: 1"), c.outs.join(""));
+  eq(await c.run(["campaign", "resume", "s"]), 1, "a stopped campaign does not resume");
+  eq(await c.run(["campaign", "bogus"]), 2, "unknown subcommand"); eq(await c.run(["campaign", "start", "s", "--file", "x"]), 2, "start takes only a name");
+  a.close();
+});
+
+// ---------- B2 instruction campaigns: one instruction in each listed repository's checkout ----------
+const { realpathSync } = await import("node:fs");
+const instrSetup = (tag: string, text: string, repos: [string, string][], o: { map?: string[]; repoLines?: string[] } = {}) => {
+  const d = checkout(`ki-${tag}`), dirs: Record<string, string> = {};
+  for (const [r, origin] of repos) dirs[r] = checkout(`ki-${tag}-${r.replace("/", "-")}`, origin);
+  writeFileSync(join(d, "instr.txt"), text);
+  writeFileSync(join(d, "repos.txt"), (o.repoLines ?? repos.map(([r]) => r)).join("\n") + "\n");
+  writeFileSync(join(d, "map.txt"), (o.map ?? repos.map(([r]) => `${r} ${dirs[r]}`)).join("\n") + "\n");
+  return { d, dirs, args: ["--instruction-file", join(d, "instr.txt"), "--repos", join(d, "repos.txt"), "--map", join(d, "map.txt")] };
+};
+const TEXTS: [string, string][] = [
+  ["plain", "Bump lodash to 4.17.21 and fix what breaks"],
+  ["multi", "Replace the deprecated logger.\n\n\tKeep the public API.\nRun the tests."],
+  ["quotes", `Rename "fooBar" to 'foo_bar' in \`src/*.ts\`; keep $HOME, $(not run), \\n and a trailing backslash \\`],
+];
+await leg("KI1 an instruction reaches the runner byte for byte as one argument --brief=TEXT (plain, multi-line, quote-heavy), in each mapped checkout, with its own change id; the instruction is stored once", async () => {
+  for (const [tag, text] of TEXTS) {
+    const a = mk({ queue: true }), x = instrSetup(tag, text, [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "git@github.com:Acme/Web.git"]]), c = cli(a, x.d);
+    eq(await c.run(["campaign", "create", `i-${tag}`, ...x.args, "--concurrency", "2"]), 0, `create ${tag}: ${c.errs.join("")}`);
+    eq(await c.run(["campaign", "start", `i-${tag}`]), 0, "start");
+    const seen: { ref: string; cwd: string; chg: string }[] = [], stop = new AbortController();
+    const runner = async (ref: string, o: { cwd?: string; env?: Record<string, string> }) => { seen.push({ ref, cwd: o.cwd!, chg: o.env!.LOKI_CHANGE_ID! }); if (seen.length === 2) setTimeout(() => stop.abort(), 10); return { rc: 0, output: "" }; };
+    eq(await c.run(["campaign", "work"], { runner, stop: stop.signal }), 0, `work ${tag}: ${c.errs.join("")}`);
+    eq(seen.map((s) => s.ref), [`--brief=${text}`, `--brief=${text}`], `${tag}: byte for byte`);
+    eq(seen.map((s) => s.cwd).sort(), [realpathSync(x.dirs["acme/api"]!), realpathSync(x.dirs["acme/web"]!)].sort(), `${tag}: cwd is each checkout`);
+    const items = camps(a).query("select change_id, state from campaign_items order by seq").all() as { change_id: string; state: string }[];
+    eq(seen.map((s) => s.chg).sort(), items.map((i) => i.change_id).sort(), "the run's change id is the item's"); ok(items[0]!.change_id !== items[1]!.change_id, "one change id per item");
+    eq(items.map((i) => i.state), ["done", "done"], "done");
+    ok(!JSON.stringify(camps(a).query("select * from campaign_items").all()).includes(text.slice(0, 20)) && !JSON.stringify(camps(a).query("select request from queue_items").all()).includes(text.slice(0, 20)), "the instruction is in no item and no queue request");
+    a.close();
+  }
+});
+await leg("KI2 create refuses, each with the entry named: a repository not in the map, a path that is not a checkout, an origin mismatch, a repository listed twice, and a dash-leading, secret-looking, control-character or empty instruction; nothing is created", async () => {
+  const a = mk({ queue: true });
+  const x = instrSetup("bad", "Fix it", [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "https://github.com/acme/other.git"]], { repoLines: ["acme/api", "acme/web", "acme/ops", "acme/api", "acme/tmp"] });
+  const notCo = join(x.d, "plain-dir"); mkdirSync(notCo, { recursive: true });
+  writeFileSync(join(x.d, "map.txt"), `acme/api ${x.dirs["acme/api"]}\nacme/web ${x.dirs["acme/web"]}\nacme/tmp ${notCo}\n`);
+  const c = cli(a, x.d);
+  eq(await c.run(["campaign", "create", "bad", ...x.args]), 2, "refused");
+  const e = c.errs.join("");
+  for (const want of [`repos.txt:2: acme/web: ${x.dirs["acme/web"]} is a checkout of acme/other, not acme/web (${join(x.d, "map.txt")}:2)`, "repos.txt:3: acme/ops is not in the path map", "repos.txt:4: acme/api is a duplicate of", `repos.txt:5: acme/tmp: ${notCo} is not the top of a git checkout`]) ok(e.includes(want), `missing ${want} in ${e}`);
+  for (const [text, want] of [["-h", "starts with a dash"], ["  --dangerously-skip-permissions do it", "starts with a dash"], ["use ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB", "secret-looking"], ["a\u0007b", "control character"], ["\n\n", "empty"], ["x".repeat(8001), "at most 8000"]] as [string, string][]) {
+    writeFileSync(join(x.d, "instr.txt"), text); writeFileSync(join(x.d, "repos.txt"), "acme/api\n");
+    c.errs.length = 0; eq(await c.run(["campaign", "create", "bad2", ...x.args]), 2, want); ok(c.errs.join("").includes(want) && c.errs.join("").includes("instr.txt"), `${want}: ${c.errs.join("")}`);
+  }
+  eq((camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, 0, "nothing created");
+  const K2 = K.createCampaign(camps(a), { name: "srv", kind: "instruction", instruction: "-h", spec_sha256: "0".repeat(64), items_expected: 1 });
+  eq(K2.body.code, "bad_instruction", "the server refuses it too");
+  a.close();
+});
+await leg("KI3 the dry run lists each repository with its checkout path and the instruction's first line, names refusals, and sends nothing", async () => {
+  const a = mk({ queue: true }), x = instrSetup("dry", "Upgrade to Node 22\nthen fix the build", [["acme/api", "https://github.com/acme/api.git"]], { repoLines: ["acme/api", "acme/nomap"] }), c = cli(a, x.d);
+  eq(await c.run(["campaign", "create", "dry", ...x.args, "--dry-run"]), 2, "a refusal exits 2");
+  const o = c.outs.join("");
+  ok(o.includes("first line: Upgrade to Node 22\n") && o.includes(`  1  acme/api  ${realpathSync(x.dirs["acme/api"]!)}\n`) && o.includes("refused: ") && o.includes("acme/nomap is not in the path map"), o);
+  eq(c.calls.filter((k) => k.startsWith("POST")), [], "no POST");
+  a.close();
+});
+await leg("KI4 the worker re-checks before it runs: a dash-leading instruction written into the store, or a checkout that moved, fails the item and the runner is never called", async () => {
+  const a = mk({ queue: true }), x = instrSetup("plant", "Fix it", [["acme/api", "https://github.com/acme/api.git"], ["acme/web", "https://github.com/acme/web.git"]]), c = cli(a, x.d);
+  await c.run(["campaign", "create", "pl", ...x.args, "--concurrency", "1"]); await c.run(["campaign", "start", "pl"]);
+  camps(a).query("update campaigns set instruction = '-h'").all();
+  let called = 0;
+  eq(await c.run(["campaign", "work", "--once"], { runner: async () => { called++; return { rc: 0, output: "" }; } }), 1, "failed");
+  eq(called, 0, "runner never called");
+  const f = camps(a).query("select state, last_error from campaign_items where seq = 0").get() as { state: string; last_error: string };
+  ok(f.state === "failed" && f.last_error.includes("starts with a dash"), JSON.stringify(f));
+  camps(a).query("update campaigns set instruction = 'Fix it'").all();
+  git(x.dirs["acme/web"]!, "remote", "set-url", "origin", "https://github.com/evil/web.git");
+  eq(await c.run(["campaign", "work", "--once"], { runner: async () => { called++; return { rc: 0, output: "" }; } }), 1, "failed");
+  eq(called, 0, "runner never called for a moved checkout");
+  ok((camps(a).query("select last_error from campaign_items where seq = 1").get() as { last_error: string }).last_error.includes("is a checkout of evil/web, not acme/web"), "says why");
+  a.close();
+});
+await leg("KI5 a task item is queued only by its campaign: POST /v1/queue/items with kind task is 400, and a lease that names no kinds never takes one; pause and resume keep an item's change id", () => {
+  const db = store();
+  const cid = `cmp-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`;
+  const viaHttp = Q.enqueue(db, { kind: "task", ref: `task:${cid}:0`, repo: "acme/api", request: { campaign: cid, path: "/tmp" } });
+  eq([viaHttp.status, viaHttp.body.error], [400, "kind must be one of start, trigger.job (a task item is queued only by its campaign)"], "a well-formed task item is still refused without the campaign");
+  eq((db.query("select count(*) n from queue_items").get() as { n: number }).n, 0, "nothing stored");
+  const id = K.createCampaign(db, { name: "t", kind: "instruction", instruction: "Fix it", spec_sha256: K.specSha256(["acme/api\t/tmp/a", "acme/web\t/tmp/b"], "Fix it"), items_expected: 2, concurrency: 1 }).body.campaign.id;
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api", path: "/tmp/a" }, { seq: 1, ref: "acme/web", path: "/tmp/b" }] }).status, 200, "items");
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api", path: "/tmp/other" }] }).body.code, "item_conflict", "another path at a stored seq");
+  eq(K.sealCampaign(db, id).status, 200, "sealed over the instruction and the paths");
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  eq(Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM }).body.item, null, "a default lease takes no task");
+  const before = (db.query("select change_id from queue_items where kind = 'task'").get() as { change_id: string }).change_id;
+  K.transition(db, id, "pause", {}, { now: at(3) }); K.transition(db, id, "resume", {}, { now: at(4), limits: KLIM });
+  const after = (db.query("select change_id from queue_items where kind = 'task' and state = 'queued'").get() as { change_id: string }).change_id;
+  eq([after, before], [K.itemChangeId(id, 0), K.itemChangeId(id, 0)], "the same change id across a resume");
 });
 
 for (const l of out) console.log(l);
