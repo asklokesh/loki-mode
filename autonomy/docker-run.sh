@@ -143,6 +143,8 @@ loki_docker_build_argv() {
         argv+=(-p "127.0.0.1:${_hp}:${_LOKI_DOCKER_CP_PORT}")
         argv+=(-e "LOKI_DASHBOARD=true" -e "LOKI_CONTROL_PUBLIC_URL=http://localhost:${_hp}")
         [ -n "${LOKI_CONTROL_TOKEN:-}" ] && argv+=(-e "LOKI_CONTROL_TOKEN")
+        # tenancy (lane A4): the container's Control Plane reads LOKI_TENANCY itself; passed by name like the token
+        [ -n "${LOKI_TENANCY:-}" ] && argv+=(-e "LOKI_TENANCY")
     else
         argv+=(-e "LOKI_DASHBOARD=false")
     fi

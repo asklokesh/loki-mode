@@ -428,6 +428,9 @@ if grep -qx -- "127.0.0.1:47999:47821" <<< "$d_argv" && grep -qx "LOKI_DASHBOARD
 else
     bad "loki docker argv: --api $(tr '\n' ' ' <<< "$d_argv" | head -c 500) / plain $(tr '\n' ' ' <<< "$d_off" | head -c 200) / pick $d_pick"
 fi
+d_ten="$(cd "$T" && env LOKI_DASHBOARD_PORT=47999 LOKI_TENANCY=1 ANTHROPIC_API_KEY=x HOME="$T/home" bash -c '. "$1/autonomy/docker-run.sh"; loki_docker_build_argv apikey "" 1 start --api prd.md' _ "$ROOT" 2>&1)"
+d_noten="$(cd "$T" && env -u LOKI_TENANCY LOKI_DASHBOARD_PORT=47999 ANTHROPIC_API_KEY=x HOME="$T/home" bash -c '. "$1/autonomy/docker-run.sh"; loki_docker_build_argv apikey "" 1 start --api prd.md' _ "$ROOT" 2>&1)"
+grep -qx "LOKI_TENANCY" <<< "$d_ten" && ! grep -q "LOKI_TENANCY" <<< "$d_noten" && ok "loki docker --api passes LOKI_TENANCY by name when it is set, and not otherwise" || bad "loki docker LOKI_TENANCY: set $(tr '\n' ' ' <<< "$d_ten" | head -c 300) / unset has it: $(grep -c LOKI_TENANCY <<< "$d_noten")"
 
 # loki docker --dry-run start --api: the wrapper picks the host port once and the argv publishes it (needs only the docker CLI on PATH).
 if command -v docker >/dev/null 2>&1; then
