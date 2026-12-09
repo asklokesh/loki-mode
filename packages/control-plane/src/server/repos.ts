@@ -258,15 +258,15 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
         const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", REVERT_PR_SEARCH, "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,createdAt,mergedAt,body", "--jq", REVERT_PR_JQ]);
         const commits = c.ok ? json(c.stdout) : undefined, prs = p.ok ? json(p.stdout) : undefined;
         if (Array.isArray(commits) && Array.isArray(prs)) {
-          const trailers = new Map<string, { ref: string; at: string | null }>();
+          const trailers = new Map<string, Array<{ ref: string; at: string | null }>>();
           let oldestC: string | null = null, oldestP: string | null = null;
           for (const x of commits as Array<{ sha?: unknown; commit?: { message?: unknown; committer?: { date?: unknown } } }>) {
             const at = ISO(x?.commit?.committer?.date);
             if (at && (!oldestC || at < oldestC)) oldestC = at;
             if (typeof x?.sha !== "string" || !SHA40.test(x.sha) || typeof x.commit?.message !== "string") continue;
-            for (const m of x.commit.message.slice(0, 20_000).matchAll(TRAILER)) if (!trailers.has(m[1]!)) trailers.set(m[1]!, { ref: x.sha, at });
+            for (const m of x.commit.message.slice(0, 20_000).matchAll(TRAILER)) trailers.set(m[1]!, [...(trailers.get(m[1]!) ?? []), { ref: x.sha, at }]);
           }
-          const revertPrs = new Map<number, { ref: string; at: string | null }>();
+          const revertPrs = new Map<number, Array<{ ref: string; at: string | null; number: number }>>();
           for (const x of prs as Array<{ number?: unknown; createdAt?: unknown; mergedAt?: unknown; refs?: unknown }>) {
             const at = ISO(x?.mergedAt), created = ISO(x?.createdAt);
             if (!created) oldestP = "9999";
@@ -275,7 +275,7 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             for (const r of x.refs as unknown[]) {
               if (!Array.isArray(r) || typeof r[0] !== "string" || r[0].toLowerCase() !== repo || !/^[0-9]{1,7}$/.test(String(r[1]))) continue;
               const target = Number(r[1]);
-              if (!revertPrs.has(target)) revertPrs.set(target, { ref: String(x.number), at });
+              revertPrs.set(target, [...(revertPrs.get(target) ?? []), { ref: String(x.number), at, number: x.number as number }]);
             }
           }
           // a full page means the search may have stopped before older reverts: only merges at or after the oldest hit it returned (commit time,
@@ -284,7 +284,12 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
           const cut = [cutC, cutP].filter((x): x is string => x !== null).sort().pop() ?? null;
           const numOf = new Map([...nums].map(([n, u]) => [u, n]));
           for (const r of merged) {
-            const tr = trailers.get(r.mergeSha!) ?? (r.headSha ? trailers.get(r.headSha) : undefined), rp = revertPrs.get(numOf.get(r.prUrl) ?? -1);
+            // a revert counts only when it came after the merge: the reverting commit's committer date, or the reverting pull request's merge time,
+            // is later than this pull request's merge; a revert pull request must be merged and must not be this pull request itself. Only the
+            // merge commit is matched: the head commit is not (a re-landed branch or a second pull request with the same head names it too)
+            const self = numOf.get(r.prUrl) ?? -1, after = (at: string | null): boolean => !!at && !!r.mergedAt && at > r.mergedAt;
+            const tr = (trailers.get(r.mergeSha!) ?? []).filter((h) => after(h.at)).sort((a, b) => a.at!.localeCompare(b.at!))[0];
+            const rp = (revertPrs.get(self) ?? []).filter((h) => h.number !== self && after(h.at)).sort((a, b) => a.at!.localeCompare(b.at!))[0];
             const hit = tr ? { rule: "trailer", ...tr } : rp ? { rule: "revert_pr", ...rp } : null;
             if (hit) {
               db.update(prOutcomes).set({ revert: "reverted", revertRule: hit.rule, revertRef: hit.ref, revertAt: hit.at, observedAt: stamp, checkedAt: stamp })
