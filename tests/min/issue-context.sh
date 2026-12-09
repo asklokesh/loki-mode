@@ -726,6 +726,13 @@ out("guard_reads", [g1[0]?.result, /over 1048576, not read/.test(g1[0]?.evidence
 const snapDir = join(T, "snap"); K.writePackSnapshot(snapDir, { packs: [{ ...base, rules: [{ id: "r", text: "t" }], checks: [], source: "x" }], rejected: [] });
 const snapPath = join(snapDir, K.STANDARDS_SNAPSHOT), snap = JSON.parse(readFileSync(snapPath, "utf8")); snap.packs.push({ ...base, name: "forged", rules: [], checks: [{ id: "c", kind: "command", command: "lint" }], source: "x" }); writeFileSync(snapPath, JSON.stringify(snap));
 out("guard_snapshot", K.readPackSnapshot(snapDir)?.packs.map((x: { name: string }) => x.name).join(","));
+// 18 nits: a byte order mark is accepted; a JSON error names a position at most, never the text; a duplicate key is refused
+const nd = join(T, "nit-packs"); mkdirSync(nd, { recursive: true });
+writeFileSync(join(nd, "bom.json"), "\uFEFF" + JSON.stringify({ ...base, name: "bom", rules: [{ id: "r", text: "t" }] }));
+writeFileSync(join(nd, "secret.json"), '{ "schema": SECRET_TEXT_IN_PACK }');
+writeFileSync(join(nd, "dup.json"), '{ "schema": "loki.standards-pack/1", "name": "dup", "version": "1", "rules": [{ "id": "r", "text": "a" }], "rules": [{ "id": "r", "text": "b" }] }');
+const nl = K.loadStandardsPacks(rA, { LOKI_STANDARDS_PACKS: nd }), nwhy = (src: string): string => nl.rejected.find((x: { source: string }) => x.source.endsWith(src))?.reason ?? "";
+out("nits", [nl.packs.map((x: { name: string }) => x.name).join(","), nwhy("secret.json").includes("SECRET_TEXT") === false && nwhy("secret.json").startsWith("is not valid JSON"), nwhy("dup.json")].join("|"));
 STDEOF
 STD="$(ROOT="$ROOT" TD="$T/std" bun --no-env-file --config=/dev/null "$T/std-cells.ts" 2>&1)"
 printf '%s\n' "$STD" | cut -c1-220 | sed 's/^/    standards: /'
@@ -780,6 +787,7 @@ std_is guard_loader "8|is N bytes; a|more than 8 packs|a pack named \"n0\"|is no
 std_is guard_validation true "validation guards: duplicate rule and check ids, 101 rules, 51 checks, a 501-character rule, an unknown language, a non-boolean ignore_case, a bad name, version or description, 21 globs"
 std_is guard_reads "could_not_run true could_not_run true could_not_run true" "read guards: a file over 1 MB, a 501st file in scope and the 32 MB total read budget each leave the check could_not_run, said in the evidence"
 std_is guard_snapshot p "the run-directory snapshot is validated again on read: a pack added to it with a removed check kind is dropped"
+std_is nits 'bom|true|has a duplicate key "rules" (JSON.parse would keep only the last one)' "a byte order mark is accepted, a JSON error does not echo the pack, a duplicate key is refused"
 std_is report_same_label true "the handoff outcome and not-proven list are what the run recorded"
 
 finish

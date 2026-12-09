@@ -320,6 +320,23 @@ export function standardsStartLines(repoDir: string, base: string, env: NodeJS.P
   const load = loadStandardsPacks(repoDir, env, undefined, base);
   return { out: load.packs.map((p) => `standards: ${p.name} ${p.version} from ${p.source}: ${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}, ${p.checks.length} check${p.checks.length === 1 ? "" : "s"} (reported only)`), err: load.rejected.map((r) => `loki: standards pack ${r.source} rejected: ${r.reason}`) };
 }
+/** The first key that appears twice in one JSON object of `text` (already known to parse), or null. One pass over the characters. */
+export function duplicateKey(text: string): string | null {
+  const stack: { keys: Set<string> | null; expectKey: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\"") {
+      let j = i + 1; while (j < text.length && text[j] !== "\"") j += text[j] === "\\" ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (top?.keys && top.expectKey) { let k: string; try { k = JSON.parse(text.slice(i, j + 1)) as string; } catch { k = text.slice(i + 1, j); } if (top.keys.has(k)) return k; top.keys.add(k); top.expectKey = false; }
+      i = j;
+    } else if (ch === "{") stack.push({ keys: new Set(), expectKey: true });
+    else if (ch === "[") stack.push({ keys: null, expectKey: false });
+    else if (ch === "}" || ch === "]") stack.pop();
+    else if (ch === "," && stack[stack.length - 1]?.keys) stack[stack.length - 1]!.expectKey = true;
+  }
+  return null;
+}
 /** Read and validate every configured pack. Never throws: an unreadable or invalid pack is listed in rejected with its reason and the rest load.
  *  `explicit`: only these paths (the CLI's --pack). Otherwise LOKI_STANDARDS_PACKS, and with LOKI_STANDARDS_REPO=1 the repository packs as committed at
  *  `base` (git ls-tree and cat-file: a pack the change under work adds or edits is not read; a symlink entry is refused); no base, no repository packs. */
@@ -363,7 +380,9 @@ export function loadStandardsPacks(repoDir: string, env: NodeJS.ProcessEnv = pro
   const seen = new Set<string>();
   for (const t of texts) {
     if (res.packs.length >= STD_LIMITS.packs) { reject(t.label, `more than ${STD_LIMITS.packs} packs are configured; this one was not read`); continue; }
-    let parsed: unknown; try { parsed = JSON.parse(t.text); } catch (e) { reject(t.label, `is not valid JSON: ${(e as Error).message}`); continue; }
+    const text = t.text.replace(/^\uFEFF/, ""); // a UTF-8 byte order mark is accepted
+    let parsed: unknown; try { parsed = JSON.parse(text); } catch (e) { const at = /position (\d+)/.exec((e as Error).message); reject(t.label, `is not valid JSON${at ? ` (at character ${at[1]})` : ""}`); continue; } // never the parser's message: it can quote the pack
+    const dup = duplicateKey(text); if (dup !== null) { reject(t.label, `has a duplicate key "${stdText(dup, 40)}" (JSON.parse would keep only the last one)`); continue; }
     const v = validatePack(parsed);
     if ("error" in v) { reject(t.label, v.error); continue; }
     if (seen.has(v.pack.name)) { reject(t.label, `a pack named "${v.pack.name}" is already loaded`); continue; }
