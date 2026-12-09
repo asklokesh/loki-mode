@@ -53,6 +53,8 @@
 #   C3. serve: record the bound URL as printed (no loopback for 0.0.0.0): the container asked, record, notice and user-token legs fail
 #       (control open waits 30 s for a record no reader accepts).
 #   C4. docker-run.sh: pass -e LOKI_CONTROL_TOKEN=<value>: the loki docker argv leg fails.
+#   C5. containerToken from e7d6bb799 (reads an unreadable file and throws): container-token-file fails ("an unreadable token file was not replaced").
+#   C6. serve: start the run watcher with `env` instead of childEnv (no token): the "a run in the workspace reaches the published dashboard" leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -372,7 +374,13 @@ code_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" 2>/dev/null
 if [ "$cp_fw" = on ]; then
     echo "  SKIP: container publish legs (macOS application firewall is on)"
 else
-    cpd pub LOKI_IN_CONTAINER=1 LOKI_DASHBOARD=true LOKI_CONTROL_PUBLIC_URL=http://localhost:47999; p_rc=$?
+    # a run already in the workspace: the server's own watcher must ship it with the generated token (ingest on for this leg; the workspace is
+    # under the OS temp dir here, which the server refuses as a fixture source unless LOKI_CONTROL_ALLOW_TEMP_SOURCES=1; /workspace is not)
+    mkdir -p "$T/cp-pub/.loki/runs/r1"
+    python3 -I -c 'import json
+ev = [("run.started", None, {"provider": "claude", "model": "haiku"}), ("stage.completed", "intake", {"task": "t", "base_sha": "a" * 40}), ("run.completed", None, {"verdict": "VERIFIED"})]
+print("\n".join(json.dumps({"v": 1, "seq": i, "ts": "2026-12-08T10:00:0%d.000Z" % i, "run": "r1", "type": t, "stage": s, "data": d}) for i, (t, s, d) in enumerate(ev)))' > "$T/cp-pub/.loki/runs/r1/events.jsonl"
+    cpd pub LOKI_IN_CONTAINER=1 LOKI_DASHBOARD=true LOKI_CONTROL_PUBLIC_URL=http://localhost:47999 LOKI_CONTROL_AUTOINGEST=1 LOKI_CONTROL_ALLOW_TEMP_SOURCES=1; p_rc=$?
     p_url="$(sed -n 1p "$T/cp-pub.out")"; p_url="${p_url%/}"; p_tf="$T/cp-pub/.loki/dashboard/control-token"
     p_tok="$(tr -d '[:space:]' < "$p_tf" 2>/dev/null)"; p_rec="$(cat "$T/home-pub/.loki/control/instance.json" 2>/dev/null)"
     p_mode="$(python3 -I -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$p_tf" 2>/dev/null)"
@@ -385,6 +393,9 @@ else
         printf 'Authorization: Bearer %s\n' "$p_tok" > "$T/cp-pub.hdr"
         p_no="$(code_of "$p_url/v1/runs")"; p_yes="$(code_of -H @"$T/cp-pub.hdr" "$p_url/v1/runs")"
         [ "$p_no" = 401 ] && [ "$p_yes" = 200 ] && ok "container, asked: /v1 refuses without the token (401) and answers with it (200)" || bad "container /v1/runs: $p_no without, $p_yes with the token"
+        p_runs=""
+        for _ in $(seq 1 50); do p_runs="$(curl -s --max-time 3 -H @"$T/cp-pub.hdr" "$p_url/v1/runs" 2>/dev/null)"; grep -q '"run_id":"r1"' <<< "$p_runs" && break; sleep 0.2; done
+        grep -q '"run_id":"r1"' <<< "$p_runs" && ok "container, asked: a run in the workspace reaches the published dashboard (its watcher ships with the token)" || bad "container ingest: /v1/runs $(head -c 300 <<< "$p_runs")"
         p_port="${p_url##*:}"
         if command -v lsof >/dev/null 2>&1; then
             lsof -nP -iTCP:"$p_port" -sTCP:LISTEN 2>/dev/null | grep -q "\*:$p_port" && ok "container, asked: it listens on every interface (the published port reaches it)" || bad "container bind: $(lsof -nP -iTCP:"$p_port" -sTCP:LISTEN 2>/dev/null | tail -1)"
@@ -416,6 +427,15 @@ if grep -qx -- "127.0.0.1:47999:47821" <<< "$d_argv" && grep -qx "LOKI_DASHBOARD
     ok "loki docker --api publishes 127.0.0.1:<host port>:47821, passes LOKI_CONTROL_TOKEN by name only, and picks a free host port from 47822"
 else
     bad "loki docker argv: --api $(tr '\n' ' ' <<< "$d_argv" | head -c 500) / plain $(tr '\n' ' ' <<< "$d_off" | head -c 200) / pick $d_pick"
+fi
+
+# loki docker --dry-run start --api: the wrapper picks the host port once and the argv publishes it (needs only the docker CLI on PATH).
+if command -v docker >/dev/null 2>&1; then
+    dr="$(cd "$T" && env -u LOKI_DASHBOARD_PORT -u LOKI_CONTROL_TOKEN ANTHROPIC_API_KEY=x HOME="$T/home" timeout 60 bash "$ROOT/bin/loki" docker --dry-run start --api prd.md </dev/null 2>&1)"
+    grep -Eq -- "-p +127\.0\.0\.1:478[0-9][0-9]:47821( |$)" <<< "$dr" && grep -q "LOKI_CONTROL_PUBLIC_URL=http://localhost:478" <<< "$dr" && ! grep -q 57374 <<< "$dr" \
+        && ok "loki docker --dry-run start --api publishes the Control Plane on a loopback host port it picked" || bad "loki docker --dry-run --api: $(tr '\n' ' ' <<< "$dr" | head -c 400)"
+else
+    echo "  SKIP: loki docker --dry-run (no docker CLI)"
 fi
 
 # ---- Help is true (plan row 4): every target loki help advertises runs on the default engine ----

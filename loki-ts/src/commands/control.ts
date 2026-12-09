@@ -190,8 +190,9 @@ export function containerPublishPlan(env: NodeJS.ProcessEnv, o: { cwd: string; a
 }
 
 /** The token in `file`, made once and then reused, so a restarted server and a second start keep the URL the person opened. The file is created
- *  0600 (temp file, then rename) and checked on reuse: a symlink or anything not a regular file of this user is refused, never followed; content
- *  that is not a 64 hex digit token is replaced. Also writes .loki/.gitignore ("*") when it is missing, so the token never lands in a commit. */
+ *  0600 (temp file, then rename). A symlink or anything not a regular file is refused, never followed. Reused only when it is this user's, holds a
+ *  64 hex digit token and can be set to 0600; otherwise it is replaced (a bind mount can show another owner, so that is never a hard failure).
+ *  Also writes .loki/.gitignore ("*") when it is missing, so the token never lands in a commit. */
 export function containerToken(file: string): string {
   const dir = dirname(file), lokiDir = dirname(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -201,9 +202,11 @@ export function containerToken(file: string): string {
   if (st) {
     if (!st.isFile()) throw new Error(`${file} is not a regular file; remove it`);
     const uid = process.getuid?.();
-    if (uid !== undefined && st.uid !== uid) throw new Error(`${file} belongs to another user; remove it`);
-    const t = readFileSync(file, "utf8").trim();
-    if (/^[0-9a-f]{64}$/.test(t)) { chmodSync(file, 0o600); return t; }
+    if (uid === undefined || st.uid === uid) {
+      let t = "";
+      try { t = readFileSync(file, "utf8").trim(); chmodSync(file, 0o600); } catch { t = ""; }
+      if (/^[0-9a-f]{64}$/.test(t)) return t;
+    }
   }
   const token = randomBytes(32).toString("hex"), tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${token}\n`, { mode: 0o600, flag: "wx" });

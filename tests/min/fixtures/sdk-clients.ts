@@ -1,5 +1,6 @@
 // Driver for tests/min/sdk-clients.sh: the Python SDK (sdk/python) and the TypeScript SDK (sdk/typescript/dist) against the real Control Plane
-// app (createApp, in-memory DB, a bearer token) served on a free loopback port. Runs go in through the real /v1/ingest route. Every request the
+// app (createApp, in-memory DB, a bearer token, loopbackOnly false as in a published container: no SDK call may need a loopback-only route)
+// served on a free loopback port. Runs go in through the real /v1/ingest route. Every request the
 // SDKs make is recorded, so a method with no Control Plane equivalent is proven to refuse before any request.
 // Usage: bun sdk-clients.ts <repo root> <scratch dir>   prints "PASS <leg>" or "FAIL <leg>: <why>" per leg.
 import { join } from "node:path";
@@ -8,7 +9,7 @@ const { createApp } = await import(join(ROOT, "packages/control-plane/src/server
 const { audit } = await import(join(ROOT, "packages/control-plane/src/server/audit.ts"));
 
 const TOKEN = "sdk-test-token";
-const t = createApp({ dbPath: ":memory:", repoDir: SCRATCH, loopbackOnly: true, token: TOKEN });
+const t = createApp({ dbPath: ":memory:", repoDir: SCRATCH, loopbackOnly: false, token: TOKEN });
 const seen: string[] = [];
 const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req: Request, s: unknown) => { const u = new URL(req.url); seen.push(`${req.method} ${u.pathname}`); return t.app.fetch(req, s); } });
 const url = `http://127.0.0.1:${srv.port}`;
@@ -68,6 +69,7 @@ def runs():
     return None if "q:r1" in ids else "ids %s" % ids
 leg("py: list_runs returns the ingested run as source:run", runs)
 leg("py: get_run by source:run and by bare id", lambda: None if c.get_run("q:r1").id == "q:r1" and c.get_run("r1").id == "q:r1" else "wrong id")
+leg("py: a finished run's status is the Control Plane's, not the SDK default pending", lambda: None if c.get_run("q:r1").status not in ("", "pending") else "status %r" % c.get_run("q:r1").status)
 def timeline():
     ev = c.get_run_timeline("q:r1")
     return None if [e.event_type for e in ev][:2] == ["run.started", "stage.completed"] and ev[0].run_id == "q:r1" and len(ev) == 4 else "events %s" % [(e.id, e.event_type) for e in ev]
@@ -114,6 +116,7 @@ const c = new sdk.AutonomiClient();
 await leg("ts: getStatus answers", async () => ["idle", "running"].includes((await c.getStatus()).status) ? null : "no status");
 await leg("ts: listRuns returns the ingested run as source:run", async () => (await c.listRuns()).some((r) => r.id === "q:r1") ? null : "no q:r1");
 await leg("ts: getRun by source:run", async () => (await c.getRun("q:r1")).id === "q:r1" ? null : "wrong id");
+await leg("ts: a finished run has a status", async () => { const st = (await c.getRun("q:r1")).status; return typeof st === "string" && st !== "" && st !== "pending" ? null : "status " + JSON.stringify(st); });
 await leg("ts: getRunTimeline maps the run's events", async () => { const e = await c.getRunTimeline("q:r1"); return e.length === 4 && e[0].event_type === "run.started" && e[0].run_id === "q:r1" && e[1].phase === "intake" ? null : JSON.stringify(e).slice(0, 200); });
 await leg("ts: queryAudit reads /v1/audit", async () => (await c.queryAudit()).some((e) => e.action === "session.stop") ? null : "no session.stop entry");
 await leg("ts: queryAudit filters by action and date", async () => (await c.queryAudit({ action: "session.stop" })).length === 1 && (await c.queryAudit({ action: "nope" })).length === 0 && (await c.queryAudit({ end_date: "2000-01-01" })).length === 0 ? null : "filters ignored");
@@ -128,7 +131,7 @@ await leg("ts: a wrong token is AuthenticationError", async () => { try { await 
 console.log(out.join("\n"));
 `;
 
-await child(["python3", "-I", "-c", PY, ROOT], "python SDK");
+await child(["python3", "-I", "-B", "-c", PY, ROOT], "python SDK");
 await child(["node", "--input-type=module", "-e", JS, ROOT], "TypeScript SDK");
 
 // Nothing the SDKs refuse may reach the server, and no request may go to a route the Control Plane does not serve.

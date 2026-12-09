@@ -473,6 +473,8 @@ const legs = {
     want("asked: --api", cp.dashboardAsked({ LOKI_START_API: "true" }), true);
     want("asked: LOKI_DASHBOARD=true", cp.dashboardAsked({ LOKI_DASHBOARD: "true" }), true);
     want("asked: unset or false", [cp.dashboardAsked({}), cp.dashboardAsked({ LOKI_DASHBOARD: "false" })], [false, false]);
+    // compose and sandbox reach the server through loki start's keep call: a container run in its workspace must not be refused there
+    want("keepRefusal: a container run in /workspace", cp.keepRefusal({ LOKI_IN_CONTAINER: "1", LOKI_DASHBOARD: "true" }, "/workspace", { throwaway: false, origin: null, tmpRoots: ["/tmp"] }), null);
     return errs.length ? errs.join("; ") : null;
   },
   "container-token-file": async () => {
@@ -483,6 +485,8 @@ const legs = {
     writeFileSync(f, "not a token\n");
     const t3 = cp.containerToken(f);
     const fs = await import("node:fs");
+    fs.chmodSync(f, 0o000); // unreadable (as a file another owner left behind would be): replaced, never a hard failure
+    let t4 = "", m4 = 0; try { t4 = cp.containerToken(f); m4 = fs.statSync(f).mode & 0o777; } catch (e) { t4 = `threw ${e.message}`; }
     const w2 = tmp("cpint-link"), f2 = join(w2, ".loki/dashboard/control-token");
     mkdirSync(join(w2, ".loki/dashboard"), { recursive: true });
     fs.symlinkSync(join(w2, "elsewhere"), f2);
@@ -493,6 +497,7 @@ const legs = {
     if (gi !== "*\n") return `.loki/.gitignore holds ${JSON.stringify(gi)}`;
     if (t2 !== t1) return "a second start did not reuse the token";
     if (!/^[0-9a-f]{64}$/.test(t3) || t3 === t1) return "a file that holds no token was not replaced";
+    if (!/^[0-9a-f]{64}$/.test(t4) || t4 === t3 || m4 !== 0o600) return `an unreadable token file was not replaced (${t4.slice(0, 80)}, mode ${m4.toString(8)})`;
     return /not a regular file/.test(refused) ? null : `a symlinked token file was not refused (${refused || "accepted"})`;
   },
   "publish-notice-never-holds-the-token": async () => {

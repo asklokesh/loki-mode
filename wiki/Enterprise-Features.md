@@ -374,6 +374,8 @@ loki sandbox build
 
 ### Dockerfile
 
+> This example builds the removed classic server (port 57374). The shipped images are `docker/Dockerfile` and `docker/Dockerfile.sandbox`; they expose the Control Plane on 47821, token required when published (see `docs/DOCKER.md`).
+
 ```dockerfile
 FROM python:3.11-slim
 
@@ -539,6 +541,8 @@ defaults to `bridge`.
 ---
 
 ## Enterprise Deployment
+
+> The examples below describe the removed classic server on port 57374, and nothing listens there now. Deploy the Control Plane with `deploy/docker-compose` (port 47821, `LOKI_CONTROL_TOKEN` required) or the `deploy/helm/autonomi` chart (service port 47821, token from a Secret).
 
 ### Docker Compose
 
