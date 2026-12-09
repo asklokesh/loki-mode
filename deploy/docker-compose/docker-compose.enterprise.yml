@@ -36,6 +36,15 @@
 #     /workspace/.loki/control/control.db /workspace/.loki/backups/control-backup.db
 #   $DC exec -T autonomi cat /workspace/.loki/backups/control-backup.db > ./control-backup-$(date +%Y%m%d%H%M%S).db
 #   $DC exec -T autonomi rm -f /workspace/.loki/backups/control-backup.db
+#
+# RESTORE (written, not exercised). Stop the service first so nothing holds the
+# store open, replace the file through a one-off container of the same service
+# (it runs as uid 1000, so the new file is owned by uid 1000, as the server
+# expects; `ls -ln` shows it), remove the -wal and -shm files, start again:
+#   $DC stop autonomi
+#   $DC run --rm --no-deps -v "$PWD/control-backup.db:/restore/control.db:ro" --entrypoint sh autonomi -c \
+#     'cp /restore/control.db /workspace/.loki/control/control.db.restore && mv /workspace/.loki/control/control.db.restore /workspace/.loki/control/control.db && rm -f /workspace/.loki/control/control.db-wal /workspace/.loki/control/control.db-shm && ls -ln /workspace/.loki/control'
+#   $DC start autonomi
 
 services:
   autonomi:

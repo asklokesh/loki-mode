@@ -218,6 +218,13 @@ co = open(os.path.join(root, "deploy/docker-compose/docker-compose.enterprise.ym
 res("docker-compose.enterprise.yml: read-only root, tmpfs, no capabilities, tenancy passthrough, no token value",
     need(co, [r"^    read_only: true$", r"^      - /tmp$", r"^      - ALL$", r"^      - LOKI_TENANCY=\$\{LOKI_TENANCY:-\}$", r"^      - LOKI_AIRGAP=true$"])
     + re.findall(r"LOKI_CONTROL_TOKEN=\S+", co))
+rst = []
+for rel, text, stop in (("values-enterprise.yaml", ent, "--replicas=0"), ("docker-compose.enterprise.yml", co, "stop autonomi")):
+    i = text.find("RESTORE")
+    body = text[i:] if i >= 0 else ""
+    if not (body and stop in body and "control.db-wal" in body and "control.db-shm" in body and body.index(stop) < body.index("control.db-wal")):
+        rst.append(rel)
+res("both enterprise files document a restore that stops the server first and removes -wal and -shm", rst)
 bound = []
 for rel in ("deploy/helm/README.md", "docs/air-gapped.md", "deploy/docker-compose/README.md", "wiki/Enterprise-Setup.md"):
     t = re.sub(r"\s+", " ", open(os.path.join(root, rel)).read())

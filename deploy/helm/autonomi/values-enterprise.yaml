@@ -205,6 +205,20 @@ security:
 #   kubectl exec -n loki "$POD" -- rm -f /tmp/control-backup.db
 #
 # /tmp is a disk-backed emptyDir in this profile (see writableDirSizeLimit), so
-# the copy uses neither the store's volume nor the container's memory. Restore (not exercised): scale the Deployment to 0, put the file on
-# the volume as control.db with any pod that mounts the claim, delete
-# control.db-wal and control.db-shm beside it, scale back to 1.
+# the copy uses neither the store's volume nor the container's memory.
+#
+# RESTORE (written, not exercised). Release `loki` in namespace `loki`; the
+# claim is <release>-autonomi-control-db. Stop the Control Plane first (with
+# ReadWriteOncePod no second pod can mount the claim while it runs), mount the
+# claim in a short-lived pod running the same image as uid 1000, replace the
+# store, remove its -wal and -shm files, start again:
+#
+#   kubectl scale -n loki deploy/loki-autonomi-controlplane --replicas=0
+#   kubectl wait -n loki --for=delete pod -l app.kubernetes.io/component=controlplane --timeout=120s
+#   IMAGE=$(kubectl get deploy -n loki loki-autonomi-controlplane -o jsonpath='{.spec.template.spec.containers[0].image}')
+#   kubectl run loki-restore -n loki --restart=Never --image="$IMAGE" --overrides='{"apiVersion":"v1","spec":{"securityContext":{"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"runAsNonRoot":true},"containers":[{"name":"loki-restore","image":"'"$IMAGE"'","command":["sleep","3600"],"volumeMounts":[{"name":"store","mountPath":"/store"}]}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"loki-autonomi-control-db"}}]}}'
+#   kubectl wait -n loki --for=condition=Ready pod/loki-restore --timeout=120s
+#   kubectl exec -i -n loki loki-restore -- sh -c 'cat > /store/control.db.restore' < ./control-backup.db
+#   kubectl exec -n loki loki-restore -- sh -c 'mv /store/control.db.restore /store/control.db && rm -f /store/control.db-wal /store/control.db-shm && ls -ln /store'
+#   kubectl delete pod -n loki loki-restore
+#   kubectl scale -n loki deploy/loki-autonomi-controlplane --replicas=1
