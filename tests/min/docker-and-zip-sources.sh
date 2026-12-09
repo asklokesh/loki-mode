@@ -280,7 +280,7 @@ fi
 
 # --- lane IMAGE: the bundled server started the way the Hub image starts it. The layout and the ENV are read from the runtime stage of
 # deploy/hub/Dockerfile (its COPY lines and ENV), not restated here: /app maps to the test dir, the /data volume to volume/, PORT to 0
-# (any free port). The UI is not built here: when the bundle tree has no ui/dist, a probe page stands in for it. ---
+# (any free port). The UI is not built here: a probe page always stands in for ui/dist. ---
 if [ -n "${CP:-}" ] && [ -f "$CP/packages/control-plane/dist/server.js" ]; then
     HA="$T/hubapp"; mkdir -p "$HA/volume"
     python3 -I - "$ROOT/deploy/hub/Dockerfile" "$HA" "$CP" "$ROOT" > "$T/hub-layout.txt" <<'PY'
@@ -318,8 +318,9 @@ PY
             COPY)
                 case "$a$b" in *UNMAPPED:*) layout_bad="$layout_bad $a->$b"; continue ;; esac
                 mkdir -p "$(dirname "$b")"
-                if [ -e "$a" ]; then cp -R "$a" "$b"
-                elif [ "${b%/ui/dist}" != "$b" ]; then mkdir -p "$b"; printf '<!doctype html><title>hub-layout-probe</title>\n' > "$b/index.html"
+                # ui/dist: always the probe page (a tree with a built UI would otherwise copy a page without the probe marker)
+                if [ "${b%/ui/dist}" != "$b" ]; then mkdir -p "$b"; printf '<!doctype html><title>hub-layout-probe</title>\n' > "$b/index.html"
+                elif [ -e "$a" ]; then cp -R "$a" "$b"
                 else layout_bad="$layout_bad missing:$a"; fi ;;
         esac
     done < "$T/hub-layout.txt"
