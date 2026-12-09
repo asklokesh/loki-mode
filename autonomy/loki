@@ -9195,6 +9195,29 @@ json.dump({
     return 0
 }
 
+# _deploy_record_change <dir> <record>
+# C2 delivery: when ${LOKI_DATA_DIR:-~/.loki}/delivery.json exists, puts the executed deploy on its Change as one
+# deploy.recorded line in <dir>/.loki/delivery/events.jsonl (loki-ts integrations/delivery.ts; the status is the
+# one the signed record proves). Without that file it does nothing at all. Bounded at 20 s (then stopped, one
+# stderr line); it never changes the deploy's exit code or stdout, only adds at most one stderr line.
+_deploy_record_change() {
+    local dir="$1" rec="$2" p i=0
+    [ -f "${LOKI_DATA_DIR:-$HOME/.loki}/delivery.json" ] && [ -n "$rec" ] || return 0
+    case "$rec" in /*) ;; *) rec="$(pwd -P)/$rec" ;; esac
+    ( cd "$dir" 2>/dev/null && LOKI_E10_REPO_DIR="$(pwd -P)" _loki_bun_delegate internal delivery-record "$rec" ) >/dev/null &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt "${LOKI_DELIVERY_RECORD_TICKS:-200}" ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 "$p" 2>/dev/null; then
+        kill "$p" 2>/dev/null || true
+        sleep 0.2
+        # Bun defers SIGTERM while it waits on the stream lock; the PID is the writer this function started
+        kill -0 "$p" 2>/dev/null && { kill -KILL "$p" 2>/dev/null || true; }
+        echo "loki deploy: putting the deploy on its Change took too long and was stopped; the deploy record is unchanged" >&2
+    fi
+    wait "$p" 2>/dev/null || true
+    return 0
+}
+
 # _deploy_first_installed_command <dir> <type>
 # Echoes the idiomatic deploy command for the FIRST installed CLI of this type,
 # or "" if none is installed. Same ordering and same canonical strings
@@ -9972,6 +9995,7 @@ _deploy_try_execute() {
         "$anchor_state" "$health_status" "$health_url" "$rb_attempted" "$rb_exit" \
         "$rsha" "$started_at" "$finished_at" "${command%% *}" "$canary" "$post_rb" "$hcode" "$health_match" "$(git -C "$dir" rev-parse 'HEAD^{tree}' 2>/dev/null || true)" "$dest" "$deployed_url" "$health_src" "$env_keys" "$env_file" \
         "$domain" "$_DD_STATUS" "$_DD_TLS" "$_DD_NOTAFTER" "$_DD_PROV" "$live_binding")"
+    [ -z "$rec" ] || _deploy_record_change "$dir" "$rec"
     echo ""
     if [ "$rc" -eq 0 ]; then
         echo -e "${GREEN}Deploy command exited 0.${NC}"
@@ -10123,6 +10147,15 @@ cmd_deploy() {
     # Per-invocation like --execute; local so an ambient env var cannot set them.
     local _LOKI_DEPLOY_HEALTH_URL="" _LOKI_DEPLOY_HEALTH_MATCH="" _LOKI_DEPLOY_AUTO_ROLLBACK=false _LOKI_DEPLOY_CANARY=false _LOKI_DEPLOY_DESTINATION=""
     local _LOKI_DEPLOY_ENV_FILE="" _LOKI_DEPLOY_DOMAIN=""
+
+    # C2: `loki deploy status <change|pr>` exists only when the delivery settings file does; without it the
+    # word is an ignored argument, exactly as before.
+    if [ "${1:-}" = status ] && [ -f "${LOKI_DATA_DIR:-$HOME/.loki}/delivery.json" ]; then
+        shift
+        local _ds_rc=0
+        ( LOKI_E10_REPO_DIR="$(cd "$dir" 2>/dev/null && pwd -P)" _loki_bun_delegate internal delivery-status "$@" ) || _ds_rc=$?
+        return "$_ds_rc"
+    fi
 
     # Arg parse (mirror cmd_preview: lenient on unknown args -> no behavior drift).
     while [ $# -gt 0 ]; do

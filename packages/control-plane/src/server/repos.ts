@@ -1,12 +1,15 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { localRepos, prState, runs } from "../db/schema.ts";
+import { changes, events, localRepos, prState, runs } from "../db/schema.ts";
+import { deliverySettingsPath, loadDeliverySettings, OBSERVED_GITHUB } from "../../../../loki-ts/src/integrations/delivery.ts";
+import { githubActionsObserver } from "../../../../loki-ts/src/integrations/github.ts";
+import { ingest } from "./ingest.ts";
 import { discoverLocalRepos } from "../shipper/discover.ts";
 
 /** Upsert every locally discovered repo. Returns the number of repos known. */
@@ -95,10 +98,48 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
   }
 }
 
+// C2 DELIVERY: the pipeline watch for deploys Loki did not perform. Runs after a refresh pass, only when ${LOKI_DATA_DIR:-~/.loki}/delivery.json
+// names the Change's repository (no file: no query and no gh call). For at most DELIVERY_PER_PASS merged Changes per pass, newest merge first,
+// that have no terminal observation yet: `gh pr view` for the merge commit and `gh run list --commit` for the configured workflow (two gh calls
+// each, so at most 20 per pass, whatever the number of Changes). The result is one deploy.recorded in the change stream change-observed of the
+// source "observed-delivery" through ingest(), source observed:github_actions, never signed and never counted. A gh failure or rate limit ends the
+// pass, writes nothing, keeps the previous value and prints one stderr line. Passes are at least DELIVERY_RETRY_MS apart.
+export const DELIVERY_PER_PASS = 10, DELIVERY_RETRY_MS = 60_000, OBSERVED_SOURCE_ID = "observed-delivery", OBSERVED_RUN = "change-observed";
+export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const { settings, problem } = loadDeliverySettings(env);
+  if (problem) { process.stderr.write(`loki-control: delivery settings ignored: ${problem.slice(0, 300)}\n`); return 0; }
+  if (!settings || Object.keys(settings.repos).length === 0) return 0;
+  const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID} and json_extract(${events.data}, '$.status') in ('succeeded', 'failed'))`;
+  const rows = db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).innerJoin(prState, eq(prState.prUrl, changes.prUrl))
+    .where(and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`)).orderBy(desc(prState.mergedAt)).limit(DELIVERY_PER_PASS * 20).all();
+  let written = 0, tried = 0;
+  for (const r of rows) {
+    const m = r.url ? PR_URL.exec(r.url) : null;
+    if (!m) continue;
+    const repo = `${m[1]}/${m[2]}`.toLowerCase(), pipe = settings.repos[repo];
+    if (!pipe) continue;
+    if (tried++ >= DELIVERY_PER_PASS) break;
+    const obs = await githubActionsObserver(gh, pipe.workflow).observe({ repo, pr: Number(m[3]) });
+    if (!obs.ok) { process.stderr.write(`loki-control: pipeline watch stopped for this pass: ${repo}#${m[3]}: ${obs.reason}; previous values kept\n`); break; }
+    const run = obs.value?.run;
+    if (!obs.value || !run) continue;
+    const same = db.select({ n: sql<number>`count(*)` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.type, "deploy.recorded"),
+      sql`json_extract(${events.data}, '$.change_id') = ${r.id} and json_extract(${events.data}, '$.pipeline_run_id') = ${run.id} and json_extract(${events.data}, '$.status') = ${run.status}`)).get()?.n ?? 0;
+    if (same > 0) continue;
+    const seq = (db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.runId, OBSERVED_RUN))).get()?.m ?? -1) + 1;
+    const ts = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+    const res = ingest(db, { source: OBSERVED_SOURCE_ID, run_id: OBSERVED_RUN, events: [{ v: 1, seq, ts, run: OBSERVED_RUN, type: "deploy.recorded", stage: null, data: {
+      change_id: r.id, environment: pipe.environment, status: run.status, commit: obs.value.mergeCommit, source: OBSERVED_GITHUB, pr: `${repo}#${m[3]}`, pipeline_run_id: run.id, url: run.url, observed_at: ts, started_at: run.startedAt,
+    } }] });
+    if (res.status === 200 && res.body.accepted > 0) written++;
+  }
+  return written;
+}
+
 /** GET /v1/pr-state: `{ states: { <pr_url>: { state, merged_at, checked_at } }, checking }`. A url with no entry is unknown once checking is false. Loopback only (it can spawn gh). */
 export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, gh: GhRunner = defaultGh, now: () => number = Date.now): void {
   const failed = new Map<string, number>();
-  let inflight: Promise<void> | null = null;
+  let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
   act.get("/v1/pr-state", (c) => {
     if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
     const urls = [...new Set(db.select({ u: runs.prUrl }).from(runs).where(isNotNull(runs.prUrl)).orderBy(desc(runs.startedAt)).limit(PR_MAX_URLS * 2).all().map((r) => r.u!).filter((u) => PR_URL.test(u)))].slice(0, PR_MAX_URLS);
@@ -106,6 +147,11 @@ export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => 
     const t = now();
     const want = urls.filter((u) => { const r = cached.get(u); return (!r || prStale(r.state, r.checkedAt, t)) && !(failed.has(u) && t - failed.get(u)! < PR_RETRY_MS); });
     if (want.length > 0 && !inflight) inflight = refreshPrState(db, gh, want, failed, now).catch(() => { for (const u of want) failed.set(u, now()); }).finally(() => { inflight = null; });
+    // C2: the pipeline watch rides the same background pass, never this request (a failure is one stderr line inside observeDeploys or here)
+    if (!observing && t - lastObserve >= DELIVERY_RETRY_MS && existsSync(deliverySettingsPath())) {
+      lastObserve = t;
+      observing = (inflight ?? Promise.resolve()).then(() => observeDeploys(db, gh)).then(() => undefined, (e) => { try { process.stderr.write(`loki-control: pipeline watch failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } catch { /* nothing more */ } }).finally(() => { observing = null; });
+    }
     const states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string }> = {};
     for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt }; }
     return c.json({ states, checking: inflight !== null });

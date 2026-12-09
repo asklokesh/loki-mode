@@ -312,7 +312,86 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
   const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
   eq([d.approval_count, d.unsigned_approval_count, d.approvals.at(-1)?.data.approver, d.approvals.at(-1)?.in_signed_log], [before.approval_count, before.unsigned_approval_count + 1, "mallory", false], "counts");
 });
+// C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
+// and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
+const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+const { generateKeyPairSync } = await import("node:crypto");
+const signed = (d: Record<string, unknown>, key = KEY) => {
+  const kid = createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${createPublicKey(key).export({ format: "jwk" }).x}"}`).digest("base64url");
+  return { ...d, signature: { alg: "EdDSA", kid, sig: sign(null, Buffer.from(canonicalJson(d)), key).toString("base64url") } };
+};
+const dep = (cid: string, status: string, extra: Record<string, unknown> = {}) => ({ change_id: cid, environment: "production", status, commit: "a".repeat(40), source: "performed:loki", record_sha256: "b".repeat(64), decision_id: null, ...extra });
+let dseq = 0;
+const dstream = async (data: Record<string, unknown>, src = "cg-src") => { const r = await ingest(cp.app, "change-delivery", [{ v: 1, seq: dseq++, ts: `2026-11-26T10:00:${String(dseq).padStart(2, "0")}.000Z`, run: "change-delivery", type: "deploy.recorded", stage: null, data }], src); eq(r.status, 200, `ingest ${JSON.stringify(data).slice(0, 60)}`); };
+const detail = async (id: string) => (await getJ(cp.app, `/v1/changes/${id}`)).body;
+await leg("C21 a performed deploy signed with the receipt key counts on its Change: signed true, in_signed_log false, status deployed", async () => {
+  await dstream(signed(dep("dlv-ok", "succeeded")));
+  const d = await detail("dlv-ok"), f = d.deploys.at(-1);
+  eq([d.status, d.deploy?.status, f.counted, f.signed, f.in_signed_log, f.source, d.unsigned_deploy_count], ["deployed", "succeeded", true, true, false, "performed:loki", 0], "performed signed");
+});
+await leg("C22 a deploy signed by another key, or edited after signing, is listed and not counted", async () => {
+  await dstream(signed(dep("dlv-other", "succeeded"), generateKeyPairSync("ed25519").privateKey));
+  const forged = { ...signed(dep("dlv-edit", "failed")), status: "succeeded" };
+  await dstream(forged);
+  for (const id of ["dlv-other", "dlv-edit"]) {
+    const d = await detail(id), f = d.deploys.at(-1);
+    eq([d.status, d.deploy, f.counted, f.signed, d.unsigned_deploy_count], ["recorded", null, false, false, 1], id);
+  }
+});
+await leg("C23 an observed pipeline deploy is listed as observed and never counted, even with a valid signature", async () => {
+  await dstream({ ...dep("dlv-obs", "succeeded"), source: "observed:github_actions", pipeline_run_id: "123", url: "https://github.com/acme/dep/actions/runs/123" });
+  await dstream(signed({ ...dep("dlv-obs2", "succeeded"), source: "observed:github_actions" }));
+  for (const id of ["dlv-obs", "dlv-obs2"]) {
+    const d = await detail(id), f = d.deploys.at(-1);
+    eq([d.status, f.counted, f.signed, f.source, d.unsigned_deploy_count], ["recorded", false, false, "observed:github_actions", 1], id);
+  }
+});
+await leg("C24 a failed performed deploy is recorded failed: status deploy_failed", async () => {
+  await dstream(signed(dep("dlv-fail", "failed")));
+  const d = await detail("dlv-fail");
+  eq([d.status, d.deploy?.status, d.deploys.at(-1).counted], ["deploy_failed", "failed", true], "failed");
+});
+await leg("C25 a rolled back deploy is recorded and the Change shows it: deploy_rolled_back with the rollback facts", async () => {
+  await dstream(signed(dep("dlv-rb", "rolled_back", { rollback: { exit: 0, post_health: "healthy" } })));
+  const d = await detail("dlv-rb");
+  eq([d.status, d.deploys.at(-1).data.rollback], ["deploy_rolled_back", { exit: 0, post_health: "healthy" }], "rolled back");
+});
 cp.close();
+
+// C26 (lane C2): the Control Plane pipeline watch. No settings file: no gh call. Configured: at most DELIVERY_PER_PASS Changes per pass, two gh
+// calls each, an observed event that is listed and never counted; a gh failure writes nothing.
+await leg("C26 the Control Plane pipeline watch: zero gh calls unconfigured, 10 Changes and 20 calls per pass, observed never counted, a failure writes nothing", async () => {
+  const { observeDeploys, DELIVERY_PER_PASS } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
+  const { prState } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+  const p = join(TMP, "dlv.db"), w = createApp({ dbPath: p }), M = "c".repeat(40);
+  try {
+    for (let i = 0; i < 12; i++) { const r = new Run(rid(60 + i), 26).started({ origin_repo: "acme/web", change_id: `w-${i}` }).seal("VERIFIED", `https://github.com/acme/web/pull/${100 + i}`); eq((await ingest(w.app, r.id, r.evs)).status, 200, `ingest ${i}`); }
+    const { sqlite, db } = openDb(p);
+    try {
+      for (let i = 0; i < 12; i++) db.insert(prState).values({ prUrl: `https://github.com/acme/web/pull/${100 + i}`, state: "merged", mergedAt: `2026-11-26T1${String(i).padStart(1, "0")}:00:00Z`, checkedAt: "2026-11-26T12:00:00Z" }).run();
+      const calls: string[][] = [];
+      let fail = false;
+      const gh = async (argv: string[]) => { calls.push(argv); if (fail) return { code: 1, stdout: "", stderr: "API rate limit exceeded" };
+        return argv[0] === "pr" ? { code: 0, stdout: JSON.stringify({ state: "MERGED", mergedAt: "2026-11-26T12:00:00Z", mergeCommit: { oid: M } }), stderr: "" }
+          : { code: 0, stdout: JSON.stringify([{ databaseId: 77, status: "completed", conclusion: "failure", url: "https://github.com/acme/web/actions/runs/77", createdAt: "2026-11-26T12:01:00Z", headSha: M }]), stderr: "" }; };
+      const home = join(TMP, "dlv-home"); mkdirSync(home, { recursive: true });
+      eq(await quiet(() => observeDeploys(db, gh, { LOKI_DATA_DIR: home })), 0, "no settings file: nothing written");
+      eq(calls.length, 0, "no settings file: zero gh calls");
+      writeFileSync(join(home, "delivery.json"), JSON.stringify({ repos: { "acme/web": { provider: "github_actions", workflow: "deploy.yml", environment: "production" } } }));
+      fail = true;
+      eq(await quiet(() => observeDeploys(db, gh, { LOKI_DATA_DIR: home })), 0, "a rate limit writes nothing");
+      eq(calls.length, 1, "a rate limit ends the pass after one call");
+      fail = false; calls.length = 0;
+      eq(await observeDeploys(db, gh, { LOKI_DATA_DIR: home }), DELIVERY_PER_PASS, "one pass records 10 Changes");
+      eq(calls.length, DELIVERY_PER_PASS * 2, "two gh calls per Change");
+      const d = (await getJ(w.app, "/v1/changes/w-11")).body, f = d.deploys.at(-1);
+      eq([d.status, f?.counted, f?.signed, f?.source, f?.data.status, d.unsigned_deploy_count], ["pr_opened", false, false, "observed:github_actions", "failed", 1], "observed, not counted");
+      calls.length = 0;
+      eq(await observeDeploys(db, gh, { LOKI_DATA_DIR: home }), 2, "the next pass takes the 2 left");
+      eq(calls.length, 4, "and only those");
+    } finally { sqlite.close(); }
+  } finally { w.close(); }
+});
 
 // C14 (review M1): one change_id on many runs (a nightly job with a fixed LOKI_CHANGE_ID). The fold once built an OR per run and failed at run 996.
 await leg("C14 1200 runs with one change_id all ingest, the Change counts 1200, and its detail lists the newest 200 with runs_truncated", async () => {

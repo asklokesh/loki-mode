@@ -4,6 +4,10 @@
 // The fold reads runs rows, not raw run events, so a run whose events are gone still counts. Change events count only when they are inside the
 // end-sealed prefix of a run that is attested and not tampered (review S3: a signed log). Any other change event (a running or unsigned run, a
 // line after the seal, a change stream, which carries no signature) is listed with counted false and only ever reported as unsigned.
+// C2 DELIVERY: one exception, a deploy.recorded in a change stream whose data is signed (source performed:loki, written by `loki deploy
+// --execute` through loki-ts integrations/delivery.ts) counts when that signature verifies against the receipt key set the integrity check uses
+// (integrity.ts pubkeysFromEnv). It stays in_signed_log false (it is not in a run log) and carries signed true. An observed pipeline deploy
+// (source observed:*) has no signature and never counts.
 // Cost (review M1): the runs of a Change are summed by SQL aggregates on the runs_change index and the few rows the fold names are read by
 // ordered LIMIT 1 queries, so a fold never loads its member rows; its change events are found through the events_type_ts index. No query
 // grows with the number of runs in its expression tree.
@@ -11,13 +15,14 @@ import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-o
 import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
-import { effectiveVerdict } from "./integrity.ts";
+import { effectiveVerdict, pubkeysFromEnv, type KeyResolver } from "./integrity.ts";
+import { PERFORMED_SOURCE, signatureHolds } from "../../../../loki-ts/src/integrations/delivery.ts";
 
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
 const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
 type RunRow = typeof runs.$inferSelect;
 type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown };
-export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean }
+export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean; source: string; signed: boolean }
 
 const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
 const key = (s: string, r: string): string => `${s}\u0000${r}`;
@@ -39,7 +44,7 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, keys: KeyResolver = pubkeysFromEnv()): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
@@ -47,7 +52,9 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     if (!changeId) continue;
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
-    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed, in_signed_log: signed });
+    const delivered = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE && signatureHolds(data, keys); // C2: a signed performed deploy
+    const source = str(data.source) ?? (stream ? "change_stream" : "run_log");
+    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || delivered });
   }
   return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
 }

@@ -47,8 +47,10 @@ export async function ingestAndWatch(o: WatchOpts): Promise<Watcher> {
         let ids: string[] = [];
         try { ids = readdirSync(root); } catch { continue; }
         const source = sourceId(repoDir);
-        for (const id of ids) {
-          const runDir = join(root, id), f = join(runDir, "events.jsonl"), s = sig(f);
+        const dirs = ids.map((id) => join(root, id));
+        if (sig(join(repoDir, ".loki", "delivery", "events.jsonl")) !== "") dirs.push(join(repoDir, ".loki", "delivery")); // C2: the delivery change stream
+        for (const runDir of dirs) {
+          const f = join(runDir, "events.jsonl"), s = sig(f);
           if (s === "" || seen.get(f) === s) continue;
           try {
             const r = await shipRun({ runDir, url: o.url, source, token: env.LOKI_CONTROL_TOKEN, fetchImpl: o.fetchImpl });

@@ -23,8 +23,9 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
   const source = sourceId(o.repoDir);
   let runs = 0, sent = 0;
   const failed: string[] = [];
-  for (const id of ids) {
-    const runDir = join(root, id);
+  const delivery = join(o.repoDir, ".loki", "delivery"); // C2: the delivery change stream (deploy.recorded), when one exists
+  for (const id of hasSpool(delivery) ? [...ids, ""] : ids) {
+    const runDir = id === "" ? delivery : join(root, id);
     if (!hasSpool(runDir)) continue;
     runs++;
     let res: ShipResult = { ok: false, sent: 0, acked_seq: -1, pending: 0 };
@@ -34,7 +35,7 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
       if (res.ok) break;
       if (a < attempts) await sleep(backoffMs(a));
     }
-    if (!res.ok) failed.push(id);
+    if (!res.ok) failed.push(id || "delivery");
   }
   return { runs, sent, failed };
 }

@@ -329,6 +329,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
           "  role-preview    Check the per-role models and print one line per role",
           "                  (exit 2 on a bad value). Driven by the issue dry-run.",
+          "  delivery-record Put an executed deploy on its Change (deploy.recorded).",
+          "                  Driven by loki deploy --execute when delivery.json is set.",
+          "  delivery-status The deploys of a Change or pull request. Driven by",
+          "                  loki deploy status when delivery.json is set.",
           "",
           "Phase 1 (RARV-C closure) env vars:",
           "  LOKI_INJECT_FINDINGS=1   Persist structured reviewer findings to",
@@ -426,6 +430,16 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       if (subcmd === "tracker-list") {
         const { runTrackerListCli } = await import("./features/tracker_intake.ts");
         return runTrackerListCli(rest.slice(1));
+      }
+      if (subcmd === "delivery-record") {
+        // C2: `loki deploy --execute` (autonomy/loki _deploy_record_change) after its signed record; exit 0 whatever happens
+        const { recordPerformedDeploy } = await import("./integrations/delivery.ts");
+        if (rest[1]) recordPerformedDeploy(process.env.LOKI_E10_REPO_DIR ?? process.cwd(), rest[1]);
+        return 0;
+      }
+      if (subcmd === "delivery-status") {
+        const { runDeliveryStatus } = await import("./integrations/delivery.ts");
+        return runDeliveryStatus(rest.slice(1));
       }
       process.stderr.write(`Unknown internal subcommand: ${subcmd}\n`);
       process.stderr.write(`Run 'loki internal --help' for the supported list.\n`);
