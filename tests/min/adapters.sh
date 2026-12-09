@@ -59,6 +59,7 @@
 #   R4. writeback.ts perform: drop the deferred line; the deferral leg must fail.
 #   R5. outbox.ts drainNow(): drop the pending expiry branch; the F9 leg must fail.
 #   M1. writeback.ts jiraAdapter and linearAdapter instance(): use the host only (drop the base path and account); the M1 leg must fail.
+#   M2. writeback.ts ticketDeliverer: return any failed probe (drop `&& seen.retryable`); the M2 leg must fail (no PATCH).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -94,6 +95,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (mode.slow) await Bun.sleep(Number(mode.slow));
     if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
     const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
+    if (r.method === "GET" && q.startsWith("number=") && mode.probe403 && u.searchParams.get("sysparm_display_value") === "true") return j(403, { error: { message: "ACL" } });
     if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? ""), comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
@@ -383,6 +385,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 { mode = { jiraComment: 503 }; const r = await run({ ...JIRA, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-defer" }, { phase: "done", origin: { kind: "jira", ref: "OPS-81" } }); mode = {};
   say(/Jira comment failed \(HTTP 503\); queued for retry/.test(r.err) && /ticket\.status for OPS-81 deferred/.test(r.err), `deferral: the held-back transition is named (${JSON.stringify(r.err)})`); }
 
+// M2: a duplicate probe that fails for good (403) does not leave the note unsent: it is posted, and the line says so
+{ const dir = T + "/spool-m2", k = ob.idempotencyKey("t", "m2", "probe403");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010001", text: "probe-refused note", status: "", internal: "1" } });
+  const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), attempts: 1 }), { mode: 0o600 });
+  mode = { probe403: 1 }; reqs = []; stderr = ""; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); mode = {}; keep(stderr);
+  const p = reqs.filter((q) => q.method === "PATCH");
+  say(p.length === 1 && String(p[0]!.body.work_notes).startsWith("probe-refused note") && ob.listSpool(dir)[0]?.state === "done" && /duplicate check for INC0010001 failed \(HTTP 403\); posted the note anyway/.test(stderr),
+    `M2: a refused duplicate probe still posts the note (${p.length} PATCH, ${JSON.stringify(stderr)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -403,7 +414,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 41 ] || bad "expected 41 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 42 ] || bad "expected 42 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
