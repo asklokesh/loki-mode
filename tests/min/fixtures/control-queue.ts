@@ -40,7 +40,7 @@ if (mode === "worker") {
   const rc = await queueCmd.runQueue(["work", "--no-pr"], {
     lokiDir: join(checkout!, ".loki"), governor: stubGovernor, out: () => {}, err: () => {},
     runner: async (ref: string) => { await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 40))); writeFileSync(outFile!, `${ref}\n`, { flag: "a" }); return { rc: 0, output: "" }; },
-    control: { env: { ...process.env, LOKI_QUEUE: "control", LOKI_CONTROL_URL: url!, LOKI_QUEUE_POLL_SEC: "0.05", LOKI_QUEUE_LEASE_SEC: "300" }, cwd: checkout!, stop: stop.signal, owner: `w-${process.pid}` },
+    control: { env: { ...process.env, LOKI_QUEUE: "control", LOKI_CONTROL_URL: url!, LOKI_QUEUE_POLL_SEC: "0.05", LOKI_QUEUE_LEASE_SEC: process.env.B2_WORKER_LEASE_SEC ?? "300" }, cwd: checkout!, stop: stop.signal, owner: `w-${process.pid}` },
   });
   process.exit(rc);
 }
