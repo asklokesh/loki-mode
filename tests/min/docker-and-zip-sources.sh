@@ -221,6 +221,34 @@ res("Control Plane UI loads no font, script or style from another host (%d files
 PY
 e3res < "$T/e3-static.res"
 
+# The documented backup takes a consistent copy of a live WAL database: run the exact one-liner from each file under a
+# concurrent writer, then check it calls SQLite's online backup API and that the copy passes integrity_check.
+python3 -I - "$ROOT" "$T" > "$T/e3-backup.res" 2>&1 <<'PY'
+import os, re, sqlite3, subprocess, sys
+root, tmp = sys.argv[1], sys.argv[2]
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+for rel in ("deploy/helm/autonomi/values-enterprise.yaml", "deploy/docker-compose/docker-compose.enterprise.yml"):
+    m = re.search(r"python3 -c '([^']+)'", open(os.path.join(root, rel)).read())
+    if not m:
+        res("%s: documented backup command found" % rel, ["missing"]); continue
+    code = m.group(1)
+    bad = [] if ".backup(" in code and not re.search(r"shutil|copyfile|open\(", code) else ["not the online backup API"]
+    db, out = os.path.join(tmp, "e3-live.db"), os.path.join(tmp, "e3-copy.db")
+    for f in (db, db + "-wal", db + "-shm", out):
+        if os.path.exists(f): os.remove(f)
+    c = sqlite3.connect(db); c.execute("pragma journal_mode=wal"); c.execute("create table t(i integer, pad text)"); c.commit(); c.close()
+    w = subprocess.Popen([sys.executable, "-I", "-c", "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1],timeout=5)\nfor i in range(4000):\n c.execute('insert into t values(?,?)',(i,'x'*200)); c.commit()", db])
+    r = subprocess.run([sys.executable, "-I", "-c", code, db, out], capture_output=True, text=True, timeout=120)
+    w.wait()
+    if r.returncode != 0 or r.stdout.strip() != "ok":
+        bad.append("rc=%d out=%s" % (r.returncode, (r.stdout + r.stderr).strip()[:120]))
+    elif sqlite3.connect(out).execute("pragma integrity_check").fetchone()[0] != "ok":
+        bad.append("copy fails integrity_check")
+    res("%s: the documented backup uses SQLite's online backup API and copies a live WAL database consistently" % rel, bad)
+PY
+e3res < "$T/e3-backup.res"
+
 if command -v helm >/dev/null 2>&1; then
     E=(-f "$H/values-enterprise.yaml" --set secrets.existingSecret=loki-control)
     D64="$(printf '%064d' 0 | tr 0 a)"
@@ -295,6 +323,10 @@ PY
     if [ "$rc" -ne 0 ] && case "$t" in *"image.digest must be"*) true ;; *) false ;; esac; then ok "air-gapped without an image digest refuses to render"; else bad "air-gapped rendered without an image digest (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.repository=$REG/loki-mode" --set "image.digest=sha256:$D64" 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *curlimages*) true ;; *) false ;; esac; then ok "air-gapped with the public helm test image refuses to render"; else bad "air-gapped rendered the public test image (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" -f "$H/values-airgap.yaml" --set "airgap.registry=$REG" --set "image.digest=sha256:$D64" --set "tests.image=$REG/curl@sha256:$D64" 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"is not under airgap.registry"*asklokesh*|*asklokesh*"is not under airgap.registry"*) true ;; *) false ;; esac; then ok "air-gapped with the public image.repository refuses to render"; else bad "air-gapped rendered the public image.repository (rc=$rc)"; fi
+    t="$(helm template rel "$H" "${E[@]}" --set ingress.enabled=true 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"ingress.enabled must be false"*) true ;; *) false ;; esac; then ok "enterprise with ingress.enabled=true refuses to render"; else bad "enterprise rendered an Ingress (rc=$rc)"; fi
 else
     echo "  SKIP: install profile render legs: helm is not installed (the static legs above still ran)"
 fi
@@ -343,5 +375,18 @@ case "$tok" in
     *'"name": "Control Plane token"'*) ok "doctor --airgap never prints the token" ;;
     *) bad "doctor --airgap token check missing" ;;
 esac
+# A store on tmpfs (an emptyDir with medium Memory, or the profile's /home/loki emptyDir on a tmpfs node) is not a
+# volume. Linux only: it reads /proc/self/mountinfo and uses /dev/shm as the tmpfs.
+if [ -r /proc/self/mountinfo ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+    shm="$(mktemp -d /dev/shm/loki-e3.XXXXXX)"
+    tj="$(dj HOME="$T/home" LOKI_CONTROL_DB="$shm/control.db")"
+    rm -rf -- "$shm"
+    case "$tj" in
+        *'is on tmpfs'*) ok "doctor --airgap reports a store on tmpfs as not a volume" ;;
+        *) bad "doctor --airgap passed or missed a store on tmpfs" ;;
+    esac
+else
+    echo "  SKIP: doctor tmpfs store leg: needs Linux /proc/self/mountinfo and a writable /dev/shm"
+fi
 
 finish

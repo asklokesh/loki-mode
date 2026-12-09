@@ -14642,7 +14642,22 @@ try:
     other = os.stat(d).st_dev != os.stat("/").st_dev
 except OSError as e:
     print("no\tcannot stat %s (%s)" % (d, e.__class__.__name__)); sys.exit(0)
-print(("ok\t%s is writable and on its own filesystem (a mounted volume)" if other else "no\t%s is on the root filesystem: the store is lost with the container") % d)
+if not other:
+    print("no\t%s is on the container root filesystem: the store is lost with the container" % d); sys.exit(0)
+fstype = ""
+try:
+    best = ""
+    for line in open("/proc/self/mountinfo", encoding="utf-8", errors="replace"):
+        left, _, right = line.partition(" - ")
+        f = left.split()
+        mp = f[4].replace("\\040", " ") if len(f) > 4 else ""
+        if mp and (d == mp or d.startswith(mp.rstrip("/") + "/")) and len(mp) >= len(best):
+            best, fstype = mp, (right.split() or [""])[0]
+except OSError:
+    pass
+if fstype in ("tmpfs", "ramfs"):
+    print("no\t%s is on %s (an emptyDir or tmpfs): the store is lost with the pod" % (d, fstype)); sys.exit(0)
+print("ok\t%s is writable and not on the container root filesystem%s" % (d, " (%s)" % fstype if fstype else ""))
 ' "$db" 2>/dev/null)" || store=""
     local tab=$'\t'
     case "$store" in
@@ -14844,7 +14859,7 @@ print(json.dumps({
         "note": "whether the cluster network plugin enforces NetworkPolicy; a plugin that ignores it lets every egress through",
     }, {
         "name": "store_survives_pod_deletion",
-        "note": "a mounted store directory is seen; whether its volume outlives the pod depends on the storage class and reclaim policy",
+        "note": "a store directory off the container root, and not tmpfs, is seen; a disk-backed emptyDir looks the same as a persistent volume, and whether a volume outlives the pod depends on the storage class and reclaim policy",
     }, {
         "name": "model_gateway_location",
         "note": "whether a model gateway host (ANTHROPIC_BASE_URL, OPENAI_BASE_URL, OLLAMA_HOST) is inside your network; only its name is read",
@@ -14920,7 +14935,8 @@ print(json.dumps({
     echo "  the registry the running image came from and whether it is pinned by digest"
     echo "    (helm template with values-airgap.yaml refuses an image that is not)"
     echo "  whether the cluster network plugin enforces NetworkPolicy"
-    echo "  whether the store's volume outlives the pod (storage class, reclaim policy)"
+    echo "  whether the store's directory is a persistent volume or a disk-backed emptyDir, and"
+    echo "    whether that volume outlives the pod (storage class, reclaim policy)"
     echo "  whether a model gateway host is inside your network (only its name is read)"
     echo "  whether a public host is actually unreachable (no connection is attempted)"
     echo ""
