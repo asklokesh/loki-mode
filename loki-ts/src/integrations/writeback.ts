@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { type AdapterResult, type TicketRef, type TicketingAdapter, hostOf, httpFailure, thrownFailure } from "./adapter.ts";
 import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
-import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, outboxOn, spoolDir } from "../util/outbox.ts";
+import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, listSpool, outboxOn, spoolDir } from "../util/outbox.ts";
 
 export type WritebackPhase = "started" | "blocked" | "done" | "failed";
 export interface WritebackInput {
@@ -123,22 +123,29 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
 
 /** A per-process nonce in each spool key: within a process the same call is one entry; a later run posts its own (as before the spool). */
 const NONCE = randomUUID();
-type Step = { kind: OutboxKind; target: TicketRef["system"]; instance: string | null; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
+type Step = { kind: OutboxKind; target: TicketRef["system"]; instance: string | null; key?: string; durable?: boolean; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
 /** Run the steps in order. Without the spool: each once, warning on failure (the pre-A3 behaviour). With it: enqueue all, then drain them (and any older due
  *  entries whose adapter is configured), bounded so a stage time limit is never at risk; what is left is retried by a later writeBack. */
 async function perform(steps: Step[], env: Env): Promise<void> {
-  if (!outboxOn(env as NodeJS.ProcessEnv)) {
+  const spool = outboxOn(env as NodeJS.ProcessEnv);
+  if (!spool && !steps.some((s) => s.durable)) {
     for (const s of steps) { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); }
     return;
   }
+  // A durable step (the ServiceNow change record) always takes the spool's lock, so two processes never both create it; with LOKI_OUTBOX unset the
+  // other steps keep their single attempt, in order.
   const dir = spoolDir(env as NodeJS.ProcessEnv), keys: string[] = [];
   for (const s of steps) {
-    const key = idempotencyKey(s.kind, `${s.target}:${s.payload["ref"] ?? ""}`, `${NONCE}\0${JSON.stringify(s.payload)}`);
+    if (!spool && !s.durable) { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); continue; }
+    const key = s.key ?? idempotencyKey(s.kind, `${s.target}:${s.payload["ref"] ?? ""}`, `${NONCE}\0${JSON.stringify(s.payload)}`);
     if (s.instance && enqueue(dir, { kind: s.kind, target: s.target, instance: s.instance, key, payload: s.payload })) keys.push(key);
     else { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); } // spool not writable: the one attempt, as before
   }
-  const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20 });
-  if (r.retry || r.dead) process.stderr.write(`writeback: ${r.retry} delivery(s) queued for retry, ${r.dead} given up (spool ${dir})\n`);
+  const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20, ...(spool ? {} : { only: keys }) });
+  if (r.retry || r.dead) { // name each of this call's failures, as the single attempt always did
+    const mine = new Set(keys);
+    for (const e of listSpool(dir)) if (mine.has(e.key) && e.last_error && e.state !== "done") process.stderr.write(`writeback: ${e.last_error}; ${e.state === "dead" ? "given up" : `queued for retry (spool ${dir})`}\n`);
+  }
 }
 
 /** Never throws. No-op (no network) unless Jira or Linear config is complete and an issue key is found. Intake credentials (JIRA_*, LINEAR_API_KEY) also enable it, but only for an explicit origin/LOKI_WRITEBACK_ISSUE key. */

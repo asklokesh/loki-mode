@@ -21,7 +21,7 @@
 // Off unless LOKI_SERVICENOW_URL and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow number. Never throws.
 import { createHash } from "node:crypto";
 import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, hostOf, httpFailure, thrownFailure } from "./adapter.ts";
-import type { OutboxKind } from "../util/outbox.ts";
+import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
 const TIMEOUT_MS = 5_000; // four calls at most per phase; writeBack runs inside the pr stage's time limit
@@ -74,7 +74,8 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     if (!r.ok) return r;
     if (r.value.status === 404) return { ok: true, value: null };
     const list = (r.value.json as { result?: unknown } | null)?.result;
-    const row = Array.isArray(list) && list.length > 0 && typeof list[0] === "object" ? (list[0] as Row) : null;
+    if (!Array.isArray(list)) return { ok: false, reason: `${what} unreadable (HTTP ${r.value.status} without a result list)`, retryable: true }; // a login or hibernation page is not "no record"
+    const row = list.length > 0 && typeof list[0] === "object" ? (list[0] as Row) : null;
     return { ok: true, value: row && typeof row["sys_id"] === "string" && SYS_ID_RE.test(row["sys_id"]) ? row : null };
   };
   const lookup = async (ref: TicketRef, what: string): Promise<AdapterResult<Row>> => {
@@ -128,7 +129,8 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
   };
 }
 
-type Step = { kind: OutboxKind; target: "servicenow"; instance: string | null; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
+/** key: a stable spool key (no per-process nonce). durable: always goes through the spool and its lock, even with LOKI_OUTBOX unset. */
+type Step = { kind: OutboxKind; target: "servicenow"; instance: string | null; key?: string; durable?: boolean; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
 /** The ServiceNow calls for one writeBack phase: the note (plus the phase's state, in the same PATCH), and on a finished run with a pull request, when
  *  LOKI_SERVICENOW_CHANGE=1, one change_request keyed on the pull request so every replay and every later run finds the same record. */
 export function serviceNowWriteback(key: string, i: { phase?: string; verdict: string; prUrl: string | null }, text: string, env: Env = process.env): Step[] {
@@ -138,7 +140,8 @@ export function serviceNowWriteback(key: string, i: { phase?: string; verdict: s
   const steps: Step[] = [{ kind: "ticket.note_status", target: "servicenow", instance: a.instance(), payload: { ref: key, text, status: state, internal: internal ? "1" : "0" }, now: () => a.noteAndState(ref, text, state || null, internal) }];
   if (env.LOKI_SERVICENOW_CHANGE === "1" && P === "DONE" && i.prUrl) {
     const correlationId = `loki-${createHash("sha256").update(i.prUrl).digest("hex").slice(0, 32)}`, title = `Loki Mode change (${i.verdict}): ${i.prUrl}`;
-    steps.push({ kind: "ticket.change", target: "servicenow", instance: a.instance(), payload: { ref: key, correlation_id: correlationId, title, text }, now: () => a.createChangeRecord!({ correlationId, title, description: text, request: ref }) });
+    // One spool key per change record across every process (no nonce), so one lock covers the probe and the create: the probe is check-then-act.
+    steps.push({ kind: "ticket.change", target: "servicenow", instance: a.instance(), key: idempotencyKey("ticket.change", `servicenow:${a.instance() ?? ""}`, correlationId), durable: true, payload: { ref: key, correlation_id: correlationId, title, text }, now: () => a.createChangeRecord!({ correlationId, title, description: text, request: ref }) });
   }
   return steps;
 }
