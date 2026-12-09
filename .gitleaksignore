@@ -220,3 +220,8 @@ d04fd96fbebba805a617bea1e2f31c3673a4c2d2:CHANGELOG.md:generic-api-key:12
 95cf186a8f77f4329b74637d666e0b5a45051ba5:src/policies/engine.js:generic-api-key:84
 # tests/min/adapters.sh:42 holds four invented canary strings (each contains the word canary) that the test plants to prove no credential reaches a log.
 8c1946f1d32dd3557c129a309c06044108d99614:tests/min/adapters.sh:generic-api-key:42
+# The same three lines as the release script sees them: it scans with --diff-merges=first-parent, which attributes a line to
+# the merge commit that brought it in, so the fingerprints differ (adapters.sh is line 97 there after later edits).
+1e098ee504e5470ee20889d1c52b5134c6e4daf7:wiki/Enterprise.md:generic-api-key:10
+96264b29954ab5bb8fdc2a5669bace22a30d1061:src/policies/engine.js:generic-api-key:84
+7ca4db2bb8f941ba96667ce81b815907dd2677eb:tests/min/adapters.sh:generic-api-key:97
