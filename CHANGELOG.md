@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.207.0 (2026-12-08)
+
+### Changed
+
+- The dashboard's run page now shows the big picture first. The Overview fits on one screen: the verdict in one sentence, what you need to do, and four tiles that open their sections (Promised, Open items, Change, Cost and time), with the item that holds the label shown right there.
+- Sections have tabs and their own addresses (`#run/<source>/<run>/promised`, `/open`, `/change`, `/cost`), so a link opens the right section and the browser's back button works. The run's title, label, stage bar and tabs stay in view while a section scrolls.
+- Promises are counted apart from everything else. A run whose 17 promises are all proven now says "17 of 17 promises proven" instead of "17 of 127 proven".
+- Open items are grouped by kind with a count and one plain sentence on what the kind means. What holds the label comes first and is open; groups that are only for your information (tests that were already failing before the change, files outside the stated scope, and the rest) are closed by default. A long group has a filter box and shows 25 lines until you ask for all.
+- The Change section lists every file with a bar for its size. Cost and time shows tokens, sessions, the receipt and how long each stage took.
+- The work list folds the runs of one issue under its latest attempt, and has a search box and filters by label (All, Not verified, Verified, Running).
+- Keys: j and k or the arrows move through the list, 1 to 5 open a section of the open run, Escape goes back to the list, n starts new work.
+- One signature colour, Loki violet (the colour of the website), now carries the dashboard: the mark, primary buttons, the selected item and the stage bar, in light and dark. Neutral greys are tinted towards it. Green, amber and red mean status only.
+
+### Checked, and not checked
+
+- The dashboard suite passes, with new checks for the grouping, the counts, the section addresses, the work list and the drawn run page. The fast checks pass.
+- Looked at in a browser against real runs at 1440 wide, light and dark. Not checked: narrow screens below 1024 wide, a screen reader, and the other pages (Spend, Settings, Why runs fail, New work), which only take the new colours.
+
 ## v11.206.0 (2026-12-08)
 
 ### Changed
