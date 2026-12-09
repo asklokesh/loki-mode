@@ -46,6 +46,22 @@ if (process.argv[2] === '--record-unevaluable') {
     try { new PolicyEngine(projectDir).recordUnevaluable(process.argv[3], process.argv[4], process.argv[5]); process.exit(0); } catch (e) { process.stderr.write('refusal not recorded: ' + e.message + '\n'); process.exit(1); }
 }
 
+if (process.argv[2] === '--budget-plan') {
+    // node check.js --budget-plan [context_json]: the budgets that may apply to a run here, with their period windows (B3; the caller reads
+    // the usage for each, then asks pre_deployment {"action":"spend","usage":{...}}). stdout {declares, run_repo, budgets}; exit 0. A file
+    // that declares budgets but cannot be read whole (or one that does not parse): stdout {declares: true, error}, exit 1; the start is denied.
+    var pctx = {};
+    try { pctx = process.argv[3] ? JSON.parse(process.argv[3]) : {}; } catch (e) { process.stdout.write(JSON.stringify({ declares: true, error: 'Invalid context JSON: ' + e.message })); process.exit(1); }
+    var pe;
+    try { pe = new PolicyEngine(projectDir); } catch (e) { process.stdout.write(JSON.stringify({ declares: true, error: 'Policy engine failed to initialize: ' + e.message })); process.exit(1); }
+    if (pe.hasLoadErrors()) { process.stdout.write(JSON.stringify({ declares: true, error: 'Policy file present but could not be loaded (fail-closed): ' + pe.getValidationErrors().join('; ') })); process.exit(1); }
+    if (!pe.declaresBudgets()) { process.stdout.write(JSON.stringify({ declares: false, run_repo: null, budgets: [] })); process.exit(0); }
+    if (pe._structuralErrors.length) { process.stdout.write(JSON.stringify({ declares: true, error: 'policy file is invalid (fail-closed): ' + pe._structuralErrors.join('; ') })); process.exit(1); }
+    var plan = pe.budgetPlan(pctx);
+    process.stdout.write(JSON.stringify({ declares: pe.declaresBudgets(), run_repo: plan.length ? pe.budgetRunRepo() : null, budgets: plan }));
+    process.exit(0);
+}
+
 var enforcementPoint = process.argv[2];
 if (!enforcementPoint) {
     process.stderr.write('Usage: node check.js <enforcement_point> [context_json]\n');
