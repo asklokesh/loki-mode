@@ -33,6 +33,10 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   const sd = f.run.started?.data ?? {};
   const done = f.run.completed?.data ?? {};
   const pr = evs.find((e) => e.type === "pr.opened")?.data;
+  // The finished run's dollar total is the one the supervisor wrote on run.completed (runCostUsd with the repo's .loki: the stage sessions plus this
+  // run's child sessions, the reviewer among them, from .loki/metrics/child-sessions.jsonl). The events alone hold only the stage sessions, and this
+  // server cannot read the repo's ledger, so a finished run reads the recorded total and a live run the events. A tampered log keeps the old reading.
+  const doneUsd = !tampered && typeof done.cost_usd === "number" && Number.isFinite(done.cost_usd) && done.cost_usd >= 0 ? done.cost_usd : null;
   return {
     sourceId, runId,
     originRepo: str(sd.origin_repo), issueRef: str(sd.issue_ref), taskSource: str(sd.task_source),
@@ -40,7 +44,7 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     startedAt: f.run.started?.ts ?? evs[0]?.ts ?? null, endedAt: f.run.completed?.ts ?? null,
     verdict: f.run.verdict,
     prUrl: str(done.pr_url) ?? str(pr?.url), prDraft: typeof pr?.draft === "boolean" ? Number(pr.draft) : null,
-    costUsd: f.cost.usd, partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, tokenSessions: tampered ? null : evs.filter((e) => e.type === "cost" && typeof e.data.input_tokens === "number").length,
+    costUsd: doneUsd ?? f.cost.usd, partialUsd: doneUsd !== null ? Math.max(pc.usd, doneUsd) : pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, tokenSessions: tampered ? null : evs.filter((e) => e.type === "cost" && typeof e.data.input_tokens === "number").length,
     // L002: input_tokens is uncached input only; cache reads and cache writes have their own columns
     inputTokens: f.cost.inputTokens, outputTokens: f.cost.outputTokens, cacheReadTokens: f.cost.cacheReadTokens, cacheCreationTokens: f.cost.cacheCreationTokens,
     fixRounds: sealed.filter((e) => e.type === "fix.round").length, escalations: sealed.filter((e) => ESCALATION_EVENTS.has(e.type)).length, size: sizeOf(sealed),
