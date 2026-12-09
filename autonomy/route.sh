@@ -174,7 +174,7 @@ loki_route_resolve() {
     R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=(); R_ANSWER_ARGS=(); R_COST=""
     if [ "$verb" = "start" ] && _route_pr_mode "$@"; then return 0; fi
 
-    local a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" cap_err="" input_flag="" answer_set=0 answer_text=""
+    local bare_type="" a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" cap_err="" input_flag="" answer_set=0 answer_text=""
     local -a positionals=() passthru=()
     local i=0 n=$#
     local -a argv=("$@")
@@ -346,8 +346,12 @@ loki_route_resolve() {
         R_INPUT_TYPE=$(_route_classify "${positionals[0]}")
         # Only `loki start` sends a PR URL to verify-pr (_route_pr_mode); on any other verb engine10 runs it as a brief.
         if [ "$R_INPUT_TYPE" = "pr" ]; then R_INPUT_TYPE=brief; fi
-        # --brief is the escape hatch: a bare number or tracker key under it stays the words (never rewritten to #N or jira:KEY)
-        if [ "$input_flag" = "--brief" ] && [ "$(_route_issue_task "${positionals[0]}")" != "${positionals[0]}" ]; then R_INPUT_TYPE=brief; fi
+        # --brief is the escape hatch (#759): its value is always the words, never an issue ref, a PRD path or a tracker key,
+        # whatever it contains. The bare verb keeps deciding on the classified type (it takes only a task or an issue).
+        if [ "$input_flag" = "--brief" ]; then
+            bare_type="$R_INPUT_TYPE"
+            case "${positionals[0]}" in *" "*) R_INPUT_TYPE=task ;; *) R_INPUT_TYPE=brief ;; esac
+        fi
         R_INPUT="${positionals[0]}"
     else
         R_INPUT_TYPE=task
@@ -357,7 +361,7 @@ loki_route_resolve() {
     # Bare flag-first form takes over only multi-word tasks and issue refs (a one-word
     # first argument is the command namespace) and only when no unknown flag is present.
     if [ "$verb" = "bare" ]; then
-        case "$R_INPUT_TYPE" in
+        case "${bare_type:-$R_INPUT_TYPE}" in
             task|issue) ;;
             *) R_INPUT_TYPE=""; return 0 ;;
         esac
@@ -428,8 +432,15 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         task="${positionals[*]}"
     fi
     if [ "$verb" = "quick" ]; then R_E10_ARGS+=(--no-pr); fi
-    if [ -n "$task" ]; then R_E10_ARGS+=("$task"); fi
+    # #759: text the user did not type as a positional word (a --brief value, a PRD file's content) or a dash-leading task goes
+    # last, after `--`: engine10 reads everything after `--` as task text, so `--brief=-h` or a PRD holding only `--json` is never
+    # read as a flag or as an engine10 command word. A typed positional keeps its place in front (unchanged).
+    local sep=0
+    if [ "$input_flag" = "--brief" ] || [ "$R_INPUT_TYPE" = "prd" ]; then sep=1; fi
+    case "$task" in -*) sep=1 ;; esac
+    if [ -n "$task" ] && [ "$sep" = "0" ]; then R_E10_ARGS+=("$task"); fi
     R_E10_ARGS+=(${passthru[@]+"${passthru[@]}"})
+    if [ -n "$task" ] && [ "$sep" = "1" ]; then R_E10_ARGS+=(-- "$task"); fi
     # No task: `--` sends engine10 to the run path (interrupted-run offer, then the goal usage), not its command table.
     if [ "$R_INPUT_TYPE" = "none" ]; then R_E10_ARGS+=(--); fi
 

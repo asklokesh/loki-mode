@@ -32,6 +32,9 @@ export const USAGE = `Usage:
   loki start --spec <file>        run against an edited spec as the authoritative intent (receipt records its sha256)
 Flags: --spec <file>, --deep, --provider <name>, --no-pr, --seal-existing <patch> (seal changes already made, no implement session), --max-cost <usd> (per-run cap; default none, with an API key or on a subscription; env LOKI_BUDGET_LIMIT or loki.yaml budgets.per_run set it)
 `;
+// The options of a run: the args before `--` (after it is task text, #759).
+const optsOf = (args: readonly string[]): readonly string[] => { const k = args.indexOf("--"); return k < 0 ? args : args.slice(0, k); };
+const asksHelp = (args: readonly string[]): boolean => optsOf(args).some((a) => a === "--help" || a === "-h");
 // Returns null for an empty or help invocation.
 export function route(args: string[]): Route | null {
   const [first, ...rest] = args;
@@ -62,7 +65,7 @@ export async function runEngine10(args: string[], load: Loader = defaultLoader):
     return help ? 0 : 2;
   }
   if (r.module === "supervisor.ts") await (await import("../features/warm_client.ts")).tryWarmSafe(process.cwd());
-  if (r.module === "supervisor.ts" && process.stderr.isTTY && !r.args.includes("--help") && !r.args.includes("-h")) {
+  if (r.module === "supervisor.ts" && process.stderr.isTTY && !asksHelp(r.args)) {
     const { registryLoader } = await import("./registry.ts");
     const fc = (await registryLoader("./forecast.ts").catch(() => null)) as { printForecast: (d: string, r: unknown, w: (s: string) => void) => Promise<void> } | null;
     const { defaultUsageReading } = await import("../commands/queue.ts");
@@ -85,6 +88,6 @@ export async function runEngine10(args: string[], load: Loader = defaultLoader):
   const startedMs = Date.now();
   const code = await (fn as (a: string[]) => unknown)(r.args);
   const rc = typeof code === "number" ? code : 0;
-  if (r.module === "supervisor.ts" && !r.args.some((a) => a === "--help" || a === "-h")) await (await import("../util/funnel.ts")).funnelAfterRun(rc, process.cwd(), startedMs, r.args); // TEN-UX-03, AN-05
+  if (r.module === "supervisor.ts" && !asksHelp(r.args)) await (await import("../util/funnel.ts")).funnelAfterRun(rc, process.cwd(), startedMs, optsOf(r.args)); // TEN-UX-03, AN-05
   return rc;
 }
