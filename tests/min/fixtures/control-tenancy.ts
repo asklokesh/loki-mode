@@ -13,6 +13,10 @@
 //   form; P14 routes/workspace.ts: read the store with the switch off; P15 runs.ts: an empty repos list matches every run; P16 auth.ts: refuse
 //   an lkt_ token when no token exists; P17 db/tenancy.ts listTokens: include the hash; P18 autonomy/loki cmd_enterprise: ignore LOKI_TENANCY
 //   (the control-ui.sh CLI leg fails).
+// After the review hardening (P1 to P17 rerun on 2f92da0d7, all red again; P10 and P14 re-targeted at the new text): P19 auth.ts ingestRefusal:
+//   allow a source discovered on this machine; P20: allow a source holding another organisation's run; P21 app.ts: drop the answer audit hook;
+//   P22 routes/workspace.ts: no fallback when the store cannot be read; P23: a store write error fails the save; P24 auth.ts: artifact route
+//   back to runs:read.
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
