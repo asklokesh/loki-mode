@@ -2380,7 +2380,7 @@ prb_run() {
     PRB_BEFORE="$(prb_state "$REPO")"
     OUT="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN \
         -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
-        LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" GH_CONFIG_DIR="$D/ghcfg" \
+        LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="${PRB_CLI:-$FIX/bin/claude}" PATH="$FIX/bin:$PATH" GH_CONFIG_DIR="$D/ghcfg" \
         E2E_STUB_MODE=done E2E_STUB_LOG="$D/stub.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" ${PRB_VERB:+"$PRB_VERB"} "$TASK" "$@" 2>&1)"
     RC=$?
@@ -2513,6 +2513,143 @@ PRB_HEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { print; nex
 [ "$(awk '{ if (length($0) > m) m = length($0) } END { print (m <= 130) ? "short" : m }' <<< "$PRB_HEAD")" = short ] && ok "PR-BASE e: no header line is longer than 130 characters" || bad "PR-BASE e: a header line is too long"
 prb_same "PR-BASE e"
 # ---------------------------------------------------------------- PR-BASE end
+# ---------------------------------------------------------------- BASE-SYNC begin (#762): the run's branch must merge into its target
+# A continued draft met every line, pushed, and GitHub then showed conflicts with main in two files: the run never compared its branch with the
+# current target. Unit legs on real git repositories (a local bare origin, a draft branch, a target that moved on); end-to-end legs on the stub
+# provider for the up-to-date run, a target that moves during the run (conflicting and clean) and the setting off. Planted defects (each turns
+# the named leg red; re-run on the final commit):
+#   B1. util/base_guard.ts mergeState: return state true on a merge-tree exit 1 (unit conflict, seal and gate rows; e2e moved-conflict leg).
+#   B2. continueBaseSync: drop the base_sha replacement in continue.json (unit sync_on row: the run would measure its baseline on the old base).
+#   B3. intakeBaseMerge: merge without --no-ff and without the trailer (unit merged row: parents or trailer).
+#   B4. finishBaseMerge: skip the marker check (unit resolved_left row: a tree with markers is committed).
+#   B5. sealPrScope: drop the merge hold note (unit seal row).
+#   B6. stages/pr.ts prMergeGate: hold false always (unit gate row; e2e moved-conflict leg reads VERIFIED and ready).
+#   B7. implement.ts withMergeTask: append the block after the task (unit brief row).
+#   B8. supervisor.ts: drop the merge result line (e2e up-to-date leg).
+U="$(cd "$ROOT/loki-ts" && BSY_T="$T/bsy-unit" bun --no-env-file --config=/dev/null -e '
+import { execFileSync } from "node:child_process"; import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+const bg = await import("./src/util/base_guard.ts"), pr = await import("./src/engine10/stages/pr.ts"), im = await import("./src/engine10/stages/implement.ts");
+const t = process.env.BSY_T!, o = join(t, "origin.git"), d = join(t, "r"), rd = join(t, "run"); mkdirSync(rd, { recursive: true });
+const g = (...a: string[]) => execFileSync("git", ["-C", d, ...a], { stdio: "pipe" }).toString().trim();
+const tryg = (...a: string[]) => { try { return g(...a); } catch { return null; } };
+const put = (f: string, body: string, msg: string) => { writeFileSync(join(d, f), body); g("add", f); g("commit", "-q", "-m", msg); return g("rev-parse", "HEAD"); };
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", o]); execFileSync("git", ["init", "-q", "-b", "main", d]);
+g("config", "user.name", "u"); g("config", "user.email", "u@example.invalid"); g("remote", "add", "origin", o);
+const b0 = put("f.txt", "a\nb\nc\n", "base"); g("push", "-q", "origin", "main");
+g("checkout", "-q", "-b", "loki/e10-clean"); const hClean = put("d.txt", "draft\n", "draft adds a file");
+g("checkout", "-q", "-b", "loki/e10-conf", b0); const hConf = put("f.txt", "a\nFEAT\nc\n", "draft edits f");
+g("checkout", "-q", "main"); put("m.txt", "main\n", "main adds"); const tip = put("f.txt", "a\nMAIN\nc\n", "main edits f"); g("push", "-q", "origin", "main"); g("reset", "-q", "--hard", b0); g("fetch", "-q", "origin");
+const st = (m: { state: unknown; behind: number; conflicts: string[] }) => `${m.state}/${m.behind}/${m.conflicts.join("+")}`;
+const rows: string[] = [];
+rows.push(`up=${st(bg.mergeState(d, tip, "origin/main"))}`, `behind=${st(bg.mergeState(d, hClean, "origin/main"))}`, `conflict=${st(bg.mergeState(d, hConf, "origin/main"))}`, `unknown=${bg.mergeState(d, hConf, "origin/nope").state}`);
+const cont = (h: string) => writeFileSync(join(rd, "continue.json"), JSON.stringify({ pr_url: "u", branch: "loki/e10-clean", head_sha: h, base_sha: b0, holds: [], holds_from: "x" }));
+const errs: string[] = []; const w = process.stderr.write.bind(process.stderr); (process.stderr as { write: unknown }).write = (x: string) => { errs.push(String(x)); return true; };
+cont(hClean); const on = bg.continueBaseSync(d, rd, { head_sha: hClean, base_sha: b0 }, "origin/main", { ...process.env, LOKI_E10_BASE_SYNC: "1" }), c1 = JSON.parse(readFileSync(join(rd, "continue.json"), "utf8"));
+rows.push(`sync_on=${on.line}|${c1.base_sha === tip}|${c1.base_merge?.orig_base === b0}`);
+cont(hConf); const cf = bg.continueBaseSync(d, rd, { head_sha: hConf, base_sha: b0 }, "origin/main", { ...process.env, LOKI_E10_BASE_SYNC: "1" });
+rows.push(`sync_conf=${cf.line}|${cf.merge?.conflicts.join("+")}`);
+cont(hConf); const off = bg.continueBaseSync(d, rd, { head_sha: hConf, base_sha: b0 }, "origin/main", { ...process.env, LOKI_E10_BASE_SYNC: "0" }), c2 = JSON.parse(readFileSync(join(rd, "continue.json"), "utf8"));
+rows.push(`sync_off=${off.line}|${off.merge === null}|${c2.base_sha === b0}`);
+g("remote", "set-url", "origin", join(t, "gone.git")); const nf = bg.continueBaseSync(d, rd, { head_sha: hConf, base_sha: b0 }, "origin/main", { ...process.env, LOKI_E10_BASE_SYNC: "1" }); g("remote", "set-url", "origin", o);
+(process.stderr as { write: unknown }).write = w;
+rows.push(`nofetch=${nf.state.state}|${nf.line}|${errs.some((e) => e.includes("could not fetch origin/main within 10s; target not fetched, merge state unknown"))}|${JSON.parse(readFileSync(join(rd, "merge-state.json"), "utf8")).branch_merges.state}`);
+const bm = (c: string[]) => ({ target: "origin/main", target_sha: tip, orig_base: b0, conflicts: c });
+g("checkout", "-q", "-b", "loki/e10-m1", tip); const r1 = bg.intakeBaseMerge(d, "e10-m1", "loki/e10-m1", hClean, bm([]));
+rows.push(`merged=${r1.ok && r1.state}|${g("rev-parse", "HEAD^1") === hClean}|${g("rev-parse", "HEAD^2") === tip}|${g("log", "-1", "--format=%B").includes("Loki-Run: e10-m1")}|${existsSync(join(d, "d.txt")) && existsSync(join(d, "m.txt"))}`);
+const intakeOf = (run: string) => ({ base_sync: { state: "conflicts", target: "origin/main", target_sha: tip, orig_base: b0, head: hConf, conflicts: ["f.txt"] }, branch: `loki/${run}` });
+g("checkout", "-q", "-b", "loki/e10-m2", tip); const r2 = bg.intakeBaseMerge(d, "e10-m2", "loki/e10-m2", hConf, bm(["f.txt"]));
+rows.push(`conflicts=${r2.ok && r2.state}|${r2.ok && r2.conflicts.join("+")}|${tryg("rev-parse", "-q", "--verify", "MERGE_HEAD") === tip}|${/^<<<<<<< /m.test(readFileSync(join(d, "f.txt"), "utf8"))}`);
+const ab = bg.finishBaseMerge(d, "e10-m2", intakeOf("e10-m2"));
+rows.push(`aborted=${ab?.state}|${g("rev-parse", "HEAD") === hConf}|${tryg("rev-parse", "-q", "--verify", "MERGE_HEAD") === null}|${ab?.base_sha === b0}|${ab?.left.join("+")}|${(ab?.note ?? "").startsWith("does not merge into main: conflicts in f.txt (conflict markers left in f.txt")}`);
+g("checkout", "-q", "-B", "loki/e10-m3", tip); bg.intakeBaseMerge(d, "e10-m3", "loki/e10-m3", hConf, bm(["f.txt"])); writeFileSync(join(d, "f.txt"), "a\nFEAT and MAIN\nc\n");
+const rs = bg.finishBaseMerge(d, "e10-m3", intakeOf("e10-m3")), mHead = g("rev-parse", "HEAD");
+rows.push(`resolved=${rs?.state}|${tryg("rev-parse", "-q", "--verify", "MERGE_HEAD") === null}|${g("rev-parse", "HEAD^1") === hConf}|${g("rev-parse", "HEAD^2") === tip}|${g("log", "-1", "--format=%B").includes("Loki-Run: e10-m3")}|${bg.finishBaseMerge(d, "e10-m3", intakeOf("e10-m3")) === null && g("rev-parse", "HEAD") === mHead}`);
+g("checkout", "-q", "-B", "loki/e10-m4", tip); bg.intakeBaseMerge(d, "e10-m4", "loki/e10-m4", hConf, bm(["f.txt"])); writeFileSync(join(d, "f.txt"), readFileSync(join(d, "f.txt"), "utf8").replace("<<<<<<< HEAD\n", ""));
+const lf = bg.finishBaseMerge(d, "e10-m4", intakeOf("e10-m4"));
+rows.push(`resolved_left=${lf?.state}|${lf?.left.join("+")}|${g("rev-parse", "HEAD") === hConf}`);
+const sp = { pr_base: { target: "origin/main", mode: "head" }, branch: "loki/e10-seal" };
+const sBad = bg.sealPrScope(d, sp, b0, hConf), sOk = bg.sealPrScope(d, sp, tip, mHead);
+rows.push(`seal=${sBad.notes[0] ?? "none"}|${(sBad.receipt.pr_base as { branch_merges: { state: unknown } }).branch_merges.state}|${sOk.notes.length}|${(sOk.receipt.pr_base as { branch_merges: { state: unknown } }).branch_merges.state}`);
+const gBad = pr.prMergeGate(d, rd, hConf, "origin/main", []), gSeal = pr.prMergeGate(d, rd, hConf, "origin/main", [bg.mergeHoldNote(bg.mergeState(d, hConf, "origin/main"))]), gOk = pr.prMergeGate(d, rd, mHead, "origin/main", []);
+rows.push(`gate=${gBad.hold}|${gBad.notProven[0]}|${gBad.bodyLead.startsWith("**Merges into main: no, conflicts in f.txt.**")}|${gSeal.notProven.length}|${gOk.hold}|${gOk.line}|${bg.mergeResultLine(rd)}`);
+const blk = bg.baseMergeBriefBlock({ base_sync: { state: "conflicts", target: "origin/main", conflicts: ["f.txt", "x`$(touch pwn)<b>.txt"] } })!, brief = im.withMergeTask("RULES\n\nTask (untrusted, quoted verbatim):\n<<<TASK\ndo it\nTASK", blk);
+rows.push(`brief=${brief.indexOf("FIRST TASK") > brief.indexOf("RULES") && brief.indexOf("FIRST TASK") < brief.indexOf("Task (untrusted")}|${blk.includes("- f.txt")}|${blk.includes("- x?$(touch pwn)?b?.txt")}|${bg.baseMergeBriefBlock({ base_sync: { state: "merged" } }) === null}`);
+console.log(rows.join("\n"));
+' 2>&1)"
+BSY_WANT='up=true/0/
+behind=true/2/
+conflict=false/2/f.txt
+unknown=unknown
+sync_on=base: main is 2 commits ahead of this branch; merged in before the build|true|true
+sync_conf=conflicts with main in 1 file; resolving them is the first task|f.txt
+sync_off=conflicts with main in 1 file; not merged in (LOKI_E10_BASE_SYNC=0)|true|true
+nofetch=unknown|null|true|unknown
+merged=merged|true|true|true|true
+conflicts=conflicts|f.txt|true|true
+aborted=aborted|true|true|true|f.txt|true
+resolved=resolved|true|true|true|true|true
+resolved_left=aborted|f.txt|true
+seal=does not merge into main: conflicts in f.txt|false|0|true
+gate=true|does not merge into main: conflicts in f.txt|true|0|false|Merges into main: yes|Merges into main: yes
+brief=true|true|true|true'
+while IFS= read -r want; do
+    k="${want%%=*}"; got="$(grep -m1 "^$k=" <<< "$U")"
+    [ "$got" = "$want" ] && ok "BASE-SYNC unit $k: $want" || bad "BASE-SYNC unit $k: want '$want' got '${got:-missing}'"
+done <<< "$BSY_WANT"
+[ "$(grep -c '' <<< "$BSY_WANT")" = 16 ] || bad "BASE-SYNC unit: the expectation list is not 16 rows"
+grep -q '^up=' <<< "$U" || { bad "BASE-SYNC unit: the script did not run"; printf '%s\n' "$U" | tail -15 | sed 's/^/    | /'; }
+
+# end to end: the target moves during the run. The wrapper stub pushes one commit to origin main on its first call (after the run started and
+# fetched): BSY_MOVE=conflict appends to calc.ts where the session appends multiply(), BSY_MOVE=clean adds NEWS.md.
+cat > "$T/bsy-claude" <<'SH'
+#!/usr/bin/env bash
+d="$(dirname "$E2E_STUB_LOG")"
+if [ -n "${BSY_MOVE:-}" ] && [ ! -f "$d/bsy-moved" ]; then
+    : > "$d/bsy-moved"; c="$d/bsy-mover"
+    git clone -q "$d/origin.git" "$c" && {
+        if [ "$BSY_MOVE" = conflict ]; then printf '\nexport function other(): number {\n  return 2;\n}\n' >> "$c/calc.ts"; else printf 'news\n' > "$c/NEWS.md"; fi
+        git -C "$c" add -A && git -C "$c" -c user.name=m -c user.email=m@example.invalid commit -q -m "main moves on" && git -C "$c" push -q origin HEAD:main
+    } >/dev/null 2>&1
+fi
+exec "$BSY_STUB" "$@"
+SH
+chmod +x "$T/bsy-claude"
+bsy_merge() { python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1]))["branch_merges"]["state"], json.load(open(sys.argv[1]))["phase"])
+except Exception: print("none none")' "$RUNDIR/merge-state.json"; }
+bsy_rec() { python3 -I -c 'import json,sys
+try: print((json.load(open(sys.argv[1])).get("pr_base") or {}).get("branch_merges", {}).get("state", "none"))
+except Exception: print("none")' "$RUNDIR/receipt.json"; }
+
+# leg up: a run whose branch is up to date with its target: the one new line and fact, nothing else (the differential against f897853ae is in the lane report)
+prb_run bsy-up main
+f="$(prb_facts)"; set -- $f
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "BASE-SYNC up: VERIFIED and a ready pull request, as before" || { bad "BASE-SYNC up: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$(grep -cxF 'Merges into main: yes' <<< "$OUT")" = 1 ] && ok "BASE-SYNC up: the result says once: Merges into main: yes" || bad "BASE-SYNC up: no single 'Merges into main: yes' line"
+grep -qE '^(base: |conflicts with )' <<< "$OUT" && bad "BASE-SYNC up: a sync start line printed for an up-to-date run" || ok "BASE-SYNC up: no sync start line"
+[ "$(bsy_merge) $(bsy_rec)" = "True pr True" ] && ok "BASE-SYNC up: merge-state.json reads true at the pull request, the receipt's pr_base.branch_merges reads true" || bad "BASE-SYNC up: fact $(bsy_merge), receipt $(bsy_rec)"
+! grep -q 'does not merge into\|Merges into main: no' "$RUNDIR/pr-body.md" && ok "BASE-SYNC up: the pull request body has no merge line" || bad "BASE-SYNC up: the body carries a merge line"
+prb_same "BASE-SYNC up"
+
+# leg moved: the target moves during the run and now conflicts: said first, held below VERIFIED, a draft
+BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-moved main
+f="$(prb_facts)"; set -- $f
+[ "$2 $3" = "1 True" ] && ok "BASE-SYNC moved: the pull request opens as a draft" || { bad "BASE-SYNC moved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)" = "**Merges into main: no, conflicts in calc.ts.** This branch does not merge into its target; resolve the conflicts before anything else." ] && ok "BASE-SYNC moved: the body's first line says it does not merge and names calc.ts" || bad "BASE-SYNC moved: body starts '$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)'"
+has "BASE-SYNC moved: the result line names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts"
+grep -qE '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && bad "BASE-SYNC moved: the console reads VERIFIED" || ok "BASE-SYNC moved: the console never reads VERIFIED"
+[ "$(bsy_merge)" = "False pr" ] && ok "BASE-SYNC moved: merge-state.json reads false at the pull request" || bad "BASE-SYNC moved: fact $(bsy_merge)"
+
+# leg clean: the target moves on cleanly: it still merges, so the label stands
+BSY_MOVE=clean BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-clean main
+f="$(prb_facts)"; set -- $f
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$(bsy_merge)" = "True pr" ] && has "BASE-SYNC clean: Merges into main: yes" "$OUT" "Merges into main: yes" && ok "BASE-SYNC clean: a clean move keeps VERIFIED and a ready pull request" || bad "BASE-SYNC clean: facts $f, fact $(bsy_merge) (rc $RC)"
+
+# leg off: LOKI_E10_BASE_SYNC=0 still says the branch does not merge and still holds
+LOKI_E10_BASE_SYNC=0 BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-off main
+f="$(prb_facts)"; set -- $f
+[ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && has "BASE-SYNC off: the result line still names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
+# ---------------------------------------------------------------- BASE-SYNC end
 # ---------------------------------------------------------------- DEEP-POST (FireLater#24 PRs #40 to #43): the poster, not the credential-less worker, posts the deep-verify status
 cat > "$T/fl24-deeppost.ts" <<'TS'
 import { spawn } from "node:child_process";
