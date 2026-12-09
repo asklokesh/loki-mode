@@ -99,7 +99,8 @@ export function metering(db: Db, by: MeterBy, since: string, until: string) {
   }
   const out = [...rows.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([k, a]) => ({ [by]: k, ...meterRow(a) }));
   const note = SHARED_NOTE[by];
-  return { by, since, until, rows: out, totals: meterRow(usageOf(db, where)), ...(note ? { note } : {}), definitions: METER_DEFINITIONS };
+  const totals = meterRow(usageOf(db, where));
+  return { by, since, until, rows: out, totals, unmetered: `${totals.unmetered_runs} runs started unmetered`, ...(note ? { note } : {}), definitions: METER_DEFINITIONS };
 }
 const csvCell = (v: unknown): string => { const t = v === null || v === undefined ? "" : String(v); return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 export const METER_CSV_COLS = ["runs", "priced_runs", "unpriced_runs", "unmetered_runs", "usd", "measured_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "tokens", "sessions", "measured_sessions", "measured_share"] as const;

@@ -553,6 +553,11 @@ const STATS_HELP = [
   "                  share, wall time percentiles, median context recall and quote accuracy",
   "                  (how often the start-line cost quote held, last 50 sealed runs), each with its n",
   "  --since <ISO>   With --outcomes: only runs started at or after this date",
+  "  --metering      Usage per organisation, team, repository or Change for one UTC period, read from",
+  "                  the Control Plane (owner token): runs, dollars (empty and \"not priced\" when any run",
+  "                  is unpriced), tokens, sessions, measured share, runs started unmetered. CSV, or --json.",
+  "                  --by org|team|repo|change (default org), --period day|week|month (default month),",
+  "                  --at <ISO> (default now), or --since <ISO> --until <ISO>",
   "  --help, -h      Show this help and exit",
   "",
   "See also: loki kpis, loki status",
@@ -606,7 +611,33 @@ export function computeStats(argv: readonly string[]): StatsResult {
   return { exitCode: 0, stdout: out };
 }
 
+/** B3 metering: `loki stats --metering [--by org|team|repo|change] [--period day|week|month] [--at ISO | --since ISO --until ISO] [--json]`.
+ *  Reads GET /v1/cost/metering from the Control Plane (LOKI_CONTROL_URL, else a running local one; owner token LOKI_CONTROL_TOKEN) and
+ *  prints its CSV (default) or JSON. The figures are the server's; nothing is computed here. Exit 0, 1 when the server cannot answer, 2 usage. */
+export async function runMetering(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<StatsResult> {
+  const q = new URLSearchParams(); let json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!, key = ({ "--by": "by", "--period": "period", "--at": "at", "--since": "since", "--until": "until" } as Record<string, string>)[a];
+    if (a === "--metering") continue;
+    if (a === "--json") { json = true; continue; }
+    if (a === "--csv") continue;
+    if (key && argv[i + 1] !== undefined) { q.set(key, argv[++i]!); continue; }
+    return { exitCode: 2, stdout: "", stderr: `${key ? `${a} needs a value` : `Unknown option with --metering: ${a}`} (see: loki stats --help)` };
+  }
+  if (!json) q.set("format", "csv");
+  let url: string | null = env.LOKI_CONTROL_URL || null;
+  if (!url) { try { url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
+  if (!url) return { exitCode: 1, stdout: "", stderr: "loki stats --metering: no Control Plane is reachable (set LOKI_CONTROL_URL or run `loki control serve`)" };
+  try {
+    const r = await fetchImpl(`${url.replace(/\/+$/, "")}/v1/cost/metering?${q}`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(15000) });
+    const body = await r.text();
+    if (!r.ok) return { exitCode: r.status === 400 ? 2 : 1, stdout: "", stderr: `loki stats --metering: the Control Plane answered ${r.status}: ${body.slice(0, 300)}` };
+    return { exitCode: 0, stdout: body.replace(/\n$/, "") };
+  } catch (e) { return { exitCode: 1, stdout: "", stderr: `loki stats --metering: the Control Plane did not answer (${e instanceof Error ? e.message.split("\n")[0] : String(e)})` }; }
+}
+
 export async function runStats(argv: readonly string[]): Promise<number> {
+  if (argv.includes("--metering") && !argv.some((a) => a === "--help" || a === "-h")) { const m = await runMetering(argv); if (m.stdout) console.log(m.stdout); if (m.stderr) console.error(m.stderr); return m.exitCode; } // B3: no deprecation pointer (no report session form)
   // CLI consolidation (Phase A): `stats` is a deprecated alias of
   // `report session`. `stats` is Bun-native, so the deprecation pointer must
   // fire here to stay identical with the bash route (autonomy/loki `stats)`
