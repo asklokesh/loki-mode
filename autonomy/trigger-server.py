@@ -32,6 +32,14 @@ separate secret (LOKI_SENTRY_WEBHOOK_SECRET or SENTRY_CLIENT_SECRET). A valid
 alert enqueues `loki start "<normalized brief>" --pr`: the output is a
 receipt-gated PR only, never a deploy. No secret means the route answers 503.
 
+Incident intake (new, off by default, not exercised against a real PagerDuty
+account): POST /pagerduty takes PagerDuty webhooks v3 signed under
+LOKI_PAGERDUTY_WEBHOOK_SECRET; with it unset the route does not exist (404). An
+incident.triggered for a service in LOKI_PAGERDUTY_SERVICE_MAP starts a draft PR
+run in that service's checkout only with LOKI_INCIDENT_AUTOSTART=1, a policy
+allow for action `incident`, and room under LOKI_INCIDENT_MAX_ACTIVE (2) and
+LOKI_INCIDENT_MAX_PER_SERVICE_HOUR (3). See incident_intake.
+
 Usage:
     python3 autonomy/trigger-server.py [--port PORT] [--secret SECRET] [--dry-run]
                                        [--workers N] [--queue-size N]
