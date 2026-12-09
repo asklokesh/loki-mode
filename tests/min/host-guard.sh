@@ -55,6 +55,11 @@
 #  22. drop comment handling; `cat a # <<'EOF'` masks real lines and is allowed.
 #  23. drop the delimiter lookahead; `<<'EOF'x` ends the body at EOF instead of EOFx and is allowed.
 #  24. mask unquoted bodies too; `cat > a.txt <<EOF\n$(docker ps)` is allowed.
+# BASH 3.2 planted defects (A2 review item 5, each reverted afterwards):
+#  32. validate-bash.sh: put the host-guard Python back as a heredoc inside $( ) (7f2b0039f); /bin/bash 3.2 cannot parse
+#      the file: the 3.2 verdict leg fails here and tests/min/syntax.sh names the file.
+#  33. validate-bash.sh: `for tok in "${words[@]}"` again; under /bin/bash 3.2 and set -u an empty list is unbound, the
+#      script exits 1 with no verdict and the 3.2 verdict leg fails (with PATH=/usr/bin:/bin, 44 parity checks fail too).
 # #709 SCRATCH CWD / RECOVERY / INTERPRETER HEREDOC planted defects (each reverted afterwards):
 #  30. host_guard.ts validScratch: drop the ancestor check (within(root, real)); a scratch that holds the workspace is honored (scratch cells).
 #  31. host_guard.ts recoveryCd: accept any absolute `cd` target; `cd /etc && ls` is allowed from an outside cwd (recovery cells).
@@ -781,5 +786,22 @@ r="$(env -u E2E_SDK_STUB_OLD_CLI bun "$T/block.ts" "$SDK_MJS" "$STUB_EXE" "$T/bl
 [ "$r" = "result:success" ] && ok "a block matcher session runs on a CLI that honors onFailure" || bad "block matcher session on a current CLI: $r"
 r="$(E2E_SDK_STUB_OLD_CLI=1 bun "$T/block.ts" "$SDK_MJS" "$STUB_EXE" "$T/blockcwd" 2>&1)"
 case "$r" in error:*"does not honor onFailure"*) ok "the SDK refuses a block matcher session on a CLI without onFailure" ;; *) bad "old CLI with a block matcher was not refused: $r" ;; esac
+
+# macOS /bin/bash is 3.2 and host_guard.ts spawns `bash` from PATH: on a Mac with no newer bash the script must parse and
+# give the same verdict there. When /bin/bash is 3.x, a few allowed and denied commands go through both shells.
+if [ "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" = 3 ]; then
+    b32bad=""
+    for c in "git status --short && git diff --stat" "ls -la && find . -name '*.rs'" "cat > a.ts <<'EOF'
+it's a
+EOF" "docker ps" "cd .loki/policy && echo x >> approvals.jsonl" "sed -i.bak 's/a/b/' src/a.ts"; do
+        j="$(node -e 'process.stdout.write(JSON.stringify({tool_input:{command:process.argv[1]},cwd:process.argv[2]}))' "$c" "$W")"
+        v32="$(cd "$W" && printf '%s' "$j" | LOKI_HOST_GUARD=1 LOKI_TARGET_DIR="$W" /bin/bash "$ROOT/autonomy/hooks/validate-bash.sh" 2>&1; echo "rc=$?")"
+        v5="$(cd "$W" && printf '%s' "$j" | LOKI_HOST_GUARD=1 LOKI_TARGET_DIR="$W" bash "$ROOT/autonomy/hooks/validate-bash.sh" 2>&1; echo "rc=$?")"
+        [ "$v32" = "$v5" ] && case "$v32" in *permissionDecision*) ;; *) false ;; esac || b32bad="$b32bad [$c: 3.2 '${v32:0:120}' vs '${v5:0:120}']"
+    done
+    [ -z "$b32bad" ] && ok "validate-bash.sh gives the same verdict under /bin/bash 3.2 and $(bash -c 'echo "$BASH_VERSION"') (6 commands)" || bad "validate-bash.sh under /bin/bash 3.2 differs:$b32bad"
+else
+    printf '  SKIP: /bin/bash is not 3.x: the bash 3.2 verdict leg runs on macOS only\n'
+fi
 
 finish

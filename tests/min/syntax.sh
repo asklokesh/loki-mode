@@ -31,6 +31,29 @@ done < "$sh_list"
 [ "$n" -gt 40 ] && ok "bash -n covers $n shell files" || bad "only $n shell files found (expected more than 40)"
 [ -z "$badlist" ] && ok "bash -n clean" || bad "bash -n failed:$badlist"
 
+# macOS /bin/bash is 3.2, and loki-ts runner/host_guard.ts spawns `bash` from PATH: a shipped script that only
+# bash 4+ parses denies every command it judges there ("hook execution failed"). Every tracked shell file under a
+# package.json "files" entry (sh or bash shebang, or .sh/.bash) must parse under /bin/bash 3.x. Where /bin/bash is
+# not 3.x (Linux CI) the leg says so and is skipped.
+# Planted defect: restore autonomy/hooks/validate-bash.sh from 7f2b0039f (its Python heredocs inside $( ));
+# this leg must fail naming autonomy/hooks/validate-bash.sh:1495.
+b32="$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)"
+if [ "$b32" = 3 ]; then
+    node -e 'const f=require("./package.json").files;process.stdout.write(f.filter(x=>!/[*]/.test(x)).join("\n"))' > "$T/pkg.paths"
+    ship_n=0; ship_bad=""
+    while IFS= read -r f; do
+        case "$f" in
+            *.sh|*.bash) ;;
+            *) IFS= read -r l < "$f" 2>/dev/null || l=""; case "$l" in '#!'*bash*|'#!'*/sh|'#!'*' sh') ;; *) continue ;; esac ;;
+        esac
+        ship_n=$((ship_n + 1))
+        /bin/bash -n "$f" 2>"$T/err32" || ship_bad="$ship_bad $f:$(sed -n 's/.*line \([0-9]*\).*/\1/p' "$T/err32" | sed -n 1p)"
+    done < <(git ls-files -- $(cat "$T/pkg.paths") 'tests/detect-*.sh')
+    [ "$ship_n" -gt 60 ] && [ -z "$ship_bad" ] && ok "/bin/bash 3.2 -n parses all $ship_n shipped shell files" || bad "/bin/bash 3.2 cannot parse ($ship_n checked):$ship_bad"
+else
+    printf '  SKIP: /bin/bash is %s, not 3.x: the shipped-shell bash 3.2 parse leg runs on macOS only\n' "${b32:-missing}"
+fi
+
 py_list="$T/py.list"
 ls dashboard/*.py mcp/*.py memory/*.py autonomy/*.py autonomy/lib/*.py tools/*.py \
     api/*.py events/*.py learning/*.py magic/*.py state/*.py 2>/dev/null | sort -u > "$py_list"
