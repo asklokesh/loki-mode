@@ -82,20 +82,20 @@ mkrepo() {
     mkdir -p "$r/.loki/proofs/run-1"; printf '{"run_id":"run-1","verification":{"hash":"%s"}}\n' "$(printf '%064d' 7)" > "$r/.loki/proofs/run-1/proof.json"
     printf '%s' "$r"
 }
-# run <fns> <repo> [env...]: _deploy_try_execute after a stubbed gate; OUT (stdout), ERR (stderr), RC
+# run <fns> <repo> [env...]: _deploy_try_execute after a stubbed gate, called plainly under set -euo pipefail as cmd_deploy calls it; OUT, ERR, RC
 run() {
     local fns="$1" repo="$2"; shift 2
     env "$@" bash -c '
         set -euo pipefail
         . "$1"; RED= GREEN= YELLOW= NC= BOLD= CYAN=; _LOKI_SCRIPT_DIR="$3/autonomy"
         _deploy_gate() { printf ""; }
-        _deploy_latest_receipt() { printf "%s" "$2/.loki/proofs/run-1/proof.json"; }
+        FX_REPO="$2"; _deploy_latest_receipt() { printf "%s" "$FX_REPO/.loki/proofs/run-1/proof.json"; }
         _LOKI_DEPLOY_HEALTH_URL="${H_URL:-}" _LOKI_DEPLOY_AUTO_ROLLBACK="${H_RB:-false}" _LOKI_DEPLOY_HEALTH_MATCH="" _LOKI_DEPLOY_CANARY=false
         _LOKI_DEPLOY_DESTINATION="" _LOKI_DEPLOY_ENV_FILE="" _LOKI_DEPLOY_DOMAIN=""
-        rc=0; _deploy_try_execute "$2" nextjs || rc=$?; exit "$rc"' _ "$fns" "$repo" "$ROOT" >"$T/out" 2>"$T/err"
+        _deploy_try_execute "$2" nextjs' _ "$fns" "$repo" "$ROOT" >"$T/out" 2>"$T/err"
     RC=$?; OUT="$(cat "$T/out")"; ERR="$(cat "$T/err")"
 }
-mask() { sed -E 's#[^ ]*/\.loki/deploys/[0-9TZ]+-[0-9]+\.json#<record>#g; s#[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z#<ts>#g; s#\([0-9a-f]{12}\)#(<sha>)#g' <<< "$1"; }
+mask() { sed -E 's#[^ ]*/\.loki/deploys/[0-9TZ]+-[0-9]+\.json#<record>#g; s#[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z#<ts>#g; s#\([0-9a-f]{12}\)#(<sha>)#g; s#/repo-[A-Za-z0-9-]+/#/<repo>/#g' <<< "$1"; }
 CLOSED="http://127.0.0.1:9/health"
 HE=(LOKI_DEPLOY_HEALTH_ATTEMPTS=1 LOKI_DEPLOY_HEALTH_INTERVAL=0)
 stream() { cat "$1/.loki/delivery/events.jsonl" 2>/dev/null; }
