@@ -2531,6 +2531,7 @@ prb_same "PR-BASE e"
 #   B6. stages/pr.ts prMergeGate: hold false always (unit gate row; e2e moved-conflict leg reads VERIFIED and ready).
 #   B7. implement.ts withMergeTask: append the block after the task (unit brief row).
 #   B8. supervisor.ts: drop the merge result line (e2e up-to-date leg).
+#   B9. util/run_outputs.ts runBaseOverride: return null (continue unresolved leg: the body names the target tip as the base).
 U="$(cd "$ROOT/loki-ts" && BSY_T="$T/bsy-unit" bun --no-env-file --config=/dev/null -e '
 import { execFileSync } from "node:child_process"; import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
 const bg = await import("./src/util/base_guard.ts"), pr = await import("./src/engine10/stages/pr.ts"), im = await import("./src/engine10/stages/implement.ts");
@@ -2630,7 +2631,7 @@ except Exception: print("none")' "$RUNDIR/receipt.json"; }
 prb_run bsy-up main
 f="$(prb_facts)"; set -- $f
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "BASE-SYNC up: VERIFIED and a ready pull request, as before" || { bad "BASE-SYNC up: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -cxF 'Merges into main: yes' <<< "$OUT")" = 1 ] && ok "BASE-SYNC up: the result says once: Merges into main: yes" || bad "BASE-SYNC up: no single 'Merges into main: yes' line"
+[ "$(grep -cF 'Merges into main: yes' <<< "$OUT")" = 1 ] && grep -qE '^Next: .*; Merges into main: yes' <<< "$OUT" && ok "BASE-SYNC up: the result says once, folded into the Next line: Merges into main: yes" || bad "BASE-SYNC up: 'Merges into main: yes' is not said once on the last line"
 grep -qE '^(base: |conflicts with )' <<< "$OUT" && bad "BASE-SYNC up: a sync start line printed for an up-to-date run" || ok "BASE-SYNC up: no sync start line"
 [ "$(bsy_merge) $(bsy_rec)" = "True pr True" ] && ok "BASE-SYNC up: merge-state.json reads true at the pull request, the receipt's pr_base.branch_merges reads true" || bad "BASE-SYNC up: fact $(bsy_merge), receipt $(bsy_rec)"
 ! grep -q 'does not merge into\|Merges into main: no' "$RUNDIR/pr-body.md" && ok "BASE-SYNC up: the pull request body has no merge line" || bad "BASE-SYNC up: the body carries a merge line"
@@ -2654,6 +2655,121 @@ f="$(prb_facts)"; set -- $f
 LOKI_E10_BASE_SYNC=0 BSY_MOVE=conflict BSY_STUB="$FIX/bin/claude" PRB_CLI="$T/bsy-claude" prb_run bsy-off main
 f="$(prb_facts)"; set -- $f
 [ "$2 $3" = "1 True" ] && [ "$(bsy_merge)" = "False pr" ] && has "BASE-SYNC off: the result line still names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts" && ok "BASE-SYNC off: with the setting off the run still says it does not merge and opens a draft" || bad "BASE-SYNC off: facts $f, fact $(bsy_merge) (rc $RC)"
+
+# end to end: `loki <slug>#7` continuing a draft pull request whose target moved on (the founder's path). The origin is a GitHub URL rewritten to a
+# local bare repo by this leg's own GIT_CONFIG_GLOBAL (the push runs from a temp repo, so a repo-local rewrite is not enough; the real global
+# config is never read or written). A gh stub answers only the calls the continue guard, the issue fetch and the push make, and logs every argv.
+# The local view of origin/main is one commit stale, as on the founder's machine. The claude wrapper notes when the implement brief carries the
+# merge's FIRST TASK block and, with BSY_RESOLVE=1, resolves the conflict by keeping both functions.
+mkdir -p "$T/bsy-ghbin"
+cat > "$T/bsy-ghbin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BSY_GH_LOG"
+url="https://github.com/acme/fixture/pull/9"
+[ "$1" = "--version" ] && { echo "gh version 2.60.0 (stub)"; exit 0; }
+[ "$1 $2" = "auth status" ] && { echo "Logged in to github.com account acme (stub)"; exit 0; }
+[ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
+case "$1 $2" in
+  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
+  "pr list")
+    case " $* " in
+      *" --head "*) h="$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--head"{f=1}')"; [ "$h" = "$BSY_DRAFT_BRANCH" ] && printf '%s\n' "$url"; exit 0 ;;
+      *) printf '[{"number":9,"headRefName":"%s","body":"Closes #7\\n\\n## Not proven\\n- the earlier run left multiply() unproven\\n","url":"%s","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$BSY_DRAFT_BRANCH" "$url" "$BSY_DRAFT_HEAD"; exit 0 ;;
+    esac ;;
+  "repo view") echo main; exit 0 ;;
+  "pr edit"|"pr ready"|"pr create") printf '%s\n' "$url"; exit 0 ;;
+  "pr view") printf '{"url":"%s","isDraft":true,"state":"OPEN","number":9}\n' "$url"; exit 0 ;;
+esac
+case "$*" in
+  "api repos/acme/fixture --jq .permissions.push") echo true; exit 0 ;;
+  "api user"*) echo acme; exit 0 ;;
+  *statuses*) echo '{}'; exit 0 ;;
+esac
+exit 1
+SH
+cat > "$T/bsy-cont-claude" <<'SH'
+#!/usr/bin/env bash
+p=""; a=("$@"); for ((i=0;i<${#a[@]};i++)); do [ "${a[$i]}" = "-p" ] && p="${a[$((i+1))]}"; done
+case "$p" in *"FIRST TASK, before anything else: this branch is being merged with main"*)
+  : > "$(dirname "$E2E_STUB_LOG")/bsy-first-task"
+  if [ "${BSY_RESOLVE:-}" = 1 ]; then for f in $(git diff --name-only --diff-filter=U); do { git show ":2:$f"; printf '\n'; git show ":3:$f" | awk '/^export function other/{p=1} p'; } > "$f.tmp" && mv "$f.tmp" "$f"; done; fi ;;
+esac
+exec "$BSY_STUB" "$@"
+SH
+chmod +x "$T/bsy-ghbin/gh" "$T/bsy-cont-claude"
+# bsy_cont <label> <conflict|clean> [1 = the session resolves] -> D, REPO, OUT, RC, RUNDIR, BSY_H (draft head), BSY_T (target tip), BSY_B0 (draft base)
+bsy_cont() {
+    local label="$1" move="$2" res="${3:-}" W O br="loki/e10-20261201T000000Z-abcd"
+    D="$T/bsy-$label"; O="$D/origin.git"; W="$D/seed"; REPO="$D/repo"; mkdir -p "$D"
+    git init -q --bare -b main "$O"; cp -R "$FIX/repo" "$W"
+    bsy_g() { git -C "$W" -c user.name=s -c user.email=s@example.invalid "$@"; }
+    bsy_g init -q -b main; bsy_g add calc.ts calc.test.ts bunfig.toml; bsy_g commit -q -m base; bsy_g remote add origin "$O"; bsy_g push -q origin main; BSY_B0="$(bsy_g rev-parse HEAD)"
+    bsy_g checkout -q -b "$br"; printf '\nexport function sub(a: number, b: number): number {\n  return a - b;\n}\n' >> "$W/calc.ts"
+    bsy_g commit -qam "draft: sub" -m "Loki-Run: e10-20261201T000000Z-abcd"; bsy_g push -q origin "$br"; BSY_H="$(bsy_g rev-parse HEAD)"; bsy_g checkout -q main
+    if [ "$move" = conflict ]; then printf '\nexport function other(): number {\n  return 2;\n}\n' >> "$W/calc.ts"; else printf 'news\n' > "$W/NEWS.md"; bsy_g add NEWS.md; fi
+    bsy_g commit -qam "main moves on"; bsy_g push -q origin main; BSY_T="$(bsy_g rev-parse HEAD)"
+    git clone -q "$O" "$REPO"; git -C "$REPO" config user.name e2e; git -C "$REPO" config user.email e2e@example.invalid
+    git -C "$REPO" remote set-url origin https://github.com/acme/fixture.git; git config --file "$D/gitconfig" "url.$O.insteadOf" https://github.com/acme/fixture.git
+    git -C "$REPO" update-ref refs/remotes/origin/main "$BSY_B0" # a stale local view of the target
+    printf 'MET 1: multiply is defined and tested\n' > "$D/linecheck.txt"
+    OUT="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN \
+        -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
+        GIT_CONFIG_GLOBAL="$D/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/bsy-cont-claude" BSY_STUB="$FIX/bin/claude" BSY_RESOLVE="$res" PATH="$T/bsy-ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$D/ghcfg" \
+        BSY_GH_LOG="$D/gh.log" BSY_DRAFT_BRANCH="$br" BSY_DRAFT_HEAD="$BSY_H" LOKI_ISSUE_PREFLIGHT=0 E2E_STUB_LINECHECK_FILE="$D/linecheck.txt" \
+        E2E_STUB_MODE=done E2E_STUB_LOG="$D/stub.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "acme/fixture#7" 2>&1)"
+    RC=$?
+    RUNDIR="$(ls -d "$REPO"/.loki/runs/e10-*/ 2>/dev/null | while IFS= read -r x; do [ -f "$x/receipt.json" ] && printf '%s\n' "${x%/}"; done | tail -1)"
+}
+# bsy_cfacts -> "<verdict> <receipt base: T|B0|H|other> <receipt branch_merges> <fact state> <hold in receipt not_proven: yes|no> <origin draft tip: H|merge|other> <first-task seen: yes|no> <pr edits>"
+bsy_cfacts() {
+    python3 -I - "$RUNDIR" "$BSY_T" "$BSY_B0" "$BSY_H" "$D" <<'PY'
+import json, os, subprocess, sys
+rd, t, b0, h, d = sys.argv[1:6]
+try: r = json.load(open(os.path.join(rd, "receipt.json")))
+except Exception: r = {}
+try: f = json.load(open(os.path.join(rd, "merge-state.json")))["branch_merges"]["state"]
+except Exception: f = "none"
+tip = subprocess.run(["git", "-C", os.path.join(d, "origin.git"), "rev-parse", "loki/e10-20261201T000000Z-abcd"], capture_output=True, text=True).stdout.strip()
+par = subprocess.run(["git", "-C", os.path.join(d, "origin.git"), "rev-list", "--parents", "-n", "1", tip], capture_output=True, text=True).stdout.split()[1:]
+anc = lambda a, b: subprocess.run(["git", "-C", os.path.join(d, "origin.git"), "merge-base", "--is-ancestor", a, b]).returncode == 0
+o = "H" if tip == h else "merged" if anc(h, tip) and anc(t, tip) else "other"
+base = {t: "T", b0: "B0", h: "H"}.get(r.get("base_sha"), "other")
+edits = sum(1 for l in open(os.path.join(d, "gh.log")) if l.startswith("pr edit")) if os.path.exists(os.path.join(d, "gh.log")) else 0
+print(r.get("verdict", "none"), base, (r.get("pr_base") or {}).get("branch_merges", {}).get("state", "none"), f,
+      "yes" if any(n.startswith("does not merge into main: conflicts in calc.ts") for n in r.get("not_proven", [])) else "no", o,
+      "yes" if os.path.exists(os.path.join(d, "bsy-first-task")) else "no", edits)
+PY
+}
+
+# leg resolved: the conflict is the session's first task; resolved, merged by Loki, verified on the merged tree, pushed onto the same draft
+bsy_cont cres conflict 1
+f="$(bsy_cfacts)"; set -- $f
+has "BASE-SYNC continue resolved: the run says the draft is continued" "$OUT" "loki: continuing the draft https://github.com/acme/fixture/pull/9"
+has "BASE-SYNC continue resolved: one start line names the conflict and the first task" "$OUT" "conflicts with main in 1 file; resolving them is the first task"
+[ "$1 $2 $3 $4 $5 $6 $7" = "VERIFIED T True True no merged yes" ] && [ "$8" -ge 1 ] && ok "BASE-SYNC continue resolved: VERIFIED, measured from the target tip, the brief led with the conflict, and the draft branch moved to a merge of the draft head and main (pull request edited, not opened)" || { bad "BASE-SYNC continue resolved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
+[ "$(git -C "$D/origin.git" log --format=%B -1 "$(git -C "$D/origin.git" rev-list --merges -n 1 loki/e10-20261201T000000Z-abcd)" | grep -c '^Loki-Run: e10-')" = 1 ] && ok "BASE-SYNC continue resolved: the merge commit carries the run's trailer" || bad "BASE-SYNC continue resolved: no merge commit with a Loki-Run trailer on the draft branch"
+
+# leg unresolved: the session leaves markers: the merge is undone, the draft branch is not moved past what it held, the seal holds the label
+bsy_cont cnot conflict
+f="$(bsy_cfacts)"; set -- $f
+[ "$1 $2 $3 $4 $5" = "PARTIAL B0 False False yes" ] && [ "$6" != merged ] && ok "BASE-SYNC continue unresolved: the seal (stages/seal.ts unchanged) holds PARTIAL with 'does not merge into main: conflicts in calc.ts', measured from the draft's own base; the draft branch holds no merge" || { bad "BASE-SYNC continue unresolved: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
+[ "$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)" = "**Merges into main: no, conflicts in calc.ts.** This branch does not merge into its target; resolve the conflicts before anything else." ] && ok "BASE-SYNC continue unresolved: the pull request body says so first" || bad "BASE-SYNC continue unresolved: body starts '$(head -1 "$RUNDIR/pr-body.md" 2>/dev/null)'"
+has "BASE-SYNC continue unresolved: the result line names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts"
+grep -q "^Base and target: built from ${BSY_B0:0:7}," "$RUNDIR/pr-body.md" && grep -q "measured from ${BSY_B0:0:12}\." "$RUNDIR/pr-body.md" && ok "BASE-SYNC continue unresolved: the pull request body names the base the receipt measured from (the draft's own base, not the target tip)" || bad "BASE-SYNC continue unresolved: the body names another base: $(grep -oE 'built from [0-9a-f]+|measured from [0-9a-f]+' "$RUNDIR/pr-body.md" | tr '\n' ' ')"
+[ -z "$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD)" ] && ok "BASE-SYNC continue unresolved: no merge is left in progress" || bad "BASE-SYNC continue unresolved: MERGE_HEAD left in the checkout"
+
+# leg behind: the target moved on cleanly: merged in before the build, verified on the merged tree
+bsy_cont cbeh clean
+f="$(bsy_cfacts)"; set -- $f
+has "BASE-SYNC continue behind: one start line says main moved on and was merged in" "$OUT" "base: main is 1 commit ahead of this branch; merged in before the build"
+[ "$1 $2 $3 $4 $6 $7" = "VERIFIED T True True merged no" ] && ok "BASE-SYNC continue behind: VERIFIED, the pre-red base is the target tip, and the pushed draft holds both the draft head and main; no conflict task in the brief" || { bad "BASE-SYNC continue behind: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'; }
+
+# leg continue with the setting off: the conflict is not touched, but the run still says it does not merge and is held
+LOKI_E10_BASE_SYNC=0 bsy_cont coff conflict
+f="$(bsy_cfacts)"; set -- $f
+has "BASE-SYNC continue off: the start line says the conflict is not merged in" "$OUT" "conflicts with main in 1 file; not merged in (LOKI_E10_BASE_SYNC=0)"
+[ "$1 $2 $5 $7" = "PARTIAL B0 yes no" ] && has "BASE-SYNC continue off: the result line still names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts" && ok "BASE-SYNC continue off: measured from the draft base as before, held PARTIAL with the hold, no conflict task" || bad "BASE-SYNC continue off: facts $f (rc $RC)"
 # ---------------------------------------------------------------- BASE-SYNC end
 # ---------------------------------------------------------------- DEEP-POST (FireLater#24 PRs #40 to #43): the poster, not the credential-less worker, posts the deep-verify status
 cat > "$T/fl24-deeppost.ts" <<'TS'
