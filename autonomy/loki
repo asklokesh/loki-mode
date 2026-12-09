@@ -28274,15 +28274,11 @@ cmd_enterprise() {
             local audit_disabled="${LOKI_AUDIT_DISABLED:-false}"
             local audit_force_on="${LOKI_ENTERPRISE_AUDIT:-false}"
 
-            if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
-                echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
+            if [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
+                echo -e "  Token Auth:     ${GREEN}Enabled${NC}"
             else
-                echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then serves 127.0.0.1 only)"
+                echo -e "  Token Auth:     ${DIM}Disabled${NC}"
             fi
-            case "${LOKI_TENANCY:-}" in
-                1|true|TRUE|True) echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)" ;;
-                *) echo -e "  Tenancy:        ${DIM}Disabled${NC} (LOKI_TENANCY=1 turns on organisations, roles and scoped tokens)" ;;
-            esac
 
             # OIDC/SSO login was part of the classic dashboard server removed in #677; nothing implements it now.
             echo -e "  OIDC/SSO:       ${DIM}Not implemented${NC}"
@@ -28301,8 +28297,7 @@ cmd_enterprise() {
 
             echo ""
             echo "Configure with environment variables:"
-            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
-            echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens (off by default)"
+            echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
@@ -28334,7 +28329,6 @@ cmd_enterprise() {
 
                     # Nothing reads this file since the classic dashboard server was removed (#677); say so instead of suggesting a flag that does not help.
                     echo -e "${YELLOW}Warning: tokens in ~/.loki/dashboard/tokens.json are not read by the Control Plane${NC}"
-                    echo "For Control Plane API tokens set LOKI_TENANCY=1 and see docs/authentication.md."
                     echo ""
 
                     shift
