@@ -243,7 +243,7 @@ await leg("D7 a GitHub failure or rate limit leaves every previous value, prints
   world.fail = false;
   ok(p && p.failed > 0 && p.failed === p.calls, `pass: ${JSON.stringify(p)}`);
   eq(lines.length, 1, `stderr lines ${JSON.stringify(lines)}`);
-  ok(/accuracy ledger refresh: \d+ of \d+ GitHub call\(s\) failed, previous values kept \(gh [a-z]+ [a-z]+ exited 1\)\n$/.test(lines[0]!), lines[0]!);
+  ok(/accuracy ledger refresh: \d+ of \d+ GitHub call\(s\) failed(, GitHub asked to slow down: no call for any repository for \d+ s)?, previous values kept \(gh [a-z]+ [a-z]+ exited 1\)\n$/.test(lines[0]!), lines[0]!);
   eq(snap(), before, "pr_outcomes after the failing pass");
   // the search stops returning R1 (an index drop): the revert stays recorded
   t += repos.ACC.REPO_INTERVAL_MS + 1;
@@ -281,6 +281,25 @@ await leg("D-kill a gh that ignores TERM is killed at its timeout; a call that n
   ok(p !== null && performance.now() - t1 < 4000, `the pass with a hung call returned: ${JSON.stringify(p)}`);
   eq([lines.length, /pass deadline reached/.test(lines[0] ?? "")], [1, true], `stderr ${JSON.stringify(lines)}`);
   eq(hs.inflight, false, "the next pass is not blocked");
+});
+
+await leg("E a rate limit backs off every repository: no call until the wait ends, the wait doubles to a one-hour cap, and a clean pass resets it", async () => {
+  const es = repos.accuracyState();
+  let limited = true, n = 0;
+  const rl = async (argv: string[]) => { n++; return limited ? { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user" } : gh(argv); };
+  let T = Date.parse("2026-12-05T00:00:00Z");
+  const at = () => T, pass = async () => { const n0 = n; await repos.refreshAccuracy(cp.db, rl, es, at); return n - n0; };
+  const seq: number[] = [];
+  seq.push(await pass());
+  T += 30_000; seq.push(await pass());
+  T += 31_000; seq.push(await pass());
+  T += 60_000; seq.push(await pass());
+  T += 61_000; seq.push(await pass());
+  eq(seq, [1, 0, 1, 0, 1], "calls per pass: one, then none inside the 60 s wait, one, none inside the doubled 120 s wait, one");
+  for (let i = 0; i < 8; i++) { T += 3_600_001; await pass(); }
+  eq(es.rateMs, 3_600_000, "the wait stops at one hour");
+  limited = false; T += 3_600_001;
+  ok((await pass()) > 0 && es.rateMs === 0, `a clean pass resets the wait: ${es.rateMs}`);
 });
 
 // the nothing-set differential for the server: no pass and no gh call without LOKI_CP_ACCURACY, or on a server that is not loopback-bound

@@ -183,9 +183,14 @@ export const REVERT_PR_SEARCH = "Reverts in:body sort:created-desc";
 
 /** Per server process: when each repo's list and revert scan last ran, the repos with pull requests still waiting for a `pr view`, the cached
  *  default branches. Lost on restart, which only makes the next pass scan again. */
-export interface AccuracyState { lastList: Map<string, number>; lastRevert: Map<string, number>; backlog: Set<string>; viewFailed: Map<string, number>; defaults: Map<string, { branch: string | null; at: number }>; inflight: boolean }
-export const accuracyState = (): AccuracyState => ({ lastList: new Map(), lastRevert: new Map(), backlog: new Set(), viewFailed: new Map(), defaults: new Map(), inflight: false });
-export interface AccuracyPass { repos: number; calls: number; failed: number; reason: string | null }
+export interface AccuracyState { lastList: Map<string, number>; lastRevert: Map<string, number>; backlog: Set<string>; viewFailed: Map<string, number>; defaults: Map<string, { branch: string | null; at: number }>; inflight: boolean;
+  /** GitHub rate limit: no call for any repository before rateUntil; rateMs doubles from 60 s to a one-hour cap and a clean pass resets it */
+  rateUntil: number; rateMs: number }
+export const accuracyState = (): AccuracyState => ({ lastList: new Map(), lastRevert: new Map(), backlog: new Set(), viewFailed: new Map(), defaults: new Map(), inflight: false, rateUntil: 0, rateMs: 0 });
+export interface AccuracyPass { repos: number; calls: number; failed: number; reason: string | null; rateLimited: boolean; backoffMs: number }
+/** A refusal that means "slow down": gh's message for a 403 or 429, a primary or secondary rate limit, or abuse detection. Read, never printed. */
+const RATE_LIMITED = /rate limit|HTTP 403|HTTP 429|abuse detection/i;
+export const ACC_RATE = { FIRST_MS: 60_000, MAX_MS: 3_600_000 } as const;
 type OutRow = typeof prOutcomes.$inferSelect;
 type GhPr = { number?: unknown; state?: unknown; mergedAt?: unknown; mergeCommit?: unknown; headRefOid?: unknown; baseRefName?: unknown };
 
@@ -194,8 +199,8 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
   // a deadline for the whole pass, on the real clock: a gh call that never returns ends the pass there instead of holding it (and every later
   // pass, through inflight) forever. Calls after the deadline are not made; the pass reports it.
   const deadline = Date.now() + (o.deadlineMs ?? ACC.PASS_DEADLINE_MS);
-  const pass: AccuracyPass = { repos: 0, calls: 0, failed: 0, reason: null };
-  if (st.inflight) return pass;
+  const pass: AccuracyPass = { repos: 0, calls: 0, failed: 0, reason: null, rateLimited: false, backoffMs: 0 };
+  if (st.inflight || now() < st.rateUntil) return pass;
   st.inflight = true;
   try {
     const byRepo = new Map<string, Map<number, string>>();
@@ -212,6 +217,7 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       .sort((a, b) => last(a) - last(b) || a.localeCompare(b)).slice(0, ACC.REPOS_PER_PASS);
     let views = 0;
     const call = async (argv: string[]): Promise<{ ok: boolean; stdout: string }> => {
+      if (pass.rateLimited) return { ok: false, stdout: "" };
       const left = deadline - Date.now();
       if (left <= 0) { pass.failed++; pass.reason ??= "pass deadline reached"; return { ok: false, stdout: "" }; }
       pass.calls++;
@@ -219,12 +225,14 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       const r = await Promise.race([gh(argv), new Promise<{ code: number; stdout: string; stderr: string } & { deadline: true }>((res) => { timer = setTimeout(() => res({ code: 124, stdout: "", stderr: "", deadline: true }), left); })]).finally(() => clearTimeout(timer));
       if ("deadline" in r) { pass.failed++; pass.reason ??= "pass deadline reached"; return { ok: false, stdout: "" }; }
       // the exit code and our own fixed argv words only: gh's stderr can carry GitHub text and never reaches the log
-      if (r.code !== 0) { pass.failed++; pass.reason ??= `gh ${argv[0]} ${argv[1]} exited ${r.code}`; }
+      if (r.code !== 0) { pass.failed++; pass.reason ??= `gh ${argv[0]} ${argv[1]} exited ${r.code}`; if (RATE_LIMITED.test(r.stderr)) pass.rateLimited = true; }
       return { ok: r.code === 0, stdout: r.stdout };
     };
     const json = (s: string): unknown => { try { return JSON.parse(s) as unknown; } catch { pass.failed++; pass.reason ??= "gh returned unreadable JSON"; return undefined; } };
     for (const repo of due) {
+      if (pass.rateLimited) break;
       pass.repos++;
+      const clocks = { list: st.lastList.get(repo), revert: st.lastRevert.get(repo) };
       const failedBefore = pass.failed, nums = byRepo.get(repo)!, t = now(), stamp = new Date(t).toISOString();
       const rows = new Map(db.select().from(prOutcomes).where(eq(prOutcomes.repo, repo)).all().map((r) => [r.prUrl, r]));
       // the default branch, cached for a day; unknown leaves base_default null, so no "none" can be written for this repo
@@ -349,7 +357,18 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       } else if (merged.length === 0) st.lastRevert.set(repo, t);
       // the default-branch read and the revert scan failing are tried again after RETRY_MS, not after the full interval
       if (pass.failed > failedBefore && !dflt) st.lastList.set(repo, Math.min(st.lastList.get(repo) ?? t, t - ACC.REPO_INTERVAL_MS + ACC.RETRY_MS));
+      // a repo cut short by a rate limit keeps its clocks, so it is due again as soon as the backoff ends
+      if (pass.rateLimited) {
+        if (clocks.list === undefined) st.lastList.delete(repo); else st.lastList.set(repo, clocks.list);
+        if (clocks.revert === undefined) st.lastRevert.delete(repo); else st.lastRevert.set(repo, clocks.revert);
+      }
     }
+    // one backoff for every repository: 60 s, doubling to one hour; a pass that made calls and met no rate limit resets it
+    if (pass.rateLimited) {
+      st.rateMs = Math.min(ACC_RATE.MAX_MS, st.rateMs ? st.rateMs * 2 : ACC_RATE.FIRST_MS);
+      st.rateUntil = now() + st.rateMs;
+      pass.backoffMs = st.rateMs;
+    } else if (pass.calls > 0) { st.rateMs = 0; st.rateUntil = 0; }
   } finally { st.inflight = false; }
   return pass;
 }
@@ -358,7 +377,7 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
 export function accuracyTick(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now, o: { deadlineMs?: number } = {}): Promise<AccuracyPass | null> {
   const line = (s: string): void => { try { process.stderr.write(`loki-control: accuracy ledger refresh: ${s}\n`); } catch { /* nothing more */ } };
   return refreshAccuracy(db, gh, st, now, o).then((p) => {
-    if (p.failed > 0) line(`${p.failed} of ${p.calls} GitHub call(s) failed, previous values kept (${p.reason ?? "no detail"})`);
+    if (p.failed > 0) line(`${p.failed} of ${p.calls} GitHub call(s) failed${p.rateLimited ? `, GitHub asked to slow down: no call for any repository for ${p.backoffMs / 1000} s` : ""}, previous values kept (${p.reason ?? "no detail"})`);
     return p;
   }, (err: unknown) => { line(`skipped, previous values kept (${err instanceof Error ? err.message : String(err)})`); return null; });
 }
