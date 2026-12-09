@@ -122,7 +122,9 @@ export function verifyEnvelopeWith(env: Parameters<typeof verifyDsseReceipt>[0],
 export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}): Promise<VerifyResult> {
   if (!existsSync(receiptPath)) return { verdict: "UNCHECKED", reasons: [`receipt not found: ${receiptPath}`] };
   let receipt: Record<string, unknown>;
-  try { receipt = JSON.parse((deps.read ?? ((p) => readFileSync(p, "utf8")))(receiptPath)); } catch { return { verdict: "UNCHECKED", reasons: ["receipt.json is not valid JSON"] }; }
+  let text: string;
+  try { text = (deps.read ?? ((p) => readFileSync(p, "utf8")))(receiptPath); } catch (e) { return { verdict: "UNCHECKED", reasons: [`receipt.json cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // N2 (re-review): unreadable is not invalid JSON
+  try { receipt = JSON.parse(text); } catch { return { verdict: "UNCHECKED", reasons: ["receipt.json is not valid JSON"] }; }
   const shape = receiptShapeProblem(receipt); if (shape) return { verdict: "UNCHECKED", reasons: [shape] }; // one gate before any kind dispatch (envelope, composite, plain, group)
   if (isEnvelope(receipt)) return verifyEnvelopeWith(receipt, deps.pubkey); // INTEL-1: DSSE envelope
   if (isComposite(receipt)) return verifyCompositeFile(receiptPath, receipt, deps);

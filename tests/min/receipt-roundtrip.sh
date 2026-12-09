@@ -85,6 +85,7 @@
 #   M3b receipt_bundle.ts auditVerifyScript: drop the AI-BOM file test; C1-25 archive without an AI-BOM reads RESULT: OK.
 #   S1c verify_cmd.ts verifyReceipt: drop the catch around checkEventLog; C1-26 is a stack trace, rc 1, no verdict line.
 #   N1a receipt_dsse.ts verifyStatementSig: drop the envelope key test; both C1-27 extra-key envelopes read VERIFIED.
+#   N2a verify_cmd.ts verifyReceipt: one catch for the read and the parse again; C1-28 says "is not valid JSON".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -897,5 +898,11 @@ r0="$(c1v --pubkey "$C1/k.jwk" "$C1/n1-env.json")"
 python3 -I -c 'import json, sys; p = sys.argv[1]; e = json.load(open(p)); print(sorted(e), sorted(e["signatures"][0])); e["compliant"] = True; json.dump(e, open(sys.argv[2], "w"))' "$C1/n1-env.json" "$C1/n1-env-x.json" > "$C1/n1-keys.txt"
 r="$(c1v --pubkey "$C1/k.jwk" "$C1/n1-env-x.json")"
 case "$r0|$(cat "$C1/n1-keys.txt")|$r" in "0 VERIFIED|"*"|['payload', 'payloadType', 'signatures'] ['keyid', 'sig']|1 TAMPERED|the DSSE envelope holds a key DSSE does not define: \"compliant\"") ok "C1-27 the exported receipt envelope (payload, payloadType, signatures; keyid, sig) verifies; with an extra key it is TAMPERED" ;; *) bad "C1-27 receipt envelope: $r0 | $(cat "$C1/n1-keys.txt") | $r" ;; esac
+
+# C1-28 (re-review N2): `loki verify <run-id>` with receipt.json unreadable says it cannot be read, not that it is not valid JSON.
+c1mk n2r; git -C "$C1/n2r" init -q; chmod 000 "$(RD n2r)/receipt.json"
+out="$(cd "$C1/n2r" && env -u LOKI_ATTEST bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" c1-run 2>&1)"; rc=$?; chmod 600 "$(RD n2r)/receipt.json"
+if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-28 unreadable receipt (running as root reads it anyway)"
+else [ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -qx '  receipt.json cannot be read (EACCES)' <<< "$out" && ok "C1-28 verify <run-id> with an unreadable receipt.json: UNCHECKED rc 2, 'cannot be read (EACCES)'" || bad "C1-28 unreadable receipt gave rc $rc: $(head -4 <<< "$out" | tr '\n' '|')"; fi
 
 finish
