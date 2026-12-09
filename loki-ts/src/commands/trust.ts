@@ -441,6 +441,9 @@ export async function fetchLedger(env: NodeJS.ProcessEnv = process.env, fetchImp
   }
 }
 
+/** A repository name or label from the Control Plane (origin_repo is whatever a run recorded) as printable text: control characters become "?" and
+ *  the result is cut to 100 characters, so a hostile name cannot move the cursor, clear the screen or forge a line. */
+export const printable = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 100);
 const rateText = (r: Rate): string => (r.value === null ? `${r.label} (${r.text})` : `${(r.value * 100).toFixed(1)}% (${r.text})`);
 const bucketLine = (label: string, b: Bucket): string =>
   `  ${label}: ${b.changes} Change${b.changes === 1 ? "" : "s"}, ${b.no_pr} with no pull request; merged ${rateText(b.merge_rate)}; reverted ${rateText(b.revert_rate)}${b.merged_of_all ? `; merged of all ${rateText(b.merged_of_all)}` : ""}`;
@@ -449,10 +452,10 @@ export function formatLedger(l: Ledger): string {
   const a = l.accuracy, out = [`Accuracy ledger (Control Plane ${l.url}): what happened to each Change's pull request after Loki labelled it`];
   out.push(`  A rate is shown only when at least ${a.min_sample} Changes are known; "unknown" is never counted as merged or kept. ${a.changes} Change${a.changes === 1 ? "" : "s"} in all; pull requests last checked ${a.refresh?.last_checked_at ?? "never (the refresh pass is off or has not run; LOKI_CP_ACCURACY=1 on the server turns it on)"}.`);
   out.push(`  Kept means no revert was found by two text rules (a "This reverts commit <sha>." line, a "Reverts owner/name#N" pull request); an undo by a later fix, an edited revert message or a force-push is not detected.`);
-  for (const [k, b] of Object.entries(a.by_label)) out.push(bucketLine(k, b));
+  for (const [k, b] of Object.entries(a.by_label)) out.push(bucketLine(printable(k), b));
   for (const [repo, labels] of Object.entries(a.by_repo)) {
-    out.push(`  ${repo}:`);
-    for (const [k, b] of Object.entries(labels)) out.push(`  ${bucketLine(k, b)}`);
+    out.push(`  ${printable(repo)}:`);
+    for (const [k, b] of Object.entries(labels)) out.push(`  ${bucketLine(printable(k), b)}`);
   }
   return out.join("\n") + "\n";
 }

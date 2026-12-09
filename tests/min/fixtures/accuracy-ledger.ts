@@ -532,6 +532,14 @@ await leg("F a third figure shows selection: merged over every Change with the l
   const text = (await import(join(ROOT, "loki-ts/src/commands/trust.ts"))).formatLedger({ url: "http://x", accuracy: A });
   ok(text.includes("merged of all below minimum sample (5 of 8 Changes with this label have a merged pull request, 1 with no pull request)") && /force-push/.test(text), text);
 });
+await leg("H a hostile repository name or label is printed with no control characters and at most 100 characters", async () => {
+  const { formatLedger } = await import(join(ROOT, "loki-ts/src/commands/trust.ts"));
+  const b = A.by_label.VERIFIED, evil = `evil\u001b[31m\n\rrepo\u0007${"x".repeat(300)}`;
+  const text: string = formatLedger({ url: "http://x", accuracy: { ...A, by_label: { [`VER\u001bIFIED`]: b }, by_repo: { [evil]: { VERIFIED: b } } } });
+  ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text), `control characters printed: ${JSON.stringify(text.slice(0, 400))}`);
+  const heading = text.split("\n").find((l) => l.includes("evil"))!;
+  ok(heading.length <= 104, `heading length ${heading.length}`);
+});
 await leg("R10 migration journal: idx unique and `when` strictly rising with idx across every entry", () => {
   const e = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8")).entries as Array<{ idx: number; when: number; tag: string }>;
   const s2 = [...e].sort((a, b) => a.idx - b.idx);
