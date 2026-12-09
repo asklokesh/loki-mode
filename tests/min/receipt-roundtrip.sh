@@ -62,6 +62,7 @@
 #   S5 verifyAttestation: drop the absent list from the summary; the four C1-13 legs fail.
 #   S6 buildAttestation: mask returns its input unchanged; C1-14 finds the raw tokens and home path.
 #   S7 buildAttestation: name the event log events.jsonl again; C1-15 fails (and verify refuses its own bundles' name check).
+#   S8 proof.ts: drop the --attest help lines; C1-16 fails.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -708,4 +709,9 @@ v="$(c1v --pubkey "$C1/k.jwk" "$(RD leaky)/attestation.dsse.json")"
 r="$(c1pred "$A" '[p["eventLog"]["name"], p["eventLog"]["annotations"]["lines"], "not the whole file" in p["eventLog"]["annotations"]["digestOf"], [x["doesNotShow"] for x in p["controls"]["rows"] if x["control"] == "PO.4.2"][0].endswith("keeping it is the organization" + chr(39) + "s job.")]')"
 [ "$r" = "['events.jsonl#lines=1-24', 24, True, True]" ] && ok "C1-15 eventLog is named events.jsonl#lines=1-24 (the prefix its digest covers), and PO.4.2 says Loki does not retain the log" || bad "C1-15 eventLog name: $r"
 
+# C1-16 (review S8): the help says how to make and check an attestation.
+vh="$(cd "$C1" && bash "$ROOT/bin/loki" verify --help 2>&1)"; ph="$(cd "$C1" && bash "$ROOT/bin/loki" proof --help 2>&1)"
+th="$(cd "$ROOT/loki-ts" && bun -e 'const v = await import("./src/engine10/verify_cmd.ts"); await v.main(["--help"])' 2>&1)"
+grep -q '^    attestation.dsse.json$' <<< "$vh" && grep -q 'LOKI_ATTEST=1 or$' <<< "$vh" && grep -q 'An attestation.dsse.json beside the receipt (written with LOKI_ATTEST=1 or loki proof bundle --attest) is verified too' <<< "$th" && grep -q '\[--attest\] (either form) adds attestation.dsse.json' <<< "$ph" && grep -q '^LOKI_ATTEST=1 writes attestation.dsse.json' <<< "$ph" \
+    && ok "C1-16 loki verify --help (and the engine10 verifier's own help) and loki proof --help name the attestation, --attest and LOKI_ATTEST" || bad "C1-16 help text missing a line"
 finish

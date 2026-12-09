@@ -70,6 +70,9 @@ Subcommands:
                        (pin with --expect-kid)
                        [--out <file.tgz>] (default ./loki-audit-<from>..<to>.tgz). Evidence
                        export only; it makes no certification claim.
+                       [--attest] (either form) adds attestation.dsse.json and the AI-BOM it
+                       references per run: one signed evidence bundle over the sealed log; with
+                       --audit, verify.sh then requires one for every run it lists
 
 For a 'loki start' run with no .loki/proofs/<id>, badge, bundle and share read
 .loki/runs/<id>/receipt.json. badge prints only when the signature verifies and
@@ -84,6 +87,7 @@ Options for 'share':
                        nothing. Exit 0 clean, 1 when the scan blocks
 
 Proofs are generated automatically at run completion (LOKI_PROOF=0 to opt out).
+LOKI_ATTEST=1 writes attestation.dsse.json beside each sealed run's receipt (off by default).
 `;
 
 type ProofJson = Record<string, unknown>;
