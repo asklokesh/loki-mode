@@ -96,19 +96,33 @@ export function costBreakdown(recs: { iter: string; rec: Record<string, unknown>
 /** TEN-COST-28: per-stage share of spend from the run's cost events, for the cost summary. Shares cover the metered stages and sum to
  *  exactly 100 (largest remainder); a stage with an unpriced or unmetered session says "unmetered", never 0. null when nothing was metered
  *  or only one stage exists (a share of 100% says nothing). */
-export function stageShareText(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[]): string | null {
-  const line = shareLine(events), shares = line && `${line}; ${savingsText(events)}`, hints = [cacheColdText(events), cacheTtlText(events)].filter((h): h is string => h !== null);
+export function stageShareText(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[], runUsd: number | null = null): string | null {
+  const line = shareLine(events, runUsd), shares = line && `${line}; ${savingsText(events)}`, hints = [cacheColdText(events), cacheTtlText(events)].filter((h): h is string => h !== null);
   return [...(shares ? [shares] : []), ...hints].join(`\n${" ".repeat(12)}`) || null; // 12 = output.ts LABEL_WIDTH: the hints line up under the Spend value
 }
-function shareLine(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[]): string | null {
-  const order: string[] = [], usd = new Map<string, number>(), unmetered = new Set<string>();
+/** #760 (c): the stage a session ran inside when its own stage name has no stage events (the proof session is booked "prove" and runs inside the
+ *  implement stage, whose time the Time line shows). null when the stage has events of its own or no stage was open at that time. */
+function hostStage(events: readonly { type: string; stage: string | null; ts?: string }[], stage: string, ts: string | undefined): string | null {
+  if (!ts || events.some((e) => e.stage === stage && e.type.startsWith("stage."))) return null;
+  const t = Date.parse(ts), open: string[] = [];
+  for (const e of events) {
+    if (!e.ts || Date.parse(e.ts) > t || !e.stage) continue;
+    if (e.type === "stage.started") open.push(e.stage); else if (/^stage\.(completed|failed|skipped)$/.test(e.type)) { const i = open.lastIndexOf(e.stage); if (i >= 0) open.splice(i, 1); }
+  }
+  return open.at(-1) ?? null;
+}
+const OTHER_SESSIONS = "other sessions"; // #760 (c): child sessions (acceptance check, reviewer, judge calls) in the run total but in no stage's cost event
+function shareLine(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[], runUsd: number | null = null): string | null {
+  const order: string[] = [], usd = new Map<string, number>(), unmetered = new Set<string>(), host = new Map<string, string>();
   for (const e of events) {
     if (e.type !== "cost") continue;
     const stage = e.stage || UNATTRIBUTED;
-    if (!usd.has(stage)) { order.push(stage); usd.set(stage, 0); }
+    if (!usd.has(stage)) { order.push(stage); usd.set(stage, 0); const h = hostStage(events, stage, e.ts); if (h && h !== stage) host.set(stage, h); }
     if (validUsd(e.data["usd"]) && e.data["source"] !== "cli-invoker-unmetered") usd.set(stage, usd.get(stage)! + e.data["usd"]);
     else unmetered.add(stage);
   }
+  const staged = [...usd.values()].reduce((a, b) => a + b, 0); // the run total also holds child sessions no stage event books; shown as their own part so the shares are of what the Cost line says
+  if (runUsd !== null && unmetered.size === 0 && order.length > 0 && runUsd - staged >= 0.005) { order.push(OTHER_SESSIONS); usd.set(OTHER_SESSIONS, runUsd - staged); }
   const metered = order.filter((s) => !unmetered.has(s) && usd.get(s)! > 0);
   const total = metered.reduce((a, s) => a + usd.get(s)!, 0);
   if (order.length < 2 || total <= 0) return null;
@@ -116,7 +130,7 @@ function shareLine(events: { type: string; stage: string | null; ts?: string; da
   let left = 100 - pct.reduce((a, b) => a + b, 0);
   [...raw.keys()].sort((a, b) => (raw[b]! - pct[b]!) - (raw[a]! - pct[a]!) || a - b).forEach((i) => { if (left-- > 0) pct[i]!++; });
   const top = metered.reduce((a, s) => (usd.get(s)! > usd.get(a)! ? s : a), metered[0]!);
-  const parts = order.map((s) => { const i = metered.indexOf(s); return i >= 0 ? `${s} ${pct[i]}%` : `${s} unmetered`; });
+  const parts = order.map((s) => { const i = metered.indexOf(s), at = host.has(s) ? ` (inside ${host.get(s)})` : ""; return i >= 0 ? `${s} ${pct[i]}%${at}` : `${s} unmetered${at}`; });
   return `${parts.join(", ")}; top: ${top}`;
 }
 
