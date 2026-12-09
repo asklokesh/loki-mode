@@ -1,13 +1,65 @@
-// Deploy and connect (#connect): how the Hub runs and how a runner reports to it. The Pages lane replaces this first version.
+// Deploy and connect (#connect): how the Hub fits with the machines that run Loki, and the three ways to run it. Every command here exists in this
+// tree: `loki control serve` (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the
+// runner settings LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts). Static: no fetch, no controls.
+import { Icon } from "./Icon";
+
+const Node = ({ b, s }: { b: string; s: string }) => <div className="node"><b>{b}</b><span>{s}</span></div>;
+
 export function Connect() {
   return (
     <section className="page">
       <div className="dwrap">
-        <p className="lede">The Hub is one small service. Runners do the work where the code is allowed to be, and report to it.</p>
+        <p className="lede">The Hub is one small service. Runners do the work wherever the code is allowed to be, and report to it.</p>
         <div className="card">
-          <h3>On one machine</h3>
-          <p className="plain">This is what serves this page when you run Loki locally.</p>
-          <pre className="cmd">loki control serve</pre>
+          <div className="arch">
+            <div className="col"><h4>Where work runs</h4>
+              <Node b="A person's CLI" s="loki start, on a laptop" />
+              <Node b="CI or a container" s="any job that runs loki start with the two settings" />
+              <Node b="Queue workers" s="loki queue work, taking items from the Hub's queue (preview)" />
+            </div>
+            <div className="arrow"><Icon id="arrow" /></div>
+            <div className="col"><h4>Loki Hub</h4>
+              <div className="hub col">
+                <Node b="This page" s="work, runs, runners, spend" />
+                <Node b="API" s="run events in, decisions out, live streams" />
+                <Node b="Record" s="runs, costs, signed receipts, audit list" />
+                <Node b="Access" s="an owner token; roles and scoped tokens in preview" />
+              </div>
+            </div>
+            <div className="arrow"><Icon id="arrow" /></div>
+            <div className="col"><h4>What runners talk to</h4>
+              <Node b="Source control" s="GitHub pull requests and issues" />
+              <Node b="Trackers" s="Jira, Linear, ServiceNow, each off until set" />
+              <Node b="Chat" s="Slack notifications, when a webhook is set" />
+              <Node b="Model providers" s="called by the runner doing the work" />
+            </div>
+          </div>
+          <p className="note">A run never waits for the Hub. It keeps its record and signed receipt on disk, and <span className="cmd">loki control backfill</span> sends whatever did not arrive.</p>
+        </div>
+        <div className="grid3">
+          <div className="card">
+            <h3>On one machine</h3>
+            <p className="plain">What serves this page when you run Loki locally. It listens on this machine only.</p>
+            <pre className="cmd">loki control serve</pre>
+            <p className="note">To let other machines report here, give it an address and a token:</p>
+            <pre className="cmd">LOKI_CONTROL_HOST=0.0.0.0 \{"\n"}LOKI_CONTROL_TOKEN=&lt;token&gt; \{"\n"}loki control serve</pre>
+          </div>
+          <div className="card">
+            <h3>In a container</h3>
+            <p className="plain">One process and one volume for the record. Built from this repository; no image is published.</p>
+            <pre className="cmd">docker build -f docker/Dockerfile.control-plane \{"\n"}  -t loki-control-plane .{"\n"}docker run -p 47821:47821 \{"\n"}  -e LOKI_CONTROL_TOKEN \{"\n"}  -v loki-control:/data \{"\n"}  loki-control-plane</pre>
+            <p className="note">The image listens on every address, so it refuses to start without LOKI_CONTROL_TOKEN.</p>
+          </div>
+          <div className="card">
+            <h3>In a cluster</h3>
+            <p className="plain">The chart in this repository. Not yet exercised on a real cluster.</p>
+            <pre className="cmd">kubectl create secret generic \{"\n"}  loki-control-token \{"\n"}  --from-literal=LOKI_CONTROL_TOKEN=...{"\n"}helm install loki-control \{"\n"}  deploy/helm/control-plane \{"\n"}  --set controlToken.existingSecret=loki-control-token</pre>
+          </div>
+        </div>
+        <div className="card">
+          <h3>Point a runner at it</h3>
+          <p className="plain">On each machine that runs Loki, set the Hub's address and a token it accepts. Runs then report here as they go.</p>
+          <pre className="cmd">export LOKI_CONTROL_URL=https://your-hub:47821{"\n"}export LOKI_CONTROL_TOKEN=...</pre>
         </div>
       </div>
     </section>

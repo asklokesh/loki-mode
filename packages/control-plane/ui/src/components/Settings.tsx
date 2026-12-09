@@ -42,7 +42,7 @@ function Dashboard({ tick }: { tick: number }) {
   const busy = phase === "restarting" || phase === "stopping" || phase === "stopped";
   const line = info ? restartsLine(info.restarts) : "";
   return (
-    <div className="blk"><h4>Dashboard</h4>
+    <div className="card"><h3>Dashboard</h3>
       {err ? <div className="err">{err}</div> : info === null ? <div className="empty">Loading</div> : (
         <>
           <dl className="kv">
@@ -80,19 +80,19 @@ export function Settings({ repos, tick = 0 }: { repos: string[]; tick?: number }
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="dh"><h2>Settings</h2><div className="meta">The dashboard service, and what this machine offers for new work.</div></div>
+        <p className="lede">The dashboard service, and what this machine offers for new work.</p>
         <Dashboard tick={tick} />
-        <div className="blk"><h4>Providers</h4>
+        <div className="card"><h3>Providers</h3>
           {err ? <div className="err">{err}</div> : rows === null ? <div className="empty">Loading</div> : (
             <div className="tw"><table><thead><tr><th>Provider</th><th>Installed</th><th>Signed in</th><th>Planning</th><th>Development</th><th>Fast</th></tr></thead>
               <tbody>{rows.map((p) => <tr key={p.id}><td>{p.id}</td><td>{p.installed ? (p.version ?? "yes") : "no"}</td><td>{p.auth_present ? "key set" : "no key in env"}</td><td>{p.tiers.planning ?? ""}</td><td>{p.tiers.development ?? ""}</td><td>{p.tiers.fast ?? ""}</td></tr>)}</tbody></table></div>
           )}
         </div>
-        <div className="blk"><h4>Project knowledge</h4>
+        <div className="card"><h3>Project knowledge</h3>
           {repos.length === 0 ? <div className="empty">No repository seen yet.</div> : (
             <>
               <label className="hint" htmlFor="kr">Repository </label>
-              <select id="kr" value={repo} onChange={(e) => setRepo(e.target.value)} style={{ border: "1px solid var(--line2)", borderRadius: 8, padding: "6px 8px", background: "var(--panel)" }}>{repos.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+              <select id="kr" className="inp" value={repo} onChange={(e) => setRepo(e.target.value)} style={{ maxWidth: 360 }}>{repos.map((r) => <option key={r} value={r}>{r}</option>)}</select>
               {kerr ? <div className="err">{kerr}</div> : know === null ? <div className="empty">Loading</div> : (
                 <dl className="kv" style={{ marginTop: 14 }}>
                   {know.instructions.length === 0 ? <><dt>Instructions</dt><dd>none found</dd></> : know.instructions.map((i) => <><dt key={`k${i.path}`}>Instructions</dt><dd key={i.path}>{i.path} ({i.bytes} bytes{i.truncated ? ", truncated" : ""})</dd></>)}

@@ -240,12 +240,12 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="dh"><h2>Overview</h2><div className="meta">What changed and what was proven in the last {days} days.</div></div>
+        <p className="lede">What changed and what was proven in the last {days} days.</p>
         <div className="lchips" role="group" aria-label="Period" style={{ marginTop: 12 }}>
           {PERIODS.map(([n, label]) => <button key={n} className="lchip" aria-pressed={days === n} onClick={() => setDays(n)}>{label}</button>)}
         </div>
-        <div className="blk">
-          <h4>Changes <span>with any activity in the period</span></h4>
+        <div className="card">
+          <h3>Changes</h3><p className="sub">With any activity in the period.</p>
           {d.changesErr ? <div className="err" role="status">{accessText("changes", OWNER_ONLY, d.changesErr)}</div> : (
             <div className="tiles">
               <a className="tile" href={href.view("changes")}><small>Changes</small><b>{d.active ? d.active.total : "..."}</b><span>with activity in the period</span></a>
@@ -254,8 +254,8 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
             </div>
           )}
         </div>
-        <div className="blk">
-          <h4>Runs <span>started in the period</span></h4>
+        <div className="card">
+          <h3>Runs</h3><p className="sub">Started in the period.</p>
           {d.statsErr ? <div className="err" role="status">{accessText("run counts", OWNER_ONLY, d.statsErr)}</div> : (
             <div className="tiles">
               <a className="tile ok" href={href.view("all")}><small>Verified</small><b>{b ? b.verified : "..."}</b><span>{s ? `of ${s.runs_finished} finished run${s.runs_finished === 1 ? "" : "s"}` : ""}</span></a>
@@ -267,7 +267,7 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
           )}
         </div>
         {d.active && d.active.changes.length > 0 ? (
-          <div className="blk"><h4>Latest changes</h4>
+          <div className="card"><h3>Latest changes</h3>
             <div className="lines">
               {d.active.changes.map((c) => (
                 <div className="ln" key={c.change_id}><span><Dot t={changeTone(c)} /></span><a className="lnk" href={href.change(c.change_id)}>{changeTitle(c)}</a><span className="ev"><ChangeChip c={c} /> {changeCost(c)}</span>

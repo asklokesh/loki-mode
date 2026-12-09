@@ -1,8 +1,13 @@
-// Spend: cost per verified run and a per-week table, all computed from the recorded runs. Unpriced runs are counted apart, never as $0.
-// Merge columns come from the pull request state GitHub reported (GET /v1/pr-state): a run with no PR link is "No PR" and is not in the rate; a PR whose state could not be read is unknown, never "not merged".
+// Spend and results (#spend): measured spend and verified of finished runs (GET /v1/stats), cost per verified change (GET /v1/stats/outcomes),
+// one row per piece of work with its attempts and spend (GET /v1/work), and the per-week table computed from the recorded runs. Unpriced runs
+// are counted apart, never as $0. Merge columns come from the pull request state GitHub reported (GET /v1/pr-state): a run with no PR link is
+// "No PR" and is not in the rate; a PR whose state could not be read is unknown, never "not merged".
 import { useEffect, useState } from "react";
-import { getOutcomes, type CostPerVerified, type RunRow } from "../api";
+import { getOutcomes, getStats, getWork, notServed, type CostPerVerified, type RunRow, type StatsReport, type WorkResponse } from "../api";
+import { href } from "../lib/router";
 import { mergeWeekly, weekly, type MergeWeek, type PrView } from "../lib/model";
+import { labelClass, labelText, latestMoney, usd, workMoney } from "../lib/pages";
+import { spendCaption } from "./Changes";
 
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
 /** The rate cell: a percentage only from PRs whose state is known; otherwise why there is none. */
@@ -11,38 +16,91 @@ function rateCell(m: MergeWeek | undefined): string {
   if (m.rate !== null) return m.unknown + m.checking > 0 ? `${pct(m.rate)} of ${m.merged + m.open + m.closed} known` : pct(m.rate);
   return m.checking > 0 ? "checking" : m.unknown > 0 ? "unknown" : "no PR";
 }
+const PIECES = 50;
 
-export function Spend({ runs, tick, prs }: { runs: RunRow[]; tick: number; prs: PrView | null }) {
-  const [cpv, setCpv] = useState<CostPerVerified | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { getOutcomes().then((o) => { setCpv(o.cost_per_verified_usd ?? null); setErr(null); }).catch((e: Error) => setErr(e.message)); }, [tick]);
+export interface SpendData { stats: StatsReport | null; statsErr: string | null; cpv: CostPerVerified | null; cpvErr: string | null; work: WorkResponse | null; workErr: string | null; workMissing: boolean }
+
+/** The cost per verified change tile's caption. */
+export function cpvCaption(c: CostPerVerified | null): string {
+  if (!c) return "";
+  if (c.value === null) return c.verified_runs === 0 ? "nothing verified yet" : "no priced spend to divide";
+  return `${c.spend_usd !== null ? usd(c.spend_usd) : "priced spend"} over ${c.n} verified run${c.n === 1 ? "" : "s"}`;
+}
+
+/** The page, pure in its props (no fetch), so a test can draw it. */
+export function SpendView({ d, runs, prs }: { d: SpendData; runs: RunRow[]; prs: PrView | null }) {
+  const [shown, setShown] = useState(PIECES);
   const weeks = weekly(runs);
   const merge = mergeWeekly(runs, prs);
-  const unpriced = runs.filter((r) => r.cost_usd === null).length;
+  const s = d.stats, c = d.cpv;
+  const work = d.work?.work ?? [];
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="dh"><h2>Spend</h2><div className="meta">What the recorded runs cost, from each run's own cost events.</div></div>
-        {err ? <div className="err">{err}</div> : null}
-        <div className="grid2" style={{ marginTop: 20 }}>
-          <div className="card"><small>Cost per verified run</small><div className="big">{cpv && cpv.value !== null ? `$${cpv.value.toFixed(2)}` : "not measured"}</div><small>{cpv ? `${cpv.n} priced verified run${cpv.n === 1 ? "" : "s"}` : ""}</small></div>
-          <div className="card"><small>Total priced spend</small><div className="big">{cpv && cpv.spend_usd !== null ? `$${cpv.spend_usd.toFixed(2)}` : "not measured"}</div><small>{cpv ? `${cpv.priced_runs} priced, ${cpv.unpriced_runs} unpriced finished runs` : ""}</small></div>
-          <div className="card"><small>Runs recorded</small><div className="big">{runs.length}</div><small>{unpriced} without a full price</small></div>
+        <p className="lede">What the money bought. Every figure here comes from the runs this control service holds.</p>
+        {d.statsErr ? <div className="err">{d.statsErr}</div> : null}
+        {d.cpvErr ? <div className="err">{d.cpvErr}</div> : null}
+        <div className="grid3">
+          <div className="card fact"><div className="k">Measured spend</div><div className="v">{s ? (s.cost.measured_usd !== null ? usd(s.cost.measured_usd) : "not measured") : "..."}</div><div className="s">{s ? spendCaption(s) : ""}</div></div>
+          <div className="card fact"><div className="k">Verified</div><div className="v">{s ? `${s.breakdown.verified} of ${s.runs_finished}` : "..."}</div><div className="s">finished runs</div></div>
+          <div className="card fact"><div className="k">Cost per verified change</div><div className="v">{c ? (c.value !== null ? usd(c.value) : "not measured") : "..."}</div><div className="s">{cpvCaption(c)}</div></div>
         </div>
-        <div className="blk"><h4>By week</h4>
+
+        <div className="card">
+          <h3>Read this number honestly</h3>
+          <p className="plain">Cost per verified change divides all priced spend by the verified runs, so every failed or repeated attempt counts against it. A run with an unpriced session is left out of spend, never counted as $0. The useful view is per piece of work: how many attempts it took, and what the last one cost.</p>
+          {d.workMissing ? <p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p>
+            : d.workErr ? <div className="err">{d.workErr}</div>
+            : !d.work ? <div className="empty">Loading</div>
+            : work.length === 0 ? <div className="empty">No work recorded yet.</div>
+            : (
+              <>
+                <div className="tw"><table>
+                  <thead><tr><th>Work</th><th>Result now</th><th className="num">Attempts</th><th className="num">Spent</th><th className="num">Last attempt</th></tr></thead>
+                  <tbody>{work.slice(0, shown).map((w) => (
+                    <tr key={w.id}>
+                      <td><a className="lnk" href={href.run(w.latest.source_id, w.latest.run_id)}>{w.title}</a>{w.issue_ref || w.origin_repo ? <div className="sub">{w.issue_ref ?? w.origin_repo}</div> : null}</td>
+                      <td><span className={labelClass(w.label)}>{labelText(w.label)}</span></td>
+                      <td className="num">{w.attempts}</td><td className="num">{workMoney(w)}</td><td className="num">{latestMoney(w)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table></div>
+                {work.length > shown ? <button className="more" onClick={() => setShown((n) => n + PIECES)}>Show {Math.min(PIECES, work.length - shown)} more of {work.length - shown}</button> : null}
+                {d.work.hidden.count > 0 ? <p className="note">{d.work.hidden.count} Loki command{d.work.hidden.count === 1 ? " was" : "s were"} recorded as {d.work.hidden.count === 1 ? "a run" : "runs"} and {d.work.hidden.count === 1 ? "is" : "are"} left out of this table, for example {d.work.hidden.examples.slice(0, 3).map((x) => `"${x}"`).join(", ")}.</p> : null}
+              </>
+            )}
+        </div>
+
+        <div className="card">
+          <h3>By week</h3>
           {weeks.length === 0 ? <div className="empty">No runs recorded yet.</div> : (
-            <div className="tw"><table><thead><tr><th>Week</th><th className="n">Runs</th><th className="n">Verified</th><th className="n">Partial</th><th className="n">Failed</th><th className="n">Spend</th><th className="n">Unpriced</th><th className="n">Merged</th><th className="n">Open</th><th className="n">Closed unmerged</th><th className="n">No PR</th><th className="n">Merge rate</th></tr></thead>
+            <div className="tw"><table><thead><tr><th>Week</th><th className="num">Runs</th><th className="num">Verified</th><th className="num">Partial</th><th className="num">Failed</th><th className="num">Spend</th><th className="num">Unpriced</th><th className="num">Merged</th><th className="num">Open</th><th className="num">Closed unmerged</th><th className="num">No PR</th><th className="num">Merge rate</th></tr></thead>
               <tbody>{weeks.map((w) => {
                 const m = merge.get(w.start), later = m ? m.unknown + m.checking : 0;
-                return <tr key={w.start}><td>{w.label}</td><td className="n">{w.runs}</td><td className="n">{w.verified}</td><td className="n">{w.partial}</td><td className="n">{w.failed}</td><td className="n">${w.usd.toFixed(2)}</td><td className="n">{w.unpriced}</td>
-                  <td className="n">{m?.merged ?? 0}</td><td className="n">{m?.open ?? 0}</td><td className="n">{m?.closed ?? 0}</td><td className="n">{m?.none ?? 0}</td>
-                  <td className="n" title={later > 0 ? `${later} pull request${later === 1 ? "" : "s"} with no state yet (${m!.checking} checking, ${m!.unknown} unknown), not in the rate` : undefined}>{rateCell(m)}</td></tr>;
+                return <tr key={w.start}><td>{w.label}</td><td className="num">{w.runs}</td><td className="num">{w.verified}</td><td className="num">{w.partial}</td><td className="num">{w.failed}</td><td className="num">${w.usd.toFixed(2)}</td><td className="num">{w.unpriced}</td>
+                  <td className="num">{m?.merged ?? 0}</td><td className="num">{m?.open ?? 0}</td><td className="num">{m?.closed ?? 0}</td><td className="num">{m?.none ?? 0}</td>
+                  <td className="num" title={later > 0 ? `${later} pull request${later === 1 ? "" : "s"} with no state yet (${m!.checking} checking, ${m!.unknown} unknown), not in the rate` : undefined}>{rateCell(m)}</td></tr>;
               })}</tbody></table></div>
           )}
-          <p className="note">Spend sums runs whose every session was priced. A run with an unpriced session is counted under Unpriced, never as $0.</p>
-          <p className="note">Merge columns count finished runs by the state GitHub reports for their pull request. The rate is merged over merged, open and closed unmerged; a run with no pull request link is under No PR and not in it, and a pull request whose state could not be read is left out, never counted as not merged.</p>
+          <details><summary>How these columns are counted</summary>
+            <p className="note">Spend sums runs whose every session was priced. A run with an unpriced session is counted under Unpriced, never as $0.</p>
+            <p className="note">Merge columns count finished runs by the state GitHub reports for their pull request. The rate is merged over merged, open and closed unmerged; a run with no pull request link is under No PR and not in it, and a pull request whose state could not be read is left out, never counted as not merged.</p>
+          </details>
         </div>
       </div>
     </section>
   );
+}
+
+export function Spend({ runs, tick, prs }: { runs: RunRow[]; tick: number; prs: PrView | null }) {
+  const [d, setD] = useState<SpendData>({ stats: null, statsErr: null, cpv: null, cpvErr: null, work: null, workErr: null, workMissing: false });
+  useEffect(() => {
+    let alive = true;
+    const put = (p: Partial<SpendData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
+    getStats(null).then((s) => put({ stats: s, statsErr: null })).catch((e: Error) => put({ statsErr: e.message }));
+    getOutcomes().then((o) => put({ cpv: o.cost_per_verified_usd ?? null, cpvErr: null })).catch((e: Error) => put({ cpvErr: e.message }));
+    getWork({ bucket: "all" }).then((w) => put({ work: w, workErr: null, workMissing: false })).catch((e: unknown) => put({ work: null, workErr: (e as Error).message, workMissing: notServed(e) }));
+    return () => { alive = false; };
+  }, [tick]);
+  return <SpendView d={d} runs={runs} prs={prs} />;
 }

@@ -1,17 +1,78 @@
-// Get started (#get-started): the steps from nothing to a change you can merge. The Pages lane replaces this first version.
-export function GetStarted({ onNew }: { onNew: () => void }) {
+// Get started (#get-started): four steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET
+// /v1/doctor for this machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished run), the label glossary,
+// and the pointer to Search or do anything.
+import { useEffect, useState } from "react";
+import { getRunners, getStats } from "../api";
+import { href } from "../lib/router";
+import { GLOSSARY, hubGet, labelClass, labelText, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
+
+export interface StartData { facts: StepFacts; doctorErr: string | null; failing: DoctorCheck[] }
+
+const done = (on: boolean | null): string | undefined => (on ? "did" : undefined);
+
+/** The page, pure in its props. */
+export function GetStartedView({ d, onNew, onSearch }: { d: StartData; onNew: () => void; onSearch?: () => void }) {
+  const st = stepStates(d.facts), doc = d.facts.doctor;
   return (
     <section className="page">
       <div className="dwrap narrow">
-        <p className="lede">From nothing to a change you can merge.</p>
+        <p className="lede">Four steps from nothing to a change you can merge. A step is ticked when this control service knows it is done.</p>
         <div className="card">
           <ol className="steps">
-            <li><div><b>Check this machine</b><div className="plain">Loki looks for a model login, git and the GitHub CLI, and fixes what it can.</div><pre className="cmd">loki doctor --fix</pre></div></li>
-            <li><div><b>Hand in one small piece of work</b><div className="plain">Pick an issue with clear acceptance lines. Check it first to see what Loki will hold itself to before it spends.</div><div className="btns"><button className="btn pri" onClick={onNew}>New work</button></div></div></li>
-            <li><div><b>Read the result and decide</b><div className="plain">Every run ends with a label, the things you need to check, and a signed receipt.</div></div></li>
+            <li className={done(st.machine)}><div><b>Check this machine</b>
+              <div className="plain">Loki looks for a model login, git and the GitHub CLI, and fixes what it can.</div>
+              <pre className="cmd">loki doctor --fix</pre>
+              {d.doctorErr ? <p className="note">The check could not run here: {d.doctorErr}</p>
+                : !doc ? <p className="note">Checking the machine that serves this page...</p>
+                : <p className="note">{doc.pass} check{doc.pass === 1 ? "" : "s"} pass{doc.pass === 1 ? "es" : ""}, {doc.warn} warn, {doc.fail} fail on the machine that serves this page.</p>}
+              {d.failing.length ? <details><summary>What needs fixing</summary><div className="raw">{d.failing.map((c) => `${c.name}: ${c.detail}`).join("\n")}</div></details> : null}
+            </div></li>
+            <li className={done(st.connected)}><div><b>Point it at the Hub</b>
+              <div className="plain">So the people you work with can see what ran and what it cost. Each machine that runs Loki needs two settings.</div>
+              <div className="btns"><a className="btn" href={href.hub("runners")}>How to add a runner</a></div>
+            </div></li>
+            <li className={done(st.handedIn)}><div><b>Hand in one small piece of work</b>
+              <div className="plain">Pick an issue with clear acceptance lines. Check it first to see what Loki will hold itself to before it spends.</div>
+              <div className="btns"><button className="btn pri" onClick={onNew}>New work</button></div>
+            </div></li>
+            <li className={done(st.decided)}><div><b>Read the result and decide</b>
+              <div className="plain">Every run ends with a label, the things you need to check, and a signed receipt.</div>
+              <div className="btns"><a className="btn" href={href.view("needs")}>Needs you</a></div>
+            </div></li>
           </ol>
+        </div>
+        <div className="card">
+          <h3>What the labels mean</h3>
+          <div className="tw"><table><tbody>
+            {GLOSSARY.map(([k, v]) => <tr key={k}><td style={{ width: 190 }}><span className={labelClass(k)}>{labelText(k)}</span></td><td>{v}</td></tr>)}
+          </tbody></table></div>
+        </div>
+        <div className="card">
+          <h3>Everything the command line does, from here</h3>
+          <p className="plain">Press Ctrl K or Cmd K, or use Search or do anything at the top. Type what you want in your own words. Each action shows the command it runs, so nothing in the Hub is a mystery, and anything can be scripted.</p>
+          {onSearch ? <div className="btns"><button className="btn" onClick={onSearch}>Open it</button></div> : null}
         </div>
       </div>
     </section>
   );
+}
+
+export function GetStarted({ onNew, onSearch, tick = 0 }: { onNew: () => void; onSearch?: () => void; tick?: number }) {
+  const [d, setD] = useState<StartData>({ facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] });
+  useEffect(() => {
+    let alive = true;
+    hubGet<{ checks: DoctorCheck[] }>("/v1/doctor").then((r) => {
+      if (!alive) return;
+      const n = (s: DoctorCheck["status"]): number => r.checks.filter((c) => c.status === s).length;
+      setD((o) => ({ ...o, facts: { ...o.facts, doctor: { pass: n("pass"), warn: n("warn"), fail: n("fail") } }, doctorErr: null, failing: r.checks.filter((c) => c.status === "fail") }));
+    }).catch((e: Error) => { if (alive) setD((o) => ({ ...o, doctorErr: e.message })); });
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    getStats(null).then((s) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, runs: s.runs_total, finished: s.runs_finished } })); }).catch(() => { /* no tick without an answer */ });
+    getRunners().then((r) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, reporters: r.runners.length } })); }).catch(() => { /* falls back to the run count */ });
+    return () => { alive = false; };
+  }, [tick]);
+  return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} />;
 }

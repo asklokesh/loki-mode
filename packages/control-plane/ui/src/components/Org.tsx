@@ -33,11 +33,11 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, audit
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="dh"><h2>Organisation</h2><div className="meta">{whoText(who)} Read only.</div></div>
+        <p className="lede">{whoText(who)} Read only.</p>
         <nav className="tabs" aria-label="Organisation">
           {ORG_TABS.map(([k, label], i) => <a key={k} href={href.org(k)} aria-current={tab === k ? "page" : undefined} title={`Press ${i + 1}`}>{label}</a>)}
         </nav>
-        <div className="blk first" style={{ marginTop: 18 }}>
+        <div className="card">
           {data.err ? <div className="ask" role="status"><h3>Not available to this sign-in</h3><p>{accessText(what, need, data.err)}</p></div> : null}
           {!data.err && loading ? <div className="empty">Loading</div> : null}
 

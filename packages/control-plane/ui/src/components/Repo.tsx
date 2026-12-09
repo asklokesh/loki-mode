@@ -1,17 +1,98 @@
-// One repository's page (#repo/<name>). The Pages lane fills it with the repository's work, spend and knowledge; this first version
-// names the repository and opens its work in the All work list, the way the sidebar filter did before.
-export function Repo({ name, onShowWork }: { name: string; onShowWork: (repo: string) => void }) {
+// One repository's page (#repo/<name>): its pieces of work with attempts and spend (GET /v1/work?repo=), the totals they add up to, and what
+// Loki knows about it (GET /v1/repo/knowledge: the instructions files and notes as the route returns them). Read only. Hand in work opens New
+// work with this repository set when the shell passes onHandIn; without it the button is not drawn.
+import { useEffect, useState } from "react";
+import { getKnowledge, getWork, HttpError, notServed, type RepoKnowledge, type WorkItem } from "../api";
+import { href } from "../lib/router";
+import { ago } from "../lib/model";
+import { labelClass, labelText, piecesCaption, spentCaption, usd, workMoney, workTotals } from "../lib/pages";
+import { Icon } from "./Icon";
+
+const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
+
+export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null }
+
+/** The repository page, pure in its props, so a test can draw it from fixed data. */
+export function RepoView({ name, d, onShowWork, onHandIn }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void }) {
+  const t = d.work ? workTotals(d.work) : null;
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="eyebrow">Repository</div>
-        <h1 className="h-title">{name}</h1>
+        <p className="lede">Every piece of work Loki has recorded in this repository, with its attempts and what it cost.</p>
+        <div className="btns">
+          {onHandIn ? <button className="btn pri" onClick={() => onHandIn(name)}><Icon id="plus" />Hand in work</button> : null}
+          <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
+        </div>
+
+        {d.workMissing ? <div className="card"><p className="plain">This control service does not list pieces of work yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>
+          : d.workErr ? <div className="err" role="status">{d.workErr}</div>
+          : !t ? <div className="empty">Loading</div>
+          : (
+            <>
+              <div className="grid3">
+                <div className="card fact"><div className="k">Pieces of work</div><div className="v">{t.pieces}</div><div className="s">{piecesCaption(t)}</div></div>
+                <div className="card fact"><div className="k">Runs</div><div className="v">{t.runs}</div><div className="s">{t.pieces ? `${(t.runs / t.pieces).toFixed(1)} attempts per piece of work` : "none yet"}</div></div>
+                <div className="card fact"><div className="k">Spent</div><div className="v">{t.spend !== null ? usd(t.spend) : "not measured"}</div><div className="s">{spentCaption(t)}</div></div>
+              </div>
+              {d.work!.length === 0 ? <div className="card"><p className="plain">Loki has no recorded work in this repository yet.</p></div> : (
+                <div className="card flush"><div className="tw"><table>
+                  <thead><tr><th>Work</th><th>Now</th><th className="num">Attempts</th><th className="num">Spent</th><th>Last attempt</th></tr></thead>
+                  <tbody>{d.work!.map((w) => (
+                    <tr key={w.id}>
+                      <td><a className="lnk" href={href.run(w.latest.source_id, w.latest.run_id)} style={{ fontWeight: 500 }}>{w.title}</a>{w.issue_ref ? <div className="sub">{w.issue_ref}</div> : null}</td>
+                      <td><span className={labelClass(w.label)}>{labelText(w.label)}</span></td>
+                      <td className="num">{w.attempts}</td>
+                      <td className="num">{workMoney(w)}</td>
+                      <td>{ago(w.latest.started_at)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table></div></div>
+              )}
+            </>
+          )}
+
         <div className="card">
-          <h3>Its work</h3>
-          <p className="plain">Every run Loki has recorded for this repository, newest first, with earlier attempts folded under each piece of work.</p>
-          <div className="btns"><button className="btn pri" onClick={() => onShowWork(name)}>Show its work</button></div>
+          <h3>What Loki knows about this repository</h3>
+          {d.knowErr ? <p className="plain">{d.knowErr}</p> : !d.know ? <div className="empty">Loading</div> : (
+            <>
+              {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="plain">No instructions file and no notes were found in its checkout on this machine.</p> : null}
+              <ul className="checks">
+                {d.know.instructions.map((i) => (
+                  <li key={`i${i.path}`}><Icon id="check" /><span>Its instructions file <span className="mono">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""}).
+                    <details><summary>Read it</summary><div className="raw" style={{ maxHeight: 360, overflow: "auto" }}>{i.text}</div></details></span></li>
+                ))}
+                {d.know.notes.map((n) => (
+                  <li key={`n${n.path}`}><Icon id="check" /><span>A note Loki keeps: <span className="mono">{n.path}</span> ({KB(n.bytes)}).
+                    <details><summary>Preview</summary><div className="raw">{n.preview}</div></details></span></li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
       </div>
     </section>
   );
+}
+
+/** Loads the repository's work (again when the runs change: tick) and its knowledge (once per repository). */
+export function Repo({ name, onShowWork, onHandIn, tick = 0 }: { name: string; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; tick?: number }) {
+  const [d, setD] = useState<RepoData>({ work: null, workErr: null, workMissing: false, know: null, knowErr: null });
+  useEffect(() => { setD({ work: null, workErr: null, workMissing: false, know: null, knowErr: null }); }, [name]);
+  useEffect(() => {
+    if (!name) return;
+    let alive = true;
+    const put = (p: Partial<RepoData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
+    getWork({ bucket: "all", repo: name }).then((w) => put({ work: w.work, workErr: null, workMissing: false }))
+      .catch((e: unknown) => put({ work: null, workErr: (e as Error).message, workMissing: notServed(e) }));
+    return () => { alive = false; };
+  }, [name, tick]);
+  useEffect(() => {
+    if (!name) return;
+    let alive = true;
+    const put = (p: Partial<RepoData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
+    getKnowledge(name).then((k) => put({ know: k, knowErr: null }))
+      .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? "Loki has no checkout of this repository on the machine that serves this page, so it cannot read its instructions here." : (e as Error).message }));
+    return () => { alive = false; };
+  }, [name]);
+  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} />;
 }

@@ -9,8 +9,8 @@ import { causeCost, causeHowOften, checkCause } from "../lib/model";
 export function CauseCard({ g, rank }: { g: CauseGroup; rank: number }) {
   const subjects = g.subjects.length ? `${g.subjects.map((s) => `${s.subject} (${causeHowOften(s)})`).join("; ")}` : "";
   return (
-    <div className="card" style={{ marginBottom: 12 }}>
-      <p className="qsum"><b>{rank}.</b> {g.plain}</p>
+    <div className="card">
+      <h3 className="qsum"><b>{rank}.</b> {g.plain}</h3>
       <small>{causeHowOften(g)}. Cost: {causeCost(g)}.</small>
       <p className="note">Where it is fixed: {g.fix_plain}.</p>
       <p className="note">Next: {g.next_step}</p>
@@ -36,12 +36,12 @@ export function CausesView({ report, repo, error }: { report: CausesReport | nul
   return (
     <section className="page">
       <div className="dwrap">
-        <div className="dh"><h2>Why runs fail</h2><div className="meta">Why runs{repo ? ` in ${repo}` : ""} ended below VERIFIED, from the records Loki keeps. It reads and advises; it changes no run.</div></div>
+        <p className="lede">Why runs{repo ? ` in ${repo}` : ""} ended below VERIFIED, from the records Loki keeps. It reads and advises; it changes no run.</p>
         {error ? <div className="err">{error}</div> : null}
         {!report && !error ? <div className="empty">Loading</div> : null}
         {w ? <p className="note">{w.runs_read} runs read: {w.blamed} below VERIFIED, {w.ok} VERIFIED or already done.</p> : null}
         {report && report.groups.length === 0 ? <div className="empty">No run here ended below VERIFIED for a reason Loki could blame.</div> : null}
-        <div className="blk">{report?.groups.map((g, i) => <CauseCard key={g.key} g={g} rank={i + 1} />)}</div>
+        <div>{report?.groups.map((g, i) => <CauseCard key={g.key} g={g} rank={i + 1} />)}</div>
         <p className="note">To see one run step by step, run loki improve why &lt;run&gt; in its repository.</p>
       </div>
     </section>
