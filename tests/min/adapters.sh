@@ -77,6 +77,7 @@
 #   S8. commands/outbox.ts list: print e.payload.text in each row; the S8 leg must fail (a payload body shown).
 #   A1. writeback.ts ticketDeliverer: drop `&& e.attempts === 0` from the read-back retry; the A1 leg must fail (8 PATCH).
 #   A2. writeback.ts ticketDeliverer: print the "posted the note anyway" line before noteAndState; the A2 leg must fail.
+#   A3. servicenow.ts noteAndState: use `const seen = "absent"` (no probe); the A3 leg must fail (2 notes saved).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -545,6 +546,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), attempts: 1 }), { mode: 0o600 });
   mode = { probe403: 1, patch403: 1 }; stderr = ""; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); mode = {}; keep(stderr);
   say(!/posted the note anyway/.test(stderr) && ob.listSpool(dir)[0]?.state === "pending", `A2: no "posted anyway" line when the post was refused (${JSON.stringify(stderr)}, ${ob.listSpool(dir)[0]?.state})`); }
+// A3: when the combined PATCH landed and then answered 5xx, the note-alone resend is skipped because the marker shows the note is there
+{ const dir = T + "/spool-a3"; mode = { landed503Once: 1 }; const before = snNotes.length;
+  await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir, LOKI_SERVICENOW_BLOCKED_STATE: "2" }, { phase: "blocked", reason: "a3 unique" }); mode = {};
+  const saved = snNotes.slice(before).split("Reason: a3 unique").length - 1;
+  say(saved === 1 && ob.listSpool(dir)[0]?.state === "done", `A3: a landed-then-5xx combined PATCH is not followed by a second note (${saved} saved, ${ob.listSpool(dir)[0]?.state})`); }
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -565,7 +571,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 59 ] || bad "expected 59 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 60 ] || bad "expected 60 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

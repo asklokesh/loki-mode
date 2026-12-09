@@ -144,7 +144,7 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
             return { ok: true, value: { probe: "found" } };
           }
         }
-        const sent = await s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
+        const sent = await s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal, async () => { const p = await s.hasNote(ref, marker); return p.ok ? p.value : "unknown"; });
         if (probeFailed !== null) process.stderr.write(sent.ok
           ? `writeback: ServiceNow duplicate check for ${ref.key} ${probeFailed}; posted the note anyway (at least once beats never; it may appear twice)\n`
           : `writeback: ServiceNow duplicate check for ${ref.key} ${probeFailed}, and posting the note failed too (${sent.reason})\n`);
