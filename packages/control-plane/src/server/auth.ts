@@ -216,7 +216,9 @@ export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: 
   const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
   const source = b?.source ?? b?.source_id, run = b?.run_id;
   if (typeof source !== "string" || typeof run !== "string") return null; // ingest itself answers 400
-  const claim = sourceClaim(db, source);
+  // rule 3 (fail open to today): the owner never fails because the tenancy tables cannot be read (treated as no claim); a scoped caller does
+  let claim: string | null;
+  try { claim = sourceClaim(db, source); } catch (e) { if (actor.kind === "owner") return null; throw e; }
   if (actor.kind === "owner") return claim ? { status: 409, code: "source_claimed", error: `this source was claimed by organisation ${claim} (a scoped token shipped to it first); if that is wrong, run loki control tenancy source release ${source}` } : null;
   const no = (error: string): IngestRefusal => ({ status: 403, code: "org_mismatch", error });
   if (claim && claim !== actor.orgId) return no("this source belongs to another organisation");
@@ -235,6 +237,9 @@ export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: 
   return null;
 }
 
+/** True when the store holds any API token. A store whose tenancy tables cannot be read holds none (rule 3: a tokenless server then answers as
+ *  before tenancy). */
+const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
 const UNAUTHORIZED = (c: Context) => c.json({ error: "unauthorized" }, 401, { "www-authenticate": "Bearer" });
 /** The /v1 guard when tenancy is on (in place of tokenGuard). The owner token passes as before. An lkt_ token resolves to a scoped actor or is a
  *  401 with no reason. With no LOKI_CONTROL_TOKEN set, a request without an lkt_ token is the owner, as it was before; so is one with an lkt_ token
@@ -247,7 +252,7 @@ export function tenancyGuard(o: { db: Db; ownerToken?: string; now?: () => Date 
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "";
     let actor: Actor;
     if (o.ownerToken && tokenMatches(header, o.ownerToken)) actor = OWNER;
-    else if (bearer.startsWith(TOKEN_PREFIX) && (o.ownerToken || o.db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get())) {
+    else if (bearer.startsWith(TOKEN_PREFIX) && (o.ownerToken || anyToken(o.db))) {
       const a = resolveToken(o.db, bearer, o.now?.() ?? new Date());
       if (!a) return UNAUTHORIZED(c);
       actor = a;

@@ -437,6 +437,16 @@ await leg("fail open: with the switch on, a store whose tenancy tables cannot be
   ok(/the store was not updated/.test(String(u.db.$client.query("select detail from actions where kind = 'workspace.save' order by id desc").get()?.detail)), "the store failure is recorded");
   u.close();
 });
+await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests (token set and tokenless); a scoped token fails closed", async () => {
+  const drop = (u: { db: { $client: { exec: (q: string) => void } } }) => { for (const tb of ["source_orgs", "scoped_runs", "api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"]) u.db.$client.exec(`drop table if exists ${tb}`); };
+  const withTok = mk({ token: OWNER, tenancy: true }); const k = tenants(withTok.db); drop(withTok);
+  eq((await call(withTok, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcF", run_id: "rf1", events: [started("rf1", "acme/api")] } })).status, 200, "owner ingest with a token");
+  ok((await call(withTok, "GET", "/v1/runs", { tok: k.alice.token })).status >= 400, "a scoped token fails closed");
+  const noTok = mk({ tenancy: true }); drop(noTok);
+  eq((await call(noTok, "POST", "/v1/ingest", { body: { source: "srcF", run_id: "rf2", events: [started("rf2", "acme/api")] } })).status, 200, "owner ingest on a tokenless server");
+  eq((await call(noTok, "GET", "/v1/runs", { tok: "lkt_000000000000_" + "a".repeat(43) })).status, 200, "an lkt_ bearer on a tokenless server is the owner, as before tenancy");
+  withTok.close(); noTok.close();
+});
 await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
   const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));
   const whens = full.entries.map((e: { when: number }) => e.when);
