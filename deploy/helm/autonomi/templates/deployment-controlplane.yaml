@@ -90,7 +90,7 @@ spec:
             - name: LOKI_CONTROL_DB
               value: {{ .Values.config.controlDb | quote }}
             {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
-            {{- if .Values.controlplane.tenancy }}
+            {{- if include "autonomi.on" (list .Values "controlplane" "tenancy") }}
             # Organisations, roles and scoped API tokens (docs/authentication.md).
             - name: LOKI_TENANCY
               value: "1"
@@ -101,10 +101,11 @@ spec:
           resources:
             {{- toYaml .Values.controlplane.resources | nindent 12 }}
           securityContext:
-            {{- toYaml (.Values.controlplane.containerSecurityContext | default .Values.security.containerSecurityContext) | nindent 12 }}
+            {{- $csc := .Values.controlplane.containerSecurityContext }}
+            {{- toYaml (ternary $csc .Values.security.containerSecurityContext (and (kindIs "map" $csc) (gt (len $csc) 0))) | nindent 12 }}
           volumeMounts:
             {{- /* writableDirs first: a parent directory (e.g. /home/loki) is listed before the volumes mounted inside it. */}}
-            {{- range $i, $d := .Values.controlplane.writableDirs }}
+            {{- range $i, $d := (ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs)) }}
             - name: writable-{{ $i }}
               mountPath: {{ $d }}
             {{- end }}
@@ -133,7 +134,7 @@ spec:
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.auditLogs.existingClaim | default (printf "%s-audit-logs" (include "autonomi.fullname" .)) }}
         {{- end }}
-        {{- range $i, $d := .Values.controlplane.writableDirs }}
+        {{- range $i, $d := (ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs)) }}
         - name: writable-{{ $i }}
           emptyDir: {}
         {{- end }}

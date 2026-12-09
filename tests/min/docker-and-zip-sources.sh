@@ -267,6 +267,11 @@ if command -v helm >/dev/null 2>&1; then
     check "helm lint: default values" helm lint "$H"
     check "helm lint: enterprise profile" helm lint "$H" "${E[@]}"
     check "helm lint: air-gapped profile" helm lint "$H" "${A[@]}"
+    # Values that were valid before the profiles existed still lint and switch nothing on (keys of another type are ignored).
+    printf 'profile: prod\nairgap: true\nconfig:\n  airgap: "yes"\nworker:\n  enabled: "true"\ncontrolplane:\n  tenancy: "yes"\n' > "$T/old-values.yaml"
+    check "helm lint: a values file valid before the profiles (profile: prod, airgap: true, string switches)" helm lint "$H" -f "$T/old-values.yaml"
+    t="$(helm template rel "$H" -f "$T/old-values.yaml" --set-string config.airgap=true --set-string image.digest=latest 2>&1)"
+    case "$t" in *LOKI_AIRGAP*|*LOKI_TENANCY*|*@latest*|*"Error"*) bad "old-typed values switched a profile setting on or failed to render" ;; *) ok "old-typed values switch no profile setting on (string config.airgap, tenancy, malformed digest ignored)" ;; esac
     if helm template rel "$H" --set secrets.controlToken=E3PINNED > "$T/def.yaml" 2>"$T/def.err"; then
         d="$(cat "$T/def.yaml")"
         case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*seccompProfile*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, seccomp, ingress from, digest)" ;; esac

@@ -20,7 +20,7 @@ data:
   {{- if .Values.config.dashboardAllowedHosts }}
   LOKI_DASHBOARD_ALLOWED_HOSTS: {{ .Values.config.dashboardAllowedHosts | quote }}
   {{- end }}
-  {{- if .Values.config.airgap }}
+  {{- if include "autonomi.on" (list .Values "config" "airgap") }}
   # config.airgap: every switch that turns off nonessential outbound traffic
   # (loki telemetry and update check; the Claude Code CLI's auto-update,
   # telemetry and error reporting). Model inference is not one of them.

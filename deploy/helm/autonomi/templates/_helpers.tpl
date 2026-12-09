@@ -81,9 +81,30 @@ Create the name of the service account to use
 {{/*
 Return the container image reference
 */}}
+{{/*
+Reads of the values added for the install profiles. A values file that was
+valid before they existed could hold the same key with another type
+(`profile: prod`, `airgap: true`, `config.airgap: "yes"`, `worker.enabled:
+"true"`). Such a key was ignored then and is ignored now: only a real boolean
+turns a switch on or off, and only a string is read as a string.
+  autonomi.on  (list .Values "a" "b") -> "true" when .Values.a.b is boolean true, else ""
+  autonomi.str (list .Values "a" "b") -> .Values.a.b when it is a string, else ""
+*/}}
+{{- define "autonomi.on" -}}
+{{- $v := index . 0 -}}
+{{- range $k := rest . -}}{{- if kindIs "map" $v -}}{{- $v = get $v $k -}}{{- else -}}{{- $v = "" -}}{{- end -}}{{- end -}}
+{{- if and (kindIs "bool" $v) $v -}}true{{- end -}}
+{{- end }}
+{{- define "autonomi.str" -}}
+{{- $v := index . 0 -}}
+{{- range $k := rest . -}}{{- if kindIs "map" $v -}}{{- $v = get $v $k -}}{{- else -}}{{- $v = "" -}}{{- end -}}{{- end -}}
+{{- if kindIs "string" $v -}}{{- $v -}}{{- end -}}
+{{- end }}
+
 {{- define "autonomi.image" -}}
-{{- if .Values.image.digest -}}
-{{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- $digest := include "autonomi.str" (list .Values "image" "digest") -}}
+{{- if regexMatch "^sha256:[a-f0-9]{64}$" $digest -}}
+{{- printf "%s@%s" .Values.image.repository $digest }}
 {{- else -}}
 {{- $tag := default .Chart.AppVersion .Values.image.tag -}}
 {{- printf "%s:%s" .Values.image.repository $tag }}
@@ -95,7 +116,7 @@ Image of the `helm test` probe pod. tests.image defaults to the reference that
 was hard-coded here before, so a default render is unchanged.
 */}}
 {{- define "autonomi.testImage" -}}
-{{- .Values.tests.image | default "curlimages/curl:8.11.1" }}
+{{- include "autonomi.str" (list .Values "tests" "image") | default "curlimages/curl:8.11.1" }}
 {{- end }}
 
 {{/*
@@ -106,7 +127,8 @@ ScaledJob, HPA, worker Service, worker PDB, worker NetworkPolicy or
 it is set to false.
 */}}
 {{- define "autonomi.workerMode" -}}
-{{- if eq (toString .Values.worker.enabled) "false" }}none{{ else }}{{ .Values.worker.mode }}{{ end }}
+{{- $on := get .Values.worker "enabled" -}}
+{{- if and (kindIs "bool" $on) (not $on) }}none{{ else }}{{ .Values.worker.mode }}{{ end }}
 {{- end }}
 
 {{/*
@@ -129,7 +151,9 @@ airgap (on top of enterprise):
     when the init clone is enabled.
 */}}
 {{- define "autonomi.profile.preflight" -}}
-{{- if or .Values.profile.enterprise .Values.profile.airgap }}
+{{- $ent := include "autonomi.on" (list .Values "profile" "enterprise") }}
+{{- $air := include "autonomi.on" (list .Values "profile" "airgap") }}
+{{- if or $ent $air }}
 {{- if not (and .Values.secrets.existingSecret .Values.secrets.controlTokenFromExistingSecret) }}
 {{- fail "profile: the Control Plane token must come from an existing Secret. Create it (kubectl create secret generic <name> --from-literal=LOKI_CONTROL_TOKEN=...) and set secrets.existingSecret=<name> and secrets.controlTokenFromExistingSecret=true." }}
 {{- end }}
@@ -148,15 +172,15 @@ airgap (on top of enterprise):
 {{- fail "profile: ingress.enabled must be false. The profile renders no Ingress; expose the Service through your own gateway and add it to security.networkPolicy.ingressFrom." }}
 {{- end }}
 {{- end }}
-{{- if .Values.profile.airgap }}
-{{- $reg := trimSuffix "/" (.Values.airgap.registry | default "") }}
+{{- if $air }}
+{{- $reg := trimSuffix "/" (include "autonomi.str" (list .Values "airgap" "registry")) }}
 {{- if not $reg }}
 {{- fail "profile.airgap: airgap.registry must name your private registry (for example registry.example.internal/loki)." }}
 {{- end }}
 {{- if not (hasPrefix (printf "%s/" $reg) .Values.image.repository) }}
 {{- fail (printf "profile.airgap: image.repository %q is not under airgap.registry %q." .Values.image.repository $reg) }}
 {{- end }}
-{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (.Values.image.digest | default "")) }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (include "autonomi.str" (list .Values "image" "digest"))) }}
 {{- fail "profile.airgap: image.digest must be the sha256:<64 hex> digest of the image in your registry (a tag can be moved; a digest cannot)." }}
 {{- end }}
 {{- $images := list (include "autonomi.testImage" .) }}

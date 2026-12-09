@@ -20,10 +20,11 @@ spec:
     - ports:
         - port: {{ include "autonomi.controlPort" . }}
           protocol: TCP
-      {{- with .Values.security.networkPolicy.ingressFrom }}
+      {{- $from := .Values.security.networkPolicy.ingressFrom }}
+      {{- if and (kindIs "slice" $from) $from }}
       # security.networkPolicy.ingressFrom: only these sources may connect.
       from:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml $from | nindent 8 }}
       {{- end }}
   # EGRESS DEFAULTS TO ALLOW-ALL, and that is a deliberate default rather than an
   # oversight: the engine must reach a hosted provider API (see
@@ -77,8 +78,9 @@ spec:
             matchLabels:
               {{- include "autonomi.controlplane.selectorLabels" . | nindent 14 }}
   egress:
-    {{- with .Values.security.networkPolicy.workerEgress }}
-    {{- toYaml . | nindent 4 }}
+    {{- $we := .Values.security.networkPolicy.workerEgress }}
+    {{- if and (kindIs "slice" $we) $we }}
+    {{- toYaml $we | nindent 4 }}
     {{- else }}
     - {}
     {{- end }}
