@@ -9,7 +9,7 @@ export const DEFAULT_MAX_COST_USD = loadDefaultMaxCostUsd(); // LM-002: default 
 export const SUBSCRIPTION_NOTE = "subscription: no dollar cap; usage counts against your plan limits";
 /** The start line of an API-key run with no cost limit set. */
 export const NO_COST_LIMIT_NOTE = "no cost limit is set: the run stops when it is done or makes no progress (--max-cost <usd> sets one)";
-export type CapSource = "--max-cost" | "env" | "loki.yaml" | "default" | "subscription";
+export type CapSource = "--max-cost" | "env" | "loki.yaml" | "default" | "subscription" | "budget";
 /** True when a provider API key variable is set (presence only; the value is never read). */
 export function hasApiKey(env: NodeJS.ProcessEnv): boolean { return ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "LOKI_MODEL_API_KEY"].some((k) => (env[k] ?? "") !== ""); }
 export function parseCapUsd(raw: unknown): number | null {
@@ -116,4 +116,72 @@ export function budgetNext(spentUsd: number, capUsd: number): string { return `r
 /** Start-time warning when a dollar cap is set but the provider reports no cost, so the cap cannot stop anything. null otherwise. */
 export function unenforceableNote(provider: string, capUsd: number): string | null {
   return capUsd > 0 && capability(provider)?.cost === "none" ? `warning: ${provider} reports no cost, so the $${capUsd.toFixed(2)} cap cannot be enforced` : null;
+}
+
+// B3 BUDGETS AS POLICY. budgetStart is called once, at the one place engine10 starts a run and resolves the per-run cap (engine10/supervisor.ts
+// main, on the resolveCap line), before any build session exists. With no policies file that mentions budgets it returns null having read only
+// those files (no node process, no request, no output). Otherwise: src/policies/check.js --budget-plan lists the budgets that may apply, the
+// period usage of each is read from the Control Plane (GET /v1/cost/usage, owner token LOKI_CONTROL_TOKEN), and check.js decides the spend
+// action with that usage and records the decision (LOKI_POLICY_RECORD=1, .loki/policy/events.jsonl). A deny stops the start with the reason
+// (exit 3). An allow lowers the per-run cap to the smallest dollar headroom left (cents, floored, at least 0.01); running work is never killed.
+// LOKI_BUDGET_OFFLINE=1, read here from the environment of the process that starts the run: no usage is read, one stderr line, the decision is
+// recorded allowed with every budget unchecked, and run.started carries budget "unmetered" (runIntent), which metering counts.
+const POLICY_NAMES = ["policies.json", "policies.yaml"];
+/** True when a policies file the engine reads (the repository's, or the data dir's) mentions budgets. A file that cannot be read says no: the
+ *  existing gates still judge it exactly as before. */
+export function policiesMentionBudgets(repoDir: string, env: NodeJS.ProcessEnv): boolean {
+  const dataDir = env.LOKI_DATA_DIR || join(env.HOME ?? "", ".loki");
+  for (const d of [join(repoDir, ".loki"), dataDir]) for (const f of POLICY_NAMES) { const p = join(d, f); try { if (existsSync(p) && /budgets/.test(readFileSync(p, "utf8"))) return true; } catch { /* unreadable: not a budget */ } }
+  return false;
+}
+type BudgetStatus = { name: string; state: string; headroom_usd_micros?: number };
+type Usage = Record<string, unknown>;
+export type BudgetVerdict = null | { deny: string } | { remainingUsd: number | null; offline: boolean; unchecked: string[] };
+/** The decision for one run start (see budgetStart). checkJs and fetchImpl are seams for tests. */
+export async function budgetGate(repoDir: string, runId: string, env: NodeJS.ProcessEnv, o: { checkJs?: string; fetchImpl?: typeof fetch; timeoutMs?: number } = {}): Promise<BudgetVerdict> {
+  if (!policiesMentionBudgets(repoDir, env)) return null;
+  const { spawnSync } = await import("node:child_process"), { REPO_ROOT } = await import("../util/paths.ts");
+  const checkJs = o.checkJs ?? join(REPO_ROOT, "src/policies/check.js"), timeout = o.timeoutMs ?? 30000;
+  const scoped: NodeJS.ProcessEnv = { PATH: env.PATH, HOME: env.HOME, LOKI_PROJECT_DIR: repoDir, ...(env.LOKI_DATA_DIR ? { LOKI_DATA_DIR: env.LOKI_DATA_DIR } : {}) };
+  const node = (args: string[], extra: NodeJS.ProcessEnv = {}) => spawnSync("node", [checkJs, ...args], { env: { ...scoped, ...extra }, encoding: "utf8", timeout });
+  const parse = (out: string | null): Record<string, unknown> | null => { try { const j = JSON.parse(out || ""); return j && typeof j === "object" ? j as Record<string, unknown> : null; } catch { return null; } };
+  const p = node(["--budget-plan", "{}"]), plan = parse(p.stdout);
+  if (p.error || !plan) return { deny: `budgets could not be read: ${p.error ? `node or ${checkJs} unavailable` : "no budget plan from check.js"} (fail-closed)` };
+  if (typeof plan.error === "string") return { deny: `budgets could not be read: ${plan.error}` };
+  const budgets = Array.isArray(plan.budgets) ? plan.budgets as Array<{ name: string; scope: Record<string, string>; since: string; until: string; unresolved?: string[] }> : [];
+  if (plan.declares !== true || budgets.length === 0) return null;
+  const offline = env.LOKI_BUDGET_OFFLINE === "1", runRepo = typeof plan.run_repo === "string" ? plan.run_repo : null, usage: Record<string, Usage> = {};
+  if (!offline) {
+    let url: string | null = env.LOKI_CONTROL_URL || null;
+    if (!url) { try { url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
+    const f = o.fetchImpl ?? fetch;
+    for (const b of budgets) {
+      if (b.unresolved) continue;
+      if (!url) { usage[b.name] = { error: "no Control Plane is reachable (LOKI_CONTROL_URL is unset and no local one is running)" }; continue; }
+      const q = new URLSearchParams({ ...b.scope, since: b.since, until: b.until, ...(runRepo ? { run_repo: runRepo } : {}) });
+      try {
+        const r = await f(`${url.replace(/\/+$/, "")}/v1/cost/usage?${q}`, { headers: env.LOKI_CONTROL_TOKEN ? { authorization: `Bearer ${env.LOKI_CONTROL_TOKEN}` } : {}, signal: AbortSignal.timeout(5000) });
+        const j = (await r.json().catch(() => null)) as Usage | null;
+        usage[b.name] = r.ok && j ? { usd_micros: j.measured_usd_micros, tokens: j.tokens, runs: j.runs, unpriced_runs: j.unpriced_runs, ...(j.applies === false ? { applies: false } : {}) }
+          : { error: j && typeof j.error === "string" ? j.error : `the Control Plane answered ${r.status}`, ...(j?.not_determinable === true ? { not_determinable: true } : {}) };
+      } catch (e) { usage[b.name] = { error: `the Control Plane did not answer (${e instanceof Error ? e.message.split("\n")[0] : String(e)})` }; }
+    }
+  }
+  const d = node(["pre_deployment", JSON.stringify({ action: "spend", subject: runId, usage, ...(offline ? { offline: true } : {}) })], { LOKI_POLICY_RECORD: "1" }), res = parse(d.stdout);
+  if (d.error || !res) return { deny: `the spend decision could not be made (${d.error ? "node unavailable or timed out" : "no answer from check.js"}) (fail-closed)` };
+  if (d.status !== 0) return { deny: String(res.reason || "spend denied by policy") };
+  const st = Array.isArray(res.budgets) ? res.budgets as BudgetStatus[] : [];
+  const heads = st.filter((x) => x.state === "ok" && typeof x.headroom_usd_micros === "number").map((x) => x.headroom_usd_micros! / 1e6);
+  return { remainingUsd: heads.length ? Math.min(...heads) : null, offline, unchecked: st.filter((x) => x.state === "unchecked").map((x) => x.name) };
+}
+/** Runs the budget check at the start of one run. Returns an exit code to stop with (3, the reason on stderr) or null to go on, having lowered
+ *  cap to min(cap, dollar headroom) when a dollar budget applies. Nothing declared: null, and cap and the environment are untouched. */
+export async function budgetStart(repoDir: string, runId: string, cap: { usd: number; source: CapSource }, env: NodeJS.ProcessEnv = process.env, o: Parameters<typeof budgetGate>[3] = {}): Promise<number | null> {
+  if (env.LOKI_E10_BUDGET_UNMETERED !== undefined) delete env.LOKI_E10_BUDGET_UNMETERED; // set only by this check, never inherited from a parent run
+  const g = await budgetGate(repoDir, runId, env, o);
+  if (g === null) return null;
+  if ("deny" in g) { process.stderr.write(`loki: run not started: ${g.deny}\n`); return 3; }
+  if (g.offline) { env.LOKI_E10_BUDGET_UNMETERED = "1"; process.stderr.write(`budget: LOKI_BUDGET_OFFLINE=1: started without reading usage (${g.unchecked.join(", ") || "no budget"} not checked); the per-run cap is the only limit\n`); return null; }
+  if (g.remainingUsd !== null) { const left = Math.max(Math.floor(g.remainingUsd * 100) / 100, 0.01); if (!(cap.usd > 0) || left < cap.usd) { cap.usd = left; cap.source = "budget"; } }
+  return null;
 }
