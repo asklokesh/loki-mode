@@ -131,7 +131,15 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
           const seen = await s.hasNote(ref, marker);
           if (!seen.ok && seen.retryable) return seen; // cannot tell yet: retry later rather than risk a second note
           if (!seen.ok) process.stderr.write(`writeback: ServiceNow duplicate check for ${ref.key} ${seen.reason.replace(/^ServiceNow note probe /, "")}; posted the note anyway (at least once beats never; it may appear twice)\n`);
-          else if (seen.value) return { ok: true, value: { probe: "found" } };
+          else if (seen.value) { // the note landed earlier; the state it carried must still be checked, or a refused state would vanish
+            const want = e.payload["status"] || null;
+            if (want) {
+              const rec = await s.read!(ref); // the raw state (the probe reads display values)
+              if (!rec.ok) return rec;
+              if (rec.value.state !== want) return { ok: false, reason: `ServiceNow state ${want} not applied (the note was saved earlier; the record reports state ${rec.value.state ?? "none"})`, retryable: false };
+            }
+            return { ok: true, value: { probe: "found" } };
+          }
         }
         return s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
       }
