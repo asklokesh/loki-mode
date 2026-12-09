@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
 import { maskOutbound } from "../util/redact.ts";
+import { CHANGE_EVENT_REQUIRED } from "../engine10/types.ts";
 
 export const DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json";
 export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
@@ -191,6 +192,15 @@ const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "s
 const prefixDigest = (lines: readonly string[], n: number): string => sha256Hex(n > 0 ? lines.slice(0, n).join("\n") + "\n" : "");
 /** Index of the first log.sealed that is not a checkpoint (the line before it is not receipt.sealed), or -1. */
 const firstEndSeal = (ev: readonly (Rec | null)[]): number => ev.findIndex((e, k) => e?.["type"] === "log.sealed" && ev[k - 1]?.["type"] !== "receipt.sealed");
+/** The change event types (engine10/types.ts, the one definition): any of them after a bundle's signed prefix is listed, never counted. */
+const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
+/** The first end seal's index when the receipt carries log_seal, the seal sits at or after the receipt-bound prefix and hashes the lines before it
+ *  (the receipt verifier checks its signature with every log.sealed in the chain), else null. */
+function endSealAt(r: Rec, lines: readonly string[], ev: readonly (Rec | null)[], nR: number): number | null {
+  if (r["log_seal"] !== true) return null;
+  const end = firstEndSeal(ev), ls = end > 0 ? ev[end] : null;
+  return ls && end >= nR && isRec(ls["data"]) && ls["data"]["events_sha256"] === prefixDigest(lines, end) ? end : null;
+}
 /** The number of leading lines of the log that hash to `bound` (the receipt's events_sha256), the same walk checkEventLog makes; null when none does. */
 function boundPrefix(lines: readonly string[], bound: string): number | null {
   const h = createHash("sha256");
@@ -199,8 +209,10 @@ function boundPrefix(lines: readonly string[], bound: string): number | null {
 }
 export type AttestBuild = { ok: true; statement: Rec; kid: string } | { ok: false; error: string };
 /** The attestation Statement for the sealed run in runDir. mode "seal" binds the prefix the signed receipt hashes (events_sha256): the hook runs before
- *  the supervisor writes log.sealed. mode "export" binds the longer prefix the signed log.sealed line covers when the receipt has one (log_seal true),
- *  so decisions recorded after the seal and before run.completed count too. Pure read of the run dir; never writes. */
+ *  the supervisor writes log.sealed, and a log that already holds its end seal is refused. mode "export" binds the longer prefix the first signed end
+ *  seal covers when the receipt has one (log_seal true) and the log seen reaches past it, so decisions recorded after the seal and before
+ *  run.completed count too. The binding is a function of the files and linesSeen only: verify rebuilds it the same way and never reads it from the
+ *  bundle (re-review M1). Pure read of the run dir; never writes. */
 export interface BuildOpts { mapping?: LoadedMapping; linesSeen?: number }
 export function buildAttestation(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts = {}): AttestBuild {
   try { return buildAttestationInner(runDir, mode, version, opts); } catch (e) { return { ok: false, error: e instanceof Error ? e.message.split("\n")[0]! : "error" }; }
@@ -237,23 +249,24 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
   let n = boundPrefix(lines, bound), digest = bound, boundBy = "receipt.events_sha256";
   if (n === null) return bad("events.jsonl holds no prefix that hashes to the receipt's events_sha256");
   const ev = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
-  if (mode === "export" && r["log_seal"] === true) {
-    // 7a: the first end seal (a log.sealed not right after receipt.sealed), as the Control Plane counts the signed log (integrity.ts sealedPrefix);
-    // the receipt verifier checks every log.sealed in the chain, this one included. Its prefix is every line before it.
-    const end = firstEndSeal(ev), ls = end > 0 ? ev[end] : null, d = end > 0 ? prefixDigest(lines, end) : "";
-    if (ls && end >= n && isRec(ls["data"]) && ls["data"]["events_sha256"] === d) { n = end; digest = d; boundBy = "log.sealed"; }
-  }
-  if (ev.slice(0, n).some((e) => e === null)) return bad("the signed prefix of events.jsonl holds a line that is not a JSON object");
-  // The log is append-only, so an unsigned event recorded at build time stays at its seq; lines appended after the build are not part of this bundle.
+  // The log is append-only, so an event recorded at build time stays at its seq; lines appended after the build are not part of this bundle.
   const seen = opts.linesSeen === undefined ? lines.length : opts.linesSeen;
-  if (!Number.isInteger(seen) || seen < n || seen > lines.length) return bad(`events.jsonl holds ${lines.length} lines, fewer than the ${seen} the bundle saw`);
+  if (!Number.isInteger(seen) || seen < 0 || seen > lines.length) return bad(`events.jsonl holds ${lines.length} lines, fewer than the ${seen} the bundle saw`);
+  // 7a: the first end seal (a log.sealed not right after receipt.sealed), as the Control Plane counts the signed log (integrity.ts sealedPrefix).
+  const end = endSealAt(r, lines, ev, n);
+  if (end !== null && seen > end) {
+    if (mode === "seal") return bad("events.jsonl already holds the run's end seal; a bundle over it is built after the fact (loki proof bundle --attest)");
+    n = end; digest = prefixDigest(lines, end); boundBy = "log.sealed";
+  }
+  if (seen < n) return bad(`events.jsonl holds ${lines.length} lines, fewer than the ${seen} the bundle saw`);
+  if (ev.slice(0, n).some((e) => e === null)) return bad("the signed prefix of events.jsonl holds a line that is not a JSON object");
   let changeId: string | null = null;
   const decisions: Rec[] = [], approvals: Rec[] = [], unsigned: Rec[] = [];
   for (let i = 0; i < seen; i++) {
     const e = ev[i], t = e?.["type"], d = isRec(e?.["data"]) ? (e!["data"] as Rec) : {};
     if (i < n && t === "run.started" && changeId === null) changeId = id(d["change_id"]);
+    if (i >= n) { if (typeof t === "string" && CHANGE_TYPES.includes(t)) unsigned.push({ seq: i, type: t }); continue; } // lesson 5: outside the signed prefix it is listed, never counted
     if (t !== "policy.decided" && t !== "approval.recorded") continue;
-    if (i >= n) { unsigned.push({ seq: i, type: t }); continue; } // lesson 5: outside the signed prefix it is listed, never counted
     const line = { seq: i, lineSha256: sha256Hex(lines[i]!), changeId: id(d["change_id"]), action: id(d["action"]), decision: id(d["decision"]) };
     if (t === "policy.decided") decisions.push({ ...line, policyRevision: id(d["policy_revision"]) });
     else approvals.push({ ...line, approver: id(d["approver"]), via: id(d["via"]) });
@@ -378,23 +391,16 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   try { r = JSON.parse(rref.bytes.toString("utf8")) as Rec; } catch { return T("receipt.json is not valid JSON"); }
   const rkid = jwtKid((r["verification"] as Rec | undefined)?.["jwt"]);
   if (rkid !== sc.kid) return T(`it is signed by key ${sc.kid}, the receipt by key ${String(rkid)}`);
-  const ann = isRec(pe["annotations"]) ? pe["annotations"] : {}, n = ann["lines"], boundBy = ann["boundBy"];
+  // M1 (re-review): the binding, the prefix and the listed events are never read from the bundle. Only linesSeen (how much of the log the bundle saw)
+  // is taken from it, bounded by the file; the rebuild derives the binding from it and the files, and what lies past it is counted from disk below.
+  const ann = isRec(pe["annotations"]) ? pe["annotations"] : {}, seenAt = ann["linesSeen"];
   const lines = eref.bytes.toString("utf8").split("\n").filter((l) => l.trim() !== "");
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > lines.length) return T("events.jsonl is shorter than the signed prefix it attests");
-  const dg = prefixDigest(lines, n);
-  if (dg !== want(pe)) return T(`events.jsonl does not hold the attested prefix: attested sha256 ${String(want(pe))}, on disk ${dg}`);
-  if (boundBy === "receipt.events_sha256") { if (r["events_sha256"] !== dg) return T("the event log it names is not the one the signed receipt binds (events_sha256)"); }
-  else if (boundBy === "log.sealed") {
-    let ls: unknown; try { ls = JSON.parse(lines[n] ?? ""); } catch { ls = null; }
-    const evs = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
-    if (r["log_seal"] !== true || !isRec(ls) || ls["type"] !== "log.sealed" || !isRec(ls["data"]) || ls["data"]["events_sha256"] !== dg || firstEndSeal(evs) !== n) return T("the event log it names is not the prefix the first signed end seal (log.sealed) covers");
-  } else return T(`unknown event log binding ${JSON.stringify(boundBy)}`);
-  const seenAt = ann["linesSeen"];
-  if (typeof seenAt !== "number" || !Number.isInteger(seenAt) || seenAt < n || seenAt > lines.length) return T("events.jsonl is shorter than the log the bundle saw");
+  if (typeof seenAt !== "number" || !Number.isInteger(seenAt) || seenAt < 0 || seenAt > lines.length) return T("events.jsonl is shorter than the log the bundle saw");
   const lm = loadControlMapping(); // without its own mapping this verifier still rebuilds and checks the evidence; the controls are then UNCHECKED below
-  const re = buildAttestation(dir, boundBy === "log.sealed" ? "export" : "seal", "", { linesSeen: seenAt, mapping: "error" in lm ? { mapping: { schema: "", statement: "", frameworks: [], rows: [] }, sha256: "" } : lm });
+  const re = buildAttestation(dir, "export", "0.0.0", { linesSeen: seenAt, mapping: "error" in lm ? { mapping: { schema: "", statement: "", frameworks: [], rows: [] }, sha256: "" } : lm });
   if (!re.ok) return T(`it cannot be rebuilt from the files beside it: ${re.error}`);
-  const q = re.statement["predicate"] as Rec;
+  const q = re.statement["predicate"] as Rec, qa = (q["eventLog"] as Rec)["annotations"] as Rec, n = qa["lines"] as number, boundBy = qa["boundBy"] as string;
+  if (ann["boundBy"] !== boundBy) return T(`its eventLog.annotations.boundBy ${JSON.stringify(ann["boundBy"])} is not the binding the files show (${JSON.stringify(boundBy)})`);
   if (JSON.stringify(st["subject"]) !== JSON.stringify(re.statement["subject"])) return T("its subject (commit, tree, diff) does not match the receipt");
   for (const k of REBUILT) if (JSON.stringify(p[k]) !== JSON.stringify(q[k])) return T(`its ${k} does not match what the files beside it show`);
   const g = p["generator"];
@@ -405,6 +411,15 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   for (const k of [...new Set([...Object.keys(pc), ...Object.keys(qc)])]) if (JSON.stringify(pc[k]) !== JSON.stringify(qc[k])) return T(`its controls.${k} does not match this verifier's control mapping`);
   const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
   const absent = [q["aiBom"] === null ? "no AI-BOM" : "", q["review"] === null ? "no review" : "", (q["evidence"] as string[]).includes("checks") ? "" : "no executed check", nd === 0 ? "0 policy decisions" : "", na === 0 ? "0 approvals" : ""].filter(Boolean);
-  const nu = (q["unsignedChangeEvents"] as unknown[]).length; // S5: what is missing is said every time, not left to a missing word
-  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} unsigned change event(s) listed, not counted${notRead(fws)}` };
+  // S5: what is missing is said every time, not left to a missing word. M1: what lies past the bundle's prefix is counted from the file on disk now,
+  // whatever the bundle says: the events it listed (equal to disk, checked above) and those appended after it was written; and when a signed end seal on
+  // disk reaches past a bundle made before it, the decisions and approvals that seal signs and the bundle does not count are named.
+  const evs = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
+  const isChange = (e: Rec | null): boolean => typeof e?.["type"] === "string" && CHANGE_TYPES.includes(e["type"] as string);
+  const nu = (q["unsignedChangeEvents"] as unknown[]).length, more = evs.slice(seenAt).filter(isChange).length;
+  const nR = boundPrefix(lines, String(r["events_sha256"])), end = nR === null ? null : endSealAt(r, lines, evs, nR);
+  const sealedPast = (t: string): number => (end !== null && end > n ? evs.slice(n, end).filter((e) => e?.["type"] === t).length : 0);
+  const md = sealedPast("policy.decided"), ma = sealedPast("approval.recorded");
+  const endNote = md + ma > 0 ? `; the end seal on disk signs ${md} more policy decision(s) and ${ma} more approval(s) this bundle, made before it, does not count` : "";
+  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} change event(s) after its signed prefix listed, not counted; ${more} more since the bundle was written, not counted${endNote}${notRead(fws)}` };
 }

@@ -73,6 +73,11 @@
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
+#   M1a verifyAttestation: drop the boundBy comparison (take the binding as the rebuild finds it without naming it); the C1-23 toreceipt and tolog legs
+#       read "its eventLog does not match", not the binding named.
+#   M1b verifyAttestation: count nothing past linesSeen (more = 0); the C1-23 reviewer's forgery reads "0 more since the bundle was written".
+#   M1c buildAttestation: bind the end seal in export mode whatever linesSeen is (the old rule); the C1-23 honest seal-time bundle reads TAMPERED.
+#   M1d verifyAttestation: drop the end-seal note; the C1-23 honest seal-time and downgrade legs lose "the end seal on disk signs".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -488,7 +493,13 @@ const ev = (type: string, data: Record<string, unknown>) => ({ v: 1, seq: 0, ts:
 if (process.env.C1_LEAKY === "1") pre.push(ev("policy.decided", { action: "ghp_" + "A1b2C3d4E5".repeat(4), decision: "allow" }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com" }));
 if (process.env.C1_DECISIONS === "1") pre.push(ev("policy.decided", { action: "deploy", decision: "require_approval", reason: `because ${can}`, policy_revision: "a".repeat(64), inputs: { token: can } }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com", via: `cli ${can}`, reason: can }));
 const tail = process.env.C1_LATE === "1" ? [ev("policy.decided", { action: "pr", decision: "allow", reason: can }), ...post] : post;
-const lines = [...pre, ...tail].map((e, i) => JSON.stringify({ ...e, seq: i, run: rid }));
+// C1_SEALED=1: log_seal true and a signed end seal after run.completed, as a real run writes. C1_MID=1: a decision and an approval between the
+// receipt-bound prefix and run.completed (the end seal signs them). C1_AFTER=1: a change.linked after the end seal. C1_HOLD=1: events.jsonl stops
+// before run.completed and the rest goes to <out>/rest.jsonl (the log as the seal hook sees it). C1_LOKIVER: the receipt's loki_version.
+const sealed = process.env.C1_SEALED === "1";
+const mid = sealed && process.env.C1_MID === "1" ? [ev("policy.decided", { action: "merge", decision: "deny" }), ev("approval.recorded", { action: "merge", decision: "approved", approver: "bob@example.com" })] : [];
+const body = sealed ? [...tail.slice(0, -1), ...mid, tail[tail.length - 1]] : tail;
+const lines = [...pre, ...body].map((e, i) => JSON.stringify({ ...e, seq: i, run: rid }));
 const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
 r.run_id = rid; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
 r.evidence = [`ran with ${can}`]; r.not_proven = [...(r.not_proven ?? []), can];
@@ -497,11 +508,22 @@ if (process.env.C1_LEAKY === "1") { r.checks = [{ name: "run /Users/bob/work/sec
 if (process.env.C1_VERDICT) r.verdict = process.env.C1_VERDICT;
 if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, unknown>) => ({ ...c, result: "not_run" }));
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
+if (sealed) r.log_seal = true;
+if (process.env.C1_LOKIVER) r.loki_version = process.env.C1_LOKIVER;
 r.receipt_sha256 = v.computeReceiptHash(r);
 const s = sg.signReceipt(rid, r.receipt_sha256); r.verification = { jwt: s.jwt, kid: s.kid };
 if (!s.jwt) { console.error(`C1 FIXTURE: receipt not signed: ${sg.signingKeyProblem() ?? "no key"} (key file ${process.env.LOKI_RECEIPT_SIGNING_KEY_FILE})`); process.exit(3); }
 writeFileSync(`${dir}/receipt.json`, JSON.stringify(r, null, 2) + "\n");
-writeFileSync(`${dir}/events.jsonl`, lines.join("\n") + "\n");
+if (sealed) {
+  const { createPrivateKey, sign } = await import("node:crypto");
+  const rs = lines.findIndex((l) => JSON.parse(l).type === "receipt.sealed"), e0 = JSON.parse(lines[rs]!); e0.data = { ...e0.data, receipt_sha256: r.receipt_sha256, kid: s.kid }; lines[rs] = JSON.stringify(e0);
+  const sha = createHash("sha256").update(lines.join("\n") + "\n").digest("hex"), sig = sign(null, Buffer.from(`${sha}:false`), createPrivateKey(readFileSync(process.env.LOKI_RECEIPT_SIGNING_KEY_FILE!))).toString("base64url");
+  lines.push(JSON.stringify({ ...ev("log.sealed", { kid: s.kid, events_sha256: sha, tampered: false, sig }), seq: lines.length, run: rid }));
+  if (process.env.C1_AFTER === "1") lines.push(JSON.stringify({ ...ev("change.linked", { rel: "pr", ref: "https://github.com/o/r/pull/7" }), seq: lines.length, run: rid }));
+}
+const hold = sealed && process.env.C1_HOLD === "1" ? lines.findIndex((l) => JSON.parse(l).type === "run.completed") : lines.length;
+writeFileSync(`${dir}/events.jsonl`, lines.slice(0, hold).join("\n") + "\n");
+if (hold < lines.length) writeFileSync(`${out}/rest.jsonl`, lines.slice(hold).join("\n") + "\n");
 TS
 cat > "$C1/hook.ts" <<'TS'
 // hook.ts <runDir>: fill the hook slots as the CLI does, then call hooks.sealed with the sealed receipt, as seal.ts does.
@@ -531,6 +553,24 @@ if (edit === "unsigned") st.predicate.unsignedChangeEvents = [];
 if (edit === "dropreview") st.predicate.review = null;
 if (edit === "soc2row") st.predicate.controls.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", evidence: ["signedReceipt"] });
 if (edit === "addrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PO.4.2", framework: "nist-ssdf", control: "PO.4.2", evidence: ["policyDecisions", "eventLog"] });
+if (edit === "hideunsigned") { st.predicate.unsignedChangeEvents = []; st.predicate.eventLog.annotations.linesSeen = st.predicate.eventLog.annotations.lines; }
+if (edit === "genver") st.predicate.generator.version = "soc2-compliant";
+if (edit === "genver2") st.predicate.generator.version = "9.9.9";
+// toreceipt: an end-seal bundle re-bound to the receipt prefix, its later decisions moved to the listed events; downgrade: the same with linesSeen
+// lowered to that prefix (a seal-time shape); tolog: a seal-time bundle re-bound to the end seal, linesSeen kept.
+if (edit === "toreceipt" || edit === "downgrade" || edit === "tolog") {
+  const { createHash } = await import("node:crypto"), dir = outp.slice(0, outp.lastIndexOf("/")), p = st.predicate, a = p.eventLog.annotations;
+  const r = JSON.parse(readFileSync(`${dir}/receipt.json`, "utf8")), L = readFileSync(`${dir}/events.jsonl`, "utf8").split("\n").filter((l) => l.trim());
+  const h = (k: number) => createHash("sha256").update(k ? L.slice(0, k).join("\n") + "\n" : "").digest("hex");
+  let n = 0; while (n < L.length && h(n) !== r.events_sha256) n++;
+  if (edit === "tolog") n = L.findIndex((l) => JSON.parse(l).type === "log.sealed");
+  const seen = edit === "downgrade" ? n : a.linesSeen, all = L.map((l, i) => ({ i, e: JSON.parse(l), l })), C = ["policy.decided", "approval.recorded", "deploy.recorded", "change.linked"];
+  const line = (x: { i: number; e: { data: Record<string, unknown> }; l: string }) => ({ seq: x.i, lineSha256: createHash("sha256").update(x.l).digest("hex"), changeId: null, action: x.e.data.action ?? null, decision: x.e.data.decision ?? null });
+  p.policyDecisions = all.filter((x) => x.i < n && x.e.type === "policy.decided").map((x) => ({ ...line(x), policyRevision: x.e.data.policy_revision ?? null }));
+  p.approvals = all.filter((x) => x.i < n && x.e.type === "approval.recorded").map((x) => ({ ...line(x), approver: x.e.data.approver ?? null, via: null }));
+  p.unsignedChangeEvents = all.filter((x) => x.i >= n && x.i < seen && C.includes(x.e.type)).map((x) => ({ seq: x.i, type: x.e.type }));
+  p.eventLog = { ...p.eventLog, name: `events.jsonl#lines=1-${n}`, digest: { sha256: h(n) }, annotations: { ...a, lines: n, linesSeen: seen, boundBy: edit === "tolog" ? "log.sealed" : "receipt.events_sha256" } };
+}
 const k = createPrivateKey(readFileSync(keyf));
 writeFileSync(outp, JSON.stringify(d.signStatement(st, k, sg.kidOf(createPublicKey(k)))) + "\n");
 TS
@@ -578,7 +618,7 @@ r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"
 r="$(c1v --pubkey "$C1/k.jwk" "$A")"
 case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0, and the verdict line says head drift was not checked (no checkout beside the file)" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q '^  evidence bundle: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); absent: nothing; 0 unsigned change event(s) listed, not counted; no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
+[ "$rc" = 0 ] && grep -q '^  evidence bundle: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); absent: nothing; 0 change event(s) after its signed prefix listed, not counted; 0 more since the bundle was written, not counted; no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
 
 # C1-3: an altered or missing referenced file, or an altered bundle, fails closed with the reason.
 c1copy() { rm -rf "${C1:?}/$1"; cp -R "$C1/on" "$C1/$1"; }
@@ -699,12 +739,12 @@ n="$(grep -rlE 'control-mapping\.json"? with|from "[./]*data/control-mapping' "$
 # C1-13 (review S5): the VERIFIED summary names what is absent, every time: an omitted AI-BOM, no review, no decision, no approval, unsigned events.
 summ() { (cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$1" 2>&1 | grep '^evidence bundle: VERIFIED'); }
 r="$(summ "$(RD plain)/attestation.dsse.json")"
-case "$r" in *"; absent: no review, 0 policy decisions, 0 approvals; 0 unsigned change event(s) listed, not counted"*) ok "C1-13 a run with no review, decision or approval: the summary says each is absent" ;; *) bad "C1-13 plain summary: $r" ;; esac
+case "$r" in *"; absent: no review, 0 policy decisions, 0 approvals; 0 change event(s) after its signed prefix listed, not counted; 0 more since the bundle was written, not counted"*) ok "C1-13 a run with no review, decision or approval: the summary says each is absent" ;; *) bad "C1-13 plain summary: $r" ;; esac
 c1copy s5; rm -f "$(RD s5)/ai-bom.cdx.json"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s5)/attestation.dsse.json" "$C1/k.pem" nobom)
 r="$(summ "$(RD s5)/attestation.dsse.json")"
 case "$r" in *"; absent: no AI-BOM;"*) ok "C1-13 the AI-BOM deleted and the bundle re-signed without it: verifies, and the summary says no AI-BOM" ;; *) bad "C1-13 no-AI-BOM summary: $r" ;; esac
 r="$(summ "$(RD late)/attestation.dsse.json")"
-case "$r" in *"; 1 unsigned change event(s) listed, not counted"*) ok "C1-13 an event after the signed prefix: the summary counts it as listed, not counted" ;; *) bad "C1-13 late summary: $r" ;; esac
+case "$r" in *"; 1 change event(s) after its signed prefix listed, not counted; 0 more since the bundle was written, not counted"*) ok "C1-13 an event after the signed prefix: the summary counts it as listed, not counted" ;; *) bad "C1-13 late summary: $r" ;; esac
 r="$(summ "$A")"; case "$r" in *"; absent: nothing;"*) ok "C1-13 nothing absent is said too" ;; *) bad "C1-13 full summary: $r" ;; esac
 
 # C1-14 (review S6): every copied name and id goes through the secret patterns and a home-path mask; changed values are kept redacted and counted.
@@ -777,5 +817,31 @@ r="$(c1v --pubkey "$C1/k.jwk" "$(RD un)/attestation.dsse.json")"
 c1copy deep; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD deep)/attestation.dsse.json" "$C1/k.pem" deep)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD deep)/attestation.dsse.json")"
 case "$r" in "2 UNCHECKED|evidence bundle: payload cannot be read (nested too deeply)") ok "C1-22 a signed payload nested 300 deep: UNCHECKED rc 2 with the reason" ;; *) bad "C1-22 nested payload gave: $r" ;; esac
+
+# C1-23 (re-review M1): verify takes neither linesSeen nor the binding on the bundle's word. The binding is derived by the rebuild from the files and
+# linesSeen (the first end seal when the bundle saw past it, else the receipt prefix); the change events after the bundle's prefix are counted from
+# disk, and the decisions and approvals an end seal on disk signs beyond a bundle made before it are named.
+c1forge() { rm -rf "${C1:?}/$2"; cp -R "$C1/$1" "$C1/$2"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$3" "$4" "$C1/k.pem" "$5"); } # c1forge <from> <to> <in> <out> <edit>
+c1forge late m1h "$(RD late)/attestation.dsse.json" "$(RD m1h)/attestation.dsse.json" hideunsigned
+r="$(summ "$(RD m1h)/attestation.dsse.json")"
+case "$r" in *"; 0 change event(s) after its signed prefix listed, not counted; 1 more since the bundle was written, not counted"*) ok "C1-23 the reviewer's forgery (unsigned list emptied, linesSeen lowered to the prefix): the late decision on disk is still counted out loud, from disk" ;; *) bad "C1-23 hidden late decision: $r" ;; esac
+VER="$(cat "$ROOT/VERSION")"
+c1mk sx C1_SEALED=1 C1_DECISIONS=1 C1_MID=1 C1_AFTER=1 C1_HOLD=1 C1_LOKIVER="$VER"; c1hook sx LOKI_ATTEST=1 >/dev/null; cat "$C1/sx/rest.jsonl" >> "$(RD sx)/events.jsonl"
+r="$(summ "$(RD sx)/attestation.dsse.json")"; b="$(c1pred "$(RD sx)/attestation.dsse.json" '[p["eventLog"]["annotations"][k] for k in ("boundBy", "lines", "linesSeen")]')"
+case "$b|$r" in "['receipt.events_sha256', 24, 28]|"*"; 2 change event(s) after its signed prefix listed, not counted; 1 more since the bundle was written, not counted; the end seal on disk signs 1 more policy decision(s) and 1 more approval(s) this bundle, made before it, does not count"*) ok "C1-23 an honest seal-time bundle on a finished run (log grew from 28 to 31 lines): VERIFIED, the listed, later and end-sealed events all named" ;; *) bad "C1-23 honest seal-time bundle: $b | $r" ;; esac
+(cd "$C1/sx" && LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" proof bundle c1-run --attest --out "$C1/sxb" >/dev/null 2>&1)
+r="$(summ "$C1/sxb/attestation.dsse.json")"; b="$(c1pred "$C1/sxb/attestation.dsse.json" '[p["eventLog"]["annotations"][k] for k in ("boundBy", "lines", "linesSeen")] + [len(p["policyDecisions"]), len(p["approvals"])]')"
+case "$b|$r" in "['log.sealed', 29, 31, 2, 2]|"*"; 1 change event(s) after its signed prefix listed, not counted; 0 more since the bundle was written, not counted"*) ok "C1-23 after the fact the bundle binds the end seal: the decision and approval it signs are counted" ;; *) bad "C1-23 export bundle: $b | $r" ;; esac
+rm -rf "$C1/sxr"; cp -R "$C1/sxb" "$C1/sxr"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$C1/sxb/attestation.dsse.json" "$C1/sxr/attestation.dsse.json" "$C1/k.pem" toreceipt)
+r="$(c1v --pubkey "$C1/k.jwk" "$C1/sxr/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|evidence bundle: its eventLog.annotations.boundBy \"receipt.events_sha256\" is not the binding the files show (\"log.sealed\")"*) ok "C1-23 an end-seal bundle re-signed as receipt-bound (decisions moved out of the count, linesSeen kept): TAMPERED, the binding named" ;; *) bad "C1-23 toreceipt gave: $r" ;; esac
+rm -rf "$C1/sxd"; cp -R "$C1/sxb" "$C1/sxd"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$C1/sxb/attestation.dsse.json" "$C1/sxd/attestation.dsse.json" "$C1/k.pem" downgrade)
+r="$(summ "$C1/sxd/attestation.dsse.json")"
+case "$r" in *"(kid "*"0 change event(s) after its signed prefix listed, not counted; 3 more since the bundle was written, not counted; the end seal on disk signs 1 more policy decision(s) and 1 more approval(s) this bundle, made before it, does not count"*) ok "C1-23 the same re-signed in seal-time shape (linesSeen lowered): it cannot be told from an honest seal-time bundle, so it verifies, and the end-sealed decision and approval it drops are named from disk" ;; *) bad "C1-23 downgrade gave: $r" ;; esac
+c1forge sx sxl "$(RD sx)/attestation.dsse.json" "$(RD sxl)/attestation.dsse.json" tolog
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD sxl)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|evidence bundle: its eventLog.annotations.boundBy \"log.sealed\" is not the binding the files show (\"receipt.events_sha256\")"*) ok "C1-23 a seal-time bundle re-signed as end-seal-bound (linesSeen kept before the seal): TAMPERED, the binding named" ;; *) bad "C1-23 tolog gave: $r" ;; esac
+r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"), b = d.buildAttestation(process.argv[1], "seal", "0.0.0"); console.log(b.ok ? "built" : b.error)' "$(RD sx)" 2>&1)"
+case "$r" in *"end seal"*) ok "C1-23 the seal-time builder refuses a log that already holds its end seal (that bundle is built after the fact)" ;; *) bad "C1-23 seal-mode build over an end seal: $r" ;; esac
 
 finish
