@@ -70,6 +70,7 @@
 #   S11. writeback.ts writeBack: drop the "update went to ServiceNow" line; the S11 leg must fail.
 #   P1. writeback.ts ticketDeliverer: return `sent` without the read-back; the F10 dropped-note leg must fail (done at once).
 #   N12. writeback.ts ticketDeliverer: drop the LOKI_SERVICENOW_DELIVERY_MARKER line; the N12 leg must fail.
+#   N13. outbox.ts readLock(): drop the time-ahead line; the N13 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -485,6 +486,13 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const p = reqs.filter((q) => q.method === "PATCH"), probes = reqs.filter((q) => q.query.sysparm_display_value === "true");
   say(p.length === 1 && p[0]!.body.work_notes === "n12 note" && probes.length === 0 && ob.listSpool(dir)[0]?.state === "done", `N12: marker off: no marker, no probe (${p.length} PATCH, ${probes.length} probes)`); }
 
+// N13: a lock whose time is ahead of now is read as unreadable (aged by its file time), never as fresh forever
+{ const dir = T + "/spool-n13", k = ob.idempotencyKey("t", "n13", "future"); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const sl = Bun.spawn(["sleep", "60"]), lk = path.join(dir, k + ".lock");
+  fs.writeFileSync(lk, `${sl.pid} ${Date.now() + 3_600_000} abcd1234 ${ob.hostId()}`); const old = (Date.now() - 120_000) / 1000; fs.utimesSync(lk, old, old);
+  const got = ob.claimLock(dir, k); if (got) ob.releaseLock(dir, k); sl.kill();
+  say(got === true, `N13: a lock stamped an hour ahead is not held forever (claimed ${got})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -505,7 +513,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 52 ] || bad "expected 52 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 53 ] || bad "expected 53 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

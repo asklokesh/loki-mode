@@ -190,6 +190,7 @@ function readLock(lock: string): { text: string; pid: number; ms: number; host: 
   try {
     const text = readFileSync(lock, "utf8"), [p, t, , h] = text.trim().split(/\s+/), pid = Number(p);
     const ms = t !== undefined && /^\d+$/.test(t) ? Number(t) : statSync(lock).mtimeMs; // a pid-only lock (pre-F4 format) is aged by its mtime
+    if (ms > Date.now() + LOCK_GRACE_MS) return { text, pid: NaN, ms: statSync(lock).mtimeMs, host: null }; // a time ahead of now (clock skew, a bad writer): unreadable, aged by its file time
     return { text, pid: Number.isInteger(pid) && pid > 0 ? pid : NaN, ms, host: h ?? null }; // no host field: written by this lane's earlier format, read as local
   } catch { return null; }
 }
