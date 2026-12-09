@@ -82,7 +82,8 @@ export function signatureHolds(d: Obj, keyFor: (kid: string) => ReturnType<typeo
   try { return verify(null, Buffer.from(canonicalJson(body(d))), pub, Buffer.from(s.sig, "base64url")); } catch { return false; }
 }
 
-/** The newest decision of the repo policy stream for a deploy of `commit` (A2 records it under .loki/policy/events.jsonl). */
+/** The newest decision of the repo policy stream for a deploy of `commit` (A2 records it under .loki/policy/events.jsonl): its id is the
+ *  deploy event's decision_id, so request, run, decision, approval and deploy are one chain on the Change. */
 function deployDecision(repoDir: string, commit: string): Obj | null {
   let text = "";
   try { text = readFileSync(join(repoDir, ".loki", "policy", "events.jsonl"), "utf8"); } catch { return null; }
@@ -111,15 +112,16 @@ function a2Resolver(): ((dir: string, commit: string) => string | null) | null {
   return null;
 }
 
-/** The Change a deploy of `commit` belongs to: LOKI_CHANGE_ID; else A2's resolver (the run whose receipt sealed the commit); else the change_id
- *  A2 put on this deploy's own policy decision. null when none names it. */
-export function changeIdForDeploy(repoDir: string, commit: string, env: NodeJS.ProcessEnv = process.env): string | null {
+/** The Change a deploy of `commit` belongs to: LOKI_CHANGE_ID when it is set and passes the change id format (an explicit override); else lane
+ *  A2's resolver, the change_id of the newest run whose receipt sealed the commit. null with the reason when neither names it. */
+export function changeIdForDeploy(repoDir: string, commit: string, env: NodeJS.ProcessEnv = process.env): { id: string | null; why: string } {
   const set = env.LOKI_CHANGE_ID?.trim();
-  if (set && CHANGE_ID_RE.test(set)) return set;
+  if (set && CHANGE_ID_RE.test(set)) return { id: set, why: "" };
+  const bad = set ? "LOKI_CHANGE_ID is not a change id (1 to 128 of A-Z a-z 0-9 . _ : -), so it was ignored; " : "";
   const r = a2Resolver();
-  if (r) { try { const c = r(repoDir, commit); if (c && CHANGE_ID_RE.test(c)) return c; } catch { /* fall through */ } }
-  const d = deployDecision(repoDir, commit), c = d ? str(d.change_id) : null;
-  return c && CHANGE_ID_RE.test(c) ? c : null;
+  if (!r) return { id: null, why: `${bad}this install's policy engine has no runChangeIdForCommit` };
+  try { const c = r(repoDir, commit); if (c && CHANGE_ID_RE.test(c)) return { id: c, why: "" }; } catch { /* reported below */ }
+  return { id: null, why: `${bad}no Loki run receipt in .loki/runs sealed commit ${commit.slice(0, 12)} (a deploy of something Loki did not build)` };
 }
 
 /** Append one envelope to the delivery stream under an exclusive-create lock (5 s wait, a lock older than 30 s is taken over). Throws on failure. */
@@ -177,8 +179,8 @@ export function recordPerformedDeploy(repoDir: string, recordPath: string, env: 
     if (rec.schema !== "loki.deploy/1") { say(`loki deploy: the deploy is not on its Change: ${recordPath} is not a loki.deploy/1 record`); return "skipped"; }
     const commit = str(rec.head_sha) ?? "";
     if (!SHA_RE.test(commit)) { say("loki deploy: the deploy is not on its Change: the record names no commit"); return "skipped"; }
-    const changeId = changeIdForDeploy(repoDir, commit, env);
-    if (!changeId) { say(`loki deploy: the deploy is not on a Change: no run receipt or policy decision names commit ${commit.slice(0, 12)} (set LOKI_CHANGE_ID to name one); the deploy record is in .loki/deploys`); return "skipped"; }
+    const { id: changeId, why } = changeIdForDeploy(repoDir, commit, env);
+    if (!changeId) { say(`loki deploy: the deploy is not linked to a Change: ${why}; nothing was recorded for a Change (the deploy record is in .loki/deploys)`); return "skipped"; }
     const decision = deployDecision(repoDir, commit);
     const url = str(rec.deployed_url);
     const data: Obj = {

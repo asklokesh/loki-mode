@@ -82,6 +82,12 @@ mkrepo() {
     mkdir -p "$r/.loki/proofs/run-1"; printf '{"run_id":"run-1","verification":{"hash":"%s"}}\n' "$(printf '%064d' 7)" > "$r/.loki/proofs/run-1/proof.json"
     printf '%s' "$r"
 }
+# sealrun <repo> <change_id>: a run whose receipt sealed HEAD, as runChangeIdForCommit reads it (receipt.json head_sha, run.started change_id)
+sealrun() {
+    local d="$1/.loki/runs/e10-20261209T090000Z-$2"; mkdir -p "$d"
+    printf '{"head_sha":"%s"}\n' "$(git -C "$1" rev-parse HEAD)" > "$d/receipt.json"
+    printf '{"v":1,"seq":0,"ts":"2026-12-09T09:00:00Z","run":"e10-20261209T090000Z-%s","type":"run.started","stage":null,"data":{"change_id":"%s"}}\n' "$2" "$2" > "$d/events.jsonl"
+}
 # run <fns> <repo> [env...]: _deploy_try_execute after a stubbed gate, called plainly under set -euo pipefail as cmd_deploy calls it; OUT, ERR, RC
 run() {
     local fns="$1" repo="$2"; shift 2
@@ -130,20 +136,26 @@ got="$(jf data.change_id <<< "$S")|$(jf data.status <<< "$S")|$(jf data.source <
 [ "$got" = "chg-d2|succeeded|performed:loki|production|$(git -C "$R" rev-parse HEAD)|EdDSA" ] && ok "D2 the event names the change, status succeeded, performed:loki, production, the commit, and is signed ($got)" || bad "D2 event fields: $got"
 rsha="$(shasum -a 256 "$(ls "$R"/.loki/deploys/*.json | sed -n '1p')" | cut -d' ' -f1)"
 [ "$(jf data.record_sha256 <<< "$S")" = "$rsha" ] && ok "D2 record_sha256 is the sha256 of the signed deploy record file" || bad "D2 record_sha256 $(jf data.record_sha256 <<< "$S") vs $rsha"
-# policy chain: no LOKI_CHANGE_ID, the deploy's own policy.decided names the change and its id becomes decision_id
-R="$(mkrepo d2p)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/policy"
-printf '{"v":1,"seq":0,"ts":"2026-12-09T10:00:00Z","run":"change-policy","type":"policy.decided","stage":null,"data":{"id":"%s","action":"deploy","decision":"allow","inputs":{"point":"pre_deployment","action":"deploy","subject":"%s"},"change_id":"chg-pol"}}\n' "$(printf '%064d' 1)" "$H" > "$R/.loki/policy/events.jsonl"
+# the Change comes from the receipt of the deployed commit (lane A2's runChangeIdForCommit); the deploy's policy decision gives decision_id
+R="$(mkrepo d2p)"; H="$(git -C "$R" rev-parse HEAD)"; sealrun "$R" chg-run; mkdir -p "$R/.loki/policy"
+printf '{"v":1,"seq":0,"ts":"2026-12-09T10:00:00Z","run":"change-policy","type":"policy.decided","stage":null,"data":{"id":"%s","action":"deploy","decision":"allow","inputs":{"point":"pre_deployment","action":"deploy","subject":"%s"},"change_id":"chg-run"}}\n' "$(printf '%064d' 1)" "$H" > "$R/.loki/policy/events.jsonl"
 run "$T/new.sh" "$R"; S="$(stream "$R")"
-[ "$(jf data.change_id <<< "$S")|$(jf data.decision_id <<< "$S")" = "chg-pol|$(printf '%064d' 1)" ] && ok "D2 with no LOKI_CHANGE_ID the change and decision_id come from the deploy's policy decision (request, decision, deploy on one Change)" || bad "D2 policy chain: $(jf data.change_id <<< "$S") $(jf data.decision_id <<< "$S")"
-# the same chain with the real policy engine: check.js records the deploy decision (as _deploy_policy_refusal asks it), the deploy reuses it
-R="$(mkrepo d2real)"; H="$(git -C "$R" rev-parse HEAD)"; printf '{"actions":{"deploy":"allow"}}' > "$R/.loki/policies.json"
+[ "$(jf data.change_id <<< "$S")|$(jf data.decision_id <<< "$S")" = "chg-run|$(printf '%064d' 1)" ] && ok "D2 with no LOKI_CHANGE_ID the Change comes from the sealed run's receipt and decision_id from the deploy's policy decision" || bad "D2 policy chain: $(jf data.change_id <<< "$S") $(jf data.decision_id <<< "$S")"
+# the same chain with the real policy engine: check.js records the deploy decision (as _deploy_policy_refusal asks it) on the same Change
+R="$(mkrepo d2real)"; H="$(git -C "$R" rev-parse HEAD)"; sealrun "$R" chg-real; printf '{"actions":{"deploy":"allow"}}' > "$R/.loki/policies.json"
 (cd "$R" && env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$R" LOKI_POLICY_RECORD=1 node "$ROOT/src/policies/check.js" pre_deployment "{\"action\":\"deploy\",\"subject\":\"$H\"}" >/dev/null 2>&1)
 DID="$(sed -n 's/.*"type":"policy.decided".*"id":"\([0-9a-f]\{64\}\)".*/\1/p' "$R/.loki/policy/events.jsonl" | sed -n '1p')"
+DCID="$(sed -n 's/.*"type":"policy.decided".*"change_id":"\([^"]*\)".*/\1/p' "$R/.loki/policy/events.jsonl" | sed -n '1p')"
 run "$T/new.sh" "$R"; S="$(stream "$R")"
-[ -n "$DID" ] && [ "$(jf data.decision_id <<< "$S")|$(jf data.change_id <<< "$S")" = "$DID|policy:deploy:$H" ] && ok "D2 a decision check.js recorded is the deploy's decision_id and names its Change (policy:deploy:<commit> when no run sealed the commit)" || bad "D2 real decision: did=$DID event=$(jf data <<< "$S")"
-# no change named: nothing written, one stderr line, the deploy unchanged
-R="$(mkrepo d2none)"; run "$T/new.sh" "$R"
-[ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$RC" = 0 ] && [ "$(grep -c 'not on a Change' <<< "$ERR")" = 1 ] && ok "D2 a deploy no run or decision names is not put on any Change: one stderr line, exit 0" || bad "D2 unnamed: rc $RC err $ERR"
+[ -n "$DID" ] && [ "$(jf data.decision_id <<< "$S")|$(jf data.change_id <<< "$S")|$DCID" = "$DID|chg-real|chg-real" ] && ok "D2 a decision check.js recorded is the deploy's decision_id, and the decision and the deploy name the same Change" || bad "D2 real decision: did=$DID dcid=$DCID event=$(jf data <<< "$S")"
+# D8: no policy file, no LOKI_CHANGE_ID: the commit a sealed run produced is recorded on that run's Change; a malformed override is ignored
+R="$(mkrepo d8)"; sealrun "$R" chg-d8; run "$T/new.sh" "$R"; S="$(stream "$R")"
+[ ! -e "$R/.loki/policies.json" ] && [ "$(jf data.change_id <<< "$S")" = chg-d8 ] && ok "D8 no policy file and no LOKI_CHANGE_ID: the deploy of a commit a sealed run produced is on that run's Change" || bad "D8 receipt link: $(jf data <<< "$S") err $ERR"
+R="$(mkrepo d8b)"; sealrun "$R" chg-d8b; run "$T/new.sh" "$R" LOKI_CHANGE_ID='bad id!'; S="$(stream "$R")"
+[ "$(jf data.change_id <<< "$S")" = chg-d8b ] && ok "D8 a LOKI_CHANGE_ID that fails the change id format is not used; the receipt's Change is" || bad "D8 bad override: $(jf data <<< "$S")"
+# D9: a commit no run produced (a deploy of something Loki did not build): nothing recorded, one line saying why, the deploy unchanged
+R="$(mkrepo d9)"; run "$T/new.sh" "$R"
+[ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$RC" = 0 ] && [ "$(grep -c 'not linked to a Change: no Loki run receipt' <<< "$ERR")" = 1 ] && ok "D9 a commit no run sealed is not linked: no event, one stderr line naming why, exit 0" || bad "D9 unlinked: rc $RC err $ERR"
 # an unsigned record (the signing key is gone) gives an unsigned event
 R="$(mkrepo d2u)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d2u LOKI_RECEIPT_SIGNING_KEY="not a key"; S="$(stream "$R")"
 [ "$(jf data.signature <<< "$S")" = "<absent>" ] && [ "$(jf data.change_id <<< "$S")" = chg-d2u ] && ok "D2 an unsigned deploy record gives an unsigned event (listed, never counted)" || bad "D2 unsigned record: $S"
