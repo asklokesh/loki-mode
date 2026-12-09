@@ -131,6 +131,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;
     if (typeof spec !== "string" || spec.trim() === "" || spec.trim().startsWith("-") || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(spec)) return bad("a trigger.job request needs a spec that does not begin with a dash and has no control characters", "bad_spec");
+    // re-review nit: request.job_id is the trigger server's own id (secrets.token_urlsafe(12): 16 of A-Z a-z 0-9 _ -). It keys that server's job
+    // status, its reply targets (a Slack or Linear reply goes to the target stored under it) and the proof window, so its shape is checked here
+    // and the item's dedupe key must be trigger:<job_id>; the store cannot hold a job_id that names something else.
+    const jobId = (request as { job_id?: unknown }).job_id;
+    if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(jobId) || key !== `trigger:${jobId}`) return bad("a trigger.job request needs the trigger server's job_id (16 of A-Z a-z 0-9 _ -) and dedupe_key trigger:<job_id>", "bad_job_id");
   }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {

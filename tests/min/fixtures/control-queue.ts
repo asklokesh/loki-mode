@@ -132,7 +132,10 @@ await leg("Q11 review M2: a start item's ref is an issue (owner/repo#N or #N); f
   for (const [ref, repo] of [["acme/api#3", "acme/api"], ["#12", "checkout.local/abc"], ["a.b/.github#1", "a.b/.github"]]) eq(Q.enqueue(db, { kind: "start", ref, repo }).status, 201, ref!);
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "x", request: { spec: "--help" } }).body.code, "bad_spec", "dash spec");
   eq(Q.enqueue(db, { kind: "trigger.job", ref: "x", request: {} }).body.code, "bad_spec", "no spec");
-  eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it" } }).status, 201, "trigger brief");
+  eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it" } }).body.code, "bad_job_id", "no job_id");
+  eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it", job_id: "../../x" }, dedupe_key: "trigger:../../x" }).body.code, "bad_job_id", "job_id shape");
+  eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it", job_id: "AbCdEfGhIjKlMn_-" }, dedupe_key: "trigger:other0000000000" }).body.code, "bad_job_id", "key names another job");
+  eq(Q.enqueue(db, { kind: "trigger.job", ref: "fix it", request: { spec: "fix it", job_id: "AbCdEfGhIjKlMn_-" }, dedupe_key: "trigger:AbCdEfGhIjKlMn_-" }).status, 201, "trigger brief");
 });
 await leg("Q12 review S3: a repository spelled in another case or with .git is the same repository: one item, one cap, one lease filter", () => {
   const db = store(), lim = { ...LIM, maxActivePerRepo: 1 };
