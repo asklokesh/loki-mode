@@ -28,11 +28,11 @@ const int = (raw: string | undefined, dflt: number, lo: number, hi: number): num
   return Number.isFinite(n) && n >= lo && n <= hi ? n : dflt;
 };
 /** Server-side caps, from the server's env (a lease request cannot raise them). Defaults: 4 leased at once (MAX_PARALLEL of `loki queue`),
- *  2 per repository, 10000 open items, finished items kept 30 days. An out-of-range value keeps the default. */
+ *  1 per repository (review S4: a second run of one repository needs its own checkout), 10000 open items, finished items kept 30 days. An out-of-range value keeps the default. */
 export function queueLimits(env: Record<string, string | undefined> = process.env): QueueLimits {
   return {
     maxActive: int(env.LOKI_QUEUE_MAX_ACTIVE, 4, 1, 1000),
-    maxActivePerRepo: int(env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO, 2, 1, 1000),
+    maxActivePerRepo: int(env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO, 1, 1, 1000), // review S4: one run per repository unless the operator raises it
     maxOpen: int(env.LOKI_QUEUE_MAX_OPEN, 10_000, 1, 1_000_000),
     retentionDays: int(env.LOKI_QUEUE_RETENTION_DAYS, 30, 1, 3650),
   };
@@ -254,6 +254,20 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
   return out;
 }
 
+/** review S4: hand a held item back (another run is active in the worker's checkout): queued again, no attempt counted, one queue.release row. */
+export function release(sqlite: Database, id: string, b: { lease_token?: unknown; reason?: unknown }, o: { now?: Date } = {}): QueueResult {
+  const now = (o.now ?? new Date()).toISOString();
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    const r = held(sqlite, id, b.lease_token);
+    if (isResult(r)) { out = r; return; }
+    sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, leased_at = null, updated_at = ? where id = ?").run(now, id);
+    record(sqlite, now, "release", id, "requeued", { owner: r.lease_owner, reason: typeof b.reason === "string" ? clip(b.reason, 300) : null });
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+  }).immediate();
+  return out;
+}
+
 /** Cancel a queued or leased item (a leased one's worker learns at its next heartbeat, 409 lease_lost, and stops its run). 409 when finished. */
 export function cancel(sqlite: Database, id: string, o: { now?: Date } = {}): QueueResult {
   const now = (o.now ?? new Date()).toISOString();
@@ -343,5 +357,6 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
+  app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, () => cancel(sqlite, c.req.param("id")))));
 }

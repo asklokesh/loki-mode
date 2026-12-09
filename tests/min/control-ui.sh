@@ -128,10 +128,11 @@ if [ -z "$QA" ] || [ -z "$QB" ]; then
     bad "two servers did not start: $(head -c 300 "$QD/srvA.log" "$QD/srvB.log" 2>/dev/null | tr '\n' ' ')"
 else
     for r in r1 r2 r3; do
-        mkdir -p "$QD/$r" && git -C "$QD/$r" init -q && git -C "$QD/$r" remote add origin "https://github.com/acme/$r.git"
         for srv in A B; do
             url="$QA"; [ "$srv" = B ] && url="$QB"
-            bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$url" "$QD/$r" "$QD/ran-$r-$srv.txt" "$QD/stop" >"$QD/w-$r-$srv.log" 2>&1 & qpids+=("$!")
+            # each worker its own checkout of the repository (one queue worker runs in a checkout at a time)
+            mkdir -p "$QD/$r-$srv" && git -C "$QD/$r-$srv" init -q && git -C "$QD/$r-$srv" remote add origin "https://github.com/acme/$r.git"
+            bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$url" "$QD/$r-$srv" "$QD/ran-$r-$srv.txt" "$QD/stop" >"$QD/w-$r-$srv.log" 2>&1 & qpids+=("$!")
         done
     done
     i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done

@@ -180,6 +180,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/items/:id/complete", "machine"],
   ["POST", "/v1/queue/items/:id/fail", "machine"],
   ["POST", "/v1/queue/items/:id/cancel", "machine"],
+  ["POST", "/v1/queue/items/:id/release", "machine"],
   ["PUT", "/v1/repo/instructions", "machine"],
 ];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "runs:read": 2, "runs:write": 4, "org:admin": 5, machine: 6 };

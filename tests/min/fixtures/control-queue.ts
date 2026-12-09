@@ -209,7 +209,7 @@ await leg("Q9 bounds: enqueue past LOKI_QUEUE_MAX_OPEN is 429 queue_full; finish
   eq(Q.enqueue(db, { kind: "start", ref: "#4", repo: "checkout.local/t" }, { now: at(3), limits: lim }).status, 201, "room again");
   Q.enqueue(db, { kind: "start", ref: "#5", repo: "checkout.local/t" }, { now: at(2 * 86_400), limits: { ...lim, maxOpen: 10 } });
   ok(!db.query("select 1 from queue_items where id = ?").get(l.body.item.id), "the 2-day-old finished item was removed");
-  eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 2, maxOpen: 10000, retentionDays: 30 }, "bad env keeps defaults");
+  eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 1, maxOpen: 10000, retentionDays: 30 }, "bad env keeps defaults (one run per repository: review S4)");
 });
 await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated repository with one eligible item at the end, list, enqueue, key lookup; each uses its index", () => {
   const db = store(), lim = { ...LIM, maxActive: 10, maxActivePerRepo: 1, maxOpen: 10_000 };
@@ -245,7 +245,7 @@ const call = async (a: { app: { fetch: (r: Request, e: unknown) => Promise<Respo
   let b: Record<string, unknown> = {}; try { b = await r.json() as Record<string, unknown>; } catch { /* empty */ }
   return { status: r.status, body: b };
 };
-const ROUTES: [string, string][] = [["GET", "/v1/queue/items"], ["POST", "/v1/queue/items"], ["GET", "/v1/queue/items/q-1"], ["GET", "/v1/queue/stats"], ["POST", "/v1/queue/lease"], ["POST", "/v1/queue/items/q-1/heartbeat"], ["POST", "/v1/queue/items/q-1/complete"], ["POST", "/v1/queue/items/q-1/fail"], ["POST", "/v1/queue/items/q-1/cancel"]];
+const ROUTES: [string, string][] = [["GET", "/v1/queue/items"], ["POST", "/v1/queue/items"], ["GET", "/v1/queue/items/q-1"], ["GET", "/v1/queue/stats"], ["POST", "/v1/queue/lease"], ["POST", "/v1/queue/items/q-1/heartbeat"], ["POST", "/v1/queue/items/q-1/complete"], ["POST", "/v1/queue/items/q-1/fail"], ["POST", "/v1/queue/items/q-1/cancel"], ["POST", "/v1/queue/items/q-1/release"]];
 await leg("R1 switch off: a server without LOKI_QUEUE=control answers 404 on every /v1/queue route and its queue table stays empty", async () => {
   const a = mk();
   for (const [m, p] of ROUTES) eq((await call(a, m, p, { body: m === "POST" ? {} : undefined })).status, 404, `${m} ${p}`);
@@ -460,6 +460,40 @@ await leg("C15 review S2: two checkouts with no GitHub origin on one store: #3 q
   eq(ranIn, "B", "ran in B"); eq(await ca.run(["add", "acme/api#1"]), 2, "owner/repo#N refused where there is no origin");
   eq(Q.enqueue((a.db as unknown as { $client: import("bun:sqlite").Database }).$client, { kind: "start", ref: "#4" }).body.code, "bad_repo", "the server refuses a bare #N with no checkout repo");
   a.close();
+});
+await leg("C16 review S4: two workers in one checkout never run at once; a run refused because another loki run is active is handed back (queued, no attempt), never failed, and runs later", async () => {
+  const a = mk({ queue: true }), d = checkout("c16"), c = cli(a, d);
+  await c.run(["add", "#1", "#2", "#3", "#4"]);
+  let now = 0, top = 0, refused = 0; const ran: string[] = [];
+  const runner = async (ref: string) => {
+    if (ref.endsWith("#2") && refused++ === 0) return { rc: 1, output: "Error: another loki run (pid 4242) is active in this checkout (/x)." };
+    now++; top = Math.max(top, now); await new Promise((r) => setTimeout(r, 30)); now--; ran.push(ref); return { rc: 0, output: "" };
+  };
+  const stop = new AbortController();
+  const w = (owner: string) => queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: () => {}, runner: runner as never,
+    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, owner, sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 50))) } });
+  const sqlite = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  const both = Promise.all([w("w1"), w("w2")]);
+  for (let i = 0; i < 200 && (sqlite.query("select count(*) n from queue_items where state = 'done'").get() as { n: number }).n < 4; i++) await new Promise((r) => setTimeout(r, 25));
+  stop.abort(); await both;
+  eq(top, 1, "at most one run at a time in one checkout");
+  eq((sqlite.query("select state, count(*) n from queue_items group by state").all() as { state: string; n: number }[]).map((r) => [r.state, r.n]), [["done", 4]], "all four done, none failed");
+  eq((sqlite.query("select attempts from queue_items where ref = 'acme/api#2'").get() as { attempts: number }).attempts, 0, "no attempt counted");
+  eq((sqlite.query("select count(*) n from actions where kind = 'queue.release'").get() as { n: number }).n, 1, "one queue.release row");
+  ok(!existsSync(join(d, ".loki/queue-work.lock")), "the lock is gone after both stop");
+  a.close();
+});
+await leg("C17 review S4: the default runner starts a worker's run in its own process group, and an abort stops what the run started too", async () => {
+  const d = join(T, "c17"); mkdirSync(d, { recursive: true });
+  const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 30 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
+  const ac = new AbortController();
+  const p = queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env } });
+  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
+  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  ac.abort(); await p; await new Promise((r) => setTimeout(r, 200));
+  let alive = true; try { process.kill(gc, 0); } catch { alive = false; }
+  if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
+  ok(gc > 1 && !alive, `the run's own child ${gc} is ${alive ? "still running" : "gone"}`);
 });
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
