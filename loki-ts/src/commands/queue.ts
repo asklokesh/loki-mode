@@ -12,7 +12,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts";
-import { hostId, takeLockFile } from "../util/outbox.ts";
+import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -1025,7 +1025,7 @@ function lockHolder(l: LockRead, now: number, startOf: (pid: number) => string |
   const r = l.rec;
   if (!r || typeof r.pid !== "number" || typeof r.host !== "string") return { stale: now - l.mtimeMs > LOCK_GRACE_MS, who: `an unreadable lock file (${age} s old; taken over after ${LOCK_GRACE_MS / 1000} s)` };
   const who = `pid ${r.pid} on ${r.host.split("/")[0]} (last refreshed ${age} s ago)`;
-  if (r.host !== hostId()) return { stale: now - l.mtimeMs > LOCK_TTL_MS, who };
+  if (r.host !== rawHostId()) return { stale: now - l.mtimeMs > LOCK_TTL_MS, who };
   const start = startOf(r.pid);
   return { stale: start === null || start !== r.start, who };
 }
@@ -1033,7 +1033,7 @@ export function takeCheckoutLock(lokiDir: string, id: string, now: Date = new Da
   const p = join(lokiDir, "queue-work.lock");
   try { mkdirSync(lokiDir, { recursive: true }); } catch (e) { return `cannot write ${p}: ${e instanceof Error ? e.message : String(e)}`; }
   const r = takeLockFile(p, {
-    tries: 3, token: () => JSON.stringify({ pid: process.pid, start: startOf(process.pid), host: hostId(), id, at: now.toISOString() }) + "\n",
+    tries: 3, token: () => JSON.stringify({ pid: process.pid, start: startOf(process.pid), host: rawHostId(), id, at: now.toISOString() }) + "\n",
     tmpPath: () => `${p}.${id}.tmp`, asidePath: () => `${p}.stale.${id}`, read: readLock, judge: (l) => lockHolder(l, now.getTime(), startOf), readText: lockText,
   });
   if (r.taken) return null;
