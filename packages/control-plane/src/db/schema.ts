@@ -234,6 +234,15 @@ export const projectRepos = sqliteTable("project_repos", {
   repo: text("repo").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.projectId, t.repo] })]);
 
+// B3 BUDGETS (migration 0014): the repositories whose runs are a team's, for a team budget and team metering. Written only by `loki control
+// tenancy team repos` (the owner), never from a checkout's declared scope. A repository must already be one of the organisation's repositories
+// and may be in several teams: its usage counts toward each, so team figures do not sum to the organisation's. repo is owner/repo, lower case.
+export const teamRepos = sqliteTable("team_repos", {
+  orgId: text("org_id").notNull(),
+  teamId: text("team_id").notNull(),
+  repo: text("repo").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.teamId, t.repo] }), index("team_repos_repo").on(t.orgId, t.repo)]);
+
 // A user token (user_id set: its scopes are capped by that user's role in the org) or a service token (user_id null: role set, capped by it).
 // secret_sha256: hex sha256 of the secret part; compared in constant time. scopes: JSON string[].
 export const apiTokens = sqliteTable("api_tokens", {
