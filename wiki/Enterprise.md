@@ -53,7 +53,7 @@ The chain detects corruption and truncation. It is NOT tamper-proof: the hash is
 
 ### Integrations
 
-One-way status sync from Loki to Jira, Linear and GitHub (`src/integrations/sync-subscriber.js`; changes are not pulled back). Slack and Teams notifications for execution updates.
+One-way write-back from a run to the Jira or Linear issue it came from: a comment with the outcome and an optional status move (`loki-ts/src/integrations/writeback.ts`; changes are not pulled back). ServiceNow work notes, state changes and change records behind their own settings (`loki-ts/src/integrations/servicenow.ts`; built to the Table API and tested against a stub only, never against a real instance). Slack notifications for run events. There is no outbound Teams notification.
 
 **Activate:** Set integration-specific env vars (see Integration Cookbook).
 

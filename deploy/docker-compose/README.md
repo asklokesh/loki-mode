@@ -71,10 +71,8 @@ LOKI_JIRA_URL=https://mycompany.atlassian.net
 LOKI_JIRA_TOKEN=your-api-token
 ```
 
-Known issue on main: `src/integrations/sync-subscriber.js` constructs `JiraApiClient`
-without the `email` and `apiToken` it requires, so Jira auto-sync from these
-variables does not start. Construct `JiraApiClient({ baseUrl, email, apiToken })`
-in code until that is fixed.
+Jira write-back also needs `LOKI_JIRA_EMAIL`; with all three set, a run comments its
+outcome on the issue it came from (`loki-ts/src/integrations/writeback.ts`).
 
 ## Persistent Data
 
