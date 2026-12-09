@@ -467,7 +467,7 @@ value breaks it (`autonomi.profile.preflight` in `templates/_helpers.tpl`):
   saying so (in every profile, not only this one).
 - No Ingress. A NetworkPolicy admits only pods in the release namespace
   (`security.networkPolicy.ingressFrom`) and lets the Control Plane reach only
-  DNS and that namespace.
+  port 53 (DNS, any destination) and that namespace.
 - Non-root, all capabilities dropped, seccomp RuntimeDefault, and a read-only
   root filesystem for the Control Plane container only
   (`controlplane.containerSecurityContext`), with emptyDir at `/tmp` and

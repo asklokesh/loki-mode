@@ -144,7 +144,8 @@ security:
     #       matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
     ingressFrom:
       - podSelector: {}
-    # The Control Plane calls nothing outside: DNS, and pods in this namespace.
+    # The Control Plane calls nothing outside. Egress: port 53 to any destination
+    # (DNS), and pods in this namespace.
     egress:
       - ports:
           - port: 53
