@@ -5,6 +5,20 @@
 // control-ui.sh starts: the real `loki queue work` loop against a real server, with a stub runner.
 // Usage: bun control-queue.ts <repo root> <temp dir>
 //        bun control-queue.ts worker <repo root> <control url> <checkout dir> <out file> <stop file>
+//        bun control-queue.ts hammer <repo root> <db file>
+//
+// Planted defects (run 2026-12-09 on rel-ent-b1, each applied to one file and restored with git checkout, git status clean after; files are
+// packages/control-plane/src/server/routes/queue.ts unless named; the legs that went red):
+//   P3 lease ignores the per-repository cap: Q5, Q10. P4 lease ignores the overall cap: Q5. P5 the lease token is not checked: Q6, Q7.
+//   P6 an expired lease counts no attempt: Q7, C6. P7 enqueue skips the dedupe lookup: Q2, C2. P8 a credential-like request field is stored: Q3.
+//   P9 the routes mount with the switch off: R1, C3. P10 auth.ts: a queue route left out of ROUTE_SCOPES: R3. P11 a store error escapes the route: R4.
+//   P12 loki-ts commands/queue.ts reads the switch as always on: C1. P13 queue.ts takes a 404 server as a queue: C3. P14 queue.ts moves no file
+//   items: C4. P15 queue.ts gives the run no LOKI_CHANGE_ID: C5. P16 queue.ts completes the item on a stop: C6. P17 queue.ts does not stop the
+//   run when the lease is lost: C7. P18 queue.ts does not qualify #N: C2, C4, C5, C8. P19 finished items are never removed: Q9.
+//   Cross-process (control-ui.sh): P2 lease without a transaction and without the state guard on its update: the two-server proof finds an item
+//   held twice. P1 lease without a transaction stays GREEN at normal speed (the count-to-update window is a few microseconds of synchronous
+//   code); P1b the same with a 2 ms pause between the cap count and the update: the proof sees 4 leased against a cap of 3 (red); P1c the
+//   transaction kept with the same pause: green. Trigger server (trigger-server.sh): see its header.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
