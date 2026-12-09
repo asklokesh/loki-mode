@@ -167,7 +167,7 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
       };
       const r = await req("POST", "/api/now/table/change_request?sysparm_fields=sys_id,number", "ServiceNow change create", body);
       if (!r.ok) return r;
-      if (r.value.status === 404) return { ok: false, reason: "ServiceNow change create failed (HTTP 404)", retryable: false }; // no such table or no access: a retry cannot fix it
+      if (r.value.status === 404) return { ok: false, reason: "ServiceNow change create failed (HTTP 404)", retryable: false }; // no such table or no access: final for this run; the dead entry is re-armed and tried once by each later run for the same pull request
       const row = rowOf(r.value.json);
       return r.value.status === 201 && row && typeof row["sys_id"] === "string" && SYS_ID_RE.test(row["sys_id"]) ? pick(row) : { ok: false, reason: "ServiceNow change not confirmed", retryable: true };
     },

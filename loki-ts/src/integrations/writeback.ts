@@ -141,7 +141,12 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
             return { ok: true, value: { probe: "found" } };
           }
         }
-        return s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
+        const sent = await s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
+        if (!sent.ok) return sent;
+        // The PATCH response carries sys_id and state only, so a 200 that dropped the note would pass: read the marker back. A failed read is not
+        // proof either way and the PATCH was accepted, so the entry stands as delivered.
+        const back = await s.hasNote(ref, marker);
+        return back.ok && !back.value ? { ok: false, reason: `ServiceNow note for ${ref.key} not confirmed (the record does not show it)`, retryable: true } : sent;
       }
       if (e.kind === "ticket.change" && a.createChangeRecord) {
         const r = await a.createChangeRecord({ correlationId: e.payload["correlation_id"] ?? "", title: e.payload["title"] ?? "", description: e.payload["text"] ?? "", request: ref.key ? ref : undefined });

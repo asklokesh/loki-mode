@@ -68,6 +68,7 @@
 #   S9. outbox.ts enqueue(): rearm without resetting created_at; the S9 leg must fail (expired at once).
 #   S10. writeback.ts ticketDeliverer: on a found marker return done without the state check; the S10 leg must fail (done).
 #   S11. writeback.ts writeBack: drop the "update went to ServiceNow" line; the S11 leg must fail.
+#   P1. writeback.ts ticketDeliverer: return `sent` without the read-back; the F10 dropped-note leg must fail (done at once).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -86,6 +87,7 @@ const SECRETS = { jira: "JIRATOKEN_canary_7f1c2a", linear: "lin_api_canary_93be1
 
 // One stub for all three systems. Each request is recorded; behaviour is set per test through `mode`.
 type Req = { method: string; path: string; query: Record<string, string>; auth: string; body: any };
+let snNotes = ""; // what the stub instance has saved as work notes (display-value probes read it with mode.notes)
 let reqs: Req[] = [], mode: Record<string, number | string> = {}, changes: Record<string, { sys_id: string; number: string }> = {};
 const SYS = "0123456789abcdef0123456789abcdef";
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
@@ -104,11 +106,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
     const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
     if (r.method === "GET" && q.startsWith("number=") && mode.probe403 && u.searchParams.get("sysparm_display_value") === "true") return j(403, { error: { message: "ACL" } });
-    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? ""), comments: "" } : {}) }] : [] });
+    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? "") + snNotes, comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
     if (r.method === "PATCH" && mode.landed503) { mode.notes = String(mode.notes ?? "") + String(body?.work_notes ?? "") + "\n"; return j(503, { error: { message: "stub: landed, then 503" } }); }
     if (r.method === "PATCH" && mode.state503 && body?.state !== undefined && body?.work_notes !== undefined) return j(503, { error: { message: "stub: busy" } });
+    if (r.method === "PATCH" && !mode.dropNote && typeof body?.work_notes === "string") snNotes += body.work_notes + "\n";
     if (r.method === "PATCH" && body?.state === "99") return j(400, { error: { message: "Invalid state" } });
     if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5], state: body?.state === "98" || body?.state === undefined ? "2" : body.state } });
     if (r.method === "POST" && table === "change_request" && mode.post404) return j(404, { error: { message: "No such table" } });
@@ -464,6 +467,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 { const r = await run({ ...SN, LOKI_SERVICENOW_CHANGE: "0" }, { phase: "started", origin: { kind: "jira", ref: "OPS-12" } });
   say(!r.reqs.some((q) => q.path.includes("/rest/api/3/")) && r.reqs.some((q) => q.method === "PATCH") && /update went to ServiceNow INC0010001 \(LOKI_WRITEBACK_ISSUE\); Jira OPS-12 not updated/.test(r.err), `S11: the skipped Jira issue is named (${JSON.stringify(r.err)})`); }
 
+// F10 (Part 1): with the outbox on, a 200 that dropped the note is caught by the marker probe and the note is sent again
+{ const dir = T + "/spool-f10c"; mode = { dropNote: 1 };
+  await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir }, { phase: "blocked", reason: "f10c unique note" }); mode = {}; // a unique note: same text in one process gives the same key and marker
+  const first = ob.listSpool(dir)[0]; reqs = [];
+  await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { now: () => Date.now() + 120_000 });
+  const after = ob.listSpool(dir)[0];
+  say(first?.state === "pending" && /not confirmed/.test(first.last_error ?? "") && reqs.filter((q) => q.method === "PATCH").length === 1 && after?.state === "done",
+    `F10: a dropped note is not taken as delivered (${first?.state} ${JSON.stringify(first?.last_error)}, then ${after?.state})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -484,7 +496,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 50 ] || bad "expected 50 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 51 ] || bad "expected 51 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
