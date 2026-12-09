@@ -96,7 +96,7 @@ export function linearAdapter(env: Env = process.env, stop?: AbortSignal): Ticke
   return {
     system: "linear",
     enabled: () => !!token(),
-    instance: () => instanceOf(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", secretFingerprint(token() ?? "")), // a token names its workspace
+    instance: () => instanceOf(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", (env.LOKI_LINEAR_ACCOUNT ?? "").trim().toLowerCase() || secretFingerprint(token() ?? "")), // LOKI_LINEAR_ACCOUNT survives a token renewal; else the token's fingerprint names the workspace
     owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
     async read(ref) {
       try {
@@ -116,8 +116,16 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
   return (entry) => {
     const t = entry.target, found: TicketingAdapter | null = t === "jira" ? jiraAdapter(env) : t === "linear" ? linearAdapter(env) : t === "servicenow" ? serviceNowAdapter(env) : null;
     if (!found || !found.enabled()) return null;
-    if (!entry.instance || found.instance() !== entry.instance) {
-      if (!warnedOther.has(entry.key)) { warnedOther.add(entry.key); process.stderr.write(`writeback: a spooled ${entry.kind} for ${entry.payload["ref"] ?? "?"} was made for another ${t} instance or account; not delivered with the current settings\n`); }
+    const now = found.instance();
+    if (!entry.instance || now !== entry.instance) {
+      if (!warnedOther.has(entry.key)) {
+        warnedOther.add(entry.key);
+        const cut = (x: string): [string, string] => { const i = x.lastIndexOf("#"); return i < 0 ? [x, ""] : [x.slice(0, i), x.slice(i + 1)]; };
+        const [wasAt, wasWho] = cut(entry.instance ?? ""), [nowAt] = cut(now ?? ""), name = t === "linear" ? "LOKI_LINEAR_ACCOUNT" : t === "servicenow" ? "LOKI_SERVICENOW_ACCOUNT" : null;
+        process.stderr.write(wasAt === nowAt && wasWho.startsWith("h:") && name
+          ? `writeback: a spooled ${entry.kind} for ${entry.payload["ref"] ?? "?"} is not delivered: the credential changed since this was queued; set ${name} to keep queued updates across a token renewal, or clear them with loki outbox clear\n`
+          : `writeback: a spooled ${entry.kind} for ${entry.payload["ref"] ?? "?"} was made for another ${t} instance or account; not delivered with the current settings\n`);
+      }
       return null;
     }
     return async (e: SpoolEntry, ctx: { replay: boolean; signal?: AbortSignal }): Promise<AdapterResult<Record<string, string> | undefined>> => {

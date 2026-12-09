@@ -14,6 +14,7 @@
 //   LOKI_SERVICENOW_URL                         instance base URL, for example https://acme.service-now.com
 //   LOKI_SERVICENOW_TOKEN                       OAuth bearer token, or
 //   LOKI_SERVICENOW_USER + LOKI_SERVICENOW_PASSWORD   Basic authentication
+//   LOKI_SERVICENOW_ACCOUNT                     optional account name for the outbox; with a token and no user, set it so queued updates survive a token renewal
 //   LOKI_WRITEBACK_ISSUE                        the record a run reports to: an incident (INC...) or change request (CHG...) number
 //   LOKI_SERVICENOW_{STARTED,BLOCKED,DONE}_STATE   state value to set on that phase (the instance's own value; unset sets none)
 //   LOKI_SERVICENOW_NOTE_FIELD                  work_notes (default) or comments
@@ -142,7 +143,9 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
   return {
     system: "servicenow",
     enabled,
-    instance: () => instanceOf(base(), env.LOKI_SERVICENOW_TOKEN ? secretFingerprint(env.LOKI_SERVICENOW_TOKEN) : (env.LOKI_SERVICENOW_USER ?? "").trim().toLowerCase()),
+    // The account: LOKI_SERVICENOW_ACCOUNT, else the user (also when set beside a token), else the token's fingerprint. A name survives a token
+    // renewal; a fingerprint changes with the token, so updates queued under the old one wait (and say why) until they are cleared or expire.
+    instance: () => instanceOf(base(), (env.LOKI_SERVICENOW_ACCOUNT ?? "").trim().toLowerCase() || (env.LOKI_SERVICENOW_USER ?? "").trim().toLowerCase() || secretFingerprint(env.LOKI_SERVICENOW_TOKEN ?? "")),
     owns: (k) => NUMBER_RE.test(k),
     async read(ref): Promise<AdapterResult<Ticket>> {
       const r = await lookup(ref, "ServiceNow read");

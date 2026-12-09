@@ -78,6 +78,7 @@
 #   A1. writeback.ts ticketDeliverer: drop `&& e.attempts === 0` from the read-back retry; the A1 leg must fail (8 PATCH).
 #   A2. writeback.ts ticketDeliverer: print the "posted the note anyway" line before noteAndState; the A2 leg must fail.
 #   A3. servicenow.ts noteAndState: use `const seen = "absent"` (no probe); the A3 leg must fail (2 notes saved).
+#   A4. servicenow.ts and writeback.ts instance(): ignore LOKI_*_ACCOUNT and the ServiceNow user beside a token; both A4 legs must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -269,7 +270,7 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const lb = await run({ ...LA, LOKI_LINEAR_TOKEN: "lin_api_tokenB_9876543210" }, { phase: "done", origin: { kind: "linear", ref: "ENG-71" } });
   const leakJ = jb.reqs.some((q) => q.path.includes("OPS-70")), leakL = lb.reqs.some((q) => q.body?.variables?.issueId === "ENG-70");
   const spoolText = ob.listSpool(dir).map((e) => JSON.stringify(e)).join("\n");
-  say(!leakJ && !leakL && /another jira instance or account/.test(jb.err) && /another linear instance or account/.test(lb.err) && !spoolText.includes("tokenA") && !spoolText.includes("tokenB"),
+  say(!leakJ && !leakL && /another jira instance or account/.test(jb.err) && /the credential changed since this was queued; set LOKI_LINEAR_ACCOUNT/.test(lb.err) && !spoolText.includes("tokenA") && !spoolText.includes("tokenB"),
     `M1: an entry is delivered only to the instance and account it was made for (jira leak ${leakJ}, linear leak ${leakL}; ${JSON.stringify(jb.err + lb.err)})`); }
 
 // F2: an entry spooled for one instance is never delivered to another instance's URL with that instance's credentials
@@ -551,6 +552,24 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir, LOKI_SERVICENOW_BLOCKED_STATE: "2" }, { phase: "blocked", reason: "a3 unique" }); mode = {};
   const saved = snNotes.slice(before).split("Reason: a3 unique").length - 1;
   say(saved === 1 && ob.listSpool(dir)[0]?.state === "done", `A3: a landed-then-5xx combined PATCH is not followed by a second note (${saved} saved, ${ob.listSpool(dir)[0]?.state})`); }
+// A4: with LOKI_SERVICENOW_USER set beside a bearer token, a renewed token is the same account, so entries held by a 401 go out with the new token
+{ const dir = T + "/spool-a4", envA = { ...SPOOL, LOKI_OUTBOX_DIR: dir, LOKI_SERVICENOW_PASSWORD: undefined, LOKI_SERVICENOW_TOKEN: "SNOLD_token_aaaaaaaa" };
+  mode = { sn: 401 }; await run(envA, { phase: "blocked", reason: "a4 unique" }); mode = {};
+  const r = await run({ ...envA, LOKI_SERVICENOW_TOKEN: "SNNEW_token_bbbbbbbb" }, { phase: "started" });
+  const st = ob.listSpool(dir).map((e) => e.state);
+  say(r.reqs.some((q) => q.method === "PATCH" && String(q.body.work_notes).includes("a4 unique")) && st.every((x) => x === "done") && !/another servicenow/.test(r.err), `A4: a renewed token with the same user delivers the held entries (${st.join(",")}; ${JSON.stringify(r.err)})`); }
+// A4 (Linear): a renewed token keeps queued updates when LOKI_LINEAR_ACCOUNT names the account; without it the refusal line says what to do
+{ const dir = T + "/spool-a4l", L = { LOKI_LINEAR_URL: B + "/graphql", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir };
+  mode = { linear503: 1 };
+  await run({ ...L, LOKI_LINEAR_TOKEN: "lin_api_old_1111", LOKI_LINEAR_ACCOUNT: "acme" }, { phase: "done", origin: { kind: "linear", ref: "ENG-72" } });
+  await run({ ...L, LOKI_LINEAR_TOKEN: "lin_api_old_1111" }, { phase: "done", origin: { kind: "linear", ref: "ENG-73" } }); mode = {};
+  for (const e of ob.listSpool(dir)) fs.writeFileSync(path.join(dir, e.key + ".json"), JSON.stringify({ ...e, next_at: 0 }), { mode: 0o600 });
+  const named = await run({ ...L, LOKI_LINEAR_TOKEN: "lin_api_new_2222", LOKI_LINEAR_ACCOUNT: "acme" }, { phase: "started", origin: { kind: "linear", ref: "ENG-74" } });
+  const bare = await run({ ...L, LOKI_LINEAR_TOKEN: "lin_api_new_2222" }, { phase: "started", origin: { kind: "linear", ref: "ENG-75" } });
+  say(named.reqs.some((q) => q.body?.variables?.issueId === "ENG-72") && !bare.reqs.some((q) => q.body?.variables?.issueId === "ENG-73")
+    && /the credential changed since this was queued; set LOKI_LINEAR_ACCOUNT to keep queued updates across a token renewal, or clear them with loki outbox clear/.test(named.err + bare.err), // said once per entry per process: here by the first run that met it
+    `A4: Linear account name survives a token renewal; without it the line says what to do (${JSON.stringify(named.err + bare.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -571,7 +590,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 60 ] || bad "expected 60 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 62 ] || bad "expected 62 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

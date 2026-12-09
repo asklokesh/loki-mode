@@ -307,7 +307,9 @@ async function drainBody(dir: string, deliverFor: DeliverFor, o: DrainOpts, res:
       delete e.sending_at;
       let r: AdapterResult<Record<string, string> | undefined>;
       try { r = await deliver(e, { replay, signal }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
-      if (!r.ok && (r as { auth?: boolean }).auth === true) { // left pending, the attempt not counted: the next call (new credentials, a renewed token) tries it again at once
+      if (!r.ok && (r as { auth?: boolean }).auth === true) { // left pending, the attempt not counted: the next call with fixed credentials tries it again. A renewed
+        // token is the same account only when the account is named (LOKI_SERVICENOW_ACCOUNT or the ServiceNow user, LOKI_LINEAR_ACCOUNT); a bare token's
+        // fingerprint changes with it, and the entry then waits as "the credential changed" until it is cleared or expires
         e.last_error = redactSecrets(r.reason); heldBack.set(credKey, e0.target); blocked.add(ticket);
         res.held[e0.target] = { status: (r as { status?: number }).status ?? 0, count: (res.held[e0.target]?.count ?? 0) + 1 };
         try { writeEntry(f, e); } catch { unwritable.add(f); }
