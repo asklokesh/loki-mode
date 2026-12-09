@@ -56,6 +56,7 @@
 #   S1a readRef: drop the regular-file test; C1-10 AI-BOM and log directories read UNCHECKED (EISDIR), not the named TAMPERED.
 #   S1b verifyStatementSig: drop the null/array/scalar guard; C1-10 null payload is a stack trace again.
 #   S2 verify_cmd.ts: dispatch on content only (drop the basename test); C1-11 empty, non-JSON, deleted and unreadable files are answered by the receipt verifier.
+#   S3 verify_cmd.ts attestFileCmd: drop the sealDrift call; engine10-e2e-stub C1 E3b (checkout moved to main) reads VERIFIED.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -555,7 +556,7 @@ got="$(c1pred "$A" '" ".join([p["receipt"]["digest"]["sha256"], p["aiBom"]["dige
 r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"]["annotations"]["boundBy"], len(p["policyDecisions"]), len(p["approvals"])]')"
 [ "$r" = "['https://in-toto.io/Statement/v1', 'https://autonomi.dev/loki/attestation/v1', 'CHG0030001', 'receipt.events_sha256', 1, 1]" ] && ok "C1-2 an in-toto Statement v1 with Loki's own predicate type, the change id, and the decision and approval in the signed prefix" || bad "C1-2 statement shape: $r"
 r="$(c1v --pubkey "$C1/k.jwk" "$A")"
-case "$r" in "0 VERIFIED|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
+case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0, and the verdict line says head drift was not checked (no checkout beside the file)" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
 
@@ -632,7 +633,7 @@ c1mk nolog; rm -f "$(RD nolog)/events.jsonl"; r="$(c1hook nolog LOKI_ATTEST=1)"
 (cd "$C1/on" && LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" proof bundle c1-run --out "$C1/b0" >/dev/null 2>&1; LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" proof bundle c1-run --attest --out "$C1/b1" >"$C1/b1.log" 2>&1)
 [ "$(ls "$C1/b0" | tr '\n' ' ')" = "VERIFY.md events.jsonl pubkey.jwk receipt.json " ] && ok "C1-8 proof bundle without --attest: the same four files as before" || bad "C1-8 plain bundle holds: $(ls "$C1/b0" 2>&1 | tr '\n' ' ')"
 r="$(cd "$C1/b1" && bash "$ROOT/bin/loki" verify --pubkey pubkey.jwk attestation.dsse.json 2>&1 | sed -n 's/^verdict: //p' | head -1)"
-[ "$(ls "$C1/b1" | tr '\n' ' ')" = "VERIFY.md ai-bom.cdx.json attestation.dsse.json events.jsonl pubkey.jwk receipt.json " ] && [ "$r" = VERIFIED ] && grep -q 'loki verify --pubkey pubkey.jwk attestation.dsse.json' "$C1/b1/VERIFY.md" \
+[ "$(ls "$C1/b1" | tr '\n' ' ')" = "VERIFY.md ai-bom.cdx.json attestation.dsse.json events.jsonl pubkey.jwk receipt.json " ] && [ "$r" = "VERIFIED (head drift not checked: no checkout beside this file)" ] && grep -q 'loki verify --pubkey pubkey.jwk attestation.dsse.json' "$C1/b1/VERIFY.md" \
     && ok "C1-8 proof bundle --attest: attestation and AI-BOM in the bundle, VERIFY.md says how, and it verifies offline with the bundled key" || bad "C1-8 attest bundle: $(ls "$C1/b1" 2>&1 | tr '\n' ' ') verify '$r' log $(head -3 "$C1/b1.log" | tr '\n' '|')"
 
 # C1-9 (review M1): verify rebuilds the whole predicate from the files and its own mapping; nothing is taken on the signer's word, even re-signed with the run key.
@@ -645,7 +646,7 @@ r="$(m1 zerodigest)"; case "$r" in "2 UNCHECKED|"*"control mapping"*"unknown to 
 r="$(m1 generator)"; case "$r" in "1 TAMPERED|"*"generator"*) ok "C1-9 a re-signed generator with an extra key: TAMPERED" ;; *) bad "C1-9 generator gave: $r" ;; esac
 r="$(m1 dropreview)"; case "$r" in "1 TAMPERED|"*"its review does not match"*) ok "C1-9 a re-signed bundle that drops the review the receipt records: TAMPERED" ;; *) bad "C1-9 dropped review gave: $r" ;; esac
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD late)/attestation.dsse.json")"
-case "$r" in "0 VERIFIED|") true ;; *) false ;; esac && ok "C1-9 an honest bundle listing an unsigned change event still verifies" || bad "C1-9 late bundle gave: $r"
+case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|") true ;; *) false ;; esac && ok "C1-9 an honest bundle listing an unsigned change event still verifies" || bad "C1-9 late bundle gave: $r"
 
 # C1-10 (review S1): an unreadable input is a verdict with the file named, never a stack trace; a signed null payload too.
 s1() { local out rc; out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$@" 2>&1)"; rc=$?; printf '%s %s|%s|%s\n' "$rc" "$(sed -n 's/^verdict: //p' <<< "$out" | head -1)" "$(sed -n 's/^  //p' <<< "$out" | head -1)" "$(grep -c '    at ' <<< "$out")"; }

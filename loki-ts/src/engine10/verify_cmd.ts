@@ -176,16 +176,30 @@ const attestDeps = (deps: VerifyDeps): Parameters<typeof verifyAttestation>[1] =
 /** C1 `loki verify <attestation file>`: the attestation, every file it names beside it, and the receipt through verifyReceipt. An intact attestation of a run that did not verify exits 4, as a receipt does. */
 async function attestFileCmd(path: string, deps: VerifyDeps, rec: ExplainRec, maxAge: boolean): Promise<number> {
   if (maxAge) return (process.stderr.write("loki verify: --max-age is not supported for an attestation file; freshness was not checked\n"), 2);
-  const a = await verifyAttestation(path, attestDeps(deps));
-  rec.verdict = a.verdict; rec.reasons = a.reasons;
+  let a: { verdict: Verdict; reasons: string[]; summary?: string } = await verifyAttestation(path, attestDeps(deps));
+  let note = "";
+  if (a.verdict === "VERIFIED") { // S3: the same seal-drift check verify by run id and by receipt make; with no checkout beside the file, say it was not made
+    const rp = join(dirname(path), "receipt.json");
+    const drift = (() => { try { return sealDrift(rp, JSON.parse(readFileSync(rp, "utf8"))); } catch { return null; } })();
+    if (drift) a = { verdict: drift.verdict, reasons: [drift.reason] };
+    else if (!checkoutOf(rp)) note = " (head drift not checked: no checkout beside this file)";
+  }
+  rec.verdict = a.verdict; rec.reasons = note ? [...a.reasons, note.slice(2, -1)] : a.reasons;
   if (a.verdict === "VERIFIED") {
     const outcome = (() => { try { return outcomeOf(JSON.parse(readFileSync(join(dirname(path), "receipt.json"), "utf8"))); } catch { return "UNREADABLE"; } })();
-    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; attestation integrity intact)\n${a.summary ?? ""}\n`); return 4; }
+    if (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED") { rec.verdict = `NOT VERIFIED (run outcome ${outcome})`; process.stdout.write(`run: ${path}\nverdict: NOT VERIFIED (run outcome ${outcome}; attestation integrity intact)${note}\n${a.summary ?? ""}\n`); return 4; }
   }
-  process.stdout.write(`run: ${path}\nverdict: ${a.verdict}\n`);
+  process.stdout.write(`run: ${path}\nverdict: ${a.verdict}${note}\n`);
   for (const r of a.reasons) process.stdout.write(`  ${r}\n`);
   if (a.summary) process.stdout.write(`${a.summary}\n`);
   return EXIT_BY_VERDICT[a.verdict];
+}
+/** The checkout a run's receipt sits in (<repo>/.loki/runs/<id>/receipt.json with <repo>/.git present), or null: where seal drift can be compared. */
+function checkoutOf(receiptPath: string): string | null {
+  const runs = dirname(dirname(receiptPath));
+  if (basename(runs) !== "runs" || basename(dirname(runs)) !== ".loki") return null;
+  const repo = dirname(dirname(runs));
+  return existsSync(join(repo, ".git")) ? repo : null;
 }
 /** `loki verify --seal-composite <run_dir>`: writes a signed composite.json, refusing unless every child repo has a receipt. */
 function sealCompositeCmd(runDir: string): number {
