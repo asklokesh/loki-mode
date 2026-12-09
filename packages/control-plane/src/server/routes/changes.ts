@@ -26,8 +26,8 @@ export const parseChange = (r: ChangeRow, pr: ReturnType<typeof prStates>) => ({
 
 export interface ChangeQuery { repo?: string; status?: string; since?: string; until?: string; limit?: number; cursor?: string }
 export function listChanges(db: Db, q: ChangeQuery) {
-  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? q.limit! : 50, 1), 200);
-  const offset = Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0); // opaque offset, as GET /v1/runs
+  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : 50, 1), 200); // review N1: a fraction or junk never reaches SQL
+  const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000); // opaque offset, as GET /v1/runs; clamped so SQLite never sees an out-of-range integer
   const where = and(q.repo ? eq(changes.repo, q.repo) : undefined, q.status ? eq(changes.status, q.status) : undefined,
     q.since ? gte(changes.lastSeen, q.since) : undefined, q.until ? lt(changes.lastSeen, q.until) : undefined);
   const total = db.select({ n: sql<number>`count(*)` }).from(changes).where(where).get()?.n ?? 0;

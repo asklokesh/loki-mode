@@ -287,6 +287,13 @@ await leg("C18 pruning a run whose policy.decided named another Change removes t
   eq([(await getJ(cp.app, "/v1/changes/s1-b")).status, (await getJ(cp.app, "/v1/changes/s1-a")).status], [404, 404], "both Changes are gone");
 });
 
+// C19 (review N1): a fractional limit and an oversized cursor are clamped, never a 500.
+await leg("C19 /v1/changes answers 200 for limit=1.5, limit=abc, a 20-digit cursor and a negative cursor", async () => {
+  for (const q of ["limit=1.5", "limit=abc", "cursor=99999999999999999999", "cursor=-5"]) eq((await cp.app.request(`/v1/changes?${q}`)).status, 200, q);
+  eq((await getJ(cp.app, "/v1/changes?limit=1.5")).body.changes.length, 1, "limit 1.5 reads as 1");
+  eq((await getJ(cp.app, "/v1/changes?cursor=99999999999999999999")).body.changes.length, 0, "a cursor past the end is an empty page");
+});
+
 // C16 (review S3): an unsigned run from another source cannot raise another Change's signed counts.
 await leg("C16 an approval from an unsigned run of another source is listed on the Change it names but counted only as unsigned", async () => {
   const before = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
