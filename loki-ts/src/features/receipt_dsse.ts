@@ -186,6 +186,9 @@ const idOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0
 /** A check name or review wording: printable, short, no control characters; anything else is withheld. */
 const nameOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._:@/+()[\]=,#-]{0,199}$/.test(x) ? x : x == null ? null : "(withheld)");
 const HOME_PATH = /\/(?:Users|home)\/[^/\s"']+/g;
+/** A Loki version as VERSION holds it (MAJOR.MINOR.PATCH, scripts/npm-dist-tags.sh), with an optional pre-release tag: the only generator.version
+ *  a bundle may carry (re-review M2). getVersion() reads "unknown" when VERSION cannot be read; that Loki writes no bundle. */
+export const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,63})?$/;
 /** A key id is an RFC 7638 thumbprint in base64url (receipt_signer kidOf): it may start with "-" or "_", which idOf refuses. */
 const kidOfJwt = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(x) ? x : null);
 const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "string" ? kidOfJwt((JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as Rec)["kid"]) : null; } catch { return null; } };
@@ -234,6 +237,7 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
   if ("error" in loaded) return { ok: false, error: loaded.error };
   const mapping = loaded.mapping;
   const bad = (error: string): AttestBuild => ({ ok: false, error });
+  if (!PLAIN_VERSION.test(version)) return bad(`this Loki's version ${JSON.stringify(version.slice(0, 64))} is not a plain version string, so a bundle it signed could never verify`);
   let rbytes: Buffer, raw: string;
   try { rbytes = readFileSync(join(runDir, "receipt.json")); } catch { return bad("receipt.json is missing"); }
   let r: unknown;
@@ -300,7 +304,7 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
       frameworks: mapping.frameworks.map((f) => ({ id: f.id, name: f.name, source: f.source, status: f.status, ...(f.reason ? { reason: f.reason } : {}) })),
       rows: rows.map((x) => ({ id: x.id, framework: x.framework, control: x.control, controlText: x.controlText, evidence: x.evidence, supports: x.supports, doesNotShow: x.doesNotShow })), // NIST's own cross-references stay in the mapping file only
     },
-    generator: { name: "loki-mode", version: idOf(version) },
+    generator: { name: "loki-mode", version },
   };
   return { ok: true, kid, statement: { _type: STATEMENT_TYPE, subject, predicateType: ATTEST_PREDICATE_TYPE, predicate } };
 }
@@ -404,7 +408,13 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   if (JSON.stringify(st["subject"]) !== JSON.stringify(re.statement["subject"])) return T("its subject (commit, tree, diff) does not match the receipt");
   for (const k of REBUILT) if (JSON.stringify(p[k]) !== JSON.stringify(q[k])) return T(`its ${k} does not match what the files beside it show`);
   const g = p["generator"];
-  if (!isRec(g) || Object.keys(g).sort().join(",") !== "name,version" || g["name"] !== "loki-mode" || (g["version"] !== null && idOf(g["version"]) === null)) return T("its generator is not { name: loki-mode, version }");
+  if (!isRec(g) || Object.keys(g).sort().join(",") !== "name,version" || g["name"] !== "loki-mode") return T("its generator is not { name: loki-mode, version }");
+  // M2: no verifier can rebuild the signer's version, so its shape is enforced; a bundle bound at seal is written by the Loki that sealed, so it must
+  // name the loki_version the signed receipt records (seal.ts writes it); any other bundle is reported as made by the Loki it names.
+  const gv = g["version"], rlv = r["loki_version"];
+  if (typeof gv !== "string" || !PLAIN_VERSION.test(gv)) return T(`its generator.version ${JSON.stringify(gv)} is not a plain version string`);
+  if (boundBy === "receipt.events_sha256" && typeof rlv === "string" && gv !== rlv) return T(`its generator.version ${JSON.stringify(gv)} is not the loki_version ${JSON.stringify(rlv)} the signed receipt records`);
+  const madeBy = `made by Loki ${gv}${boundBy === "receipt.events_sha256" && typeof rlv === "string" ? ", the version the signed receipt records" : ""}`;
   const pc = p["controls"] as Rec, qc = q["controls"] as Rec, fws = Array.isArray(pc["frameworks"]) ? (pc["frameworks"] as unknown[]) : [], rows = Array.isArray(pc["rows"]) ? (pc["rows"] as unknown[]) : [];
   const theirs = isRec(pc["mapping"]) && isRec(pc["mapping"]["digest"]) ? pc["mapping"]["digest"]["sha256"] : undefined, ours = ((qc["mapping"] as Rec)["digest"] as Rec)["sha256"];
   if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`evidence bundle: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (sha256 ${String(theirs)}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`.replace(/\(this Loki's is sha256 \)/, `(this verifier has no control mapping: ${"error" in lm ? lm.error : ""})`)] };
@@ -421,5 +431,5 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   const sealedPast = (t: string): number => (end !== null && end > n ? evs.slice(n, end).filter((e) => e?.["type"] === t).length : 0);
   const md = sealedPast("policy.decided"), ma = sealedPast("approval.recorded");
   const endNote = md + ma > 0 ? `; the end seal on disk signs ${md} more policy decision(s) and ${ma} more approval(s) this bundle, made before it, does not count` : "";
-  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} change event(s) after its signed prefix listed, not counted; ${more} more since the bundle was written, not counted${endNote}${notRead(fws)}` };
+  return { verdict: "VERIFIED", reasons: [], summary: `evidence bundle: VERIFIED (kid ${sc.kid}, ${madeBy}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s); absent: ${absent.length ? absent.join(", ") : "nothing"}; ${nu} change event(s) after its signed prefix listed, not counted; ${more} more since the bundle was written, not counted${endNote}${notRead(fws)}` };
 }

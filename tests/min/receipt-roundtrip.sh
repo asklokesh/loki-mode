@@ -78,6 +78,9 @@
 #   M1b verifyAttestation: count nothing past linesSeen (more = 0); the C1-23 reviewer's forgery reads "0 more since the bundle was written".
 #   M1c buildAttestation: bind the end seal in export mode whatever linesSeen is (the old rule); the C1-23 honest seal-time bundle reads TAMPERED.
 #   M1d verifyAttestation: drop the end-seal note; the C1-23 honest seal-time and downgrade legs lose "the end seal on disk signs".
+#   M2a verifyAttestation: drop the generator.version shape test; C1-24 soc2-compliant reads VERIFIED.
+#   M2b verifyAttestation: drop the seal-bound loki_version equality; C1-24 9.9.9 on a seal-bound bundle reads VERIFIED.
+#   M2c buildAttestation: drop the version test; C1-24 unknown version builds.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -843,5 +846,21 @@ r="$(c1v --pubkey "$C1/k.jwk" "$(RD sxl)/attestation.dsse.json")"
 case "$r" in "1 TAMPERED|evidence bundle: its eventLog.annotations.boundBy \"log.sealed\" is not the binding the files show (\"receipt.events_sha256\")"*) ok "C1-23 a seal-time bundle re-signed as end-seal-bound (linesSeen kept before the seal): TAMPERED, the binding named" ;; *) bad "C1-23 tolog gave: $r" ;; esac
 r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"), b = d.buildAttestation(process.argv[1], "seal", "0.0.0"); console.log(b.ok ? "built" : b.error)' "$(RD sx)" 2>&1)"
 case "$r" in *"end seal"*) ok "C1-23 the seal-time builder refuses a log that already holds its end seal (that bundle is built after the fact)" ;; *) bad "C1-23 seal-mode build over an end seal: $r" ;; esac
+
+# C1-24 (re-review M2): the generator version is a plain version string; a bundle bound at seal must name the loki_version its signed receipt records;
+# any other bundle says which Loki made it.
+c1forge on m2a "$A" "$(RD m2a)/attestation.dsse.json" genver
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD m2a)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|evidence bundle: its generator.version \"soc2-compliant\" is not a plain version string"*) ok "C1-24 generator.version re-signed as soc2-compliant: TAMPERED, named" ;; *) bad "C1-24 soc2-compliant version gave: $r" ;; esac
+r="$(summ "$(RD sx)/attestation.dsse.json")"
+case "$r" in "evidence bundle: VERIFIED (kid "*", made by Loki $VER, the version the signed receipt records); "*) ok "C1-24 a bundle bound at seal names the Loki version the signed receipt records" ;; *) bad "C1-24 seal-bound made-by: $r" ;; esac
+c1forge sx m2b "$(RD sx)/attestation.dsse.json" "$(RD m2b)/attestation.dsse.json" genver2
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD m2b)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|evidence bundle: its generator.version \"9.9.9\" is not the loki_version \"$VER\" the signed receipt records"*) ok "C1-24 a seal-bound bundle re-signed with another version: TAMPERED, both versions named" ;; *) bad "C1-24 seal-bound other version gave: $r" ;; esac
+rm -rf "$C1/m2c"; cp -R "$C1/sxb" "$C1/m2c"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$C1/sxb/attestation.dsse.json" "$C1/m2c/attestation.dsse.json" "$C1/k.pem" genver2)
+r="$(summ "$C1/m2c/attestation.dsse.json")"
+case "$r" in "evidence bundle: VERIFIED (kid "*", made by Loki 9.9.9); "*) ok "C1-24 a bundle made after the fact by another Loki verifies and says which Loki made it" ;; *) bad "C1-24 after-the-fact made-by: $r" ;; esac
+r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"), b = d.buildAttestation(process.argv[1], "seal", "unknown"); console.log(b.ok ? "built" : b.error)' "$(RD plain)" 2>&1)"
+case "$r" in *"not a plain version"*) ok "C1-24 a Loki whose version is unknown writes no bundle (one that could never verify), and says why" ;; *) bad "C1-24 unknown version build: $r" ;; esac
 
 finish
