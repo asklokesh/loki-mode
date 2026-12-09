@@ -90,7 +90,9 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
     changeId,
     requestRef: m.requestRef ?? str(link("request")?.data.ref),
     repo: m.latest?.originRepo ?? null, status, prUrl,
-    verdict: m.lastDone ? effectiveVerdict({ verdict: m.lastDone.verdict, tampered: m.lastDone.tampered === 1, attested: m.lastDone.attested === 1, sig_checked: m.lastDone.sigChecked === 1 }) : null, // review S4: the effective verdict, as GET /v1/runs shows it lastRunId: m.latest?.runId ?? null, lastSourceId: m.latest?.sourceId ?? null,
+    // review S4: the effective verdict, as GET /v1/runs shows it
+    verdict: m.lastDone ? effectiveVerdict({ verdict: m.lastDone.verdict, tampered: m.lastDone.tampered === 1, attested: m.lastDone.attested === 1, sig_checked: m.lastDone.sigChecked === 1 }) : null,
+    lastRunId: m.latest?.runId ?? null, lastSourceId: m.latest?.sourceId ?? null,
     runCount: m.n, tampered: Number(m.tampered > 0),
     costUsd: m.n > 0 && m.nullCost === 0 ? m.cost : null, // never a fake sum: one unpriced run makes it unknown
     partialUsd: m.partialUsd, measuredSessions: m.measured, totalSessions: m.total,

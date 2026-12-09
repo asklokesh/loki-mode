@@ -208,6 +208,7 @@ await leg("C6 runs of one issue are one Change: count, verdict of the last finis
   let d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
   eq([d.run_count, d.verdict, d.cost_usd, d.partial_usd, d.pr_url, d.request_ref, d.status, d.input_tokens], [2, "VERIFIED", 0.5, 0.5, "https://github.com/acme/api/pull/8", "acme/api#42", "pr_opened", 20], "two priced runs");
   eq(d.runs.map((r: { run_id: string }) => r.run_id), [a1.id, a2.id], "runs oldest first");
+  eq(d.last_run?.run_id, a2.id, "last_run names the newest run of the Change (the assignment once sat behind a trailing comment and was always null)");
   eq((await ingest(cp.app, a3.id, a3.evs)).status, 200, "ingest the unpriced run");
   d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
   eq([d.run_count, d.cost_usd, d.partial_usd, d.measured_sessions, d.total_sessions], [3, null, 0.5, 2, 3], "one unpriced run makes the cost unknown, never a fake sum");
