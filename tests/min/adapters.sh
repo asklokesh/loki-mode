@@ -31,7 +31,9 @@
 #   4. util/outbox.ts enqueue(): store payload without clean(); the secrets assertion must fail (a token in comment text).
 #   5. integrations/writeback.ts: drop `kind === kindSkip` from the Jira/Linear loop; the jira-origin assertion must fail.
 #   6. integrations/servicenow.ts req(): append env.LOKI_SERVICENOW_PASSWORD to a thrown failure's reason; the secrets assertion must fail.
-#   7. util/outbox.ts clean(): redact every payload value; the spooled ServiceNow assertion must fail (correlation_id altered).
+#   7. util/outbox.ts clean(): run every payload value through redaction and append a character to correlation_id (redaction
+#      alone left a 32-hex id intact; the plant stands in for a rule that would not); the spooled ServiceNow assertion must fail.
+#   8. util/outbox.ts drain(): sort pending entries by key only; the spooled Jira order assertion fails in most runs (4 of 6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
