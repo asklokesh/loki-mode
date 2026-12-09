@@ -53,7 +53,7 @@
 #       contrib/index.ts wraps the call too, so the hook still returns with one line.)
 #   C1h verifyAttestation: skip the claimed-row evidence test; C1-5 forged row reads VERIFIED.
 #   C1j buildAttestation: drop the mappedIds test (rows from any framework); the C1-5 'source not read' build leg shows 2 rows.
-#   C1k verifyAttestation: drop the not-mapped framework test; the C1-5 'source not read' signed claim falls to the evidence test, a different reason.
+#   C1k verifyAttestation: drop the not-mapped framework test; the C1-5 signed claim of a 'source not read' row reads VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
