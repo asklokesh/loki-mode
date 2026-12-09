@@ -576,6 +576,26 @@ await leg("C19 review 2 item 6: with a 100-character owner/repo a finished issue
   ok(keys.every((k) => /^q:[0-9a-f]{64}$/.test(k)) && new Set(keys).size === 3, JSON.stringify(keys));
   a.close();
 });
+await leg("C20 review 2 item 5: the store took #5 but the answer was lost, so #5 went to the file; run with the server down ran it from the file; when the server is back the store's copy is cancelled and never runs", async () => {
+  const a = mk({ queue: true }), d = checkout("c20"); let down = false, lose = true, runs = 0;
+  const f = (async (u: string, init: RequestInit) => {
+    if (down) throw new Error("connection refused");
+    const r = await a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+    if (lose && (init?.method ?? "GET") === "POST" && new URL(u).pathname === "/v1/queue/items") { lose = false; throw new Error("answer lost"); }
+    return r;
+  }) as unknown as typeof fetch;
+  const outs: string[] = [], errs: string[] = [];
+  const run = (args: string[]) => queueCmd.runQueue(args, { lokiDir: join(d, ".loki"), governor: stubGovernor, out: (x: string) => outs.push(x), err: (x: string) => errs.push(x), runner: async () => { runs++; return { rc: 0, output: "" }; }, control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl: f, cwd: d } });
+  eq(await run(["add", "#5"]), 0, "add");
+  eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["#5"], "in the file");
+  down = true; eq(await run(["run", "--no-pr"]), 0, "run from the file"); eq(runs, 1, "ran once from the file");
+  down = false; eq(await run(["work", "--once"]), 0, "back");
+  eq(runs, 1, "the store's copy did not run");
+  ok(errs.join("").includes("cancelled acme/api#5") && errs.join("").includes("already ran from the file queue"), errs.join(""));
+  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[]).map((i) => i.state), ["cancelled"], "cancelled in the store");
+  ok(!existsSync(join(d, ".loki/queue-ran-offline.json")) || JSON.parse(readFileSync(join(d, ".loki/queue-ran-offline.json"), "utf8")).items.length === 0, "the record is cleared");
+  a.close();
+});
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
   mkdirSync(join(d, ".loki"), { recursive: true });

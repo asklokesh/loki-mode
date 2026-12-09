@@ -640,6 +640,38 @@ async function moveFileItems(cp: Cp, d: QueueDeps, repo: string | null): Promise
   if (foreign > 0) d.err(`loki queue: ${foreign} item${foreign === 1 ? "" : "s"} in ${queuePath(d.lokiDir)} belong to another repository than this checkout's (${isLocalRepo(repo) ? "none: no GitHub origin" : repo}); left in the file\n`);
 }
 
+// review 2 item 5: a `loki queue run` on the file queue while the switch is on but the store did not answer records, per item it ran, the key the
+// store would hold it under (an add whose answer was lost may have stored it). On the next command that reaches the store, any such item still
+// open there is cancelled, so it does not run a second time. Bounded: the newest 1000 entries, each dropped after the store's retention (30 days).
+const offlinePath = (lokiDir: string): string => join(lokiDir, "queue-ran-offline.json");
+type OfflineRun = { key: string; ref: string; ran_at: string };
+function readOffline(lokiDir: string): OfflineRun[] {
+  try { const d = JSON.parse(readFileSync(offlinePath(lokiDir), "utf8")) as { items?: OfflineRun[] }; return Array.isArray(d.items) ? d.items.filter((x) => typeof x?.key === "string") : []; } catch { return []; }
+}
+function writeOffline(lokiDir: string, items: OfflineRun[]): void {
+  try { mkdirSync(lokiDir, { recursive: true }); atomicWriteText(offlinePath(lokiDir), JSON.stringify({ version: 1, items: items.slice(-1000) }, null, 2) + "\n"); } catch { /* best effort: the store may run the item again */ }
+}
+async function cancelRanOffline(cp: Cp, d: QueueDeps): Promise<void> {
+  const items = readOffline(d.lokiDir);
+  if (items.length === 0) return;
+  const cutoff = d.now().getTime() - 30 * 86_400_000, keep: OfflineRun[] = [];
+  for (const it of items) {
+    if (Date.parse(it.ran_at) < cutoff) continue;
+    try {
+      const r = await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", dedupe_key: it.key, limit: "1" })}`);
+      if (r.status !== 200) { keep.push(it); continue; }
+      const found = ((r.body.items as CpItem[] | undefined) ?? [])[0];
+      if (found?.state === "leased") d.err(`loki queue: ${found.ref} (${found.id}) already ran from the file queue while the Control Plane was away and is running in the store too; it was not stopped\n`);
+      if (found?.state === "queued") {
+        const c = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(found.id)}/cancel`, {});
+        if (c.status === 200) d.err(`loki queue: cancelled ${found.ref} (${found.id}) in the Control Plane work queue: it already ran from the file queue while the Control Plane was away\n`);
+        else { keep.push(it); continue; }
+      }
+    } catch { keep.push(it); }
+  }
+  writeOffline(d.lokiDir, keep);
+}
+
 /** Every open item of this repository, oldest first. One page is 200; the store holds at most LOKI_QUEUE_MAX_OPEN open items. */
 async function openItems(cp: Cp, repo: string | null, state = "queued,leased"): Promise<CpItem[] | string> {
   const out: CpItem[] = [];
@@ -965,6 +997,16 @@ async function controlQueue(sub: string | undefined, rest: readonly string[], d:
   if (typeof cp === "string") {
     if (sub === "work") { d.err(`loki queue work: LOKI_QUEUE=control but ${cp}; no worker started\n`); return 1; }
     d.err(`loki queue: LOKI_QUEUE=control but ${cp}; using the file queue (${queuePath(d.lokiDir)})\n`);
+    if (sub === "run") {
+      // review 2 item 5: remember the key of each item this run takes from the file, so the store's copy (if any) is cancelled on next contact
+      const repo = await checkoutRepo(ci.cwd ?? process.cwd(), env), at = new Map(readQueue(d.lokiDir).map((i) => [i.ref, i.added_at]));
+      const prev = d.onResult;
+      d.onResult = (r) => {
+        prev?.(r);
+        const added = at.get(r.ref);
+        if (added) { const q = qualify(r.ref, repo); writeOffline(d.lokiDir, [...readOffline(d.lokiDir), { key: itemKey(q, added), ref: q.ref, ran_at: d.now().toISOString() }]); }
+      };
+    }
     return null;
   }
   const repo = await checkoutRepo(ci.cwd ?? process.cwd(), env);
@@ -981,6 +1023,7 @@ async function controlQueue(sub: string | undefined, rest: readonly string[], d:
 }
 
 async function controlSub(cp: Cp, sub: string | undefined, rest: readonly string[], d: QueueDeps, ci: ControlInject, env: NodeJS.ProcessEnv, repo: string | null): Promise<number | null> {
+  await cancelRanOffline(cp, d);
   if (sub === "add" || sub === "list" || sub === "run" || sub === "work") await moveFileItems(cp, d, repo);
   switch (sub) {
     case "add": return controlAdd(cp, rest, d, repo);
