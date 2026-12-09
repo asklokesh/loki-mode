@@ -189,6 +189,8 @@ const HOME_PATH = /\/(?:Users|home)\/[^/\s"']+/g;
 const kidOfJwt = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(x) ? x : null);
 const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "string" ? kidOfJwt((JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as Rec)["kid"]) : null; } catch { return null; } };
 const prefixDigest = (lines: readonly string[], n: number): string => sha256Hex(n > 0 ? lines.slice(0, n).join("\n") + "\n" : "");
+/** Index of the first log.sealed that is not a checkpoint (the line before it is not receipt.sealed), or -1. */
+const firstEndSeal = (ev: readonly (Rec | null)[]): number => ev.findIndex((e, k) => e?.["type"] === "log.sealed" && ev[k - 1]?.["type"] !== "receipt.sealed");
 /** The number of leading lines of the log that hash to `bound` (the receipt's events_sha256), the same walk checkEventLog makes; null when none does. */
 function boundPrefix(lines: readonly string[], bound: string): number | null {
   const h = createHash("sha256");
@@ -236,9 +238,10 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
   if (n === null) return bad("events.jsonl holds no prefix that hashes to the receipt's events_sha256");
   const ev = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
   if (mode === "export" && r["log_seal"] === true) {
-    const done = ev.findLastIndex((e) => e?.["type"] === "run.completed"), ls = done >= 0 ? ev[done + 1] : null;
-    const d = done >= 0 ? prefixDigest(lines, done + 1) : "";
-    if (ls?.["type"] === "log.sealed" && done + 1 >= n && isRec(ls["data"]) && ls["data"]["events_sha256"] === d) { n = done + 1; digest = d; boundBy = "log.sealed"; }
+    // 7a: the first end seal (a log.sealed not right after receipt.sealed), as the Control Plane counts the signed log (integrity.ts sealedPrefix);
+    // the receipt verifier checks every log.sealed in the chain, this one included. Its prefix is every line before it.
+    const end = firstEndSeal(ev), ls = end > 0 ? ev[end] : null, d = end > 0 ? prefixDigest(lines, end) : "";
+    if (ls && end >= n && isRec(ls["data"]) && ls["data"]["events_sha256"] === d) { n = end; digest = d; boundBy = "log.sealed"; }
   }
   if (ev.slice(0, n).some((e) => e === null)) return bad("the signed prefix of events.jsonl holds a line that is not a JSON object");
   // The log is append-only, so an unsigned event recorded at build time stays at its seq; lines appended after the build are not part of this bundle.
@@ -383,7 +386,8 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   if (boundBy === "receipt.events_sha256") { if (r["events_sha256"] !== dg) return T("the event log it names is not the one the signed receipt binds (events_sha256)"); }
   else if (boundBy === "log.sealed") {
     let ls: unknown; try { ls = JSON.parse(lines[n] ?? ""); } catch { ls = null; }
-    if (r["log_seal"] !== true || !isRec(ls) || ls["type"] !== "log.sealed" || !isRec(ls["data"]) || ls["data"]["events_sha256"] !== dg) return T("the event log it names is not the prefix the signed log.sealed line covers");
+    const evs = lines.map((l): Rec | null => { try { const x: unknown = JSON.parse(l); return isRec(x) ? x : null; } catch { return null; } });
+    if (r["log_seal"] !== true || !isRec(ls) || ls["type"] !== "log.sealed" || !isRec(ls["data"]) || ls["data"]["events_sha256"] !== dg || firstEndSeal(evs) !== n) return T("the event log it names is not the prefix the first signed end seal (log.sealed) covers");
   } else return T(`unknown event log binding ${JSON.stringify(boundBy)}`);
   const seenAt = ann["linesSeen"];
   if (typeof seenAt !== "number" || !Number.isInteger(seenAt) || seenAt < n || seenAt > lines.length) return T("events.jsonl is shorter than the log the bundle saw");

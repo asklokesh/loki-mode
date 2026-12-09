@@ -65,6 +65,7 @@
 #   S8 proof.ts: drop the --attest help lines; C1-16 fails.
 #   K1 receipt_dsse.ts jwtKid: read the kid through idOf again (first character alphanumeric only); C1-17 says unsigned.
 #   X1 buildAttestation: copy the mapping rows whole again; C1-5 finds nistCrossReference in a signed row.
+#   7a buildAttestation: bind up to the last run.completed again; C1-18 binds the later prefix (lines differ).
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -731,5 +732,19 @@ first="$(cd "$ROOT/loki-ts" && bun "$C1/edgekey.ts" "$C1")"
 rm -rf "${C1:?}/edge"; (cd "$ROOT/loki-ts" && env LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/edge.pem" bun "$C1/mk.ts" "$C1/edge") && (cd "$ROOT/loki-ts" && env -u LOKI_ATTEST LOKI_ATTEST=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/edge.pem" bun "$C1/hook.ts" "$(RD edge)" >/dev/null 2>"$C1/edge.err")
 r="$(c1v --pubkey "$C1/edge.jwk" "$(RD edge)/attestation.dsse.json")"
 case "$first|$r" in [-_]"|0 VERIFIED"*) ok "C1-17 a key id starting with '$first' is attested and verifies" ;; *) bad "C1-17 edge kid '$first': $r $(cat "$C1/edge.err")" ;; esac
+
+# C1-18 (review 7a): after the fact the bundle binds the prefix of the FIRST end seal, as the Control Plane counts the signed log, not the last
+# run.completed; a cancelled-then-resumed log (two run.completed, two end seals) shows the difference. In process: no signature is needed to build.
+c1copy a7; r="$(cd "$ROOT/loki-ts" && bun -e '
+import { createHash } from "node:crypto"; import { readFileSync, writeFileSync } from "node:fs";
+const d = await import("./src/features/receipt_dsse.ts"), dir = process.argv[1];
+const rp = dir + "/receipt.json", r = JSON.parse(readFileSync(rp, "utf8")); r.log_seal = true; writeFileSync(rp, JSON.stringify(r, null, 2) + "\n");
+const lines = readFileSync(dir + "/events.jsonl", "utf8").split("\n").filter((l) => l.trim());
+const ev = (type: string, data: Record<string, unknown>) => JSON.stringify({ v: 1, seq: lines.length, ts: "2026-10-17T05:42:00.000Z", run: "c1-run", type, stage: null, data });
+const seal = () => ev("log.sealed", { events_sha256: createHash("sha256").update(lines.join("\n") + "\n").digest("hex"), tampered: false });
+lines.push(ev("run.completed", { cancelled: true })); const first = lines.length; lines.push(seal()); lines.push(ev("run.resumed", {})); lines.push(ev("run.completed", {})); lines.push(seal());
+writeFileSync(dir + "/events.jsonl", lines.join("\n") + "\n");
+const b = d.buildAttestation(dir, "export", "0.0.0"); console.log(b.ok ? [b.statement.predicate.eventLog.annotations.boundBy, b.statement.predicate.eventLog.annotations.lines === first].join(",") : b.error);' "$(RD a7)" 2>&1)"
+[ "$r" = "log.sealed,true" ] && ok "C1-18 a cancelled-then-resumed log: the bundle binds the prefix of the first end seal, as the Control Plane counts it" || bad "C1-18 first end seal: $r"
 
 finish
