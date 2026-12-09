@@ -429,8 +429,8 @@ route_is "LOKI_SDK_MODE=full start <prd>: no notice, engine10" "BUN: engine10 --
 route_is "LOKI_SDK_LOOP=1 quick: no notice (quick never had a separate loop)" "BUN: engine10 --no-pr fix the bug~" LOKI_SDK_LOOP=1 -- quick "fix the bug"
 head -c 100000 /dev/zero | tr '\0' 'a' > "$RR/cap.md"; head -c 100001 /dev/zero | tr '\0' 'a' > "$RR/big.md"
 route_is "start <100000-byte PRD> runs engine10" "BUN: engine10 -- $(cat "$RR/cap.md")~" -- start cap.md
-route_is "#759 start --brief=-h: the flag-shaped brief reaches engine10 as the task, after --" "BUN: engine10 -- -h~" -- start --brief=-h
-route_is "#759 start --brief=--verbose: the task word is no flag (no --verbose banner, no engine10 flag)" "BUN: engine10 -- --verbose~" -- start --brief=--verbose
+route_is "#759 start --brief=-h: the flag-shaped brief reaches engine10 as the task, after --" "BUN: engine10 --words -- -h~" -- start --brief=-h
+route_is "#759 start --brief=--verbose: the task word is no flag (no --verbose banner, no engine10 flag)" "BUN: engine10 --words -- --verbose~" -- start --brief=--verbose
 BIGN="loki: routing this call to the legacy engine: PRD is larger than 100000 bytes (engine10 carries the task in single strings, capped at 128 KiB on Linux).~"
 route_is "start <100001-byte PRD> runs the legacy engine, never engine10" "${BIGN}BASH: start big.md~" -- start big.md
 route_is "LOKI_SDK_MODE=full start <100001-byte PRD> is refused in one line" "loki: this PRD is 100001 bytes, over the 100000-byte limit of the Loki 10 engine, and the legacy engine has no Agent SDK path; trim the PRD below 100 KB, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI~" LOKI_SDK_MODE=full -- start big.md

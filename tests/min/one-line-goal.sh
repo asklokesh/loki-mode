@@ -172,7 +172,7 @@ done
 #   o-run-not-known-yet                the repository's page or the home page instead of a broken link, and the panel says which
 #   o-without-a-browser-shows-the-link LOKI_NO_BROWSER=1 or no terminal: nothing is spawned, the whole link is on the panel
 #   o-cannot-start-says-so-in-one-line one line ending in the command to run; the run goes on
-#   summary-dashboard-line             Dashboard: <url> in the final summary inside the line cap, absent when no dashboard runs
+#   summary-dashboard-line             Dashboard: <url> on its own line in the final summary (never on Spend or Time; #765), absent when no dashboard runs
 for leg in keys-line o-opens-this-run o-run-not-known-yet o-without-a-browser-shows-the-link o-cannot-start-says-so-in-one-line summary-dashboard-line; do
     grep -qx "PASS $leg" <<< "$lc" && ok "dashboard key, $leg" || bad "dashboard key, $leg: $(grep -A12 "^FAIL $leg" <<< "$lc" | cut -c1-300)"
 done

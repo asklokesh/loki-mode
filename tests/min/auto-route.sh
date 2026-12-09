@@ -83,6 +83,7 @@
 #  46. supervisor.ts (#759): drop the `if (eoo)` guard (DASH engine leg: `-- --json` reads as the flag, "no goal given").
 #  47. start.ts engineArgv (#759): drop the `--` separator (DASH twin leg). 48. start.ts: drop the brief marker (DASH twin leg: brief=undefined).
 #  49. route.sh (#759): decide the bare verb on the --brief type instead of the classified one (DASH brief words: the flag-first --brief acme/x#5 is no longer run).
+#  50. route.sh (#765): drop the --words mark before `--` (DASH router and DASH brief words legs). 51. start.ts engineArgv (#765): drop --words (DASH twin leg).
 #   Equivalent, not killable here: childEnv sending a role pin through routerSessionPin (it differs only with the router on and the advisor
 #   unavailable, which the stub does not produce); the run() cap guard (childEnv pins opts.roleModel either way).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -890,14 +891,14 @@ DS="$(cd "$DR" && env -u LOKI_ENGINE -u LOKI_PROVIDER -u LOKI_PRD_FILE /bin/bash
 for row in "start --brief=-h" "start --brief=--dangerously-skip-permissions" "start --brief -x" "start prd-h.md" "start add-x --no-pr" "start --no-pr" "quick --brief=-h --deep"; do
   set -- $row; loki_route_dispatch "$@" 2>/dev/null; printf "%s:%s:%s;" "$R_INPUT_TYPE" "$(printf "%s," ${R_E10_ARGS[@]+"${R_E10_ARGS[@]}"})" "$R_ERR"
 done' _ "$ROOT" 2>&1)"
-[ "$DS" = "brief:--,-h,:;brief:--,--dangerously-skip-permissions,:;brief:--,-x,:;prd:--,-h,:;brief:add-x,--no-pr,:;none:--no-pr,--,:;brief:--no-pr,--deep,--,-h,:;" ] \
-    && ok "DASH router: --brief=-h, --brief=--dangerously-skip-permissions, --brief -x (words, not refused) and a PRD holding only -h go after --; a typed positional and the no-task shape are unchanged" || bad "DASH router gave: $DS"
+[ "$DS" = "brief:--words,--,-h,:;brief:--words,--,--dangerously-skip-permissions,:;brief:--words,--,-x,:;prd:--,-h,:;brief:add-x,--no-pr,:;none:--no-pr,--,:;brief:--no-pr,--deep,--words,--,-h,:;" ] \
+    && ok "DASH router: --brief=-h, --brief=--dangerously-skip-permissions, --brief -x (words, not refused, marked --words for the engine, #765) and a PRD holding only -h go after --; a typed positional and the no-task shape are unchanged" || bad "DASH router gave: $DS"
 DB="$(cd "$DR" && env -u LOKI_ENGINE -u LOKI_PROVIDER -u LOKI_PRD_FILE /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; shift
 for b in "In src/app.ts rename foo to bar, as discussed in #12" "update docs/README and close acme/x#5" README.md plan.md "$(printf "line one\nline two")"; do
   loki_route_dispatch start --brief "$b" 2>/dev/null; printf "%s:%s:%s;" "$R_INPUT_TYPE" "${R_E10_ARGS[*]}" "$R_ERR"
 done; loki_route_dispatch --brief acme/x#5 2>/dev/null; printf "bare=%s:%s:%s" "$R_DECIDED" "$R_INPUT_TYPE" "${R_E10_ARGS[*]}"' _ "$ROOT" 2>&1)"
-[ "$DB" = "task:-- In src/app.ts rename foo to bar, as discussed in #12:;task:-- update docs/README and close acme/x#5:;brief:-- README.md:;brief:-- plan.md:;task:-- line one
-line two:;bare=1:brief:-- acme/x#5" ] \
+[ "$DB" = "task:--words -- In src/app.ts rename foo to bar, as discussed in #12:;task:--words -- update docs/README and close acme/x#5:;brief:--words -- README.md:;brief:--words -- plan.md:;task:--words -- line one
+line two:;bare=1:brief:--words -- acme/x#5" ] \
     && ok "DASH brief words: a --brief value is never an issue ref, a PRD path (present or missing) or split, a multi-line brief stays one task; the flag-first bare form still runs it" || bad "DASH brief words gave: $DB"
 DE="$T/dash-norepo"; mkdir -p "$DE" && printf 'x\n' > "$DE/keep.txt"
 de_run() { (cd "$DE" && env -u LOKI_PROVIDER "${TO[@]}" bun "$ROOT/loki-ts/dist/loki.js" engine10 "$@" 2>&1; printf 'rc=%s' "$?") | tr '\n' ' '; }
@@ -911,7 +912,7 @@ import { parseStartArgs, engineArgv } from "./src/commands/start.ts";
 const p = (a) => parseStartArgs(a, () => {}, () => {}, () => {});
 const b = p(["--brief", "README.md", "--dry-run"]), q = p(["README.md", "--dry-run"]), h = p(["--brief=-h", "--no-pr", "--attempts", "2"]), w = p(["fix x", "--attempts", "2"]);
 console.log([b.brief, q.brief, engineArgv(b, b.prdPath, false).slice(2).join(","), engineArgv(h, h.prdPath, true).slice(2).join(","), engineArgv(w, w.prdPath, false).slice(2).join(","), engineArgv(q, "Add x.", false).slice(2).join(",")].join("|"));' 2>&1)"
-[ "$DT" = "true||--,README.md|--no-pr,--,-h|fix x|--,Add x." ] \
+[ "$DT" = "true||--words,--,README.md|--no-pr,--words,--,-h|fix x|--,Add x." ] \
     && ok "DASH twin start.ts: a --brief value is marked as words (never read as a file) and goes after --, as does a PRD's content; a typed positional keeps its place" || bad "DASH twin start.ts gave: $DT"
 
 finish

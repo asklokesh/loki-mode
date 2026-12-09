@@ -4,7 +4,7 @@
 import { formatDuration, spendSoFar } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { terminalWidth } from "../util/term_width.ts";
-import { controlRunLink } from "../util/run_outputs.ts";
+import { controlRunLink, runBaseOverride } from "../util/run_outputs.ts";
 import { aweOn } from "../util/receipt_surface.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { safeGit, treeSnapshot } from "../util/safe_git.ts";
@@ -19,8 +19,18 @@ export function candidateDiff(repoDir: string, base: string | null, paths: strin
   const snap = treeSnapshot(repoDir); if (!snap) return null;
   try { return safeGit(repoDir, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, snap, "--", ...paths.map((p) => `:(literal)${p}`)], { timeout: 10_000, maxBuffer: 8 << 20 }); } catch { return null; }
 }
+/** #765: the files and line counts of the change measured from `base` (the effective base of a continue run whose merge with the target implement undid,
+ *  util/run_outputs.ts runBaseOverride) against a snapshot of the working tree, .loki left out. null when git cannot answer. */
+export function diffStatFrom(repoDir: string, base: string): { paths: string[]; added: number; removed: number } | null {
+  const snap = treeSnapshot(repoDir); if (!snap) return null;
+  try {
+    const out = safeGit(repoDir, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", base, snap, "--", ".", ":(exclude).loki"], { timeout: 10_000, maxBuffer: 8 << 20 });
+    const rows = out.split("\n").map((l) => /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(l)).filter((m): m is RegExpExecArray => m !== null);
+    return { paths: rows.map((m) => m[3]!), added: rows.reduce((n, m) => n + (m[1] === "-" ? 0 : Number(m[1])), 0), removed: rows.reduce((n, m) => n + (m[2] === "-" ? 0 : Number(m[2])), 0) };
+  } catch { return null; }
+}
 const safeLine = (l: string, w: number): string => { const s = redactSecrets(l.replace(/\t/g, "    ").replace(UNSAFE_TERMINAL_CHARS_RE, " ")); return s.length > w ? `${s.slice(0, Math.max(0, w - 3))}...` : s; };
-export interface CandidateOpts { env?: NodeJS.ProcessEnv; repoDir?: string; columns?: number; diffOf?: (base: string | null, paths: string[]) => string | null }
+export interface CandidateOpts { env?: NodeJS.ProcessEnv; repoDir?: string; columns?: number; diffOf?: (base: string | null, paths: string[]) => string | null; statFrom?: (base: string) => { paths: string[]; added: number; removed: number } | null }
 /** AWE-1: prints the candidate block on implement's stage.completed, one tick per verify test.result, and the checked line when verify completes. A failed or skipped verify never reads as checked. */
 export class CandidateView {
   private base: string | null = null; private pending = false; private shown = false;
@@ -32,12 +42,14 @@ export class CandidateView {
     if (e.type === "stage.completed" && e.stage === "intake" && typeof e.data.base_sha === "string") this.base = e.data.base_sha;
     else if (e.type === "stage.completed" && e.stage === "implement" && !this.shown) {
       const ds = e.data.diff_stat as { files?: unknown; added?: unknown; removed?: unknown; paths?: { path?: unknown }[] } | undefined;
-      const paths = (Array.isArray(ds?.paths) ? ds!.paths : []).map((p) => p.path).filter((p): p is string => typeof p === "string" && !p.startsWith(".loki/"));
+      const repo = this.o.repoDir ?? process.env.LOKI_E10_REPO_DIR ?? process.cwd(), over = runBaseOverride([e as EventEnvelope]); // #765: a continue run whose merge with the target was undone is measured from its effective base, not the target tip
+      const od = over ? (this.o.statFrom ?? ((b) => diffStatFrom(repo, b)))(over) : null; if (over && od) this.base = over;
+      const paths = od ? od.paths : (Array.isArray(ds?.paths) ? ds!.paths : []).map((p) => p.path).filter((p): p is string => typeof p === "string" && !p.startsWith(".loki/"));
       if (paths.length === 0) return; // no change recorded: nothing to show
       this.shown = true; this.pending = true;
-      const text = (this.o.diffOf ?? ((b, p) => candidateDiff(this.o.repoDir ?? process.env.LOKI_E10_REPO_DIR ?? process.cwd(), b, p)))(this.base, paths);
+      const text = (this.o.diffOf ?? ((b, p) => candidateDiff(repo, b, p)))(this.base, paths);
       const body = (text ?? "").split("\n").filter((l) => l && !/^(diff --git|index |similarity |old mode|new mode)/.test(l));
-      const head = `Candidate diff (${CANDIDATE_LABEL}): ${paths.length} file${paths.length === 1 ? "" : "s"}, +${Number(ds?.added ?? 0)} -${Number(ds?.removed ?? 0)}`;
+      const head = `Candidate diff (${CANDIDATE_LABEL}): ${paths.length} file${paths.length === 1 ? "" : "s"}, +${od ? od.added : Number(ds?.added ?? 0)} -${od ? od.removed : Number(ds?.removed ?? 0)}`;
       print([head, ...(text == null ? ["  (diff text unavailable; files: " + paths.join(", ") + ")"] : body.slice(0, MAX_DIFF_LINES).map((l) => `  ${safeLine(l, w - 2)}`)), ...(body.length > MAX_DIFF_LINES ? [`  (+${body.length - MAX_DIFF_LINES} more diff lines; full diff on the run branch)`] : [])].map((l) => safeLine(l, w)));
     } else if (this.pending && e.type === "test.result" && e.stage === "verify") {
       print([safeLine(`  check ${String(e.data.name ?? "check")}: ${String(e.data.result ?? "not recorded")} (${CANDIDATE_LABEL})`, w)]);

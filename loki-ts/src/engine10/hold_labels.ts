@@ -214,6 +214,12 @@ export function readReceiptJson(path: unknown): Record<string, unknown> | null {
   if (typeof path !== "string" || path === "") return null;
   try { const r = JSON.parse(readFileSync(path, "utf8")) as unknown; return r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null; } catch { return null; }
 }
+/** The flaky test names verify recorded (stage data `flaky`), strings only; [] when none. */
+export const flakyOf = (events: readonly Ev[]): string[] => { const f = events.findLast((e) => e.type === "stage.completed" && e.stage === "verify")?.data["flaky"]; return Array.isArray(f) ? f.filter((n): n is string => typeof n === "string") : []; };
+/** #765: the lines that hold nothing, one list for every surface that counts them (the terminal's count line, HANDOFF.md, the Control Plane): the display
+ *  label's rest (collapseNotProven already folded a flood such as 88 "pre red:" tests into one line) plus one line per flaky test. Counting the raw
+ *  not_proven lines instead gave the dashboard 93 where the terminal said 6 for the same run. */
+export const holdsNothingLines = (dl: Pick<DisplayLabel, "rest">, flaky: readonly string[]): string[] => [...dl.rest, ...flaky.map((f) => `flaky test: ${f}`)];
 /** "8 reviewer notes and 3 disclosures" (either part left out at zero; "" when both are zero): the one wording of what holds nothing. */
 export function holdsNothingText(lines: readonly string[]): string {
   const n = lines.filter((l) => REVIEWER_NOTE.test(l)).length, m = lines.length - n;
