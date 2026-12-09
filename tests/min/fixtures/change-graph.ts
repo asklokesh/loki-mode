@@ -294,6 +294,15 @@ await leg("C19 /v1/changes answers 200 for limit=1.5, limit=abc, a 20-digit curs
   eq((await getJ(cp.app, "/v1/changes?cursor=99999999999999999999")).body.changes.length, 0, "a cursor past the end is an empty page");
 });
 
+// C20 (review N2): the status names the code writes are the ones the schema comment names.
+await leg("C20 a signed deploy succeeded is status deployed, rolled_back is deploy_rolled_back, and schema.ts names both", async () => {
+  const mk = (n: number, id: string, status: string) => new Run(rid(n), 25).started({ origin_repo: "acme/dep", change_id: id }).add("deploy.recorded", { environment: "production", status }).seal("VERIFIED");
+  for (const r of [mk(20, "dep-ok", "succeeded"), mk(21, "dep-rb", "rolled_back")]) eq((await ingest(cp.app, r.id, r.evs)).status, 200, `ingest ${r.id}`);
+  eq([(await getJ(cp.app, "/v1/changes/dep-ok")).body.status, (await getJ(cp.app, "/v1/changes/dep-rb")).body.status], ["deployed", "deploy_rolled_back"], "statuses");
+  const line = readFileSync(join(ROOT, "packages/control-plane/src/db/schema.ts"), "utf8").split("\n").find((l) => l.includes('status: text("status").notNull(), // running')) ?? "";
+  ok(line.includes("deployed") && line.includes("deploy_rolled_back") && !/\| rolled_back \|/.test(line), `schema.ts comment: ${line.trim()}`);
+});
+
 // C16 (review S3): an unsigned run from another source cannot raise another Change's signed counts.
 await leg("C16 an approval from an unsigned run of another source is listed on the Change it names but counted only as unsigned", async () => {
   const before = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;

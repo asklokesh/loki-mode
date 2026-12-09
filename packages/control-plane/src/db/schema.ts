@@ -75,7 +75,7 @@ export const changes = sqliteTable("changes", {
   changeId: text("change_id").primaryKey(),
   requestRef: text("request_ref"), // the issue ref of the change's runs, else the last change.linked rel "request"
   repo: text("repo"), // origin repo of the latest run
-  status: text("status").notNull(), // running | deployed | deploy_failed | rolled_back | pr_opened | completed | recorded (facts but no run)
+  status: text("status").notNull(), // running | deployed (last signed deploy succeeded) | deploy_<status> for any other deploy status (deploy_started, deploy_failed, deploy_rolled_back) | pr_opened | completed | recorded (facts but no run)
   prUrl: text("pr_url"),
   verdict: text("verdict"), // the verdict of the last finished run
   lastRunId: text("last_run_id"),
