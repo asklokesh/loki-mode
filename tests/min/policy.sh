@@ -53,6 +53,7 @@
 #   P32 (A2 item 4). engine.js decide(): answer every local requirement with the approval of the decision id (the old single lookup): the B and E legs allow.
 #   P33 (A2 item 4). engine.js _decideAction: drop the gate from the requirements: the C leg allows on the local approval alone.
 #   P34 (A2 item 4). engine.js _evaluateRules: drop the global scope value for an inherited rule: the C scope leg allows.
+#   P35 (A2 item 6). autonomy/loki _merge_policy_refusal: drop scope_unresolved from the context: the fork-origin unreadable-PR leg merges.
 #   P29 (A2 item 3). autonomy/loki _merge_pr_gated: pol_top from git rev-parse --show-toplevel again: the linked worktree merge legs merge.
 #   P30 (A2 item 3). engine.js constructor: _projectDir = the given dir (no policyRoot): the linked worktree deploy and pull request gate legs allow.
 #   P31 (A2 item 3). autonomy/loki _policy_root: drop the --git-dir/commondir fallback: the old-git leg fails.
@@ -580,6 +581,11 @@ MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL=
 M="$(mrepo nofacts '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
 MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
 [ "$MRC" = 1 ] && has "M6: when gh cannot name the pull request's repository, a repo deny still applies" "$MOUT" "could not be resolved" || bad "M6 no facts: rc $MRC '$MOUT'"
+
+M="$(mrepo forkfail '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
+git -C "$M" remote add origin https://github.com/me/pay.git
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "item 6: gh cannot read the pull request and the origin is a fork: the repo deny still applies (unresolved, not the origin)" "$MOUT" "could not be resolved" || bad "item 6 fork with unreadable PR: rc $MRC '$MOUT'"
 
 # guard review 4: a merge or deploy decision a local approval can answer says, when it is made, that a local approval is same-machine evidence
 M="$(mrepo note '{"actions":{"merge":"require_approval"}}')"

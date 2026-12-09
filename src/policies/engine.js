@@ -1146,7 +1146,11 @@ class PolicyEngine {
       if (k === 'repo' && /^[a-z][a-z0-9+.-]*:\/\/|^[^@/\s]+@[^:/\s]+:/i.test(v)) v = repoFromRemote(v) || ''; // a url (the pull request's, from loki merge) becomes the canonical repo
       if (v) s[k] = v;
     });
-    if (s.repo === undefined && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
+    // review A2 item 6: a caller that could not read the repository (loki merge when gh cannot read the pull request) says so; the
+    // checkout's origin is then not a stand-in (a fork origin would dodge a repo rule), so a scoped deny or require_approval applies
+    const unresolved = Array.isArray(context.scope_unresolved) ? context.scope_unresolved : [];
+    unresolved.forEach(function (k) { delete s[k]; });
+    if (s.repo === undefined && unresolved.indexOf('repo') === -1 && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
       const o = this._gitOriginRepo();
       if (o) s.repo = o;
     }

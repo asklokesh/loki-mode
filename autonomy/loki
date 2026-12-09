@@ -27257,7 +27257,8 @@ _merge_policy_refusal() {
     local facts="" prurl="" prauthor=""
     facts="$(gh pr view "$pr" --json url,author -q '.url + "\t" + .author.login' 2>/dev/null)" || facts=""
     case "$facts" in *$'\t'*) prurl="${facts%%$'\t'*}"; prauthor="${facts#*$'\t'}" ;; esac
-    ctx="$(node -e 'const [h,p,u,a]=process.argv.slice(1);const c={action:"merge",subject:h,pr:p};if(u)c.scope={repo:u};if(a)c.pr_author=a;process.stdout.write(JSON.stringify(c))' "$head" "$pr" "$prurl" "$prauthor")" \
+    # review A2 item 6: an unreadable pull request is an unresolved repository, never the checkout's origin
+    ctx="$(node -e 'const [h,p,u,a]=process.argv.slice(1);const c={action:"merge",subject:h,pr:p};if(u)c.scope={repo:u};else c.scope_unresolved=["repo"];if(a)c.pr_author=a;process.stdout.write(JSON.stringify(c))' "$head" "$pr" "$prurl" "$prauthor")" \
         || { printf '%s' "policies file cannot be evaluated: the merge context could not be built"; return 1; }
     out="$(_policy_node "$top" 1 pre_deployment "$ctx" 2>/dev/null)" || rc=$?
     local src=""
