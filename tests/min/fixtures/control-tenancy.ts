@@ -8,7 +8,7 @@
 // every one turned at least one leg red; files are packages/control-plane/src/ unless named):
 //   P1 auth.ts tenancyGuard: skip runInOrg; P2 app.ts: listRuns without repos; P3 auth.ts: skip the scope check; P4 db/tenancy.ts resolveToken:
 //   ignore revoked_at; P5 resolveToken: ignore expires_at; P6 resolveToken: compare the hash with ===; P7 auth.ts: 401 body echoes the token;
-//   P8 auth.ts: an undeclared route passes for a scoped token; P9 auth.ts ingestRefusal: always null; P10 app.ts: tenancyGuard with the switch
+//   P8 auth.ts: an undeclared route passes for a scoped token; P9 auth.ts ingestRefusal: always null (that code was removed in review 3); P10 app.ts: tenancyGuard with the switch
 //   off; P11 audit.ts: actor ignores actorLabel; P12 resolveToken: a missing membership reads as member; P13 auth.ts runOfPath: no source:run
 //   form; P14 routes/workspace.ts: read the store with the switch off; P15 runs.ts: an empty repos list matches every run; P16 auth.ts: refuse
 //   an lkt_ token when no token exists; P17 db/tenancy.ts listTokens: include the hash; P18 autonomy/loki cmd_enterprise: ignore LOKI_TENANCY
@@ -485,7 +485,7 @@ await leg("fail open: with the switch on, a store whose tenancy tables cannot be
   u.close();
 });
 await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests (token set and tokenless); a scoped token fails closed", async () => {
-  const drop = (u: { db: { $client: { exec: (q: string) => void } } }) => { for (const tb of ["source_orgs", "scoped_runs", "api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"]) u.db.$client.exec(`drop table if exists ${tb}`); };
+  const drop = (u: { db: { $client: { exec: (q: string) => void } } }) => { for (const tb of ["api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"]) u.db.$client.exec(`drop table if exists ${tb}`); };
   const withTok = mk({ token: OWNER, tenancy: true }); const k = tenants(withTok.db); drop(withTok);
   eq((await call(withTok, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcF", run_id: "rf1", events: [started("rf1", "acme/api")] } })).status, 200, "owner ingest with a token");
   ok((await call(withTok, "GET", "/v1/runs", { tok: k.alice.token })).status >= 400, "a scoped token fails closed");

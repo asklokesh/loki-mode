@@ -1,5 +1,5 @@
-// The actor of the request being handled (tenancy, lane A4). New file: auth.ts sets it, audit.ts and diffstat.ts read it; it lives apart so those
-// readers (which the bundled CLI also pulls in) do not import the server guards.
+// The actor of the request being handled (tenancy, lane A4). New file: auth.ts sets it; audit.ts and routes/stream.ts read it directly, and
+// app.ts and routes/workspace.ts through auth.ts. It lives apart so audit.ts (which the bundled CLI also pulls in) does not import the guards.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ScopedActor } from "../db/tenancy.ts";
 
