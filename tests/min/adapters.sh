@@ -69,6 +69,7 @@
 #   S10. writeback.ts ticketDeliverer: on a found marker return done without the state check; the S10 leg must fail (done).
 #   S11. writeback.ts writeBack: drop the "update went to ServiceNow" line; the S11 leg must fail.
 #   P1. writeback.ts ticketDeliverer: return `sent` without the read-back; the F10 dropped-note leg must fail (done at once).
+#   N12. writeback.ts ticketDeliverer: drop the LOKI_SERVICENOW_DELIVERY_MARKER line; the N12 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -476,6 +477,14 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(first?.state === "pending" && /not confirmed/.test(first.last_error ?? "") && reqs.filter((q) => q.method === "PATCH").length === 1 && after?.state === "done",
     `F10: a dropped note is not taken as delivered (${first?.state} ${JSON.stringify(first?.last_error)}, then ${after?.state})`); }
 
+// N12: LOKI_SERVICENOW_DELIVERY_MARKER=0 sends no marker line and makes no probe or read-back (at least once)
+{ const dir = T + "/spool-n12", k = ob.idempotencyKey("t", "n12", "nomark");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010001", text: "n12 note", status: "", internal: "1" } });
+  const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), attempts: 1 }), { mode: 0o600 });
+  reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL, LOKI_SERVICENOW_DELIVERY_MARKER: "0" }));
+  const p = reqs.filter((q) => q.method === "PATCH"), probes = reqs.filter((q) => q.query.sysparm_display_value === "true");
+  say(p.length === 1 && p[0]!.body.work_notes === "n12 note" && probes.length === 0 && ob.listSpool(dir)[0]?.state === "done", `N12: marker off: no marker, no probe (${p.length} PATCH, ${probes.length} probes)`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -496,7 +505,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 51 ] || bad "expected 51 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 52 ] || bad "expected 52 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

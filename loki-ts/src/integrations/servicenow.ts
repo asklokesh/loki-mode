@@ -18,6 +18,9 @@
 //   LOKI_SERVICENOW_{STARTED,BLOCKED,DONE}_STATE   state value to set on that phase (the instance's own value; unset sets none)
 //   LOKI_SERVICENOW_NOTE_FIELD                  work_notes (default) or comments
 //   LOKI_SERVICENOW_CHANGE=1                    on a finished run with a pull request, create one change_request (type LOKI_SERVICENOW_CHANGE_TYPE, default normal)
+//   LOKI_SERVICENOW_DELIVERY_MARKER=0           with LOKI_OUTBOX=1, send spooled notes without the "[loki-delivery <key>]" line and skip the duplicate
+//                                               probe and read-back (delivery is then at least once). The line is visible to the customer when
+//                                               LOKI_SERVICENOW_NOTE_FIELD=comments.
 // Off unless LOKI_SERVICENOW_URL (https, or http only to a loopback host) and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow
 // number. Requests never follow a redirect. Never throws.
 import { createHash } from "node:crypto";
