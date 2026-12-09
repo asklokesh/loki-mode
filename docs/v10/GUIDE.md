@@ -411,9 +411,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v11.208.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v11.209.0
     with:
-      version: '11.208.0'
+      version: '11.209.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```

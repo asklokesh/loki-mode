@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.209.0 (2026-12-09)
+
+### Fixed
+
+- A run is no longer labelled FAILED for a test that was already failing before the change. On a real run, every promised line was met and the proof passed, yet the run was FAILED because of a frontend test file the change never touched and that fails the same way on the base branch. Two things caused it, and both are fixed:
+  - A test that fails on the base with the same errors, in a test file the change did not edit, is now excused at once: it gets no fix round, it does not lower the label, and it is named as already failing. It stays strict for an edited test file, a test that passed on the base, and a different error (`LOKI_E10_COLLATERAL_RERUN=0` turns the rule off).
+  - The quick re-check after a fix round could lose the names of the failing tests when one test file's output was long, and then counted the failure as new. It now reuses what the full check measured, but only when the test file, the files it covers, its package and the test runner's configuration are unchanged since then (`LOKI_E10_QUICK_PRE_RED_REUSE=0` turns the rule off).
+- The dashboard and the terminal now agree on what a run cost.
+
+### Changed
+
+- The end-of-run summary is readable. Items that hold the label print one per line, at most 5, then "and N more that hold the label". Everything else is one "also:" line of at most 5 items. A long list of symbol names is cut to 5 and "and N more", in the terminal and in the issue comment; the receipt keeps the full list. The list is printed once, not twice.
+- Continuing a draft says what is being continued and what the task is in two plain sentences, with how to start over on its own line.
+- Dashboard: a failed run shows why first, then the checks that failed, and says how to try again when no pull request was opened. The line that names the failing checks reads "These checks failed: ..." and counts as holding the label. The page uses more of a wide screen.
+
+### Checked, and not checked
+
+- Calibration on the held-out set equals the previous release: 32 runs, 29 labeled right, 0 false VERIFIED.
+- The fast checks, the dashboard suite, the CLI suite and the engine end-to-end suite pass on the merged change. The suite that owns the label rules has new cases in both directions: a test the change really breaks still ends FAILED.
+- Not checked: the fix has not been run again on the repository where the wrong label was seen. Why one of two unrelated failing test files was excused early and the other was not is not explained; the new rule covers both.
+- Known: the two cost and time estimates printed at the start of a run can still contradict each other. That fix follows in the next release.
+
 ## v11.208.0 (2026-12-08)
 
 ### Fixed
