@@ -28,6 +28,7 @@ import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef
 import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
+const PROBE_MAX_BYTES = 256 * 1024; // the most of a record's journal the duplicate probe reads
 const TIMEOUT_MS = 5_000; // per call; a phase makes at most four calls (lookup, PATCH, change probe, POST), plus a note-only PATCH after a refused state
 /** Default number formats: a three-letter prefix and seven or more digits. Only these two tables are ever addressed. */
 const NUMBER_RE = /^(INC|CHG)\d{7,10}$/;
@@ -58,7 +59,8 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     return u && p ? `Basic ${Buffer.from(`${u}:${p}`).toString("base64")}` : null;
   };
   const enabled = (): boolean => secureUrl(base()) && auth() !== null; // https, or http only to loopback
-  const req = async (method: string, path: string, what: string, body?: unknown): Promise<AdapterResult<{ status: number; json: unknown }>> => {
+  /** maxBytes: read at most this much of the body (the journal probe); a longer body comes back as text with truncated set and json null. */
+  const req = async (method: string, path: string, what: string, body?: unknown, maxBytes?: number): Promise<AdapterResult<{ status: number; json: unknown; text?: string; truncated?: boolean }>> => {
     try {
       const r = await fetch(`${base()}${path}`, {
         method, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error", // a redirect would carry the body (and on a same-host hop the credentials) elsewhere
@@ -66,6 +68,13 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
       if (!r.ok && r.status !== 404) return httpFailure(what, r.status);
+      if (maxBytes !== undefined && r.body) {
+        const reader = r.body.getReader(), parts: Uint8Array[] = []; let n = 0, truncated = false;
+        for (;;) { const c = await reader.read(); if (c.done) break; parts.push(c.value); n += c.value.length; if (n > maxBytes) { truncated = true; await reader.cancel(); break; } }
+        const text = Buffer.concat(parts).toString("utf8", 0, Math.min(n, maxBytes));
+        if (truncated) return { ok: true, value: { status: r.status, json: null, text, truncated } };
+        try { return { ok: true, value: { status: r.status, json: JSON.parse(text), text } }; } catch { return { ok: true, value: { status: r.status, json: null, text } }; }
+      }
       let json: unknown = null;
       try { json = await r.json(); } catch { /* no body */ }
       return { ok: true, value: { status: r.status, json } };
@@ -140,8 +149,11 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     async hasNote(ref, text) {
       if (!NUMBER_RE.test(ref.key)) return { ok: false, reason: "ServiceNow note probe: not a ServiceNow number", retryable: false };
       const q = new URLSearchParams({ sysparm_query: `number=${ref.key}`, sysparm_limit: "1", sysparm_fields: "sys_id,work_notes,comments", sysparm_display_value: "true" });
-      const r = await req("GET", `/api/now/table/${tableOf(ref.key)}?${q.toString()}`, "ServiceNow note probe");
+      // The documentation available here does not establish a contains filter on journal fields, so the record is fetched and searched, reading at most
+      // PROBE_MAX_BYTES: past that, the text read so far is searched as is (a marker beyond it is missed, and the note may then be posted twice).
+      const r = await req("GET", `/api/now/table/${tableOf(ref.key)}?${q.toString()}`, "ServiceNow note probe", undefined, PROBE_MAX_BYTES);
       if (!r.ok) return r;
+      if (r.value.truncated) return { ok: true, value: (r.value.text ?? "").includes(text) };
       const list = (r.value.json as { result?: unknown } | null)?.result;
       if (!Array.isArray(list)) return { ok: false, reason: "ServiceNow note probe unreadable", retryable: true };
       const row = (list[0] ?? {}) as Row, s = (k: string): string => (typeof row[k] === "string" ? (row[k] as string) : "");

@@ -72,6 +72,7 @@
 #   N12. writeback.ts ticketDeliverer: drop the LOKI_SERVICENOW_DELIVERY_MARKER line; the N12 leg must fail.
 #   N13. outbox.ts readLock(): drop the time-ahead line; the N13 leg must fail.
 #   N15. adapter.ts shown(): return String(v) unchanged; the N15 leg must fail.
+#   N16. servicenow.ts hasNote: on a truncated body return false instead of searching the text read; the N16 leg must fail (the note is posted again).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -109,7 +110,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (mode.sn) { const s = Number(mode.sn); if (mode.snOnce) delete mode.sn; return j(s, { error: { message: "stub" } }); }
     const table = u.pathname.split("/")[4]!, q = u.searchParams.get("sysparm_query") ?? "";
     if (r.method === "GET" && q.startsWith("number=") && mode.probe403 && u.searchParams.get("sysparm_display_value") === "true") return j(403, { error: { message: "ACL" } });
-    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? "") + snNotes, comments: "" } : {}) }] : [] });
+    if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? "") + snNotes + (mode.bigNotes ? "x".repeat(1_000_000) : ""), comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
     if (r.method === "PATCH" && mode.landed503) { mode.notes = String(mode.notes ?? "") + String(body?.work_notes ?? "") + "\n"; return j(503, { error: { message: "stub: landed, then 503" } }); }
@@ -499,6 +500,13 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
 { mode = { evilState: 1 }; const r = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0", LOKI_SERVICENOW_STARTED_STATE: "2" }, { phase: "started" }); mode = {};
   say(/not applied/.test(r.err) && !/[\x00-\x08\x0b-\x1f\x7f]/.test(r.err) && !r.err.includes("Z".repeat(41)), `N15: a hostile reported state is cleaned (${JSON.stringify(r.err).slice(0, 160)})`); }
 
+// N16: the journal probe reads at most 256 KB; a marker inside that is still found on a record with a 1 MB journal
+{ const dir = T + "/spool-n16", k = ob.idempotencyKey("t", "n16", "big");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010001", text: "n16 note", status: "", internal: "1" } });
+  const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), attempts: 1 }), { mode: 0o600 });
+  mode = { notes: `[loki-delivery ${k.slice(0, 16)}]\n`, bigNotes: 1 }; reqs = []; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); mode = {};
+  say(!reqs.some((q) => q.method === "PATCH") && ob.listSpool(dir)[0]?.state === "done", `N16: a capped probe still finds the marker (${ob.listSpool(dir)[0]?.state})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -519,7 +527,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 54 ] || bad "expected 54 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 55 ] || bad "expected 55 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
