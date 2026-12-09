@@ -215,5 +215,5 @@ export function registerRunners(ctx: RouteCtx): void {
   });
 }
 
-/** The lines auth.ts ROUTE_SCOPES needs for a scoped token to read the list (the report and forget stay owner only, which an undeclared route is). */
-export const RUNNER_ROUTE_SCOPES = [["GET", "/v1/runners", "runs:read"]] as const;
+/** The lines for auth.ts ROUTE_SCOPES: a scoped token may read the list (filtered to its organisation here); the report and forget are the owner's. */
+export const RUNNER_ROUTE_SCOPES = [["GET", "/v1/runners", "runs:read"], ["POST", "/v1/runners/report", "machine"], ["DELETE", "/v1/runners/:id", "machine"]] as const;

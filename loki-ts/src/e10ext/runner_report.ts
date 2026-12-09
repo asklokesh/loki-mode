@@ -4,7 +4,7 @@
 // the items it holds. Nothing else about the machine. Sent ONLY when the caller's own env sets LOKI_CONTROL_URL: a run shipping to a discovered
 // local instance (no LOKI_CONTROL_URL) sends nothing new and creates no id file. Never throws; a server without the route (404) is ignored.
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { getVersion } from "../version.ts";
@@ -36,17 +36,20 @@ export function runnerKind(env: NodeJS.ProcessEnv, self?: "queue"): RunnerKind {
 
 const idFile = (env: NodeJS.ProcessEnv): string => join(env.HOME || homedir(), ".loki", "runner-id");
 
-/** The stored random id (created once, exclusive create, mode 0600; a lost race re-reads the winner's). null when it cannot be read or made. */
+/** The stored random id, created once: written whole to a private temp file (mode 0600) and linked into place, so a reader never sees a
+ *  half-written file and a lost race reads the winner's id. null when it cannot be read or made. */
 export function runnerBaseId(env: NodeJS.ProcessEnv): string | null {
   const f = idFile(env);
   const read = (): string | null => { try { const v = readFileSync(f, "utf8").trim(); return ID_RE.test(v) ? v : null; } catch { return null; } };
   const have = read();
   if (have) return have;
+  const tmp = `${f}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     mkdirSync(join(env.HOME || homedir(), ".loki"), { recursive: true });
-    const fd = openSync(f, "wx", 0o600);
+    const fd = openSync(tmp, "wx", 0o600);
     try { writeSync(fd, `rn_${randomBytes(16).toString("base64url")}\n`); } finally { closeSync(fd); }
-  } catch { /* another process created it first, or the directory is not writable */ }
+    linkSync(tmp, f);
+  } catch { /* another process linked its id first, or the directory is not writable */ } finally { try { unlinkSync(tmp); } catch { /* none */ } }
   return read();
 }
 
