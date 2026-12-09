@@ -102,6 +102,9 @@ if (engine.hasLoadErrors()) {
 
 var decided = engine.decide(enforcementPoint, context);
 var result = decided.result;
+if (decided.record && decided.record.approval_note) {
+    process.stderr.write('policy: decision ' + decided.record.id.slice(0, 12) + ' accepts a local approval; ' + decided.record.approval_note + '\n');
+}
 if (decided.record && decided.record.approval_ignored) {
     decided.record.approval_ignored.forEach(function (w) { process.stderr.write('policy: decision ' + decided.record.id.slice(0, 12) + ': ' + w + '\n'); });
 }

@@ -9467,7 +9467,9 @@ _deploy_policy_refusal() {
     if [ "$rc" -eq 2 ]; then
         local did=""
         did="$(_policy_out_field "$out" record.id)"
-        printf '%s' "policy requires approval for deploy: ${why:-no reason given}${did:+; decision ${did:0:12}; record it with: loki policy approve $did}"
+        local dnote=""
+        dnote="$(_policy_out_field "$out" record.approval_note)"
+        printf '%s' "policy requires approval for deploy: ${why:-no reason given}${did:+; decision ${did:0:12}; record it with: loki policy approve $did}${dnote:+ ($dnote)}"
     else
         printf '%s' "policy denied deploy: ${why:-policy check failed (fail-closed)}"
     fi
@@ -27141,7 +27143,7 @@ _merge_policy_refusal() {
     fi
     case "$rc" in
         0) return 0 ;;
-        2) printf 'approval required by %s; decision %s; record it with: loki policy approve %s' "${rule:-policy}" "${id:0:12}" "$id"; return 1 ;;
+        2) printf 'approval required by %s; decision %s; record it with: loki policy approve %s (%s)' "${rule:-policy}" "${id:0:12}" "$id" "$(_policy_out_field "$out" record.approval_note)"; return 1 ;;
         *) printf 'denied by %s: %s; decision %s' "${rule:-policy}" "$reason" "${id:0:12}"; return 1 ;;
     esac
 }
@@ -27453,10 +27455,13 @@ cmd_policy() {
             echo "  approve <decision-id> [--by <name>] [--note <text>]"
             echo "                                    Record an approval for one require_approval decision"
             echo "                                    (printed by the gate that asked, e.g. loki merge). It is signed"
-            echo "                                    with this machine's receipt key and proves that someone with that"
-            echo "                                    key approved, not who. A rule with approval_source: github_review"
-            echo "                                    needs an approving GitHub review instead, which proves that a"
-            echo "                                    second GitHub account approved. Refused inside a build session."
+            echo "                                    with this machine's receipt key: same-machine evidence that this"
+            echo "                                    key signed it, not who, and NOT a second-person control. A build"
+            echo "                                    session is refused the plain forms of approving and of changing"
+            echo "                                    .loki/policy, but one that sets out to defeat that can (same OS"
+            echo "                                    user, the key is readable). A rule that must not be self-approved"
+            echo "                                    sets approval_source: github_review: an approving GitHub review,"
+            echo "                                    which proves that a second GitHub account approved."
             echo "  approvals                         List recorded approvals."
             echo "  decisions                         List decisions made outside a run (merge, deploy)."
             echo "Policies live in .loki/policies.json or .yaml (then ${LOKI_DATA_DIR:-~/.loki}). With none, nothing changes."

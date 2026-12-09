@@ -124,6 +124,9 @@ function redactNote(text) {
   SECRET_PATTERNS.forEach(function (re) { t = t.replace(new RegExp(re.source, re.flags.indexOf('g') === -1 ? re.flags + 'g' : re.flags), '[REDACTED]'); });
   return t;
 }
+/** Printed with a merge or deploy decision that a local approval can answer (no approval_source: github_review). */
+const LOCAL_APPROVAL_NOTE = "a local approval (loki policy approve) is same-machine evidence: it shows this machine's signing key signed it, not that a second person approved; approval_source: github_review on the rule requires a second GitHub account";
+
 /** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
 const SESSION_MARKER = 'LOKI_E10_STAGE';
 
@@ -1083,6 +1086,7 @@ class PolicyEngine {
     record.named = ev.meta.named;
     let result = ev.result;
     const viaGithub = record.decision === 'require_approval' && ev.meta.approvalSource === 'github_review';
+    if (record.decision === 'require_approval' && !viaGithub && (action === 'merge' || action === 'deploy')) record.approval_note = LOCAL_APPROVAL_NOTE; // review: the safe default is visible at decision time
     if (viaGithub) record.approval_source = 'github_review';
     if (viaGithub && typeof ctx.subject === 'string' && ctx.subject !== '') {
       // review M1d: only an approving GitHub review on this head by someone other than the pull request's author answers

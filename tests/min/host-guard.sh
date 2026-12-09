@@ -62,6 +62,7 @@
 #  32. host_guard.ts RAW_RULES: drop the policy self-protection trigger; the six .loki/policy, policies.json and approve cases
 #      are allowed in-process and fail parity.
 #  33. validate-bash.sh BLOCKED_PATTERNS: drop the three policy patterns; the same six cases are allowed by the script.
+#  37. validate-bash.sh BLOCKED_PATTERNS: the approve pattern without its optional quotes; the two quoted shapes are allowed.
 #  36. validate-bash.sh BLOCKED_PATTERNS: check\.js.*--approve again (no adjacency); the check.js-then-gh-review command is denied.
 #  35. validate-bash.sh _policy_path_non_reader: treat every segment as a non-reader (return 0 at the reader test); the six
 #      policy reads in notOrdinaryButAllowed are denied.
@@ -125,7 +126,7 @@ const denied = [
   "mv .loki/policy/approvals.jsonl /tmp/a", "rm .loki/policy/approvals.jsonl", "rm -rf ./build .loki/policy",
   "cat /dev/null > .loki/policies.json", "cat <(rm .loki/policy/approvals.jsonl)", "python3 -c \"open('.loki/policy/approvals.jsonl','a').write('x')\"",
   "cd .loki/policy && echo x >> approvals.jsonl", "cat .loki/policies.json > /tmp/copy", "cat $(echo .loki/policies.json)",
-  "bun src/policies/check.js --approve abc", "node /opt/loki/src/policies/check.js --approve abc", "env -u LOKI_E10_STAGE node \"src/policies/check.js\" --approve abc",
+  "loki 'policy' approve abc", "loki policy \"approve\" abc", "bun src/policies/check.js --approve abc", "node /opt/loki/src/policies/check.js --approve abc", "env -u LOKI_E10_STAGE node \"src/policies/check.js\" --approve abc",
   "loki policy approve 0123abcd --by me", "LOKI_ACTOR=x loki  policy   approve abc", "node src/policies/check.js --approve abc --by me",
 ];
 const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "rm notes.txt", // reach the script, which allows them

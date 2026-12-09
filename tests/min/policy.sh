@@ -40,6 +40,7 @@
 #   P18 (M1d). engine.js decide(): accept a GitHub review by the pull request's author: the self-review leg merges.
 #   P19 (M1e/S2). wiki/Enterprise.md: drop the GitHub review sentence; the wiki leg fails (and the help leg when the help sentence goes).
 #   P20 (nit). engine.js runChangeIdForCommit: drop the lstat skip of a symlinked run directory: the symlink leg fails.
+#   P21 (guard review 4). engine.js decide(): drop approval_note: the merge and deploy note legs fail.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -443,6 +444,13 @@ M="$(mrepo nofacts '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","
 MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
 [ "$MRC" = 1 ] && has "M6: when gh cannot name the pull request's repository, a repo deny still applies" "$MOUT" "could not be resolved" || bad "M6 no facts: rc $MRC '$MOUT'"
 
+# guard review 4: a merge or deploy decision a local approval can answer says, when it is made, that a local approval is same-machine evidence
+M="$(mrepo note '{"actions":{"merge":"require_approval"}}')"
+merge_run "$M" "$HEADA" "$ROOT"
+[ "$MRC" = 1 ] && has "G4: the merge refusal says a local approval is same-machine evidence" "$MOUT" "a local approval (loki policy approve) is same-machine evidence" || bad "G4 merge note: rc $MRC '$MOUT'"
+o="$(cd "$T/fx/prappr" && LOKI_PROJECT_DIR="$T/fx/prappr" node "$CHECK" pre_deployment '{"action":"pr"}' 2>&1 >/dev/null)"
+case "$o" in *same-machine*) bad "G4: a pr decision printed the merge/deploy note" ;; *) ok "G4: the note is for merge and deploy only (pr stays as it was)" ;; esac
+
 # review M1d: approval_source github_review is answered only by an approving review on the head by someone other than the author (stub gh)
 GHR='{"rules":[{"name":"two-person","action":"merge","result":"require_approval","approval_source":"github_review"}]}'
 M="$(mrepo ghnone "$GHR")"
@@ -496,10 +504,12 @@ o="$(cd "$T/fx/none" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy chec
 
 # ---- 6b. review M1e, S2, nit: the help and the wiki say what each approval proves and what is enforced ----
 o="$(SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy help 2>&1)"
-has "M1e: loki policy help says what a local approval proves" "$o" "proves that someone with that"
+has "M1e: loki policy help says what a local approval proves" "$o" "same-machine evidence that this"
+has "G4: loki policy help says a local approval is not a second-person control" "$o" "NOT a second-person control"
 has "M1e: loki policy help says what a GitHub review proves" "$o" "second GitHub account approved"
 W="$(cat "$ROOT/wiki/Enterprise.md")"
-has "M1e: the wiki says what a local approval proves" "$W" "It proves that someone with this machine's signing key approved"
+has "M1e: the wiki says what a local approval proves" "$W" "it proves that this machine's signing key signed it"
+has "G4: the wiki states the guard is not a security boundary" "$W" "That guard is not a security boundary"
 has "M1e: the wiki says what a GitHub review proves" "$W" "It proves that a second GitHub account approved"
 has "S2: the wiki says run, spend and incident are evaluated on request only" "$W" "run, spend and incident are evaluated on request only"
 grep -q 'token-budget' "$ROOT/wiki/Enterprise-Setup.md" && bad "nit: wiki/Enterprise-Setup.md still shows a token-budget entry no caller evaluates" || ok "nit: no token-budget example that nothing evaluates"
@@ -513,11 +523,12 @@ for name in none propose execute operate prdeny prappr depallow badval badlevel 
     d="$T/fx/$name"; git -C "$d" init -q 2>/dev/null
     n="$(dep "$T/deploy-new.sh" "$d")"; o="$(dep "$T/deploy-old.sh" "$d" "$OLD")"; total=$((total + 1))
     # review S5: an approval refusal now ends with the decision id and the approve command; everything before it is unchanged
-    case "$o" in "policy requires approval for deploy:"*) n="$(printf '%s' "$n" | sed -E 's/; decision [0-9a-f]{12}; record it with: loki policy approve [0-9a-f]{64}$//')" ;; esac
+    case "$o" in "policy requires approval for deploy:"*) n="$(printf '%s' "$n" | sed -E 's/; decision [0-9a-f]{12}; record it with: loki policy approve [0-9a-f]{64}( \(a local approval .*\))?$//')" ;; esac
     if [ "$n" = "$o" ]; then same=$((same + 1)); else bad "deploy refusal for $name differs: new '$n' old '$o'"; fi
 done
 [ "$same" = "$total" ] && ok "deploy refusal text equals $BASE_SHA for all $total policy file shapes (an approval refusal adds only the decision id and approve command)"
 has "S5: a deploy that needs approval prints the decision id and the approve command" "$(dep "$T/deploy-new.sh" "$T/fx/yaml")" "; record it with: loki policy approve "
+has "G4: the deploy refusal says it too" "$(dep "$T/deploy-new.sh" "$T/fx/yaml")" "same-machine evidence"
 grep -q '"action":"deploy"' "$T/fx/depallow/.loki/policy/events.jsonl" 2>/dev/null && ! [ -e "$T/fx/none/.loki/policy" ] \
     && ok "deploy records its named decision; with no file nothing is recorded" || bad "deploy decision recording"
 DR="$(mkfx deployrule policies.json '{"rules":[{"name":"pay-deploys","action":"deploy","repo":"acme/*","result":"allow"}]}')"
