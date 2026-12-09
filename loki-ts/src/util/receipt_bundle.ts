@@ -111,10 +111,10 @@ export interface AuditRun { runId: string; runDir: string; commit: string; verdi
 /** verify.sh shipped in the archive. Takes head_sha, verdict and the verifying key id from the verifier's own `--json` output (never from a text scan of the receipt),
  *  binds every row to the audited commit range baked in below, and checks each pubkey.jwk kid against the key thumbprint the verifier computed.
  *  Needs an installed Loki CLI. Exit codes: 0 OK, 1 FAILED, 2 UNCHECKED (no verifier, or the verifier could not decide), 4 integrity OK but a run outcome not verified. */
-export function auditVerifyScript(expected: number, rangeCommits: readonly string[], covered: number, receiptShas: readonly string[]): string {
+export function auditVerifyScript(expected: number, rangeCommits: readonly string[], covered: number, receiptShas: readonly string[], attest = false): string {
   if (rangeCommits.some((c) => !/^[0-9a-f]{40,64}$/.test(c))) throw new Error("range commit list holds a non-hex entry");
   if (receiptShas.some((c) => !/^[0-9a-f]{64}$/.test(c))) throw new Error("receipt hash list holds a non-hex entry");
-  return AUDIT_VERIFY_TEMPLATE.replace("__SHAS__", () => `\n${[...receiptShas].sort().join("\n")}\n`).replace("__NSHAS__", () => String(receiptShas.length)).replace("__EXPECTED__", () => String(expected)).replace("__COVERED__", () => String(covered)).replace("__RANGE__", () => `\n${rangeCommits.join("\n")}\n`);
+  return AUDIT_VERIFY_TEMPLATE.replace("__SHAS__", () => `\n${[...receiptShas].sort().join("\n")}\n`).replace("__NSHAS__", () => String(receiptShas.length)).replace("__EXPECTED__", () => String(expected)).replace("__COVERED__", () => String(covered)).replace("__RANGE__", () => `\n${rangeCommits.join("\n")}\n`).replace("__ATTEST__", () => (attest ? `\n  [ -f "$d/attestation.dsse.json" ] || bad "$run_id: attestation.dsse.json missing (the archive was built with --attest)"` : ""));
 }
 
 const AUDIT_VERIFY_TEMPLATE = String.raw`#!/bin/sh
@@ -156,7 +156,7 @@ done
   n=$((n + 1)); rowbad=0
   case "$run_id" in *[!A-Za-z0-9._-]*|.*) bad "$run_id: unsafe run id"; continue ;; esac
   d="$here/receipts/$run_id"
-  if [ ! -f "$d/receipt.json" ]; then bad "$run_id: receipt missing"; continue; fi
+  if [ ! -f "$d/receipt.json" ]; then bad "$run_id: receipt missing"; continue; fi__ATTEST__
   printf '%s\n' "$commit" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' || bad "$run_id: index commit '$commit' is not a full commit hash"
   printf '%s\n' "$RANGE_COMMITS" | grep -Fxq "$commit" || bad "$run_id: commit '$commit' is not in the audited range"
   seen="$seen $commit"
@@ -264,7 +264,7 @@ export async function buildAuditBundle(runs: AuditRun[], commits: Map<string, st
       rows.push([r.runId, r.commit, r.verdict, commits.get(r.commit) ?? ""].map(csvCell).join(","));
     }
     writeFileSync(join(stage, "index.csv"), `${rows.join("\n")}\n`);
-    writeFileSync(join(stage, "verify.sh"), auditVerifyScript(runs.length, [...commits.keys()], new Set(runs.map((r) => r.commit)).size, shas), { mode: 0o755 });
+    writeFileSync(join(stage, "verify.sh"), auditVerifyScript(runs.length, [...commits.keys()], new Set(runs.map((r) => r.commit)).size, shas, opts.attest === true), { mode: 0o755 }); // 7c: an --attest archive requires every listed run's attestation
     const t = spawnSync("tar", ["-czf", outFile, "-C", stage, "."], { encoding: "utf8", env: tokenFreeEnv(process.env) });
     if (t.status !== 0) throw new Error(`tar failed: ${(t.stderr || "").trim()}`);
     rmSync(stage, { recursive: true, force: true });

@@ -646,6 +646,7 @@ fi
 # C1 ATTESTATION (tests/min/receipt-roundtrip.sh C1-1..C1-8 hold the unit legs): the default done run above wrote no attestation and printed no
 # attestation line; LOKI_ATTEST=1 on a real sealed run writes one that verifies beside the receipt and as a file; proof bundle --attest after
 # the fact binds the longer prefix the signed log.sealed line covers; --audit <range> --attest passes the archive's own verify.sh.
+# Plant 7c: receipt_bundle.ts auditVerifyScript ignore attest (E5b: the deleted attestation passes RESULT: OK).
 # Plants: contrib/index.ts gate on LOKI_ATTEST === "2" (E-C1a: the attest-run legs fail); receipt_dsse.ts buildAttestation drop the
 # mode === "export" log.sealed branch (E-C1b: the bundle leg reads receipt.events_sha256).
 [ -n "$RUNDIR" ] && [ ! -e "$RUNDIR/attestation.dsse.json" ] && ! grep -q 'attestation' <<< "$OUT" && ok "C1 E1: LOKI_ATTEST unset, the done run writes no attestation and prints no attestation line" || bad "C1 E1: the default run wrote an attestation or printed one"
@@ -675,6 +676,11 @@ mkdir -p "$T/c1e-audit" && tar -xzf "$T/c1e-audit.tgz" -C "$T/c1e-audit" 2>/dev/
 aout="$(LOKI_AUDIT_VERIFIER="bash $ROOT/bin/loki verify" sh "$T/c1e-audit/verify.sh" 2>&1)"; arc=$?
 [ "$arc" = 0 ] && grep -qx 'RESULT: OK' <<< "$aout" && [ -f "$T/c1e-audit/receipts/$rid/attestation.dsse.json" ] && [ -f "$T/c1e-audit/receipts/$rid/ai-bom.cdx.json" ] \
     && ok "C1 E5: proof bundle --audit <range> --attest: each run in the archive carries its attestation and AI-BOM, and verify.sh says RESULT: OK" || bad "C1 E5: rc $arc $(tail -3 <<< "$aout" | tr '\n' '|') files $(ls "$T/c1e-audit/receipts/$rid" 2>&1 | tr '\n' ' ') log $(head -2 "$T/c1e-audit.log" | tr '\n' '|')"
+# C1 E5b (review 7c): an --attest archive's verify.sh requires an attestation for every run it lists and names a missing one.
+rm -f "$T/c1e-audit/receipts/$rid/attestation.dsse.json"
+aout="$(LOKI_AUDIT_VERIFIER="bash $ROOT/bin/loki verify" sh "$T/c1e-audit/verify.sh" 2>&1)"; arc=$?
+[ "$arc" = 1 ] && grep -qx "FAIL $rid: attestation.dsse.json missing (the archive was built with --attest)" <<< "$aout" && grep -qx 'RESULT: FAILED (tamper or inconsistency)' <<< "$aout" \
+    && ok "C1 E5b: one attestation deleted from an --attest archive: verify.sh FAILED rc 1, the run named" || bad "C1 E5b: rc $arc $(tail -4 <<< "$aout" | tr '\n' '|')"
 
 # BARE-SESSION T6 (D8): LOKI_SESSION=full records session_mode "full" and says why on one line; LOKI_SESSION=bare on the CLI invoker (out of scope: it applies no
 # engine10 prefix) runs full and says why on the same line. Plant: supervisor.ts: drop the session_mode key (red).
