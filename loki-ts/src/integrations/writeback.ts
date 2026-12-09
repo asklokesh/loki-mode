@@ -1,6 +1,15 @@
 // B6: opt-in Jira / Linear write-back. One shared call serves every intake origin and phase (started, blocked, done, failed): a comment with the outcome,
 // plus an optional status move on started, blocked or done (LOKI_JIRA_{STARTED,BLOCKED,DONE}_TRANSITION ids, LOKI_LINEAR_{STARTED,BLOCKED,DONE}_STATE state ids).
 // Off unless the env config is complete (no network call otherwise). Failures warn on stderr and never change a verdict or exit code. Tokens are never logged.
+// A3: this file is the Jira and Linear adapter (adapter.ts TicketingAdapter) and the one ticketing dispatch the core calls. With LOKI_OUTBOX unset and no
+// ServiceNow settings, writeBack makes exactly the calls it made before, in the same order, with the same warnings. LOKI_OUTBOX=1 routes each call through
+// the durable spool (util/outbox.ts): one attempt now, the rest retried with backoff by the next writeBack in any later process. ServiceNow (servicenow.ts)
+// joins only for a ServiceNow number in LOKI_WRITEBACK_ISSUE; a ServiceNow number never reaches Jira or Linear and a Jira key never reaches ServiceNow.
+import { randomUUID } from "node:crypto";
+import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, thrownFailure } from "./adapter.ts";
+import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
+import { type Deliver, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, outboxOn, spoolDir } from "../util/outbox.ts";
+
 export type WritebackPhase = "started" | "blocked" | "done" | "failed";
 export interface WritebackInput {
   verdict: string;
@@ -27,48 +36,134 @@ export function commentText(i: WritebackInput): string {
   if (phase === "failed") return [i.prUrl ? `Loki run failed; its committed work is in draft PR ${i.prUrl}.` : "Loki run failed without a PR.", reason].filter(Boolean).join("\n"); // FAILED-PR: a failed run with committed work opens a draft PR
   return [`Loki outcome: ${i.verdict}`, `PR: ${i.prUrl ?? "none"}`, `Receipt sha256: ${i.receiptSha256 ?? "unavailable"}`].join("\n");
 }
-async function post(url: string, init: RequestInit, label: string, what = "comment"): Promise<void> {
+
+/** One HTTP call; the reason text is the warning writeBack has always printed after "writeback: ". */
+async function call(url: string, init: RequestInit, what: string): Promise<AdapterResult<Response>> {
   try {
     const r = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (!r.ok) process.stderr.write(`writeback: ${label} ${what} failed (HTTP ${r.status})\n`);
+    return r.ok ? { ok: true, value: r } : httpFailure(what, r.status);
   } catch (e) {
-    process.stderr.write(`writeback: ${label} ${what} failed (${(e as Error).name})\n`);
+    return thrownFailure(what, e);
   }
 }
+const done = <T>(r: AdapterResult<T>): AdapterResult => (r.ok ? { ok: true, value: undefined } : r);
+
+/** Jira Cloud REST v3 (issue comment, issue transition). Settings: LOKI_JIRA_URL|JIRA_BASE_URL, LOKI_JIRA_TOKEN|JIRA_API_TOKEN, LOKI_JIRA_EMAIL|JIRA_EMAIL. */
+export function jiraAdapter(env: Env = process.env): TicketingAdapter {
+  const cfg = () => ({ base: env.LOKI_JIRA_URL ?? env.JIRA_BASE_URL, token: env.LOKI_JIRA_TOKEN ?? env.JIRA_API_TOKEN, email: env.LOKI_JIRA_EMAIL ?? env.JIRA_EMAIL });
+  const issueUrl = (key: string) => `${cfg().base!.replace(/\/+$/, "")}/rest/api/3/issue/${encodeURIComponent(key)}`;
+  const headers = () => { const c = cfg(); return { "content-type": "application/json", accept: "application/json", authorization: `Basic ${Buffer.from(`${c.email}:${c.token}`).toString("base64")}` }; };
+  return {
+    system: "jira",
+    enabled: () => { const c = cfg(); return !!(c.base && c.token && c.email); },
+    owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
+    async read(ref) {
+      try {
+        const t = await (await import("../features/tracker_intake.ts")).fetchTrackerIssue({ source: "jira", key: ref.key }, fetch, env as NodeJS.ProcessEnv);
+        return { ok: true, value: { ref, title: t.title, body: t.body, state: null, url: t.url || null } };
+      } catch (e) { return thrownFailure("Jira read", e); }
+    },
+    async comment(ref, text) {
+      const body = { body: { type: "doc", version: 1, content: text.split("\n").map((l) => ({ type: "paragraph", content: [{ type: "text", text: l }] })) } };
+      return done(await call(`${issueUrl(ref.key)}/comment`, { method: "POST", headers: headers(), body: JSON.stringify(body) }, "Jira comment"));
+    },
+    async setStatus(ref, id) {
+      return done(await call(`${issueUrl(ref.key)}/transitions`, { method: "POST", headers: headers(), body: JSON.stringify({ transition: { id } }) }, "Jira transition"));
+    },
+  };
+}
+
+/** Linear GraphQL (commentCreate, issueUpdate stateId). Settings: LOKI_LINEAR_TOKEN|LINEAR_API_KEY, optional LOKI_LINEAR_URL. A 200 counts as delivered
+ *  only when the mutation's own success field is true (GraphQL reports errors with a 200). */
+export function linearAdapter(env: Env = process.env): TicketingAdapter {
+  const token = () => env.LOKI_LINEAR_TOKEN ?? env.LINEAR_API_KEY;
+  const gql = async (query: string, variables: Record<string, string>, field: string, what: string): Promise<AdapterResult> => {
+    const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what);
+    if (!r.ok) return r;
+    let success: unknown = null;
+    try { success = ((await r.value.json()) as { data?: Record<string, { success?: unknown } | null> }).data?.[field]?.success; } catch { /* unreadable body */ }
+    return success === true ? { ok: true, value: undefined } : { ok: false, reason: `${what} not confirmed`, retryable: false };
+  };
+  return {
+    system: "linear",
+    enabled: () => !!token(),
+    owns: (k) => new RegExp(`^${KEY_RE.source.replace(/\\b/g, "")}$`).test(k),
+    async read(ref) {
+      try {
+        const t = await (await import("../features/tracker_intake.ts")).fetchTrackerIssue({ source: "linear", key: ref.key }, fetch, env as NodeJS.ProcessEnv);
+        return { ok: true, value: { ref, title: t.title, body: t.body, state: null, url: t.url || null } };
+      } catch (e) { return thrownFailure("Linear read", e); }
+    },
+    comment: (ref, text) => gql("mutation($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success } }", { issueId: ref.key, body: text }, "commentCreate", "Linear comment"),
+    setStatus: (ref, sid) => gql("mutation($id: String!, $stateId: String!) { issueUpdate(id: $id, input: { stateId: $stateId }) { success } }", { id: ref.key, stateId: sid }, "issueUpdate", "Linear state change"),
+  };
+}
+
+/** The adapter for a spooled entry's target, or null when it is not configured in this process (its entries wait). */
+export function ticketDeliverer(env: Env = process.env): (target: string) => Deliver | null {
+  return (target) => {
+    const a = target === "jira" ? jiraAdapter(env) : target === "linear" ? linearAdapter(env) : target === "servicenow" ? serviceNowAdapter(env) : null;
+    if (!a || !a.enabled()) return null;
+    return async (e: SpoolEntry) => {
+      const ref: TicketRef = { system: a.system, key: e.payload["ref"] ?? "" };
+      if (!a.owns(ref.key)) return { ok: false, reason: `${a.system}: not a ${a.system} key`, retryable: false };
+      if (e.kind === "ticket.comment") return a.comment(ref, e.payload["text"] ?? "", { internal: e.payload["internal"] === "1" });
+      if (e.kind === "ticket.status" && a.setStatus) return a.setStatus(ref, e.payload["status"] ?? "");
+      if (e.kind === "ticket.note_status" && a.system === "servicenow") return serviceNowAdapter(env).noteAndState(ref, e.payload["text"] ?? "", e.payload["status"] || null, e.payload["internal"] !== "0");
+      if (e.kind === "ticket.change" && a.createChangeRecord) {
+        const r = await a.createChangeRecord({ correlationId: e.payload["correlation_id"] ?? "", title: e.payload["title"] ?? "", description: e.payload["text"] ?? "", request: ref.key ? ref : undefined });
+        return r.ok ? { ok: true, value: { key: r.value.key, id: r.value.id } } : r;
+      }
+      return { ok: false, reason: `${a.system}: cannot deliver ${e.kind}`, retryable: false };
+    };
+  };
+}
+
+/** A per-process nonce in each spool key: within a process the same call is one entry; a later run posts its own (as before the spool). */
+const NONCE = randomUUID();
+type Step = { kind: OutboxKind; target: TicketRef["system"]; payload: Record<string, string>; now: () => Promise<AdapterResult<unknown>> };
+/** Run the steps in order. Without the spool: each once, warning on failure (the pre-A3 behaviour). With it: enqueue all, then drain them (and any older due
+ *  entries whose adapter is configured), bounded so a stage time limit is never at risk; what is left is retried by a later writeBack. */
+async function perform(steps: Step[], env: Env): Promise<void> {
+  if (!outboxOn(env as NodeJS.ProcessEnv)) {
+    for (const s of steps) { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); }
+    return;
+  }
+  const dir = spoolDir(env as NodeJS.ProcessEnv), keys: string[] = [];
+  for (const s of steps) {
+    const key = idempotencyKey(s.kind, `${s.target}:${s.payload["ref"] ?? ""}`, `${NONCE}\0${JSON.stringify(s.payload)}`);
+    if (enqueue(dir, { kind: s.kind, target: s.target, key, payload: s.payload })) keys.push(key);
+    else { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); } // spool not writable: the one attempt, as before
+  }
+  const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20 });
+  if (r.retry || r.dead) process.stderr.write(`writeback: ${r.retry} delivery(s) queued for retry, ${r.dead} given up (spool ${dir})\n`);
+}
+
 /** Never throws. No-op (no network) unless Jira or Linear config is complete and an issue key is found. Intake credentials (JIRA_*, LINEAR_API_KEY) also enable it, but only for an explicit origin/LOKI_WRITEBACK_ISSUE key. */
 export async function writeBack(i: WritebackInput, env: Env = process.env): Promise<void> {
   try {
-    const jira = env.LOKI_JIRA_URL ?? env.JIRA_BASE_URL, jt = env.LOKI_JIRA_TOKEN ?? env.JIRA_API_TOKEN, je = env.LOKI_JIRA_EMAIL ?? env.JIRA_EMAIL;
-    const lt = env.LOKI_LINEAR_TOKEN ?? env.LINEAR_API_KEY;
-    const jiraOn = !!(jira && jt && je), linearOn = !!lt;
-    if (!jiraOn && !linearOn) return;
-    const legacy = !!(env.LOKI_JIRA_URL && env.LOKI_JIRA_TOKEN && env.LOKI_JIRA_EMAIL) || !!env.LOKI_LINEAR_TOKEN;
-    const key = issueKeyOf(i.task, env, i.origin, legacy);
-    if (!key) return;
-    const envKind = env.LOKI_WRITEBACK_KIND, kind = i.origin?.kind ?? (envKind === "jira" || envKind === "linear" ? envKind : undefined); // LOKI_WRITEBACK_KIND carries the intake source when no origin is passed
-    const text = commentText(i);
-    const P = (i.phase ?? "done").toUpperCase(), moves = P === "STARTED" || P === "BLOCKED" || P === "DONE"; // lifecycle states that move the ticket
-    if (jiraOn && kind !== "linear" && kind !== "github") {
-      const base = `${jira!.replace(/\/+$/, "")}/rest/api/3/issue/${encodeURIComponent(key)}`;
-      const headers = { "content-type": "application/json", accept: "application/json", authorization: `Basic ${Buffer.from(`${je}:${jt}`).toString("base64")}` };
-      const body = { body: { type: "doc", version: 1, content: text.split("\n").map((l) => ({ type: "paragraph", content: [{ type: "text", text: l }] })) } };
-      await post(`${base}/comment`, { method: "POST", headers, body: JSON.stringify(body) }, "Jira");
-      const tid = moves ? env[`LOKI_JIRA_${P}_TRANSITION`] : undefined;
-      if (tid) {
-        await post(`${base}/transitions`, { method: "POST", headers, body: JSON.stringify({ transition: { id: tid } }) }, "Jira", "transition");
+    const sn = serviceNowKeyOf(env, i.origin), snOn = sn !== null && serviceNowAdapter(env).enabled();
+    const jira = jiraAdapter(env), linear = linearAdapter(env);
+    const jiraOn = jira.enabled(), linearOn = linear.enabled();
+    const steps: Step[] = [];
+    if (!snOn && (jiraOn || linearOn)) { // with ServiceNow unconfigured this branch is the pre-A3 code path, unchanged
+      const legacy = !!(env.LOKI_JIRA_URL && env.LOKI_JIRA_TOKEN && env.LOKI_JIRA_EMAIL) || !!env.LOKI_LINEAR_TOKEN;
+      const key = issueKeyOf(i.task, env, i.origin, legacy);
+      if (key) {
+        const envKind = env.LOKI_WRITEBACK_KIND, kind = i.origin?.kind ?? (envKind === "jira" || envKind === "linear" ? envKind : undefined); // LOKI_WRITEBACK_KIND carries the intake source when no origin is passed
+        const text = commentText(i);
+        const P = (i.phase ?? "done").toUpperCase(), moves = P === "STARTED" || P === "BLOCKED" || P === "DONE"; // lifecycle states that move the ticket
+        for (const [a, on, kindSkip, statusVar] of [[jira, jiraOn, "linear", `LOKI_JIRA_${P}_TRANSITION`], [linear, linearOn, "jira", `LOKI_LINEAR_${P}_STATE`]] as const) {
+          if (!on || kind === kindSkip || kind === "github") continue;
+          const ref: TicketRef = { system: a.system, key };
+          steps.push({ kind: "ticket.comment", target: a.system, payload: { ref: key, text }, now: () => a.comment(ref, text) });
+          const sid = moves ? env[statusVar] : undefined;
+          if (sid) steps.push({ kind: "ticket.status", target: a.system, payload: { ref: key, status: sid }, now: () => a.setStatus!(ref, sid) });
+        }
       }
     }
-    if (linearOn && kind !== "jira" && kind !== "github") {
-      const url = env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql";
-      const headers = { "content-type": "application/json", authorization: lt! };
-      const query = "mutation($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success } }";
-      await post(url, { method: "POST", headers, body: JSON.stringify({ query, variables: { issueId: key, body: text } }) }, "Linear");
-      const sid = moves ? env[`LOKI_LINEAR_${P}_STATE`] : undefined;
-      if (sid) {
-        const q = "mutation($id: String!, $stateId: String!) { issueUpdate(id: $id, input: { stateId: $stateId }) { success } }";
-        await post(url, { method: "POST", headers, body: JSON.stringify({ query: q, variables: { id: key, stateId: sid } }) }, "Linear", "state change");
-      }
-    }
+    if (snOn && sn !== null) steps.push(...serviceNowWriteback(sn, i, commentText(i), env));
+    if (steps.length) await perform(steps, env);
   } catch {
     process.stderr.write("writeback: skipped (unexpected error)\n");
   }
