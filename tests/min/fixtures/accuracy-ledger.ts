@@ -251,7 +251,9 @@ await leg("D11 GitHub text is never stored: revert_ref is a 40-hex sha or a pull
 });
 
 // cost: 5000 merged Changes in one repo and four more repos; one pass touches at most REPOS_PER_PASS repos and VIEWS_PER_PASS views
-await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${repos.ACC.REPOS_PER_PASS} repos, <= ${repos.ACC.VIEWS_PER_PASS} pr view calls) and the ledger reads them quickly`, async () => {
+// the stated per-pass bound, written out here so a change to the constants in repos.ts turns this leg red
+const BOUND = { repos: 3, views: 10, perRepo: 4 };
+await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${BOUND.repos} repos, <= ${BOUND.views} pr view calls) and the ledger reads them quickly`, async () => {
   const c = createApp({ dbPath: join(TMP, "cost.db"), loopbackOnly: true, accuracy: true, ghImpl: gh, repoDir: TMP });
   const base = { status: "pr_opened", verdict: "VERIFIED", runCount: 1, tampered: 0, costUsd: null, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, firstSeen: "2026-11-01T00:00:00.000Z", lastSeen: "2026-11-01T00:00:00.000Z" };
   const rows = Array.from({ length: 5000 }, (_, i) => ({ ...base, changeId: `cost-${i}`, repo: `lk/r${i % 5}`, prUrl: PR(`lk/r${i % 5}`, i + 1) }));
@@ -260,9 +262,9 @@ await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${repos.A
   const p = await repos.refreshAccuracy(c.db, gh, repos.accuracyState(), now);
   const passMs = performance.now() - t0, mine = calls.slice(n0);
   const touched = new Set(mine.map((a) => (a.includes("--repo") ? a[a.indexOf("--repo") + 1] : a[2])));
-  ok(touched.size <= repos.ACC.REPOS_PER_PASS && p.repos <= repos.ACC.REPOS_PER_PASS, `repos touched: ${[...touched]}`);
-  ok(mine.filter((a) => a[0] === "pr" && a[1] === "view").length <= repos.ACC.VIEWS_PER_PASS, "pr view calls");
-  ok(mine.length <= repos.ACC.REPOS_PER_PASS * 4 + repos.ACC.VIEWS_PER_PASS, `calls ${mine.length}`);
+  eq([touched.size, p.repos], [BOUND.repos, BOUND.repos], `repos touched: ${[...touched]}`);
+  eq(mine.filter((a) => a[0] === "pr" && a[1] === "view").length, BOUND.views, "pr view calls (the list window holds none of these 5000)");
+  ok(mine.length <= BOUND.repos * BOUND.perRepo + BOUND.views, `calls ${mine.length}`);
   const t1 = performance.now(), led = stats.accuracyReport(c.db, null, null), readMs = performance.now() - t1;
   eq(led.changes, 5000, "ledger rows");
   ok(readMs < 3000, `ledger read took ${readMs.toFixed(0)} ms`);
