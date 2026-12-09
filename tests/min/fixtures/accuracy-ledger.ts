@@ -47,6 +47,7 @@ const stats = await import(join(ROOT, "packages/control-plane/src/server/routes/
 const { requiredScope } = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
 const { changes, prOutcomes } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
 const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+const { eq: deq } = await import("drizzle-orm");
 const { drizzle } = await import("drizzle-orm/bun-sqlite");
 const { migrate } = await import("drizzle-orm/bun-sqlite/migrator");
 
@@ -91,7 +92,7 @@ const R1 = sha("revert-1"), R10 = sha("revert-10");
 
 // ---- the gh stub: answers by argv, records every call; `fail` makes every call fail, `dropR1` takes R1 out of the search results
 const calls: string[][] = [];
-const world = { fail: false, dropR1: false, r26: true, rvNow: "2026-12-01T00:00:00.000Z" };
+const world = { fail: false, dropR1: false, r26: true, rvNow: "2026-12-01T00:00:00.000Z", onSearch: null as null | ((repo: string) => void) };
 const inRepo = (repo: string, x: { sha: string; commit: unknown }) => ({ ...x, repository: { fullName: repo } });
 const rpr = (number: number, state: string, createdAt: string, mergedAt: string | null, lines: string[]) => ({ number, state, createdAt, mergedAt, lines, refs: lines.flatMap((l) => [...l.matchAll(/[Rr]everts +([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)#([0-9]+)/g)].map((m) => [m[1], m[2]])) });
 const merged = (n: number, at: string, base: string) => ({ number: n, state: "MERGED", mergedAt: at, mergeCommit: { oid: M[n] }, headRefOid: HD[n], baseRefName: base });
@@ -113,6 +114,7 @@ const gh = async (argv: string[]): Promise<{ code: number; stdout: string; stder
   }
   if (argv[0] === "pr" && argv[1] === "view") return repo === "lk/svc" && argv[2] === "10" ? j(merged(10, "2026-11-16T00:00:00Z", "main")) : { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a PullRequest" };
   if (argv[0] === "search" && argv[1] === "commits") {
+    world.onSearch?.(repo!);
     if (repo === "lk/svc") return j([...(world.dropR1 ? [] : [inRepo("lk/svc", { sha: R1, commit: { message: `Revert "<script>alert(1)</script> $(touch /tmp/x)"\n\nThis reverts commit ${M[1]}.\n${"y".repeat(50_000)}`, committer: { date: "2026-11-15T00:00:00Z" } } })]), inRepo("lk/svc", { sha: R10, commit: { message: `Revert "ten"\n\nThis reverts commit ${M[10]}.`, committer: { date: "2026-11-17T00:00:00Z" } } })]);
     if (repo === "lk/rev") return j([
       inRepo("lk/rev", { sha: sha("c-changelog"), commit: { message: `Changelog: we decided NOT to revert.\nNote: This reverts commit ${M[21]} was proposed\n  > This reverts commit ${M[21]}.`, committer: { date: "2026-10-20T00:00:00Z" } } }),
@@ -130,7 +132,7 @@ const gh = async (argv: string[]): Promise<{ code: number; stdout: string; stder
     if (repo === "lk/svc") return j([rpr(9, "MERGED", "2026-11-13T12:00:00Z", "2026-11-14T00:00:00Z", ["Reverts lk/svc#3"])]);
     if (repo === "lk/rev") return j([
       rpr(30, "MERGED", "2026-08-30T00:00:00Z", "2026-09-01T00:00:00Z", ["Reverts lk/rev#23"]),
-      rpr(23, "MERGED", "2026-09-30T00:00:00Z", "2026-10-03T00:00:00Z", ["Reverts lk/rev#23"]),
+      rpr(23, "MERGED", "2026-09-30T00:00:00Z", "2026-10-03T00:00:01Z", ["Reverts lk/rev#23"]),
       rpr(31, "OPEN", "2026-10-20T00:00:00Z", null, ["Reverts lk/rev#23"]),
       rpr(32, "MERGED", "2026-10-20T00:00:00Z", "2026-10-21T00:00:00Z", ["Unreverts lk/rev#24", "> Reverts lk/rev#24 was proposed and rejected", "Preverts lk/rev#24"]),
       rpr(33, "CLOSED", "2026-10-20T00:00:00Z", "2026-10-21T00:00:00Z", ["Reverts lk/rev#25"]),
@@ -248,6 +250,16 @@ await leg("D7 a GitHub failure or rate limit leaves every previous value, prints
   await repos.refreshAccuracy(cp.db, gh, st, now);
   world.dropR1 = false;
   eq((await rowsOf())["chg-a"]?.outcome, "reverted", "chg-a after R1 left the search results");
+});
+
+await leg("D7c a revert another process records while this pass runs is never overwritten by this pass's \"none\"", async () => {
+  t += repos.ACC.REPO_INTERVAL_MS + 1;
+  const b = PR("lk/svc", 2);
+  world.onSearch = (repo) => { if (repo === "lk/svc") cp.db.update(prOutcomes).set({ revert: "reverted", revertRule: "revert_pr", revertRef: "77", revertAt: "2026-11-20T00:00:00.000Z" }).where(deq(prOutcomes.prUrl, b)).run(); };
+  try { await repos.refreshAccuracy(cp.db, gh, st, now); } finally { world.onSearch = null; }
+  const row = cp.db.select().from(prOutcomes).where(deq(prOutcomes.prUrl, b)).get();
+  eq([row?.revert, row?.revertRef], ["reverted", "77"], "chg-b after the concurrent write");
+  cp.db.update(prOutcomes).set({ revert: "none", revertRule: null, revertRef: null, revertAt: null }).where(deq(prOutcomes.prUrl, b)).run();
 });
 
 // the nothing-set differential for the server: no pass and no gh call without LOKI_CP_ACCURACY, or on a server that is not loopback-bound
