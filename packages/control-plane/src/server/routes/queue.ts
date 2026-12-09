@@ -1,0 +1,392 @@
+// B1 WORK QUEUE: the durable queue in the Control Plane store (table queue_items, migration 0011) and its routes under /v1/queue.
+// New file: no route or module owned a queue in the store (the file queue is loki-ts/src/commands/queue.ts, the trigger server's is in memory).
+// Dark: mount() registers the routes only on a server started with LOKI_QUEUE=control; otherwise /v1/queue is a 404 and nothing here runs.
+// Owner only: every route is declared `machine` in auth.ts ROUTE_SCOPES, so a scoped API token gets 403 before a handler runs.
+//
+// Every check-then-write is one immediate transaction (BEGIN IMMEDIATE takes the write lock before the first read), so two workers, or two
+// servers on one SQLite file, never both lease one item and never pass the concurrency caps together. Two machines may share the store only
+// through one server process per file on a local disk: SQLite locking over a network volume is not relied on (the v1 bound, plan decision 3).
+// A lease is fenced by a token the server mints and returns once: heartbeat, complete and fail need it and state 'leased', so a worker whose
+// lease expired and was taken by another gets 409 and can change nothing.
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { Database } from "bun:sqlite";
+import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { actorLabel } from "../actor.ts";
+import { isLoopbackHost } from "../auth.ts";
+import type { RouteCtx } from "./index.ts";
+import { originOk } from "./start.ts";
+
+export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
+
+export const KINDS = ["start", "trigger.job"] as const;
+export const STATES = ["queued", "leased", "done", "failed", "cancelled"] as const;
+const OPEN = "('queued', 'leased')", TERMINAL = "('done', 'failed', 'cancelled')";
+
+export interface QueueLimits { maxActive: number; maxActivePerRepo: number; maxOpen: number; retentionDays: number; maxReleases?: number }
+const int = (raw: string | undefined, dflt: number, lo: number, hi: number): number => {
+  const n = raw !== undefined && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  return Number.isFinite(n) && n >= lo && n <= hi ? n : dflt;
+};
+/** Server-side caps, from the server's env (a lease request cannot raise them). Defaults: 4 leased at once (MAX_PARALLEL of `loki queue`),
+ *  1 per repository (review S4: a second run of one repository needs its own checkout), 10000 open items, finished items kept 30 days. An out-of-range value keeps the default. */
+export function queueLimits(env: Record<string, string | undefined> = process.env): QueueLimits {
+  return {
+    maxActive: int(env.LOKI_QUEUE_MAX_ACTIVE, 4, 1, 1000),
+    maxActivePerRepo: int(env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO, 1, 1, 1000), // review S4: one run per repository unless the operator raises it
+    maxOpen: int(env.LOKI_QUEUE_MAX_OPEN, 10_000, 1, 1_000_000),
+    retentionDays: int(env.LOKI_QUEUE_RETENTION_DAYS, 30, 1, 3650),
+    maxReleases: int(env.LOKI_QUEUE_MAX_RELEASES, 20, 1, 1000), // review 2 item 1: hand-backs of one item before it fails
+  };
+}
+
+type Row = {
+  id: string; kind: string; repo: string | null; ref: string; request: string; change_id: string | null; dedupe_key: string | null; state: string;
+  priority: number; attempts: number; max_attempts: number; lease_owner: string | null; lease_token_sha256: string | null; lease_expires_at: string | null;
+  created_at: string; updated_at: string; leased_at: string | null; finished_at: string | null; last_error: string | null; result: string | null;
+};
+const parseJson = (s: string | null): unknown => { if (s === null) return null; try { return JSON.parse(s); } catch { return null; } };
+/** The public shape of an item. Never the lease token or its hash. */
+export const itemOut = (r: Row) => ({
+  id: r.id, kind: r.kind, repo: r.repo, ref: redactSecrets(r.ref), request: parseJson(r.request), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
+  priority: r.priority, attempts: r.attempts, max_attempts: r.max_attempts, lease_owner: r.lease_owner, lease_expires_at: r.lease_expires_at,
+  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result),
+});
+export type QueueItemOut = ReturnType<typeof itemOut>;
+
+const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+/** review N2: two hex digests compared in constant time. */
+const sameHash = (a: string, b: string): boolean => { const x = Buffer.from(a, "hex"), y = Buffer.from(b, "hex"); return x.length === y.length && x.length > 0 && timingSafeEqual(x, y); };
+const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const KEY_RE = /^[A-Za-z0-9._:#/@+=-]{1,200}$/;
+// A request names what to run. Anything that looks like a credential or a reply capability (a Slack response_url) is refused, never stored.
+const SECRETISH = /token|secret|password|passwd|credential|authorization|api[_-]?key|response_url|cookie/i;
+function secretKey(v: unknown, depth = 0): string | null {
+  if (depth > 6 || v === null || typeof v !== "object") return null;
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (SECRETISH.test(k)) return k;
+    const inner = secretKey(x, depth + 1);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/** The issue forms a start item may hold: owner/repo#N or #N (N from 1). The owner starts with a letter or digit; no part is "." or "..". */
+/** review S3: a repository name as the queue compares it: lower case, no .git suffix. */
+export const normRepo = (r: string): string => r.toLowerCase().replace(/\.git$/, "");
+const canonicalStartRef = (ref: string): string => { const m = /^([^#]+)#(.+)$/.exec(ref); return m ? `${normRepo(m[1]!)}#${m[2]}` : ref; };
+
+export function startRefOk(ref: string): boolean {
+  const m = /^(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})\/([A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}))?#([1-9][0-9]{0,9})$/.exec(ref);
+  return !!m && m[2] !== "." && m[2] !== "..";
+}
+
+/** One actions row per state change, in the caller's transaction (the same table and shape audit.ts writes for owner actions). */
+function record(sqlite: Database, at: string, kind: string, id: string, result: string, detail: Record<string, unknown>): void {
+  sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
+    .run(at, actorLabel("local"), `queue.${kind}`, id, result, clip(redactSecrets(JSON.stringify(detail)), 2000));
+}
+
+export type EnqueueIn = { kind?: unknown; ref?: unknown; repo?: unknown; request?: unknown; dedupe_key?: unknown; priority?: unknown; max_attempts?: unknown };
+export type QueueResult = { status: 200 | 201 | 400 | 403 | 404 | 409 | 429 | 503; body: Record<string, unknown> };
+const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400, body: { error, code } });
+
+/** Enqueue one item. Idempotent on dedupe_key while an item with that key is open (200 with deduped true; a different kind, ref or repo under the
+ *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
+export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
+  const lim = o.limits ?? queueLimits();
+  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind)) return bad(`kind must be one of ${KINDS.join(", ")}`);
+  if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
+  const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
+  if (repo === undefined) return bad("repo must be owner/repo or null");
+  const request = b.request === undefined ? {} : b.request;
+  if (request === null || typeof request !== "object" || Array.isArray(request)) return bad("request must be a JSON object");
+  const sk = secretKey(request);
+  if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
+  const requestText = JSON.stringify(request);
+  if (requestText.length > 16_000) return bad("request is over 16000 characters");
+  // review S6: the redactor ingest uses. A ref or request it would change holds a secret-looking value: refused, so nothing secret is stored and
+  // what runs is never silently altered (the caller removes the value and enqueues again).
+  if (redactSecrets(b.ref) !== b.ref || redactSecrets(requestText) !== requestText) return bad("a secret-looking value (a token, a key or a password) was found in the ref or the request; remove it and enqueue again", "secret_refused");
+  const key = b.dedupe_key === undefined || b.dedupe_key === null ? null : typeof b.dedupe_key === "string" && KEY_RE.test(b.dedupe_key) ? b.dedupe_key : undefined;
+  if (key === undefined) return bad("dedupe_key must be 1 to 200 of A-Z a-z 0-9 . _ : # / @ + = -");
+  const priority = b.priority === undefined ? 0 : Number.isInteger(b.priority) && Math.abs(b.priority as number) <= 100 ? (b.priority as number) : NaN;
+  if (Number.isNaN(priority)) return bad("priority must be an integer from -100 to 100");
+  const maxAttempts = b.max_attempts === undefined ? 3 : Number.isInteger(b.max_attempts) && (b.max_attempts as number) >= 1 && (b.max_attempts as number) <= 10 ? (b.max_attempts as number) : NaN;
+  if (Number.isNaN(maxAttempts)) return bad("max_attempts must be an integer from 1 to 10");
+  const kind = b.kind, now = (o.now ?? new Date()).toISOString();
+  // review S3: one issue is one item however its repository was spelled (case, a .git suffix): owner/repo#N is stored as the normalized repository.
+  const ref = kind === "start" ? canonicalStartRef(b.ref.trim()) : b.ref.trim();
+  // review M2: what reaches a command line. kind start: the worker runs `loki start <ref>`, so the ref is an issue (owner/repo#N or #N, the forms
+  // `loki queue add` accepts), never a flag, a path or free text. kind trigger.job: the trigger server runs request.spec through its own
+  // valid_spec and handle_job_event (one argv element); it is refused here too when it could not pass there (dash-leading, control characters).
+  if (kind === "start" && !startRefOk(ref)) return bad("a start item's ref must be an issue: owner/repo#N or #N (a flag, a path or free text is refused)", "bad_ref");
+  // review S2: an owner/repo#N item belongs to that repository; a bare #N item to one checkout with no GitHub origin (checkout.local/<hash>, set by
+  // `loki queue`), so a bare issue number is never shared between checkouts.
+  if (kind === "start") {
+    const named = /^([^#]+)#/.exec(ref)?.[1] ?? null;
+    if (named ? repo !== named : !(repo ?? "").startsWith("checkout.local/")) return bad(named ? `a start item for ${named} must have repo ${named}` : "a bare #N start item needs the repo of its checkout (checkout.local/<id>)", "bad_repo");
+  }
+  if (kind === "trigger.job") {
+    const spec = (request as { spec?: unknown }).spec;
+    if (typeof spec !== "string" || spec.trim() === "" || spec.trim().startsWith("-") || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(spec)) return bad("a trigger.job request needs a spec that does not begin with a dash and has no control characters", "bad_spec");
+    // re-review nit: request.job_id is the trigger server's own id (secrets.token_urlsafe(12): 16 of A-Z a-z 0-9 _ -). It keys that server's job
+    // status, its reply targets (a Slack or Linear reply goes to the target stored under it) and the proof window, so its shape is checked here
+    // and the item's dedupe key must be trigger:<job_id>; the store cannot hold a job_id that names something else.
+    const jobId = (request as { job_id?: unknown }).job_id;
+    if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(jobId) || key !== `trigger:${jobId}`) return bad("a trigger.job request needs the trigger server's job_id (16 of A-Z a-z 0-9 _ -) and dedupe_key trigger:<job_id>", "bad_job_id");
+  }
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items and the queue's
+    // own actions rows older than LOKI_QUEUE_RETENTION_DAYS, 100 of each per enqueue (indexed on state and finished_at, and on ts).
+    const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
+    sqlite.query(`delete from queue_items where id in (select id from queue_items where state in ${TERMINAL} and finished_at < ? limit 100)`).run(cutoff);
+    sqlite.query("delete from actions where id in (select id from actions where ts < ? and kind like 'queue.%' limit 100)").run(cutoff);
+    // review M3: the dedupe key is the caller's idempotency key for one item. It is remembered for finished items too, for as long as the row is
+    // kept (LOKI_QUEUE_RETENTION_DAYS), so a replayed enqueue of an item that already ran answers with that item and creates nothing.
+    if (key) {
+      const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as Row | null;
+      if (have) {
+        out = have.kind === kind && have.ref === ref && have.repo === repo
+          ? { status: 200, body: { item: itemOut(have), deduped: true } }
+          : { status: 409, body: { error: "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", item: itemOut(have) } };
+        return;
+      }
+    }
+    // One open start item per issue and repository, as the file queue holds a ref once: a second add answers with the open one.
+    if (kind === "start") {
+      const open = sqlite.query(`select * from queue_items where ref = ? and kind = 'start' and repo is ? and state in ${OPEN} limit 1`).get(ref, repo) as Row | null;
+      if (open) { out = { status: 200, body: { item: itemOut(open), deduped: true } }; return; }
+    }
+    const open = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN}`).get() as { n: number }).n;
+    if (open >= lim.maxOpen) { out = { status: 429, body: { error: `the queue holds ${open} open items (limit ${lim.maxOpen}); retry later`, code: "queue_full" } }; return; }
+    const id = `q-${randomUUID()}`;
+    const changeId = changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
+    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now);
+    record(sqlite, now, "enqueue", id, "ok", { kind, ref: clip(ref, 300), repo, dedupe_key: key });
+    out = { status: 201, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), deduped: false } };
+  }).immediate();
+  return out;
+}
+
+/** Returns expired leases to queued (attempts + 1), or fails them once attempts reach max_attempts. Called inside the lease transaction only. */
+function sweepExpired(sqlite: Database, now: string, except: string | null = null): void {
+  const expired = sqlite.query(`select id, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ? and id is not ?`).all(now, except) as Pick<Row, "id" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
+  for (const e of expired) {
+    const attempts = e.attempts + 1, give = attempts >= e.max_attempts;
+    sqlite.query(`update queue_items set state = ?, attempts = ?, lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, updated_at = ?,
+      finished_at = ?, last_error = ? where id = ?`).run(give ? "failed" : "queued", attempts, now, give ? now : null,
+      clip(`lease held by ${e.lease_owner ?? "?"} expired (attempt ${attempts} of ${e.max_attempts})`, 500), e.id);
+    record(sqlite, now, "expire", e.id, give ? "failed" : "requeued", { owner: e.lease_owner, attempts, max_attempts: e.max_attempts });
+  }
+}
+
+export type LeaseIn = { owner?: unknown; kinds?: unknown; repo?: unknown; lease_seconds?: unknown };
+/** Lease the next item: highest priority, then oldest. One immediate transaction: expired leases are swept, the overall and per-repository caps are
+ *  counted, and the item is taken, so no two callers can pass a cap together or take one item. `repo` present (a string or null) limits the lease
+ *  to that repository's items (null: items with no repository); absent, any repository. Nothing to take is a 200 with item null and the reason. */
+export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
+  const lim = o.limits ?? queueLimits();
+  if (typeof b.owner !== "string" || b.owner.trim() === "" || b.owner.length > 200) return bad("owner must be a non-empty string of at most 200 characters");
+  const kinds = b.kinds === undefined ? [...KINDS] : Array.isArray(b.kinds) && b.kinds.length > 0 && b.kinds.every((k) => (KINDS as readonly string[]).includes(k as string)) ? (b.kinds as string[]) : null;
+  if (!kinds) return bad(`kinds must be a non-empty list of ${KINDS.join(", ")}`);
+  const hasRepo = Object.prototype.hasOwnProperty.call(b, "repo");
+  const repo = !hasRepo || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
+  if (repo === undefined) return bad("repo must be owner/repo or null");
+  const secs = b.lease_seconds === undefined ? 300 : Number.isInteger(b.lease_seconds) && (b.lease_seconds as number) >= 1 && (b.lease_seconds as number) <= 3600 ? (b.lease_seconds as number) : NaN;
+  if (Number.isNaN(secs)) return bad("lease_seconds must be an integer from 1 to 3600");
+  const t = o.now ?? new Date(), now = t.toISOString(), owner = b.owner.trim();
+  let out: QueueResult = { status: 200, body: { item: null, reason: "empty" } };
+  sqlite.transaction(() => {
+    sweepExpired(sqlite, now);
+    const active = (sqlite.query("select count(*) n from queue_items where state = 'leased'").get() as { n: number }).n;
+    if (active >= lim.maxActive) { out = { status: 200, body: { item: null, reason: "limit_total", active, max_active: lim.maxActive } }; return; }
+    const full = (sqlite.query("select repo from queue_items where state = 'leased' and repo is not null group by repo having count(*) >= ?").all(lim.maxActivePerRepo) as { repo: string }[]).map((r) => r.repo);
+    if (hasRepo && repo !== null && full.includes(repo)) { out = { status: 200, body: { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
+    const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
+    const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : [])];
+    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : [])];
+    const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
+    if (!pick) {
+      const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []));
+      out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : "empty" } };
+      return;
+    }
+    const token = randomBytes(24).toString("base64url"), expires = new Date(t.getTime() + secs * 1000).toISOString();
+    const n = sqlite.query(`update queue_items set state = 'leased', lease_owner = ?, lease_token_sha256 = ?, lease_expires_at = ?, leased_at = ?, updated_at = ?
+      where id = ? and state = 'queued'`).run(clip(owner, 200), sha(token), expires, now, now, pick.id).changes;
+    if (n !== 1) { out = { status: 503, body: { error: "the item changed while it was being leased", code: "lease_race" } }; return; }
+    record(sqlite, now, "lease", pick.id, "ok", { owner, repo: pick.repo, attempts: pick.attempts, lease_seconds: secs });
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(pick.id) as Row), lease_token: token, lease_expires_at: expires } };
+  }).immediate();
+  return out;
+}
+
+const held = (sqlite: Database, id: string, token: unknown): Row | QueueResult => {
+  const r = sqlite.query("select * from queue_items where id = ?").get(id) as Row | null;
+  if (!r) return { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
+  if (typeof token !== "string" || r.state !== "leased" || !r.lease_token_sha256 || !sameHash(sha(token), r.lease_token_sha256))
+    return { status: 409, body: { error: `this lease is no longer held (item is ${r.state})`, code: "lease_lost", state: r.state } };
+  return r;
+};
+const isResult = (x: Row | QueueResult): x is QueueResult => "status" in x && "body" in x;
+
+/** Extend a held lease. 409 lease_lost when the token does not hold the item (expired and taken, completed, cancelled). */
+export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_seconds?: unknown }, o: { now?: Date } = {}): QueueResult {
+  const secs = b.lease_seconds === undefined ? 300 : Number.isInteger(b.lease_seconds) && (b.lease_seconds as number) >= 1 && (b.lease_seconds as number) <= 3600 ? (b.lease_seconds as number) : NaN;
+  if (Number.isNaN(secs)) return bad("lease_seconds must be an integer from 1 to 3600");
+  const t = o.now ?? new Date();
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    sweepExpired(sqlite, t.toISOString()); // review 2 item 4: an expired lease is swept first, so it cannot be renewed (409)
+    const r = held(sqlite, id, b.lease_token);
+    if (isResult(r)) { out = r; return; }
+    const expires = new Date(t.getTime() + secs * 1000).toISOString();
+    sqlite.query("update queue_items set lease_expires_at = ?, updated_at = ? where id = ?").run(expires, t.toISOString(), id);
+    out = { status: 200, body: { id, lease_expires_at: expires } };
+  }).immediate();
+  return out;
+}
+
+/** Finish a held item: done (complete) or failed (fail, terminal: a run that ran and failed is not retried by the queue). */
+export function finish(sqlite: Database, id: string, how: "complete" | "fail", b: { lease_token?: unknown; result?: unknown; error?: unknown }, o: { now?: Date } = {}): QueueResult {
+  const resultText = b.result === undefined || b.result === null ? null : redactSecrets(JSON.stringify(b.result));
+  if (resultText !== null && resultText.length > 4000) return bad("result is over 4000 characters");
+  if (b.result !== undefined && b.result !== null && secretKey(b.result)) return bad("result carries a field that looks like a credential", "secret_refused");
+  const err = how === "fail" ? (typeof b.error === "string" && b.error.trim() ? clip(redactSecrets(b.error.trim()), 500) : "failed") : null;
+  const now = (o.now ?? new Date()).toISOString();
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    // review 2 item 4: every other expired lease is swept first. This item's own lease, expired but not yet swept, still lets its last holder
+    // complete or fail it: nobody else has held the item since (a sweep would have cleared the token), so the result is the only one there is.
+    sweepExpired(sqlite, now, id);
+    const r = held(sqlite, id, b.lease_token);
+    if (isResult(r)) { out = r; return; }
+    sqlite.query(`update queue_items set state = ?, lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, result = ?, last_error = coalesce(?, last_error) where id = ?`)
+      .run(how === "complete" ? "done" : "failed", now, now, resultText, err, id);
+    record(sqlite, now, how, id, how === "complete" ? "done" : "failed", { owner: r.lease_owner, ...(err ? { error: err } : {}) });
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+  }).immediate();
+  return out;
+}
+
+/** review S4: hand a held item back (another run is active in the worker's checkout): queued again, no attempt counted, one queue.release row. */
+export function release(sqlite: Database, id: string, b: { lease_token?: unknown; reason?: unknown }, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
+  const now = (o.now ?? new Date()).toISOString(), maxReleases = (o.limits ?? queueLimits()).maxReleases ?? 20;
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    sweepExpired(sqlite, now); // review 2 item 4: an expired lease is swept first, so it cannot be handed back without its attempt (409)
+    const r = held(sqlite, id, b.lease_token);
+    if (isResult(r)) { out = r; return; }
+    // review 2 item 1: hand-backs are counted from this item's queue.release actions rows (no schema change; the rows are kept for the retention).
+    // At LOKI_QUEUE_MAX_RELEASES (20) the item fails with the reason instead of going back once more.
+    const released = (sqlite.query("select count(*) n from actions where kind = 'queue.release' and target = ?").get(id) as { n: number }).n;
+    if (released >= maxReleases) {
+      const err = `handed back ${released} times because another loki run was active in its checkout; failed`;
+      sqlite.query("update queue_items set state = 'failed', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, last_error = ? where id = ?").run(now, now, err, id);
+      record(sqlite, now, "fail", id, "failed", { owner: r.lease_owner, error: err });
+      out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+      return;
+    }
+    sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, leased_at = null, updated_at = ? where id = ?").run(now, id);
+    record(sqlite, now, "release", id, "requeued", { owner: r.lease_owner, reason: typeof b.reason === "string" ? clip(b.reason, 300) : null });
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+  }).immediate();
+  return out;
+}
+
+/** Cancel a queued or leased item (a leased one's worker learns at its next heartbeat, 409 lease_lost, and stops its run). 409 when finished. */
+export function cancel(sqlite: Database, id: string, o: { now?: Date } = {}): QueueResult {
+  const now = (o.now ?? new Date()).toISOString();
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    const r = sqlite.query("select * from queue_items where id = ?").get(id) as Row | null;
+    if (!r) { out = { status: 404, body: { error: "queue item not found", code: "item_not_found" } }; return; }
+    if (r.state !== "queued" && r.state !== "leased") { out = { status: 409, body: { error: `item is already ${r.state}`, code: "item_finished", state: r.state } }; return; }
+    sqlite.query("update queue_items set state = 'cancelled', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ? where id = ?").run(now, now, id);
+    record(sqlite, now, "cancel", id, "cancelled", { was: r.state, owner: r.lease_owner });
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+  }).immediate();
+  return out;
+}
+
+export interface ListQuery { state?: string; kind?: string; repo?: string; ref?: string; dedupe_key?: string; limit?: number; cursor?: string }
+/** A page of items, newest first (at most 200), with the total and an opaque offset cursor, as GET /v1/runs. Each filter is one indexed column. */
+export function listItems(sqlite: Database, q: ListQuery): QueueResult {
+  const states = q.state ? q.state.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  if (states.some((s) => !(STATES as readonly string[]).includes(s))) return bad(`state must be among ${STATES.join(", ")}`);
+  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : 50, 1), 200);
+  const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000);
+  const where: string[] = [], args: (string | number)[] = [];
+  if (states.length) { where.push(`state in (${states.map(() => "?").join(", ")})`); args.push(...states); }
+  if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
+  if (q.repo) { where.push("repo = ?"); args.push(normRepo(q.repo)); }
+  if (q.ref) { where.push("ref = ?"); args.push(q.ref); }
+  if (q.dedupe_key) { where.push("dedupe_key = ?"); args.push(q.dedupe_key); }
+  const w = where.length ? `where ${where.join(" and ")}` : "";
+  const total = (sqlite.query(`select count(*) n from queue_items ${w}`).get(...args) as { n: number }).n;
+  const rows = sqlite.query(`select * from queue_items ${w} order by created_at desc, rowid desc limit ? offset ?`).all(...args, limit, offset) as Row[];
+  return { status: 200, body: { items: rows.map(itemOut), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null } };
+}
+
+export function queueStats(sqlite: Database, lim: QueueLimits = queueLimits()): QueueResult {
+  const by = Object.fromEntries(STATES.map((s) => [s, 0])) as Record<string, number>;
+  for (const r of sqlite.query("select state, count(*) n from queue_items group by state").all() as { state: string; n: number }[]) by[r.state] = r.n;
+  return { status: 200, body: { states: by, limits: { max_active: lim.maxActive, max_active_per_repo: lim.maxActivePerRepo, max_open: lim.maxOpen, retention_days: lim.retentionDays } } };
+}
+
+const MAX_BODY = 64_000;
+/** Mounted only when the server was started with LOKI_QUEUE=control (ctx.queue). A store whose queue table cannot be read answers 503 with one
+ *  stderr line; the rest of the server is untouched (rule 2). */
+export function mount(ctx: RouteCtx): void {
+  if (!ctx.queue || !ctx.sqlite) return;
+  // Mounted as /v1/start is (review M1): on a loopback bind only loopback requests (the socket peer and the Host) from a loopback page or a
+  // non-browser client, and a JSON body on every POST, so no web page open on this machine can queue work. On any other bind only with the owner
+  // token (the bearer guard enforces it) and never from a browser (an Origin header is refused); with no token the queue is not mounted at all.
+  const loopback = ctx.act === ctx.app;
+  if (!loopback && !ctx.token) { process.stderr.write("loki-control: the work queue is not mounted: a non-loopback bind needs LOKI_CONTROL_TOKEN\n"); return; }
+  const sqlite = ctx.sqlite, app = loopback ? ctx.act : ctx.app;
+  type C = { req: { text: () => Promise<string>; header: (n: string) => string | undefined; method: string } };
+  const refusal = (c: C): string | null => {
+    if (loopback && (!ctx.peerIsLoopback(c as never) || !isLoopbackHost(c.req.header("host")))) return "loopback requests only";
+    const origin = c.req.header("origin");
+    if (loopback ? !originOk(origin) : origin !== undefined) return "origin not allowed";
+    if (c.req.method === "POST" && !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return "content-type must be application/json";
+    return null;
+  };
+  let warned = false;
+  const guard = async (c: C, f: (body: Record<string, unknown>) => QueueResult): Promise<QueueResult> => {
+    const no = refusal(c);
+    if (no) return { status: 403, body: { error: no, code: "refused" } };
+    let body: Record<string, unknown> = {};
+    if (c.req.method === "POST") {
+      const text = await c.req.text();
+      if (text.length > MAX_BODY) return { status: 400, body: { error: `body over ${MAX_BODY} characters`, code: "body_too_large" } };
+      if (text.trim() !== "") {
+        try { const v = JSON.parse(text); if (v === null || typeof v !== "object" || Array.isArray(v)) return bad("body must be a JSON object"); body = v as Record<string, unknown>; } catch { return bad("invalid JSON"); }
+      }
+    }
+    try { return f(body); } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!warned) { warned = true; process.stderr.write(`loki-control: work queue unavailable: ${msg}\n`); }
+      return { status: 503, body: { error: `work queue unavailable: ${clip(msg, 200)}`, code: "queue_unavailable" } };
+    }
+  };
+  const send = (c: { json: (b: unknown, s: number) => Response }, r: QueueResult) => c.json(r.body, r.status);
+  app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => enqueue(sqlite, b))));
+  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
+  app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {
+    const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
+    return r ? { status: 200, body: { item: itemOut(r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
+  })));
+  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => queueStats(sqlite))));
+  app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => lease(sqlite, b))));
+  app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
+  app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
+  app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
+  app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
+  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, () => cancel(sqlite, c.req.param("id")))));
+}

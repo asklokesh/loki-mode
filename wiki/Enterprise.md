@@ -63,6 +63,22 @@ RESTful API for managing projects, runs, tasks, tenants, API keys, and audit log
 
 **Activate:** `loki dashboard` starts the API server on port 57374.
 
+### Work queue (`LOKI_QUEUE=control`)
+
+New in this release, off by default, and exercised against stub runs only (no model run is started by its tests). With `LOKI_QUEUE` unset nothing below happens: `loki queue` keeps its file queue (`.loki/issue-queue.json`) byte for byte, the trigger server keeps its in-memory queue, and the Control Plane does not mount `/v1/queue`.
+
+**Turn it on:** start the Control Plane with `LOKI_QUEUE=control loki control serve`, and set `LOKI_QUEUE=control` (plus `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` when the server is not this machine's) wherever `loki queue`, the trigger server or `autonomy/queue-consumer.sh` (`LOKI_QUEUE_BACKEND=control`) runs.
+
+**What it does:** `loki queue add|list|remove|clear|run` use the store, scoped to the checkout's repository (its GitHub origin; a checkout with none is a repository of its own). `loki queue work` is a worker: it takes its checkout's lock, leases one item, runs `loki start <issue>` with the same runner `loki queue run` uses, renews its lease while the run lasts, and completes or fails the item. `loki queue work --once` does one item (the Helm one-shot consumer). Trigger server jobs (`/jobs`, Slack, Linear, Jira, Teams) are queued in the store, so a job accepted before a restart still runs after it.
+
+**Caps:** at most `LOKI_QUEUE_MAX_ACTIVE` (4) items run at once across every worker on the store, and `LOKI_QUEUE_MAX_ACTIVE_PER_REPO` (1) per repository. One queue worker runs in a checkout at a time; a second run of one repository needs its own checkout. The caps cover only work leased from the store: `loki start`, `loki issues run`, `loki workspace run` and the other run commands keep their own limits.
+
+**Delivery is at least once.** An item can run twice when: a worker or trigger server is killed (SIGKILL) while its run goes on, and the item's lease then expires and another worker runs it; a worker cut off from the store for a whole lease stops its run, but a run started by a trigger server is not stopped; a replay arrives after the retention window (`LOKI_QUEUE_RETENTION_DAYS`, 30 days); the store took an item but its answer was lost, the item was put in the file queue, and `loki queue run` ran it from the file while the store was away (the next `loki queue` command that reaches the store cancels the store's copy if it has not started; one that already started runs twice). A run refused because another loki run is active in the checkout is handed back to the queue, not failed.
+
+**Moving the file queue is one way:** with the switch on, items left in `.loki/issue-queue.json` move into the store on the next `loki queue` command and leave the file once stored. Turning the switch off does not bring them back.
+
+**Limits of this release:** the routes are owner only (a scoped API token gets 403) and items are not filtered by organisation. On a loopback bind they answer loopback requests only; on any other bind only with `LOKI_CONTROL_TOKEN`, and never a browser: on a network bind the queue is reachable by anyone holding the owner token (that is how a worker on another machine leases), and starting runs from the dashboard is not. Stopping a run stops its process group (SIGTERM, then SIGKILL after `LOKI_QUEUE_KILL_GRACE_SEC`); a process the run started in its own session (setsid) is outside the group and keeps running. A job run after a trigger server restart, or by another trigger server, sends no Slack or Linear reply (reply addresses are never stored). One store is served from one machine: lease expiry compares that machine's clock, so do not serve one SQLite file from servers on several machines. A ref or request holding a secret-looking value is refused, not stored. `/metrics` queue depth on the trigger server counts only its in-memory queue.
+
 ### SDKs
 
 Official Python and TypeScript SDKs with zero external dependencies. Type-safe clients for all API endpoints with structured error handling.

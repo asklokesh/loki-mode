@@ -694,6 +694,15 @@ def run_loki_outcome(args, dry_run=False, stdout_sink=None, extra_env=None, cwd=
             HEALTH.record(_src, rc, time.monotonic() - _t0)
             if _cb is not None:
                 _cb(rc)
+    # B1: a job leased from the Control Plane store is finished from the run's exit, also when the run detached.
+    cp_cb = getattr(_DISPATCH, "cp_on_exit", None)
+    if cp_cb is not None:
+        prev_cb = on_exit
+
+        def on_exit(rc, _p=prev_cb, _c=cp_cb):
+            if _p is not None:
+                _p(rc)
+            _c(rc)
     out_path, err_path = _dispatch_log_paths()
     try:
         with open(out_path, "wb") as out_f, open(err_path, "wb") as err_f:
@@ -1906,6 +1915,146 @@ def dispatch_event(event_type, payload, dry_run=False):
     return summary, status
 
 
+# B1 work queue. Dark: with LOKI_QUEUE unset (anything but "control") ControlQueue.from_env() is None and nothing below runs, so the in-memory
+# queue is exactly as before. With LOKI_QUEUE=control and LOKI_CONTROL_URL naming a Control Plane started with the same switch, a /jobs, /slack,
+# /linear, /jira or /teams job is enqueued in the Control Plane store instead of memory, and the workers lease from it, so a job accepted before a
+# restart still runs after it. GitHub, Sentry and other webhook events stay in memory (their payloads are whole webhook bodies, which the queue
+# does not store; a GitHub delivery is redelivered by GitHub). A reply target (a Slack response_url is a credential) is never sent to the store:
+# it stays in this process, so a job that runs after a restart sends no reply. If the store does not answer, the job goes to the in-memory queue
+# as before and one log line says so (a new component fails open).
+CP_QUEUE_KIND = "trigger.job"
+_CP_REPO_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#\d+", re.ASCII)
+
+
+class ControlQueue:
+    """Client for the Control Plane work queue (/v1/queue). Every call is bounded by a timeout and returns (status, body); 0 means no answer."""
+
+    def __init__(self, url, token=None, lease_seconds=120, poll_seconds=2.0):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.lease_seconds = lease_seconds
+        self.poll_seconds = poll_seconds
+        self._warned = False
+        self._down_until = 0.0
+
+    @staticmethod
+    def from_env(env=None):
+        env = os.environ if env is None else env
+        if (env.get("LOKI_QUEUE") or "").strip().lower() != "control":
+            return None
+        url = (env.get("LOKI_CONTROL_URL") or "").strip()
+        if not url:
+            logging.warning("LOKI_QUEUE=control but LOKI_CONTROL_URL is not set; jobs use the in-memory queue")
+            return None
+        try:
+            lease = int(env.get("LOKI_QUEUE_LEASE_SEC") or 120)
+        except ValueError:
+            lease = 120
+        try:
+            poll = float(env.get("LOKI_QUEUE_POLL_SEC") or 2)
+        except ValueError:
+            poll = 2.0
+        return ControlQueue(url, env.get("LOKI_CONTROL_TOKEN") or None, max(10, min(3600, lease)), max(0.05, min(60.0, poll)))
+
+    def _call(self, method, path, body=None):
+        headers = {"accept": "application/json"}
+        if self.token:
+            headers["authorization"] = "Bearer %s" % self.token
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["content-type"] = "application/json"
+        req = Request(self.url + path, data=data, method=method, headers=headers)
+        try:
+            with urlopen(req, timeout=5) as r:
+                payload = json.loads(r.read().decode("utf-8") or "{}")
+                return r.status, payload if isinstance(payload, dict) else {}
+        except Exception as e:  # HTTPError carries a status; anything else (no answer, bad JSON) is status 0
+            status = getattr(e, "code", 0) or 0
+            try:
+                payload = json.loads(e.read().decode("utf-8")) if status else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            if not status and not self._warned:
+                self._warned = True
+                logging.warning("Control Plane work queue at %s did not answer: %s", self.url, e)
+            return status, payload
+
+    def enqueue(self, job):
+        """"ok", "full" (the store's open-item cap: 429), or "error" (the caller keeps the job in memory)."""
+        spec = job.get("spec") or ""
+        m = _CP_REPO_RE.fullmatch(spec.strip())
+        # review S3: the repository as the store compares it (lower case, no .git); a job naming none is capped per trigger server checkout
+        repo = re.sub(r"\.git$", "", m.group(1).lower()) if m else self.local_repo()
+        request = {k: job[k] for k in ("spec", "job_id", "source", "pr", "unit_job") if k in job}
+        status, _ = self._call("POST", "/v1/queue/items", {
+            "kind": CP_QUEUE_KIND, "ref": spec.strip()[:2000] or job.get("job_id", "?"),
+            "repo": repo, "request": request, "dedupe_key": "trigger:%s" % job.get("job_id", ""),
+        })
+        if status in (200, 201):
+            return "ok"
+        if status == 429:
+            return "full"
+        if status == 0:
+            # review M3: no answer can still mean the store committed the job (the answer was lost after the 5 s timeout). Ask by the job's key
+            # before keeping it in memory, so it never runs from both.
+            st, body = self._call("GET", "/v1/queue/items?" + urllib.parse.urlencode({"kind": CP_QUEUE_KIND, "dedupe_key": "trigger:%s" % job.get("job_id", ""), "limit": "1"}))
+            if st == 200 and body.get("items"):
+                return "ok"
+        logging.warning("Control Plane work queue refused a job (HTTP %s); keeping it in memory", status or "no answer")
+        return "error"
+
+    @staticmethod
+    def local_repo():
+        """checkout.local/<sha256 of host and the server's real working directory>, as `loki queue` names a checkout with no GitHub origin."""
+        return "checkout.local/" + hashlib.sha256(("%s:%s" % (socket.gethostname(), os.path.realpath(os.getcwd()))).encode("utf-8")).hexdigest()[:24]
+
+    def lease(self, owner):
+        status, body = self._call("POST", "/v1/queue/lease", {"owner": owner[:200], "kinds": [CP_QUEUE_KIND], "lease_seconds": self.lease_seconds})
+        if status == 200 and isinstance(body.get("item"), dict) and body.get("lease_token"):
+            return body["item"], body["lease_token"]
+        return None, None
+
+    def heartbeat(self, item_id, token):
+        status, _ = self._call("POST", "/v1/queue/items/%s/heartbeat" % urllib.parse.quote(item_id, safe=""), {"lease_token": token, "lease_seconds": self.lease_seconds})
+        return status
+
+    def finish(self, item_id, token, ok, result, error=None):
+        body = {"lease_token": token, "result": result}
+        if not ok:
+            body["error"] = (error or "failed")[:500]
+        for _ in range(3):
+            status, _ = self._call("POST", "/v1/queue/items/%s/%s" % (urllib.parse.quote(item_id, safe=""), "complete" if ok else "fail"), body)
+            if status in (200, 404, 409):
+                return status
+            time.sleep(1)
+        return 0
+
+    def job_status(self, job_id):
+        """A job this store holds, as GET /jobs/<id> shows one, or None. Used for a job id this process does not know (accepted before a restart)."""
+        # review N4: a store that did not answer is not asked again for 30 s, so unknown job ids never each wait out a timeout
+        if time.monotonic() < self._down_until:
+            return None
+        q = urllib.parse.urlencode({"kind": CP_QUEUE_KIND, "dedupe_key": "trigger:%s" % job_id, "limit": "1"})
+        status, body = self._call("GET", "/v1/queue/items?" + q)
+        if status == 0:
+            self._down_until = time.monotonic() + 30
+        items = body.get("items") if status == 200 else None
+        if not items:
+            return None
+        it = items[0]
+        result = it.get("result") if isinstance(it.get("result"), dict) else {}
+        state = it.get("state")
+        mapped = {"queued": "queued", "leased": "running"}.get(state) or result.get("status") or (JOB_STATUS_FAILED if state in ("failed", "cancelled") else JOB_STATUS_UNKNOWN)
+        rec = {"id": job_id, "status": mapped, "created": it.get("created_at"), "updated": it.get("updated_at"), "queue_item": it.get("id")}
+        spec = (it.get("request") or {}).get("spec") if isinstance(it.get("request"), dict) else None
+        if spec:
+            rec["summary"] = spec
+        return rec
+
+
 class Dispatcher:
     """Bounded worker pool that drains webhook events off a queue.
 
@@ -1947,6 +2096,9 @@ class Dispatcher:
         self._load_seen()
         self._threads = []
         self._stop = threading.Event()
+        # B1: the Control Plane work queue for jobs (None unless LOKI_QUEUE=control and LOKI_CONTROL_URL are set).
+        self.cpq = ControlQueue.from_env()
+        self._cp_owner = "trigger:%s:%d" % (socket.gethostname(), os.getpid())
         for i in range(max(1, workers)):
             t = threading.Thread(
                 target=self._worker,
@@ -2164,9 +2316,17 @@ class Dispatcher:
         """
         with self._jobs_lock:
             entry = self._jobs.get(job_id)
-            if not entry:
-                return None
-            return {k: v for k, v in entry.items() if not k.startswith("_")}
+            rec = {k: v for k, v in entry.items() if not k.startswith("_")} if entry else None
+        # B1: a job accepted before a restart is known only to the store, and a job this server accepted may be run by another server on the same
+        # store: while this record is not terminal, the store's answer wins.
+        if self.cpq is not None and (rec is None or rec.get("status") in ("queued", "running")):
+            try:
+                stored = self.cpq.job_status(job_id)
+            except Exception:
+                stored = None
+            if stored is not None:
+                return stored
+        return rec
 
     def get_job_proof_id(self, job_id):
         """Return (run_id, reason) for job_id. Exactly one is non-empty.
@@ -2214,6 +2374,16 @@ class Dispatcher:
 
     def submit(self, event_type, payload):
         """Enqueue an event. Returns True if accepted, False if the queue is full."""
+        if self.cpq is not None and event_type == JOB_EVENT and isinstance(payload, dict):
+            try:
+                got = self.cpq.enqueue(payload)
+            except Exception as e:  # a new component never fails the old path: keep the job in memory
+                logging.warning("Control Plane work queue enqueue raised (%s); keeping the job in memory", e)
+                got = "error"
+            if got == "ok":
+                return True
+            if got == "full":
+                return False
         try:
             self.queue.put_nowait((event_type, payload))
             return True
@@ -2221,39 +2391,90 @@ class Dispatcher:
             return False
 
     def _worker(self):
+        idle_since = 0.0
         while not self._stop.is_set():
             try:
                 item = self.queue.get(timeout=0.5)
             except queue.Empty:
+                # B1: with the switch on, an idle worker leases a job from the store (at most once per poll interval).
+                if self.cpq is not None and time.monotonic() - idle_since >= self.cpq.poll_seconds:
+                    idle_since = time.monotonic()
+                    try:
+                        cp_item, token = self.cpq.lease("%s:%s" % (self._cp_owner, threading.current_thread().name))
+                        if cp_item is not None:
+                            self._run_leased(cp_item, token)
+                            idle_since = 0.0
+                    except Exception as e:  # the worker also drains webhook events: it never dies on the store
+                        logging.exception("Control Plane work queue lease failed: %s", e)
                 continue
             try:
                 event_type, payload = item
-                # Honour job_id ONLY for a remotely-submitted job. A GitHub
-                # payload carries no job_id of its own, so accepting one from
-                # any payload let a holder of the WEBHOOK HMAC write into the
-                # /jobs status store -- overwriting a real job's terminal
-                # status (e.g. "passed" -> "fired") and re-introducing the
-                # false-green. That is a webhook credential reaching a /jobs
-                # capability, which the separate-credential design forbids.
-                job_id = (payload.get("job_id")
-                          if event_type == JOB_EVENT and isinstance(payload, dict)
-                          else None)
-                if job_id:
-                    self.record_job(job_id, "running")
-                # Counted for every dispatch, including webhook builds that
-                # have no job_id: they write the same global proof pointer, so
-                # an uncounted one would be misattributed to a submitted job.
-                self._begin_proof_window(job_id)
-                summary, status = dispatch_event(
-                    event_type, payload, dry_run=self.dry_run
-                )
-                if job_id:
-                    self.record_job(job_id, status, summary or "")
-                    target = self.pop_reply_target(job_id)
-                    if target is not None:
-                        notify_job_complete(target, job_id, status, summary)
+                self._run_one(event_type, payload)
             finally:
                 self.queue.task_done()
+
+    def _run_one(self, event_type, payload):
+        # Honour job_id ONLY for a remotely-submitted job. A GitHub
+        # payload carries no job_id of its own, so accepting one from
+        # any payload let a holder of the WEBHOOK HMAC write into the
+        # /jobs status store -- overwriting a real job's terminal
+        # status (e.g. "passed" -> "fired") and re-introducing the
+        # false-green. That is a webhook credential reaching a /jobs
+        # capability, which the separate-credential design forbids.
+        job_id = (payload.get("job_id")
+                  if event_type == JOB_EVENT and isinstance(payload, dict)
+                  else None)
+        if job_id:
+            self.record_job(job_id, "running")
+        # Counted for every dispatch, including webhook builds that
+        # have no job_id: they write the same global proof pointer, so
+        # an uncounted one would be misattributed to a submitted job.
+        self._begin_proof_window(job_id)
+        summary, status = dispatch_event(
+            event_type, payload, dry_run=self.dry_run
+        )
+        if job_id:
+            self.record_job(job_id, status, summary or "")
+            target = self.pop_reply_target(job_id)
+            if target is not None:
+                notify_job_complete(target, job_id, status, summary)
+        return summary, status
+
+    def _run_leased(self, cp_item, token):
+        """Run one job leased from the store: heartbeat until the run ends (a run detached past the wait window is finished from its exit, so
+        the store's caps count it while it runs), then complete it (exit 0) or fail it. A lease lost meanwhile stops the heartbeat; the
+        detached child is not killed (as for an in-memory job, nothing here stops a launched run)."""
+        item_id = cp_item.get("id", "")
+        payload = cp_item.get("request") if isinstance(cp_item.get("request"), dict) else {}
+        stop_hb = threading.Event()
+        once = threading.Lock()
+        done = []
+
+        def finish(ok, status, summary="", rc=None):
+            with once:
+                if done:
+                    return
+                done.append(True)
+            stop_hb.set()
+            self.cpq.finish(item_id, token, ok, {"status": status, "summary": (summary or "")[:500], "rc": rc}, error=status)
+
+        def beat():
+            while not stop_hb.wait(max(1.0, self.cpq.lease_seconds / 3.0)):
+                if self.cpq.heartbeat(item_id, token) in (404, 409):
+                    logging.warning("Lease on queue item %s was lost; it is no longer counted as running here", item_id)
+                    stop_hb.set()
+
+        threading.Thread(target=beat, name="loki-trigger-heartbeat-%s" % item_id[-8:], daemon=True).start()
+        _DISPATCH.cp_on_exit = lambda rc: finish(rc == 0, JOB_STATUS_PASSED if rc == 0 else JOB_STATUS_FAILED, rc=rc)
+        try:
+            summary, status = self._run_one(JOB_EVENT, payload)
+        except Exception as e:  # defensive, as dispatch_event: a worker never dies on one item
+            logging.exception("Leased job %s raised: %s", item_id, e)
+            summary, status = None, JOB_STATUS_FAILED
+        finally:
+            _DISPATCH.cp_on_exit = None
+        if status != OUTCOME_UNKNOWN:
+            finish(status == JOB_STATUS_PASSED, status, summary or "")
 
     def shutdown(self):
         self._stop.set()

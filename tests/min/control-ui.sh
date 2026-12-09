@@ -20,6 +20,7 @@
 #   first, Details are closed" leg fails.
 #   Tenancy (lane A4, fixtures/control-tenancy.ts and the loki enterprise legs below; each committed first, then reverted by file): P1 to P24,
 #   listed in fixtures/control-tenancy.ts.
+#   Work queue (lane B1, fixtures/control-queue.ts and the two-process proof below; plants listed in fixtures/control-queue.ts).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -103,6 +104,110 @@ done
 so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$so" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$so" \
     && ok "truth fix: loki enterprise status no longer reports OIDC as enabled or tells you to configure it" || bad "status with OIDC set: $(head -c 400 <<< "$so")"
+# ---- Control Plane work queue (lane B1, LOKI_QUEUE=control): driver tests/min/fixtures/control-queue.ts, in-process, stub runner ----
+echo "TEST: control plane work queue (store, routes, loki queue with a Control Plane)"
+mkdir -p "$T/queue"
+res="$(bun "$ROOT/tests/min/fixtures/control-queue.ts" "$ROOT" "$T/queue" 2>&1)"; qrc=$?
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "queue: ${l#PASS }" ;; FAIL\ *) bad "queue: ${l#FAIL }" ;; COST\ *) echo "  $l" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+fails="$(grep -c '^FAIL ' <<< "$res")"
+{ [ "$fails" = 0 ] && [ "$qrc" = 0 ]; } || { [ "$fails" != 0 ] && [ "$qrc" != 0 ]; } && ok "queue driver exit code agrees with its legs (rc $qrc, $fails failed)" || bad "queue driver exited $qrc with $fails failed legs"
+
+# Two real servers on one SQLite file and six real worker processes (`loki queue work` with a stub runner), two per repository, one per server.
+# No item may be held twice and the caps (3 at once, 2 per repository) may never be passed, read back from the store's own actions rows in order.
+echo "TEST: work queue across processes (two servers, six workers, one store)"
+QD="$T/queue2"; mkdir -p "$QD"
+qpids=(); hpids=()
+trap 'for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; done; _min_cleanup' EXIT
+qserve() { (cd "$QD" && exec env LOKI_QUEUE=control LOKI_CONTROL_DB="$QD/control.db" PORT=0 LOKI_QUEUE_MAX_ACTIVE=3 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
+    bun "$CP/src/server/serve.ts" >"$QD/$1.log" 2>&1) & qpids+=("$!"); }
+qurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$QD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+    sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$QD/$1.log" | head -1 | sed 's:/*$::'; }
+qserve srvA; QA="$(qurl srvA)"; qserve srvB; QB="$(qurl srvB)"
+if [ -z "$QA" ] || [ -z "$QB" ]; then
+    bad "two servers did not start: $(head -c 300 "$QD/srvA.log" "$QD/srvB.log" 2>/dev/null | tr '\n' ' ')"
+else
+    for r in r1 r2 r3; do
+        for srv in A B; do
+            url="$QA"; [ "$srv" = B ] && url="$QB"
+            # each worker its own checkout of the repository (one queue worker runs in a checkout at a time)
+            mkdir -p "$QD/$r-$srv" && git -C "$QD/$r-$srv" init -q && git -C "$QD/$r-$srv" remote add origin "https://github.com/acme/$r.git"
+            bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$url" "$QD/$r-$srv" "$QD/ran-$r-$srv.txt" "$QD/stop" >"$QD/w-$r-$srv.log" 2>&1 & qpids+=("$!")
+        done
+    done
+    i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 0.3 # every worker has started its loop before the first item exists
+    for r in r1 r2 r3; do
+        for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
+    done
+    i=0; while [ $i -lt 600 ]; do
+        st="$(curl -s "$QB/v1/queue/stats")"
+        case "$st" in *'"queued":0,"leased":0,"done":60'*) break ;; esac
+        sleep 0.1; i=$((i + 1))
+    done
+    : > "$QD/stop"
+    for p in "${qpids[@]:2}"; do wait "$p" 2>/dev/null; done
+    verdict="$(python3 -I - "$QD/control.db" "$QD" <<'PY'
+import glob, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+items = dict(c.execute("select id, repo from queue_items").fetchall())
+states = dict(c.execute("select state, count(*) from queue_items group by state").fetchall())
+rows = c.execute("select id, kind, target, detail from actions where kind like 'queue.%' order by id").fetchall()
+active, per, top, top_repo, leases, owners = set(), {}, 0, 0, {}, set()
+for _, kind, target, detail in rows:
+    if kind == "queue.lease":
+        if target in active: print("DOUBLE item held twice: %s" % target); sys.exit()
+        active.add(target); per[items[target]] = per.get(items[target], 0) + 1; leases[target] = leases.get(target, 0) + 1
+        import json; owners.add(json.loads(detail).get("owner"))
+    elif kind in ("queue.complete", "queue.fail", "queue.expire", "queue.cancel") and target in active:
+        active.discard(target); per[items[target]] -= 1
+    top = max(top, len(active)); top_repo = max([top_repo] + list(per.values()))
+ran = [l for f in sorted(glob.glob(sys.argv[2] + "/ran-*.txt")) for l in open(f).read().split()]
+by_server = {s: sum(len(open(f).read().split()) for f in glob.glob(sys.argv[2] + "/ran-*-%s.txt" % s)) for s in ("A", "B")}
+ok = len(items) == 60 and states.get("done", 0) == 60 and sum(leases.values()) == 60 and max(leases.values() or [0]) == 1 and top <= 3 and top_repo <= 2 and len(ran) == 60 and len(set(ran)) == 60 and by_server["A"] > 0 and by_server["B"] > 0
+print(("OK " if ok else "BAD ") + "items=%d done=%d leases=%d max_leases_per_item=%d max_active=%d max_per_repo=%d ran=%d distinct_ran=%d owners=%d expired=%d via_A=%d via_B=%d" % (
+    len(items), states.get("done", 0), sum(leases.values()), max(leases.values() or [0]), top, top_repo, len(ran), len(set(ran)), len(owners),
+    sum(1 for r in rows if r[1] == "queue.expire"), by_server["A"], by_server["B"]))
+PY
+)"
+    echo "  $verdict"
+    case "$verdict" in
+        OK\ *) ok "two servers, six workers: 60 items each run once, never two holders, never more than 3 at once or 2 per repository, workers on both servers ran items" ;;
+        *) bad "two-process proof: $verdict" ;;
+    esac
+fi
+for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done # the two servers; the workers were waited for above
+trap _min_cleanup EXIT
+
+# The same rule at the store, where the race window is widest: four processes lease and finish 400 items as fast as they can on one file with a
+# cap of 1 at once. Replaying the actions rows in order must never show two items leased together.
+mkdir -p "$QD/h"
+bun -e 'const { openDb } = await import(process.argv[1]); const { sqlite } = openDb(process.argv[2]); const q = await import(process.argv[3]);
+  sqlite.transaction(() => { for (let i = 0; i < 400; i++) q.enqueue(sqlite, { kind: "start", ref: `acme/h#${i + 1}`, repo: "acme/h" }); })();' \
+    "$CP/src/db/migrate.ts" "$QD/h/control.db" "$CP/src/server/routes/queue.ts" >/dev/null 2>&1
+for k in 1 2 3 4; do bun "$ROOT/tests/min/fixtures/control-queue.ts" hammer "$ROOT" "$QD/h/control.db" >"$QD/h/$k.log" 2>&1 & hpids+=("$!"); done
+for p in "${hpids[@]}"; do wait "$p" 2>/dev/null; done
+hv="$(python3 -I - "$QD/h/control.db" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+active, top, leases = set(), 0, 0
+for kind, target in c.execute("select kind, target from actions where kind like 'queue.%' order by id"):
+    if kind == "queue.lease":
+        leases += 1
+        if target in active: print("BAD item held twice"); sys.exit()
+        active.add(target)
+    elif kind in ("queue.complete", "queue.fail", "queue.expire"):
+        active.discard(target)
+    top = max(top, len(active))
+done = c.execute("select count(*) from queue_items where state = 'done'").fetchone()[0]
+print(("OK " if top == 1 and leases == 400 and done == 400 else "BAD ") + "leases=%d done=%d max_active=%d (cap 1)" % (leases, done, top))
+PY
+)"
+echo "  store race: $hv"
+case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
+
 eg="$(ent env LOKI_ENTERPRISE_AUTH=true bash "$ROOT/autonomy/loki" enterprise token generate truth-check | sed 's/\x1b\[[0-9;]*m//g')"
 grep -q 'tokens.json are not read by the Control Plane' <<< "$eg" && ! grep -q 'LOKI_TENANCY' <<< "$eg" \
     && ok "truth fix: token generate says the token file is not read (even with LOKI_ENTERPRISE_AUTH=true) and names no tenancy switch" || bad "token generate warning: $(head -c 300 <<< "$eg")"

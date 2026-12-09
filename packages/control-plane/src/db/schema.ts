@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const sources = sqliteTable("sources", {
@@ -249,3 +250,40 @@ export const apiTokens = sqliteTable("api_tokens", {
   lastUsedAt: text("last_used_at"),
 }, (t) => [uniqueIndex("api_tokens_org_name").on(t.orgId, t.name)]);
 
+
+// ---- Work queue (lane B1, migration 0011). Dark: only a server started with LOKI_QUEUE=control mounts /v1/queue (routes/queue.ts), the only
+// reader and writer of this table, so with the switch off nothing reads or writes it. id is minted by the server. kind: start (a `loki start <ref>`
+// item from `loki queue`) | trigger.job (a trigger server job). request: JSON of what to run (the reference, never a secret or a reply URL).
+// state: queued | leased | done | failed | cancelled. attempts: leases that expired (a worker died or stopped); at max_attempts the item fails.
+// dedupe_key: a retried enqueue with the same key returns the open item instead of a second one (unique among open items only, so a finished
+// item's key can be queued again, as the file queue lets a processed ref be added again). The lease token is stored only as its sha256.
+export const queueItems = sqliteTable("queue_items", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),
+  repo: text("repo"),
+  ref: text("ref").notNull(),
+  request: text("request").notNull(),
+  changeId: text("change_id"),
+  dedupeKey: text("dedupe_key"),
+  state: text("state").notNull(),
+  priority: integer("priority").notNull().default(0),
+  attempts: integer("attempts").notNull().default(0),
+  maxAttempts: integer("max_attempts").notNull().default(3),
+  leaseOwner: text("lease_owner"),
+  leaseTokenSha256: text("lease_token_sha256"),
+  leaseExpiresAt: text("lease_expires_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  leasedAt: text("leased_at"),
+  finishedAt: text("finished_at"),
+  lastError: text("last_error"),
+  result: text("result"),
+}, (t) => [
+  index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
+  index("queue_items_lease").on(t.state, t.leaseExpiresAt),
+  index("queue_items_repo").on(t.state, t.repo),
+  index("queue_items_ref").on(t.ref),
+  index("queue_items_finished").on(t.state, t.finishedAt),
+  index("queue_items_dedupe").on(t.dedupeKey),
+  uniqueIndex("queue_items_dedupe_open").on(t.dedupeKey).where(sql`${t.state} in ('queued', 'leased') and ${t.dedupeKey} is not null`),
+]);

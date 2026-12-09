@@ -170,6 +170,17 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/workspace", "machine"],
   ["PUT", "/v1/workspace", "machine"],
   ["GET", "/v1/repo/knowledge", "machine"],
+  // lane B1 work queue (mounted only with LOKI_QUEUE=control on the server): owner only in this release; items are not filtered by organisation
+  ["GET", "/v1/queue/items", "machine"],
+  ["POST", "/v1/queue/items", "machine"],
+  ["GET", "/v1/queue/items/:id", "machine"],
+  ["GET", "/v1/queue/stats", "machine"],
+  ["POST", "/v1/queue/lease", "machine"],
+  ["POST", "/v1/queue/items/:id/heartbeat", "machine"],
+  ["POST", "/v1/queue/items/:id/complete", "machine"],
+  ["POST", "/v1/queue/items/:id/fail", "machine"],
+  ["POST", "/v1/queue/items/:id/cancel", "machine"],
+  ["POST", "/v1/queue/items/:id/release", "machine"],
   ["PUT", "/v1/repo/instructions", "machine"],
 ];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "runs:read": 2, "runs:write": 4, "org:admin": 5, machine: 6 };
