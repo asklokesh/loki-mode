@@ -47,6 +47,12 @@
 #   P13. keepRefusal: LOKI_CONTROL_ALLOW_TMP=1 lifts without a temp HOME: keep-refuses-tests-temp-and-throwaway fails.
 #   P14. the stop is cleared inside ensureControlPlane instead of keepControlPlane: a-stop-between-a-ticks-decision-and-its-spawn-wins fails.
 #   P15. serve: do not own the stop signals: the real "SIGTERM to the wrapper" leg fails (cli.ts exits 143 before the stop is recorded).
+#   rel-cpint (run 2026-12-08, each reverted by file):
+#   C1. containerPublishPlan: drop the `!o.asked` check: container-bind-decision fails ("in a container, not asked").
+#   C2. containerToken: write the file 0644: container-token-file fails ("mode 644").
+#   C3. serve: record the bound URL as printed (no loopback for 0.0.0.0): the container asked, record, notice and user-token legs fail
+#       (control open waits 30 s for a record no reader accepts).
+#   C4. docker-run.sh: pass -e LOKI_CONTROL_TOKEN=<value>: the loki docker argv leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
