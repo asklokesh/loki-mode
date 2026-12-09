@@ -90,12 +90,14 @@ export function quickSplit<T extends TestRef>(tests: T[], keep: ReadonlySet<stri
 export const QUICK_ONLY_NOTE = "quick re-verify only: the complete verify did not run after the last fix round";
 /** QUICK-PRE-RED-REUSE (LOKI_E10_QUICK_PRE_RED_REUSE, default on, =0 opts out; FireLater#101 run e10-20261209T005638Z-3114 on 11.206.0). A verify records in
  *  `pre_red_measured` each untouched test check its own base rerun showed red by every failing id with the same error lines (name: failing id count). A later
- *  verify of the same run that sees such a check fail again but cannot read its test ids (a per-file run keeps the last 64 KiB of output, and 24 testing-library
- *  failures printing the DOM fill more than that, so the first FAIL lines are gone and failIds returns none) reuses that measurement instead of calling the
+ *  verify of the same run that sees such a check fail again but cannot read its test ids (a per-file run keeps the last 64 KiB of output; on the run's fixture
+ *  in tests/min/scope-and-fix.sh, 24 failures printing a DOM dump fill more than that, so the first FAIL lines are gone and failIds returns none) reuses that measurement instead of calling the
  *  check new: only when the check's test file is unchanged against base and since that verify, no test the repo maps to a file changed since then is this
  *  check (`covered`: the tests impacted by those files), no file changed since lies in the check's package (a single-package repo: no file changed at all),
  *  no manifest or runner config changed since, and the failed count it prints now is above 0 and no higher than the ids measured then. Any other no-id failure
- *  keeps today's strict path (the no-id base comparison, then FAILED unless excused there). Returns the reused check names. */
+ *  keeps today's strict path (the no-id base comparison, then FAILED unless excused there). verify.ts asks twice (the quick split, then the rest, where a check
+ *  excused earlier runs) and carries a measurement of a check it did not rerun under the same guards. Not guarded: a dependency dir changed between verifies
+ *  with no manifest change. Returns the reused check names. */
 export const quickPreRedReuseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_QUICK_PRE_RED_REUSE"] ?? "").trim());
 export const QUICK_PRE_RED_LINE = "pre-existing as this run's earlier verify measured it on base (every failing id, same errors); its output now was too long to read test ids from, and neither the test nor a file it covers changed since";
 export function quickPreRedReuse(prev: Record<string, unknown> | undefined, since: readonly string[], cands: ReadonlyArray<{ name: string; path: string; pkgRoot: string; failed: number | null }>, covered: ReadonlySet<string>, configLike: (f: string) => boolean, env: NodeJS.ProcessEnv = process.env): string[] {

@@ -3463,9 +3463,9 @@ fi
 # The run's own events: verify 1 (complete) listed Header in base_compared, known_red_same_error, collateral_same_error and pre_red_checks, the baseline line read
 # "1 pre-existing failing check(s) (not blocking), 0 introduced", yet blocking_checks held Header and a fix round started on it (verify.ts: a collateral check failing
 # the same way feeds the first fix round unless the intake profile excuses it, and the profile did not). The fix round changed nothing (spec conflict); verify 2
-# (quick) ran Header alone, parsed ids [] (a per-file run keeps the last 64 KiB; 24 testing-library failures with DOM dumps are longer, so the first FAIL lines are
-# cut and failIds returns none), the no-id base comparison saw other lines (the tail starts elsewhere when the base path has another length), and Header became an
-# independent red: FAILED. Fixture: a backend plus frontend monorepo, real vitest 2. The task names frontend/src/lib/auth.ts as context; the change adds ping() to the
+# (quick) ran Header alone and parsed ids [], the no-id base comparison did not match base, and Header became an independent red: FAILED. Reproduced on the fixture
+# (not measured on the run, whose outputs are not kept): a per-file run keeps the last 64 KiB, 24 failures with DOM dumps are longer, so the first FAIL lines are cut
+# and failIds returns none; with an absolute path in the output the tail starts elsewhere on the base tree, so the no-id comparison sees other lines. Fixture: a backend plus frontend monorepo, real vitest 2. The task names frontend/src/lib/auth.ts as context; the change adds ping() to the
 # backend and one export to frontend/src/lib/nav.ts. Header.test.ts imports auth.ts (collateral) and prints 24 long failures with an absolute path; Sidebar.test.ts
 # imports nav.ts (impacted) and is red on base with one short failure, so the base rerun batches both (full ids) and Header alone blocks under the old rules.
 # LOKI_E10_COLLATERAL_BASELINE=0 in every engine leg stands for "the intake profile did not excuse Header", as on the run (why it did not is not measured: the
@@ -3476,6 +3476,8 @@ fi
 #     PARTIAL (the old COLLATERAL_RED cap), never FAILED; with a frontend file edited by the fix round (E2E_STUB_FIX=rank) nothing is reused and it is not delivered.
 #   safety (defaults): a frontend test green on base that the change breaks (Footer) is FAILED; the change breaks base-red Header with a NEW error (its message
 #     carries userName(), which the change edits) and Header blocks: FAILED.
+#   second pass (defaults, pr_menu): Header excused in verify 1 is not kept, so the quick re-verify runs it after the split, alone; it is reused there: VERIFIED; =0: not.
+#   carry (pr_menu2): verify 2 is decided early and never runs Header; its measurement is carried and verify 3 reuses it: VERIFIED.
 # Unit legs: collateralSameOnRerun (repo_profile.ts) and quickPreRedReuse (e10ext/select.ts), every guard and each knob.
 # Mutation rows (each reverted afterwards; the named leg fails on it):
 # 409. repo_profile.ts collateralSameOnRerun: drop `|| !m.sameError` (PRU1 reads true at the another-error case; the safety new-error leg excuses Header).
@@ -3484,15 +3486,18 @@ fi
 # 412. select.ts quickPreRedReuse: drop the package guard `!since.some((f) => inPkg(f, c.pkgRoot))` (PRU2 reuses at the same-package case; the rank leg reuses).
 # 413. select.ts quickPreRedReuse: drop `c.failed <= n` (PRU2 reuses at the higher-count case).
 # 414. verify.ts: drop `!quickReused.includes(c.name) &&` from decisive (the reuse leg stays quick: its last verify is not complete).
+# 415. verify.ts: drop the second pass `quickReused = reuseNow();` after the rest runs (the second-pass leg is not VERIFIED).
+# 416. verify.ts: drop the carry of measurements for checks not rerun (`if (qs) { const ran = ...`) (the carry leg is not VERIFIED).
 make_prered_repo() {
     local r="$1" f="$1/frontend/src"
     mkdir -p "$r/backend/src" "$f/lib/__tests__" "$f/components/layout/__tests__"
     for d in backend frontend; do printf '{"name":"%s","private":true,"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"*"}}\n' "$d" > "$r/$d/package.json"; ln -s "$VT_NM" "$r/$d/node_modules"; done
     printf 'node_modules\n' > "$r/.gitignore"
     printf 'export const health = (): string => "ok";\n\n// LOKI_STUB_INSERT\n' > "$r/backend/src/health.ts"
+    printf 'export const menuLabel = (): string => "Log out";\n' > "$r/backend/src/labels.ts"
     printf 'import { expect, test } from "vitest";\nimport { health } from "./health";\n\ntest("health", () => {\n  expect(health()).toBe("ok");\n});\n' > "$r/backend/src/health.test.ts"
     printf 'export const userName = (): string => "Ada";\nexport const footerText = (): string => "(c) Ada";\nexport const dom = (): string => Array.from({ length: 120 }, (_, i) => `  <div class="row-${i}">\\n    <span>item ${i}</span>\\n  </div>`).join("\\n");\n\n// LOKI_STUB_INSERT\n' > "$f/lib/auth.ts"
-    printf 'import { expect, test } from "vitest";\nimport { dom } from "../auth";\n\ntest("dom", () => {\n  expect(dom().length).toBeGreaterThan(0);\n});\n' > "$f/lib/__tests__/auth.test.ts"
+    [ -n "${PR_NO_FOOTER:-}" ] || printf 'import { expect, test } from "vitest";\nimport { dom } from "../auth";\n\ntest("dom", () => {\n  expect(dom().length).toBeGreaterThan(0);\n});\n' > "$f/lib/__tests__/auth.test.ts"
     python3 -I - "$f/components/layout/__tests__/Header.test.ts" <<'PY'
 import sys
 names = ["renders search input", "search input has correct type", "renders notifications bell button", "renders user avatar", "search input is focusable", "has search icon", "search input accepts text input", "shows notification indicator dot", "shows notifications panel when bell clicked", "hides notifications panel when bell clicked again", "shows No new notifications when empty", "has View all notifications link", "closes notifications panel when View all clicked", "displays user initial", "displays first letter of name in uppercase", "displays U when user has no name", "displays U when user is null", "has correct header height", "has white background", "Create button has blue background", "Create button has hover effect", "search input has correct focus styles", "notification button has hover effect", "all interactive elements are keyboard accessible"]
@@ -3505,7 +3510,8 @@ PY
     printf 'export const logoutLabel = (): string => "Sign out";\n' > "$f/lib/nav.ts"
     mkdir -p "$f/hooks"; printf 'export const useApi = (): string => "api";\n' > "$f/hooks/useApi.ts" # no test imports it; E2E_STUB_FIX=rank appends to it
     printf 'import { expect, test } from "vitest";\nimport { logoutLabel } from "../../../lib/nav";\n\ntest("renders logout button", () => {\n  expect(logoutLabel()).toBe("Log out");\n});\n' > "$f/components/layout/__tests__/Sidebar.test.ts"
-    printf 'import { expect, test } from "vitest";\nimport { footerText } from "../../../lib/auth";\n\ntest("shows the footer", () => {\n  expect(footerText()).toBe("(c) Ada");\n});\n' > "$f/components/layout/__tests__/Footer.test.ts"
+    printf 'import { expect, test } from "vitest";\nimport { menuLabel } from "../../../../../backend/src/labels";\n\ntest("shows the menu label", () => {\n  expect(menuLabel()).toBe("Log out");\n});\n' > "$f/components/layout/__tests__/Menu.test.ts" # green on base; imports a backend file
+    [ -n "${PR_NO_FOOTER:-}" ] || printf 'import { expect, test } from "vitest";\nimport { footerText } from "../../../lib/auth";\n\ntest("shows the footer", () => {\n  expect(footerText()).toBe("(c) Ada");\n});\n' > "$f/components/layout/__tests__/Footer.test.ts"
 }
 PR_TASK=$'Add `ping()` to `backend/src/health.ts`; it returns "pong". Add its test `backend/src/ping.test.ts`.\n\nThe signed-in user comes from `frontend/src/lib/auth.ts`; the frontend is not modified.'
 PR_PING=$'import { expect, test } from "vitest";\nimport * as h from "./health";\n\ntest("ping returns pong", () => {\n  const p = (h as { ping?: () => string }).ping;\n  expect(p ? p() : "").toBe("pong");\n});'
@@ -3525,6 +3531,16 @@ pr_ids() { ev '";".join(str(len(c.get("ids") or [])) for e in E if e["type"]=="s
 pr_safe() { local from="$1" to="$2"; shift 2; MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/auth.ts E2E_STUB_REPLACE="$from" E2E_STUB_SNIPPET="$to" \
     E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=frontend/src/lib/__tests__/greet.test.ts E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as a from "../auth";\n\ntest("greet", () => {\n  const g = (a as { greet?: () => string }).greet;\n  expect(g ? g() : "").toBe("hi");\n});' \
     E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+# Second-pass leg: the change breaks backend/src/labels.ts, which Menu.test.ts (frontend, green on base) imports, so Menu blocks verify 1 and is batched with Header there
+# (Header measured, excused by COLLATERAL-RERUN, so not in keep). The fix round restores labels.ts (backend): the quick re-verify runs Menu first (it blocked and imports
+# the file changed since), then the rest, where Header runs alone and reads no id (PR_NO_FOOTER=1 leaves out Footer.test.ts and auth.test.ts, so no other
+# untouched frontend test runs beside it; after the fix labels.ts is back to base, so Menu is no longer selected).
+pr_menu() { PR_NO_FOOTER=1 MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/labels.ts E2E_STUB_REPLACE='"Log out"' E2E_STUB_SNIPPET='"Sign out"' \
+    E2E_STUB_TEST_FILE=backend/src/health.ts E2E_STUB_TEST_APPEND='export const ping = (): string => "pong";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
+    E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=backend/src/labels.ts E2E_STUB_FIX_FROM='"Sign out"' E2E_STUB_FIX_TO='"Log out"' E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+# Carry leg: the first fix round only edits backend/src/health.ts (E2E_STUB_FIX_MARK), so verify 2 is decided by Menu still failing and never runs Header; its
+# pre_red_measured must still hold Header, so verify 3 (after the second round restores labels.ts) reuses it.
+pr_menu2() { local mark; mark="$(mktemp -u "$T/fixmark.XXXXXX")"; pr_menu E2E_STUB_FIX_MARK="$mark" E2E_STUB_FIX_FIRST=backend/src/health.ts "$@"; }
 PR_ADA='export const userName = (): string => "Ada";'
 PR_FOOT='export const footerText = (): string => "(c) Ada";'
 PR_GREET=$'\nexport const greet = (): string => "hi";'
@@ -3545,6 +3561,12 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     case "$PR_S" in "FAILED|"*"block1=Footer.test.ts"*) ok "pre-red untouched safety: a frontend test green on base that the change breaks is still FAILED ($PR_S)" ;; *) bad "pre-red untouched safety green-on-base: $PR_S"; dump ;; esac
     pr_safe "$PR_ADA" 'export const userName = (): string => "Bob";'"$PR_GREET" LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
     case "$PR_S" in "FAILED|"*"block1=Header.test.ts"*) ok "pre-red untouched safety: base-red Header broken with a new error is still FAILED, Header blocks ($PR_S)" ;; *) bad "pre-red untouched safety new error: $PR_S"; dump ;; esac
+    pr_menu LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
+    [ "$PR_S" = "VERIFIED|fix=1|complete,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts" ] && [ "$PR_I" = "48;0" ] && ok "pre-red untouched second pass (defaults): Header, excused in verify 1 and so not kept, runs alone after the quick split, reads no id and is reused: VERIFIED ($PR_S ids=$PR_I)" || { bad "pre-red untouched second pass: $PR_S ids=$PR_I"; dump; }
+    pr_menu LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_QUICK_PRE_RED_REUSE=0; PR_S="$(pr_sig)"
+    case "$PR_S" in VERIFIED*|PARTIAL*) bad "pre-red untouched second pass =0: still delivered ($PR_S)"; dump ;; *"indep=Header.test.ts"*) ok "pre-red untouched second pass: LOKI_E10_QUICK_PRE_RED_REUSE=0 restores the strict path, Header is an independent red ($PR_S)" ;; *) bad "pre-red untouched second pass =0: $PR_S"; dump ;; esac
+    pr_menu2 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
+    [ "$PR_S" = "VERIFIED|fix=2|complete,quick,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts" ] && ok "pre-red untouched carry: a quick verify that never ran Header keeps its measurement, and the next verify reuses it: VERIFIED ($PR_S)" || { bad "pre-red untouched carry: $PR_S"; dump; }
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pre-red untouched: vitest@2 could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pre-red untouched: vitest@2 could not be installed (offline?)"; fi
 fi
