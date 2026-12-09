@@ -79,6 +79,7 @@
 #   A2. writeback.ts ticketDeliverer: print the "posted the note anyway" line before noteAndState; the A2 leg must fail.
 #   A3. servicenow.ts noteAndState: use `const seen = "absent"` (no probe); the A3 leg must fail (2 notes saved).
 #   A4. servicenow.ts and writeback.ts instance(): ignore LOKI_*_ACCOUNT and the ServiceNow user beside a token; both A4 legs must fail.
+#   A5. outbox.ts drainBody: drop the HOLD_MAX_MS line; the A5 leg must fail (still pending after 8 days).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -570,6 +571,23 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
     && /the credential changed since this was queued; set LOKI_LINEAR_ACCOUNT to keep queued updates across a token renewal, or clear them with loki outbox clear/.test(named.err + bare.err), // said once per entry per process: here by the first run that met it
     `A4: Linear account name survives a token renewal; without it the line says what to do (${JSON.stringify(named.err + bare.err)})`); }
 
+// A5: an entry held back by a 401 or 403 counts no attempts but records held_since; after 7 days held it goes dead with the reason. loki outbox
+// list shows "held since", and clear --pending removes a pending entry on purpose (key, target, ticket and age printed, never the body)
+{ const dir = T + "/spool-a5"; mode = { sn: 403 };
+  await run({ ...SPOOL, LOKI_OUTBOX_DIR: dir }, { phase: "blocked", reason: "a5 unique body" });
+  const held = ob.listSpool(dir)[0];
+  let o = "", e5 = ""; const env5 = { ...base, ...SPOOL, LOKI_OUTBOX_DIR: dir } as any;
+  await oc.runOutbox(["list"], env5, (x: string) => { o += x; }, (x: string) => { e5 += x; });
+  await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL }), { now: () => Date.now() + 8 * 86_400_000 }); mode = {};
+  const after = ob.listSpool(dir)[0];
+  const d2 = T + "/spool-a5b", k = ob.idempotencyKey("t", "a5", "p");
+  ob.enqueue(d2, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010002", text: "a5 secret body", status: "", internal: "1" } });
+  let o2 = "", e2b = ""; const O2 = (x: string) => { o2 += x; }, E2 = (x: string) => { e2b += x; }, env5b = { ...base, ...SPOOL, LOKI_OUTBOX_DIR: d2 } as any;
+  const refused = await oc.runOutbox(["clear", k], env5b, O2, E2), cleared = await oc.runOutbox(["clear", "--pending", k], env5b, O2, E2);
+  say(held?.state === "pending" && held.attempts === 0 && typeof held.held_since === "number" && /held since/.test(o) && after?.state === "dead" && after.attempts === 0 && /held back for 7 days/.test(after.last_error ?? "")
+    && refused === 1 && /--pending/.test(e2b) && cleared === 0 && ob.listSpool(d2).length === 0 && o2.includes(k) && o2.includes("INC0010002") && !o2.includes("a5 secret body"),
+    `A5: held entries age out after 7 days; list and clear --pending (${after?.state} ${after?.attempts} ${JSON.stringify(after?.last_error)}; ${JSON.stringify(o2)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -590,7 +608,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 62 ] || bad "expected 62 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 63 ] || bad "expected 63 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

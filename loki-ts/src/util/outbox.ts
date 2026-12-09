@@ -83,7 +83,11 @@ export interface SpoolEntry {
   sending_at?: number;
   /** When it was delivered: a done entry is deleted KEEP_DONE_MS later. */
   done_at?: number;
+  /** When its target first refused our credentials for it (401, 403): held entries count no attempts, and one held longer than HOLD_MAX_MS goes dead. */
+  held_since?: number;
 }
+/** An entry held back by refused credentials for longer than this is given up with the reason (a 403 on one record would otherwise hold forever). */
+export const HOLD_MAX_MS = 7 * 86_400_000;
 /** Done entries are deleted 7 days after delivery, dead ones 30 days after they were made (kept that long for inspection). */
 export const KEEP_DONE_MS = 7 * 86_400_000, KEEP_DEAD_MS = 30 * 86_400_000;
 /** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows).
@@ -310,12 +314,14 @@ async function drainBody(dir: string, deliverFor: DeliverFor, o: DrainOpts, res:
       if (!r.ok && (r as { auth?: boolean }).auth === true) { // left pending, the attempt not counted: the next call with fixed credentials tries it again. A renewed
         // token is the same account only when the account is named (LOKI_SERVICENOW_ACCOUNT or the ServiceNow user, LOKI_LINEAR_ACCOUNT); a bare token's
         // fingerprint changes with it, and the entry then waits as "the credential changed" until it is cleared or expires
-        e.last_error = redactSecrets(r.reason); heldBack.set(credKey, e0.target); blocked.add(ticket);
+        e.last_error = redactSecrets(r.reason); e.held_since ??= now();
+        if (now() - e.held_since > HOLD_MAX_MS) { e.state = "dead"; e.last_error = `held back for 7 days: ${e.last_error}`; res.dead++; try { writeEntry(f, e); } catch { unwritable.add(f); } continue; }
+        heldBack.set(credKey, e0.target); blocked.add(ticket);
         res.held[e0.target] = { status: (r as { status?: number }).status ?? 0, count: (res.held[e0.target]?.count ?? 0) + 1 };
         try { writeEntry(f, e); } catch { unwritable.add(f); }
         continue;
       }
-      e.attempts++;
+      e.attempts++; delete e.held_since;
       if (r.ok) { e.state = "done"; e.done_at = now(); if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
       else {
         e.last_error = redactSecrets(r.reason);
