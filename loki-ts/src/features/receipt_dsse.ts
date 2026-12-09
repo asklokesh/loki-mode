@@ -5,6 +5,7 @@ import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "n
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
+import { maskOutbound } from "../util/redact.ts";
 
 export const DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json";
 export const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
@@ -183,6 +184,7 @@ const isRec = (x: unknown): x is Rec => !!x && typeof x === "object" && !Array.i
 const idOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/.test(x) ? x : null);
 /** A check name or review wording: printable, short, no control characters; anything else is withheld. */
 const nameOf = (x: unknown): string | null => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._:@/+()[\]=,#-]{0,199}$/.test(x) ? x : x == null ? null : "(withheld)");
+const HOME_PATH = /\/(?:Users|home)\/[^/\s"']+/g;
 const jwtKid = (jwt: unknown): string | null => { try { return typeof jwt === "string" ? idOf((JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as Rec)["kid"]) : null; } catch { return null; } };
 const prefixDigest = (lines: readonly string[], n: number): string => sha256Hex(n > 0 ? lines.slice(0, n).join("\n") + "\n" : "");
 /** The number of leading lines of the log that hash to `bound` (the receipt's events_sha256), the same walk checkEventLog makes; null when none does. */
@@ -207,6 +209,11 @@ function readRef(path: string, label: string): { bytes: Buffer } | { missing: st
   try { return { bytes: readFileSync(path) }; } catch (e) { return { unreadable: `${label} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})` }; }
 }
 function buildAttestationInner(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts): AttestBuild {
+  // S6: every copied name and id goes through the secret patterns (util/redact.ts maskOutbound) and a home-path mask; a value they change is kept
+  // in its redacted form and counted. Approver identities (a login, an email) are not secrets and are copied as recorded.
+  let redacted = 0;
+  const mask = (v: string | null): string | null => { if (v === null || v === "(withheld)") return v; const m = maskOutbound(v).replace(HOME_PATH, "~"); if (m !== v) redacted++; return m; };
+  const id = (x: unknown): string | null => mask(idOf(x)), name = (x: unknown): string | null => mask(nameOf(x));
   const loaded = opts.mapping ?? loadControlMapping();
   if ("error" in loaded) return { ok: false, error: loaded.error };
   const mapping = loaded.mapping;
@@ -239,20 +246,20 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
   const decisions: Rec[] = [], approvals: Rec[] = [], unsigned: Rec[] = [];
   for (let i = 0; i < seen; i++) {
     const e = ev[i], t = e?.["type"], d = isRec(e?.["data"]) ? (e!["data"] as Rec) : {};
-    if (i < n && t === "run.started" && changeId === null) changeId = idOf(d["change_id"]);
+    if (i < n && t === "run.started" && changeId === null) changeId = id(d["change_id"]);
     if (t !== "policy.decided" && t !== "approval.recorded") continue;
     if (i >= n) { unsigned.push({ seq: i, type: t }); continue; } // lesson 5: outside the signed prefix it is listed, never counted
-    const line = { seq: i, lineSha256: sha256Hex(lines[i]!), changeId: idOf(d["change_id"]), action: idOf(d["action"]), decision: idOf(d["decision"]) };
-    if (t === "policy.decided") decisions.push({ ...line, policyRevision: idOf(d["policy_revision"]) });
-    else approvals.push({ ...line, approver: idOf(d["approver"]), via: idOf(d["via"]) });
+    const line = { seq: i, lineSha256: sha256Hex(lines[i]!), changeId: id(d["change_id"]), action: id(d["action"]), decision: id(d["decision"]) };
+    if (t === "policy.decided") decisions.push({ ...line, policyRevision: id(d["policy_revision"]) });
+    else approvals.push({ ...line, approver: id(d["approver"]), via: id(d["via"]) });
   }
   const bomPath = join(runDir, ATTEST_AI_BOM);
   const bomRef = existsSync(bomPath) ? readRef(bomPath, ATTEST_AI_BOM) : null;
   if (bomRef && !("bytes" in bomRef)) return bad("missing" in bomRef ? bomRef.missing : bomRef.unreadable);
   const aiBom = bomRef ? { name: ATTEST_AI_BOM, digest: { sha256: sha256Hex(bomRef.bytes) }, mediaType: "application/vnd.cyclonedx+json" } : null;
-  const checks = (Array.isArray(r["checks"]) ? (r["checks"] as unknown[]) : []).map((c) => (isRec(c) ? { name: nameOf(c["name"]), result: idOf(c["result"]), provenance: idOf(c["provenance"]) } : { name: null, result: null, provenance: null }));
+  const checks = (Array.isArray(r["checks"]) ? (r["checks"] as unknown[]) : []).map((c) => (isRec(c) ? { name: name(c["name"]), result: id(c["result"]), provenance: id(c["provenance"]) } : { name: null, result: null, provenance: null }));
   const rv = isRec(r["review"]) ? r["review"] : null, ran = typeof rv?.["ran"] === "string" ? (rv["ran"] as string) : null;
-  const review = rv && ran && ran !== "none" && rv["level"] !== "not_run" ? { ran: nameOf(ran), level: idOf(rv["level"]), findings: Array.isArray(rv["findings"]) ? rv["findings"].length : 0 } : null;
+  const review = rv && ran && ran !== "none" && rv["level"] !== "not_run" ? { ran: name(ran), level: id(rv["level"]), findings: Array.isArray(rv["findings"]) ? rv["findings"].length : 0 } : null;
   const present = new Set(["signedReceipt", "eventLog"]);
   if (checks.some((c) => c.result === "pass" || c.result === "fail")) present.add("checks"); // a not_run check is no testing evidence
   if (review) present.add("codeReview");
@@ -264,10 +271,10 @@ function buildAttestationInner(runDir: string, mode: "seal" | "export", version:
   const subject: Rec[] = [{ name: `git+commit:${head}`, digest: { gitCommit: head, ...(typeof tree === "string" && HEX.test(tree) ? { gitTree: tree } : {}) } }];
   if (typeof diff === "string" && /^[0-9a-f]{64}$/.test(diff)) subject.push({ name: "diff", digest: { sha256: diff } });
   const predicate = {
-    runId: idOf(r["run_id"]), changeId, verdict: idOf(r["verdict"]), baseSha: typeof r["base_sha"] === "string" && HEX.test(r["base_sha"]) ? r["base_sha"] : null,
+    runId: id(r["run_id"]), changeId, verdict: id(r["verdict"]), baseSha: typeof r["base_sha"] === "string" && HEX.test(r["base_sha"]) ? r["base_sha"] : null,
     receipt: { name: "receipt.json", digest: { sha256: sha256Hex(rbytes) }, annotations: { receiptSha256: rsha, kid } },
     eventLog: { name: "events.jsonl", digest: { sha256: digest }, annotations: { lines: n, linesSeen: seen, boundBy } },
-    aiBom, checks, review, policyDecisions: decisions, approvals, unsignedChangeEvents: unsigned,
+    aiBom, checks, review, policyDecisions: decisions, approvals, unsignedChangeEvents: unsigned, redacted,
     evidence: [...present].sort(),
     controls: {
       statement: mapping.statement,
@@ -312,7 +319,7 @@ export type AttestVerdict = { verdict: "VERIFIED" | "TAMPERED" | "UNCHECKED"; re
 /** M1: every predicate key. All but controls and generator are rebuilt from the files and must be equal; controls must equal this verifier's own mapping
  *  when the bundle names the same mapping digest, else they are not checked and the verdict is UNCHECKED; generator is checked for shape (it is the signer's
  *  own version, which no verifier can rebuild). Any other key is refused. */
-export const PREDICATE_KEYS = ["runId", "changeId", "verdict", "baseSha", "receipt", "eventLog", "aiBom", "checks", "review", "policyDecisions", "approvals", "unsignedChangeEvents", "evidence", "controls", "generator"] as const;
+export const PREDICATE_KEYS = ["runId", "changeId", "verdict", "baseSha", "receipt", "eventLog", "aiBom", "checks", "review", "policyDecisions", "approvals", "unsignedChangeEvents", "redacted", "evidence", "controls", "generator"] as const;
 const REBUILT = PREDICATE_KEYS.filter((k) => k !== "controls" && k !== "generator");
 const STATEMENT_KEYS = ["_type", "subject", "predicateType", "predicate"];
 /** Verifies an attestation and every file it names beside it. Fails closed: an unreadable, missing or altered file, a different signer, or a claim

@@ -60,6 +60,7 @@
 #   S4 buildAttestation: digest JSON.stringify of the parsed mapping again; C1-12 shasum leg fails.
 #   N2 receipt_dsse.ts: import the mapping statically again; C1-12 lazy-mapping leg fails.
 #   S5 verifyAttestation: drop the absent list from the summary; the four C1-13 legs fail.
+#   S6 buildAttestation: mask returns its input unchanged; C1-14 finds the raw tokens and home path.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -473,8 +474,9 @@ const fx = `${root}/skills/fixtures/demo-receipt`, rid = "c1-run", dir = `${out}
 mkdirSync(dir, { recursive: true });
 const all = readFileSync(`${fx}/events.jsonl`, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
 const pre = all.slice(0, 22), post = all.slice(22, 25);
-pre[0].data.change_id = "CHG0030001"; pre[0].data.actor = can; pre[2].data.prompt = can;
+pre[0].data.change_id = process.env.C1_LEAKY === "1" ? "sk-ant-api03-" + "Z".repeat(30) : "CHG0030001"; pre[0].data.actor = can; pre[2].data.prompt = can;
 const ev = (type: string, data: Record<string, unknown>) => ({ v: 1, seq: 0, ts: "2026-10-17T05:41:00.000Z", run: rid, type, stage: null, data });
+if (process.env.C1_LEAKY === "1") pre.push(ev("policy.decided", { action: "ghp_" + "A1b2C3d4E5".repeat(4), decision: "allow" }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com" }));
 if (process.env.C1_DECISIONS === "1") pre.push(ev("policy.decided", { action: "deploy", decision: "require_approval", reason: `because ${can}`, policy_revision: "a".repeat(64), inputs: { token: can } }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com", via: `cli ${can}`, reason: can }));
 const tail = process.env.C1_LATE === "1" ? [ev("policy.decided", { action: "pr", decision: "allow", reason: can }), ...post] : post;
 const lines = [...pre, ...tail].map((e, i) => JSON.stringify({ ...e, seq: i, run: rid }));
@@ -482,6 +484,7 @@ const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
 r.run_id = rid; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
 r.evidence = [`ran with ${can}`]; r.not_proven = [...(r.not_proven ?? []), can];
 r.events_sha256 = createHash("sha256").update(lines.slice(0, pre.length).join("\n") + "\n").digest("hex");
+if (process.env.C1_LEAKY === "1") { r.checks = [{ name: "run /Users/bob/work/secret.test.ts", result: "fail" }]; }
 if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, unknown>) => ({ ...c, result: "not_run" }));
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
 r.receipt_sha256 = v.computeReceiptHash(r);
@@ -691,5 +694,13 @@ case "$r" in *"; absent: no AI-BOM;"*) ok "C1-13 the AI-BOM deleted and the bund
 r="$(summ "$(RD late)/attestation.dsse.json")"
 case "$r" in *"; 1 unsigned change event(s) listed, not counted"*) ok "C1-13 an event after the signed prefix: the summary counts it as listed, not counted" ;; *) bad "C1-13 late summary: $r" ;; esac
 r="$(summ "$A")"; case "$r" in *"; absent: nothing;"*) ok "C1-13 nothing absent is said too" ;; *) bad "C1-13 full summary: $r" ;; esac
+
+# C1-14 (review S6): every copied name and id goes through the secret patterns and a home-path mask; changed values are kept redacted and counted.
+c1mk leaky C1_LEAKY=1; c1hook leaky LOKI_ATTEST=1 >/dev/null
+r="$(c1pred "$(RD leaky)/attestation.dsse.json" '[p["redacted"], p["changeId"], p["policyDecisions"][0]["action"], p["checks"][0]["name"], p["approvals"][0]["approver"]]')"
+raw="$(python3 -I -c 'import base64, json, sys; print(base64.b64decode(json.load(open(sys.argv[1]))["payload"]).decode())' "$(RD leaky)/attestation.dsse.json")"
+v="$(c1v --pubkey "$C1/k.jwk" "$(RD leaky)/attestation.dsse.json")"
+[ "$r" = "[3, '[REDACTED:ANTHROPIC_KEY]', '[REDACTED:GITHUB_TOKEN]', 'run ~/work/secret.test.ts', 'alice@example.com']" ] && ! grep -qE 'sk-ant-api03|ghp_A1b2|/Users/bob' <<< "$raw" && case "$v" in "0 VERIFIED"*) true ;; *) false ;; esac \
+    && ok "C1-14 a token-shaped change id and action and a home path in a check name are redacted (3 counted, rebuilt by verify); the approver email is kept as recorded" || bad "C1-14 redaction: $r | verify $v"
 
 finish
