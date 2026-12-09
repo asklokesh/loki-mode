@@ -277,6 +277,16 @@ await leg("C17 a run sealed VERIFIED with tamper.detected gives the Change TAMPE
   eq([(await getJ(cp.app, "/v1/changes/unsig-1")).body.verdict, await runV(u.id)], ["UNVERIFIED", "UNVERIFIED"], "unsigned seal");
 });
 
+// C18 (review S1): pruning a run re-folds the Changes its change events named, not only its own.
+await leg("C18 pruning a run whose policy.decided named another Change removes that decision from it", async () => {
+  const r = new Run(rid(19), 24).started({ origin_repo: "acme/s1", change_id: "s1-a" }).add("policy.decided", { action: "pr", decision: "allow", change_id: "s1-b" }).seal("VERIFIED");
+  eq((await ingest(cp.app, r.id, r.evs)).status, 200, "ingest");
+  eq((await getJ(cp.app, "/v1/changes/s1-b")).body.decision_count, 1, "the named Change counts the decision");
+  const { sqlite } = openDb(DB);
+  try { eq(pruneRuns(sqlite, { repo: "acme/s1" }, { actor: "test" }).runs, 1, "pruned"); } finally { sqlite.close(); }
+  eq([(await getJ(cp.app, "/v1/changes/s1-b")).status, (await getJ(cp.app, "/v1/changes/s1-a")).status], [404, 404], "both Changes are gone");
+});
+
 // C16 (review S3): an unsigned run from another source cannot raise another Change's signed counts.
 await leg("C16 an approval from an unsigned run of another source is listed on the Change it names but counted only as unsigned", async () => {
   const before = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
