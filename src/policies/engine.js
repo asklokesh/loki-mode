@@ -1134,12 +1134,16 @@ class PolicyEngine {
   }
 
   /**
-   * The valid approval for a decision id, or null. Valid means: signed by this
-   * machine's receipt key (kid and signature), a non-empty approver and time,
-   * the current policy revision (and global revision), a require_approval
-   * decision recorded under that id, and an approval.recorded event with the
-   * same approver and time. Every line that fails is ignored and its reason is
-   * kept in this.approvalProblems (decide() reports it).
+   * The valid approval for a decision id, or null. The signature is the only
+   * thing trusted: the signed body itself carries the approver, the time, the
+   * decision id and the policy revision, and those are what is checked (kid and
+   * signature against this machine's receipt key, a non-empty approver and time,
+   * the current policy revision and global revision, unused, unexpired). The
+   * approval.recorded event is written for the record only; it is an unsigned
+   * line anyone can append, so it is not required (review item 8). The recorded
+   * require_approval decision under the id is a consistency check (approve()
+   * refuses an id never decided), not a control against a file edit. Every line
+   * that fails is ignored and its reason is kept in this.approvalProblems.
    */
   findApproval(decisionId) {
     this.approvalProblems = [];
@@ -1147,7 +1151,7 @@ class PolicyEngine {
     if (!lines.length) return null;
     const key = loadReceiptKey();
     const self = this;
-    let decided = null, events = null, used = null;
+    let decided = null, used = null;
     for (let i = 0; i < lines.length; i++) {
       const a = lines[i];
       const why = (function () {
@@ -1160,8 +1164,6 @@ class PolicyEngine {
         if (ttl !== null && !(Date.now() - Date.parse(a.at) <= ttl * 3600000)) return 'it expired (approval_ttl_hours ' + ttl + ')';
         if (decided === null) decided = self._recordedDecision(decisionId);
         if (!decided || decided.decision !== 'require_approval') return 'no require_approval decision is recorded under its id';
-        if (events === null) events = readJsonl(policyLogPath(self._projectDir)).filter(function (e) { return e.type === 'approval.recorded' && e.data; });
-        if (!events.some(function (e) { return e.data.decision_id === decisionId && e.data.approver === a.by && e.data.at === a.at; })) return 'no matching approval.recorded event';
         return null;
       })();
       if (!why) return a;

@@ -41,6 +41,7 @@
 #   P19 (M1e/S2). wiki/Enterprise.md: drop the GitHub review sentence; the wiki leg fails (and the help leg when the help sentence goes).
 #   P20 (nit). engine.js runChangeIdForCommit: drop the lstat skip of a symlinked run directory: the symlink leg fails.
 #   P21 (guard review 4). engine.js decide(): drop approval_note: the merge and deploy note legs fail.
+#   P22 (item 8). engine.js findApproval: require a matching approval.recorded event again: the signed-without-event leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -296,7 +297,10 @@ mv "$T/key.bak" "$HOME/.loki/keys/receipt-ed25519.pem"
 cp "$F1/.loki/policy/events.jsonl" "$T/m1-events.bak"
 grep -v '"approval.recorded"' "$T/m1-events.bak" > "$F1/.loki/policy/events.jsonl"
 o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
-[ "$RC" = 2 ] && has "M1a: a signed approval with no approval.recorded event is ignored" "$o" "no matching approval.recorded event" || bad "M1a no event: rc $RC '$o'"
+[ "$RC" = 0 ] && ok "item 8: the approval.recorded event is a record, not a control: a signed approval counts without it (the signature is what is trusted)" || bad "item 8 no event: rc $RC '$o'"
+printf '{"v":1,"seq":99,"ts":"2026-12-09T00:00:00.000Z","run":"change-policy","type":"approval.recorded","stage":null,"data":{"action":"merge","decision":"approved","approver":"x","decision_id":"%s","at":"y","change_id":"c"}}\n' "$FID" >> "$F1/.loki/policy/events.jsonl"
+chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}' # the hand-written approval line by x is still in approvals.jsonl
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.approval.by)" = "The CISO" ] && ok "item 8: a hand-written approval.recorded event does not make the hand-written approval by x count" || bad "item 8 forged event: rc $RC by $(field "$OUT" record.approval.by)"
 grep -v '"policy.decided"' "$T/m1-events.bak" > "$F1/.loki/policy/events.jsonl"
 o="$(cd "$F1" && LOKI_PROJECT_DIR="$F1" node "$CHECK" pre_deployment '{"action":"merge","subject":"head-f"}' 2>&1 >/dev/null)"; chk "$F1" pre_deployment '{"action":"merge","subject":"head-f"}'
 [ "$RC" = 2 ] && has "M1a: a signed approval for a decision never recorded is ignored" "$o" "no require_approval decision is recorded under its id" || bad "M1a no decision: rc $RC '$o'"
