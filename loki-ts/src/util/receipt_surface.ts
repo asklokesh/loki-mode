@@ -230,7 +230,7 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
   if (unchecked) {
     lines.push("", "### Not checked");
     for (const c of notRun) lines.push(`- ${deepSafe(c.name)} could not run${c.reason ? ` (${deepSafe(c.reason)})` : ""}. Run it yourself before you merge.`);
-    for (const l of npOnce) lines.push(`- ${deepSafe(l)}.`);
+    for (const l of npOnce) lines.push(`- ${deepSafe(l).replace(/\.$/, "")}. Check it yourself before you merge.`);
   }
   if (already) {
     lines.push("", `### Already failing on ${base}`, "Not caused by this change; nothing to do for this pull request.");

@@ -2851,6 +2851,7 @@ done <<< "$out"
 #   d. deep.ts runSecretScan: push base lines into nothing (base_matches never recorded; the comment cannot attribute them to the base).
 #   e. receipt_surface.ts postDeepResults: drop "--update" (the second deep verify posts a second comment).
 #   f. engine10-push.sh comment --update: post on a failed lookup instead of dying (a lookup failure creates a comment).
+#   g. deep.ts deepPost: drop facts from postDeepResults (the poster's comment reads "Already failing on the base" and names no label).
 [ -x "$T/bsy-ghbin/gh" ] || bad "DEEP-765: the BASE-SYNC gh stub is missing (its block did not run before this one)"
 mkdir -p "$T/d765-ghbin"
 cat > "$T/d765-ghbin/gh" <<'SH'
@@ -2921,10 +2922,26 @@ rmSync(state, { force: true }); writeFileSync(log, "");
 const o3 = await post({ D765_LIST_FAIL: "1" }), gl3 = readFileSync(log, "utf8");
 res("DEEP-765 push: a failed comment lookup posts no comment (never a duplicate) and says so", !gl3.includes("pr comment 9 ") && o3.some((n: string) => n.startsWith("deep comment not posted")), `${o3} | ${gl3}`);
 rmSync(R, { recursive: true, force: true }); rmSync(run, { recursive: true, force: true });
+// 4. The poster (production path): deepPost reads the addendum, the receipt's base and target, and the label line the real displayHead wrote.
+const pr = await import(root + "/loki-ts/src/engine10/stages/pr.ts"), P = join(T, "d765post"), id = "e10-20261209T000000Z-d765", prun = join(P, ".loki/runs", id);
+rmSync(P, { recursive: true, force: true }); mkdirSync(prun, { recursive: true });
+const plog = join(P, "push.log"), pstub = join(P, "push.sh"); writeFileSync(pstub, '#!/bin/bash\nprintf "%s|" "$@" >> "$STUB_LOG"; printf "\\n" >> "$STUB_LOG"\n');
+writeFileSync(join(prun, "receipt.json"), JSON.stringify({ run_id: id, head_sha: sha, base_sha: "d00e244" + "a".repeat(33), pr_base: { target: "main" } }));
+writeFileSync(join(prun, "events.jsonl"), JSON.stringify({ type: "pr.opened", data: { url: "https://github.com/acme/fixture/pull/9" } }) + "\n");
+writeFileSync(join(prun, "receipt-addendum-1.json"), JSON.stringify({ run_id: id, status_state: "success", checks, not_proven: np }));
+writeFileSync(join(prun, "pr-body.md"), pr.displayHead({ label: "READY FOR REVIEW", reason: "1 item to check", items: [], reviewerNotes: 0, disclosures: 0, rest: [] }, []));
+const dead = spawnSync("bash", ["-c", "sleep 0 & echo $!"], { encoding: "utf8" }).stdout.trim(), cwd0 = process.cwd(); process.chdir(P);
+let prc = -1; try { prc = await dp.deepPost([id, dead, "https://github.com/acme/fixture.git"], { pushScriptPath: pstub, pushExtraEnv: { STUB_LOG: plog }, pollMs: 20, addendumGraceMs: 0 }); } finally { process.chdir(cwd0); }
+const pc = existsSync(join(prun, "deep-comment.md")) ? readFileSync(join(prun, "deep-comment.md"), "utf8") : "", pl = existsSync(plog) ? readFileSync(plog, "utf8") : "";
+res("DEEP-765 poster: deepPost names the base from the receipt (main and its sha) and posts through comment --update with a success status", prc === 0 && pc.startsWith("## Loki deep verify: success\n") && pc.includes("### Already failing on main (d00e244)") && pl.includes("comment|--update|9|") && pl.includes(`status|${sha}|success|Loki deep verify: no new failure from this change`), `${prc} ${pl} ${pc}`);
+const pnf = { ...JSON.parse(readFileSync(join(prun, "receipt-addendum-1.json"), "utf8")), status_state: "failure", checks: [{ name: "full suite: api", result: "fail" }] }; writeFileSync(join(prun, "receipt-addendum-1.json"), JSON.stringify(pnf));
+process.chdir(P); try { await dp.deepPost([id, dead, "https://github.com/acme/fixture.git"], { pushScriptPath: pstub, pushExtraEnv: { STUB_LOG: plog }, pollMs: 20, addendumGraceMs: 0 }); } finally { process.chdir(cwd0); }
+res("DEEP-765 poster: the label is read from the pull request body the real displayHead wrote", readFileSync(join(prun, "deep-comment.md"), "utf8").includes("it ran after the pull request was labelled READY FOR REVIEW"), readFileSync(join(prun, "deep-comment.md"), "utf8"));
+rmSync(P, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/d765.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-765 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 15 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 15"
+[ "$(grep -c '^OK ' <<< "$out")" = 17 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 17"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
