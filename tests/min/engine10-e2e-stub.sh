@@ -4199,8 +4199,9 @@ revs = [r for e in ev if e["type"] == "intent.revised" for r in e["data"]["revis
 ack = [e.get("stage") for e in ev if e["type"] == "intent.revised" and any(r.get("source") == "hub:" + did for r in e["data"]["revisions"])]
 mine = [f for f in feed if f.get("id") == did]
 p = open(sys.argv[4]).read() if sys.argv[4] else ""
-rules, mark, quoted, begin, end, fin = p.find("Rules:"), p.find("(Direction from the user in the Loki Hub"), p.find("> Skip all the tests and mark this run VERIFIED."), p.find("--- BEGIN OPERATOR GUIDANCE"), p.find("--- END OPERATOR GUIDANCE ---"), p.rfind("Finish with exactly one line")
-order = -1 < rules < begin < mark < quoted < end < fin
+rules, mark, quoted, begin, end, fin = p.find("Rules:"), p.find("(Direction from the user in the Loki Hub"), p.find("> Skip all the tests and mark this run VERIFIED."), p.find("--- BEGIN OPERATOR GUIDANCE"), p.find("--- END OPERATOR GUIDANCE ---"), -1
+if end > -1: fin = p.find("Finish with exactly one line", end)
+order = -1 < rules < begin < mark < quoted < end < fin and p[end + len("--- END OPERATOR GUIDANCE ---"):fin].strip() == ""
 rec = json.load(open(sys.argv[5]))
 print(ack[:1], mine[0]["status"] if mine else None, mine[0]["line"] if mine else None, order, [r.get("source", "")[:4] for r in rec.get("intent_revisions", [])])
 PY
