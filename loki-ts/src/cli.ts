@@ -448,6 +448,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runQueue(rest);
     }
 
+    case "outbox": { // A3: inspect and drain the outbound spool
+      const { runOutbox } = await import("./commands/outbox.ts");
+      return runOutbox(rest);
+    }
+
     case "issues": {
       if (rest[0] === "watch") return (await import("./commands/issues_watch.ts")).runIssuesWatch(rest.slice(1)); // the always-on loop around `issues run`
       const { runIssues } = await import("./commands/issues_run.ts");

@@ -74,6 +74,7 @@
 #   N15. adapter.ts shown(): return String(v) unchanged; the N15 leg must fail.
 #   N16. servicenow.ts hasNote: on a truncated body return false instead of searching the text read; the N16 leg must fail (the note is posted again).
 #   TB. outbox.ts drainNow(): never call stop.abort() (drop the timer); the TB leg must fail (about 9 s).
+#   S8. commands/outbox.ts list: print e.payload.text in each row; the S8 leg must fail (a payload body shown).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -84,7 +85,7 @@ echo "TEST: outbound adapters and the outbox spool (stub servers only)"
 cat > "$T/adapters.ts" <<'TS'
 const R = process.env.ROOT + "/loki-ts/src";
 const wb = await import(R + "/integrations/writeback.ts"), sn = await import(R + "/integrations/servicenow.ts");
-const ob = await import(R + "/util/outbox.ts"), gh = await import(R + "/integrations/github.ts");
+const ob = await import(R + "/util/outbox.ts"), gh = await import(R + "/integrations/github.ts"), oc = await import(R + "/commands/outbox.ts");
 const fs = await import("node:fs"), path = await import("node:path");
 const T = process.env.T!, out: string[] = [];
 const say = (ok: boolean, d: string) => out.push(`${ok ? "OK" : "NO"} ${d}`);
@@ -515,6 +516,17 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const e = ob.listSpool(dir)[0];
   say(ms < 1600 && e?.state === "pending", `TB: a 1000 ms drain deadline against a 3000 ms host returned in ${ms} ms (${e?.state}, ${JSON.stringify(e?.last_error)})`); }
 
+// S8: loki outbox list shows key, target, ticket, state, attempts, age and error but never a payload body; clear removes only a dead entry
+{ const dir = T + "/spool-s8", kP = ob.idempotencyKey("t", "s8", "p"), kD = ob.idempotencyKey("t", "s8", "d");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: kP, payload: { ref: "INC0010001", text: "SECRET-BODY-TEXT-s8", status: "", internal: "1" } });
+  ob.enqueue(dir, { kind: "ticket.comment", target: "jira", instance: "x", key: kD, payload: { ref: "OPS-1", text: "SECRET-BODY-TEXT-s8" } });
+  const fD = path.join(dir, kD + ".json"); fs.writeFileSync(fD, JSON.stringify({ ...JSON.parse(fs.readFileSync(fD, "utf8")), state: "dead", last_error: "Jira comment failed (HTTP 400)" }), { mode: 0o600 });
+  let o = "", e2 = ""; const env8 = { ...base, ...SPOOL, LOKI_OUTBOX_DIR: dir } as any, O = (x: string) => { o += x; }, E = (x: string) => { e2 += x; };
+  const l = await oc.runOutbox(["list"], env8, O, E), lj = await oc.runOutbox(["list", "--json"], env8, O, E);
+  const refuse = await oc.runOutbox(["clear", kP], env8, O, E), clr = await oc.runOutbox(["clear", kD], env8, O, E), dr = await oc.runOutbox(["drain"], env8, O, E);
+  say(l === 0 && lj === 0 && o.includes(kP) && o.includes("INC0010001") && o.includes("HTTP 400") && !o.includes("SECRET-BODY-TEXT") && refuse === 1 && clr === 0 && !fs.existsSync(fD) && dr === 0 && /delivered 1/.test(o),
+    `S8: outbox list, clear and drain (exit ${l},${lj},${refuse},${clr},${dr}; ${JSON.stringify(e2)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -535,7 +547,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 56 ] || bad "expected 56 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 57 ] || bad "expected 57 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
