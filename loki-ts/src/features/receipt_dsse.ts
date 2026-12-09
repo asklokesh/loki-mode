@@ -206,7 +206,7 @@ export function buildAttestation(runDir: string, mode: "seal" | "export", versio
   const rv = isRec(r["review"]) ? r["review"] : null, ran = typeof rv?.["ran"] === "string" ? (rv["ran"] as string) : null;
   const review = rv && ran && ran !== "none" && rv["level"] !== "not_run" ? { ran: nameOf(ran), level: idOf(rv["level"]), findings: Array.isArray(rv["findings"]) ? rv["findings"].length : 0 } : null;
   const present = new Set(["signedReceipt", "eventLog"]);
-  if (checks.length > 0) present.add("checks");
+  if (checks.some((c) => c.result === "pass" || c.result === "fail")) present.add("checks"); // a not_run check is no testing evidence
   if (review) present.add("codeReview");
   if (aiBom) present.add("aiBom");
   if (decisions.length > 0) present.add("policyDecisions");

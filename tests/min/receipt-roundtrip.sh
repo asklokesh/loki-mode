@@ -52,6 +52,7 @@
 #   C1g writeAttestation: print a second hint line when there is no key; C1-7 (one stderr line) fails. (A rethrow is not a usable plant:
 #       contrib/index.ts wraps the call too, so the hook still returns with one line.)
 #   C1h verifyAttestation: skip the claimed-row evidence test; C1-5 forged row reads VERIFIED.
+#   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -453,7 +454,7 @@ TS
 cat > "$C1/mk.ts" <<'TS'
 // mk.ts <out>: a signed run c1-run under <out>/.loki/runs from the demo receipt, signed with LOKI_RECEIPT_SIGNING_KEY_FILE.
 // C1_DECISIONS=1: a policy.decided and an approval.recorded inside the signed prefix. C1_LATE=1: a policy.decided after it.
-// C1_REVIEW=1: a review that ran. CANARY lands in the receipt's free text and in event data (actor, prompt, reason, inputs).
+// C1_REVIEW=1: a review that ran. C1_NOTRUN=1: every check not_run. CANARY lands in the receipt's free text and in event data (actor, prompt, reason, inputs).
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const root = process.env.RT_ROOT!, out = process.argv[2]!, can = process.env.CANARY!;
@@ -464,13 +465,14 @@ const all = readFileSync(`${fx}/events.jsonl`, "utf8").split("\n").filter((l) =>
 const pre = all.slice(0, 22), post = all.slice(22, 25);
 pre[0].data.change_id = "CHG0030001"; pre[0].data.actor = can; pre[2].data.prompt = can;
 const ev = (type: string, data: Record<string, unknown>) => ({ v: 1, seq: 0, ts: "2026-10-17T05:41:00.000Z", run: rid, type, stage: null, data });
-if (process.env.C1_DECISIONS === "1") pre.push(ev("policy.decided", { action: "deploy", decision: "require_approval", reason: `because ${can}`, policy_revision: "a".repeat(64), inputs: { token: can } }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com", via: "cli", reason: can }));
+if (process.env.C1_DECISIONS === "1") pre.push(ev("policy.decided", { action: "deploy", decision: "require_approval", reason: `because ${can}`, policy_revision: "a".repeat(64), inputs: { token: can } }), ev("approval.recorded", { action: "deploy", decision: "approved", approver: "alice@example.com", via: `cli ${can}`, reason: can }));
 const tail = process.env.C1_LATE === "1" ? [ev("policy.decided", { action: "pr", decision: "allow", reason: can }), ...post] : post;
 const lines = [...pre, ...tail].map((e, i) => JSON.stringify({ ...e, seq: i, run: rid }));
 const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
 r.run_id = rid; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
 r.evidence = [`ran with ${can}`]; r.not_proven = [...(r.not_proven ?? []), can];
 r.events_sha256 = createHash("sha256").update(lines.slice(0, pre.length).join("\n") + "\n").digest("hex");
+if (process.env.C1_NOTRUN === "1") r.checks = r.checks.map((c: Record<string, unknown>) => ({ ...c, result: "not_run" }));
 if (process.env.C1_REVIEW === "1") r.review = { provider: "claude", vendor_differs: false, level: "light", ran: "reviewer (claude-sonnet-5-5)" };
 r.receipt_sha256 = v.computeReceiptHash(r);
 const s = sg.signReceipt(rid, r.receipt_sha256); r.verification = { jwt: s.jwt, kid: s.kid };
@@ -539,7 +541,7 @@ r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"
 r="$(c1v --pubkey "$C1/k.jwk" "$A")"
 case "$r" in "0 VERIFIED|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 5 control row(s)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
+[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
 
 # C1-3: an altered or missing referenced file, or an altered bundle, fails closed with the reason.
 c1copy() { rm -rf "${C1:?}/$1"; cp -R "$C1/on" "$C1/$1"; }
@@ -576,20 +578,23 @@ case "$r" in "TAMPERED|attestation: it is signed by key "*", the receipt by key 
 # C1-5: a control row appears only when its evidence is present; a decision outside the signed prefix is listed, never counted.
 c1mk plain; c1hook plain LOKI_ATTEST=1 >/dev/null; c1mk late C1_LATE=1; c1hook late LOKI_ATTEST=1 >/dev/null
 rows() { c1pred "$(RD "$1")/attestation.dsse.json" '",".join(r["control"] for r in p["controls"]["rows"])'; }
-[ "$(rows plain)" = "PO.3.3,PS.3.1,PW.8.2" ] && [ "$(rows on)" = "PO.3.3,PO.4.2,PS.3.1,PW.7.2,PW.8.2" ] && ok "C1-5 no decision and no review: no PO.4.2 and no PW.7.2 row; with both in the signed log, both rows" || bad "C1-5 rows: plain '$(rows plain)' on '$(rows on)'"
+[ "$(rows plain)" = "PO.3.3,PW.8.2" ] && [ "$(rows on)" = "PO.3.3,PO.4.2,PW.7.2,PW.8.2" ] && ok "C1-5 no decision and no review: no PO.4.2 and no PW.7.2 row; with both in the signed log, both rows" || bad "C1-5 rows: plain '$(rows plain)' on '$(rows on)'"
 r="$(c1pred "$(RD late)/attestation.dsse.json" '[len(p["policyDecisions"]), p["unsignedChangeEvents"], "policyDecisions" in p["evidence"]]')"
-[ "$r" = "[0, [{'seq': 22, 'type': 'policy.decided'}], False]" ] && [ "$(rows late)" = "PO.3.3,PS.3.1,PW.8.2" ] && ok "C1-5 a decision after the signed prefix is listed as unsigned, counted 0, and claims no row" || bad "C1-5 late decision: $r rows $(rows late)"
+[ "$r" = "[0, [{'seq': 22, 'type': 'policy.decided'}], False]" ] && [ "$(rows late)" = "PO.3.3,PW.8.2" ] && ok "C1-5 a decision after the signed prefix is listed as unsigned, counted 0, and claims no row" || bad "C1-5 late decision: $r rows $(rows late)"
 r="$(c1pred "$A" '[(f["id"], f["status"]) for f in p["controls"]["frameworks"]]')"
 [ "$r" = "[('nist-ssdf', 'mapped'), ('soc2-tsc', 'not_mapped'), ('iso27001-2022', 'not_mapped')]" ] && ok "C1-5 SOC 2 and ISO 27001 say not_mapped (official text not read), never a row" || bad "C1-5 frameworks: $r"
 rm -rf "${C1:?}/f1"; cp -R "$C1/plain" "$C1/f1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f1)/attestation.dsse.json" "$C1/k.pem" addrow)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f1)/attestation.dsse.json")"
 case "$r" in "1 TAMPERED|attestation: control row nist-ssdf:PO.4.2 is claimed without its evidence") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
 
+c1mk notrun C1_NOTRUN=1; c1hook notrun LOKI_ATTEST=1 >/dev/null
+[ "$(rows notrun)" = "PO.3.3" ] && [ "$(c1pred "$(RD notrun)/attestation.dsse.json" '[c["result"] for c in p["checks"]], "checks" in p["evidence"]')" = "(['not_run'], False)" ] && ok "C1-5 checks that never ran are listed but claim no testing row (no PW.8.2)" || bad "C1-5 not_run checks: rows $(rows notrun)"
+
 # C1-6: no canary from the receipt's free text, event data (actor, prompt, reason, inputs) or the environment is in the bundle.
 r="$(cd "$ROOT/loki-ts" && env SOME_SECRET="$CANARY" bun -e 'const d = await import("./src/features/receipt_dsse.ts"), b = d.buildAttestation(process.argv[1], "export", "0.0.0"); console.log(b.ok ? JSON.stringify(b.statement) : b.error)' "$(RD on)" 2>&1)"
 n="$(cat "$(RD on)/receipt.json" "$(RD on)/events.jsonl" | grep -o "$CANARY" | grep -c .)"
-[ "$n" -ge 6 ] && case "$r" in *'"_type"'*) true ;; *) false ;; esac && ! grep -q "$CANARY" <<< "$r" && ! python3 -I -c 'import base64, json, sys; sys.exit(0 if sys.argv[2] in base64.b64decode(json.load(open(sys.argv[1]))["payload"]).decode() else 1)' "$A" "$CANARY" \
-    && ok "C1-6 the canary sits in $n places of the run's receipt and log and in the environment; the bundle holds none of it" || bad "C1-6 canary: in run $n, bundle: $(grep -o "$CANARY" <<< "$r" | head -1) $(head -c 200 <<< "$r")"
+[ "$n" -ge 6 ] && [ "$(c1pred "$A" 'p["approvals"][0]["via"]')" = None ] && case "$r" in *'"_type"'*) true ;; *) false ;; esac && ! grep -q "$CANARY" <<< "$r" && ! python3 -I -c 'import base64, json, sys; sys.exit(0 if sys.argv[2] in base64.b64decode(json.load(open(sys.argv[1]))["payload"]).decode() else 1)' "$A" "$CANARY" \
+    && ok "C1-6 the canary sits in $n places of the run's receipt and log and in the environment; the bundle holds none of it (a non-id value such as the approval via is withheld as null; id-shaped values and check names are copied by design)" || bad "C1-6 canary: in run $n, bundle: $(grep -o "$CANARY" <<< "$r" | head -1) $(head -c 200 <<< "$r")"
 
 # C1-7: a failure to write the bundle never fails the hook, the receipt or the AI-BOM: one stderr line.
 c1mk nokey; before="$(shasum -a 256 "$(RD nokey)/receipt.json")"

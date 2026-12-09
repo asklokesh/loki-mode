@@ -4,7 +4,7 @@
   "evidence": {
     "signedReceipt": "receipt.json for the change, its receipt_sha256 signed with the receipt key (Ed25519); names the commit, tree and diff sha256 it covers",
     "eventLog": "the prefix of events.jsonl that the signed receipt (events_sha256) or the signed log.sealed line binds",
-    "checks": "the checks the run executed on the change and each result, recorded in the signed receipt",
+    "checks": "at least one check the run executed on the change (result pass or fail; not_run does not count), each result recorded in the signed receipt",
     "codeReview": "a review of the change that ran (a model reviewer or a deterministic check), recorded in the signed receipt",
     "aiBom": "ai-bom.cdx.json: a CycloneDX list of the models and tools that built the change",
     "policyDecisions": "policy.decided events inside the signed event log prefix",
@@ -60,18 +60,6 @@
       "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki."
     },
     {
-      "id": "nist-ssdf:PS.3.1",
-      "framework": "nist-ssdf",
-      "control": "PS.3.1",
-      "controlText": "Securely archive the necessary files and supporting data (e.g., integrity verification information, provenance data) to be retained for each software release.",
-      "evidence": [
-        "signedReceipt",
-        "eventLog"
-      ],
-      "supports": "This attestation packages the integrity verification information (sha256 digests, Ed25519 signatures) and provenance data of the change in one file that can be retained.",
-      "doesNotShow": "That the file is archived securely or retained, where or for how long it is kept, or which software release the change shipped in."
-    },
-    {
       "id": "nist-ssdf:PW.7.2",
       "framework": "nist-ssdf",
       "control": "PW.7.2",
@@ -98,6 +86,10 @@
     {
       "control": "nist-ssdf:PS.2.1",
       "reason": "the task is making release integrity information available to software acquirers; Loki attests a change, not a release, and publishes nothing to acquirers"
+    },
+    {
+      "control": "nist-ssdf:PS.3.1",
+      "reason": "the task is securely archiving and retaining the files and data of each software release; the attestation is data such an archive would hold, but Loki neither archives nor retains it, and it attests a change, not a release"
     },
     {
       "control": "nist-ssdf:PS.3.2",
