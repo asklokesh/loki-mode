@@ -95,6 +95,7 @@ export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; 
   const pid = o.projectId ?? "default";
   if (!ORG_ID.test(pid)) fail(`project id '${pid}' must be 1 to 40 of a-z 0-9 -`);
   for (const r of o.repos) if (!REPO.test(r)) fail(`repository '${r}' must be owner/repo`);
+  for (const r of o.repos) { const other = repoOrgOf(db, r); if (other && other !== o.orgId) fail(`repository ${r} already belongs to organisation ${other}; a repository grants access to one organisation`); }
   db.transaction((tx) => {
     tx.insert(projects).values({ orgId: o.orgId, id: pid, name: (o.projectName ?? pid).slice(0, 120), createdAt: now(o.at) }).onConflictDoNothing().run();
     for (const r of o.repos) tx.insert(projectRepos).values({ orgId: o.orgId, projectId: pid, repo: r }).onConflictDoNothing().run();
@@ -193,6 +194,22 @@ export function storeWorkspaceOrgs(db: Db): { id: string; name: string; projects
   if (os.length === 0) return null;
   const ps = db.select().from(projects).orderBy(projects.orgId, projects.id).all(), rs = db.select().from(projectRepos).orderBy(projectRepos.repo).all();
   return os.map((o) => ({ id: o.id, name: o.name, projects: ps.filter((p) => p.orgId === o.id).map((p) => ({ id: p.id, name: p.name, repos: rs.filter((r) => r.orgId === o.id && r.projectId === p.id).map((r) => r.repo) })) }));
+}
+/** The organisation whose projects hold this owner/repo (case-insensitive), or null. */
+export function repoOrgOf(db: Db, repo: string): string | null {
+  const r = repo.toLowerCase();
+  return db.select({ o: projectRepos.orgId, r: projectRepos.repo }).from(projectRepos).all().find((x) => x.r.toLowerCase() === r)?.o ?? null;
+}
+/** owner/repo entries a UI save would give to two organisations, as "org:repo", sorted: listed by another organisation in the same save, or
+ *  held in the store by an organisation the save does not include. (Moving one from an included organisation drops it there: repoAccessLost.) */
+export function repoConflicts(db: Db, list: { id: string; projects: { repos: string[] }[] }[]): string[] {
+  const full = (o: { projects: { repos: string[] }[] }) => new Set(o.projects.flatMap((p) => p.repos).filter((x) => REPO.test(x)).map((x) => x.toLowerCase()));
+  const sets = list.map((o) => ({ id: o.id, repos: full(o) })), ids = new Set(list.map((o) => o.id)), out: string[] = [];
+  for (const o of sets) for (const r of o.repos) {
+    const stored = repoOrgOf(db, r);
+    if (sets.some((x) => x.id !== o.id && x.repos.has(r)) || (stored && stored !== o.id && !ids.has(stored))) out.push(`${o.id}:${r}`);
+  }
+  return out.sort();
 }
 /** The owner/repo entries (access-granting) the store holds for the organisations in a UI save that the save no longer lists, sorted. A save
  *  that would drop one is refused by the caller: repository access is removed with the CLI, never as a side effect of regrouping in the UI. */

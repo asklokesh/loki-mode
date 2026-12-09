@@ -389,6 +389,10 @@ await leg("workspace: switch off reads only workspace.json; on, the store's orga
   ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--add", "acme/tmp"], io3);
   eq(ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--remove", "acme/tmp"], io3), 0, "S3: access is removed with the CLI");
   eq(ten.orgRepos(t.db, "acme"), ["acme/api"], "S3: removed");
+  const two = (() => { try { ten.addProjectRepos(t.db, { orgId: "beta", repos: ["ACME/api"] }); return ""; } catch (e) { return (e as Error).message; } })();
+  ok(/already belongs to organisation acme/.test(two), `a repository cannot be put in a second organisation (CLI): ${two}`);
+  const clash = await call(t, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs: [{ id: "acme", name: "Acme", projects: [{ id: "core", name: "Core", repos: ["acme/api"] }] }, { id: "beta", name: "Beta", projects: [{ id: "default", name: "D", repos: ["beta/web", "acme/api"] }] }] } });
+  eq([clash.status, clash.json.code], [409, "repo_in_two_orgs"], "a repository cannot be put in a second organisation (UI save)");
   const put = await call(t, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs: [{ id: "acme", name: "Acme Inc", projects: [{ id: "core", name: "Core", repos: ["acme/api", "acme/web"] }] }] } });
   eq(put.status, 200, `save: ${put.text.slice(0, 200)}`);
   eq(JSON.parse(readFileSync(join(T, "workspace.json"), "utf8")).orgs[0].name, "Acme Inc", "file written as before");
