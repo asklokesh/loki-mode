@@ -49,6 +49,10 @@ controlplane:
   # SQLite is single-writer. Do not raise this; the render fails if you do.
   replicas: 1
 
+  # The Control Plane never calls the Kubernetes API: no service account token
+  # in the pod, and no Role (security.rbac.enabled below).
+  automountServiceAccountToken: false
+
   # Organisations, roles and scoped API tokens (LOKI_TENANCY=1). Off unless you
   # set it. See docs/authentication.md before turning it on.
   tenancy: false
@@ -147,8 +151,10 @@ security:
     seccompProfile:
       type: RuntimeDefault
 
+  # The chart's Role grants pod, log, configmap and event reads that nothing in
+  # a Control Plane only install uses.
   rbac:
-    enabled: true
+    enabled: false
 
   networkPolicy:
     enabled: true

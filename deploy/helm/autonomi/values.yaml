@@ -73,6 +73,11 @@ controlplane:
   # recommendation would be worse than admitting the gap.
   replicas: 1
 
+  # Mount a Kubernetes API token in the Control Plane pod. The Control Plane
+  # never calls the Kubernetes API; values-enterprise.yaml sets false (and turns
+  # security.rbac off). Only a boolean false changes it.
+  automountServiceAccountToken: true
+
   # Organisations, roles and scoped API tokens in the Control Plane store
   # (LOKI_TENANCY=1, docs/authentication.md). Off unless set.
   tenancy: false

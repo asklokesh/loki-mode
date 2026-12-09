@@ -493,6 +493,9 @@ them without a refusal.
 - Resource requests and limits, and liveness and readiness probes on the
   Control Plane's own routes: `/health`, and `/ready`, which queries the store.
 - `LOKI_TENANCY` as a value (`controlplane.tenancy`), off unless you set it.
+- No Kubernetes API token in the Control Plane pod
+  (`controlplane.automountServiceAccountToken=false`) and no Role
+  (`security.rbac.enabled=false`): the Control Plane never calls the API.
 - No worker (`worker.enabled=false`): runs are made where Loki runs and ship
   here. The unused dashboard audit volume is off; the Control Plane's audit is
   the `audit` table in the store.

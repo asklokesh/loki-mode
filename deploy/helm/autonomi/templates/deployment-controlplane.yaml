@@ -35,7 +35,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
-      automountServiceAccountToken: true
+      {{- $sat := get .Values.controlplane "automountServiceAccountToken" }}
+      automountServiceAccountToken: {{ if and (kindIs "bool" $sat) (not $sat) }}false{{ else }}true{{ end }}
       securityContext:
         {{- toYaml .Values.security.podSecurityContext | nindent 8 }}
       containers:

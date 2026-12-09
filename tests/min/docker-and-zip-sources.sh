@@ -286,6 +286,7 @@ if command -v helm >/dev/null 2>&1; then
         case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*seccompProfile*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, seccomp, ingress from, digest)" ;; esac
         has "default render still has the chart-made token Secret" "$d" "name: rel-autonomi-control-token"
         has "default render still has the worker Job" "$d" "name: rel-autonomi-worker"
+        has "default render still mounts the service account token in the Control Plane pod" "$d" "automountServiceAccountToken: true"
     else
         bad "default render failed: $(head -c 200 "$T/def.err")"
     fi
@@ -318,6 +319,8 @@ res("enterprise: resources and probes on /ready and /health",
                      ("health", re.search(r"livenessProbe:\n\s+httpGet:\n\s+path: /health", dep))) if not ok])
 tmpvol = re.search(r"- name: writable-0\n\s+emptyDir:\n\s+sizeLimit: \d+Gi\n", dep)
 res("enterprise: the /tmp emptyDir has a sizeLimit", [] if tmpvol and "mountPath: /tmp" in dep else ["no sizeLimit"])
+res("enterprise: no Kubernetes API token in the Control Plane pod and no Role",
+    [m for m, ok in (("automount false", "automountServiceAccountToken: false" in dep), ("no Role", not doc("Role")), ("no RoleBinding", not doc("RoleBinding"))) if not ok])
 res("enterprise: no worker, no tenancy unless set", [m for m, ok in (("no Job", not doc("Job")), ("no tenancy", "LOKI_TENANCY" not in t)) if not ok])
 PY
         e3res < "$T/ent.res"
