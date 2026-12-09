@@ -210,21 +210,33 @@ export const namedChangeIds = (evs: readonly { type: string; data: Obj }[]): str
 /** Boot sync, after recomputeLegacy. (1) A runs row with no change_id (written by an older Loki, which knows no change_id) gets one from fillRun,
  *  the run projection, or its run id when its events are gone. (2) Every Change is folded again from the store with the same rebuildChange the
  *  ingest path uses, in chunked transactions, and rows of Changes nothing names any more are removed. Returns the number of Changes. */
-export function syncChanges(db: Db, fillRun: (db: Db, sourceId: string, runId: string) => boolean): number {
+export function syncChanges(db: Db, fillRun: (db: Db, sourceId: string, runId: string) => boolean, full: boolean = process.env.LOKI_CP_REFOLD === "1"): number {
+  // Boot cost must not grow with the store (review: re-folding every Change on every start took 2.4 s at 4000 runs and minutes with many
+  // change events, past the 5 s the dashboard waits). A start folds only what is new to this code: the Changes of runs it had to fill, and
+  // Changes whose runs exist with no projected row. Ingest, prune and reconcile keep every other Change current. LOKI_CP_REFOLD=1 re-folds all.
+  const touched = new Set<string>();
   for (;;) {
     const rows = db.select({ s: runs.sourceId, r: runs.runId }).from(runs).where(sql`${runs.changeId} is null`).limit(200).all();
     if (rows.length === 0) break;
     db.transaction((tx) => {
       const t = tx as unknown as Db;
-      for (const x of rows) if (!fillRun(t, x.s, x.r)) t.update(runs).set({ changeId: x.r }).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).run();
+      for (const x of rows) {
+        if (!fillRun(t, x.s, x.r)) t.update(runs).set({ changeId: x.r }).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).run();
+        const c = t.select({ c: runs.changeId }).from(runs).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).get()?.c;
+        if (c) touched.add(c);
+      }
     });
   }
-  const ids = new Set<string>([
-    ...db.selectDistinct({ c: runs.changeId }).from(runs).all().map((x) => x.c).filter((c): c is string => !!c),
-    ...db.select({ c: sql<string | null>`json_extract(${events.data}, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all().map((x) => x.c).filter((c): c is string => typeof c === "string" && c !== ""),
-    ...db.select({ c: changes.changeId }).from(changes).all().map((x) => x.c),
-  ]);
-  const list = [...ids];
-  for (let i = 0; i < list.length; i += 200) db.transaction((tx) => { for (const id of list.slice(i, i + 200)) rebuildChange(tx as unknown as Db, id); });
+  if (full) {
+    for (const c of db.selectDistinct({ c: runs.changeId }).from(runs).all()) if (c.c) touched.add(c.c);
+    for (const c of db.select({ c: sql<string | null>`json_extract(${events.data}, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all()) if (typeof c.c === "string" && c.c !== "") touched.add(c.c);
+    for (const c of db.select({ c: changes.changeId }).from(changes).all()) touched.add(c.c);
+  } else {
+    for (const c of db.selectDistinct({ c: runs.changeId }).from(runs).where(sql`${runs.changeId} is not null and ${runs.changeId} not in (select change_id from changes)`).all()) if (c.c) touched.add(c.c);
+  }
+  const list = [...touched];
+  for (let i = 0; i < list.length; i += 200) db.transaction((tx) => {
+    for (const id of list.slice(i, i + 200)) { try { rebuildChange(tx as unknown as Db, id); } catch (err) { process.stderr.write(`loki-control: change ${id} not folded at start: ${err instanceof Error ? err.message : String(err)}\n`); } }
+  });
   return list.length;
 }
