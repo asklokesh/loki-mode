@@ -3,8 +3,9 @@
 //   Table API (GET /api/now/table/{tableName} with sysparm_query, sysparm_fields, sysparm_limit; PATCH /api/now/table/{tableName}/{sys_id};
 //   POST /api/now/table/{tableName}; GET returns { result: [...] }, 200 with an empty array or, on version 1, 404 for no match; PATCH 200; POST 201):
 //     https://developer.servicenow.com/print_page.do?category=reference&identifier=c_TableAPI&module=api&release=australia
-//     https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html
-//   Incident fields number, state, work_notes (internal), comments (customer visible), short_description, description: the Table API examples above.
+//   Incident fields number, state, work_notes, comments, short_description, description, correlation_id: the incident record in that page's
+//   GET /now/table/{tableName}/{sys_id} example; comments written by PATCH: that page's PATCH example. work_notes is internal and comments is
+//   customer visible: https://support.servicenow.com/kb?id=kb_article_view&sysparm_article=KB0860915 (Work Notes and Additional Comments).
 //   Change request fields short_description, description, type (normal, standard, emergency), state (values defined by the change model, so never
 //   hardcoded here), work_notes, comments, correlation_id ("GUID of a matching change request record in a third-party system", at most 100 characters)
 //   and correlation_display (at most 100): https://developer.servicenow.com/print_page.do?category=reference&identifier=change-management-api&module=api&release=australia

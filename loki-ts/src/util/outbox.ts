@@ -69,12 +69,15 @@ export interface SpoolEntry {
   attempts: number;
   next_at: number;
   created_at: number;
+  /** Enqueue order within one process (created_at orders across processes): entries drain in this order, so a comment precedes its status move. */
+  seq?: number;
   last_error?: string;
   result?: Record<string, string>;
 }
 export type Deliver = (e: SpoolEntry) => Promise<AdapterResult<Record<string, string> | undefined>>;
 export const MAX_ATTEMPTS = 8;
 const KEY_OK = /^[0-9a-f]{32}$/;
+let seqNext = 0;
 
 export const outboxOn = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_OUTBOX"] === "1";
 export function spoolDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -92,7 +95,9 @@ function readEntry(file: string): SpoolEntry | null {
     return e && e.v === 1 && typeof e.key === "string" && KEY_OK.test(e.key) ? e : null;
   } catch { return null; }
 }
-const clean = (p: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, redactSecrets(String(v))]));
+/** Only the free text is redacted: a ref, a status id or a correlation id must reach the adapter byte for byte. */
+const FREE_TEXT = new Set(["text", "title"]);
+const clean = (p: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, FREE_TEXT.has(k) ? redactSecrets(String(v)) : String(v)]));
 
 /** Record a delivery. Idempotent on key: an existing entry (any state) is kept and returned. Never throws; null when the spool cannot be written. */
 export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key: string; payload: Record<string, string> }, now = Date.now()): SpoolEntry | null {
@@ -101,7 +106,7 @@ export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key:
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const f = entryFile(dir, e.key), had = existsSync(f) ? readEntry(f) : null;
     if (had) return had;
-    const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now };
+    const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now, seq: seqNext++ };
     atomicWriteJson(f, rec);
     return rec;
   } catch { return null; }
@@ -134,13 +139,11 @@ export interface DrainResult { done: number; retry: number; dead: number; busy: 
  *  only: restrict to these keys. deadlineMs: start no new delivery after it (a stage has a time limit). Never throws. */
 export async function drain(dir: string, deliverFor: (target: string) => Deliver | null, o: { now?: () => number; only?: string[]; deadlineMs?: number; max?: number } = {}): Promise<DrainResult> {
   const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
-  let names: string[] = [];
-  try { names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort(); } catch { return res; }
   const want = o.only ? new Set(o.only) : null;
+  const order = listSpool(dir).filter((e) => e.state === "pending" && (!want || want.has(e.key)))
+    .sort((a, b) => a.created_at - b.created_at || (a.seq ?? 0) - (b.seq ?? 0) || (a.key < b.key ? -1 : 1)); // enqueue order
   let tried = 0;
-  for (const n of names) {
-    const key = n.slice(0, -5);
-    if (!KEY_OK.test(key) || (want && !want.has(key))) continue;
+  for (const { key } of order) {
     if (o.deadlineMs !== undefined && now() - started >= o.deadlineMs) break;
     if (o.max !== undefined && tried >= o.max) break;
     const f = entryFile(dir, key), e0 = readEntry(f);
@@ -155,7 +158,7 @@ export async function drain(dir: string, deliverFor: (target: string) => Deliver
       let r: AdapterResult<Record<string, string> | undefined>;
       try { r = await deliver(e); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
       e.attempts++;
-      if (r.ok) { e.state = "done"; if (r.value) e.result = clean(r.value); delete e.last_error; res.done++; }
+      if (r.ok) { e.state = "done"; if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
       else {
         e.last_error = redactSecrets(r.reason);
         if (!r.retryable || e.attempts >= MAX_ATTEMPTS) { e.state = "dead"; res.dead++; }

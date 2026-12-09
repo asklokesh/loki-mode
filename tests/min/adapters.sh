@@ -14,10 +14,15 @@
 #   spool:    a 503 leaves the entry pending with a backoff; it is not sent before next_at and is sent after it; a 400 is
 #             dead at once. Crash replay: an entry left pending under the lock of a process that is gone is delivered once
 #             by a NEW process, and a second drain sends nothing; an entry locked by a live process is left alone.
+#   spooled:  with LOKI_OUTBOX=1 a Jira run sends the same two requests and both entries end done; a ServiceNow run with a
+#             pull request delivers the note and the change record through the spool, and the stored ref, state value and
+#             correlation_id are byte for byte the ones sent (only free text is redacted).
+#   refused:  a refused connection warns with the error name only.
 #   runOnce:  the PR create's per-run outbox file keeps its pre-A3 shape ({key, state, result}).
 #   github:   the adapter opens a PR through the push script (url, existing=false from "created"), maps a failed status call
 #             to ok:false, and passes the pinned origin to the script.
-#   secrets:  every credential reaches the stub as a header, and none appears in any stdout, stderr or spool file.
+#   secrets:  every credential reaches the stub as a header, and none appears (raw or Basic-encoded) in any stdout, stderr
+#             (captured from every leg) or spool file.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. util/outbox.ts claim(): return true without checking the lock owner; the live-lock assertion must fail.
@@ -25,6 +30,8 @@
 #   3. integrations/servicenow.ts createChangeRecord: skip the correlation_id probe; the adopt assertion must fail.
 #   4. util/outbox.ts enqueue(): store payload without clean(); the secrets assertion must fail (a token in comment text).
 #   5. integrations/writeback.ts: drop `kind === kindSkip` from the Jira/Linear loop; the jira-origin assertion must fail.
+#   6. integrations/servicenow.ts req(): append env.LOKI_SERVICENOW_PASSWORD to a thrown failure's reason; the secrets assertion must fail.
+#   7. util/outbox.ts clean(): redact every payload value; the spooled ServiceNow assertion must fail (correlation_id altered).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -67,9 +74,9 @@ const base = { HOME: T + "/home", PATH: process.env.PATH, LOKI_OUTBOX_DIR: T + "
 let stderr = "";
 const realWrite = process.stderr.write.bind(process.stderr);
 (process.stderr as any).write = (s: string) => { stderr += String(s); return true; };
-const run = async (env: Record<string, string | undefined>, i: any) => { reqs = []; stderr = ""; await wb.writeBack({ verdict: "VERIFIED", prUrl: null, receiptSha256: null, task: "", ...i }, { ...base, ...env }); return { reqs: [...reqs], err: stderr }; };
-let allOut = "";
-const keep = (s: string) => { allOut += s + "\n"; };
+const run = async (env: Record<string, string | undefined>, i: any) => { reqs = []; stderr = ""; await wb.writeBack({ verdict: "VERIFIED", prUrl: null, receiptSha256: null, task: "", ...i }, { ...base, ...env }); keep(stderr); return { reqs: [...reqs], err: stderr }; };
+let allOut = ""; // every leg's stderr lands here (run() adds it), so the secrets check sees every warning
+function keep(s: string) { allOut += s + "\n"; }
 
 // default: nothing configured
 { const r = await run({ LOKI_WRITEBACK_ISSUE: "INC0010001" }, { phase: "done" }); keep(r.err);
@@ -124,6 +131,21 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   await run(SPOOL, { phase: "done" }); mode = {};
   say(ob.listSpool(T + "/spool")[0]?.state === "dead", "spool: a 400 is dead at once"); }
 
+// spooled jira and servicenow change
+{ mode = {}; const r = await run({ ...JIRA, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool3" }, { phase: "done", origin: { kind: "jira", ref: "OPS-12" } });
+  const es = ob.listSpool(T + "/spool3");
+  say(r.reqs.length === 2 && r.reqs[0]!.path === "/rest/api/3/issue/OPS-12/comment" && r.reqs[1]!.path === "/rest/api/3/issue/OPS-12/transitions" && r.reqs[1]!.body.transition.id === "31"
+    && es.length === 2 && es.every((e) => e.state === "done") && es.some((e) => e.kind === "ticket.status" && e.payload.status === "31") && r.err === "", "spooled: a Jira run sends the same two requests in order and both entries end done");
+  const pr = "https://github.com/o/r/pull/6", cid = "loki-" + new Bun.CryptoHasher("sha256").update(pr).digest("hex").slice(0, 32);
+  const s = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool4" }, { phase: "done", prUrl: pr });
+  const en = ob.listSpool(T + "/spool4"), note = en.find((e) => e.kind === "ticket.note_status"), ch = en.find((e) => e.kind === "ticket.change"), post = s.reqs.find((q) => q.method === "POST");
+  say(en.length === 2 && note?.state === "done" && note.payload.ref === "INC0010001" && note.payload.status === "6" && ch?.state === "done" && ch.payload.correlation_id === cid
+    && post?.body.correlation_id === cid && ch.result?.key === "CHG0030001" && s.reqs.filter((q) => q.method === "PATCH")[0]?.body.state === "6", "spooled: a ServiceNow note and change record go through the spool with ref, state and correlation_id unchanged"); }
+
+// refused connection
+{ const r = await run({ ...SN, LOKI_SERVICENOW_URL: "http://127.0.0.1:1", LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0" }, { phase: "started" });
+  say(/^writeback: ServiceNow note lookup failed \([A-Za-z]+\)\n$/.test(r.err), "refused: a refused connection warns with the error name only"); }
+
 // crash replay in a new process
 { fs.rmSync(T + "/spool", { recursive: true, force: true });
   const dir = T + "/spool", key = ob.idempotencyKey("ticket.note_status", "servicenow:INC0010001", "crash");
@@ -161,7 +183,8 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
   await run({ ...SPOOL, LOKI_OUTBOX_DIR: T + "/spool2" }, { phase: "blocked", reason: `token ${"ghp_" + "A".repeat(36)} leaked` }); // a secret in the text is redacted before it is spooled
   const spool2 = ob.listSpool(T + "/spool2").map((e) => JSON.stringify(e)).join("\n");
-  const leaked = Object.values(SECRETS).filter((s) => (allOut + out.join("\n") + spoolText + spool2).includes(s));
+  const forms = [...Object.values(SECRETS), Buffer.from(`bot@example.com:${SECRETS.jira}`).toString("base64"), Buffer.from(`loki:${SECRETS.snpass}`).toString("base64")];
+  const leaked = forms.filter((s) => (allOut + out.join("\n") + spoolText + spool2).includes(s));
   say(leaked.length === 0 && !spool2.includes("ghp_" + "A".repeat(36)) && spool2.includes("REDACTED"), `secrets: no credential in any output or spool file${leaked.length ? ` (found ${leaked.join(",")})` : ""}`); }
 
 server.stop(true);
@@ -175,7 +198,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 18 ] || bad "expected 18 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 21 ] || bad "expected 21 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
