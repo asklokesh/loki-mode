@@ -1,23 +1,27 @@
-/* Loki signature palette. One colour carries the brand: Loki violet (#553DE9, the same as the site). Neutrals are tinted towards it.
-   Green, amber and red mean status and nothing else. Do not add a second brand colour. */
+/* Loki signature palette. Two things carry the brand and nothing else does: ink (#14122B, the sidebar and other heavy surfaces)
+   and Loki violet (the site's #553DE9, used one step deeper here so large fills stay calm). Neutrals are cool greys.
+   Green, amber and red mean status and nothing else. Do not add a second brand colour and do not brighten these. */
 :root{
-  --bg:#F7F6FC;--panel:#FFFFFF;--sunk:#EFEDF8;--line:#E6E3F1;--line2:#D4D0E6;
-  --fg:#17142B;--fg2:#4F4B68;--fg3:#7C7893;
-  --ac:#553DE9;--ac2:#4530CC;--acbg:#ECE9FD;--onac:#FFFFFF;
-  --ok:#17794E;--okbg:#E2F4EA;--warn:#96580A;--warnbg:#FBEFD9;--bad:#B4281F;--badbg:#FBE6E4;--run:#553DE9;--runbg:#ECE9FD;
-  --sh:0 1px 2px rgba(23,20,43,.05),0 6px 20px rgba(23,20,43,.07);
+  --bg:#F5F5F8;--panel:#FFFFFF;--sunk:#ECECF2;--line:#E1E1EA;--line2:#CDCDDA;
+  --fg:#12111F;--fg2:#48475E;--fg3:#75748A;
+  --ac:#4B36D8;--ac2:#3A27B5;--acbg:#E8E6FA;--onac:#FFFFFF;
+  --ok:#17794E;--okbg:#E2F4EA;--warn:#96580A;--warnbg:#FBEFD9;--bad:#B4281F;--badbg:#FBE6E4;--run:#4B36D8;--runbg:#E8E6FA;
+  --side:#14122B;--sidefg:#D2D0E6;--sidefg2:#8B88AA;--sideline:#2A2750;--sidehi:rgba(255,255,255,.09);
+  --sh:0 1px 2px rgba(18,17,31,.06),0 6px 20px rgba(18,17,31,.08);
   --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#0F0E18;--panel:#171524;--sunk:#1F1C30;--line:#2A2742;--line2:#393553;
-  --fg:#EFEDF8;--fg2:#B1ADC8;--fg3:#7F7B99;--ac:#9384FF;--ac2:#A99DFF;--acbg:#272154;--onac:#120F26;
-  --ok:#5CC98E;--okbg:#15301F;--warn:#E8A93F;--warnbg:#33260F;--bad:#F07A70;--badbg:#3A1A17;--run:#9384FF;--runbg:#272154;
+  --bg:#0E0D17;--panel:#161523;--sunk:#1E1D2E;--line:#292840;--line2:#383650;
+  --fg:#EDECF6;--fg2:#ADABC4;--fg3:#7D7B96;--ac:#8D7DFF;--ac2:#A498FF;--acbg:#252052;--onac:#110F24;
+  --ok:#5CC98E;--okbg:#15301F;--warn:#E8A93F;--warnbg:#33260F;--bad:#F07A70;--badbg:#3A1A17;--run:#8D7DFF;--runbg:#252052;
+  --side:#0A0912;--sidefg:#D2D0E6;--sidefg2:#8B88AA;--sideline:#22203A;--sidehi:rgba(255,255,255,.08);
   --sh:0 1px 2px rgba(0,0,0,.45),0 10px 28px rgba(0,0,0,.4);color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#0F0E18;--panel:#171524;--sunk:#1F1C30;--line:#2A2742;--line2:#393553;
-  --fg:#EFEDF8;--fg2:#B1ADC8;--fg3:#7F7B99;--ac:#9384FF;--ac2:#A99DFF;--acbg:#272154;--onac:#120F26;
-  --ok:#5CC98E;--okbg:#15301F;--warn:#E8A93F;--warnbg:#33260F;--bad:#F07A70;--badbg:#3A1A17;--run:#9384FF;--runbg:#272154;
+  --bg:#0E0D17;--panel:#161523;--sunk:#1E1D2E;--line:#292840;--line2:#383650;
+  --fg:#EDECF6;--fg2:#ADABC4;--fg3:#7D7B96;--ac:#8D7DFF;--ac2:#A498FF;--acbg:#252052;--onac:#110F24;
+  --ok:#5CC98E;--okbg:#15301F;--warn:#E8A93F;--warnbg:#33260F;--bad:#F07A70;--badbg:#3A1A17;--run:#8D7DFF;--runbg:#252052;
+  --side:#0A0912;--sidefg:#D2D0E6;--sidefg2:#8B88AA;--sideline:#22203A;--sidehi:rgba(255,255,255,.08);
   --sh:0 1px 2px rgba(0,0,0,.45),0 10px 28px rgba(0,0,0,.4);color-scheme:dark}
 *{box-sizing:border-box}
 html,body,#root{height:100%}
@@ -257,3 +261,19 @@ em.a,em.d{font-style:normal;font-variant-numeric:tabular-nums}em.a{color:var(--o
 .attempts{display:block;margin:-4px 0 8px 46px;font-size:12.5px;color:var(--ac)}
 .attempts:hover{text-decoration:underline}
 @media (max-width:860px){.tabs a{padding:9px 10px 11px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* the ink sidebar: the one dark surface in the light theme */
+.side{background:var(--side);border-right-color:var(--sideline);color:var(--sidefg)}
+.side .brand{color:#fff}
+.side .nav a{color:var(--sidefg)}
+.side .nav a:hover{background:var(--sidehi);color:#fff}
+.side .nav a[aria-current="page"]{background:var(--sidehi);color:#fff;box-shadow:inset 3px 0 0 var(--ac)}
+.side .nav .n{color:var(--sidefg2)}
+.side .sec{color:var(--sidefg2)}
+.side .repo{color:var(--sidefg)}
+.side a.repo[aria-current="true"]{background:var(--sidehi);color:#fff;box-shadow:none}
+.side .foot{color:var(--sidefg2)}
+.side .iconbtn{color:var(--sidefg)}
+.side .iconbtn:hover{background:var(--sidehi);color:#fff}
+.side .mark{background:#fff;color:var(--side)}
+.side :focus-visible{outline-color:#fff}
