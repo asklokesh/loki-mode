@@ -57,8 +57,11 @@ Organisation isolation: a run belongs to an organisation when its `origin_repo` 
 organisation's project repositories. Only full `owner/repo` entries count; a short name such as `api` groups repositories in the UI but grants
 nothing. A run with no `origin_repo` belongs to no organisation and only the owner sees it. A scoped token sees only its organisation's runs:
 the run list is filtered, a run of another organisation answers the same 404 as a run that does not exist, and ingest is refused for a run of
-another organisation, for a source that is a repository on the Control Plane's own machine, and for a source that already holds another
-organisation's runs.
+another organisation, for a source that is a repository on the Control Plane's own machine, and for a source that already holds runs the
+organisation did not ship. The first source a scoped token ships into is claimed for its organisation: another organisation cannot ship into it,
+and the owner's own shipper is refused there too (409 `source_claimed`, recorded in the audit log) rather than landing on a row an organisation
+owns; `loki enterprise source list` shows claims and `loki enterprise source release <id>` drops a wrong one. A scoped token never gets a
+run's diff stat, which is read from a checkout on the Control Plane's machine.
 
 Audit: actions taken with a scoped token are recorded in the `actions` table (`GET /v1/audit`) with the actor `user:<id>@<org>` or
 `service:<token name>@<org>`: every answer, every refused ingest, and the first batch of each new run it ships. Requests made as the owner are

@@ -156,7 +156,7 @@ await leg("threat: a token of one organisation cannot read or write another orga
   const blind = await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcX", run_id: "rx2", events: [ev("rx2", 1, "stage.started", {})] } });
   eq(blind.status, 403, "a new run with no run.started");
   eq(t.db.$client.query("select count(*) n from events").get().n, before, "no event stored by a refused ingest");
-  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcA", run_id: "ra2", events: [started("ra2", "acme/api")] } })).status, 200, "own org ingest");
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcA2", run_id: "ra2", events: [started("ra2", "acme/api")] } })).status, 200, "own org ingest (a source no one shipped to)");
 });
 await leg("threat: a scoped token cannot ship into a source of this machine or one holding another organisation's runs (the source maps to a checkout)", async () => {
   mkdirSync(join(T, "beta-checkout", ".loki", "runs", "rX"), { recursive: true });
@@ -187,11 +187,41 @@ await leg("threat (M2): a scoped token cannot answer a run whose source is not a
   const own = await call(t, "POST", "/v1/runs/srcLA/rq2/answer", { tok: OWNER, body: { answer: "keep the test" } });
   eq([own.status, typeof own.json.path], [200, "string"], "the owner's reply keeps the path, as before");
 });
+await leg("threat (S1): a source is claimed by the first organisation that ships into it; another organisation and the owner are refused, and a scoped caller never gets a disk-read diff stat", async () => {
+  const { diffStatGitRuns } = await import(join(CP, "server/diffstat.ts"));
+  const done = (run: string, repo: string) => [started(run, repo), ev(run, 1, "run.completed", { verdict: "VERIFIED" })];
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcSQ", run_id: "rsq1", events: done("rsq1", "acme/api") } })).status, 200, "acme claims srcSQ");
+  eq(t.db.$client.query("select org_id from source_orgs where source_id = 'srcSQ'").get(), { org_id: "acme" }, "claim recorded");
+  ten.createToken(t.db, { orgId: "beta", name: "beta-ship", role: "member", scopes: ["ingest"] });
+  const bship = ten.createToken(t.db, { orgId: "beta", name: "beta-ship2", role: "member", scopes: ["ingest"] });
+  const other = await call(t, "POST", "/v1/ingest", { tok: bship.token, body: { source: "srcSQ", run_id: "rsq2", events: done("rsq2", "beta/web") } });
+  eq([other.status, other.json.code], [403, "org_mismatch"], "another organisation");
+  const before = t.db.$client.query("select count(*) n from events").get().n;
+  const own = await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcSQ", run_id: "rsq1", events: [ev("rsq1", 5, "stage.started", {})] } });
+  eq([own.status, own.json.code], [409, "source_claimed"], "the owner's ship does not land on a claimed source");
+  eq(t.db.$client.query("select count(*) n from events").get().n, before, "nothing stored");
+  ok(t.db.$client.query("select 1 from actions where kind = 'ingest' and result = 'refused' and target = 'srcSQ/rsq1'").get(), "the refusal is audited");
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcA", run_id: "rsq3", events: done("rsq3", "acme/api") } })).json.code, "org_mismatch", "an owner-shipped source cannot be joined");
+  // the checkout is discovered later: the owner gets its diff stat (git runs), a scoped caller never makes it read
+  mkdirSync(join(T, "sq-checkout", ".loki", "runs", "rsq1"), { recursive: true });
+  writeFileSync(join(T, "sq-checkout", ".loki", "runs", "rsq1", "receipt.json"), JSON.stringify({ base_sha: "a".repeat(40), head_sha: "b".repeat(40) }));
+  t.db.insert(schema.localRepos).values({ sourceId: "srcSQ", realpath: join(T, "sq-checkout"), name: "sq", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const n0 = diffStatGitRuns.n;
+  eq((await call(t, "GET", "/v1/runs/srcSQ/rsq1", { tok: tk.alice.token })).json.diff_stat, null, "scoped: no diff stat");
+  await call(t, "GET", "/v1/runs", { tok: tk.alice.token });
+  eq(diffStatGitRuns.n, n0, "scoped list and detail never ran git on the checkout");
+  await call(t, "GET", "/v1/runs/srcSQ/rsq1", { tok: OWNER });
+  eq(diffStatGitRuns.n, n0 + 1, "the owner's detail does (as before)");
+  eq((await call(t, "POST", "/v1/runs/srcSQ/rsq1/answer", { tok: tk.alice.token, body: { answer: "x" } })).json.code, "source_not_local", "a claimed source cannot take a scoped answer even once it is local");
+  const lines: string[] = []; const io = { out: (x: string) => lines.push(x), err: (x: string) => lines.push(x) };
+  eq(ten.runTenancyCommand(t.db, ["source", "release", "srcSQ"], io), 0, "release");
+  eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcSQ", run_id: "rsq9", events: done("rsq9", "acme/api") } })).status, 400, "after release the owner's ship reaches ingest (400 here only because the checkout is under the temp dir)");
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");
   eq((await call(t, "POST", "/v1/ingest", { tok: tk.vic.token, body: { source: "srcA", run_id: "ra1", events: [] } })).json.code, "scope_missing", "viewer ingest");
-  eq((await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.alice.token, body: { answer: "x" } })).status, 409, "member passes the guard (the run is not blocked)");
+  eq((await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.alice.token, body: { answer: "x" } })).json.code, "source_not_local", "member passes the scope guard (refused later: srcA is not a repository on this machine)");
   eq((await call(t, "GET", "/v1/runs", { tok: tk.svc.token })).json.code, "scope_missing", "an ingest-only token cannot read");
   ok(/more than the viewer role allows/.test(String((() => { try { ten.createToken(t.db, { orgId: "acme", name: "vic-rw", userId: "vic", scopes: ["runs:write"] }); return ""; } catch (e) { return (e as Error).message; } })())), "asking for more than the role allows is refused");
   ok(/must be 1 to 40/.test((() => { try { ten.createOrg(t.db, { id: "a.b" }); return ""; } catch (e) { return (e as Error).message; } })()), "an org id the workspace file would refuse is refused");
@@ -260,7 +290,7 @@ await leg("audit and actions rows record the real actor of a scoped request, on 
   await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: "srcS", run_id: "rs1", events: [ev("rs1", 1, "stage.started", {})] } });
   await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: "srcB", run_id: "rb1", events: [ev("rb1", 9, "stage.started", {})] } });
   const rows = u.db.$client.query("select actor, kind, target, result from actions order by id").all();
-  eq(rows.map((r: { actor: string; kind: string; result: string }) => `${r.actor} ${r.kind} ${r.result}`), ["user:alice@acme run.answer 409", "service:shipper@acme ingest new run", "service:shipper@acme ingest refused"], "rows (the owner's answer and a scoped append to its own run write none)");
+  eq(rows.map((r: { actor: string; kind: string; result: string }) => `${r.actor} ${r.kind} ${r.result}`), ["user:alice@acme run.answer 403", "service:shipper@acme ingest new run", "service:shipper@acme ingest refused"], "rows (the owner's answer and a scoped append to its own run write none)");
   u.close();
   const mark = t.db.$client.query("select max(id) m from actions").get().m ?? 0;
   await call(t, "POST", "/v1/runs/srcA/ra1/stop", { tok: OWNER, body: {} });

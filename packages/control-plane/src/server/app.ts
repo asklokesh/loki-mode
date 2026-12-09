@@ -7,7 +7,7 @@ import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, currentActor, hostGuard, ingestRefusal, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
+import { actorLabel, claimSource, currentActor, hostGuard, ingestRefusal, sourceClaim, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
@@ -67,9 +67,10 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const actor = currentActor(), scoped = !!actor && actor.kind !== "owner", b = body as { source?: unknown; source_id?: unknown; run_id?: unknown } | null;
     const target = `${String(b?.source ?? b?.source_id ?? "")}/${String(b?.run_id ?? "")}`.slice(0, 300);
     const refused = ingestRefusal(db, actor, body);
-    if (refused) { audit(db, { kind: "ingest", target, result: "refused", detail: refused }); return c.json({ error: refused, code: "org_mismatch" }, 403); }
+    if (refused) { audit(db, { kind: "ingest", target, result: "refused", detail: refused.error }); return c.json({ error: refused.error, code: refused.code }, refused.status); }
     const isNew = scoped && typeof b?.run_id === "string" && !sqlite.query("select 1 from runs where source_id = ? and run_id = ?").get(String(b?.source ?? b?.source_id ?? ""), b.run_id);
     const r = ingest(db, body);
+    if (scoped && r.status === 200 && r.body.accepted > 0) claimSource(db, String(b?.source ?? b?.source_id), (actor as { orgId: string }).orgId); // S1: the source is this organisation's from now on
     if (isNew && r.status === 200 && r.body.accepted > 0) audit(db, { kind: "ingest", target, result: "new run", detail: `${r.body.accepted} event(s)` });
     return c.json(r.body, r.status);
   });
@@ -97,15 +98,16 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
     let body: { answer?: unknown; decide?: unknown } | null;
     try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run whose source
+    // is a repository discovered here and claimed by no organisation (a source a token chose or claimed is never read as anyone's answer); the
+    // reply carries no server path for it.
+    const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
+    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source) || sourceClaim(db, source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
     if (decide && d.question?.decidable === false) return c.json({ error: "Loki will not decide this one by itself; please answer it" }, 409);
-    // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run whose source
-    // is a repository discovered here (a source it chose itself is never read as anyone's answer); the reply carries no server path for it.
-    const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
-    if (scoped && !sqlite.query("select 1 from local_repos where source_id = ?").get(source)) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const r = writeAnswer(answerDir, source, run, body?.answer, decide);
     if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json(rest, 200); }
     return c.json(r.body, r.status);

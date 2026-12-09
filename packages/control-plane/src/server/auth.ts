@@ -1,10 +1,10 @@
 // Control Plane auth: bearer token on /v1, Host allowlist on loopback (DNS rebinding), bind refusal without a token.
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { apiTokens, localRepos, runs } from "../db/schema.ts";
+import { actorStore, type Actor } from "./actor.ts";
+import { apiTokens, localRepos, runs, sourceOrgs } from "../db/schema.ts";
 import { orgRepos, resolveToken, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
@@ -71,15 +71,8 @@ export function tenancyWarning(env: Record<string, string | undefined>): string 
   return "loki-control: LOKI_TENANCY=1 without LOKI_CONTROL_TOKEN: a scoped token limits whoever presents it, but a request with no token is still the owner. Set LOKI_CONTROL_TOKEN on any server other people can reach.";
 }
 
-/** Who a request is. The owner holds LOKI_CONTROL_TOKEN (or is anyone, on a server with no token); a scoped actor holds an API token of one organisation. */
-export type Actor = { kind: "owner" } | ScopedActor;
+export { actorLabel, currentActor, type Actor } from "./actor.ts";
 const OWNER: Actor = { kind: "owner" };
-const actorStore = new AsyncLocalStorage<Actor>();
-/** The actor of the request being handled, or null outside a tenancy request (tenancy off). */
-export const currentActor = (): Actor | null => actorStore.getStore() ?? null;
-/** The audit actor for the current request: a scoped actor's label (user:<id>@<org> or service:<name>@<org>), else the caller's fallback, which
- *  is what audit rows held before tenancy. Never a token, an id prefix of one, or a hash. */
-export const actorLabel = (fallback: string): string => { const a = actorStore.getStore(); return a && a.kind !== "owner" ? a.label : fallback; };
 
 /** The scope each /v1 route needs, declared once. A route not listed here is refused to every scoped token and allowed to the owner, so a route
  *  another lane adds is closed to scoped tokens until it is declared. `machine` is never granted to a role: owner only. */
@@ -196,23 +189,36 @@ export function runInOrg(db: Db, source: string, run: string, orgId: string): bo
   const r = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   return !!r?.repo && orgRepos(db, orgId).includes(r.repo.toLowerCase());
 }
-/** Why a scoped token may not ingest this body, or null. The run must belong to the token's organisation: by its stored origin_repo, else by the
+export type IngestRefusal = { status: 403 | 409; code: "org_mismatch" | "source_claimed"; error: string };
+/** The organisation that claimed a source (its first ingest was made with a scoped token), or null. */
+export const sourceClaim = (db: Db, source: string): string | null => db.select({ o: sourceOrgs.orgId }).from(sourceOrgs).where(eq(sourceOrgs.sourceId, source)).get()?.o ?? null;
+/** Records that a scoped token's organisation owns a source (first accepted scoped ingest). Never replaces another claim. */
+export const claimSource = (db: Db, source: string, orgId: string): void => { db.insert(sourceOrgs).values({ sourceId: source, orgId, claimedAt: new Date().toISOString() }).onConflictDoNothing().run(); };
+/** Why a request may not ingest this body, or null. The run must belong to the token's organisation: by its stored origin_repo, else by the
  *  origin_repo of the run.started or run.resumed events in the batch (every one of them). The source id is chosen by the client, and some routes
  *  map it to a checkout on this machine, so a scoped token may not ship into a source that is a repository discovered on this machine or that
- *  already holds a run outside its organisation. Owner: always null. */
-export function ingestRefusal(db: Db, actor: Actor | null, body: unknown): string | null {
-  if (!actor || actor.kind === "owner") return null;
+ *  already holds a run outside its organisation, and the first source it ships into is claimed for its organisation (source_orgs): another
+ *  organisation, or a source that already holds runs no token of this organisation shipped, is refused. The owner (tenancy on) may not ship into
+ *  a claimed source: refused 409 source_claimed, never landing on a row another organisation owns; `loki control tenancy source release`
+ *  drops a wrong claim. Tenancy off (actor null): always null. */
+export function ingestRefusal(db: Db, actor: Actor | null, body: unknown): IngestRefusal | null {
+  if (!actor) return null;
   const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
   const source = b?.source ?? b?.source_id, run = b?.run_id;
   if (typeof source !== "string" || typeof run !== "string") return null; // ingest itself answers 400
+  const claim = sourceClaim(db, source);
+  if (actor.kind === "owner") return claim ? { status: 409, code: "source_claimed", error: `this source was claimed by organisation ${claim} (a scoped token shipped to it first); if that is wrong, run loki control tenancy source release ${source}` } : null;
+  const no = (error: string): IngestRefusal => ({ status: 403, code: "org_mismatch", error });
+  if (claim && claim !== actor.orgId) return no("this source belongs to another organisation");
+  if (!claim && db.select({ r: runs.runId }).from(runs).where(eq(runs.sourceId, source)).limit(1).get()) return no("this source already holds runs this organisation did not ship");
   const repos = orgRepos(db, actor.orgId);
-  if (db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, source)).get()) return "this source is a repository on the Control Plane's machine; only the owner token ships its runs";
-  if (db.select({ repo: runs.originRepo }).from(runs).where(eq(runs.sourceId, source)).all().some((r) => !(r.repo && repos.includes(r.repo.toLowerCase())))) return "this source holds runs of another organisation";
+  if (db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, source)).get()) return no("this source is a repository on the Control Plane's machine; only the owner token ships its runs");
+  if (db.select({ repo: runs.originRepo }).from(runs).where(eq(runs.sourceId, source)).all().some((r) => !(r.repo && repos.includes(r.repo.toLowerCase())))) return no("this source holds runs of another organisation");
   const row = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
-  if (row && !(row.repo && repos.includes(row.repo.toLowerCase()))) return "this run does not belong to the token's organisation";
+  if (row && !(row.repo && repos.includes(row.repo.toLowerCase()))) return no("this run does not belong to the token's organisation");
   const starts = (Array.isArray(b?.events) ? b!.events : []).filter((e): e is { type: string; data?: { origin_repo?: unknown } } => !!e && typeof e === "object" && ["run.started", "run.resumed"].includes((e as { type?: unknown }).type as string));
-  for (const e of starts) { const r = e.data?.origin_repo; if (typeof r !== "string" || !repos.includes(r.toLowerCase())) return "this run does not belong to the token's organisation"; }
-  if (!row && starts.length === 0) return "the first batch of a run must carry its run.started event so its organisation is known";
+  for (const e of starts) { const r = e.data?.origin_repo; if (typeof r !== "string" || !repos.includes(r.toLowerCase())) return no("this run does not belong to the token's organisation"); }
+  if (!row && starts.length === 0) return no("the first batch of a run must carry its run.started event so its organisation is known");
   return null;
 }
 

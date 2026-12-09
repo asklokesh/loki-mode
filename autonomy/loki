@@ -28224,7 +28224,7 @@ cmd_enterprise() {
     case "${LOKI_TENANCY:-}" in
         1|true|TRUE|True)
             case "$subcommand" in
-                org|user|member|team|token)
+                org|user|member|team|token|source)
                     shift
                     local _ten_args=()
                     if [ "$subcommand" = "token" ]; then

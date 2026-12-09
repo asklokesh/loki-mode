@@ -1,7 +1,7 @@
 // Audit helper: one row per UI-initiated action. Never throws (an audit failure must not break the action) and never stores secrets.
 import type { Db } from "../db/migrate.ts";
 import { actions } from "../db/schema.ts";
-import { actorLabel } from "./auth.ts";
+import { actorLabel } from "./actor.ts";
 
 export type AuditEntry = { actor?: string; kind: string; target?: string; result: string; detail?: string };
 

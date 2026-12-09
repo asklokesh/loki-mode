@@ -6,7 +6,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
-import { apiTokens, memberships, orgs, projectRepos, projects, teamMembers, teams, users } from "./schema.ts";
+import { apiTokens, memberships, orgs, projectRepos, projects, sourceOrgs, teamMembers, teams, users } from "./schema.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
 export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true"].includes((env.LOKI_TENANCY ?? "").toLowerCase());
@@ -217,6 +217,8 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
                                                 Create a token; it is printed once and stored only as a hash
   token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
   token revoke <id|name> [--org ORG]            Revoke a token (the record is kept)
+  source list                                   Sources (run shippers) claimed by an organisation's token
+  source release <source id>                    Drop a claim, so the owner's shipper can use that source again
 
 Scopes: ${SCOPES.filter((s) => s !== "machine").join(", ")}. Roles allow: ${ROLES.map((r) => `${r} = ${ROLE_SCOPES[r].join(" ")}`).join("; ")}.
 The LOKI_CONTROL_TOKEN holder is the owner of the Control Plane and can do everything, including what no role allows (machine).
@@ -263,6 +265,8 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
         io.out(ts.length ? ts.map((t) => `${t.revoked_at ? "[REVOKED]" : t.expires_at && Date.parse(t.expires_at) <= t0 ? "[EXPIRED]" : "[OK]"} ${t.name} (${t.id}) org ${t.org_id} ${t.user_id ? `user ${t.user_id}` : `service ${t.role}`}\n    Scopes: ${t.scopes.join(", ")}${t.expires_at ? `\n    Expires: ${t.expires_at}` : ""}${t.last_used_at ? `\n    Last used: ${t.last_used_at}` : ""}\n`).join("") : "(no tokens)\n");
         return 0;
       }
+      case "source list": { const ss = db.select().from(sourceOrgs).orderBy(sourceOrgs.sourceId).all(); io.out(ss.length ? ss.map((x) => `${x.sourceId}  ${x.orgId}  ${x.claimedAt}\n`).join("") : "(no claimed sources)\n"); return 0; }
+      case "source release": { if (!pos[0]) break; const n = db.delete(sourceOrgs).where(eq(sourceOrgs.sourceId, pos[0])).returning().all().length; if (!n) { io.err(`loki tenancy: source ${pos[0]} is not claimed\n`); return 1; } io.out(`Released ${pos[0]}\n`); return 0; }
       case "token revoke": if (!pos[0]) break; io.out(`Revoked ${revokeToken(db, { ref: pos[0], orgId: opt(rest, "--org"), at })}\n`); return 0;
       default: break;
     }
