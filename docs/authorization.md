@@ -21,9 +21,9 @@ Earlier versions of this page described the roles of the removed classic dashboa
 
 | Role | Scopes it allows |
 |---|---|
-| `owner` | `runs:read`, `runs:write`, `ingest`, `org:read`, `org:admin` |
-| `admin` | `runs:read`, `runs:write`, `ingest`, `org:read`, `org:admin` |
-| `member` | `runs:read`, `runs:write`, `ingest`, `org:read` |
+| `owner` | `runs:read`, `runs:write`, `org:read`, `org:admin` |
+| `admin` | `runs:read`, `runs:write`, `org:read`, `org:admin` |
+| `member` | `runs:read`, `runs:write`, `org:read` |
 | `viewer` | `runs:read`, `org:read` |
 
 An organisation `owner` and `admin` have the same rights in this release. `machine` is never granted to a role; only the owner token has it.
@@ -32,11 +32,10 @@ A token's scopes are always intersected with its role's at the moment of the req
 | Scope | Allows |
 |---|---|
 | `runs:read` | list the organisation's runs; read one run, its events and its live stream |
-| `runs:write` | answer a run's blocked question |
-| `ingest` | ship run events (`POST /v1/ingest`) for the organisation's repositories |
+| `runs:write` | answer a blocked question of a run of its organisation whose source is a repository on the Control Plane's machine |
 | `org:read` | `GET /v1/whoami`, `GET /v1/org/members` |
 | `org:admin` | `GET /v1/org/tokens` (never the token or its hash) |
-| `machine` | everything that spans organisations or acts on this machine: stats, cost, fleet, `/v1/stream`, audit, Ask, workspace, settings, memory, starting runs, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
+| `machine` | shipping runs (`POST /v1/ingest`, `/v1/import`: runs reach the store only through the owner token in this release), `/v1/changes`, `/v1/tenancy`, and everything that spans organisations or acts on this machine: stats, cost, fleet, `/v1/stream`, audit, Ask, workspace, settings, memory, starting runs, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
 
 ## Which route needs which scope
 

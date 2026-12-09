@@ -32,7 +32,7 @@ loki enterprise org repos acme --add acme/api,acme/web     # runs of these repos
 loki enterprise user create alice --email alice@example.com
 loki enterprise member add acme alice --role member
 loki enterprise token create alice-laptop --org acme --user alice --expires 90
-loki enterprise token create shipper --org acme --role member --scopes ingest   # a service token
+loki enterprise token create dash-bot --org acme --role viewer                # a service token (read only)
 loki enterprise token list [--org acme] [--all] [--json]
 loki enterprise token revoke alice-laptop --org acme
 ```
@@ -57,22 +57,21 @@ Tokens:
 Organisation isolation: a run belongs to an organisation when its `origin_repo` (the GitHub `owner/repo` recorded at run start) is one of the
 organisation's project repositories. Only full `owner/repo` entries count; a short name such as `api` groups repositories in the UI but grants
 nothing. A run with no `origin_repo` belongs to no organisation and only the owner sees it. A scoped token sees only its organisation's runs:
-the run list is filtered, a run of another organisation answers the same 404 as a run that does not exist, and ingest is refused for a run of
-another organisation, for a source that is a repository on the Control Plane's own machine, and for a source that already holds runs the
-organisation did not ship. The first source a scoped token ships into is claimed for its organisation: another organisation cannot ship into it,
-and the owner's own shipper is refused there too (423 `source_claimed`, recorded in the audit log) rather than landing on a row an organisation
-owns. The shipper (live, `loki control backfill` and the dashboard import) treats that as not delivered: it prints "the Control Plane did not
-store runs of this checkout" once, keeps the events, and ships them after the claim is released; `loki enterprise source list` shows claims, `loki enterprise source release <id>` drops a wrong one (and removes the runs a token shipped
-there), and `loki enterprise source assign <id> <org>` gives a source to an organisation (one from before tenancy, or a released one; never a
-checkout on the Control Plane's machine). A scoped token never gets a
-run's diff stat, which is read from a checkout on the Control Plane's machine.
+the run list is filtered, and a run of another organisation answers the same 404 as a run that does not exist.
+
+Runs reach the store only through the owner token in this release. The shipper on a machine that runs Loki (the live ship, `loki control
+backfill` and the dashboard import) uses `LOKI_CONTROL_TOKEN`; `POST /v1/ingest` and `/v1/import` need the owner's `machine` scope, and an API
+token is refused there (403 `scope_missing`) before its request body is read. Scoped tokens read their organisation's runs and answer its
+blocked runs; they write no run, event, approval or other change record. Per-organisation runner tokens (a CI runner of one organisation
+shipping its own runs) are not built yet. A scoped token may answer a blocked run only when the run is in its organisation and its source is
+a repository discovered on this Control Plane's machine, where `loki answer` reads the answer.
 
 Audit: actions taken with a scoped token are recorded in the `actions` table (`GET /v1/audit`) with the actor `user:<id>@<org>` or
-`service:<token name>@<org>`: every answer, every refused ingest, and the first batch of each new run it ships. Requests made as the owner are
+`service:<token name>@<org>` (answers, for example). Requests made as the owner are
 recorded as before (`local`, and `http` for run removal).
 
-With tenancy on, the legacy `/api/*` routes refuse any API token (403; they know nothing of organisations), and once a token exists
-`/health` leaves out `install_path` for anyone but the owner, because the path helps compute a checkout's source id. `loki answer` reads an
+With tenancy on, once a token exists the legacy `/api/*` routes refuse any API token (403; they know nothing of organisations) and `/health`
+leaves out `install_path` for anyone but the owner. `loki control status` says when tenancy is on and how many tokens exist. `loki answer` reads an
 answer only from this checkout's own source directory when answers for the run exist under several (it names the others); with the switch
 off it reads them as before.
 

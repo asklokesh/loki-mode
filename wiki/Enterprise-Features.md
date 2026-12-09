@@ -34,7 +34,8 @@ curl -H "Authorization: Bearer lkt_..." http://127.0.0.1:47821/v1/runs   # only 
 ```
 
 Tokens are printed once and stored only as a sha256 hash; they can expire and be revoked. Roles and scopes: viewer reads runs; member also
-writes and ingests; admin and owner also list the organisation's tokens. Views that span organisations or act on the machine stay with the
+answers blocked runs; admin and owner also list the organisation's tokens. In this release runs reach the store only through the owner token
+(`LOKI_CONTROL_TOKEN`): scoped tokens read and answer, and per-organisation runner tokens are not built yet. Views that span organisations or act on the machine stay with the
 `LOKI_CONTROL_TOKEN` holder. Full detail: [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md) and
 [docs/authorization.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authorization.md).
 

@@ -112,6 +112,8 @@ loki enterprise user create alice && loki enterprise member add acme alice --rol
 loki enterprise token create alice-laptop --org acme --user alice   # printed once
 ```
 
+In this release runs reach the store only through the owner token: the shipper on each machine that runs Loki uses `LOKI_CONTROL_TOKEN`;
+scoped tokens read their organisation's runs and answer its blocked runs, and per-organisation runner tokens are not built yet.
 See [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). OIDC login and SCIM are not implemented.
 
 ### TLS
