@@ -86,6 +86,7 @@
 #   S1c verify_cmd.ts verifyReceipt: drop the catch around checkEventLog; C1-26 is a stack trace, rc 1, no verdict line.
 #   N1a receipt_dsse.ts verifyStatementSig: drop the envelope key test; both C1-27 extra-key envelopes read VERIFIED.
 #   N2a verify_cmd.ts verifyReceipt: one catch for the read and the parse again; C1-28 says "is not valid JSON".
+#   Z1 verifyAttestation: print the mapping digest with String() again; C1-29 reads "sha256 undefined".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -563,6 +564,7 @@ if (edit === "soc2row") st.predicate.controls.rows.push({ id: "soc2-tsc:CC8.1", 
 if (edit === "addrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PO.4.2", framework: "nist-ssdf", control: "PO.4.2", evidence: ["policyDecisions", "eventLog"] });
 if (edit === "hideunsigned") { st.predicate.unsignedChangeEvents = []; st.predicate.eventLog.annotations.linesSeen = st.predicate.eventLog.annotations.lines; }
 if (edit === "genver") st.predicate.generator.version = "soc2-compliant";
+if (edit === "nodigest") delete st.predicate.controls.mapping.digest;
 if (edit === "genver2") st.predicate.generator.version = "9.9.9";
 // toreceipt: an end-seal bundle re-bound to the receipt prefix, its later decisions moved to the listed events; downgrade: the same with linesSeen
 // lowered to that prefix (a seal-time shape); tolog: a seal-time bundle re-bound to the end seal, linesSeen kept.
@@ -904,5 +906,10 @@ c1mk n2r; git -C "$C1/n2r" init -q; chmod 000 "$(RD n2r)/receipt.json"
 out="$(cd "$C1/n2r" && env -u LOKI_ATTEST bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" c1-run 2>&1)"; rc=$?; chmod 600 "$(RD n2r)/receipt.json"
 if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-28 unreadable receipt (running as root reads it anyway)"
 else [ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -qx '  receipt.json cannot be read (EACCES)' <<< "$out" && ok "C1-28 verify <run-id> with an unreadable receipt.json: UNCHECKED rc 2, 'cannot be read (EACCES)'" || bad "C1-28 unreadable receipt gave rc $rc: $(head -4 <<< "$out" | tr '\n' '|')"; fi
+
+# C1-29 (re-review cosmetic): a bundle whose control mapping carries no digest says so, never "sha256 undefined".
+c1forge on cz "$A" "$(RD cz)/attestation.dsse.json" nodigest
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD cz)/attestation.dsse.json")"
+case "$r" in "2 UNCHECKED|"*"its control mapping (no digest) is unknown to this verifier"*) ok "C1-29 a mapping with no digest: UNCHECKED, 'no digest'" ;; *) bad "C1-29 missing mapping digest gave: $r" ;; esac
 
 finish
