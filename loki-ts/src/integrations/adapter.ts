@@ -87,8 +87,8 @@ export function secureUrl(url: string | undefined): boolean {
 }
 
 /** HTTP status to a result: 2xx ok, 408/429/5xx retryable, anything else final. */
-export function httpFailure(what: string, status: number): { ok: false; reason: string; retryable: boolean } {
-  return { ok: false, reason: `${what} failed (HTTP ${status})`, retryable: status === 408 || status === 429 || status >= 500 };
+export function httpFailure(what: string, status: number): { ok: false; reason: string; retryable: boolean; status: number } {
+  return { ok: false, reason: `${what} failed (HTTP ${status})`, retryable: status === 408 || status === 429 || status >= 500, status };
 }
 /** A thrown fetch (timeout, refused, DNS) is retryable; only the error name is kept, never a message that could echo a URL or header. */
 export function thrownFailure(what: string, e: unknown): { ok: false; reason: string; retryable: boolean } {

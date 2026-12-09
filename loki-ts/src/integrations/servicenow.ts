@@ -87,13 +87,32 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     if (!r.ok) return r;
     return r.value ? { ok: true, value: r.value } : { ok: false, reason: `${what}: ${ref.key} not found`, retryable: false };
   };
-  const patch = async (ref: TicketRef, fields: Record<string, string>, what: string): Promise<AdapterResult> => {
-    const row = await lookup(ref, what);
-    if (!row.ok) return row;
-    const r = await req("PATCH", `/api/now/table/${tableOf(ref.key)}/${row.value["sys_id"] as string}?sysparm_fields=sys_id`, what, fields);
+  /** One PATCH; the record as returned (sys_id and state, sysparm_fields) once the sys_id matches. */
+  const patchRow = async (ref: TicketRef, fields: Record<string, string>, what: string, sysId?: string): Promise<AdapterResult<Row> & { status?: number }> => {
+    let id = sysId;
+    if (id === undefined) { const row = await lookup(ref, what); if (!row.ok) return row; id = row.value["sys_id"] as string; }
+    const r = await req("PATCH", `/api/now/table/${tableOf(ref.key)}/${id}?sysparm_fields=sys_id,state`, what, fields);
     if (!r.ok) return r;
     if (r.value.status === 404) return { ok: false, reason: `${what}: ${ref.key} not found`, retryable: false };
-    return rowOf(r.value.json)?.["sys_id"] === row.value["sys_id"] ? { ok: true, value: undefined } : { ok: false, reason: `${what} not confirmed`, retryable: true };
+    const row = rowOf(r.value.json);
+    return row?.["sys_id"] === id ? { ok: true, value: row } : { ok: false, reason: `${what} not confirmed`, retryable: true };
+  };
+  const patch = async (ref: TicketRef, fields: Record<string, string>, what: string): Promise<AdapterResult> => { const r = await patchRow(ref, fields, what); return r.ok ? { ok: true, value: undefined } : r; };
+  /** The note and the phase state in one PATCH, then the state the record reports is compared with the one asked for. The Table API documents
+   *  400 for a bad request on PATCH; it does not say whether an instance rejects an unknown state value with 400, stores it, or keeps the old
+   *  state, and business rules or data policies may refuse the update with other codes. So: a 4xx (not 404) with a state resends the note alone,
+   *  and a 200 whose returned state differs is reported as not applied. Either way the note is kept and the entry is final, not retried. */
+  const noteAndState = async (ref: TicketRef, text: string, state: string | null, internal?: boolean): Promise<AdapterResult> => {
+    const field = noteField(internal);
+    if (!state) return patch(ref, { [field]: text }, "ServiceNow note");
+    const row = await lookup(ref, "ServiceNow note and state change");
+    if (!row.ok) return row;
+    const id = row.value["sys_id"] as string, r = await patchRow(ref, { [field]: text, state }, "ServiceNow note and state change", id);
+    if (r.ok) return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${String(r.value["state"] ?? "none")})`, retryable: false };
+    const st = (r as { status?: number }).status;
+    if (st === undefined || st < 400 || st >= 500 || st === 404 || st === 408 || st === 429) return r;
+    const alone = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
+    return alone.ok ? { ok: false, reason: `ServiceNow state ${state} refused (HTTP ${st}); the note was saved without it`, retryable: false } : alone;
   };
   const noteField = (internal: boolean | undefined): "work_notes" | "comments" => (internal === false || (internal === undefined && env.LOKI_SERVICENOW_NOTE_FIELD === "comments") ? "comments" : "work_notes");
   return {
@@ -118,8 +137,12 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
       return { ok: true, value: s("work_notes").includes(text) || s("comments").includes(text) };
     },
     comment: (ref, text, o) => patch(ref, { [noteField(o?.internal)]: text }, "ServiceNow note"),
-    setStatus: (ref, state) => patch(ref, { state }, "ServiceNow state change"),
-    noteAndState: (ref, text, state, internal) => patch(ref, { [noteField(internal)]: text, ...(state ? { state } : {}) }, state ? "ServiceNow note and state change" : "ServiceNow note"),
+    async setStatus(ref, state) {
+      const r = await patchRow(ref, { state }, "ServiceNow state change");
+      if (!r.ok) return r;
+      return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the record reports state ${String(r.value["state"] ?? "none")})`, retryable: false };
+    },
+    noteAndState,
     async createChangeRecord(input: ChangeRecordInput): Promise<AdapterResult<{ key: string; id: string }>> {
       if (!CORRELATION_RE.test(input.correlationId)) return { ok: false, reason: "ServiceNow change: bad correlation id", retryable: false };
       const pick = (row: Row): AdapterResult<{ key: string; id: string }> => typeof row["number"] === "string" ? { ok: true, value: { key: row["number"] as string, id: row["sys_id"] as string } } : { ok: false, reason: "ServiceNow change not confirmed", retryable: true };

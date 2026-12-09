@@ -47,6 +47,7 @@
 #   F8b. util/outbox.ts drainNow(): drop `blocked.add(ticket)` after a retry; the F8 leg must fail (the transition goes before its comment).
 #   F9a. integrations/writeback.ts writeBack: call perform only when steps exist; the F9 leg must fail (no start drain).
 #   F9b. util/outbox.ts drainNow(): drop the prune loop; the F9 leg must fail (old done and dead entries stay).
+#   F10. integrations/servicenow.ts noteAndState: return r on any failure (no note-alone resend) and ok on any 200; the F10 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -83,7 +84,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (r.method === "GET" && q.startsWith("number=")) return j(200, { result: q === "number=INC0010001" ? [{ sys_id: SYS, number: "INC0010001", short_description: "Disk full", description: "d", state: "2", ...(u.searchParams.get("sysparm_display_value") === "true" ? { work_notes: String(mode.notes ?? ""), comments: "" } : {}) }] : [] });
     if (r.method === "GET" && q.startsWith("correlation_id=") && mode.html) return new Response("<html>Instance hibernating</html>", { status: 200, headers: { "content-type": "text/html" } });
     if (r.method === "GET" && q.startsWith("correlation_id=")) { const c = changes[q.slice(15)]; return j(200, { result: c ? [c] : [] }); }
-    if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5] } });
+    if (r.method === "PATCH" && body?.state === "99") return j(400, { error: { message: "Invalid state" } });
+    if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5], state: body?.state === "98" || body?.state === undefined ? "2" : body.state } });
     if (r.method === "POST" && table === "change_request") { const c = { sys_id: "f".repeat(32), number: "CHG0030001" }; changes[body.correlation_id] = c; return j(201, { result: c }); }
   }
   return new Response("no", { status: 418 });
@@ -294,6 +296,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(r.reqs.some((q) => q.method === "PATCH" && String(q.body.work_notes).startsWith("f9 due")) && !left.has(k("olddone")) && !left.has(k("olddead")) && left.has(k("newdone")) && left.has(k("due")),
     `F9: start drain sent the due entry (${r.reqs.length} requests); pruned old done and dead, kept recent (${[...left].length} left)`); }
 
+// F10: a refused state does not lose the note; an ignored state is not reported as applied
+{ const env10 = { ...SN, LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0" };
+  const refused = await run({ ...env10, LOKI_SERVICENOW_STARTED_STATE: "99" }, { phase: "started" }), ignored = await run({ ...env10, LOKI_SERVICENOW_STARTED_STATE: "98" }, { phase: "started" });
+  const applied = await run({ ...env10, LOKI_SERVICENOW_STARTED_STATE: "2" }, { phase: "started" });
+  const rp = refused.reqs.filter((q) => q.method === "PATCH");
+  say(rp.length === 2 && rp[0]!.body.state === "99" && !("state" in rp[1]!.body) && String(rp[1]!.body.work_notes).startsWith("Loki started") && /refused \(HTTP 400\); the note was saved/.test(refused.err)
+    && /not applied/.test(ignored.err) && ignored.reqs.filter((q) => q.method === "PATCH").length === 1 && applied.err === "" && applied.reqs.some((q) => q.query.sysparm_fields === "sys_id,state"),
+    `F10: refused state resent the note alone (${rp.length} PATCH: ${JSON.stringify(refused.err)}), ignored state reported (${JSON.stringify(ignored.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -314,7 +325,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 32 ] || bad "expected 32 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 33 ] || bad "expected 33 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
