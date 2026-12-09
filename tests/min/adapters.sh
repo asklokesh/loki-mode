@@ -60,6 +60,7 @@
 #   R5. outbox.ts drainNow(): drop the pending expiry branch; the F9 leg must fail.
 #   M1. writeback.ts jiraAdapter and linearAdapter instance(): use the host only (drop the base path and account); the M1 leg must fail.
 #   M2. writeback.ts ticketDeliverer: return any failed probe (drop `&& seen.retryable`); the M2 leg must fail (no PATCH).
+#   M3. adapter.ts httpFailure(): auth: false always; the M3 leg must fail (6 requests, all dead).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -394,6 +395,14 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(p.length === 1 && String(p[0]!.body.work_notes).startsWith("probe-refused note") && ob.listSpool(dir)[0]?.state === "done" && /duplicate check for INC0010001 failed \(HTTP 403\); posted the note anyway/.test(stderr),
     `M2: a refused duplicate probe still posts the note (${p.length} PATCH, ${JSON.stringify(stderr)})`); }
 
+// M3: a 401 (an expired token) is the target's problem, not the entry's: drain stops for that target, leaves every entry pending, says it once
+{ const dir = T + "/spool-m3";
+  ["INC0010001", "INC0010001", "INC0010002", "INC0010003", "INC0010004", "INC0010004"].forEach((ref, i) => ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: ob.idempotencyKey("t", "m3", String(i)), payload: { ref, text: "m3 " + i, status: "", internal: "1" } }));
+  mode = { sn: 401 }; const r = await run({ ...SPOOL, LOKI_WRITEBACK_ISSUE: undefined, LOKI_OUTBOX_DIR: dir }, { phase: "started" }); mode = {};
+  const es = ob.listSpool(dir), lines = r.err.trim().split("\n").filter(Boolean);
+  say(r.reqs.length === 1 && es.length === 6 && es.every((e) => e.state === "pending") && lines.length === 1 && /servicenow refused the credentials \(HTTP 401\); holding back 6 entries/.test(r.err),
+    `M3: a 401 holds the target back (${r.reqs.length} requests, states ${es.map((e) => e.state).join(",")}, ${JSON.stringify(r.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -414,7 +423,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 42 ] || bad "expected 42 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 43 ] || bad "expected 43 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

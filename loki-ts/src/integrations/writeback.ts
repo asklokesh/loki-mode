@@ -165,10 +165,10 @@ async function perform(steps: Step[], env: Env): Promise<void> {
     else { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); } // spool not writable: the one attempt, as before
   }
   const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20, first: keys, ...(spool ? {} : { only: keys }) });
-  void r;
+  for (const [target, h] of Object.entries(r.held)) process.stderr.write(`writeback: ${target} refused the credentials (HTTP ${h.status}); holding back ${h.count} entries for it until the next call (spool ${dir})\n`);
   const mine = new Set(keys); // name each of this call's steps that did not go out, as the single attempt always did; a deferred one is never silent
   for (const e of listSpool(dir, { include: keys })) {
-    if (!mine.has(e.key) || e.state === "done") continue;
+    if (!mine.has(e.key) || e.state === "done" || r.held[e.target]) continue; // a held target was named once above
     if (e.last_error) process.stderr.write(`writeback: ${e.last_error}; ${e.state === "dead" ? "given up" : `queued for retry (spool ${dir})`}\n`);
     else process.stderr.write(`writeback: ${e.kind} for ${e.payload["ref"] ?? "?"} deferred (behind an earlier step on it, busy, or out of time); queued (spool ${dir})\n`);
   }

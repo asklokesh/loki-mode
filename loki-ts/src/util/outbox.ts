@@ -213,7 +213,8 @@ export function releaseLock(dir: string, key: string): void {
   try { if (readFileSync(lock, "utf8") === token) unlinkSync(lock); } catch { /* gone */ }
 }
 
-export interface DrainResult { done: number; retry: number; dead: number; busy: number }
+/** held: per target whose credentials were refused in this drain, the HTTP status and how many of its entries were left pending. */
+export interface DrainResult { done: number; retry: number; dead: number; busy: number; held: Record<string, { status: number; count: number }> }
 /** The ticket an entry acts on: steps for one ticket are delivered in enqueue order, never a later one while an earlier one is pending. */
 const ticketOf = (e: SpoolEntry): string => `${e.target}\0${e.instance ?? ""}\0${e.payload["ref"] ?? ""}`;
 /** Deliver due pending entries. deliverFor returns null for an entry whose adapter is not configured now or points at another instance: it waits.
@@ -232,7 +233,8 @@ export function drain(dir: string, deliverFor: DeliverFor, o: DrainOpts = {}): P
   return p;
 }
 async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Promise<DrainResult> {
-  const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
+  const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0, held: {} }, now = o.now ?? Date.now, started = now();
+  const heldBack = new Map<string, string>(); // target and instance whose credentials were refused here -> the target name in res.held
   if (!drainableDir(dir)) return res;
   const want = o.only ? new Set(o.only) : null, firstKeys = new Set(o.first ?? []);
   const all = listSpool(dir, { max: MAX_SCAN, include: [...firstKeys, ...(o.only ?? [])] }), t = now();
@@ -251,7 +253,9 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
     if (o.max !== undefined && tried >= o.max) break;
     const f = entryFile(dir, key), e0 = readEntry(f);
     if (!e0 || e0.state !== "pending" || unwritable.has(f)) continue;
-    const ticket = ticketOf(e0);
+    const ticket = ticketOf(e0), credKey = `${e0.target}\0${e0.instance ?? ""}`;
+    const heldAs = heldBack.get(credKey);
+    if (heldAs !== undefined) { res.held[heldAs]!.count++; blocked.add(ticket); continue; } // the target refused our credentials: not this entry's fault
     if (blocked.has(ticket)) continue;
     const deliver = e0.next_at > now() ? null : deliverFor(e0);
     if (!deliver) { blocked.add(ticket); continue; }
@@ -265,6 +269,12 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
       delete e.sending_at;
       let r: AdapterResult<Record<string, string> | undefined>;
       try { r = await deliver(e, { replay }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
+      if (!r.ok && (r as { auth?: boolean }).auth === true) { // left pending, the attempt not counted: the next call (new credentials, a renewed token) tries it again at once
+        e.last_error = redactSecrets(r.reason); heldBack.set(credKey, e0.target); blocked.add(ticket);
+        res.held[e0.target] = { status: (r as { status?: number }).status ?? 0, count: (res.held[e0.target]?.count ?? 0) + 1 };
+        try { writeEntry(f, e); } catch { unwritable.add(f); }
+        continue;
+      }
       e.attempts++;
       if (r.ok) { e.state = "done"; e.done_at = now(); if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
       else {

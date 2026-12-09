@@ -102,8 +102,10 @@ export function secureUrl(url: string | undefined): boolean {
 }
 
 /** HTTP status to a result: 2xx ok, 408/429/5xx retryable, anything else final. */
-export function httpFailure(what: string, status: number): { ok: false; reason: string; retryable: boolean; status: number } {
-  return { ok: false, reason: `${what} failed (HTTP ${status})`, retryable: status === 408 || status === 429 || status >= 500, status };
+/** HTTP status to a result: 2xx ok, 408/429/5xx retryable, anything else final. auth (401, 403): the credentials were refused, which is the target's
+ *  problem rather than the entry's (an expired token fails every entry alike), so a drain holds the target back instead of failing its entries. */
+export function httpFailure(what: string, status: number): { ok: false; reason: string; retryable: boolean; status: number; auth: boolean } {
+  return { ok: false, reason: `${what} failed (HTTP ${status})`, retryable: status === 408 || status === 429 || status >= 500, status, auth: status === 401 || status === 403 };
 }
 /** A thrown fetch (timeout, refused, DNS) is retryable; only the error name is kept, never a message that could echo a URL or header. */
 export function thrownFailure(what: string, e: unknown): { ok: false; reason: string; retryable: boolean } {
