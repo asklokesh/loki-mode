@@ -74,14 +74,14 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Anthropic Agent SDK route** - Opt-in, default-off claude-binary-free path: the RARV loop on `@anthropic-ai/claude-agent-sdk` and judges on the raw SDK, behind the single switch `LOKI_SDK_MODE` (`off`/`judges`/`full`). Unset is byte-identical to the claude-CLI route (v8.0.0)
 - **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint), hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only), and smart retry (stops early on permanent failures, still retries anything unrecognized) (v8.0.0)
 - **Security Hardening** - Path traversal, XSS, injection, and memory leak protections
-- **TLS/HTTPS Dashboard** - Encrypted API and dashboard connections
-- **OIDC/SSO Authentication** - Enterprise identity provider integration
-- **RBAC Roles** - Admin, operator, viewer, auditor role model
+- **Dashboard TLS** - The Control Plane has no TLS of its own; put a TLS proxy in front of it
+- **OIDC/SSO Authentication** - Not implemented (the classic server's OIDC login was removed in #677)
+- **Roles and scoped tokens** - Owner, admin, member and viewer roles with scoped API tokens on the Control Plane, off by default (`LOKI_TENANCY=1`)
 - **Prometheus Metrics** - OpenMetrics /metrics endpoint for monitoring
 - **Branch Protection** - Agent sessions auto-create feature branches with PRs
 - **Log Integrity** - SHA-256 chain-hashed audit entries, detecting corruption and truncation (not tamper-proof against a writer who can recompute the chain: `docs/AUDIT-CHAIN-THREAT-MODEL.md`) (cross-file chain verification fixed v7.7.15: new `verify_all_logs()` walks rotated daily logs in mtime order; previously verify_log_integrity false-negatived on any file beyond the first-ever)
 - **Context Window Tracking** - Real-time gauge, timeline, and per-agent breakdown of context usage
-- **Notification Triggers** - Configurable alerts for context thresholds, task failures, budget limits
+- **Notifications** - Derived from run events at `GET /v1/notifications`; the configurable triggers of the removed classic server are gone
 
 ---
 

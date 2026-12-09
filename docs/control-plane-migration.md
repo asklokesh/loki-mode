@@ -87,10 +87,10 @@ These legacy features have no Control Plane route today:
 - `POST /api/control/pause`, `/api/control/app-restart` and `/api/control/app-stop`.
 - `GET /api/audit/summary` and `GET /api/audit/verify` (the Control Plane has `GET /v1/audit` only).
 - `GET /api/cost/timeline` and `GET /api/health/processes`.
-- API key creation, rotation and revocation (`/api/keys` POST routes, `loki dashboard token`), RBAC and OIDC login. The Control Plane uses the single `LOKI_CONTROL_TOKEN`.
+- API key creation, rotation and revocation over HTTP (`/api/keys` POST routes, `loki dashboard token`) and OIDC login. The Control Plane uses `LOKI_CONTROL_TOKEN`; with `LOKI_TENANCY=1` (off by default) it also accepts scoped tokens made with `loki enterprise token create`, with the roles and scopes in [authorization.md](authorization.md). There is no key rotation.
 - The `/lab/` web app and the memory browser.
 - Classic-server options: `loki dashboard --host` (non-loopback), `--tls-cert`, `--tls-key`, `LOKI_DASHBOARD_CORS`, `LOKI_DASHBOARD_PORT`. They refuse or do nothing now.
-- `loki enterprise token` still writes `~/.loki/dashboard/tokens.json`, which only the removed classic server read. The Control Plane uses `LOKI_CONTROL_TOKEN`.
+- Without `LOKI_TENANCY=1`, `loki enterprise token` still writes `~/.loki/dashboard/tokens.json`, which only the removed classic server read. With it, `loki enterprise token` creates scoped tokens in the Control Plane store.
 - The migration routes (`/api/migration/*`): use `loki migrate status`.
 
 ## Deploy

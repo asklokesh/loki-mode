@@ -173,31 +173,7 @@ spec:
 
 ## TLS/HTTPS for Dashboard
 
-Enable encrypted dashboard connections:
-
-```bash
-# HTTPS turns on when BOTH are set. There is no LOKI_TLS_ENABLED switch.
-export LOKI_TLS_CERT=/path/to/cert.pem
-export LOKI_TLS_KEY=/path/to/key.pem
-
-loki start ./prd.md
-```
-
-Or via CLI flags:
-
-```bash
-loki dashboard start --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
-```
-
-### Self-Signed Certificate (Development)
-
-```bash
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes \
-  -subj "/CN=localhost"
-
-export LOKI_TLS_CERT=cert.pem
-export LOKI_TLS_KEY=key.pem
-```
+The Control Plane (`loki dashboard`, `loki control serve`, default port 47821) has no TLS of its own. `LOKI_TLS_CERT`, `LOKI_TLS_KEY`, `--tls-cert` and `--tls-key` belonged to the removed classic dashboard server (#677); the flags now exit with code 2 and name the replacement. To serve it over HTTPS, put a TLS proxy (nginx, Envoy, a cloud load balancer) in front of it and set `LOKI_CONTROL_TOKEN`.
 
 ### Production TLS
 
@@ -211,7 +187,7 @@ For production deployments, use certificates from a trusted CA:
 
 ### Security Checklist
 
-- Enable TLS/HTTPS for dashboard in production
+- Put a TLS proxy in front of the dashboard in production
 - Use network policies to restrict egress to AI API endpoints only
 - Block cloud metadata endpoint (169.254.169.254)
 - Run containers with read-only root filesystem
@@ -223,7 +199,7 @@ For production deployments, use certificates from a trusted CA:
 
 ### Production Deployment
 
-1. Enable TLS with valid certificates
+1. Terminate TLS with valid certificates at a proxy in front of the Control Plane
 2. Configure network policies or iptables rules
 3. Use a reverse proxy (nginx, Envoy) for additional security headers
 4. Enable audit logging to track network-related events
@@ -253,13 +229,13 @@ ls -la /path/to/cert.pem /path/to/key.pem
 # Check certificate validity
 openssl x509 -in cert.pem -text -noout
 
-# Verify dashboard is listening on HTTPS
-curl -k https://localhost:57374/health
+# Verify the proxy serves the Control Plane over HTTPS
+curl -k https://<proxy-host>/health
 ```
 
 ## See Also
 
-- [Authentication Guide](authentication.md) - OIDC/SSO setup
-- [Authorization Guide](authorization.md) - RBAC configuration
+- [Authentication Guide](authentication.md) - owner token and scoped API tokens (OIDC/SSO is not implemented)
+- [Authorization Guide](authorization.md) - roles and scopes (`LOKI_TENANCY=1`)
 - [Audit Logging](audit-logging.md) - Security event tracking
 - [Enterprise Features](../wiki/Enterprise-Features.md) - Complete enterprise guide

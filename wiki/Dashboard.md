@@ -35,7 +35,7 @@ loki dashboard start --port 8080
 loki dashboard open
 ```
 
-Default URL: `http://localhost:57374`
+Default URL: `http://localhost:47821`
 
 The Control Plane (`loki dashboard` with no flags, port 47821) also comes up with `loki start`, restarts itself after a crash, and stays down after `loki dashboard stop` until the next `loki start`. Its Settings page has Restart and Stop. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
 
@@ -132,7 +132,7 @@ The dashboard exposes a `/metrics` endpoint compatible with Prometheus, Grafana,
 
 ```bash
 # Fetch metrics
-curl http://localhost:57374/metrics
+curl http://localhost:47821/v1/metrics
 
 # Or via CLI
 loki metrics
@@ -155,8 +155,8 @@ loki dashboard start [OPTIONS]
 **Options:**
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--port` | 57374 | Server port |
-| `--host` | 127.0.0.1 | Server host |
+| `--port` | 47821 | Server port |
+| `--host` | 127.0.0.1 | A non-loopback host exits with code 2; use `LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN` with `loki control serve` |
 
 ### `loki dashboard stop`
 
@@ -197,44 +197,28 @@ loki dashboard open
 
 ### Dashboard Settings
 
-```yaml
-# .loki/config.yaml
-dashboard:
-  port: 57374
-  host: localhost
-  auto_open: false
-```
+`dashboard.port` in `.loki/config.yaml` sets `LOKI_DASHBOARD_PORT`, which the Control Plane does not use. Set its port with `--port` (default 47821).
 
 ### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_DASHBOARD_PORT` | 57374 | Dashboard port |
-| `LOKI_DASHBOARD_HOST` | 127.0.0.1 | Dashboard host |
-| `LOKI_TLS_CERT` | - | PEM certificate path (enables HTTPS) |
-| `LOKI_TLS_KEY` | - | PEM private key path (enables HTTPS) |
-| `LOKI_DASHBOARD_CORS` | localhost | Comma-separated allowed CORS origins |
+| `LOKI_CONTROL_HOST` | 127.0.0.1 | Bind address of the Control Plane (needs `LOKI_CONTROL_TOKEN` when not loopback) |
+| `LOKI_CONTROL_TOKEN` | - | Owner token; with it set every `/v1/*` request needs `Authorization: Bearer <token>` |
+
+`LOKI_TLS_CERT`, `LOKI_TLS_KEY` and `LOKI_DASHBOARD_CORS` belonged to the removed classic server and are not read. The Control Plane has no TLS of its own; put a TLS proxy in front of it.
 
 ---
 
 ## API Integration
 
-The dashboard uses the unified HTTP API at port 57374 for data:
+The dashboard reads the Control Plane's `/v1/*` API on the same port (47821 by default):
 
 ```javascript
-// Dashboard fetches from API
-const status = await fetch('http://localhost:57374/api/status').then(r => r.json());
-const logs = await fetch('http://localhost:57374/api/logs?lines=100').then(r => r.json());
+const runs = await fetch('http://localhost:47821/v1/runs').then(r => r.json());
 ```
 
-WebSocket for real-time updates:
-```javascript
-const ws = new WebSocket('ws://localhost:57374/ws');
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  updateUI(msg);
-};
-```
+Live updates come over Server-Sent Events at `GET /v1/stream`; the old WebSocket at `/ws` answers 410.
 
 ---
 
@@ -244,10 +228,10 @@ ws.onmessage = (e) => {
 
 ```bash
 # Check if port is in use
-lsof -i :57374
+lsof -i :47821
 
-# Kill existing process
-lsof -i :57374 | awk 'NR>1 {print $2}' | xargs kill
+# Stop the dashboard
+loki dashboard stop
 
 # Use different port
 loki dashboard start --port 8080
@@ -263,7 +247,7 @@ loki dashboard status
 loki dashboard start
 
 # Check status endpoint
-curl http://localhost:57374/api/status
+curl http://localhost:47821/v1/runs
 ```
 
 ### Connection Refused
@@ -284,4 +268,4 @@ loki dashboard start
 - [[API Reference]] - HTTP API documentation
 - [[CLI Reference]] - Dashboard CLI commands
 - [[Cross-Project Learning]] - Learnings system
-- [[Enterprise Features]] - TLS, OIDC, RBAC, monitoring
+- [[Enterprise Features]] - tokens, roles (`LOKI_TENANCY=1`), monitoring

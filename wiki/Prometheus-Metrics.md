@@ -13,10 +13,10 @@ Loki Mode exposes a `/metrics` endpoint on the dashboard server that returns met
 ## Endpoint
 
 ```
-GET http://localhost:57374/metrics
+GET http://localhost:47821/metrics
 ```
 
-Returns `text/plain` content in OpenMetrics format. No authentication required by default (configure reverse proxy auth for production).
+The Control Plane answers `/metrics` with its `/v1/metrics`. Returns `text/plain` content in OpenMetrics format. No authentication required when `LOKI_CONTROL_TOKEN` is unset (then it listens on 127.0.0.1 only); with it set, send the owner token (configure reverse proxy auth for production).
 
 ---
 
@@ -75,7 +75,7 @@ scrape_configs:
   - job_name: 'loki-mode'
     scrape_interval: 15s
     static_configs:
-      - targets: ['localhost:57374']
+      - targets: ['localhost:47821']
 ```
 
 ### With Authentication (via reverse proxy)
@@ -129,7 +129,7 @@ rate(loki_events_total[5m]) * 60
 ```yaml
 # datadog.yaml - OpenMetrics check
 instances:
-  - prometheus_url: http://localhost:57374/metrics
+  - prometheus_url: http://localhost:47821/metrics
     namespace: loki
     metrics:
       - loki_session_status
@@ -202,7 +202,7 @@ loki dashboard status
 
 ```bash
 # Check dashboard is running on expected port
-curl http://localhost:57374/health
+curl http://localhost:47821/health
 
 # Restart dashboard
 loki dashboard stop && loki dashboard start

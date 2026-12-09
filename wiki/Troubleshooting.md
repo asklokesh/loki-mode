@@ -152,7 +152,7 @@ export LOKI_ALLOW_HAIKU=false
 **Symptom:**
 ```bash
 loki dashboard start
-# Error: Port 57374 already in use
+# Error: Port 47821 already in use
 ```
 
 **Solutions:**
@@ -162,9 +162,9 @@ loki dashboard start
    loki dashboard start --port 8080
    ```
 
-2. **Kill existing process:**
+2. **Stop the running dashboard:**
    ```bash
-   lsof -i :57374 | awk 'NR>1 {print $2}' | xargs kill
+   loki dashboard stop
    ```
 
 ### The Dashboard (Control Plane) Is Down
@@ -218,26 +218,18 @@ loki control status
 
 **Solutions:**
 
-1. **Check if auth is enabled:**
+1. **Send the owner token:** with `LOKI_CONTROL_TOKEN` set on the Control Plane, every `/v1/*` request needs it:
    ```bash
-   loki enterprise status
+   curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://localhost:47821/v1/runs
    ```
 
-2. **Generate new token:**
-   ```bash
-   loki enterprise token generate my-token
-   ```
-
-3. **Use token correctly:**
-   ```bash
-   curl -H "Authorization: Bearer loki_xxx..." http://localhost:57374/api/status
-   ```
+2. **With `LOKI_TENANCY=1`:** a scoped token made with `loki enterprise token create` also works for the routes its scopes allow (`docs/authorization.md`). Tokens from `loki enterprise token generate` without `LOKI_TENANCY=1` authenticate nothing.
 
 ### API Connection Refused
 
 **Symptom:**
 ```
-curl: (7) Failed to connect to localhost port 57374
+curl: (7) Failed to connect to localhost port 47821
 ```
 
 **Solutions:**
@@ -375,10 +367,10 @@ loki memory clear patterns
    loki enterprise token list
    ```
 
-3. **Regenerate:**
+3. **Replace it (`LOKI_TENANCY=1`):**
    ```bash
-   loki enterprise token revoke old-token
-   loki enterprise token generate new-token
+   loki enterprise token revoke old-token --org acme
+   loki enterprise token create new-token --org acme --role viewer
    ```
 
 ### Audit Logs Missing

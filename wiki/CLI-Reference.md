@@ -1130,7 +1130,7 @@ loki projects remove my-saas-app
 
 ### `loki enterprise`
 
-Manage enterprise features: API tokens, OIDC, audit trails.
+Manage enterprise features: organisations, users and scoped API tokens (with `LOKI_TENANCY=1`), and audit trails. OIDC login is not implemented.
 
 ```bash
 loki enterprise [SUBCOMMAND]
@@ -1141,7 +1141,8 @@ loki enterprise [SUBCOMMAND]
 | Command | Description |
 |---------|-------------|
 | `status` | Show enterprise status |
-| `token generate NAME [OPTIONS]` | Create API token |
+| `token generate NAME [OPTIONS]` | Without `LOKI_TENANCY=1`: writes `~/.loki/dashboard/tokens.json`, which no server reads |
+| `org`, `user`, `member`, `token create` | With `LOKI_TENANCY=1`: organisations, users, memberships and scoped Control Plane tokens (see `docs/authentication.md`) |
 | `token list [--all]` | List tokens |
 | `token revoke {ID\|NAME}` | Revoke token |
 | `token delete {ID\|NAME}` | Delete token |
@@ -1154,11 +1155,8 @@ loki enterprise [SUBCOMMAND]
 # Check enterprise feature status
 loki enterprise status
 
-# Generate a CI/CD bot token (expires in 30 days)
-loki enterprise token generate ci-bot --scopes "read,write" --expires 30
-
-# Generate an admin token
-loki enterprise token generate admin-key --scopes "*"
+# With LOKI_TENANCY=1: a read-only service token for one organisation (expires in 30 days)
+LOKI_TENANCY=1 loki enterprise token create ci-bot --org acme --role viewer --expires 30
 
 # List all tokens
 loki enterprise token list
@@ -1607,8 +1605,8 @@ loki metrics --port 8080
 # Use with Prometheus (add to prometheus.yml)
 # - job_name: 'loki-mode'
 #   static_configs:
-#     - targets: ['localhost:57374']
-#   metrics_path: '/api/metrics'
+#     - targets: ['localhost:47821']
+#   metrics_path: '/v1/metrics'
 ```
 
 **Available Metrics:**
@@ -1977,7 +1975,7 @@ loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.
 | `LOKI_MAX_ITERATIONS` | 1000 | Max loop iterations before exit |
 | `LOKI_PROVIDER` | claude | AI provider (claude/opencode) |
 | `LOKI_DASHBOARD` | true | Enable web dashboard |
-| `LOKI_DASHBOARD_PORT` | 57374 | Dashboard port |
+| `LOKI_DASHBOARD_PORT` | 57374 | Port of the removed classic server; the Control Plane uses `--port` (default 47821) |
 | `LOKI_BUDGET_LIMIT` | (none) | Cost budget limit in USD |
 | `LOKI_GITHUB_IMPORT` | false | Import GitHub issues on start |
 | `LOKI_GITHUB_SYNC` | false | Sync status back to issues |

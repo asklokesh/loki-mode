@@ -73,7 +73,8 @@ dashboard:
   # Enable web dashboard
   enabled: true
 
-  # Dashboard server port
+  # Sets LOKI_DASHBOARD_PORT, the port of the removed classic server; the Control
+  # Plane does not use it (its port is --port, default 47821)
   port: 57374
 
 #-------------------------------------------------------------------------------
@@ -443,10 +444,10 @@ loki start ./prd.md
 For production deployments, restrict CORS origins:
 
 ```bash
-export LOKI_DASHBOARD_CORS="https://dashboard.example.com,http://localhost:57374"
+# LOKI_DASHBOARD_CORS is no longer read
 ```
 
-When not set, defaults to `http://localhost:57374,http://127.0.0.1:57374` (localhost-only). See [[Security]] for details.
+`LOKI_DASHBOARD_CORS` belonged to the removed classic server (#677). The Control Plane sets no CORS headers and listens on 127.0.0.1 unless `LOKI_CONTROL_HOST` and `LOKI_CONTROL_TOKEN` are set. See [[Security]] for details.
 
 ### Symlink Protection
 

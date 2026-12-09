@@ -168,7 +168,7 @@ core:
 
 dashboard:
   enabled: true
-  port: 57374
+  port: 57374   # LOKI_DASHBOARD_PORT; the Control Plane ignores it and uses 47821
 
 notifications:
   enabled: true
