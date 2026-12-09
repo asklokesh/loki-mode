@@ -5,8 +5,12 @@
 // and a stub spawn; one leg runs the real bin/loki dry run in a temp repository (no model call). Nothing is bound and no run is started.
 // Usage: bun control-contract.ts <repo root> <temp dir>
 //
-// Planted defects (run 2026-12-09 on rel-hub2, each applied to one file and restored with git checkout; the legs that went red are listed in the
-// report of the commit that added this file).
+// Planted defects (run 2026-12-09 on rel-hub2 after commit 8a9a5ba75, in three batches through control-ui.sh, each restored afterwards; the
+// contract legs that went red, and no others): routes/contract.ts start drops the options from the /v1/start body: L1. A failed dry run answers
+// 500: L4. commands/start.ts accepts --json without --dry-run: D1. bin/loki ignores LOKI_CONTRACT_PREVIEW: B1. The expiry check is skipped: L3.
+// Any option key is accepted: L6. A refused start leaves the preview "starting": L9. dry_run_contract.ts drops the issue's acceptance list: D2.
+// The preview owner is always "owner": L5. The acceptance-edit refusal is removed: L7. The re-plan at start is skipped: L8. The already-started
+// short-circuit is removed: L2.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
