@@ -119,16 +119,51 @@ function a2Resolver(): ((dir: string, commit: string) => string | null) | null {
   return null;
 }
 
-/** The Change a deploy of `commit` belongs to: LOKI_CHANGE_ID when it is set and passes the change id format (an explicit override); else lane
- *  A2's resolver, the change_id of the newest run whose receipt sealed the commit. null with the reason when neither names it. */
-export function changeIdForDeploy(repoDir: string, commit: string, env: NodeJS.ProcessEnv = process.env): { id: string | null; why: string } {
+/** A run in .loki/runs whose receipt.json names `commit` as its head: its id, the change_id its run.started recorded, the receipt path and digest. */
+export interface SealingRun { runId: string; changeId: string | null; receiptPath: string; receiptSha256: string | null }
+/** The runs whose receipt sealed `commit`, newest first (at most the newest 500 run directories; a linked directory is skipped, as A2's resolver does). */
+export function runsThatSealed(repoDir: string, commit: string): SealingRun[] {
+  const root = join(repoDir, ".loki", "runs");
+  let ids: string[] = [];
+  try { ids = readdirSync(root).sort().reverse().slice(0, 500); } catch { return []; }
+  const out: SealingRun[] = [];
+  for (const id of ids) {
+    try { if (lstatSync(join(root, id)).isSymbolicLink()) continue; } catch { continue; }
+    let rc: Obj;
+    try { const p = join(root, id, "receipt.json"); if (statSync(p).size > 2_000_000) continue; rc = JSON.parse(readFileSync(p, "utf8")) as Obj; } catch { continue; }
+    if (rc.head_sha !== commit) continue;
+    let changeId: string | null = null;
+    try {
+      for (const line of readFileSync(join(root, id, "events.jsonl"), "utf8").split("\n")) {
+        if (!line.includes("run.started")) continue;
+        const e = JSON.parse(line) as { type?: string; data?: Obj };
+        if (e.type === "run.started") { const c = str(e.data?.change_id); changeId = c && CHANGE_ID_RE.test(c) ? c : null; break; }
+      }
+    } catch { /* no change id */ }
+    out.push({ runId: id, changeId, receiptPath: join(root, id, "receipt.json"), receiptSha256: str(rc.receipt_sha256) });
+  }
+  return out;
+}
+
+/** The Change a deploy of `commit` belongs to, and the run that binds it (M3). LOKI_CHANGE_ID is honoured only when it is a valid change id AND a run
+ *  of that Change sealed this commit; otherwise it is ignored with the reason and the normal rule applies: lane A2's resolver (the newest run whose
+ *  receipt sealed the commit) names the Change and that run binds it. Not linked, with the reason, when no run sealed the commit. */
+export async function linkDeploy(repoDir: string, commit: string, env: NodeJS.ProcessEnv = process.env): Promise<{ changeId: string; run: SealingRun; note: string } | { why: string }> {
+  const sealing = runsThatSealed(repoDir, commit);
+  let note = "";
   const set = env.LOKI_CHANGE_ID?.trim();
-  if (set && CHANGE_ID_RE.test(set)) return { id: set, why: "" };
-  const bad = set ? "LOKI_CHANGE_ID is not a change id (1 to 128 of A-Z a-z 0-9 . _ : -), so it was ignored; " : "";
+  if (set) {
+    const hit = CHANGE_ID_RE.test(set) ? sealing.find((r) => r.changeId === set) : undefined;
+    if (hit) return { changeId: set, run: hit, note };
+    note = CHANGE_ID_RE.test(set) ? `LOKI_CHANGE_ID=${set} was ignored: no run of that Change sealed commit ${commit.slice(0, 12)}; ` : "LOKI_CHANGE_ID is not a change id (1 to 128 of A-Z a-z 0-9 . _ : -), so it was ignored; ";
+  }
   const r = a2Resolver();
-  if (!r) return { id: null, why: `${bad}this install's policy engine has no runChangeIdForCommit` };
-  try { const c = r(repoDir, commit); if (c && CHANGE_ID_RE.test(c)) return { id: c, why: "" }; } catch { /* reported below */ }
-  return { id: null, why: `${bad}no Loki run receipt in .loki/runs sealed commit ${commit.slice(0, 12)} (a deploy of something Loki did not build)` };
+  if (!r) return { why: `${note}this install's policy engine has no runChangeIdForCommit` };
+  let cid: string | null = null;
+  try { cid = r(repoDir, commit); } catch { cid = null; }
+  const run = cid ? sealing.find((x) => x.changeId === cid) : undefined;
+  if (!cid || !run) return { why: `${note}no Loki run receipt in .loki/runs sealed commit ${commit.slice(0, 12)} (a deploy of something Loki did not build)` };
+  return { changeId: cid, run, note };
 }
 
 /** Append one envelope to the delivery stream under an exclusive-create lock (5 s wait, a lock older than 30 s is taken over). Throws on failure. */
@@ -175,7 +210,7 @@ export function readStream(repoDir: string): Obj[] {
 
 /** `loki deploy --execute` calls this (through `loki internal delivery-record <record>`) after it wrote its signed record. Writes one
  *  deploy.recorded event for the deploy's Change, or nothing. Never throws; the return is for tests (the shell ignores it). */
-export function recordPerformedDeploy(repoDir: string, recordPath: string, env: NodeJS.ProcessEnv = process.env): "recorded" | "off" | "skipped" {
+export async function recordPerformedDeploy(repoDir: string, recordPath: string, env: NodeJS.ProcessEnv = process.env): Promise<"recorded" | "off" | "skipped"> {
   try {
     const { settings, problem } = loadDeliverySettings(env);
     if (problem) { say(`loki deploy: delivery settings ignored: ${problem}`); return "off"; }
@@ -186,12 +221,15 @@ export function recordPerformedDeploy(repoDir: string, recordPath: string, env: 
     if (rec.schema !== "loki.deploy/1") { say(`loki deploy: the deploy is not on its Change: ${recordPath} is not a loki.deploy/1 record`); return "skipped"; }
     const commit = str(rec.head_sha) ?? "";
     if (!SHA_RE.test(commit)) { say("loki deploy: the deploy is not on its Change: the record names no commit"); return "skipped"; }
-    const { id: changeId, why } = changeIdForDeploy(repoDir, commit, env);
-    if (!changeId) { say(`loki deploy: the deploy is not linked to a Change: ${why}; nothing was recorded for a Change (the deploy record is in .loki/deploys)`); return "skipped"; }
+    const link = await linkDeploy(repoDir, commit, env);
+    if ("why" in link) { say(`loki deploy: the deploy is not linked to a Change: ${link.why}; nothing was recorded for a Change (the deploy record is in .loki/deploys)`); return "skipped"; }
+    if (link.note) say(`loki deploy: ${link.note.replace(/; $/, "")}`);
+    const changeId = link.changeId;
     const decision = deployDecision(repoDir, commit);
     const url = str(rec.deployed_url);
     const data: Obj = {
       change_id: changeId, environment: environmentOfRecord(rec), status: statusOfRecord(rec), commit, source: PERFORMED_SOURCE,
+      run_id: link.run.runId, receipt_sha256: link.run.receiptSha256,
       started_at: str(rec.started_at), finished_at: str(rec.finished_at), health: str(rec.health_status),
       record_sha256: createHash("sha256").update(raw).digest("hex"), record_kid: str((rec.signature as Obj | undefined)?.kid),
       decision_id: decision && decision.decision === "allow" ? str(decision.id) : null,

@@ -44,7 +44,7 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, keys: KeyResolver = receiptKeys()): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys()): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
@@ -53,7 +53,7 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
     const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
     // C2: a signed performed deploy, with a signed finished_at no later than its arrival plus FUTURE_SKEW_MS (M2: an unsigned time never orders it)
-    const delivered = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE && signedTimeOk(data, e.receivedAt) && signatureHolds(data, keys);
+    const delivered = stream && e.type === "deploy.recorded" && data.source === PERFORMED_SOURCE && signedTimeOk(data, e.receivedAt) && signatureHolds(data, keys) && bound(e, data, changeId);
     const source = str(data.source) ?? (stream ? "change_stream" : "run_log");
     out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || delivered });
   }
@@ -155,7 +155,29 @@ export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId}))`;
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
-  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals)).filter((f) => f.change_id === changeId);
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs)).filter((f) => f.change_id === changeId);
+}
+
+/** M3: a stream deploy counts on a Change only through the run that sealed its commit. The runs projection holds no head sha, so the server cannot
+ *  compare the commit itself; the signed event names the sealing run (run_id) and that run's receipt digest (receipt_sha256), and it binds when the
+ *  run is in the same source, belongs to the Change the event names, is attested and untampered, and its receipt.sealed inside the end-sealed
+ *  prefix carries that digest. The commit is bound to that receipt by the writer, which checked receipt.head_sha against it (and the receipt
+ *  signature, delivery.ts). Cost: one lookup of the named runs and their seal lines, bounded by the number of stream deploy events. */
+function sealingRunBinds(db: Db, evs: EvRow[]): (e: EvRow, d: Obj, changeId: string) => boolean {
+  const named = evs.filter((e) => e.type === "deploy.recorded" && e.runId.startsWith(CHANGE_STREAM_PREFIX)).map((e) => ({ s: e.sourceId, r: str(objOf(e.data).run_id) }))
+    .filter((x): x is { s: string; r: string } => x.r !== null);
+  if (named.length === 0) return () => false;
+  const pairs = sql.join([...new Map(named.map((x) => [key(x.s, x.r), x])).values()].map((x) => sql`(${x.s}, ${x.r})`), sql`, `);
+  const rows = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in (values ${pairs})`).all().map((r) => [key(r.sourceId, r.runId), r]));
+  const sealEvs = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in (values ${pairs})`)).all();
+  const cuts = endSeals(sealEvs);
+  return (e, d, changeId) => {
+    const rid = str(d.run_id), digest = str(d.receipt_sha256);
+    if (!rid || !digest) return false;
+    const k = key(e.sourceId, rid), run = rows.get(k), cut = cuts.get(k);
+    if (!run || run.changeId !== changeId || run.attested !== 1 || run.tampered === 1 || cut === undefined) return false;
+    return sealEvs.some((x) => x.type === "receipt.sealed" && x.sourceId === e.sourceId && x.runId === rid && x.seq <= cut && objOf(x.data).receipt_sha256 === digest);
+  };
 }
 
 /** Re-folds one Change (deletes its row when nothing belongs to it). Callers run it inside the transaction that wrote the runs rows. */

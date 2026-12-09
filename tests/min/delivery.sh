@@ -18,6 +18,7 @@
 #       run URL is dropped and a non-numeric run id is ignored.
 #   D8. no policy file and no LOKI_CHANGE_ID: a commit a sealed run produced is on that run's Change; a malformed override is not used.
 #   D9. a commit no run produced is not linked: no event, one stderr line naming why, the deploy unchanged.
+#   D10. LOKI_CHANGE_ID is honoured only when a run of that Change sealed the commit; otherwise ignored with one line and the receipt rule applies.
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
 # Planted defects (each reverted; each turned the named legs red; rerun on the final HEAD):
 #   Q1 delivery.ts statusOfRecord: always "succeeded": the D3 failed, rolled back and health legs.
@@ -30,6 +31,7 @@
 #   Q17 delivery.ts changeIdForDeploy: skip the receipt resolver: the D8 legs. Q18 delivery.ts changeIdForDeploy: when no receipt names the
 #   commit, fall back to the change on the deploy's policy decision (the pre-(a) rule): the D9 leg.
 #   Q23 delivery.ts recordPerformedDeploy: sign an event with no finished_at: the D2 no-finished_at leg.
+#   Q25 delivery.ts linkDeploy: honour any well-formed LOKI_CHANGE_ID: the D10 legs.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -87,12 +89,33 @@ mkrepo() {
     mkdir -p "$r/.loki/proofs/run-1"; printf '{"run_id":"run-1","verification":{"hash":"%s"}}\n' "$(printf '%064d' 7)" > "$r/.loki/proofs/run-1/proof.json"
     printf '%s' "$r"
 }
-# sealrun <repo> <change_id>: a run whose receipt sealed HEAD, as runChangeIdForCommit reads it (receipt.json head_sha, run.started change_id)
-sealrun() {
-    local d="$1/.loki/runs/e10-20261209T090000Z-$2"; mkdir -p "$d"
-    printf '{"head_sha":"%s"}\n' "$(git -C "$1" rev-parse HEAD)" > "$d/receipt.json"
-    printf '{"v":1,"seq":0,"ts":"2026-12-09T09:00:00Z","run":"e10-20261209T090000Z-%s","type":"run.started","stage":null,"data":{"change_id":"%s"}}\n' "$2" "$2" > "$d/events.jsonl"
-}
+# sealrun <repo> <change_id> [ok|hand|badsig]: a Loki run whose receipt sealed HEAD. ok: a receipt `loki verify` reads VERIFIED (signed with this
+# HOME's receipt key) and a log the Control Plane attests (receipt.sealed, run.completed, a signed log.sealed). hand: a hand-written {"head_sha"}.
+# badsig: the ok receipt with its attestation signature changed.
+cat > "$T/seal.ts" <<'TS'
+import { createHash, sign } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [ROOT, runsDir, runId, changeId, head, mode] = process.argv.slice(2) as string[];
+const { signReceipt, loadSigningKey } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+const d = join(runsDir, runId); mkdirSync(d, { recursive: true });
+if (mode === "hand") { writeFileSync(join(d, "receipt.json"), JSON.stringify({ head_sha: head })); writeFileSync(join(d, "events.jsonl"), JSON.stringify({ v: 1, seq: 0, ts: "2026-12-09T09:00:00.000Z", run: runId, type: "run.started", stage: null, data: { change_id: changeId } }) + "\n"); process.exit(0); }
+const lines: string[] = [];
+const add = (type: string, stage: string | null, data: object) => lines.push(JSON.stringify({ v: 1, seq: lines.length, ts: `2026-12-09T09:00:0${lines.length}.000Z`, run: runId, type, stage, data }));
+add("run.started", null, { task_source: "text", provider: "claude", model: "sonnet", change_id: changeId });
+const r: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: runId, head_sha: head, verdict: "VERIFIED", events_sha256: createHash("sha256").update(lines.join("\n") + "\n").digest("hex"), time: { stages: {} } };
+r.receipt_sha256 = computeReceiptHash(r);
+const s = signReceipt(runId, r.receipt_sha256 as string);
+r.verification = { jwt: mode === "badsig" ? s.jwt!.slice(0, -6) + "AAAAAA" : s.jwt, kid: s.kid };
+add("receipt.sealed", "seal", { verdict: "VERIFIED", signed: true, kid: s.kid, receipt_sha256: r.receipt_sha256, path: `.loki/runs/${runId}/receipt.json` });
+add("run.completed", null, { verdict: "VERIFIED", not_proven: [], wall_s: 3 });
+const sha = createHash("sha256").update(lines.join("\n") + "\n").digest("hex");
+add("log.sealed", null, { tampered: false, kid: s.kid, events_sha256: sha, sig: sign(null, Buffer.from(`${sha}:false`), loadSigningKey(false)!).toString("base64url") });
+writeFileSync(join(d, "events.jsonl"), lines.join("\n") + "\n");
+writeFileSync(join(d, "receipt.json"), JSON.stringify(r, null, 2));
+TS
+sealrun() { bun "$T/seal.ts" "$ROOT" "$1/.loki/runs" "e10-20261209T090000Z-$2" "$2" "$(git -C "$1" rev-parse HEAD)" "${3:-ok}" >/dev/null 2>&1 || bad "sealrun $2 failed"; }
 # run <fns> <repo> [env...]: _deploy_try_execute after a stubbed gate, called plainly under set -euo pipefail as cmd_deploy calls it; OUT, ERR, RC
 run() {
     local fns="$1" repo="$2"; shift 2
@@ -133,7 +156,7 @@ grep -q 'sign-deploy' "$C2_ENTRY_LOG" && ! grep -q 'internal delivery' "$C2_ENTR
 
 # ---- D2. record_deploys: a signed performed deploy on its Change ----
 printf '{"record_deploys": true}\n' > "$HOME/.loki/delivery.json"
-R="$(mkrepo d2)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d2; d2_out="$(mask "$OUT")"; d2_rc=$RC
+R="$(mkrepo d2)"; sealrun "$R" chg-d2; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d2; d2_out="$(mask "$OUT")"; d2_rc=$RC
 R0="$(mkrepo d2base)"; run "$T/old.sh" "$R0"; [ "$d2_out" = "$(mask "$OUT")" ] && [ "$d2_rc" = "$RC" ] && ok "D2 recording on: deploy stdout and exit code are as at $BASE" || bad "D2 stdout or rc changed ($d2_rc vs $RC)"
 S="$(stream "$R")"
 [ "$(wc -l <<< "$S" | tr -d ' ')" = 1 ] && [ "$(jf type <<< "$S")" = deploy.recorded ] && ok "D2 one deploy.recorded line appended to .loki/delivery/events.jsonl" || bad "D2 stream: $S"
@@ -165,30 +188,35 @@ printf '{"v":1,"seq":0,"ts":"2026-12-09T10:00:00Z","run":"change-policy","type":
 run "$T/new.sh" "$R"
 [ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$RC" = 0 ] && [ "$(grep -c 'not linked to a Change: no Loki run receipt' <<< "$ERR")" = 1 ] && ok "D9 a commit no run sealed is not linked: no event, one stderr line naming why, exit 0" || bad "D9 unlinked: rc $RC err $ERR"
 # an unsigned record (the signing key is gone) gives an unsigned event
-R="$(mkrepo d2u)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d2u LOKI_RECEIPT_SIGNING_KEY="not a key"; S="$(stream "$R")"
+R="$(mkrepo d2u)"; sealrun "$R" chg-d2u; run "$T/new.sh" "$R" LOKI_RECEIPT_SIGNING_KEY="not a key"; S="$(stream "$R")"
 [ "$(jf data.signature <<< "$S")" = "<absent>" ] && [ "$(jf data.change_id <<< "$S")" = chg-d2u ] && ok "D2 an unsigned deploy record gives an unsigned event (listed, never counted)" || bad "D2 unsigned record: $S"
 # a record with no signature while this machine has a key: the event is not signed either
 R="$(mkrepo d2h)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/deploys"
 printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":"unchecked","rollback_attempted":false}\n' "$H" > "$R/.loki/deploys/hand.json"
-(cd "$R" && LOKI_CHANGE_ID=chg-d2h bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/hand.json" >/dev/null 2>&1); S="$(stream "$R")"
+sealrun "$R" chg-d2h; (cd "$R" && bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/hand.json" >/dev/null 2>&1); S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")|$(jf data.signature <<< "$S")" = "chg-d2h|<absent>" ] && ok "D2 an unsigned deploy record is not signed into an event even though this machine holds the key" || bad "D2 hand record: $S"
 # a signed record with no finished_at: the event is written unsigned with one line (the Control Plane never orders by an unsigned time)
 R="$(mkrepo d2t)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/deploys"
 printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":"unchecked","rollback_attempted":false}\n' "$H" > "$R/.loki/deploys/nt.json"
 (cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify --sign-deploy "$R/.loki/deploys/nt.json" >/dev/null 2>&1)
-e="$(cd "$R" && LOKI_CHANGE_ID=chg-d2t bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/nt.json" 2>&1 >/dev/null)"; S="$(stream "$R")"
+sealrun "$R" chg-d2t; e="$(cd "$R" && bun "$LOKI_TS_ENTRY" internal delivery-record "$R/.loki/deploys/nt.json" 2>&1 >/dev/null)"; S="$(stream "$R")"
 grep -q '"signature"' "$R/.loki/deploys/nt.json" && [ "$(jf data.signature <<< "$S")" = "<absent>" ] && [ "$(grep -c 'no finished_at' <<< "$e")" = 1 ] && ok "D2 a signed deploy record with no finished_at gives an unsigned event and one line" || bad "D2 no finished_at: $e $S"
 # the Control Plane counts the real writer's event
 cat > "$T/cp.ts" <<'TS'
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-const [ROOT, DB, SHIPREPO, ...files] = process.argv.slice(2);
+const [ROOT, DB, SHIPREPO, NORUNS, ...files] = process.argv.slice(2);
 const { createApp } = await import(join(ROOT!, "packages/control-plane/src/server/app.ts"));
 const { backfill } = await import(join(ROOT!, "packages/control-plane/src/shipper/backfill.ts"));
 const cp = createApp({ dbPath: DB });
 const out: unknown[] = [];
 // the shipper path: a repo with a delivery stream and no .loki/runs ships the stream through backfill
-const b = await backfill({ repoDir: SHIPREPO!, env: { LOKI_CONTROL_URL: "http://cp.invalid" }, attempts: 1, fetchImpl: ((u: string, init: RequestInit) => cp.app.request(new URL(u).pathname, init)) as unknown as typeof fetch });
+const fetchImpl = ((u: string, init: RequestInit) => cp.app.request(new URL(u).pathname, init)) as unknown as typeof fetch;
+const env = { LOKI_CONTROL_URL: "http://cp.invalid", HOME: process.env.HOME };
+const b0 = await backfill({ repoDir: NORUNS!, env, attempts: 1, fetchImpl });
+const nr = await (await cp.app.request("/v1/changes/chg-norun")).json() as any;
+out.push(["no-runs", b0.runs, nr.status, nr.deploys?.at(-1)?.counted]);
+const b = await backfill({ repoDir: SHIPREPO!, env, attempts: 1, fetchImpl });
 const shipped = await (await cp.app.request("/v1/changes/chg-d2")).json() as any;
 out.push(["shipped", b.runs, b.failed.length, shipped.status, shipped.deploys?.at(-1)?.counted]);
 for (const f of files) {
@@ -200,26 +228,32 @@ for (const f of files) {
 cp.close();
 console.log(JSON.stringify(out));
 TS
-[ ! -e "$T/repo-d2/.loki/runs" ] && ok "D2 the deployed repo has no .loki/runs (the gate reads .loki/proofs), so shipping must not need one" || bad "D2 fixture has .loki/runs"
-cpres="$(cd "$T" && LOKI_CONTROL_ALLOW_TEMP_SOURCES=1 bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2u/.loki/delivery/events.jsonl" 2>/dev/null)"
-[ "$cpres" = '[["shipped",1,0,"deployed",true],[200,"deployed",false,false,"performed:loki",1],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 the shipper's backfill carries the stream to the Control Plane, which counts the signed event (deployed); the same event posted again from another source is listed uncounted; the unsigned one is uncounted" || bad "D2 control plane: $cpres"
+NR="$T/repo-norun"; mkdir -p "$NR/.loki/delivery"; sed 's/"change_id":"chg-d2"/"change_id":"chg-norun"/' "$T/repo-d2/.loki/delivery/events.jsonl" > "$NR/.loki/delivery/events.jsonl"
+cpres="$(cd "$T" && LOKI_CONTROL_ALLOW_TEMP_SOURCES=1 bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2" "$NR" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2u/.loki/delivery/events.jsonl" 2>/dev/null)"
+[ "$cpres" = '[["no-runs",1,"recorded",false],["shipped",2,0,"deployed",true],[200,"deployed",false,false,"performed:loki",1],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 backfill ships a stream from a repo with no .loki/runs (listed, nothing to bind it); it ships the sealing run and the stream, and the Control Plane counts the signed deploy (deployed); the same event posted again is uncounted; the unsigned one is uncounted" || bad "D2 control plane: $cpres"
+
+# D10 (M3a): LOKI_CHANGE_ID names a Change only when a run of that Change sealed the deployed commit
+R="$(mkrepo d10)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=victim
+[ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$(grep -c 'LOKI_CHANGE_ID=victim was ignored' <<< "$ERR")" = 1 ] && [ "$RC" = 0 ] && ok "D10 LOKI_CHANGE_ID=victim on a commit no run sealed: nothing recorded, one line says the override was ignored and why" || bad "D10 victim: rc $RC err $ERR stream $(stream "$R")"
+R="$(mkrepo d10b)"; sealrun "$R" chg-real10; run "$T/new.sh" "$R" LOKI_CHANGE_ID=victim; S="$(stream "$R")"
+[ "$(jf data.change_id <<< "$S")" = chg-real10 ] && [ "$(jf data.run_id <<< "$S")" = e10-20261209T090000Z-chg-real10 ] && [ -n "$(jf data.receipt_sha256 <<< "$S" | tr -d '<>nul')" ] && ok "D10 LOKI_CHANGE_ID=victim on a commit chg-real10's run sealed: recorded on chg-real10 with that run's id and receipt digest" || bad "D10 override on a sealed commit: $(jf data <<< "$S")"
 
 # ---- D3. failed and rolled back ----
-R="$(mkrepo d3f)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d3f STUB_RC=3; S="$(stream "$R")"
+R="$(mkrepo d3f)"; sealrun "$R" chg-d3f; run "$T/new.sh" "$R" STUB_RC=3; S="$(stream "$R")"
 [ "$RC" = 3 ] && [ "$(jf data.status <<< "$S")" = failed ] && ok "D3 a deploy that exited 3 exits 3 and is recorded failed" || bad "D3 failed: rc $RC status $(jf data.status <<< "$S")"
-R="$(mkrepo d3r)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d3r H_URL="$CLOSED" H_RB=true "${HE[@]}"; S="$(stream "$R")"
+R="$(mkrepo d3r)"; sealrun "$R" chg-d3r; run "$T/new.sh" "$R" H_URL="$CLOSED" H_RB=true "${HE[@]}"; S="$(stream "$R")"
 [ "$RC" = 5 ] && [ "$(jf data.status <<< "$S")|$(jf data.rollback <<< "$S")|$(jf data.health <<< "$S")" = 'rolled_back|{"exit":0,"post_health":"FAILED_HEALTH"}|FAILED_HEALTH' ] \
     && ok "D3 a failed health check with an auto rollback exits 5 as before and is recorded rolled_back with the rollback facts" || bad "D3 rollback: rc $RC $(jf data <<< "$S")"
-R="$(mkrepo d3h)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d3h H_URL="$CLOSED" "${HE[@]}"; S="$(stream "$R")"
+R="$(mkrepo d3h)"; sealrun "$R" chg-d3h; run "$T/new.sh" "$R" H_URL="$CLOSED" "${HE[@]}"; S="$(stream "$R")"
 [ "$RC" = 4 ] && [ "$(jf data.status <<< "$S")" = failed ] && ok "D3 a deploy that exited 0 but failed its health check (exit 4) is recorded failed, never succeeded" || bad "D3 health: rc $RC $(jf data.status <<< "$S")"
 
 # ---- D4. a write failure or a stuck writer never changes the deploy ----
 R="$(mkrepo d4)"; mkdir -p "$R/.loki"; printf 'not a dir' > "$R/.loki/delivery"
-run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d4 STUB_RC=3; d4="$(mask "$OUT")|$RC"; d4err="$ERR"
+sealrun "$R" chg-d4; run "$T/new.sh" "$R" STUB_RC=3; d4="$(mask "$OUT")|$RC"; d4err="$ERR"
 R0="$(mkrepo d4base)"; run "$T/old.sh" "$R0" STUB_RC=3
 [ "$d4" = "$(mask "$OUT")|$RC" ] && [ "$(grep -c 'not on its Change' <<< "$d4err")" = 1 ] && ok "D4 the stream cannot be written: stdout and exit 3 unchanged, one stderr line" || bad "D4 write failure: $d4 vs $(mask "$OUT")|$RC; err $d4err"
 R="$(mkrepo d4l)"; mkdir -p "$R/.loki/delivery"; : > "$R/.loki/delivery/events.jsonl.lock"
-t0=$(date +%s); run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d4l LOKI_DELIVERY_RECORD_TICKS=5; t1=$(date +%s)
+sealrun "$R" chg-d4l; t0=$(date +%s); run "$T/new.sh" "$R" LOKI_DELIVERY_RECORD_TICKS=5; t1=$(date +%s)
 [ "$RC" = 0 ] && [ "$(grep -c 'took too long' <<< "$ERR")" = 1 ] && ! grep -q 'locked by another writer' <<< "$ERR" && [ $((t1 - t0)) -lt 10 ] && [ ! -s "$R/.loki/delivery/events.jsonl" ] && ok "D4 a stuck writer is stopped at the bound: exit 0, one stderr line, $((t1 - t0)) s" || bad "D4 stuck: rc $RC $((t1 - t0)) s err $ERR"
 
 # ---- D5. the pipeline watch (observed) ----

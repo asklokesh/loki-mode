@@ -320,7 +320,7 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   order by merged_at again (a scan of changes): C26 C28 query plan. Q19 delivery.ts signatureHolds: accept any encoding of the signature bytes,
 //   and changes.ts dedupe on the signature string: C30. Q20 changes.ts: order a stream deploy by started_at, then the envelope ts, when it has no
 //   finished_at, and count it: C31. Q21 changes.ts laterDeploy: break a finish-time tie by arrival order: C31. Q22 changes.ts signedTimeOk: no
-//   future bound: C31.
+//   future bound: C31. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -329,7 +329,18 @@ const signed = (d: Record<string, unknown>, key = KEY) => {
   const kid = createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${createPublicKey(key).export({ format: "jwk" }).x}"}`).digest("base64url");
   return { ...d, signature: { alg: "EdDSA", kid, sig: sign(null, Buffer.from(canonicalJson(d)), key).toString("base64url") } };
 };
-const dep = (cid: string, status: string, extra: Record<string, unknown> = {}) => ({ change_id: cid, environment: "production", status, commit: "a".repeat(40), source: "performed:loki", record_sha256: "b".repeat(64), decision_id: null, finished_at: "2026-11-26T07:00:00Z", ...extra });
+// M3: a stream deploy binds to the run that sealed its commit (run_id and that run's receipt digest); each Change below gets one sealed run first
+const SEALED = new Map<string, { run_id: string; receipt_sha256: string }>();
+let sealN = 0;
+const sealFor = async (cid: string, src = "cg-src") => {
+  const n = sealN++, r = new Run(`e10-20261126T09${String(n).padStart(4, "0")}Z-dlv${n}`, 26).started({ origin_repo: "acme/dep", change_id: cid }).seal("VERIFIED");
+  eq((await ingest(cp.app, r.id, r.evs, src)).status, 200, `seal ${cid}`);
+  const b = { run_id: r.id, receipt_sha256: createHash("sha256").update(r.id).digest("hex") };
+  if (src === "cg-src") SEALED.set(cid, b);
+  return b;
+};
+for (const cid of ["dlv-ok", "dlv-other", "dlv-edit", "dlv-obs", "dlv-obs2", "dlv-fail", "dlv-rb", "dlv-rp", "dlv-enc", "dlv-nt", "dlv-tie1", "dlv-tie2"]) await sealFor(cid);
+const dep = (cid: string, status: string, extra: Record<string, unknown> = {}) => ({ change_id: cid, environment: "production", status, commit: "a".repeat(40), source: "performed:loki", record_sha256: "b".repeat(64), decision_id: null, finished_at: "2026-11-26T07:00:00Z", ...SEALED.get(cid), ...extra });
 let dseq = 0;
 const dstream = async (data: Record<string, unknown>, src = "cg-src") => { const r = await ingest(cp.app, "change-delivery", [{ v: 1, seq: dseq++, ts: `2026-11-26T10:00:${String(dseq).padStart(2, "0")}.000Z`, run: "change-delivery", type: "deploy.recorded", stage: null, data }], src); eq(r.status, 200, `ingest ${JSON.stringify(data).slice(0, 60)}`); };
 const detail = async (id: string) => (await getJ(cp.app, `/v1/changes/${id}`)).body;
@@ -344,7 +355,7 @@ await leg("C22 a deploy signed by another key, or edited after signing, is liste
   await dstream(forged);
   for (const id of ["dlv-other", "dlv-edit"]) {
     const d = await detail(id), f = d.deploys.at(-1);
-    eq([d.status, d.deploy, f.counted, f.signed, d.unsigned_deploy_count], ["recorded", null, false, false, 1], id);
+    eq([d.status, d.deploy, f.counted, f.signed, d.unsigned_deploy_count], ["completed", null, false, false, 1], id);
   }
 });
 await leg("C23 an observed pipeline deploy is listed as observed and never counted, even with a valid signature", async () => {
@@ -352,7 +363,7 @@ await leg("C23 an observed pipeline deploy is listed as observed and never count
   await dstream(signed({ ...dep("dlv-obs2", "succeeded"), source: "observed:github_actions" }));
   for (const id of ["dlv-obs", "dlv-obs2"]) {
     const d = await detail(id), f = d.deploys.at(-1);
-    eq([d.status, f.counted, f.signed, f.source, d.unsigned_deploy_count], ["recorded", false, false, "observed:github_actions", 1], id);
+    eq([d.status, f.counted, f.signed, f.source, d.unsigned_deploy_count], ["completed", false, false, "observed:github_actions", 1], id);
   }
 });
 await leg("C24 a failed performed deploy is recorded failed: status deploy_failed", async () => {
@@ -395,6 +406,23 @@ await leg("C31 time: a signed deploy with no finished_at or one in the future is
     for (const st of order) await dstream(signed(dep(id, st, { finished_at: "2026-11-26T06:00:00Z" })));
     eq((await detail(id)).status, "deploy_failed", `${id}: a failure and a success at one finish time`);
   }
+});
+await leg("C32 a signed deploy counts only through its sealing run: another Change's run, a wrong receipt digest, another source, an unsealed run or no run_id is listed, not counted", async () => {
+  const mine = await sealFor("dlv-bind"), theirs = await sealFor("dlv-victim"), elsewhere = await sealFor("dlv-bind", "other-src");
+  const open = new Run("e10-20261126T095999Z-dlvopen", 26).started({ origin_repo: "acme/dep", change_id: "dlv-bind" });
+  eq((await ingest(cp.app, open.id, open.evs)).status, 200, "unsealed run");
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ["another Change's run", { ...theirs }], ["a wrong digest", { ...mine, receipt_sha256: "f".repeat(64) }], ["a run of another source", { ...elsewhere }],
+    ["an unsealed run", { run_id: open.id, receipt_sha256: mine.receipt_sha256 }], ["no run_id", { run_id: undefined, receipt_sha256: undefined }],
+  ];
+  for (const [i, [, b]] of cases.entries()) await dstream(signed(JSON.parse(JSON.stringify(dep("dlv-bind", "succeeded", { ...b, n: i })))));
+  let d = await detail("dlv-bind");
+  eq([d.deploy, d.deploys.map((f: any) => f.counted)], [null, [false, false, false, false, false]], "none binds (the unsealed run keeps the Change running)");
+  await dstream(signed(dep("dlv-victim", "succeeded", { ...mine })));
+  eq((await detail("dlv-victim")).status, "completed", "an event naming the victim with another Change's run does not count on the victim");
+  await dstream(signed(dep("dlv-bind", "succeeded", { ...mine, n: 9 })));
+  d = await detail("dlv-bind");
+  eq([d.deploy?.status, d.deploys.at(-1).counted], ["succeeded", true], "its own sealing run binds");
 });
 await leg("C29 every fact the fold counts is in a signed run log or carries a verified signature (all four kinds, every Change of this store)", async () => {
   const list = (await getJ(cp.app, "/v1/changes?limit=200")).body.changes as { change_id: string }[];

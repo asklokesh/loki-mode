@@ -434,7 +434,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       if (subcmd === "delivery-record") {
         // C2: `loki deploy --execute` (autonomy/loki _deploy_record_change) after its signed record; exit 0 whatever happens
         const { recordPerformedDeploy } = await import("./integrations/delivery.ts");
-        if (rest[1]) recordPerformedDeploy(process.env.LOKI_E10_REPO_DIR ?? process.cwd(), rest[1]);
+        if (rest[1]) await recordPerformedDeploy(process.env.LOKI_E10_REPO_DIR ?? process.cwd(), rest[1]);
         return 0;
       }
       if (subcmd === "delivery-status") {
