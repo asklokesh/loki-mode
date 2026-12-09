@@ -473,9 +473,11 @@ await leg("C16 review S4: two workers in one checkout never run at once; a run r
   const w = (owner: string) => queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: () => {}, runner: runner as never,
     control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, owner, sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 50))) } });
   const sqlite = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  const capWas = process.env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO; process.env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO = "2"; // the store would allow two: only the checkout lock keeps them apart
   const both = Promise.all([w("w1"), w("w2")]);
   for (let i = 0; i < 200 && (sqlite.query("select count(*) n from queue_items where state = 'done'").get() as { n: number }).n < 4; i++) await new Promise((r) => setTimeout(r, 25));
   stop.abort(); await both;
+  if (capWas === undefined) delete process.env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO; else process.env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO = capWas;
   eq(top, 1, "at most one run at a time in one checkout");
   eq((sqlite.query("select state, count(*) n from queue_items group by state").all() as { state: string; n: number }[]).map((r) => [r.state, r.n]), [["done", 4]], "all four done, none failed");
   eq((sqlite.query("select attempts from queue_items where ref = 'acme/api#2'").get() as { attempts: number }).attempts, 0, "no attempt counted");
@@ -485,7 +487,7 @@ await leg("C16 review S4: two workers in one checkout never run at once; a run r
 });
 await leg("C17 review S4: the default runner starts a worker's run in its own process group, and an abort stops what the run started too", async () => {
   const d = join(T, "c17"); mkdirSync(d, { recursive: true });
-  const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 30 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
+  const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 30 >/dev/null 2>&1 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
   const ac = new AbortController();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env } });
   for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
