@@ -65,7 +65,8 @@
 #  34. validate-bash.sh: make _policy_guard return 1 at once; the policy write and approve cases are allowed by the script.
 #  35. validate-bash.sh _policy_guard: treat every segment as a non-reader (_policy_segment_reads returns 1 at once); the
 #      policy reads in notOrdinaryButAllowed are denied.
-#  36. validate-bash.sh _POLICY_APPROVE: check\.js.*--approve again (no adjacency); the check.js-then-gh-review command is denied.
+#  36. validate-bash.sh _POLICY_APPROVE: check\.js.*--approve again (no adjacency); the one-segment check.js decision whose
+#      argument mentions --approve is denied.
 #  37. validate-bash.sh _POLICY_APPROVE: the approve pattern without its optional quotes; the two quoted shapes are allowed.
 #  38. validate-bash.sh _policy_segment_reads: drop the git read-only and commit forms; the seven git cells are denied.
 #  39. host_guard.ts RAW_RULES: put back the broad trigger (policy...approve, any --approve); the twelve ordinary approve
@@ -141,6 +142,7 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   "cat .loki/policies.json", "cat .loki/policy/events.jsonl", "ls -la .loki/policy", "grep -c deny .loki/policies.json",
   "cat .loki/policies.json | jq .rules", "tail -n 5 .loki/policy/events.jsonl 2>&1 >/dev/null",
   "node src/policies/check.js pre_deployment '{}' && gh pr review 5 --approve", // check.js approves only with --approve as its first argument
+  "node src/policies/check.js pre_deployment '{\"action\":\"merge\",\"note\":\"then --approve\"}'", // one segment: --approve is not its first argument
   // A2 guard review 5: read-only git and a commit message may name the path or the approve command; a reader may search for them
   "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
   "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
