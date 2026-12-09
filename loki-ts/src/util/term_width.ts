@@ -78,6 +78,16 @@ export function collapseNotProven(lines: readonly string[]): string[] {
   }
   return out;
 }
+/** The not-proven lines that end in a list of code names (seal.ts LEAN_NO_SYMBOL and UNEXERCISED_PUBLIC; literal here, a display helper never loads seal.ts). */
+const NAME_LIST_LINES = ["no passing check references a changed symbol", "no agent-independent passing test calls these added public functions"];
+/** Display only (terminal and issue comment): a not-proven line that ends in a list of code names keeps at most `max` of them, then "and N more".
+ *  receipt.json, receipt.md and the PR body keep the full list. Any other line is returned as is. */
+export function shortenNameList(line: string, max = 5): string {
+  if (!NAME_LIST_LINES.some((p) => line.startsWith(p))) return line;
+  const at = line.indexOf(": "); if (at < 0) return line;
+  const names = line.slice(at + 2).split(", ");
+  return names.length <= max ? line : `${line.slice(0, at + 2)}${names.slice(0, max).join(", ")} and ${names.length - max} more`;
+}
 /** One summary line from a push child's stderr: the fork-only notice as is, else the script's own die line, plus gh/git's "Permission to X denied" when present. Raw multi-line stderr never reaches NOT PROVEN. */
 export function pushErrLine(stderr: string): string {
   const lines = stderr.split("\n").map((l) => l.replace(/[\x00-\x1f\x7f]+/g, " ").trim()).filter(Boolean);
