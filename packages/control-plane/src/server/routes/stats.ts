@@ -240,6 +240,8 @@ export interface LedgerRow {
   change_id: string; repo: string; label: string; first_seen: string | null; pr_url: string | null; outcome: LedgerOutcome;
   /** "owner/name#N" (lower case): one pull request under every URL variant; pr_changes lists every Change in the window on it */
   pr_key: string | null; pr_changes: string[];
+  /** an earlier finished run of this Change (before the run that gives the label) has an effective verdict other than VERIFIED */
+  earlier_not_verified: boolean;
   pr_state: "merged" | "open" | "closed" | null; merged_at: string | null; merge_sha: string | null; merged_into_default: boolean | null;
   revert_rule: string | null; revert_ref: string | null; revert_at: string | null; observed_at: string | null; checked_at: string | null; source: "pr_outcomes" | "pr_state" | null;
 }
@@ -248,9 +250,11 @@ export interface LedgerBucket {
   /** Changes; with_pr and no_pr count Changes. pull_requests and every outcome count below count each pull request once. */
   changes: number; no_pr: number; with_pr: number; pull_requests: number; changes_sharing_a_pr: number; pr_unknown: number; open: number; closed_unmerged: number;
   merged: number; reverted: number; kept: number; revert_unknown: number; merge_rate: LedgerRate; revert_rate: LedgerRate;
+  /** Changes in this bucket whose earlier finished runs include one that was not VERIFIED (a failed or partial attempt the label leaves out) */
+  prior_attempts_not_verified: number;
 }
 export const LEDGER_DEFINITIONS = {
-  label: "effective verdict of the latest finished run that carries the Change's pull request (TAMPERED, UNVERIFIED and signature-unchecked runs are never VERIFIED); one row per Change",
+  label: "effective verdict of the latest finished run that carries the Change's pull request (TAMPERED, UNVERIFIED and signature-unchecked runs are never VERIFIED); one row per Change; earlier finished runs of the same Change (failed or partial attempts) are not counted in the label; prior_attempts_not_verified counts the Changes that had one",
   no_pr: "Changes with no GitHub pull request: not a success and not in any rate",
   pr_unknown: "pull request whose state GitHub has not answered for yet: in no rate's denominator, always shown",
   merge_rate: "merged over merged + closed without merge; open and unknown pull requests are listed beside it, never counted as merged",
@@ -275,7 +279,8 @@ export function ledgerBucket(rows: readonly LedgerRow[]): LedgerBucket {
   const merged = reverted + kept + ru;
   return {
     changes: rows.length, no_pr, with_pr: rows.length - no_pr, pull_requests: per.size, changes_sharing_a_pr: [...per.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0), pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, revert_unknown: ru,
-    merge_rate: ledgerRate(merged, merged + closed, pr_unknown, `, ${open} open`), revert_rate: ledgerRate(reverted, reverted + kept, ru),
+    merge_rate: ledgerRate(merged, merged + closed, pr_unknown, `, ${open} open, ${no_pr} with no pull request`), revert_rate: ledgerRate(reverted, reverted + kept, ru),
+    prior_attempts_not_verified: rows.filter((r) => r.earlier_not_verified).length,
   };
 }
 const byLabel = (rows: readonly LedgerRow[]): Record<string, LedgerBucket> => {
@@ -292,10 +297,11 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null): L
   // the latest finished run of each Change, overall and per pull request URL (one pass over finished runs)
   type Fin = Pick<Run, "changeId" | "prUrl" | "endedAt" | "runId" | "verdict" | "tampered" | "attested" | "sigChecked">;
   const later = (a: Fin | undefined, b: Fin): boolean => !a || b.endedAt! > a.endedAt! || (b.endedAt === a.endedAt && b.runId > a.runId);
-  const latest = new Map<string, Fin>(), latestPr = new Map<string, Fin>();
+  const latest = new Map<string, Fin>(), latestPr = new Map<string, Fin>(), notVerifiedAt = new Map<string, string[]>();
   for (const r of db.select({ changeId: runs.changeId, prUrl: runs.prUrl, endedAt: runs.endedAt, runId: runs.runId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked }).from(runs).where(isNotNull(runs.endedAt)).all()) {
     if (!r.changeId) continue;
     if (later(latest.get(r.changeId), r)) latest.set(r.changeId, r);
+    if (displayVerdict(r) !== "VERIFIED") notVerifiedAt.set(r.changeId, [...(notVerifiedAt.get(r.changeId) ?? []), r.endedAt!]);
     if (r.prUrl) { const k = `${r.changeId}\u0000${r.prUrl}`; if (later(latestPr.get(k), r)) latestPr.set(k, r); }
   }
   const outs = new Map(db.select().from(prOutcomes).all().map((r) => [r.prUrl, r]));
@@ -306,7 +312,8 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null): L
     const run = (c.pr ? latestPr.get(`${c.id}\u0000${c.pr}`) : undefined) ?? latest.get(c.id);
     const label = (run && displayVerdict(run)) ?? "(no verdict)";
     const k = prKeyOf(c.pr);
-    const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: c.pr, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [] };
+    const earlier = !!run && (notVerifiedAt.get(c.id) ?? []).some((e) => e < run.endedAt!);
+    const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: c.pr, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [], earlier_not_verified: earlier };
     const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null } as const;
     if (!c.pr || !k) return { ...base, ...none, outcome: "no_pr" };
     const o = outs.get(k.url);
