@@ -216,6 +216,8 @@ export interface LoadedPack extends StdPack { source: string }
 export interface PackLoad { packs: LoadedPack[]; rejected: { source: string; reason: string }[] }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
+/** The characters a check path or a path glob may use (review S1): no space, bracket, parenthesis, @, !, backtick or markup character can reach a report. */
+export const STD_PATH_RE = /^[A-Za-z0-9._\/*?-]+$/;
 /** One line, no control characters, no angle brackets, secrets redacted, capped: how any pack text is shown (brief, report, terminal). */
 export const stdText = (s: string, n = 300): string => { const t = fence(redactSecrets(String(s))).replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
@@ -225,6 +227,7 @@ function globsError(v: unknown, where: string): string | null {
   for (const g of v) {
     if (typeof g !== "string" || g.length === 0 || g.length > STD_LIMITS.globLen) return `${where}: each path glob is 1 to ${STD_LIMITS.globLen} characters`;
     if (!safeRelative(g)) return `${where}: path glob "${stdText(g, 60)}" is not a relative path inside the repository`;
+    if (!STD_PATH_RE.test(g)) return `${where}: a path glob may use only A-Z a-z 0-9 . _ / - * ?`;
     if ((g.match(/\*/g) ?? []).length > STD_LIMITS.globStars) return `${where}: path glob "${stdText(g, 60)}" has more than ${STD_LIMITS.globStars} stars`;
   }
   return null;
@@ -265,7 +268,7 @@ export function validatePack(x: unknown): { pack: StdPack } | { error: string } 
     if (typeof c.id !== "string" || !ID_RE.test(c.id)) return { error: `${w}: id must be 1 to 64 of A-Z a-z 0-9 . _ -` };
     if (checkIds.has(c.id)) return { error: `${w}: duplicate check id "${c.id}"` };
     if (c.rule !== undefined && (typeof c.rule !== "string" || !ruleIds.has(c.rule))) return { error: `${w}: rule must name a rule id of this pack` };
-    if (file && (typeof c.path !== "string" || c.path.length === 0 || c.path.length > STD_LIMITS.globLen || !safeRelative(c.path) || /[*?]/.test(c.path))) return { error: `${w}: path must be a relative file path inside the repository (no glob, no ..)` };
+    if (file && (typeof c.path !== "string" || c.path.length === 0 || c.path.length > STD_LIMITS.globLen || !safeRelative(c.path) || /[*?]/.test(c.path) || !STD_PATH_RE.test(c.path))) return { error: `${w}: path must be a relative file path inside the repository using only A-Z a-z 0-9 . _ / - (no glob, no ..)` };
     if (pat && (typeof c.pattern !== "string" || c.pattern.length === 0 || c.pattern.length > STD_LIMITS.pattern || /[\r\n]/.test(c.pattern))) return { error: `${w}: pattern must be literal text of 1 to ${STD_LIMITS.pattern} characters on one line` };
     if (pat && c.paths !== undefined) { const e = globsError(c.paths, w); if (e) return { error: e }; }
     if (pat && c.ignore_case !== undefined && typeof c.ignore_case !== "boolean") return { error: `${w}: ignore_case must be true or false` };

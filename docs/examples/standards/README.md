@@ -29,7 +29,7 @@ What a pack does in a run:
 
 Check kinds: `file_exists` and `file_absent` (a path inside the repository), `pattern_present` (every changed file in scope contains
 the text) and `pattern_absent` (no changed file in scope contains it), where the pattern is literal text, never a regular expression. Command checks are not available in this release: a pack that
-declares one is invalid. An invalid pack is rejected with its reason and the run continues without it.
+declares one is invalid. Paths and globs use only A-Z a-z 0-9 . _ / - * ?, and everything a pack or the repository puts in the report is shown inside code spans. An invalid pack is rejected with its reason and the run continues without it.
 
 Try a pack without a run:
 

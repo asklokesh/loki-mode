@@ -35,6 +35,7 @@ import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLe
 import { controlRunLink, firstIncompleteStage } from "./run_outputs.ts";
 import { colorDisabled } from "./colors.ts";
 import { collapseNotProven } from "./term_width.ts";
+import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
 
 export type RunResult = "verified" | "done-unverified" | "failed" | "stopped";
 
@@ -244,12 +245,15 @@ export function standardsOf(events: EventEnvelope[]): HandoffStandards | undefin
   return { pass: n(sum.pass), fail: n(sum.fail), could_not_run: n(sum.could_not_run), note: s(sum.note), results, rejected };
 }
 const STD_LABEL: Record<string, string> = { pass: "PASSED", fail: "FAILED", could_not_run: "COULD NOT RUN" };
+/** Review S1: every piece of pack- or repository-derived text in the report is one inline code span with its backticks removed, so no mention, link,
+ *  image or HTML can form in HANDOFF.md or the pull request body. stdText also drops control, format and look-alike bracket characters. */
+const codeSpan = (s: string, n: number): string => { const t = stdText(s, n).replace(/`/g, "").trim(); return t ? `\`${t}\`` : "(none)"; };
 function standardsLines(st: HandoffStandards): string[] {
   const order = ["fail", "could_not_run", "pass"], rows = [...st.results].sort((a, b) => order.indexOf(a.result) - order.indexOf(b.result));
-  const L = ["", `## Standards (${st.pass} passed, ${st.fail} failed, ${st.could_not_run} could not run)`, clip(st.note || "standards checks are reported only; they do not affect the label in this release", 120)];
-  for (const r of rows.slice(0, 10)) L.push(`- ${STD_LABEL[r.result] ?? "NOT RECORDED"}: ${clip(`${r.pack}/${r.check}`, 60)}: ${clip(r.evidence, 90)}`);
+  const L = ["", `## Standards (${st.pass} passed, ${st.fail} failed, ${st.could_not_run} could not run)`, STANDARDS_REPORTED_ONLY]; // the note is this constant, never the event's text
+  for (const r of rows.slice(0, 10)) L.push(`- ${STD_LABEL[r.result] ?? "NOT RECORDED"}: ${codeSpan(`${r.pack}/${r.check}`, 60)}: ${codeSpan(r.evidence, 110)}`);
   if (rows.length > 10) L.push(`- +${rows.length - 10} more (events.jsonl standards.check)`);
-  for (const r of st.rejected.slice(0, 3)) L.push(`- PACK REJECTED: ${clip(r.source, 50)}: ${clip(r.reason, 80)}`);
+  for (const r of st.rejected.slice(0, 3)) L.push(`- PACK REJECTED: ${codeSpan(r.source, 60)}: ${codeSpan(r.reason, 100)}`);
   if (st.rejected.length > 3) L.push(`- +${st.rejected.length - 3} more packs rejected`);
   return L;
 }

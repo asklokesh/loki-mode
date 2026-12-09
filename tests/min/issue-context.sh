@@ -584,7 +584,7 @@ out("bad_rule_ref", err({ ...base, rules: [{ id: "r", text: "t" }], checks: [{ i
 const sch = JSON.parse(readFileSync(R + "/schemas/standards-pack.schema.json", "utf8"));
 const kinds = sch.$defs.check.oneOf.flatMap((b: { properties: { kind: { enum?: string[]; const?: string } } }) => b.properties.kind.enum ?? [b.properties.kind.const]);
 out("schema_agrees", sch.properties.schema.const === K.STANDARDS_SCHEMA && JSON.stringify(sch.$defs.language.enum) === JSON.stringify(Object.keys(K.STD_LANGUAGES)) && JSON.stringify([...kinds].sort()) === JSON.stringify([...K.STD_CHECK_KINDS].sort())
-  && sch.$defs.check.oneOf.length === 2 && sch.properties.rules.maxItems === K.STD_LIMITS.rules && sch.properties.checks.maxItems === K.STD_LIMITS.checks
+  && sch.$defs.check.oneOf.length === 2 && sch.$defs.relpath.pattern === K.STD_PATH_RE.source.replace("\\/", "/") && sch.properties.rules.maxItems === K.STD_LIMITS.rules && sch.properties.checks.maxItems === K.STD_LIMITS.checks
   && sch.$defs.rule.properties.text.maxLength === K.STD_LIMITS.ruleText && sch.$defs.globs.maxItems === K.STD_LIMITS.globs && sch.$defs.check.oneOf[1].properties.pattern.maxLength === K.STD_LIMITS.pattern && sch.additionalProperties === false);
 // 3 loading: one valid, one invalid JSON, one invalid shape, one missing: the valid one loads, the rest are listed with reasons, nothing throws
 const pd = join(T, "packs"); mkdirSync(pd, { recursive: true });
@@ -662,7 +662,7 @@ const env0 = (events: unknown[]) => ({ repoDir: rA, runId: "r1", events, outcome
 const md0 = H.renderHandoff(H.composeHandoff(env0([]))), ev1 = evs.map((e: { type: string; data: Record<string, unknown> }, i: number) => ({ v: 1, seq: i, ts: "2026-12-09T00:00:00.000Z", run: "r1", type: e.type, stage: null, data: e.data }));
 const h1 = H.composeHandoff(env0(ev1)), md1 = H.renderHandoff(h1);
 out("report_none", md0.includes("## Standards") === false && JSON.stringify(H.composeHandoff(env0([]))).includes("standards") === false);
-out("report_section", md1.includes("## Standards (") && md1.includes("standards checks are reported only; they do not affect the label in this release") && md1.includes("FAILED: p/pa-fail") && md1.replace(/\n## Standards[\s\S]*?(?=\n## Decide)/, "") === md0.replace(/\n(?=## Decide)/, "\n"));
+out("report_section", md1.includes("## Standards (") && md1.includes("standards checks are reported only; they do not affect the label in this release") && md1.includes("FAILED: `p/pa-fail`") && md1.replace(/\n## Standards[\s\S]*?(?=\n## Decide)/, "") === md0.replace(/\n(?=## Decide)/, "\n"));
 out("report_same_label", h1.outcome === "VERIFIED" && JSON.stringify(h1.notProven) === JSON.stringify(["n1"]));
 // 13 the seal-side wrapper: a hook that throws or never settles is waited on at most its bound and never rejects; with no pack the hook is null at once
 const HK = await import(R + "/loki-ts/src/engine10/hooks.ts");
@@ -690,6 +690,14 @@ const one = await S.evaluateStandards(rD2, { packs: [{ ...base, rules: [], sourc
 out("deadline_in_check", `${one[0]?.result} ${(one[0]?.evidence ?? "").startsWith("time limit:")}`);
 out("deadline_ms", `${heavyMs} sync ${syncMs} ticks ${ticks}`);
 out("deadline_setting", `${S.stdDeadlineS({})} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "5" })} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "9999" })} ${S.stdDeadlineS({ LOKI_STANDARDS_DEADLINE_S: "x" })}`);
+// 15 report text is inert (review S1): a path in evidence with a mention, a link and an image, and a rejected pack whose source and reason carry markup,
+// render only inside backtick-free code spans in HANDOFF.md and in the pull request body (handoffSection); a check path with markup is invalid
+const evil = "@octocat [click](http://evil.example)/![x](http://evil.example/p.png) `tick` <img src=x>";
+const evEv = [{ v: 1, seq: 0, ts: "2026-12-09T00:00:00.000Z", run: "r1", type: "standards.check", stage: null, data: { pack: "p", version: "1", check: "c", kind: "file_exists", result: "fail", evidence: `${evil} does not exist` } },
+  { v: 1, seq: 1, ts: "2026-12-09T00:00:00.000Z", run: "r1", type: "standards.checked", stage: null, data: { note: "[note](http://evil.example)", pass: 0, fail: 1, could_not_run: 0, rejected: [{ source: evil, reason: evil }] } }];
+const inert = (md: string): boolean => { const sec = md.slice(md.indexOf("## Standards")), outside = sec.split("\n").map((l) => l.replace(/`[^`]*`/g, "")).join("\n"); return sec.includes("## Standards") && !/evil|@octocat|\]\(|<img/.test(outside) && (sec.match(/`/g) ?? []).length % 2 === 0; };
+out("report_inert", `${inert(H.renderHandoff(H.composeHandoff(env0(evEv))))} ${inert(H.handoffSection(env0(evEv)))}`);
+out("path_markup", [err({ ...base, checks: [{ id: "c", kind: "file_exists", path: "@octocat[x](y)" }] }), err({ ...base, rules: [{ id: "r", text: "t", paths: ["src/(a)/**"] }] })].every((e: string) => e !== "VALID"));
 STDEOF
 STD="$(ROOT="$ROOT" TD="$T/std" bun --no-env-file --config=/dev/null "$T/std-cells.ts" 2>&1)"
 printf '%s\n' "$STD" | cut -c1-220 | sed 's/^/    standards: /'
@@ -736,6 +744,8 @@ std_is hook_live true "with a pack the hook returns the evaluation to wait on"
 std_is deadline "true true true 400 true" "8 packs x 50 checks over 30 files of 1 MB stop at a 0.1 s deadline within 1 s: all 400 checks reported, those not reached as time limit; the promise exists at once and a timer runs meanwhile"
 std_is deadline_in_check "could_not_run true" "the deadline is checked per file: one check over 30 large files stops part way and says how far it got"
 std_is deadline_setting "20 5 300 20" "LOKI_STANDARDS_DEADLINE_S: default 20 s, at most 300, a bad value is the default"
+std_is report_inert "true true" "pack and repository text in the report (HANDOFF.md and the pull request body) is only inside backtick-free code spans: no mention, link, image or HTML forms"
+std_is path_markup true "a check path or glob with markup characters is invalid"
 std_is report_same_label true "the handoff outcome and not-proven list are what the run recorded"
 
 finish
