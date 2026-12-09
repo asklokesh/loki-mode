@@ -62,6 +62,7 @@
 #  32. host_guard.ts RAW_RULES: drop the policy self-protection trigger; the six .loki/policy, policies.json and approve cases
 #      are allowed in-process and fail parity.
 #  33. validate-bash.sh BLOCKED_PATTERNS: drop the three policy patterns; the same six cases are allowed by the script.
+#  38. validate-bash.sh _policy_segment_reads: drop the git read-only and commit forms; the seven git cells are denied.
 #  37. validate-bash.sh BLOCKED_PATTERNS: the approve pattern without its optional quotes; the two quoted shapes are allowed.
 #  36. validate-bash.sh BLOCKED_PATTERNS: check\.js.*--approve again (no adjacency); the check.js-then-gh-review command is denied.
 #  35. validate-bash.sh _policy_path_non_reader: treat every segment as a non-reader (return 0 at the reader test); the six
@@ -133,7 +134,20 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   // A2 review: a build session may read the policy files (it follows the policy; nothing there is secret)
   "cat .loki/policies.json", "cat .loki/policy/events.jsonl", "ls -la .loki/policy", "grep -c deny .loki/policies.json",
   "cat .loki/policies.json | jq .rules", "tail -n 5 .loki/policy/events.jsonl 2>&1 >/dev/null",
-  "node src/policies/check.js pre_deployment '{}' && gh pr review 5 --approve"]; // check.js approves only with --approve as its first argument
+  "node src/policies/check.js pre_deployment '{}' && gh pr review 5 --approve", // check.js approves only with --approve as its first argument
+  // A2 guard review 5: read-only git and a commit message may name the path or the approve command; a reader may search for them
+  "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
+  "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
+  "git commit -m 'docs: how to run loki policy approve'"];
+// A2 guard review 5: still refused, and the reason says what matched
+const policyReasons: Array<[string, string]> = [
+  ["echo \"run loki policy approve <id>\" >> README.md", "matched 'loki policy approve' in a command that is not a plain read"],
+  ["git diff --output=.loki/policies.json HEAD", "matched '.loki/policies' in a command that is not a plain read"],
+  ["git diff --ext-diff -- .loki/policies.json", "matched '.loki/policies'"],
+  ["git show HEAD:.loki/policies.json > .loki/policies.json", "may read .loki/policy and .loki/policies.* but not change them"],
+  ["git commit -m \"$(echo x > .loki/policies.json)\"", "matched '.loki/policies'"],
+  ["echo x >> .loki/policy/approvals.jsonl", "matched '.loki/policy' in a command that is not a plain read: echo x >> .loki/policy/approvals.jsonl"],
+];
 
 type V = { verdict: string; reason: string };
 const norm = (o: any): V => {
@@ -165,6 +179,11 @@ async function compare(command: unknown, cwd: unknown, env: Record<string, strin
 for (const c of ordinary) await compare(c, W, {}, false, "allow");
 for (const c of denied) await compare(c, W, {}, true, "deny");
 for (const c of notOrdinaryButAllowed) await compare(c, W, {}, true, "allow");
+for (const [c, want] of policyReasons) {
+  await compare(c, W, {}, true, "deny");
+  const s = await viaScript({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: c }, cwd: W, tool_use_id: "t" }, {});
+  ok(s.verdict === "deny" && s.reason.includes(want), `policy reason ${JSON.stringify(c).slice(0, 60)}: ${JSON.stringify(s.reason).slice(0, 160)}, want it to contain ${JSON.stringify(want)}`);
+}
 await compare("ls", join(W, "sub"), {}, false, "allow");
 await compare("ls", outside, {}, false, "deny"); // cwd outside the workspace
 await compare("ls", "", {}, false, "deny"); // no cwd
