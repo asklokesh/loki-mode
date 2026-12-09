@@ -71,8 +71,7 @@ loki stop
 loki memory index
 loki memory retrieve "authentication"
 
-# Manage the dashboard API server (enables VS Code; not the Control Plane UI, run `loki` for that)
-loki api start --port 57374
+# Start or reuse the Control Plane, the one dashboard and API server (port 47821 by default)
 loki api start
 
 # View the Control Plane UI

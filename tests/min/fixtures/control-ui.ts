@@ -635,6 +635,14 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const over = draw(ch.ChangePage, { c: d, err: null, section: "overview", back: null });
     if (!over.includes("<b>1</b><span>0 decisions, 1 approval, all signed</span>")) throw new Error("the signed record tile does not use the server's signed counts");
   });
+  await leg("changes (3d): signed true counts as signed only with counted true; neither flag is unsigned", () => {
+    const base = fact("2026-12-01T01:00:00Z", { status: "succeeded", environment: "prod" }, undefined);
+    const d = detail({ deploys: [{ ...base, counted: true, signed: true, in_signed_log: false, data: { status: "a-signed" } }, { ...base, counted: false, signed: true, data: { status: "b-uncounted" } },
+      { ...base, counted: true, data: { status: "c-noflag" } }] });
+    const sp = model.splitFacts(d);
+    eq(sp.signed.map((x: { f: { data: { status: string } } }) => x.f.data.status), ["a-signed"], "signed group");
+    eq(sp.unsigned.map((x: { f: { data: { status: string } } }) => x.f.data.status).sort(), ["b-uncounted", "c-noflag"], "unsigned group");
+  });
   await leg("router (E1/E2): the new addresses round-trip and every older hash parses as before", () => {
     const id = "CHG 0030/01?x";
     eq(router.parse(router.href.change(id, "runs")), { view: "changes", run: null, change: { id, section: "runs" } }, "change with a section");

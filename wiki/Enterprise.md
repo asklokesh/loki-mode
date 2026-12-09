@@ -1,5 +1,23 @@
 # Enterprise Features
 
+## What is in this release and what is not
+
+Each item below is new, and each is off by default behind the switch named, except the Change graph, which is always on and only adds data. None of it has run against a real ServiceNow, Jira, Linear, GitHub review, Kubernetes cluster or other outside system: it was checked with stub tests and an independent code review only.
+
+- Change graph: runs carry a `change_id`, and the Control Plane answers `GET /v1/changes`. Always on, additive.
+- Policy decisions for `pr`, `deploy` and `merge`, each decision recorded, with signed local approvals and a `github_review` approval source. On only when a policies file names the action.
+- Adapters with a durable outbox and a ServiceNow adapter, and `loki outbox`. Switch: `LOKI_OUTBOX=1` and the `LOKI_SERVICENOW_*` settings.
+- Tenancy: organisations, users, roles and scoped API tokens. Switch: `LOKI_TENANCY=1`. Scoped tokens read and answer; they cannot ship runs, and per-organisation runner tokens are not built.
+- A durable work queue and `loki queue work`. Switch: `LOKI_QUEUE=control`.
+- A signed attestation bundle and a NIST SSDF control mapping. Switch: `LOKI_ATTEST=1`.
+- Standards packs: read-only checks, reported only. Switches: `LOKI_STANDARDS=1`, `LOKI_STANDARDS_REPO=1`.
+- Dashboard: a Changes list and page, a leader Overview, and a read-only Organisation area.
+- Install profiles: enterprise and air-gapped Helm values and a Compose override.
+
+Not built: OIDC login, SCIM, a server database, high availability, per-team permissions, Harness and Jenkins adapters.
+
+Coming in the next release, not in this one: campaigns, budgets and metering, the delivery record (deploy tracking), incident intake and the accuracy ledger.
+
 Loki Mode includes an enterprise layer (since v5.51.0) for organizations that need observability, governance, audit logging, and integration with existing toolchains. All enterprise features are opt-in via environment variables -- when not configured, they add zero overhead.
 
 ## Documentation Index
@@ -10,7 +28,7 @@ Loki Mode includes an enterprise layer (since v5.51.0) for organizations that ne
 
 ### Security
 
-**[Enterprise Security](../docs/enterprise/security.md)** -- Authentication (token auth, OIDC/SSO), authorization (role-based scopes, enforced by `require_scope` on the dashboard API and active only when `LOKI_ENTERPRISE_AUTH` or OIDC is configured; with auth disabled every scope check returns allow, which is the default posture), API security (TLS, rate limiting, CORS), webhook security (HMAC-SHA256), hash-chained audit logging (detects corruption and truncation; NOT tamper-proof against an adversary with write access to the log -- see `docs/AUDIT-CHAIN-THREAT-MODEL.md`), syslog forwarding, data residency, and policy engine security.
+**[Authentication](../docs/authentication.md)** and **[Authorization](../docs/authorization.md)** -- The owner token (`LOKI_CONTROL_TOKEN`) and, with `LOKI_TENANCY=1`, organisations, roles (owner, admin, member, viewer) and scoped API tokens on the Control Plane. OIDC login, SCIM and per-team permissions are not implemented. Hash-chained audit logging detects corruption and truncation; it is NOT tamper-proof against an adversary with write access to the log (see `docs/AUDIT-CHAIN-THREAT-MODEL.md`).
 
 ### Performance
 
@@ -95,9 +113,9 @@ One-way write-back from a run to the Jira or Linear issue it came from: a commen
 
 ### Control Plane API
 
-RESTful API for managing projects, runs, tasks, tenants, API keys, and audit logs. v2 API adds tenant isolation, structured event timelines, and key rotation with grace periods.
+The Control Plane serves the `/v1/*` API: runs, their events and live stream, changes, cost, audit and, with `LOKI_TENANCY=1`, organisation members and tokens (see `docs/authorization.md` for which route needs which scope). There is no v2 API and no key rotation; a token is revoked and a new one created.
 
-**Activate:** `loki dashboard` starts the API server on port 57374.
+**Activate:** `loki dashboard` (or `loki control serve`) starts it on port 47821.
 
 ### Work queue (`LOKI_QUEUE=control`)
 

@@ -74,11 +74,11 @@ loki enterprise audit tail      # Last 20 entries of the newest log file
 ## API Endpoints
 
 ```bash
-# Query entries (requires the "audit" token scope)
-curl "http://localhost:57374/api/enterprise/audit?limit=50"
+# Query entries (owner token when LOKI_CONTROL_TOKEN is set; scoped tokens cannot read audit)
+curl "http://localhost:47821/v1/audit?limit=50"
 
 # Summary
-curl "http://localhost:57374/api/enterprise/audit/summary?days=7"
+curl "http://localhost:47821/v1/audit/summary?days=7"
 ```
 
 ### Query Parameters

@@ -327,6 +327,14 @@ export function standardsStartLines(repoDir: string, base: string, env: NodeJS.P
   const load = loadStandardsPacks(repoDir, env, undefined, base);
   return { out: load.packs.map((p) => `standards: ${p.name} ${p.version} from ${p.source}: ${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}, ${p.checks.length} check${p.checks.length === 1 ? "" : "s"} (reported only)`), err: load.rejected.map((r) => `loki: standards pack ${r.source} rejected: ${r.reason}`) };
 }
+/** Print the run-start lines once: err lines to stderr; the pack lines to stdout, or to stderr under --json so stdout stays one JSON document.
+ *  The writers are injectable so a test can see where each line goes. */
+export function writeStandardsStartLines(repoDir: string, base: string, env: NodeJS.ProcessEnv, json: boolean,
+  out: (l: string) => void = (l) => { process.stdout.write(`${l}\n`); }, err: (l: string) => void = (l) => { process.stderr.write(`${l}\n`); }): void {
+  const sl = standardsStartLines(repoDir, base, env);
+  for (const l of sl.err) err(l);
+  for (const l of sl.out) (json ? err : out)(l);
+}
 /** The first key that appears twice in one JSON object of `text` (already known to parse), or null. One pass over the characters. */
 export function duplicateKey(text: string): string | null {
   const stack: { keys: Set<string> | null; expectKey: boolean }[] = [];

@@ -33,30 +33,15 @@ In addition to external webhooks, Loki Mode includes a built-in notification tri
 
 ### Configuration
 
-Triggers are stored in `.loki/notifications/triggers.json` and can be managed via the dashboard UI or API.
+Triggers are stored in `.loki/notifications/triggers.json` (read by `autonomy/notification-checker.py`); edit that file to change them. The HTTP routes for triggers and acknowledgements belonged to the removed classic server and answer 410 on the Control Plane. Notifications derived from run events are at `GET /v1/notifications`:
 
 ```bash
-# View triggers
-curl http://localhost:57374/api/notifications/triggers
-
-# Update triggers
-curl -X PUT http://localhost:57374/api/notifications/triggers \
-  -H "Content-Type: application/json" \
-  -d '{"triggers": [{"id": "budget-80pct", "enabled": false}]}'
-
-# View active notifications
-curl http://localhost:57374/api/notifications
-
-# Acknowledge a notification
-curl -X POST http://localhost:57374/api/notifications/notif-001/acknowledge
+curl http://localhost:47821/v1/notifications
 ```
 
 ### Dashboard UI
 
-The Notifications section in the dashboard (keyboard shortcut: Cmd+0) has two tabs:
-
-- **Feed**: Chronological list of notifications with severity indicators (red=critical, yellow=warning, blue=info), timestamps, and acknowledge buttons
-- **Triggers**: Enable/disable toggles and threshold configuration for each trigger type
+The Notifications section with Feed and Triggers tabs belonged to the removed classic dashboard. The Control Plane dashboard has no trigger settings or acknowledge buttons.
 
 ### Provider Support
 

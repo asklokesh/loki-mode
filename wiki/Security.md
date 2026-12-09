@@ -36,13 +36,7 @@ The following security fixes were applied in v5.25.0 - v5.38.0:
 
 ### Configuring CORS
 
-For production deployments, configure CORS to allow specific origins:
-
-```bash
-export LOKI_DASHBOARD_CORS="https://dashboard.example.com,https://app.example.com"
-```
-
-When not set, the default is `http://localhost:57374,http://127.0.0.1:57374` (localhost-only, secure by default).
+`LOKI_DASHBOARD_CORS` belonged to the removed classic dashboard server (#677) and is not read any more. The Control Plane (default port 47821) sets no CORS headers; it listens on 127.0.0.1 unless `LOKI_CONTROL_HOST` and `LOKI_CONTROL_TOKEN` are set. The table above records fixes made to the removed server.
 
 ---
 
@@ -86,28 +80,28 @@ Credentials are managed by the provider CLIs, not Loki Mode.
 
 ### Enterprise Token Authentication
 
-For API access with enterprise features:
+The Control Plane checks one owner token, `LOKI_CONTROL_TOKEN`: with it set, every `/v1/*` request needs `Authorization: Bearer <token>`.
 
 ```bash
-# Enable enterprise auth
-export LOKI_ENTERPRISE_AUTH=true
-
-# Generate token
-loki enterprise token generate my-token
-
-# Use token in requests
-curl -H "Authorization: Bearer loki_xxx..." http://localhost:57374/status
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+loki control serve
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://localhost:47821/v1/runs
 ```
 
-Tokens are SHA256 hashed before storage.
+Without `LOKI_TENANCY=1`, `loki enterprise token generate` writes `~/.loki/dashboard/tokens.json`, which no server reads since the classic dashboard server was removed (#677).
 
-### RBAC Roles (v5.37.1)
+### Roles and scoped tokens (`LOKI_TENANCY=1`, off by default)
 
-Tokens support role-based access control (role names resolve to scopes in
-the dashboard API; the CLI takes `--scopes` directly):
+With `LOKI_TENANCY=1` on the Control Plane, organisations have members with a role (`owner`, `admin`, `member`, `viewer`) and scoped API tokens:
 
-| Role | Access Level |
-|------|-------------|
+```bash
+export LOKI_TENANCY=1
+loki enterprise token create dash-bot --org acme --role viewer
+```
+
+A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. Per-team permissions and OIDC login are not implemented. See `docs/authorization.md`.
+
+------|-------------|
 | `admin` | Full access (all scopes) |
 | `operator` | Session control, read/write |
 | `viewer` | Read-only |

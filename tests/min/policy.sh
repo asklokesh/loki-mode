@@ -35,6 +35,7 @@
 #   P12 (S4). engine.js approve: drop the truncate after a failed event: the read-only-event-log leg fails.
 #   P13 (S5). engine.js findApproval: ignore the used markers: the single-use leg fails.
 #   P14 (S3). engine.js appendPolicyEvent: write without the lock: the 40-concurrent leg fails (distinct seq below 40).
+#   P25 (release prep). engine.js nextPolicySeq: read the whole log again (SEQ_TAIL_BYTES = Infinity): the S3 tail leg fails (bytes read above 64 KB at 5000 lines).
 #   P15 (M4). autonomy/loki _merge_policy_refusal: return 0 when the file cannot be evaluated: the broken-file and merge-run legs fail.
 #   P16 (M5). autonomy/loki _merge_pr_gated: pass "." instead of the repository top: the subdirectory leg merges.
 #   P17 (M6 merge). autonomy/loki _merge_policy_refusal: leave scope.repo out of the merge context: the fork-origin leg merges.
@@ -383,6 +384,28 @@ for i in $(seq 1 40); do (cd "$S3D" && LOKI_PROJECT_DIR="$S3D" LOKI_POLICY_RECOR
 for p in $pids; do wait "$p"; done
 n="$(grep -c . "$S3D/.loki/policy/events.jsonl")"; u="$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);console.log(new Set(l.map(e=>e.seq)).size)' "$S3D/.loki/policy/events.jsonl")"
 [ "$n" = 40 ] && [ "$u" = 40 ] && [ ! -e "$S3D/.loki/policy/events.jsonl.lock" ] && ok "S3: 40 concurrent decisions write 40 lines with 40 distinct seq, and leave no lock behind" || bad "S3: $n lines, $u distinct seq"
+# 5000 recorded decisions already in the log: the next append reads only the tail to find its seq (a bounded number of bytes),
+# and its seq is still one above the last. A preload counts every byte this process reads from the policy log.
+S3T="$(mkfx s3tail policies.json '{"actions":{"merge":"deny"}}')"; mkdir -p "$S3T/.loki/policy"
+node -e 'const fs=require("fs");let o="";for(let i=0;i<5000;i++)o+=JSON.stringify({v:1,seq:i,ts:"2026-12-09T00:00:00.000Z",run:"change-policy",type:"policy.decided",stage:null,data:{id:"d"+i,action:"merge",decision:"deny",change_id:"policy:merge:s"+i}})+"\n";fs.writeFileSync(process.argv[1],o)' "$S3T/.loki/policy/events.jsonl"
+cat > "$T/policy-readcount.js" <<'JS'
+const fs = require('fs');
+const target = process.env.RC_TARGET;
+const fds = new Set();
+let bytes = 0;
+const open0 = fs.openSync, close0 = fs.closeSync, read0 = fs.readSync, rfs0 = fs.readFileSync;
+fs.openSync = function (p) { const fd = open0.apply(fs, arguments); if (String(p) === target) fds.add(fd); return fd; };
+fs.closeSync = function (fd) { fds.delete(fd); return close0.apply(fs, arguments); };
+fs.readSync = function (fd) { const n = read0.apply(fs, arguments); if (fds.has(fd)) bytes += n; return n; };
+fs.readFileSync = function (p) { const r = rfs0.apply(fs, arguments); if (String(p) === target) bytes += Buffer.byteLength(r); return r; };
+process.on('exit', function () { fs.writeFileSync(process.env.RC_OUT, String(bytes)); });
+JS
+SZ="$(wc -c < "$S3T/.loki/policy/events.jsonl" | tr -d ' ')"
+(cd "$S3T" && RC_TARGET="$S3T/.loki/policy/events.jsonl" RC_OUT="$T/policy-readcount.txt" LOKI_PROJECT_DIR="$S3T" LOKI_POLICY_RECORD=1 node -r "$T/policy-readcount.js" "$CHECK" pre_deployment '{"action":"merge","subject":"tail1"}' >/dev/null 2>&1)
+rb="$(cat "$T/policy-readcount.txt" 2>/dev/null || echo none)"
+ls5="$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);const e=l[l.length-1];console.log(l.length+" "+e.seq+" "+e.data.change_id)' "$S3T/.loki/policy/events.jsonl" 2>&1)"
+case "$rb" in ''|*[!0-9]*) rbok=0 ;; *) [ "$rb" -le 65536 ] && rbok=1 || rbok=0 ;; esac
+[ "$rbok" = 1 ] && [ "$ls5" = "5001 5000 policy:merge:tail1" ] && ok "S3 tail: with 5000 lines ($SZ bytes) the append reads $rb bytes of the log and records seq 5000" || bad "S3 tail: read $rb of $SZ bytes, last line '$ls5'"
 
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"

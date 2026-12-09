@@ -76,14 +76,7 @@ enterprise:
 
 ### Authentication Events
 
-| Event | Description |
-|-------|-------------|
-| `auth.token.create` | Token created |
-| `auth.token.use` | Token used for authentication |
-| `auth.token.revoke` | Token revoked |
-| `auth.fail` | Authentication failed |
-| `auth.oidc.success` | OIDC authentication succeeded |
-| `auth.oidc.fail` | OIDC authentication failed |
+The token and OIDC events (`auth.token.*`, `auth.fail`, `auth.oidc.*`) were written by the removed classic server. The Control Plane writes no authentication events; with `LOKI_TENANCY=1` the audit row of an action names the token holder as its actor.
 
 ### Task Events
 
@@ -544,7 +537,7 @@ logger -n syslog.example.com -P 514 "Test from Loki Mode"
 
 ## See Also
 
-- [Authentication Guide](authentication.md) - Token and OIDC setup
-- [Authorization Guide](authorization.md) - RBAC permissions
+- [Authentication Guide](authentication.md) - owner token and scoped API tokens (OIDC is not implemented)
+- [Authorization Guide](authorization.md) - roles and scopes (`LOKI_TENANCY=1`)
 - [Enterprise Features](../wiki/Enterprise-Features.md) - Complete enterprise guide
 - [Network Security](network-security.md) - Security controls

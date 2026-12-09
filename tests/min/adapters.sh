@@ -52,6 +52,8 @@
 #   F10. integrations/servicenow.ts noteAndState: return r on any failure (no note-alone resend) and ok on any 200; the F10 leg must fail.
 #   F11a. integrations/servicenow.ts createChangeRecord: drop the 404 branch; the F11 leg must fail (the entry stays pending).
 #   F11b. util/outbox.ts drainNow(): drop `unwritable.has(f)`; the F11 leg must fail (2 sends).
+#   S5b. util/outbox.ts takeLockFile(): skip the check that the moved file is the one judged (`if (readText(aside) !== l.text)` made never
+#        true); the S5b leg must fail (run 2026-12-09 on relprep-3c: red).
 #   L1. integrations/writeback.ts linearAdapter: drop the `if (!outboxOn(env)) return ok` line; the linear body leg must fail (10 s, a warning).
 #   R1. writeback.ts ticketDeliverer: probe only on ctx.replay (drop `|| e.attempts > 0`); the F5 landed-then-503 leg must fail.
 #   R2. writeback.ts perform: drop `rearm: true`; the F3 dead-entry leg must fail.
@@ -448,6 +450,16 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const fresh = ob.claimLock(dir, kF), old = ob.claimLock(dir, kO); if (old) ob.releaseLock(dir, kO);
   say(fresh === false && old === true, `S5: another host's fresh lock is kept (claimed ${fresh}), one past the age limit is taken (claimed ${old})`); }
 
+// S5b: the shared lock helper (takeLockFile, also the queue checkout lock) moves a stale lock aside, and when the moved file is not the one it
+// judged (another process replaced it in between) puts it back untaken; a judged and matching stale lock is replaced by ours
+{ const dir = T + "/spool-s5b"; fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); const lk = path.join(dir, "x.lock");
+  const opts = (seen: string) => ({ tries: 2, token: () => "mine", tmpPath: () => lk + ".tmp", asidePath: () => lk + ".aside", read: () => ({ text: seen }), judge: () => ({ stale: true, who: "w" }) });
+  fs.writeFileSync(lk, "fresh-holder"); const r1 = (ob as any).takeLockFile(lk, opts("old-holder"));
+  const kept = fs.readFileSync(lk, "utf8"), aside = fs.existsSync(lk + ".aside");
+  fs.writeFileSync(lk, "old-holder"); const r2 = (ob as any).takeLockFile(lk, opts("old-holder"));
+  say(r1.taken === false && kept === "fresh-holder" && !aside && r2.taken === true && fs.readFileSync(lk, "utf8") === "mine",
+    `S5b: a lock replaced between the judgment and the move is put back (taken ${r1.taken}, file ${JSON.stringify(kept)}, aside left ${aside}); a matching stale one is taken (${r2.taken})`); }
+
 // S6: an entry file without a payload is set aside as dead with a reason; the call carries on and delivers its own note
 { const dir = T + "/spool-s6", bad = ob.idempotencyKey("t", "s6", "bad"); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(dir, bad + ".json"), JSON.stringify({ v: 1, kind: "ticket.note_status", target: "servicenow", instance: SNI, key: bad, state: "pending", attempts: 0, next_at: 0, created_at: Date.now() - 1000 }), { mode: 0o600 });
@@ -615,7 +627,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 64 ] || bad "expected 64 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 65 ] || bad "expected 65 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

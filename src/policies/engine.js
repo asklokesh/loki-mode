@@ -210,6 +210,48 @@ function changeIdFor(projectDir, action, subject, decisionId) {
   return ('policy:' + String(action || 'none').replace(/[^A-Za-z0-9._:-]+/g, '-') + ':' + tail).slice(0, 128);
 }
 
+/** Bytes read from the end of the policy log to find the last seq; the cost of one append stays flat as the log grows. */
+const SEQ_TAIL_BYTES = 8192;
+
+/**
+ * The next seq for the policy log: one above the highest integer seq among the
+ * whole lines in its last SEQ_TAIL_BYTES (seq only rises, since every append
+ * holds the lock). A partial first line of the tail is dropped; a torn line is
+ * skipped. Only when the tail holds no line with an integer seq is the whole
+ * file read, which gives the same answer the full read always gave.
+ */
+function nextPolicySeq(file) {
+  let fd = null;
+  let text = '';
+  let cut = false;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - SEQ_TAIL_BYTES);
+    const buf = Buffer.alloc(size - start);
+    let got = 0;
+    while (got < buf.length) { const n = fs.readSync(fd, buf, got, buf.length - got, start + got); if (n <= 0) break; got += n; }
+    text = buf.subarray(0, got).toString('utf8');
+    cut = start > 0;
+  } catch (_) {
+    return 0;
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (_) { /* closed */ } }
+  }
+  const lines = text.split('\n');
+  if (cut) lines.shift();
+  let seq = -1;
+  lines.forEach(function (line) {
+    if (!line.trim()) return;
+    try { const e = JSON.parse(line); if (e && typeof e === 'object' && !Array.isArray(e) && Number.isInteger(e.seq) && e.seq > seq) seq = e.seq; } catch (_) { /* torn line */ }
+  });
+  if (seq >= 0) return seq + 1;
+  if (!cut) return 0;
+  let next = 0;
+  readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= next) next = e.seq + 1; });
+  return next;
+}
+
 /**
  * Append one event envelope ({v, seq, ts, run, type, stage, data}, the run log
  * shape) to the repo policy change stream in a single write. Every line carries
@@ -220,8 +262,7 @@ function appendPolicyEvent(projectDir, type, data) {
   const file = policyLogPath(projectDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   return withLock(file + '.lock', function () {
-    let seq = 0;
-    readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= seq) seq = e.seq + 1; });
+    const seq = nextPolicySeq(file);
     const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: CHANGE_STREAM_RUN, type: type, stage: null, data: data };
     fs.appendFileSync(file, JSON.stringify(env) + '\n');
     return env;

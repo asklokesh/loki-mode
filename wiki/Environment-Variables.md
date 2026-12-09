@@ -22,11 +22,11 @@ Complete reference for all Loki Mode environment variables.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_DASHBOARD` | `true` | Enable web dashboard |
-| `LOKI_DASHBOARD_PORT` | `57374` | Dashboard + API server port (FastAPI) |
+| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; still read by `loki status` for a legacy dashboard. The Control Plane uses `--port` (default 47821) |
 | `LOKI_DASHBOARD_HOST` | `127.0.0.1` | Dashboard + API server bind address |
-| `LOKI_DASHBOARD_CORS` | `http://localhost:57374,http://127.0.0.1:57374` | Comma-separated allowed CORS origins |
-| `LOKI_TLS_CERT` | - | Path to PEM certificate file (enables HTTPS) |
-| `LOKI_TLS_KEY` | - | Path to PEM private key file (enables HTTPS) |
+| `LOKI_DASHBOARD_CORS` | - | Not read: it belonged to the removed classic server; the Control Plane sets no CORS headers |
+| `LOKI_TLS_CERT` | - | Not read: the Control Plane has no TLS of its own; put a TLS proxy in front of it |
+| `LOKI_TLS_KEY` | - | Not read (see `LOKI_TLS_CERT`) |
 | `LOKI_API_TOKEN` | - | API authentication token (for legacy/remote access) |
 
 ---
@@ -114,15 +114,9 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 | `LOKI_AUDIT_SYSLOG_PROTO` | `udp` | Syslog protocol (`udp` or `tcp`) |
 | `LOKI_AUDIT_NO_INTEGRITY` | `false` | Disable SHA-256 chain hashing on audit entries |
 
-### OIDC / SSO Authentication (optional)
+### OIDC / SSO Authentication (not implemented)
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_OIDC_ISSUER` | - | OIDC issuer URL (e.g., `https://accounts.google.com`, `https://login.microsoftonline.com/{tenant}/v2.0`) |
-| `LOKI_OIDC_CLIENT_ID` | - | OIDC client/application ID from your identity provider |
-| `LOKI_OIDC_AUDIENCE` | *(client_id)* | Expected JWT audience claim. Defaults to OIDC_CLIENT_ID if not set |
-
-OIDC is enabled when both `LOKI_OIDC_ISSUER` and `LOKI_OIDC_CLIENT_ID` are set. It works alongside token auth -- both methods can be active simultaneously. OIDC-authenticated users receive full access (`["*"]` scopes).
+OIDC and SSO login are not implemented; the classic server's OIDC login was removed in #677. `LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_OIDC_AUDIENCE` enable no login. The only effect of `LOKI_OIDC_ISSUER` with `LOKI_OIDC_CLIENT_ID` (or `LOKI_ENTERPRISE_AUTH`) is that, on a Control Plane with no `LOKI_CONTROL_TOKEN`, the legacy `/api/*` routes refuse every request. See `docs/authentication.md`.
 
 ### Branch Protection & Monitoring (v5.38.0)
 
@@ -359,32 +353,15 @@ loki dashboard start --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
 
 ### Enterprise Setup (Token Auth)
 ```bash
-export LOKI_ENTERPRISE_AUTH=true
-# Audit logging is enabled by default; no need to set LOKI_ENTERPRISE_AUDIT
+# The Control Plane checks one owner token
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+# Optional, off by default: organisations, roles and scoped API tokens (docs/authorization.md)
+# export LOKI_TENANCY=1
 export LOKI_SANDBOX_MODE=true
 export LOKI_STAGED_AUTONOMY=true
 ```
 
-### Enterprise Setup (OIDC/SSO)
-```bash
-# Google Workspace example
-export LOKI_OIDC_ISSUER=https://accounts.google.com
-export LOKI_OIDC_CLIENT_ID=your-client-id.apps.googleusercontent.com
-
-# Azure AD example
-# export LOKI_OIDC_ISSUER=https://login.microsoftonline.com/{tenant-id}/v2.0
-# export LOKI_OIDC_CLIENT_ID=your-application-id
-
-# Okta example
-# export LOKI_OIDC_ISSUER=https://your-org.okta.com
-# export LOKI_OIDC_CLIENT_ID=your-client-id
-
-# Optional: custom audience (defaults to client_id)
-# export LOKI_OIDC_AUDIENCE=your-audience
-
-# OIDC works alongside token auth -- both can be enabled simultaneously
-export LOKI_ENTERPRISE_AUTH=true
-```
+OIDC/SSO setup is not listed because OIDC login is not implemented.
 
 ### CI/CD Setup
 ```bash
@@ -405,7 +382,7 @@ export LOKI_AUTO_MERGE=true
 ### Monitoring Setup (v5.38.0)
 ```bash
 # Prometheus scraping
-# Point Prometheus scrape target at http://localhost:57374/metrics
+# Point Prometheus at the Control Plane: http://localhost:47821/v1/metrics (owner token required when LOKI_CONTROL_TOKEN is set)
 
 # Syslog forwarding
 export LOKI_AUDIT_SYSLOG_HOST=syslog.example.com

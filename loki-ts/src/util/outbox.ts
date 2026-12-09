@@ -206,40 +206,57 @@ function stale(lock: string, l: { pid: number; ms: number; host: string | null }
   if (l.pid === process.pid) return !held.has(lock); // our pid but not our lock: left by an earlier process that had this pid
   return !alive(l.pid);
 }
-/** Take the entry's lock. The lock file is created whole (written to a temp file, then hard-linked into place, which fails if it exists), so it
- *  is never seen half-written. A stale lock is moved aside by rename (only one process can move a given file) and checked to be the one judged
- *  stale; a fresh lock moved by mistake is put back. */
-export function claimLock(dir: string, key: string, now: () => number = Date.now): boolean {
-  const lock = join(dir, `${key}.lock`);
-  if (held.has(lock)) return false;
-  for (let i = 0; i < 2; i++) {
-    const token = `${process.pid} ${now()} ${nonce()} ${hostId()}`, tmp = `${lock}.${process.pid}.${nonce()}.tmp`;
+/** One lock file, shared by the spool lock (claimLock below) and the queue checkout lock (commands/queue.ts takeCheckoutLock). The file is
+ *  created whole (written to a temp file, then hard-linked into place, which fails if it exists; an exclusive create where hard links are not
+ *  supported), so it is never seen half-written. When the name is taken, read parses it and judge says whether it is stale and who holds it.
+ *  A stale lock is moved aside by rename (only one process can move a given file) and checked to be the one judged stale (readText of the moved
+ *  file equals the text judged); a fresh lock moved by mistake is put back. The caller owns the format, the staleness rules and the names. */
+export type LockTake = { taken: true; token: string } | { taken: false; who: string | null; error?: string };
+export function takeLockFile<L extends { text: string }>(lock: string, o: {
+  tries: number; token: () => string; tmpPath: () => string; asidePath: () => string;
+  read: (lock: string) => L | null; judge: (l: L) => { stale: boolean; who: string | null }; readText?: (p: string) => string | null;
+}): LockTake {
+  const readText = o.readText ?? ((p: string): string | null => { try { return readFileSync(p, "utf8"); } catch { return null; } });
+  let who: string | null = null;
+  for (let i = 0; i < o.tries; i++) {
+    const token = o.token(), tmp = o.tmpPath();
     try {
       writeFileSync(tmp, token, { mode: 0o600 });
-      try { linkSync(tmp, lock); held.set(lock, token); return true; } catch (err) {
+      try { linkSync(tmp, lock); return { taken: true, token }; } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") { // a filesystem without hard links: an exclusive create (the content lands just after)
-          try { writeFileSync(lock, token, { flag: "wx", mode: 0o600 }); held.set(lock, token); return true; } catch { /* exists, or unwritable: judge below */ }
+          try { writeFileSync(lock, token, { flag: "wx", mode: 0o600 }); return { taken: true, token }; } catch { /* exists, or unwritable: judge below */ }
         }
       } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
-    } catch { return false; }
-    const l = readLock(lock);
+    } catch (err) { return { taken: false, who, error: err instanceof Error ? err.message : String(err) }; }
+    const l = o.read(lock);
     if (l === null) continue; // vanished between the link and the read: try again
-    if (!stale(lock, l, now())) return false;
-    const aside = `${lock}.stale.${process.pid}.${nonce()}`;
+    const j = o.judge(l);
+    who = j.who;
+    if (!j.stale) return { taken: false, who };
+    const aside = o.asidePath();
     try { renameSync(lock, aside); } catch { continue; } // another process moved it first
-    let movedText: string | null = null;
-    try { movedText = readFileSync(aside, "utf8"); } catch { /* gone */ }
-    if (movedText !== l.text) { // a fresh lock was moved by mistake: put it back, and never delete it unless it is back in place
+    if (readText(aside) !== l.text) { // a fresh lock was moved by mistake: put it back, and never delete it unless it is back in place
       let back = false;
       try { linkSync(aside, lock); back = true; } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST" && !existsSync(lock)) { try { renameSync(aside, lock); return false; } catch { /* left aside below */ } } // no hard links: move it back
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST" && !existsSync(lock)) { try { renameSync(aside, lock); return { taken: false, who }; } catch { /* left aside below */ } } // no hard links: move it back
       }
       if (back) { try { unlinkSync(aside); } catch { /* gone */ } } // the lock holds the same file under its own name now
-      return false; // otherwise the moved file stays as it is (a third process holds the lock name); deleting it could drop a live lock
+      return { taken: false, who }; // otherwise the moved file stays as it is (a third process holds the lock name); deleting it could drop a live lock
     }
     try { unlinkSync(aside); } catch { /* gone */ }
   }
-  return false;
+  return { taken: false, who };
+}
+/** Take the entry's lock (takeLockFile with the spool format "<pid> <ms> <nonce> <host>" and the rules in stale above). */
+export function claimLock(dir: string, key: string, now: () => number = Date.now): boolean {
+  const lock = join(dir, `${key}.lock`);
+  if (held.has(lock)) return false;
+  const r = takeLockFile(lock, {
+    tries: 2, token: () => `${process.pid} ${now()} ${nonce()} ${hostId()}`, tmpPath: () => `${lock}.${process.pid}.${nonce()}.tmp`,
+    asidePath: () => `${lock}.stale.${process.pid}.${nonce()}`, read: readLock, judge: (l) => ({ stale: stale(lock, l, now()), who: null }),
+  });
+  if (r.taken) held.set(lock, r.token);
+  return r.taken;
 }
 /** Release only a lock that still holds our token: one taken over by another process (after the age limit) is theirs now. */
 export function releaseLock(dir: string, key: string): void {
