@@ -45,6 +45,9 @@ export interface RunRow {
   sig_checked?: boolean;
   integrity_reasons?: string[];
   effective_verdict?: string | null;
+  /** #760 F2: the display label of a finished run (READY FOR REVIEW for a PARTIAL receipt that only needs a person to check a few items) and its one-clause reason. Display only. */
+  display_label?: string | null;
+  display_reason?: string | null;
   // Live view: status is "running" until run.completed arrives. Optional so older captures still type-check.
   status?: "running" | "completed";
   elapsed_s?: number | null;

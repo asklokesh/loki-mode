@@ -47,7 +47,10 @@ export function tone(r: RunRow): Tone {
   return "idle";
 }
 
-export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working") : String(verdictOf(r) ?? "")).toUpperCase().replace(/_/g, " ");
+/** #760 F2: the label a person reads: the server's display label when the verdict is PARTIAL (READY FOR REVIEW or PARTIAL), else the verdict. Buckets,
+ *  filters and every count keep reading verdictOf, so a READY FOR REVIEW run stays in Needs you and under the "Not verified" filter. */
+export const labelOf = (r: RunRow): string | null => { const v = verdictOf(r); return String(v ?? "").toUpperCase() === "PARTIAL" && r.display_label ? r.display_label : v; };
+export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working") : String(labelOf(r) ?? "")).toUpperCase().replace(/_/g, " ");
 
 const NEEDS_VERDICT = /^(PARTIAL|FAILED|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/;
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;

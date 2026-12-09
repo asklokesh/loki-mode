@@ -1,7 +1,7 @@
 // The run page: the big picture first (Overview), then one section at a time. Each section has its own address, #run/<source>/<run>/<section>.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getRunDetail, stopRun, type RunDetail, type RunRow } from "../api";
-import { ago, canContinue, duration, groupHolds, holdCounts, hostOf, safeHttpsHref, isRunning, money, promisedText, repoName, runKey, runTitle, SECTIONS, STAGES, stageNow, tone, verdictOf, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
+import { labelOf, ago, canContinue, duration, groupHolds, holdCounts, hostOf, safeHttpsHref, isRunning, money, promisedText, repoName, runKey, runTitle, SECTIONS, STAGES, stageNow, tone, verdictOf, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
 import { Chip } from "./WorkList";
 import { Icon } from "./Icon";
@@ -225,6 +225,7 @@ export function reasonLine(r: RunRow, d: RunDetail | null, total: number, proven
   if (d?.blocked_question) return null;
   if (isRunning(r)) return r.current_stage ? `Working in the ${r.current_stage.replace(/_/g, " ")} stage.` : null;
   const v = String(verdictOf(r) ?? "").trim();
-  const parts = [v ? `Loki labelled this ${v}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "PARTIAL" ? `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.` : ""].filter(Boolean);
+  const shown = String(labelOf(r) ?? "").trim(), why = v === "PARTIAL" && r.display_reason ? ` (${r.display_reason})` : "";
+  const parts = [v ? `Loki labelled this ${shown || v}${why}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "PARTIAL" ? `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.` : ""].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }

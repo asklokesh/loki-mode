@@ -4,7 +4,7 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayFactsOf, displayLabel, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
@@ -100,10 +100,24 @@ export function taskTitle(db: Db, sourceId: string, runId: string): string | nul
   return t ? (t.length > 140 ? `${t.slice(0, 139)}...` : t) : null;
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
+/** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
+const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened"];
+/** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a PARTIAL
+ *  verdict is looked at: one indexed query per PARTIAL row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
+ *  gate reads it. A failure gives the verdict itself, never an error. */
+export function displayFor(db: Db, sourceId: string, runId: string, verdict: string | null, evs?: EventEnvelope[]): { display_label: string | null; display_reason: string | null } {
+  if (verdict !== "PARTIAL") return { display_label: verdict, display_reason: null };
+  try {
+    const list = evs ?? db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, DISPLAY_TYPES))).orderBy(asc(events.seq)).all()
+      .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
+    const d = displayLabel(displayFactsOf(list, null, "PARTIAL"));
+    return { display_label: d.label, display_reason: d.reason };
+  } catch (e) { process.stderr.write(`control-plane: display label for ${runId} not computed: ${(e as Error).message}\n`); return { display_label: verdict, display_reason: null }; }
+}
 const withLive = (db: Db, r: typeof runs.$inferSelect) => {
   const p = { ...parseRun(r), title: taskTitle(db, r.sourceId, r.runId) };
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
-  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null };
+  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null };
 };
 
 /** Live view of one run from its events so far: current stage, files touched. Elapsed is computed per request. */

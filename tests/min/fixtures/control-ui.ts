@@ -755,5 +755,26 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+// #760 F2: the display label. The FireLater#101 run (display-label-run.json, events only, as this server reads it) reads READY FOR REVIEW with one item;
+// each planted fact keeps PARTIAL with its reason; the chip shows the label in amber (never red); bucket, filter and counts keep reading the verdict.
+{
+  const { displayFor } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const fx = JSON.parse(await Bun.file(join(ROOT, "tests/min/fixtures/display-label-run.json")).text()) as { events: { type: string; stage: string | null; data: Record<string, unknown> }[] };
+  const evs = (edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => fx.events.map((e) => { const c = structuredClone(e); edit?.(c); return c; });
+  const at = (v: string | null, list = evs()) => displayFor(null as never, "s", "r", v, list as never);
+  await leg("F2: the FireLater#101 run reads READY FOR REVIEW, 1 item to check", () => eq(at("PARTIAL"), { display_label: "READY FOR REVIEW", display_reason: "1 item to check" }, "display"));
+  await leg("F2: an unmet acceptance line stays PARTIAL with the count", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.issue_acceptance as { status: string }[])[3]!.status = "unmet"; })), { display_label: "PARTIAL", display_reason: "1 of 17 acceptance lines not met" }, "unmet"));
+  await leg("F2: a check failing on the change stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "verify" && e.type === "stage.completed") (e.data.checks as unknown[]).push({ name: "vitest:new.test.ts", result: "fail" }); })), { display_label: "PARTIAL", display_reason: "1 check fails on the change" }, "failing"));
+  await leg("F2: more than five items to check stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.not_proven as string[]).push(...[1, 2, 3, 4, 5].map((i) => `weakened test: t${i}.test.ts`)); })), { display_label: "PARTIAL", display_reason: "6 items to check, more than 5" }, "six"));
+  await leg("F2: a VERIFIED run keeps its verdict as the label", () => eq(at("VERIFIED"), { display_label: "VERIFIED", display_reason: null }, "verified"));
+  await leg("F2: chip and tone show READY FOR REVIEW in amber; bucket and filters still read the verdict", () => {
+    const r = row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed", display_label: "READY FOR REVIEW", display_reason: "1 item to check" });
+    eq(model.chipText(r), "READY FOR REVIEW", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)"); eq(model.bucket(r, none, none), "needs", "bucket");
+    eq(model.matchesFilter(r, "attention", ""), true, "Not verified filter"); eq(model.matchesFilter(r, "verified", ""), false, "Verified filter");
+    eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "READY FOR REVIEW" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
+    eq(model.chipText(row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed" })), "PARTIAL", "no display label: the verdict");
+  });
+}
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

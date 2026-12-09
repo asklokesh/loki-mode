@@ -8,6 +8,8 @@ import { run } from "./shell.ts";
 import type { Passport } from "./receipt_bundle.ts";
 
 export interface ReceiptCommentInput {
+  /** #760 F2: the display label and reason of a PARTIAL receipt ("READY FOR REVIEW (1 item to check)"); absent for every other verdict. */
+  display?: string | null;
   verdict: string;
   draft: boolean;
   draftReason: string | null;
@@ -92,7 +94,7 @@ export function renderReceiptComment(i: ReceiptCommentInput): string {
   return [
     "<!-- loki-receipt -->",
     "## Loki receipt",
-    `- Outcome: ${i.verdict}${i.draft ? ` (DRAFT${i.draftReason ? `: ${i.draftReason}` : ""})` : ""}`,
+    `- Outcome: ${i.verdict}${i.draft ? ` (DRAFT${i.draftReason ? `: ${i.draftReason}` : ""})` : ""}${i.display ? `; shown as ${i.display}` : ""}`, // #760 F2: the display label beside the signed verdict, never in place of it
     `- Receipt: ${i.receiptSha256 ? `sha256:${i.receiptSha256}` : "not sealed"}`,
     `- Verify: \`loki verify ${i.runId}\``,
     `- ${proven}`,

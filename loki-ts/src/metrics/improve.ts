@@ -142,7 +142,7 @@ export function recordOf(input: RunInput): ImproveRecord {
     loki_version: str(rc?.["loki_version"]),
     base_sha: str(rc?.["base_sha"]) ?? str(intake?.data["base_sha"]),
     head_sha: str(rc?.["head_sha"]),
-    cost_usd: costs.length === 0 || unmetered ? null : runCostUsd(events, tampered),
+    cost_usd: ((done) => !tampered && typeof done === "number" && Number.isFinite(done) && done >= 0 ? done : costs.length === 0 || unmetered ? null : runCostUsd(events, tampered))(completed?.data["cost_usd"]), // #760 (d): a finished run reads the total run.completed recorded (stage plus child sessions), as the dashboard has since 11.209.0; else the stage events
     wall_s: num(completed?.data["wall_s"]),
     sessions: events.filter((e) => e.type === "session.started").length,
     fix_rounds: events.filter((e) => e.type === "stage.started" && e.stage === "fix").length,
