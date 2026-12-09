@@ -4,7 +4,14 @@
 // end-to-end legs run the real ship hook (e10ext/ship_hook.ts startShip) against a real server on 127.0.0.1:<random>, with a throwaway HOME.
 // Usage: bun control-runners.ts <repo root> <temp dir>
 //
-// Planted defects (each applied to one file, the legs that went red recorded in the commit that adds this file).
+// Planted defects (run 2026-12-09 on rel-hub2 after fdf4262a0, each applied to one file and restored from a copy, diff against HEAD clean after;
+// R = server/routes/runners.ts, C = loki-ts e10ext/runner_report.ts, H = e10ext/ship_hook.ts, Q = commands/queue.ts; the legs that went red):
+//   P1 R no run claim stored: RN1 RN2 RN4 RN5 RN9 RN12. P2 R unnamed groups include claimed runs: RN1 RN2 RN4 RN5 RN9 RN12. P3 R live window
+//   exclusive (< 180 s): RN3. P4 R no tenant filter: RN4. P5 R forget ignores the state: RN5. P6 R forget drops the run claims: RN5. P7 R a report
+//   with a browser Origin accepted: RN6. P8 R mounted off loopback without a token: RN6. P9 R name not cleaned: RN7. P10 R versions compared as
+//   text: RN8 (a first version OR-ed with the numeric rule stayed green and was replaced). P11 R a run report clears the worker's capacity: RN9.
+//   P12 H reports to a discovered Control Plane: RN11. P13 C id file written before the LOKI_CONTROL_URL gate: RN10. P14 Q LOKI_RUNNER_KIND set
+//   without LOKI_CONTROL_URL: RN14. P15 Q the worker reports holding 0: RN13. P16 C no prompt report when the held item changes: RN13.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
