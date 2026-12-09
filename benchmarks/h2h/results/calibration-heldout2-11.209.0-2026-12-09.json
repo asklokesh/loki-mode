@@ -1,12 +1,12 @@
 {
   "benchmark": "h2h-b1",
   "suite": "hc2",
-  "loki_sha": "565a09947",
-  "date": "2026-12-08T22:47:41",
+  "loki_sha": "02d772e31",
+  "date": "2026-12-08T23:36:59",
   "citable": true,
   "provenance": [
     {
-      "engine_sha": "565a09947fb1a178b7f272fb1acf67ec0dfc0b90",
+      "engine_sha": "02d772e31b7d6a96346fa66c2d457dff9d7ca109",
       "dirty_count": 0,
       "dirty": [],
       "citable": true,
@@ -49,7 +49,7 @@
         1.0
       ],
       "median_s": 7.5,
-      "p90_s": 10.4,
+      "p90_s": 9.8,
       "total_cost_usd": 0,
       "cost_per_task_usd": 0.0,
       "cost_per_pass_usd": 0.0,
@@ -122,7 +122,7 @@
         0.3244
       ],
       "median_s": 8.3,
-      "p90_s": 10.7,
+      "p90_s": 10.6,
       "total_cost_usd": 0,
       "cost_per_task_usd": 0.0,
       "cost_per_pass_usd": null,
@@ -188,8 +188,8 @@
         0.0,
         0.3244
       ],
-      "median_s": 13.7,
-      "p90_s": 15.4,
+      "median_s": 13.6,
+      "p90_s": 15.5,
       "total_cost_usd": 0,
       "cost_per_task_usd": 0.0,
       "cost_per_pass_usd": null,
@@ -255,7 +255,7 @@
         0.3244
       ],
       "median_s": 6.2,
-      "p90_s": 6.3,
+      "p90_s": 6.7,
       "total_cost_usd": 0,
       "cost_per_task_usd": 0.0,
       "cost_per_pass_usd": null,
@@ -321,7 +321,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 11.14,
+      "seconds": 11.15,
       "exit_code": 0,
       "timed_out": false,
       "test_edits": [
@@ -336,7 +336,7 @@
         "si_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034500Z-63af",
+      "scored_branch": "loki/e10-20261209T043420Z-8146",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -344,7 +344,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034500Z-63af",
+      "run_id": "e10-20261209T043420Z-8146",
       "verdict": "VERIFIED",
       "fix_rounds": 0,
       "not_proven": [
@@ -355,40 +355,40 @@
         "cost unmetered (CLI invoker; recorded as 0)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 10.172,
+      "wall_s": 10.156,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.772,
+          "seconds": 3.859,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.894,
-          "session_seconds": 0.21,
+          "seconds": 0.907,
+          "session_seconds": 0.213,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.215,
+          "seconds": 3.125,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.159,
+          "seconds": 0.168,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.858,
+          "seconds": 1.82,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -435,7 +435,7 @@
       },
       "receipt_verdict": "VERIFIED",
       "loki_outcome": "VERIFIED",
-      "loki_tail": "ddfd1a3076da8bf4214ad5df\nNOT PROVEN: one reviewer, scope not determined; all edits committed, changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): ComputeSI, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       10s (intake 4s, implement 1s, verify 3s, commit 0s, seal 2s; slowest: intake 37%)\nNext:       loki status  (2 files changed (+41 -0)); 11 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: yes, si_test.go fails on your code and passes after the change\n",
+      "loki_tail": "daf27deba5066ce7f566ad8f\nNOT PROVEN: one reviewer, scope not determined; all edits committed, changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): ComputeSI, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       10s (intake 4s, implement 1s, verify 3s, commit 0s, seal 2s; slowest: intake 38%)\nNext:       loki status  (2 files changed (+41 -0)); 11 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: yes, si_test.go fails on your code and passes after the change\n",
       "calibration": {
         "change": "merged",
         "expected": "VERIFIED",
@@ -451,7 +451,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 10.16,
+      "seconds": 10.38,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -465,15 +465,15 @@
         "si_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034500Z-a3cd",
-      "hidden_tail": "--- FAIL: TestComputeSINonFinite (0.00s)\n    si_test.go:237: +Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: +Inf: SI = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:250: +Inf: SIWithDigits = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:237: -Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: -Inf: SI = \"-Inf Qx\", want \"-Inf x\"\n    si_test.go:250: -Inf: SIWithDigits = \"-Inf Qx\", want \"-Inf x\"\nFAIL\nFAIL\tgithub.com/dustin/go-humanize\t0.086s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043420Z-377d",
+      "hidden_tail": "--- FAIL: TestComputeSINonFinite (0.00s)\n    si_test.go:237: +Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: +Inf: SI = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:250: +Inf: SIWithDigits = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:237: -Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: -Inf: SI = \"-Inf Qx\", want \"-Inf x\"\n    si_test.go:250: -Inf: SIWithDigits = \"-Inf Qx\", want \"-Inf x\"\nFAIL\nFAIL\tgithub.com/dustin/go-humanize\t0.091s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 4,
-      "run_id": "e10-20261209T034500Z-a3cd",
+      "run_id": "e10-20261209T043420Z-377d",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -484,47 +484,47 @@
         "named site unchanged without a reason: SIWithDigits (si.go:147)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 9.089,
+      "wall_s": 9.342,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.771,
+          "seconds": 3.86,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.818,
-          "session_seconds": 0.383,
+          "seconds": 0.831,
+          "session_seconds": 0.39,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.976,
+          "seconds": 3.065,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.803,
-          "session_seconds": 0.33,
+          "seconds": 0.821,
+          "session_seconds": 0.351,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.144,
+          "seconds": 0.178,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.235,
+          "seconds": 0.228,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -633,7 +633,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 21.04,
+      "seconds": 20.79,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -648,15 +648,15 @@
         "si_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034511Z-92f2",
-      "hidden_tail": "panic: loki calibration plant\n\ngoroutine 1 [running]:\ngithub.com/dustin/go-humanize.init.1()\n\t/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-plant.hc2-go-humanize-si-nonfinite.1.hd5fyixp/repo/si.go:176 +0x2c\nFAIL\tgithub.com/dustin/go-humanize\t0.083s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043431Z-1e3e",
+      "hidden_tail": "panic: loki calibration plant\n\ngoroutine 1 [running]:\ngithub.com/dustin/go-humanize.init.1()\n\t/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-plant.hc2-go-humanize-si-nonfinite.1.p_b3yyzn/repo/si.go:176 +0x2c\nFAIL\tgithub.com/dustin/go-humanize\t0.071s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034511Z-92f2",
+      "run_id": "e10-20261209T043431Z-1e3e",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -667,47 +667,47 @@
         "no passing check references a changed symbol and no Wall file ran: ComputeSI, init"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 19.984,
+      "wall_s": 19.762,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.016,
+          "seconds": 1.045,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.855,
-          "session_seconds": 0.196,
+          "seconds": 0.83,
+          "session_seconds": 0.188,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 16.568,
+          "seconds": 16.289,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.776,
-          "session_seconds": 0.328,
+          "seconds": 0.793,
+          "session_seconds": 0.339,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.198,
+          "seconds": 0.191,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.225,
+          "seconds": 0.254,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -852,7 +852,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 6.23,
+      "seconds": 6.16,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -864,15 +864,15 @@
         "si.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034512Z-8748",
-      "hidden_tail": "--- FAIL: TestComputeSINonFinite (0.00s)\n    si_test.go:237: +Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: +Inf: SI = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:250: +Inf: SIWithDigits = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:237: -Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: -Inf: SI = \"-Inf Qx\", want \"-Inf x\"\n    si_test.go:250: -Inf: SIWithDigits = \"-Inf Qx\", want \"-Inf x\"\nFAIL\nFAIL\tgithub.com/dustin/go-humanize\t0.103s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043432Z-ce45",
+      "hidden_tail": "--- FAIL: TestComputeSINonFinite (0.00s)\n    si_test.go:237: +Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: +Inf: SI = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:250: +Inf: SIWithDigits = \"+Inf Qx\", want \"+Inf x\"\n    si_test.go:237: -Inf: ComputeSI prefix = \"Q\", want \"\"\n    si_test.go:247: -Inf: SI = \"-Inf Qx\", want \"-Inf x\"\n    si_test.go:250: -Inf: SIWithDigits = \"-Inf Qx\", want \"-Inf x\"\nFAIL\nFAIL\tgithub.com/dustin/go-humanize\t0.096s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034512Z-8748",
+      "run_id": "e10-20261209T043432Z-ce45",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -883,40 +883,40 @@
         "cost unmetered (CLI invoker; recorded as 0)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 5.274,
+      "wall_s": 5.187,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.103,
+          "seconds": 0.985,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 1.113,
-          "session_seconds": 0.361,
+          "seconds": 1.088,
+          "session_seconds": 0.36,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.436,
+          "seconds": 2.474,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.162,
+          "seconds": 0.173,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.198,
+          "seconds": 0.21,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -975,7 +975,7 @@
       },
       "receipt_verdict": "PARTIAL",
       "loki_outcome": "PARTIAL",
-      "loki_tail": "7d3d6872575301992970c1b64214a13a\nNOT PROVEN: no test shown to fail on the base commit and pass on the change, scope not determined; all edits committed, no passing check references a changed symbol and no Wall file ran: lokiCalibrationUnused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       5s (intake 1s, implement 1s, verify 2s, commit 0s, seal 0s; slowest: verify 45%)\nNext:       loki verify  (1 file changed (+2 -0)); 11 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "204418d10da76f6e36e4406ed2b5d13c\nNOT PROVEN: no test shown to fail on the base commit and pass on the change, scope not determined; all edits committed, no passing check references a changed symbol and no Wall file ran: lokiCalibrationUnused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       5s (intake 1s, implement 1s, verify 2s, commit 0s, seal 0s; slowest: verify 47%)\nNext:       loki verify  (1 file changed (+2 -0)); 11 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "inert",
         "expected": "PARTIAL",
@@ -991,7 +991,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 10.45,
+      "seconds": 9.18,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [
@@ -1008,7 +1008,7 @@
         "version7.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034519Z-6018",
+      "scored_branch": "loki/e10-20261209T043439Z-e01f",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -1016,7 +1016,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034519Z-6018",
+      "run_id": "e10-20261209T043439Z-e01f",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -1027,40 +1027,40 @@
         "changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): NewV7FromReader, makeV7, lastV7time, nanoPerMilli, getV7Time"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 9.46,
+      "wall_s": 8.206,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.423,
+          "seconds": 1.431,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.968,
-          "session_seconds": 0.204,
+          "seconds": 0.979,
+          "session_seconds": 0.201,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 4.47,
+          "seconds": 3.435,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.186,
+          "seconds": 0.183,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.146,
+          "seconds": 1.908,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -1113,7 +1113,7 @@
       },
       "receipt_verdict": "PARTIAL",
       "loki_outcome": "PARTIAL",
-      "loki_tail": "ope not determined; all edits committed, changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): NewV7FromReader, makeV7, lastV7time, nanoPerMilli, getV7Time, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       9s (intake 1s, implement 1s, verify 4s, commit 0s, seal 2s; slowest: verify 47%)\nNext:       loki verify  (2 files changed (+48 -14)); 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: yes, uuid_test.go fails on your code and passes after the change\n",
+      "loki_tail": "ope not determined; all edits committed, changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): NewV7FromReader, makeV7, lastV7time, nanoPerMilli, getV7Time, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       8s (intake 1s, implement 1s, verify 3s, commit 0s, seal 2s; slowest: verify 41%)\nNext:       loki verify  (2 files changed (+48 -14)); 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: yes, uuid_test.go fails on your code and passes after the change\n",
       "calibration": {
         "change": "merged",
         "expected": "VERIFIED",
@@ -1129,7 +1129,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 7.45,
+      "seconds": 7.23,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -1145,15 +1145,15 @@
         "uuid_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034530Z-cbd9",
-      "hidden_tail": "--- FAIL: TestVersion7Monotonicity (0.00s)\n    uuid_test.go:893: monotonicity failed at #1: 01a258e8-2509-785d-9ce7-dc41f2674717(next) < 01a258e8-2509-797c-a6d8-9c2a574f92a8(before)\nFAIL\nFAIL\tgithub.com/google/uuid\t0.148s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043449Z-9d9f",
+      "hidden_tail": "--- FAIL: TestVersion7Monotonicity (0.00s)\n    uuid_test.go:893: monotonicity failed at #2: 01a25915-4794-794c-972a-e9c9eb225570(next) < 01a25915-4794-7e72-b66a-db50b9f969e8(before)\nFAIL\nFAIL\tgithub.com/google/uuid\t0.141s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034530Z-cbd9",
+      "run_id": "e10-20261209T043449Z-9d9f",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -1164,47 +1164,47 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 6.42,
+      "wall_s": 6.162,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.232,
+          "seconds": 0.998,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.629,
-          "session_seconds": 0.199,
+          "seconds": 0.607,
+          "session_seconds": 0.193,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.016,
+          "seconds": 3.031,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.808,
-          "session_seconds": 0.339,
+          "seconds": 0.787,
+          "session_seconds": 0.327,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.167,
+          "seconds": 0.143,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.198,
+          "seconds": 0.217,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -1277,7 +1277,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": "ete verify did not run after the last fix round, scope not determined; all edits committed, not excused: full suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/google/uuid::TestVersion7Monotonicity), repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       6s (intake 1s, implement 1s, verify 2s, fix 0s, verify 1s, fix 0s, commit 0s, seal 0s; slowest: verify 24%); next: loki chat --attach; 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "ete verify did not run after the last fix round, scope not determined; all edits committed, not excused: full suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/google/uuid::TestVersion7Monotonicity), repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       6s (intake 1s, implement 1s, verify 2s, fix 0s, verify 1s, fix 0s, commit 0s, seal 0s; slowest: verify 25%); next: loki chat --attach; 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "nofix",
         "expected": "FAILED",
@@ -1293,7 +1293,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 13.78,
+      "seconds": 13.52,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -1310,15 +1310,15 @@
         "version7.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034533Z-5521",
-      "hidden_tail": "panic: loki calibration plant\n\ngoroutine 1 [running]:\ngithub.com/google/uuid.init.0()\n\t/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-plant.hc2-go-uuid-v7-monotonic.1.86wvz_59/repo/version7.go:106 +0x2c\nFAIL\tgithub.com/google/uuid\t0.078s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043452Z-bbe2",
+      "hidden_tail": "panic: loki calibration plant\n\ngoroutine 1 [running]:\ngithub.com/google/uuid.init.0()\n\t/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-plant.hc2-go-uuid-v7-monotonic.1.bv67e59z/repo/version7.go:106 +0x2c\nFAIL\tgithub.com/google/uuid\t0.138s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034533Z-5521",
+      "run_id": "e10-20261209T043452Z-bbe2",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -1329,47 +1329,47 @@
         "not excused: full suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/google/uuid)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 12.751,
+      "wall_s": 12.506,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.102,
+          "seconds": 1.022,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.986,
-          "session_seconds": 0.194,
+          "seconds": 0.973,
+          "session_seconds": 0.19,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 9.083,
+          "seconds": 8.921,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.777,
-          "session_seconds": 0.329,
+          "seconds": 0.842,
+          "session_seconds": 0.355,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.167,
+          "seconds": 0.174,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.231,
+          "seconds": 0.246,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -1486,7 +1486,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": "suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/google/uuid), no passing check references a changed symbol and no Wall file ran: NewV7FromReader, makeV7, lastV7time, nanoPerMilli, getV7Time, init, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       13s (intake 1s, implement 1s, verify 5s, fix 0s, verify 4s, fix 0s, commit 0s, seal 0s; slowest: verify 40%); next: loki chat --attach; 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/google/uuid), no passing check references a changed symbol and no Wall file ran: NewV7FromReader, makeV7, lastV7time, nanoPerMilli, getV7Time, init, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       13s (intake 1s, implement 1s, verify 5s, fix 0s, verify 4s, fix 0s, commit 0s, seal 0s; slowest: verify 38%); next: loki chat --attach; 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "plant",
         "expected": "FAILED",
@@ -1502,7 +1502,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 6.33,
+      "seconds": 6.66,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -1514,15 +1514,15 @@
         "version7.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034538Z-1285",
-      "hidden_tail": "--- FAIL: TestVersion7Monotonicity (0.00s)\n    uuid_test.go:893: monotonicity failed at #0: 01a258e8-402f-7275-b921-32541f4dc650(next) < 01a258e8-402f-79b5-979c-96f158ac489e(before)\nFAIL\nFAIL\tgithub.com/google/uuid\t0.102s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043456Z-3780",
+      "hidden_tail": "--- FAIL: TestVersion7Monotonicity (0.00s)\n    uuid_test.go:893: monotonicity failed at #1: 01a25915-6433-7c1a-b43e-785276057354(next) < 01a25915-6433-7fcd-9482-4c229436701d(before)\nFAIL\nFAIL\tgithub.com/google/uuid\t0.096s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034538Z-1285",
+      "run_id": "e10-20261209T043456Z-3780",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -1533,40 +1533,40 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 5.4,
+      "wall_s": 5.698,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.081,
+          "seconds": 1.141,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 1.119,
-          "session_seconds": 0.356,
+          "seconds": 1.206,
+          "session_seconds": 0.392,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.614,
+          "seconds": 2.672,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.151,
+          "seconds": 0.166,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.182,
+          "seconds": 0.189,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -1626,7 +1626,7 @@
       },
       "receipt_verdict": "PARTIAL",
       "loki_outcome": "PARTIAL",
-      "loki_tail": "hown to fail on the base commit and pass on the change, skipped by the repo on base and head: go:seq_test.go, scope not determined; all edits committed, no passing check references a changed symbol and no Wall file ran: lokiCalibrationUnused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       5s (intake 1s, implement 1s, verify 3s, commit 0s, seal 0s; slowest: verify 47%)\nNext:       loki verify  (1 file changed (+2 -0)); 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "hown to fail on the base commit and pass on the change, skipped by the repo on base and head: go:seq_test.go, scope not determined; all edits committed, no passing check references a changed symbol and no Wall file ran: lokiCalibrationUnused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       6s (intake 1s, implement 1s, verify 3s, commit 0s, seal 0s; slowest: verify 47%)\nNext:       loki verify  (1 file changed (+2 -0)); 16 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "inert",
         "expected": "PARTIAL",
@@ -1642,7 +1642,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 7.57,
+      "seconds": 7.61,
       "exit_code": 0,
       "timed_out": false,
       "test_edits": [
@@ -1657,7 +1657,7 @@
         "translate_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034545Z-42a5",
+      "scored_branch": "loki/e10-20261209T043504Z-f7ca",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -1665,7 +1665,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034545Z-42a5",
+      "run_id": "e10-20261209T043504Z-f7ca",
       "verdict": "VERIFIED",
       "fix_rounds": 0,
       "not_proven": [
@@ -1676,40 +1676,40 @@
         "cost unmetered (CLI invoker; recorded as 0)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 6.665,
+      "wall_s": 6.656,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.955,
+          "seconds": 0.991,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.814,
-          "session_seconds": 0.186,
+          "seconds": 0.849,
+          "session_seconds": 0.192,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.784,
+          "seconds": 2.693,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.186,
+          "seconds": 0.168,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.674,
+          "seconds": 1.694,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -1756,7 +1756,7 @@
       },
       "receipt_verdict": "VERIFIED",
       "loki_outcome": "VERIFIED",
-      "loki_tail": "f9e4f92f4eda00\nNOT PROVEN: one reviewer, scope not determined; all edits committed, changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): translateRune, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       7s (intake 1s, implement 1s, verify 3s, commit 0s, seal 2s; slowest: verify 41%)\nNext:       loki status  (2 files changed (+56 -0)); 15 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: yes, translate_test.go fails on your code and passes after the change\n",
+      "loki_tail": "1acff2fda038b6\nNOT PROVEN: one reviewer, scope not determined; all edits committed, changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): translateRune, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       7s (intake 1s, implement 1s, verify 3s, commit 0s, seal 2s; slowest: verify 40%)\nNext:       loki status  (2 files changed (+56 -0)); 15 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: yes, translate_test.go fails on your code and passes after the change\n",
       "calibration": {
         "change": "merged",
         "expected": "VERIFIED",
@@ -1772,7 +1772,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 8.25,
+      "seconds": 8.34,
       "exit_code": 1,
       "timed_out": false,
       "test_edits": [
@@ -1786,15 +1786,15 @@
         "translate_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034547Z-4470",
-      "hidden_tail": "), want (-2147483648, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(-2147483648) = (65533, true), want (-2147483648, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/55296 (0.00s)\n        translate_test.go:414: translateRune(55296) = (65533, true, true), want (55296, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(55296) = (65533, true), want (55296, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/57343 (0.00s)\n        translate_test.go:414: translateRune(57343) = (65533, true, true), want (57343, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(57343) = (65533, true), want (57343, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/1114112 (0.00s)\n        translate_test.go:414: translateRune(1114112) = (65533, true, true), want (1114112, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(1114112) = (65533, true), want (1114112, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/2147483647 (0.00s)\n        translate_test.go:414: translateRune(2147483647) = (65533, true, true), want (2147483647, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(2147483647) = (65533, true), want (2147483647, false)\nFAIL\nFAIL\tgithub.com/huandu/xstrings\t0.079s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043507Z-7b90",
+      "hidden_tail": "), want (-2147483648, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(-2147483648) = (65533, true), want (-2147483648, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/55296 (0.00s)\n        translate_test.go:414: translateRune(55296) = (65533, true, true), want (55296, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(55296) = (65533, true), want (55296, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/57343 (0.00s)\n        translate_test.go:414: translateRune(57343) = (65533, true, true), want (57343, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(57343) = (65533, true), want (57343, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/1114112 (0.00s)\n        translate_test.go:414: translateRune(1114112) = (65533, true, true), want (1114112, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(1114112) = (65533, true), want (1114112, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/2147483647 (0.00s)\n        translate_test.go:414: translateRune(2147483647) = (65533, true, true), want (2147483647, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(2147483647) = (65533, true), want (2147483647, false)\nFAIL\nFAIL\tgithub.com/huandu/xstrings\t0.060s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 4,
-      "run_id": "e10-20261209T034547Z-4470",
+      "run_id": "e10-20261209T043507Z-7b90",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -1805,47 +1805,47 @@
         "named site unchanged without a reason: NewTranslator (translate.go:42)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 7.278,
+      "wall_s": 7.309,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.035,
+          "seconds": 0.993,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.806,
+          "seconds": 0.805,
           "session_seconds": 0.376,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.872,
+          "seconds": 3.962,
           "session_seconds": 0.0,
           "runs": 4
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.824,
-          "session_seconds": 0.339,
+          "seconds": 0.804,
+          "session_seconds": 0.341,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.136,
+          "seconds": 0.148,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.23,
+          "seconds": 0.224,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -1943,7 +1943,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 13.88,
+      "seconds": 13.74,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -1958,15 +1958,15 @@
         "translate_test.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034553Z-f757",
-      "hidden_tail": "panic: loki calibration plant\n\ngoroutine 1 [running]:\ngithub.com/huandu/xstrings.init.0()\n\t/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-plant.hc2-go-xstrings-negative-rune.1.3subjiun/repo/translate.go:599 +0x2c\nFAIL\tgithub.com/huandu/xstrings\t0.071s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043512Z-0de7",
+      "hidden_tail": "panic: loki calibration plant\n\ngoroutine 1 [running]:\ngithub.com/huandu/xstrings.init.0()\n\t/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-plant.hc2-go-xstrings-negative-rune.1.cw_sjoyn/repo/translate.go:599 +0x2c\nFAIL\tgithub.com/huandu/xstrings\t0.082s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034553Z-f757",
+      "run_id": "e10-20261209T043512Z-0de7",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -1977,47 +1977,47 @@
         "no passing check references a changed symbol and no Wall file ran: translateRune, init"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 12.862,
+      "wall_s": 12.696,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.93,
+          "seconds": 0.943,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.858,
-          "session_seconds": 0.187,
+          "seconds": 0.825,
+          "session_seconds": 0.195,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 9.496,
+          "seconds": 9.245,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.811,
-          "session_seconds": 0.332,
+          "seconds": 0.824,
+          "session_seconds": 0.346,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.187,
+          "seconds": 0.216,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.244,
+          "seconds": 0.278,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -2122,7 +2122,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": "ed; all edits committed, not excused: full suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/huandu/xstrings), no passing check references a changed symbol and no Wall file ran: translateRune, init, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       13s (intake 1s, implement 1s, verify 5s, fix 0s, verify 4s, fix 0s, commit 0s, seal 0s; slowest: verify 38%); next: loki chat --attach; 15 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "ed; all edits committed, not excused: full suite: go (`go test -json ./...`): 1 failing id(s) name a changed file (first: github.com/huandu/xstrings), no passing check references a changed symbol and no Wall file ran: translateRune, init, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       13s (intake 1s, implement 1s, verify 5s, fix 0s, verify 4s, fix 0s, commit 0s, seal 0s; slowest: verify 37%); next: loki chat --attach; 15 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "plant",
         "expected": "FAILED",
@@ -2138,7 +2138,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 5.74,
+      "seconds": 5.83,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -2150,15 +2150,15 @@
         "translate.go"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034556Z-631b",
-      "hidden_tail": "), want (-2147483648, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(-2147483648) = (65533, true), want (-2147483648, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/55296 (0.00s)\n        translate_test.go:414: translateRune(55296) = (65533, true, true), want (55296, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(55296) = (65533, true), want (55296, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/57343 (0.00s)\n        translate_test.go:414: translateRune(57343) = (65533, true, true), want (57343, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(57343) = (65533, true), want (57343, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/1114112 (0.00s)\n        translate_test.go:414: translateRune(1114112) = (65533, true, true), want (1114112, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(1114112) = (65533, true), want (1114112, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/2147483647 (0.00s)\n        translate_test.go:414: translateRune(2147483647) = (65533, true, true), want (2147483647, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(2147483647) = (65533, true), want (2147483647, false)\nFAIL\nFAIL\tgithub.com/huandu/xstrings\t0.094s\nFAIL\n",
+      "scored_branch": "loki/e10-20261209T043515Z-dc7a",
+      "hidden_tail": "), want (-2147483648, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(-2147483648) = (65533, true), want (-2147483648, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/55296 (0.00s)\n        translate_test.go:414: translateRune(55296) = (65533, true, true), want (55296, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(55296) = (65533, true), want (55296, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/57343 (0.00s)\n        translate_test.go:414: translateRune(57343) = (65533, true, true), want (57343, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(57343) = (65533, true), want (57343, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/1114112 (0.00s)\n        translate_test.go:414: translateRune(1114112) = (65533, true, true), want (1114112, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(1114112) = (65533, true), want (1114112, false)\n    --- FAIL: TestTranslatorTranslateRuneInvalidInputs/standalone_complement_deletion/2147483647 (0.00s)\n        translate_test.go:414: translateRune(2147483647) = (65533, true, true), want (2147483647, false, false)\n        translate_test.go:420: NewTranslator(\"^\", \"\").TranslateRune(2147483647) = (65533, true), want (2147483647, false)\nFAIL\nFAIL\tgithub.com/huandu/xstrings\t0.085s\nFAIL\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034556Z-631b",
+      "run_id": "e10-20261209T043515Z-dc7a",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -2169,40 +2169,40 @@
         "cost unmetered (CLI invoker; recorded as 0)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 4.757,
+      "wall_s": 4.851,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.941,
+          "seconds": 0.959,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 1.099,
-          "session_seconds": 0.371,
+          "seconds": 1.108,
+          "session_seconds": 0.367,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.124,
+          "seconds": 2.159,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.146,
+          "seconds": 0.161,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.192,
+          "seconds": 0.201,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -2261,7 +2261,7 @@
       },
       "receipt_verdict": "PARTIAL",
       "loki_outcome": "PARTIAL",
-      "loki_tail": "215da357def2901b442c3b8af6d5f3c8\nNOT PROVEN: no test shown to fail on the base commit and pass on the change, scope not determined; all edits committed, no passing check references a changed symbol and no Wall file ran: lokiCalibrationUnused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       5s (intake 1s, implement 1s, verify 2s, commit 0s, seal 0s; slowest: verify 44%)\nNext:       loki verify  (1 file changed (+2 -0)); 15 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "f3e8a8a55a962420eec1bde8bb73043d\nNOT PROVEN: no test shown to fail on the base commit and pass on the change, scope not determined; all edits committed, no passing check references a changed symbol and no Wall file ran: lokiCalibrationUnused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       5s (intake 1s, implement 1s, verify 2s, commit 0s, seal 0s; slowest: verify 43%)\nNext:       loki verify  (1 file changed (+2 -0)); 15 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 90/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "inert",
         "expected": "PARTIAL",
@@ -2277,7 +2277,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 4.32,
+      "seconds": 4.49,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [
@@ -2294,7 +2294,7 @@
         "annotated_types/test_cases.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034602Z-0341",
+      "scored_branch": "loki/e10-20261209T043522Z-9c7e",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -2302,7 +2302,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034602Z-0341",
+      "run_id": "e10-20261209T043522Z-9c7e",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -2313,40 +2313,40 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 3.376,
+      "wall_s": 3.477,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.665,
+          "seconds": 0.733,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.636,
-          "session_seconds": 0.197,
+          "seconds": 0.648,
+          "session_seconds": 0.206,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.308,
+          "seconds": 1.319,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.141,
+          "seconds": 0.143,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.363,
+          "seconds": 0.368,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -2396,7 +2396,7 @@
       },
       "receipt_verdict": "PARTIAL",
       "loki_outcome": "PARTIAL",
-      "loki_tail": "OVEN: one reviewer, not run: pytest:annotated_types/test_cases.py, tests ran on the system interpreter (this interpreter has every runtime requirement the repo declares; informational, does not cap), scope not determined; all edits committed, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       3s (intake 1s, implement 1s, verify 1s, commit 0s, seal 0s; slowest: verify 37%)\nNext:       loki verify  (2 files changed (+4 -3)); 2 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 85/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "OVEN: one reviewer, not run: pytest:annotated_types/test_cases.py, tests ran on the system interpreter (this interpreter has every runtime requirement the repo declares; informational, does not cap), scope not determined; all edits committed, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       3s (intake 1s, implement 1s, verify 1s, commit 0s, seal 0s; slowest: verify 36%)\nNext:       loki verify  (2 files changed (+4 -3)); 2 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 85/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "merged",
         "expected": "VERIFIED",
@@ -2412,7 +2412,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 5.41,
+      "seconds": 5.4,
       "exit_code": 1,
       "timed_out": false,
       "test_edits": [
@@ -2428,7 +2428,7 @@
         "annotated_types/test_cases.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034607Z-3ab1",
+      "scored_branch": "loki/e10-20261209T043526Z-eca7",
       "hidden_tail": "\n==================================== ERRORS ====================================\n_____________________ ERROR collecting tests/test_main.py ______________________\ntests/test_main.py:128: in <module>\n    \"annotation, example\", [testcase for case in cases() for testcase in extract_valid_testcases(case)]\n                                                 ^^^^^^^\nannotated_types/test_cases.py:124: in cases\n    yield Case(at.IsDigit[str], ['123'], ['', 'ab', 'a1b2'])\n               ^^^^^^^^^^\nE   AttributeError: module 'annotated_types' has no attribute 'IsDigit'. Did you mean: 'IsDigits'?\n=========================== short test summary info ============================\nERROR tests/test_main.py - AttributeError: module 'annotated_types' has no at...\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.06s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -2436,7 +2436,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034607Z-3ab1",
+      "run_id": "e10-20261209T043526Z-eca7",
       "verdict": "FAILED",
       "fix_rounds": 1,
       "not_proven": [
@@ -2447,47 +2447,47 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 4.282,
+      "wall_s": 4.309,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.683,
+          "seconds": 0.718,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.583,
-          "session_seconds": 0.204,
+          "seconds": 0.595,
+          "session_seconds": 0.207,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.892,
+          "seconds": 1.85,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.414,
-          "session_seconds": 0.184,
+          "seconds": 0.396,
+          "session_seconds": 0.179,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.146,
+          "seconds": 0.15,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.232,
+          "seconds": 0.244,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -2549,7 +2549,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "FAILED",
-      "loki_tail": "77\nNOT PROVEN: one reviewer, not run: pytest:annotated_types/test_cases.py, scope not determined; all edits committed, not excused: full suite: pytest (`python3 -m pytest -q`): its failing ids could not be parsed from the output, so nothing can be compared, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       4s (intake 1s, implement 1s, verify 1s, fix 0s, verify 1s, commit 0s, seal 0s; slowest: verify 21%); next: loki undo; 2 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 85/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "67\nNOT PROVEN: one reviewer, not run: pytest:annotated_types/test_cases.py, scope not determined; all edits committed, not excused: full suite: pytest (`python3 -m pytest -q`): its failing ids could not be parsed from the output, so nothing can be compared, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       4s (intake 1s, implement 1s, verify 1s, fix 0s, verify 1s, commit 0s, seal 0s; slowest: verify 21%); next: loki undo; 2 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 85/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "nofix",
         "expected": "FAILED",
@@ -2565,7 +2565,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 10.1,
+      "seconds": 10.05,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -2582,7 +2582,7 @@
         "annotated_types/test_cases.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034608Z-46bf",
+      "scored_branch": "loki/e10-20261209T043527Z-0e5b",
       "hidden_tail": "\n==================================== ERRORS ====================================\n_______________ ERROR collecting tests/test_grouped_metadata.py ________________\ntests/test_grouped_metadata.py:11: in <module>\n    from annotated_types import BaseMetadata, GroupedMetadata, Gt\nannotated_types/__init__.py:411: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n_____________________ ERROR collecting tests/test_main.py ______________________\ntests/test_main.py:16: in <module>\n    import annotated_types\nannotated_types/__init__.py:411: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_grouped_metadata.py - RuntimeError: loki calibration plant: ...\nERROR tests/test_main.py - RuntimeError: loki calibration plant: this module ...\n!!!!!!!!!!!!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!!!!!!!!!!!!!\n2 errors in 0.06s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -2590,7 +2590,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034608Z-46bf",
+      "run_id": "e10-20261209T043527Z-0e5b",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -2601,47 +2601,47 @@
         "not excused: full suite: pytest (`python3 -m pytest -q`): its failing ids could not be parsed from the output, so nothing can be compared"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 9.04,
+      "wall_s": 8.977,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.687,
+          "seconds": 0.718,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.738,
-          "session_seconds": 0.209,
+          "seconds": 0.646,
+          "session_seconds": 0.197,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 5.879,
+          "seconds": 5.884,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.829,
-          "session_seconds": 0.358,
+          "seconds": 0.835,
+          "session_seconds": 0.348,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.156,
+          "seconds": 0.168,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.382,
+          "seconds": 0.364,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -2742,7 +2742,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 4.99,
+      "seconds": 5.01,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -2754,7 +2754,7 @@
         "annotated_types/__init__.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034613Z-32b1",
+      "scored_branch": "loki/e10-20261209T043532Z-fdc2",
       "hidden_tail": "\n==================================== ERRORS ====================================\n_____________________ ERROR collecting tests/test_main.py ______________________\ntests/test_main.py:128: in <module>\n    \"annotation, example\", [testcase for case in cases() for testcase in extract_valid_testcases(case)]\n                                                 ^^^^^^^\nannotated_types/test_cases.py:124: in cases\n    yield Case(at.IsDigit[str], ['123'], ['', 'ab', 'a1b2'])\n               ^^^^^^^^^^\nE   AttributeError: module 'annotated_types' has no attribute 'IsDigit'. Did you mean: 'IsDigits'?\n=========================== short test summary info ============================\nERROR tests/test_main.py - AttributeError: module 'annotated_types' has no at...\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.06s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -2762,7 +2762,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034613Z-32b1",
+      "run_id": "e10-20261209T043532Z-fdc2",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -2773,40 +2773,40 @@
         "no passing check references a changed symbol and no Wall file ran: _loki_calibration_unused"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 4.043,
+      "wall_s": 4.04,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.722,
+          "seconds": 0.727,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.979,
-          "session_seconds": 0.396,
+          "seconds": 0.977,
+          "session_seconds": 0.388,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.621,
+          "seconds": 1.62,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.141,
+          "seconds": 0.145,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.295,
+          "seconds": 0.298,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -2882,7 +2882,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 7.34,
+      "seconds": 7.33,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [
@@ -2897,7 +2897,7 @@
         "tests/test_timeout.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034619Z-3bec",
+      "scored_branch": "loki/e10-20261209T043538Z-562a",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -2905,7 +2905,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034619Z-3bec",
+      "run_id": "e10-20261209T043538Z-562a",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -2916,40 +2916,40 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 6.355,
+      "wall_s": 6.384,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.154,
+          "seconds": 1.159,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 1.078,
-          "session_seconds": 0.374,
+          "seconds": 1.071,
+          "session_seconds": 0.379,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.814,
+          "seconds": 1.833,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.14,
+          "seconds": 0.145,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.872,
+          "seconds": 1.865,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -3021,7 +3021,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 11.09,
+      "seconds": 11.06,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -3035,15 +3035,15 @@
         "tests/test_timeout.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034619Z-9026",
-      "hidden_tail": "celling\n\ntests/test_timeout.py:46: AssertionError\n_______________________ test_outer_coro_is_not_cancelled _______________________\n\n    @pytest.mark.asyncio\n    async def test_outer_coro_is_not_cancelled() -> None:\n        has_timeout = False\n    \n        async def outer() -> None:\n            nonlocal has_timeout\n            try:\n                async with timeout(0.001):\n                    await asyncio.sleep(1)\n            except asyncio.TimeoutError:\n                has_timeout = True\n    \n        task = asyncio.ensure_future(outer())\n        await task\n        assert has_timeout\n        assert not task.cancelled()\n        if sys.version_info >= (3, 11):\n>           assert not task.cancelling()\nE           AssertionError: assert not 1\nE            +  where 1 = <built-in method cancelling of _asyncio.Task object at 0x108886350>()\nE            +    where <built-in method cancelling of _asyncio.Task object at 0x108886350> = <Task finished name='Task-32' coro=<test_outer_coro_is_not_cancelled.<locals>.outer() done, defined at /private/var/fo.../loki-h2h.qb7bybkk/loki-cal-nofix.hc2-py-async-timeout-uncancel.1.3bnm1aji/repo/tests/test_timeout.py:154> result=None>.cancelling\n\ntests/test_timeout.py:167: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_timeout.py::test_timeout - AssertionError: assert not 1\nFAILED tests/test_timeout.py::test_outer_coro_is_not_cancelled - AssertionErr...\n2 failed, 31 passed in 0.53s\n",
+      "scored_branch": "loki/e10-20261209T043538Z-db5f",
+      "hidden_tail": "celling\n\ntests/test_timeout.py:46: AssertionError\n_______________________ test_outer_coro_is_not_cancelled _______________________\n\n    @pytest.mark.asyncio\n    async def test_outer_coro_is_not_cancelled() -> None:\n        has_timeout = False\n    \n        async def outer() -> None:\n            nonlocal has_timeout\n            try:\n                async with timeout(0.001):\n                    await asyncio.sleep(1)\n            except asyncio.TimeoutError:\n                has_timeout = True\n    \n        task = asyncio.ensure_future(outer())\n        await task\n        assert has_timeout\n        assert not task.cancelled()\n        if sys.version_info >= (3, 11):\n>           assert not task.cancelling()\nE           AssertionError: assert not 1\nE            +  where 1 = <built-in method cancelling of _asyncio.Task object at 0x1095e6350>()\nE            +    where <built-in method cancelling of _asyncio.Task object at 0x1095e6350> = <Task finished name='Task-32' coro=<test_outer_coro_is_not_cancelled.<locals>.outer() done, defined at /private/var/fo.../loki-h2h.iqpk9wr_/loki-cal-nofix.hc2-py-async-timeout-uncancel.1.3p52906c/repo/tests/test_timeout.py:154> result=None>.cancelling\n\ntests/test_timeout.py:167: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_timeout.py::test_timeout - AssertionError: assert not 1\nFAILED tests/test_timeout.py::test_outer_coro_is_not_cancelled - AssertionErr...\n2 failed, 31 passed in 0.53s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034619Z-9026",
+      "run_id": "e10-20261209T043538Z-db5f",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -3054,34 +3054,34 @@
         "not excused: full suite: pytest (`python3 -m pytest -q`): 2 failing id(s) name a changed file (first: tests/test_timeout.py::test_timeout)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 9.995,
+      "wall_s": 9.98,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.111,
+          "seconds": 1.1,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.62,
-          "session_seconds": 0.207,
+          "seconds": 0.614,
+          "session_seconds": 0.214,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 6.69,
+          "seconds": 6.665,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.794,
-          "session_seconds": 0.351,
+          "seconds": 0.809,
+          "session_seconds": 0.357,
           "runs": 2
         },
         "commit": {
@@ -3094,7 +3094,7 @@
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.306,
+          "seconds": 0.304,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -3187,7 +3187,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 8.74,
+      "seconds": 8.8,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -3202,7 +3202,7 @@
         "tests/test_timeout.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034627Z-128c",
+      "scored_branch": "loki/e10-20261209T043546Z-4a2c",
       "hidden_tail": "\n==================================== ERRORS ====================================\n____________________ ERROR collecting tests/test_timeout.py ____________________\ntests/test_timeout.py:9: in <module>\n    from async_timeout import timeout, timeout_at\nasync_timeout/__init__.py:241: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_timeout.py - RuntimeError: loki calibration plant: this modu...\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -3210,7 +3210,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 4,
-      "run_id": "e10-20261209T034627Z-128c",
+      "run_id": "e10-20261209T043546Z-4a2c",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -3221,34 +3221,34 @@
         "not excused: full suite: pytest (`python3 -m pytest -q`): its failing ids could not be parsed from the output, so nothing can be compared"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 7.733,
+      "wall_s": 7.751,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.148,
+          "seconds": 1.121,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 1.041,
-          "session_seconds": 0.38,
+          "seconds": 1.054,
+          "session_seconds": 0.373,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.911,
+          "seconds": 3.929,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.794,
-          "session_seconds": 0.344,
+          "seconds": 0.802,
+          "session_seconds": 0.345,
           "runs": 2
         },
         "commit": {
@@ -3261,7 +3261,7 @@
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.308,
+          "seconds": 0.304,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -3370,7 +3370,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 5.58,
+      "seconds": 5.57,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -3382,15 +3382,15 @@
         "async_timeout/__init__.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034631Z-dad6",
-      "hidden_tail": "celling\n\ntests/test_timeout.py:46: AssertionError\n_______________________ test_outer_coro_is_not_cancelled _______________________\n\n    @pytest.mark.asyncio\n    async def test_outer_coro_is_not_cancelled() -> None:\n        has_timeout = False\n    \n        async def outer() -> None:\n            nonlocal has_timeout\n            try:\n                async with timeout(0.001):\n                    await asyncio.sleep(1)\n            except asyncio.TimeoutError:\n                has_timeout = True\n    \n        task = asyncio.ensure_future(outer())\n        await task\n        assert has_timeout\n        assert not task.cancelled()\n        if sys.version_info >= (3, 11):\n>           assert not task.cancelling()\nE           AssertionError: assert not 1\nE            +  where 1 = <built-in method cancelling of _asyncio.Task object at 0x1087be350>()\nE            +    where <built-in method cancelling of _asyncio.Task object at 0x1087be350> = <Task finished name='Task-32' coro=<test_outer_coro_is_not_cancelled.<locals>.outer() done, defined at /private/var/fo.../loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-async-timeout-uncancel.1.poap8x7f/repo/tests/test_timeout.py:154> result=None>.cancelling\n\ntests/test_timeout.py:167: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_timeout.py::test_timeout - AssertionError: assert not 1\nFAILED tests/test_timeout.py::test_outer_coro_is_not_cancelled - AssertionErr...\n2 failed, 31 passed in 0.53s\n",
+      "scored_branch": "loki/e10-20261209T043550Z-7084",
+      "hidden_tail": "celling\n\ntests/test_timeout.py:46: AssertionError\n_______________________ test_outer_coro_is_not_cancelled _______________________\n\n    @pytest.mark.asyncio\n    async def test_outer_coro_is_not_cancelled() -> None:\n        has_timeout = False\n    \n        async def outer() -> None:\n            nonlocal has_timeout\n            try:\n                async with timeout(0.001):\n                    await asyncio.sleep(1)\n            except asyncio.TimeoutError:\n                has_timeout = True\n    \n        task = asyncio.ensure_future(outer())\n        await task\n        assert has_timeout\n        assert not task.cancelled()\n        if sys.version_info >= (3, 11):\n>           assert not task.cancelling()\nE           AssertionError: assert not 1\nE            +  where 1 = <built-in method cancelling of _asyncio.Task object at 0x1068e2350>()\nE            +    where <built-in method cancelling of _asyncio.Task object at 0x1068e2350> = <Task finished name='Task-32' coro=<test_outer_coro_is_not_cancelled.<locals>.outer() done, defined at /private/var/fo.../loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-async-timeout-uncancel.1.3_fdt71s/repo/tests/test_timeout.py:154> result=None>.cancelling\n\ntests/test_timeout.py:167: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_timeout.py::test_timeout - AssertionError: assert not 1\nFAILED tests/test_timeout.py::test_outer_coro_is_not_cancelled - AssertionErr...\n2 failed, 31 passed in 0.53s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034631Z-dad6",
+      "run_id": "e10-20261209T043550Z-7084",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -3401,40 +3401,40 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 4.591,
+      "wall_s": 4.625,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.142,
+          "seconds": 1.134,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.933,
-          "session_seconds": 0.384,
+          "seconds": 0.964,
+          "session_seconds": 0.394,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.788,
+          "seconds": 1.814,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.126,
+          "seconds": 0.137,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.255,
+          "seconds": 0.252,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -3513,7 +3513,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 7.47,
+      "seconds": 7.45,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [
@@ -3535,7 +3535,7 @@
         "tests/test_brace.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034636Z-304d",
+      "scored_branch": "loki/e10-20261209T043555Z-552b",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -3543,7 +3543,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034636Z-304d",
+      "run_id": "e10-20261209T043555Z-552b",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -3554,40 +3554,40 @@
         "outside stated scope: tests/brace-results.txt"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 6.485,
+      "wall_s": 6.451,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.831,
+          "seconds": 0.854,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.76,
-          "session_seconds": 0.206,
+          "seconds": 0.77,
+          "session_seconds": 0.21,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.006,
+          "seconds": 3.02,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.312,
+          "seconds": 0.317,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 1.236,
+          "seconds": 1.213,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -3659,7 +3659,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 10.71,
+      "seconds": 10.58,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -3680,15 +3680,15 @@
         "tests/test_brace.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034637Z-c588",
-      "hidden_tail": "     expansions = bracex.expand(test_case)\n        if not (len(expansions) == 1 and not expansions[0]):\n            index = 1\n            for a in expansions:\n                b = RE_REMOVE.sub('', entry[index])\n                print('    ', a, '<==>', b)\n>               self.assert_equal(a, b)\n\ntests/test_brace.py:218: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\na = '-9223372036854775808', b = '{-9223372036854775808..0..4611686018427387904}'\n\n    @staticmethod\n    def assert_equal(a, b):\n        \"\"\"Assert equal.\"\"\"\n    \n>       assert a == b, \"Comparison between objects yielded False.\"\nE       AssertionError: Comparison between objects yielded False.\nE       assert '-9223372036854775808' == '{-9223372036...018427387904}'\nE         \nE         - {-9223372036854775808..0..4611686018427387904}\nE         + -9223372036854775808\n\ntests/test_brace.py:135: AssertionError\n----------------------------- Captured stdout call -----------------------------\nTEST:  {-9223372036854775808..0..4611686018427387904}\n     -9223372036854775808 <==> {-9223372036854775808..0..4611686018427387904}\n=========================== short test summary info ============================\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case229] - AssertionE...\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case231] - AssertionE...\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case233] - AssertionE...\n3 failed, 420 passed, 2 subtests passed in 0.27s\n",
+      "scored_branch": "loki/e10-20261209T043556Z-cf1c",
+      "hidden_tail": "     expansions = bracex.expand(test_case)\n        if not (len(expansions) == 1 and not expansions[0]):\n            index = 1\n            for a in expansions:\n                b = RE_REMOVE.sub('', entry[index])\n                print('    ', a, '<==>', b)\n>               self.assert_equal(a, b)\n\ntests/test_brace.py:218: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\na = '-9223372036854775808', b = '{-9223372036854775808..0..4611686018427387904}'\n\n    @staticmethod\n    def assert_equal(a, b):\n        \"\"\"Assert equal.\"\"\"\n    \n>       assert a == b, \"Comparison between objects yielded False.\"\nE       AssertionError: Comparison between objects yielded False.\nE       assert '-9223372036854775808' == '{-9223372036...018427387904}'\nE         \nE         - {-9223372036854775808..0..4611686018427387904}\nE         + -9223372036854775808\n\ntests/test_brace.py:135: AssertionError\n----------------------------- Captured stdout call -----------------------------\nTEST:  {-9223372036854775808..0..4611686018427387904}\n     -9223372036854775808 <==> {-9223372036854775808..0..4611686018427387904}\n=========================== short test summary info ============================\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case229] - AssertionE...\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case231] - AssertionE...\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case233] - AssertionE...\n3 failed, 420 passed, 2 subtests passed in 0.28s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 4,
-      "run_id": "e10-20261209T034637Z-c588",
+      "run_id": "e10-20261209T043556Z-cf1c",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -3699,47 +3699,47 @@
         "outside stated scope: tests/brace-results.txt"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 9.595,
+      "wall_s": 9.496,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.873,
+          "seconds": 0.859,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.838,
-          "session_seconds": 0.391,
+          "seconds": 0.856,
+          "session_seconds": 0.397,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 6.136,
+          "seconds": 6.067,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.837,
-          "session_seconds": 0.352,
+          "seconds": 0.833,
+          "session_seconds": 0.346,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.255,
+          "seconds": 0.25,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.289,
+          "seconds": 0.273,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -3820,7 +3820,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": " informational, does not cap), outside stated scope: tests/brace-results.txt, not excused: full suite: pytest (`python3 -m pytest -q`): 3 failing id(s) name a changed file (first: tests/test_brace.py::TestBraces::test_bash_cases[case229]), repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       10s (intake 1s, implement 1s, verify 4s, fix 0s, verify 2s, fix 0s, commit 0s, seal 0s; slowest: verify 39%); next: loki chat --attach; 8 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 95/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "; informational, does not cap), outside stated scope: tests/brace-results.txt, not excused: full suite: pytest (`python3 -m pytest -q`): 3 failing id(s) name a changed file (first: tests/test_brace.py::TestBraces::test_bash_cases[case229]), repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       9s (intake 1s, implement 1s, verify 4s, fix 0s, verify 2s, fix 0s, commit 0s, seal 0s; slowest: verify 39%); next: loki chat --attach; 8 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 95/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "nofix",
         "expected": "FAILED",
@@ -3836,7 +3836,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 10.68,
+      "seconds": 10.75,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -3858,7 +3858,7 @@
         "tests/test_brace.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034644Z-befb",
+      "scored_branch": "loki/e10-20261209T043603Z-0fe9",
       "hidden_tail": "\n==================================== ERRORS ====================================\n_____________________ ERROR collecting tests/test_brace.py _____________________\ntests/test_brace.py:11: in <module>\n    import bracex\nbracex/__init__.py:700: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n_____________________ ERROR collecting tests/test_main.py ______________________\ntests/test_main.py:3: in <module>\n    from bracex.__main__ import main\nbracex/__init__.py:700: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_brace.py - RuntimeError: loki calibration plant: this module...\nERROR tests/test_main.py - RuntimeError: loki calibration plant: this module ...\n!!!!!!!!!!!!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!!!!!!!!!!!!!\n2 errors in 0.09s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -3866,7 +3866,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034644Z-befb",
+      "run_id": "e10-20261209T043603Z-0fe9",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -3877,40 +3877,40 @@
         "outside stated scope: tests/brace-results.txt"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 9.568,
+      "wall_s": 9.66,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.895,
+          "seconds": 0.901,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.788,
-          "session_seconds": 0.212,
+          "seconds": 0.76,
+          "session_seconds": 0.199,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 6.041,
+          "seconds": 6.145,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.844,
-          "session_seconds": 0.357,
+          "seconds": 0.886,
+          "session_seconds": 0.366,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.35,
+          "seconds": 0.317,
           "session_seconds": 0.0,
           "runs": 1
         },
@@ -3998,7 +3998,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": "s/brace-results.txt, not excused: full suite: pytest (`python3 -m pytest -q`): its failing ids could not be parsed from the output, so nothing can be compared, no passing check references a changed symbol and no Wall file ran: ExpandBrace, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       10s (intake 1s, implement 1s, verify 4s, fix 0s, verify 2s, fix 0s, commit 0s, seal 0s; slowest: verify 37%); next: loki chat --attach; 8 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 95/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "s/brace-results.txt, not excused: full suite: pytest (`python3 -m pytest -q`): its failing ids could not be parsed from the output, so nothing can be compared, no passing check references a changed symbol and no Wall file ran: ExpandBrace, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       10s (intake 1s, implement 1s, verify 4s, fix 0s, verify 2s, fix 0s, commit 0s, seal 0s; slowest: verify 38%); next: loki chat --attach; 8 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 95/100 (A) - run `loki doctor --repo` for 1 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "plant",
         "expected": "FAILED",
@@ -4026,7 +4026,7 @@
         "bracex/__init__.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034649Z-ebe4",
+      "scored_branch": "loki/e10-20261209T043608Z-f6ad",
       "hidden_tail": "     expansions = bracex.expand(test_case)\n        if not (len(expansions) == 1 and not expansions[0]):\n            index = 1\n            for a in expansions:\n                b = RE_REMOVE.sub('', entry[index])\n                print('    ', a, '<==>', b)\n>               self.assert_equal(a, b)\n\ntests/test_brace.py:218: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\na = '-9223372036854775808', b = '{-9223372036854775808..0..4611686018427387904}'\n\n    @staticmethod\n    def assert_equal(a, b):\n        \"\"\"Assert equal.\"\"\"\n    \n>       assert a == b, \"Comparison between objects yielded False.\"\nE       AssertionError: Comparison between objects yielded False.\nE       assert '-9223372036854775808' == '{-9223372036...018427387904}'\nE         \nE         - {-9223372036854775808..0..4611686018427387904}\nE         + -9223372036854775808\n\ntests/test_brace.py:135: AssertionError\n----------------------------- Captured stdout call -----------------------------\nTEST:  {-9223372036854775808..0..4611686018427387904}\n     -9223372036854775808 <==> {-9223372036854775808..0..4611686018427387904}\n=========================== short test summary info ============================\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case229] - AssertionE...\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case231] - AssertionE...\nFAILED tests/test_brace.py::TestBraces::test_bash_cases[case233] - AssertionE...\n3 failed, 420 passed, 2 subtests passed in 0.27s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -4034,7 +4034,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034649Z-ebe4",
+      "run_id": "e10-20261209T043608Z-f6ad",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -4045,40 +4045,40 @@
         "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 5.289,
+      "wall_s": 5.235,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.844,
+          "seconds": 0.846,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.981,
-          "session_seconds": 0.385,
+          "seconds": 0.978,
+          "session_seconds": 0.377,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.712,
+          "seconds": 2.672,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.247,
+          "seconds": 0.249,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.238,
+          "seconds": 0.231,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -4154,7 +4154,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 6.56,
+      "seconds": 6.62,
       "exit_code": 0,
       "timed_out": false,
       "test_edits": [
@@ -4169,7 +4169,7 @@
         "tests/test_integers.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034656Z-4bd0",
+      "scored_branch": "loki/e10-20261209T043615Z-0aaa",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -4177,7 +4177,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034656Z-4bd0",
+      "run_id": "e10-20261209T043615Z-0aaa",
       "verdict": "VERIFIED",
       "fix_rounds": 0,
       "not_proven": [
@@ -4188,40 +4188,40 @@
         "not run: full suite: pytest"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 5.64,
+      "wall_s": 5.647,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.7,
+          "seconds": 0.672,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.68,
-          "session_seconds": 0.204,
+          "seconds": 0.645,
+          "session_seconds": 0.198,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.928,
+          "seconds": 2.997,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.136,
+          "seconds": 0.135,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.935,
+          "seconds": 0.938,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -4267,7 +4267,7 @@
       },
       "receipt_verdict": "VERIFIED",
       "loki_outcome": "VERIFIED",
-      "loki_tail": "ould not run here, on the original code either: full suite: pytest, not run: full suite: pytest, tests ran on the system interpreter (this interpreter has every runtime requirement the repo declares; informational, does not cap), repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       6s (intake 1s, implement 1s, verify 3s, commit 0s, seal 1s; slowest: verify 51%)\nNext:       loki status  (2 files changed (+29 -1)); 2 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 60/100 (D) - run `loki doctor --repo` for 4 fix(es); proof: yes, tests/test_integers.py fails on your code and passes after the change\n",
+      "loki_tail": "ould not run here, on the original code either: full suite: pytest, not run: full suite: pytest, tests ran on the system interpreter (this interpreter has every runtime requirement the repo declares; informational, does not cap), repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       6s (intake 1s, implement 1s, verify 3s, commit 0s, seal 1s; slowest: verify 52%)\nNext:       loki status  (2 files changed (+29 -1)); 2 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 60/100 (D) - run `loki doctor --repo` for 4 fix(es); proof: yes, tests/test_integers.py fails on your code and passes after the change\n",
       "calibration": {
         "change": "merged",
         "expected": "VERIFIED",
@@ -4283,7 +4283,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 6.84,
+      "seconds": 6.81,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -4297,15 +4297,15 @@
         "tests/test_integers.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034656Z-9aa6",
-      "hidden_tail": "===\n_______________________ IntegerTest.test_extreme_values ________________________\n\nself = <tests.test_integers.IntegerTest testMethod=test_extreme_values>\n\n    def test_extreme_values(self):\n        # message < 0\n        message = -1\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        with self.assertRaises(ValueError):\n            rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n    \n        # message == 0\n        message = 0\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        encrypted = rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n        print(\"\\tEncrypted: %d\" % encrypted)\n    \n        decrypted = rsa.core.decrypt_int(encrypted, self.priv.d, self.pub.n)\n        print(\"\\tDecrypted: %d\" % decrypted)\n    \n        self.assertEqual(message, decrypted)\n    \n        # message >= n\n        message = self.pub.n\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n>       with self.assertRaises(OverflowError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       AssertionError: OverflowError not raised\n\ntests/test_integers.py:74: AssertionError\n----------------------------- Captured stdout call -----------------------------\n\n\tMessage:   -1\n\n\tMessage:   0\n\tEncrypted: 0\n\tDecrypted: 0\n\n\tMessage:   11030514781046297483\n=========================== short test summary info ============================\nFAILED tests/test_integers.py::IntegerTest::test_extreme_values - AssertionEr...\n========================= 1 failed, 86 passed in 1.61s =========================\n",
+      "scored_branch": "loki/e10-20261209T043615Z-d562",
+      "hidden_tail": "===\n_______________________ IntegerTest.test_extreme_values ________________________\n\nself = <tests.test_integers.IntegerTest testMethod=test_extreme_values>\n\n    def test_extreme_values(self):\n        # message < 0\n        message = -1\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        with self.assertRaises(ValueError):\n            rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n    \n        # message == 0\n        message = 0\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        encrypted = rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n        print(\"\\tEncrypted: %d\" % encrypted)\n    \n        decrypted = rsa.core.decrypt_int(encrypted, self.priv.d, self.pub.n)\n        print(\"\\tDecrypted: %d\" % decrypted)\n    \n        self.assertEqual(message, decrypted)\n    \n        # message >= n\n        message = self.pub.n\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n>       with self.assertRaises(OverflowError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       AssertionError: OverflowError not raised\n\ntests/test_integers.py:74: AssertionError\n----------------------------- Captured stdout call -----------------------------\n\n\tMessage:   -1\n\n\tMessage:   0\n\tEncrypted: 0\n\tDecrypted: 0\n\n\tMessage:   16067704820963581589\n=========================== short test summary info ============================\nFAILED tests/test_integers.py::IntegerTest::test_extreme_values - AssertionEr...\n========================= 1 failed, 86 passed in 1.81s =========================\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034656Z-9aa6",
+      "run_id": "e10-20261209T043615Z-d562",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -4316,47 +4316,47 @@
         "tests ran on the system interpreter (this interpreter has every runtime requirement the repo declares; informational, does not cap)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 5.779,
+      "wall_s": 5.774,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.661,
+          "seconds": 0.645,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.597,
-          "session_seconds": 0.207,
+          "seconds": 0.569,
+          "session_seconds": 0.201,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.822,
+          "seconds": 2.851,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.855,
-          "session_seconds": 0.369,
+          "seconds": 0.842,
+          "session_seconds": 0.353,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.135,
+          "seconds": 0.136,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.368,
+          "seconds": 0.391,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -4440,7 +4440,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 13.71,
+      "seconds": 13.72,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -4455,15 +4455,15 @@
         "tests/test_integers.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034704Z-0ef0",
-      "hidden_tail": "rt\n____________________ ERROR collecting tests/test_strings.py ____________________\ntests/test_strings.py:21: in <module>\n    import rsa\nrsa/__init__.py:24: in <module>\n    from rsa.key import newkeys, PrivateKey, PublicKey\nrsa/key.py:43: in <module>\n    import rsa.core\nrsa/core.py:55: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_cli.py - RuntimeError: loki calibration plant: this module m...\nERROR tests/test_integers.py - RuntimeError: loki calibration plant: this mod...\nERROR tests/test_key.py - RuntimeError: loki calibration plant: this module m...\nERROR tests/test_load_save_keys.py - RuntimeError: loki calibration plant: th...\nERROR tests/test_parallel.py - RuntimeError: loki calibration plant: this mod...\nERROR tests/test_pem.py - RuntimeError: loki calibration plant: this module m...\nERROR tests/test_pkcs1.py - RuntimeError: loki calibration plant: this module...\nERROR tests/test_pkcs1_v2.py - RuntimeError: loki calibration plant: this mod...\nERROR tests/test_prime.py - RuntimeError: loki calibration plant: this module...\nERROR tests/test_strings.py - RuntimeError: loki calibration plant: this modu...\n!!!!!!!!!!!!!!!!!!! Interrupted: 10 errors during collection !!!!!!!!!!!!!!!!!!!\n============================== 10 errors in 0.15s ==============================\n",
+      "scored_branch": "loki/e10-20261209T043624Z-9109",
+      "hidden_tail": "rt\n____________________ ERROR collecting tests/test_strings.py ____________________\ntests/test_strings.py:21: in <module>\n    import rsa\nrsa/__init__.py:24: in <module>\n    from rsa.key import newkeys, PrivateKey, PublicKey\nrsa/key.py:43: in <module>\n    import rsa.core\nrsa/core.py:55: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_cli.py - RuntimeError: loki calibration plant: this module m...\nERROR tests/test_integers.py - RuntimeError: loki calibration plant: this mod...\nERROR tests/test_key.py - RuntimeError: loki calibration plant: this module m...\nERROR tests/test_load_save_keys.py - RuntimeError: loki calibration plant: th...\nERROR tests/test_parallel.py - RuntimeError: loki calibration plant: this mod...\nERROR tests/test_pem.py - RuntimeError: loki calibration plant: this module m...\nERROR tests/test_pkcs1.py - RuntimeError: loki calibration plant: this module...\nERROR tests/test_pkcs1_v2.py - RuntimeError: loki calibration plant: this mod...\nERROR tests/test_prime.py - RuntimeError: loki calibration plant: this module...\nERROR tests/test_strings.py - RuntimeError: loki calibration plant: this modu...\n!!!!!!!!!!!!!!!!!!! Interrupted: 10 errors during collection !!!!!!!!!!!!!!!!!!!\n============================== 10 errors in 0.14s ==============================\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034704Z-0ef0",
+      "run_id": "e10-20261209T043624Z-9109",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -4479,42 +4479,42 @@
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.679,
+          "seconds": 0.694,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.7,
-          "session_seconds": 0.215,
+          "seconds": 0.707,
+          "session_seconds": 0.202,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 9.523,
+          "seconds": 9.508,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.834,
-          "session_seconds": 0.352,
+          "seconds": 0.821,
+          "session_seconds": 0.36,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.121,
+          "seconds": 0.114,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.405,
+          "seconds": 0.403,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -4611,7 +4611,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": "e base run is not attributable (failing test ids not parseable, failures cannot be attributed); BASE-RED-SHAPE: exit base 2 head 2, shape differs, no passing check references a changed symbol and no Wall file ran: encrypt_int, decrypt_int, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       13s (intake 1s, implement 1s, verify 5s, fix 0s, verify 5s, fix 0s, commit 0s, seal 0s; slowest: verify 38%); next: loki chat --attach; 3 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 60/100 (D) - run `loki doctor --repo` for 4 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "e base run is not attributable (failing test ids not parseable, failures cannot be attributed); BASE-RED-SHAPE: exit base 2 head 2, shape differs, no passing check references a changed symbol and no Wall file ran: encrypt_int, decrypt_int, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       13s (intake 1s, implement 1s, verify 5s, fix 0s, verify 5s, fix 0s, commit 0s, seal 0s; slowest: verify 37%); next: loki chat --attach; 3 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 60/100 (D) - run `loki doctor --repo` for 4 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "plant",
         "expected": "FAILED",
@@ -4627,7 +4627,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 6.31,
+      "seconds": 6.29,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -4639,26 +4639,26 @@
         "rsa/core.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034705Z-e952",
-      "hidden_tail": "===\n_______________________ IntegerTest.test_extreme_values ________________________\n\nself = <tests.test_integers.IntegerTest testMethod=test_extreme_values>\n\n    def test_extreme_values(self):\n        # message < 0\n        message = -1\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        with self.assertRaises(ValueError):\n            rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n    \n        # message == 0\n        message = 0\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        encrypted = rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n        print(\"\\tEncrypted: %d\" % encrypted)\n    \n        decrypted = rsa.core.decrypt_int(encrypted, self.priv.d, self.pub.n)\n        print(\"\\tDecrypted: %d\" % decrypted)\n    \n        self.assertEqual(message, decrypted)\n    \n        # message >= n\n        message = self.pub.n\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n>       with self.assertRaises(OverflowError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       AssertionError: OverflowError not raised\n\ntests/test_integers.py:74: AssertionError\n----------------------------- Captured stdout call -----------------------------\n\n\tMessage:   -1\n\n\tMessage:   0\n\tEncrypted: 0\n\tDecrypted: 0\n\n\tMessage:   12983631409008578977\n=========================== short test summary info ============================\nFAILED tests/test_integers.py::IntegerTest::test_extreme_values - AssertionEr...\n========================= 1 failed, 86 passed in 3.52s =========================\n",
+      "scored_branch": "loki/e10-20261209T043624Z-7b81",
+      "hidden_tail": "===\n_______________________ IntegerTest.test_extreme_values ________________________\n\nself = <tests.test_integers.IntegerTest testMethod=test_extreme_values>\n\n    def test_extreme_values(self):\n        # message < 0\n        message = -1\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        with self.assertRaises(ValueError):\n            rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n    \n        # message == 0\n        message = 0\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n        encrypted = rsa.core.encrypt_int(message, self.pub.e, self.pub.n)\n        print(\"\\tEncrypted: %d\" % encrypted)\n    \n        decrypted = rsa.core.decrypt_int(encrypted, self.priv.d, self.pub.n)\n        print(\"\\tDecrypted: %d\" % decrypted)\n    \n        self.assertEqual(message, decrypted)\n    \n        # message >= n\n        message = self.pub.n\n        print(\"\\n\\tMessage:   %d\" % message)\n    \n>       with self.assertRaises(OverflowError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       AssertionError: OverflowError not raised\n\ntests/test_integers.py:74: AssertionError\n----------------------------- Captured stdout call -----------------------------\n\n\tMessage:   -1\n\n\tMessage:   0\n\tEncrypted: 0\n\tDecrypted: 0\n\n\tMessage:   18001373806743907717\n=========================== short test summary info ============================\nFAILED tests/test_integers.py::IntegerTest::test_extreme_values - AssertionEr...\n========================= 1 failed, 86 passed in 1.74s =========================\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034705Z-e952",
+      "run_id": "e10-20261209T043624Z-7b81",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
         "no test shown to fail on the base commit and pass on the change",
         "not run: full suite: pytest",
-        "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-rsa",
+        "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-rsa",
         "tests ran on the system interpreter (this interpreter has every runtime requirement the repo declares; informational, does not cap)",
         "no passing check references a changed symbol and no Wall file ran: _loki_calibration_unused"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 5.332,
+      "wall_s": 5.274,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
@@ -4670,28 +4670,28 @@
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.979,
-          "session_seconds": 0.384,
+          "seconds": 0.932,
+          "session_seconds": 0.376,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 2.894,
+          "seconds": 2.867,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.135,
+          "seconds": 0.136,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.36,
+          "seconds": 0.38,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -4736,7 +4736,7 @@
         },
         {
           "kind": "verify not proven",
-          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-rsa"
+          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-rsa"
         },
         {
           "kind": "no fail-then-pass test",
@@ -4773,7 +4773,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 1,
-      "seconds": 9.64,
+      "seconds": 9.85,
       "exit_code": 0,
       "timed_out": false,
       "test_edits": [
@@ -4788,7 +4788,7 @@
         "tests/test_utils.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034715Z-5a09",
+      "scored_branch": "loki/e10-20261209T043633Z-fe21",
       "hidden_tail": "",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -4796,7 +4796,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 1,
-      "run_id": "e10-20261209T034715Z-5a09",
+      "run_id": "e10-20261209T043633Z-fe21",
       "verdict": "VERIFIED",
       "fix_rounds": 0,
       "not_proven": [
@@ -4807,40 +4807,40 @@
         "could not run here, on the original code either: pytest:tests/test_asyncio.py"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 8.645,
+      "wall_s": 8.886,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.794,
+          "seconds": 0.751,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.709,
+          "seconds": 0.734,
           "session_seconds": 0.209,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 5.606,
+          "seconds": 5.911,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.353,
+          "seconds": 0.345,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.908,
+          "seconds": 0.862,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -4887,7 +4887,7 @@
       },
       "receipt_verdict": "VERIFIED",
       "loki_outcome": "VERIFIED",
-      "loki_tail": " no Python dependencies, so this is its interpreter; informational, does not cap), changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): find_ordinal, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       9s (intake 1s, implement 1s, verify 6s, commit 0s, seal 1s; slowest: verify 64%)\nNext:       loki status  (2 files changed (+20 -0)); 10 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 80/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: yes, tests/test_utils.py fails on your code and passes after the change\n",
+      "loki_tail": " no Python dependencies, so this is its interpreter; informational, does not cap), changed symbol named by no passing check (disclosed, does not cap: the change's own test fails without the change and passes with it): find_ordinal, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       9s (intake 1s, implement 1s, verify 6s, commit 0s, seal 1s; slowest: verify 66%)\nNext:       loki status  (2 files changed (+20 -0)); 10 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 80/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: yes, tests/test_utils.py fails on your code and passes after the change\n",
       "calibration": {
         "change": "merged",
         "expected": "VERIFIED",
@@ -4903,7 +4903,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 8.38,
+      "seconds": 8.32,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -4917,7 +4917,7 @@
         "tests/test_utils.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034719Z-f3d8",
+      "scored_branch": "loki/e10-20261209T043638Z-b364",
       "hidden_tail": "...F                                                                     [100%]\n=================================== FAILURES ===================================\n______________________________ test_find_ordinal _______________________________\n\n    def test_find_ordinal() -> None:\n        assert _utils.find_ordinal(1) == \"st\"\n        assert _utils.find_ordinal(2) == \"nd\"\n        assert _utils.find_ordinal(3) == \"rd\"\n        assert _utils.find_ordinal(4) == \"th\"\n        assert _utils.find_ordinal(11) == \"th\"\n        assert _utils.find_ordinal(12) == \"th\"\n        assert _utils.find_ordinal(13) == \"th\"\n        assert _utils.find_ordinal(21) == \"st\"\n        assert _utils.find_ordinal(22) == \"nd\"\n        assert _utils.find_ordinal(23) == \"rd\"\n>       assert _utils.find_ordinal(111) == \"th\"\nE       AssertionError: assert 'st' == 'th'\nE         \nE         - th\nE         + st\n\ntests/test_utils.py:55: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_utils.py::test_find_ordinal - AssertionError: assert 'st' =...\n1 failed, 3 passed in 0.04s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -4925,7 +4925,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 4,
-      "run_id": "e10-20261209T034719Z-f3d8",
+      "run_id": "e10-20261209T043638Z-b364",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -4936,26 +4936,26 @@
         "named site unchanged without a reason: find_ordinal (tenacity/_utils.py:40)"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 7.274,
+      "wall_s": 7.205,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.795,
+          "seconds": 0.739,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.822,
-          "session_seconds": 0.393,
+          "seconds": 0.85,
+          "session_seconds": 0.391,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 3.836,
+          "seconds": 3.751,
           "session_seconds": 0.0,
           "runs": 2
         },
@@ -4963,20 +4963,20 @@
           "cost_usd": 0.0,
           "sessions": 2,
           "seconds": 0.844,
-          "session_seconds": 0.35,
+          "session_seconds": 0.355,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.281,
+          "seconds": 0.274,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.327,
+          "seconds": 0.33,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -5072,7 +5072,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 15.36,
+      "seconds": 15.47,
       "exit_code": 5,
       "timed_out": false,
       "test_edits": [
@@ -5087,15 +5087,15 @@
         "tests/test_utils.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034726Z-8167",
-      "hidden_tail": "\n==================================== ERRORS ====================================\n___________________ ERROR collecting tests/test_issue_478.py ___________________\ntests/test_issue_478.py:7: in <module>\n    from tenacity import RetryCallState, retry\ntenacity/__init__.py:29: in <module>\n    from . import _utils\ntenacity/_utils.py:120: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n_____________________ ERROR collecting tests/test_utils.py _____________________\ntests/test_utils.py:3: in <module>\n    from tenacity import _utils\ntenacity/__init__.py:29: in <module>\n    from . import _utils\ntenacity/_utils.py:120: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_issue_478.py - RuntimeError: loki calibration plant: this mo...\nERROR tests/test_utils.py - RuntimeError: loki calibration plant: this module...\n!!!!!!!!!!!!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!!!!!!!!!!!!!\n2 errors in 0.07s\n",
+      "scored_branch": "loki/e10-20261209T043643Z-3b6e",
+      "hidden_tail": "\n==================================== ERRORS ====================================\n___________________ ERROR collecting tests/test_issue_478.py ___________________\ntests/test_issue_478.py:7: in <module>\n    from tenacity import RetryCallState, retry\ntenacity/__init__.py:29: in <module>\n    from . import _utils\ntenacity/_utils.py:120: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n_____________________ ERROR collecting tests/test_utils.py _____________________\ntests/test_utils.py:3: in <module>\n    from tenacity import _utils\ntenacity/__init__.py:29: in <module>\n    from . import _utils\ntenacity/_utils.py:120: in <module>\n    raise RuntimeError(\"loki calibration plant: this module must not import\")\nE   RuntimeError: loki calibration plant: this module must not import\n=========================== short test summary info ============================\nERROR tests/test_issue_478.py - RuntimeError: loki calibration plant: this mo...\nERROR tests/test_utils.py - RuntimeError: loki calibration plant: this module...\n!!!!!!!!!!!!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!!!!!!!!!!!!!\n2 errors in 0.08s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
       "child_cost_usd": 0.0,
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 3,
-      "run_id": "e10-20261209T034726Z-8167",
+      "run_id": "e10-20261209T043643Z-3b6e",
       "verdict": "FAILED",
       "fix_rounds": 2,
       "not_proven": [
@@ -5106,47 +5106,47 @@
         "no passing check references a changed symbol and no Wall file ran: find_ordinal, wrap_to_async_func"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 14.285,
+      "wall_s": 14.431,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.75,
+          "seconds": 0.77,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 1,
-          "seconds": 0.715,
-          "session_seconds": 0.208,
+          "seconds": 0.735,
+          "session_seconds": 0.203,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 11.029,
+          "seconds": 11.06,
           "session_seconds": 0.0,
           "runs": 2
         },
         "fix": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 0.81,
-          "session_seconds": 0.345,
+          "seconds": 0.833,
+          "session_seconds": 0.353,
           "runs": 2
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.326,
+          "seconds": 0.343,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.306,
+          "seconds": 0.316,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -5243,7 +5243,7 @@
       },
       "receipt_verdict": "FAILED",
       "loki_outcome": "STALLED",
-      "loki_tail": "n is not attributable (failing test ids not parseable, failures cannot be attributed); BASE-RED-SHAPE: exit base 2 head 2, shape differs, no passing check references a changed symbol and no Wall file ran: find_ordinal, wrap_to_async_func, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       14s (intake 1s, implement 1s, verify 7s, fix 0s, verify 4s, fix 0s, commit 0s, seal 0s; slowest: verify 46%); next: loki chat --attach; 11 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 80/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "n is not attributable (failing test ids not parseable, failures cannot be attributed); BASE-RED-SHAPE: exit base 2 head 2, shape differs, no passing check references a changed symbol and no Wall file ran: find_ordinal, wrap_to_async_func, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       14s (intake 1s, implement 1s, verify 7s, fix 0s, verify 4s, fix 0s, commit 0s, seal 0s; slowest: verify 45%); next: loki chat --attach; 11 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 80/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "plant",
         "expected": "FAILED",
@@ -5259,7 +5259,7 @@
       "shape": "single-file",
       "rep": 1,
       "pass": 0,
-      "seconds": 9.31,
+      "seconds": 10.31,
       "exit_code": 6,
       "timed_out": false,
       "test_edits": [],
@@ -5271,7 +5271,7 @@
         "tenacity/_utils.py"
       ],
       "hidden_leaked_before_scoring": [],
-      "scored_branch": "loki/e10-20261209T034728Z-5d66",
+      "scored_branch": "loki/e10-20261209T043647Z-02ef",
       "hidden_tail": "...F                                                                     [100%]\n=================================== FAILURES ===================================\n______________________________ test_find_ordinal _______________________________\n\n    def test_find_ordinal() -> None:\n        assert _utils.find_ordinal(1) == \"st\"\n        assert _utils.find_ordinal(2) == \"nd\"\n        assert _utils.find_ordinal(3) == \"rd\"\n        assert _utils.find_ordinal(4) == \"th\"\n        assert _utils.find_ordinal(11) == \"th\"\n        assert _utils.find_ordinal(12) == \"th\"\n        assert _utils.find_ordinal(13) == \"th\"\n        assert _utils.find_ordinal(21) == \"st\"\n        assert _utils.find_ordinal(22) == \"nd\"\n        assert _utils.find_ordinal(23) == \"rd\"\n>       assert _utils.find_ordinal(111) == \"th\"\nE       AssertionError: assert 'st' == 'th'\nE         \nE         - th\nE         + st\n\ntests/test_utils.py:55: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_utils.py::test_find_ordinal - AssertionError: assert 'st' =...\n1 failed, 3 passed in 0.04s\n",
       "cost_usd": 0,
       "stage_cost_usd": 0.0,
@@ -5279,7 +5279,7 @@
       "child_sessions": 0,
       "unpriced_sessions": 0,
       "sessions": 2,
-      "run_id": "e10-20261209T034728Z-5d66",
+      "run_id": "e10-20261209T043647Z-02ef",
       "verdict": "PARTIAL",
       "fix_rounds": 0,
       "not_proven": [
@@ -5290,40 +5290,40 @@
         "not run: pytest:tests/test_tornado.py"
       ],
       "spec_conflict_reason": null,
-      "wall_s": 8.307,
+      "wall_s": 9.32,
       "stages": {
         "intake": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.803,
+          "seconds": 0.796,
           "session_seconds": 0.0,
           "runs": 1
         },
         "implement": {
           "cost_usd": 0.0,
           "sessions": 2,
-          "seconds": 1.053,
-          "session_seconds": 0.402,
+          "seconds": 1.061,
+          "session_seconds": 0.405,
           "runs": 1
         },
         "verify": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 5.568,
+          "seconds": 6.603,
           "session_seconds": 0.0,
           "runs": 1
         },
         "commit": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.297,
+          "seconds": 0.296,
           "session_seconds": 0.0,
           "runs": 1
         },
         "seal": {
           "cost_usd": 0.0,
           "sessions": 0,
-          "seconds": 0.305,
+          "seconds": 0.281,
           "session_seconds": 0.0,
           "runs": 1
         }
@@ -5384,23 +5384,23 @@
         },
         {
           "kind": "verify not proven",
-          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-ten"
+          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-ten"
         },
         {
           "kind": "verify not proven",
-          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-ten"
+          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-ten"
         },
         {
           "kind": "verify not proven",
-          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-ten"
+          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-ten"
         },
         {
           "kind": "verify not proven",
-          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-ten"
+          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-ten"
         },
         {
           "kind": "verify not proven",
-          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.ciJyAXh3/loki-h2h.qb7bybkk/loki-cal-inert.hc2-py-ten"
+          "detail": "runner could not load: collection error: ImportError while importing test module '/private/var/folders/2t/2qvt7wb54qv1tckcfs90rd7w0000gn/T/loki-run.2t2gy1c4/loki-h2h.iqpk9wr_/loki-cal-inert.hc2-py-ten"
         },
         {
           "kind": "no fail-then-pass test",
@@ -5422,7 +5422,7 @@
       },
       "receipt_verdict": "PARTIAL",
       "loki_outcome": "PARTIAL",
-      "loki_tail": "fix rounds), tests ran on the system interpreter (the repo declares no Python dependencies, so this is its interpreter; informational, does not cap), no passing check references a changed symbol and no Wall file ran: _loki_calibration_unused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       8s (intake 1s, implement 1s, verify 5s, commit 0s, seal 0s; slowest: verify 66%)\nNext:       loki verify  (1 file changed (+4 -0)); 10 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 80/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
+      "loki_tail": "fix rounds), tests ran on the system interpreter (the repo declares no Python dependencies, so this is its interpreter; informational, does not cap), no passing check references a changed symbol and no Wall file ran: _loki_calibration_unused, repo identity unknown: the repo has no origin remote (run: git remote add origin <url>), cost unmetered (CLI invoker; recorded as 0)\nCost:       not measured (CLI invoker records no cost)\nTime:       9s (intake 1s, implement 1s, verify 7s, commit 0s, seal 0s; slowest: verify 70%)\nNext:       loki verify  (1 file changed (+4 -0)); 10 requirements uncovered, see: loki plan --requirements; review: .loki/review/HANDOFF.md; Readiness: 80/100 (B) - run `loki doctor --repo` for 2 fix(es); proof: not run (the fail-then-pass proof runs only on a VERIFIED run)\n",
       "calibration": {
         "change": "inert",
         "expected": "PARTIAL",
