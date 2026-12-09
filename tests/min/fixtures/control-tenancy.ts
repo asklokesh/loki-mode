@@ -456,6 +456,18 @@ await leg("review 2 nit: the legacy /api routes refuse a scoped token (tenancy o
   eq((await call(off, "GET", "/api/v2/runs", { tok: k.alice.token })).status, 200, "tenancy off: any header, as before");
   on.close(); off.close();
 });
+await leg("review 2 note: /health gives install_path (which helps compute a source id) only to the owner when tenancy is on; off it is unchanged", async () => {
+  const has = async (u: App, tok?: string) => "install_path" in (await call(u, "GET", "/health", { tok })).json;
+  const on = mk({ token: OWNER, tenancy: true });
+  eq(await has(on), true, "tenancy on, no token created yet: unchanged");
+  const k = tenants(on.db);
+  eq([await has(on), await has(on, k.alice.token), await has(on, OWNER)], [false, false, true], "tenancy on, tokens exist, token set: only the owner");
+  const onNoTok = mk({ tenancy: true }); const k2 = tenants(onNoTok.db);
+  eq([await has(onNoTok), await has(onNoTok, k2.alice.token)], [true, false], "tenancy on, tokenless: anyone without an API token (the owner), not a scoped token");
+  const off = mk({ token: OWNER });
+  eq(await has(off), true, "tenancy off: unchanged, even with no token");
+  on.close(); onNoTok.close(); off.close();
+});
 await leg("workspace: switch off reads only workspace.json; on, the store's organisations win when it has any, and a save writes both", async () => {
   writeFileSync(join(T, "workspace.json"), JSON.stringify({ account: { name: "me" }, orgs: [{ id: "filed", name: "From file", projects: [] }] }));
   const off = mk({ token: OWNER }); tenants(off.db);

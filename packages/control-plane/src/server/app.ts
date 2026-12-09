@@ -7,7 +7,7 @@ import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, claimSource, currentActor, hostGuard, ingestRefusal, scopedShipped, sourceClaim, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
+import { actorLabel, anyToken, claimSource, currentActor, hostGuard, tokenMatches, ingestRefusal, scopedShipped, sourceClaim, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
@@ -52,7 +52,11 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const startVersion = process.env.LOKI_CONTROL_VERSION || readInstalled();
   // ui: whether the dashboard page this server answers "/" with is on disk now (false once the install it was started from was removed).
   // keeper_pid: the `loki control serve` wrapper that owns this server (null when not started by loki); a stop checks it equals the recorded PID.
-  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, install_path: import.meta.dir, version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
+  // tenancy: install_path helps compute a checkout's source id (sha256 of host and path), which a scoped token could squat; so once the store
+  // holds an API token (LOKI_TENANCY on) only the owner gets it: the owner token holder, or on a server with no token anyone without an API
+  // token. Tenancy off, or no token created yet: /health is unchanged.
+  const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (opts.token ? tokenMatches(c.req.header("authorization"), opts.token) : !/^Bearer lkt_/i.test(c.req.header("authorization") ?? ""));
+  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
   app.get("/ready", (c) => {
     try { sqlite.query("select 1").get(); } catch { ready = false; }
     return ready ? c.json({ ready: true }) : c.json({ ready: false }, 503);

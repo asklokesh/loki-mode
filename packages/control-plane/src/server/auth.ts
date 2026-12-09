@@ -240,7 +240,7 @@ export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: 
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none (rule 3: a tokenless server then answers as
  *  before tenancy). */
-const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
+export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
 const UNAUTHORIZED = (c: Context) => c.json({ error: "unauthorized" }, 401, { "www-authenticate": "Bearer" });
 /** The /v1 guard when tenancy is on (in place of tokenGuard). The owner token passes as before. An lkt_ token resolves to a scoped actor or is a
  *  401 with no reason. With no LOKI_CONTROL_TOKEN set, a request without an lkt_ token is the owner, as it was before; so is one with an lkt_ token
