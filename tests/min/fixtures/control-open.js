@@ -457,6 +457,54 @@ const legs = {
     const r = await quiet(() => cp.keepControlPlane(kenv(), { repoDir: HOME, why: "tick", starts: 3, throwaway: false, current: "9.9.9", ownUi: true, waitMs: 300, startImpl: () => { starts++; return undefined; } }));
     return r.action === "refused" && starts === 0 ? null : `${JSON.stringify(r)}, ${starts} starts`;
   },
+  // rel-cpint: the container bind and token rule, decided by containerPublishPlan with injected probes (no Docker, no server).
+  "container-bind-decision": async () => {
+    const none = () => false, dockerenv = (p) => p === "/.dockerenv", podman = (p) => p === "/run/.containerenv";
+    const errs = [];
+    const want = (label, got, exp) => { if (JSON.stringify(got) !== JSON.stringify(exp)) errs.push(`${label}: ${JSON.stringify(got)}`); };
+    want("outside a container, asked", cp.containerPublishPlan({}, { cwd: "/w", asked: true, exists: none }), null);
+    want("LOKI_IN_CONTAINER=0 beats /.dockerenv", cp.containerPublishPlan({ LOKI_IN_CONTAINER: "0" }, { cwd: "/w", asked: true, exists: dockerenv }), null);
+    want("in a container, not asked", cp.containerPublishPlan({}, { cwd: "/w", asked: false, exists: dockerenv }), null);
+    want("an explicit LOKI_CONTROL_HOST is kept", cp.containerPublishPlan({ LOKI_CONTROL_HOST: "127.0.0.1" }, { cwd: "/w", asked: true, exists: dockerenv }), null);
+    want("docker, asked", cp.containerPublishPlan({}, { cwd: "/w", asked: true, exists: dockerenv }), { host: "0.0.0.0", tokenFile: "/w/.loki/dashboard/control-token", publicUrl: null });
+    want("podman, public URL", cp.containerPublishPlan({ LOKI_CONTROL_PUBLIC_URL: "http://localhost:47822/" }, { cwd: "/w", asked: true, exists: podman }), { host: "0.0.0.0", tokenFile: "/w/.loki/dashboard/control-token", publicUrl: "http://localhost:47822" });
+    want("a public URL that is not plain http(s) is dropped", cp.containerPublishPlan({ LOKI_IN_CONTAINER: "1", LOKI_CONTROL_PUBLIC_URL: "javascript:alert(1)" }, { cwd: "/w", asked: true, exists: none })?.publicUrl, null);
+    want("inContainer env 1", cp.inContainer({ LOKI_IN_CONTAINER: "1" }, none), true);
+    want("asked: --api", cp.dashboardAsked({ LOKI_START_API: "true" }), true);
+    want("asked: LOKI_DASHBOARD=true", cp.dashboardAsked({ LOKI_DASHBOARD: "true" }), true);
+    want("asked: unset or false", [cp.dashboardAsked({}), cp.dashboardAsked({ LOKI_DASHBOARD: "false" })], [false, false]);
+    return errs.length ? errs.join("; ") : null;
+  },
+  "container-token-file": async () => {
+    const w = tmp("cpint"), f = join(w, ".loki/dashboard/control-token");
+    const t1 = cp.containerToken(f), mode = (await import("node:fs")).statSync(f).mode & 0o777;
+    const gi = readFileSync(join(w, ".loki/.gitignore"), "utf8");
+    const t2 = cp.containerToken(f);
+    writeFileSync(f, "not a token\n");
+    const t3 = cp.containerToken(f);
+    const fs = await import("node:fs");
+    const w2 = tmp("cpint-link"), f2 = join(w2, ".loki/dashboard/control-token");
+    mkdirSync(join(w2, ".loki/dashboard"), { recursive: true });
+    fs.symlinkSync(join(w2, "elsewhere"), f2);
+    let refused = ""; try { cp.containerToken(f2); } catch (e) { refused = e.message; }
+    rmSync(w, { recursive: true, force: true }); rmSync(w2, { recursive: true, force: true });
+    if (!/^[0-9a-f]{64}$/.test(t1)) return `token shape: ${t1.length} chars`;
+    if (mode !== 0o600) return `mode ${mode.toString(8)}`;
+    if (gi !== "*\n") return `.loki/.gitignore holds ${JSON.stringify(gi)}`;
+    if (t2 !== t1) return "a second start did not reuse the token";
+    if (!/^[0-9a-f]{64}$/.test(t3) || t3 === t1) return "a file that holds no token was not replaced";
+    return /not a regular file/.test(refused) ? null : `a symlinked token file was not refused (${refused || "accepted"})`;
+  },
+  "publish-notice-never-holds-the-token": async () => {
+    const n = cp.publishNotice({ published: { host: "0.0.0.0", port: 47821, token_file: "/workspace/.loki/dashboard/control-token", public_url: "http://localhost:47822" } }) ?? "";
+    const n2 = cp.publishNotice({ published: { host: "0.0.0.0", port: 47821, token_file: null, public_url: null } }) ?? "";
+    const errs = [];
+    if (!n.includes("http://localhost:47822/#token=<token>") || !n.includes("/workspace/.loki/dashboard/control-token")) errs.push(`file notice: ${JSON.stringify(n)}`);
+    if (!n2.includes("container port 47821") || !n2.includes("the LOKI_CONTROL_TOKEN you set")) errs.push(`env notice: ${JSON.stringify(n2)}`);
+    if (![...n.split("\n"), ...n2.split("\n")].filter(Boolean).every((l) => l.startsWith("loki dashboard: "))) errs.push("a line without the loki dashboard: prefix run.sh keeps");
+    if (cp.publishNotice({ url: "http://127.0.0.1:1" }) !== null) errs.push("a loopback record printed a notice");
+    return errs.length ? errs.join("; ") : null;
+  },
 };
 const out = [];
 for (const [name, fn] of Object.entries(legs)) {

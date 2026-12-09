@@ -286,9 +286,11 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # Security: Switch to non-root user
 USER loki
 
-# Expose port for unified dashboard/API server
+# Expose the Control Plane (dashboard and API) port. With LOKI_DASHBOARD=true it
+# binds 0.0.0.0 in the container, always behind a token (LOKI_IN_CONTAINER below).
 # Security: Ports > 1024 don't require root
-EXPOSE 57374
+EXPOSE 47821
+ENV LOKI_IN_CONTAINER=1
 
 # Security: Set restrictive umask
 # New files will be created with 644 (files) and 755 (directories)

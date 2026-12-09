@@ -24,7 +24,8 @@ export interface Task {
 }
 
 export interface Run {
-  id: number;
+  /** The Control Plane names a run "source:run". */
+  id: number | string;
   project_id: number;
   status: string;
   trigger: string;
@@ -34,8 +35,9 @@ export interface Run {
 }
 
 export interface RunEvent {
+  /** The event's sequence number within its run. */
   id: number;
-  run_id: number;
+  run_id: number | string;
   event_type: string;
   phase?: string;
   details?: Record<string, unknown>;
@@ -82,7 +84,9 @@ export interface AuditVerifyResult {
 }
 
 export interface ClientOptions {
-  baseUrl: string;
+  /** Default: LOKI_CONTROL_URL, else http://127.0.0.1:${LOKI_CONTROL_PORT:-47821} (the Control Plane). */
+  baseUrl?: string;
+  /** Default: LOKI_CONTROL_TOKEN. */
   token?: string;
   timeout?: number;
 }

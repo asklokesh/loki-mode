@@ -2,7 +2,8 @@
 // serve runs the bundled service (packages/control-plane/dist/server.js, or the TypeScript source in a checkout) on
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -157,6 +158,73 @@ export const serviceFile = (env: NodeJS.ProcessEnv, o: { throwaway?: boolean } =
 export function clearStop(env: NodeJS.ProcessEnv, o: { throwaway?: boolean } = {}): void {
   const f = serviceFile(env, o), s = readService(f);
   if (s.stopped || s.failed) writeService(f, { stopped: null, failed: null });
+}
+
+/** True inside a container: LOKI_IN_CONTAINER=1 or 0 decides (the images set 1; tests pin 0), else /.dockerenv (Docker) or
+ *  /run/.containerenv (Podman) exists. */
+export function inContainer(env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): boolean {
+  const v = (env.LOKI_IN_CONTAINER ?? "").toLowerCase();
+  if (v === "1" || v === "true") return true;
+  if (v === "0" || v === "false") return false;
+  return exists("/.dockerenv") || exists("/run/.containerenv");
+}
+
+/** The person asked for the dashboard or its API: `loki start --api` (LOKI_START_API) or LOKI_DASHBOARD=true, which the container wrappers
+ *  (`loki docker start --api`, `loki sandbox`, docker/docker-compose.yml) set. The default (unset) is not an ask. */
+export const dashboardAsked = (env: NodeJS.ProcessEnv): boolean => env.LOKI_START_API === "true" || env.LOKI_DASHBOARD === "true";
+
+/** Where a generated container token lives: the run's own .loki, never the image and never stdout. */
+export const CONTAINER_TOKEN_REL = join(".loki", "dashboard", "control-token");
+
+export interface PublishPlan { host: string; tokenFile: string; publicUrl: string | null }
+
+/** How `loki control serve` binds. Null (loopback, as everywhere outside a container) unless all hold: no LOKI_CONTROL_HOST (an explicit bind
+ *  is the operator's and is kept as is), inside a container, and the person asked for the dashboard (`asked`). Then it binds 0.0.0.0 so the port
+ *  the container publishes reaches it, always behind a token: LOKI_CONTROL_TOKEN when set, else the one in tokenFile (containerToken). publicUrl
+ *  is the address the host reaches it on, when the wrapper that published the port says (LOKI_CONTROL_PUBLIC_URL, http or https only). */
+export function containerPublishPlan(env: NodeJS.ProcessEnv, o: { cwd: string; asked: boolean; exists?: (p: string) => boolean }): PublishPlan | null {
+  if (env.LOKI_CONTROL_HOST) return null;
+  if (!o.asked || !inContainer(env, o.exists)) return null;
+  const pub = (env.LOKI_CONTROL_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  return { host: "0.0.0.0", tokenFile: join(resolve(o.cwd), CONTAINER_TOKEN_REL), publicUrl: /^https?:\/\/[A-Za-z0-9.\-[\]:]+$/.test(pub) ? pub : null };
+}
+
+/** The token in `file`, made once and then reused, so a restarted server and a second start keep the URL the person opened. The file is created
+ *  0600 (temp file, then rename) and checked on reuse: a symlink or anything not a regular file of this user is refused, never followed; content
+ *  that is not a 64 hex digit token is replaced. Also writes .loki/.gitignore ("*") when it is missing, so the token never lands in a commit. */
+export function containerToken(file: string): string {
+  const dir = dirname(file), lokiDir = dirname(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { writeFileSync(join(lokiDir, ".gitignore"), "*\n", { flag: "wx" }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+  let st: ReturnType<typeof lstatSync> | null = null;
+  try { st = lstatSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  if (st) {
+    if (!st.isFile()) throw new Error(`${file} is not a regular file; remove it`);
+    const uid = process.getuid?.();
+    if (uid !== undefined && st.uid !== uid) throw new Error(`${file} belongs to another user; remove it`);
+    const t = readFileSync(file, "utf8").trim();
+    if (/^[0-9a-f]{64}$/.test(t)) { chmodSync(file, 0o600); return t; }
+  }
+  const token = randomBytes(32).toString("hex"), tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${token}\n`, { mode: 0o600, flag: "wx" });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+  return token;
+}
+
+/** The lines that tell a person how to open a dashboard published from a container (the `published` entry serve records), or null. They name
+ *  where the token is, never the token. */
+export function publishNotice(rec: { published?: unknown } | null): string | null {
+  const p = rec?.published as { port?: unknown; token_file?: unknown; public_url?: unknown } | undefined;
+  if (!p || typeof p !== "object" || typeof p.port !== "number") return null;
+  const at = typeof p.public_url === "string" && p.public_url ? p.public_url : `http://localhost:<the host port you published for container port ${p.port}>`;
+  const where = typeof p.token_file === "string" && p.token_file ? `the token is in ${p.token_file} inside the container (mode 0600; it is never printed)` : "the token is the LOKI_CONTROL_TOKEN you set";
+  return `loki dashboard: published from this container on port ${p.port}, token required. From your host open ${at}/#token=<token>\nloki dashboard: ${where}\n`;
+}
+
+/** publishNotice of this install's running record. */
+export function readPublishNotice(env: NodeJS.ProcessEnv, o: { throwaway?: boolean } = {}): string | null {
+  try { return publishNotice(JSON.parse(readFileSync(recordFile(env, o), "utf8"))); } catch { return null; }
 }
 
 /** SIGTERMs one PID (the one recorded in instance.json, never a name or pattern) and waits for it to exit. A replacement announces itself in the
@@ -368,6 +436,8 @@ async function open(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   }
   const url = `${cp.url}/`, opened = !args.includes("--no-open") && openBrowser(url, env);
   process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
+  const note = readPublishNotice(env); // stderr: the first stdout line stays the URL for every caller that reads it
+  if (note) process.stderr.write(note);
   return 0;
 }
 
@@ -457,6 +527,18 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const svc = serviceFile(env), byEnsure = env.LOKI_CONTROL_SPAWNED_BY === "ensure";
   if (byEnsure && readService(svc).stopped) { process.stdout.write("loki control: the dashboard was stopped by you; not starting it (the next `loki start` or `loki dashboard` does)\n"); return 0; }
   writeService(svc, byEnsure ? { failed: null, pending: null } : { stopped: null, failed: null, pending: null });
+  // In a container, a dashboard the person asked for (a serve typed by hand, --api, LOKI_DASHBOARD=true) binds where the published port reaches
+  // it, always behind a token (containerPublishPlan). The token goes to the server and the run watcher by env only, never argv or stdout.
+  let childEnv: NodeJS.ProcessEnv = env, published: { host: string; port: number; token_file: string | null; public_url: string | null } | null = null;
+  const plan = containerPublishPlan(env, { cwd: process.cwd(), asked: !byEnsure || dashboardAsked(env) });
+  if (plan) {
+    let token = env.LOKI_CONTROL_TOKEN;
+    if (!token) {
+      try { token = containerToken(plan.tokenFile); } catch (e) { process.stderr.write(`loki control: cannot keep the dashboard token in ${plan.tokenFile}: ${(e as Error).message.split("\n")[0]}. Set LOKI_CONTROL_TOKEN instead.\n`); return 2; }
+    }
+    childEnv = { ...env, LOKI_CONTROL_HOST: plan.host, LOKI_CONTROL_TOKEN: token };
+    published = { host: plan.host, port: Number(port), token_file: env.LOKI_CONTROL_TOKEN ? null : plan.tokenFile, public_url: plan.publicUrl };
+  }
   mkdirSync(dirname(db), { recursive: true });
   await restartStaleControlPlane(env);
   const inst = recordFile(env); // a throwaway install never rewrites another install's live record
@@ -478,7 +560,8 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const serveLog = (line: string): void => { process.stderr.write(`${line}\n`); };
   const spawnOne = (): ChildHandle => {
     // a respawn reuses the port the last child bound, so an open browser tab finds it again
-    const child = Bun.spawn(cmd, { env: { ...env, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined ? "1" : "0", LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc }, stdio: ["inherit", "pipe", "inherit"] });
+    // a published port is fixed: a fallback to another free port would leave the published one answering nothing
+    const child = Bun.spawn(cmd, { env: { ...childEnv, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined && !published ? "1" : "0", LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc }, stdio: ["inherit", "pipe", "inherit"] });
     // tee the child's stdout; its "listening on" line publishes ~/.loki/control/instance.json for run discovery (C2)
     const tee = (async () => {
       const dec = new TextDecoder();
@@ -486,18 +569,20 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       for await (const chunk of child.stdout as unknown as AsyncIterable<Uint8Array>) {
         process.stdout.write(chunk);
         buf = (buf + dec.decode(chunk, { stream: true })).slice(-4096);
-        const m = /listening on (http:\/\/[^\s:]+:(\d+))/.exec(buf);
+        const m = /listening on (http:\/\/(?:\[[^\]\s]+\]|[^\s:/]+):(\d+))/.exec(buf);
         if (!m) continue;
         bound = m[2]!;
+        // A wildcard bind is reached on loopback here: the record holds that address, as every reader of it accepts only loopback.
+        const url = m[1]!.replace(/^http:\/\/0\.0\.0\.0:/, "http://127.0.0.1:").replace(/^http:\/\/\[::\]:/, "http://[::1]:");
         mkdirSync(dirname(inst), { recursive: true, mode: 0o700 });
-        writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url: m[1], version: installedVersion(), install_path: REPO_ROOT, db, supervised: true, state_file: svc })}\n`, { mode: 0o600 });
+        writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url, version: installedVersion(), install_path: REPO_ROOT, db, supervised: true, state_file: svc, ...(published ? { published: { ...published, port: Number(m[2]) } } : {}) })}\n`, { mode: 0o600 });
         chmodSync(inst, 0o600); // an existing file keeps its old mode through writeFileSync
         writeService(svc, { pending: null });
         buf = "";
         // CP-INGEST: backfill this repo and every registered project, then tail .loki/runs so live runs appear with no setup. One watcher at a time.
         if (env.LOKI_CONTROL_AUTOINGEST !== "0") {
           watcher?.stop(); watcher = null;
-          void ingestAndWatch({ repoDir: process.cwd(), url: m[1]!, env }).then((w) => { if (stopping) w.stop(); else watcher = w; }).catch(() => { /* ingest is best effort */ });
+          void ingestAndWatch({ repoDir: process.cwd(), url, env: childEnv }).then((w) => { if (stopping) w.stop(); else watcher = w; }).catch(() => { /* ingest is best effort */ });
         }
       }
     })().catch(() => { /* the exit below is what counts */ });
@@ -641,6 +726,7 @@ export function startKeeping(env: NodeJS.ProcessEnv, repoDir: string, o: Partial
     try {
       const r = await keepControlPlane(env, { ...o, repoDir, why, starts });
       if (r.action === "started") starts++;
+      if (why === "start" && (r.action === "started" || r.action === "reused") && !done) { const note = readPublishNotice(env, o); if (note) (o.write ?? ((t: string) => void process.stderr.write(t)))(note); }
       if (r.action === "failed" && why === "start" && !done) (o.write ?? ((t: string) => void process.stderr.write(t)))(`loki: the dashboard did not start: ${r.reason} (log: ~/.loki/control/serve.log). The run continues. Start it: loki dashboard\n`);
     } catch { /* never reaches the run */ } finally { busy = false; }
   };

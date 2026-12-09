@@ -6,14 +6,17 @@
  *
  * Usage:
  *   import { AutonomiClient } from 'loki-mode-sdk';
- *   const client = new AutonomiClient({ baseUrl: 'http://localhost:57374', token: 'loki_xxx' });
- *   const projects = await client.listProjects();
+ *   // Defaults: LOKI_CONTROL_URL, else http://127.0.0.1:47821 (the Control Plane); token: LOKI_CONTROL_TOKEN.
+ *   const client = new AutonomiClient();
+ *   const runs = await client.listRuns();
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NotAvailableOnControlPlaneError = exports.NotFoundError = exports.ForbiddenError = exports.AuthenticationError = exports.AutonomiError = exports.AutonomiClient = void 0;
+exports.NotAvailableOnControlPlaneError = exports.NotFoundError = exports.ForbiddenError = exports.AuthenticationError = exports.AutonomiError = exports.defaultBaseUrl = exports.DEFAULT_BASE_URL = exports.AutonomiClient = void 0;
 // Main client
 var client_js_1 = require("./client.js");
 Object.defineProperty(exports, "AutonomiClient", { enumerable: true, get: function () { return client_js_1.AutonomiClient; } });
+Object.defineProperty(exports, "DEFAULT_BASE_URL", { enumerable: true, get: function () { return client_js_1.DEFAULT_BASE_URL; } });
+Object.defineProperty(exports, "defaultBaseUrl", { enumerable: true, get: function () { return client_js_1.defaultBaseUrl; } });
 // Errors
 var errors_js_1 = require("./errors.js");
 Object.defineProperty(exports, "AutonomiError", { enumerable: true, get: function () { return errors_js_1.AutonomiError; } });

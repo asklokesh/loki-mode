@@ -26,14 +26,38 @@ import {
   NotAvailableOnControlPlaneError,
 } from './errors.js';
 
+/** The Control Plane (`loki dashboard`). The classic dashboard server on port 57374 was removed. */
+export const DEFAULT_BASE_URL = 'http://127.0.0.1:47821';
+
+const envOf = (): Record<string, string | undefined> =>
+  ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env) ?? {};
+
+/** LOKI_CONTROL_URL, else http://127.0.0.1:${LOKI_CONTROL_PORT} (default 47821). */
+export function defaultBaseUrl(env: Record<string, string | undefined> = envOf()): string {
+  const url = (env.LOKI_CONTROL_URL ?? '').trim();
+  if (url) return url;
+  const port = (env.LOKI_CONTROL_PORT ?? '').trim();
+  return /^\d+$/.test(port) && port !== '0' ? `http://127.0.0.1:${port}` : DEFAULT_BASE_URL;
+}
+
+const NO_PROJECTS = 'runs are grouped by repository, not projects; use listRuns()';
+const NO_TENANTS = 'the Control Plane serves one local user and has no tenants';
+const ONE_TOKEN = 'the Control Plane uses one bearer token, set by LOKI_CONTROL_TOKEN where it runs';
+const NO_QUEUE = 'the Control Plane has no task queue; listTasks() reads the current run\'s tasks (read-only)';
+
+/** A rejected promise, before any request, for a method with no Control Plane equivalent. */
+function unavailable<T>(method: string, instead: string): Promise<T> {
+  return Promise.reject(new NotAvailableOnControlPlaneError(0, method, undefined, instead));
+}
+
 export class AutonomiClient {
   private baseUrl: string;
   private token?: string;
   private timeout: number;
 
-  constructor(options: ClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/$/, '');
-    this.token = options.token;
+  constructor(options: ClientOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? defaultBaseUrl()).replace(/\/$/, '');
+    this.token = options.token ?? (envOf().LOKI_CONTROL_TOKEN || undefined);
     this.timeout = options.timeout ?? 30000;
   }
 
@@ -128,19 +152,15 @@ export class AutonomiClient {
   // ------------------------------------------------------------------
 
   async listProjects(): Promise<Project[]> {
-    return this._request<Project[]>('GET', '/api/projects');
+    return unavailable('listProjects', NO_PROJECTS);
   }
 
-  async getProject(projectId: number): Promise<Project> {
-    return this._request<Project>('GET', `/api/projects/${projectId}`);
+  async getProject(_projectId: number): Promise<Project> {
+    return unavailable('getProject', NO_PROJECTS);
   }
 
-  async createProject(name: string, description?: string): Promise<Project> {
-    const body: Record<string, unknown> = { name };
-    if (description !== undefined) {
-      body.description = description;
-    }
-    return this._request<Project>('POST', '/api/projects', body);
+  async createProject(_name: string, _description?: string): Promise<Project> {
+    return unavailable('createProject', NO_PROJECTS);
   }
 
   // ------------------------------------------------------------------
@@ -154,16 +174,12 @@ export class AutonomiClient {
     return this._request<Task[]>('GET', '/api/tasks', undefined, params);
   }
 
-  async getTask(taskId: number): Promise<Task> {
-    return this._request<Task>('GET', `/api/tasks/${taskId}`);
+  async getTask(_taskId: number): Promise<Task> {
+    return unavailable('getTask', NO_QUEUE);
   }
 
-  async createTask(projectId: number, title: string, description?: string): Promise<Task> {
-    const body: Record<string, unknown> = { project_id: projectId, title };
-    if (description !== undefined) {
-      body.description = description;
-    }
-    return this._request<Task>('POST', '/api/tasks', body);
+  async createTask(_projectId: number, _title: string, _description?: string): Promise<Task> {
+    return unavailable('createTask', NO_QUEUE);
   }
 
   // ------------------------------------------------------------------
@@ -171,54 +187,53 @@ export class AutonomiClient {
   // ------------------------------------------------------------------
 
   async listApiKeys(): Promise<ApiKey[]> {
-    return this._request<ApiKey[]>('GET', '/api/v2/api-keys');
+    return unavailable('listApiKeys', ONE_TOKEN);
   }
 
-  async createApiKey(name: string, role?: string): Promise<ApiKey & { token: string }> {
-    const body: Record<string, unknown> = { name };
-    if (role !== undefined) {
-      body.role = role;
-    }
-    return this._request<ApiKey & { token: string }>('POST', '/api/v2/api-keys', body);
+  async createApiKey(_name: string, _role?: string): Promise<ApiKey & { token: string }> {
+    return unavailable('createApiKey', ONE_TOKEN);
   }
 
-  async rotateApiKey(identifier: string, gracePeriodHours?: number): Promise<Record<string, unknown>> {
-    const body: Record<string, unknown> = {};
-    if (gracePeriodHours !== undefined) {
-      body.grace_period_hours = gracePeriodHours;
-    }
-    return this._request<Record<string, unknown>>('POST', `/api/v2/api-keys/${identifier}/rotate`, body);
+  async rotateApiKey(_identifier: string, _gracePeriodHours?: number): Promise<Record<string, unknown>> {
+    return unavailable('rotateApiKey', ONE_TOKEN);
   }
 
-  async deleteApiKey(identifier: string): Promise<void> {
-    return this._request<void>('DELETE', `/api/v2/api-keys/${identifier}`);
+  async deleteApiKey(_identifier: string): Promise<void> {
+    return unavailable('deleteApiKey', ONE_TOKEN);
   }
 
   // ------------------------------------------------------------------
   // Runs
   // ------------------------------------------------------------------
 
+  /** Runs, newest first; status is running or completed. A projectId is refused: runs are not grouped into projects. */
   async listRuns(projectId?: number, status?: string): Promise<Run[]> {
+    if (projectId !== undefined) return unavailable('listRuns(projectId)', 'runs are not grouped into projects; omit projectId');
     const params: Record<string, string> = {};
-    if (projectId !== undefined) params.project_id = String(projectId);
     if (status !== undefined) params.status = status;
     return this._request<Run[]>('GET', '/api/v2/runs', undefined, params);
   }
 
-  async getRun(runId: number): Promise<Run> {
-    return this._request<Run>('GET', `/api/v2/runs/${runId}`);
+  /** runId: "source:run" (as listRuns returns it) or a bare run id. */
+  async getRun(runId: number | string): Promise<Run> {
+    return this._request<Run>('GET', `/api/v2/runs/${encodeURIComponent(String(runId))}`);
   }
 
-  async cancelRun(runId: number): Promise<Run> {
-    return this._request<Run>('POST', `/api/v2/runs/${runId}/cancel`);
+  async cancelRun(_runId: number): Promise<Run> {
+    return unavailable('cancelRun', 'run `loki stop` in the run\'s repository (or POST /v1/control/stop on a loopback Control Plane)');
   }
 
-  async replayRun(runId: number): Promise<Run> {
-    return this._request<Run>('POST', `/api/v2/runs/${runId}/replay`);
+  async replayRun(_runId: number): Promise<Run> {
+    return unavailable('replayRun', 'start a new run with `loki start` (or POST /v1/start on a loopback Control Plane)');
   }
 
-  async getRunTimeline(runId: number): Promise<RunEvent[]> {
-    return this._request<RunEvent[]>('GET', `/api/v2/runs/${runId}/timeline`);
+  /** A run's events, oldest first (the Control Plane answers {run_id, events: [{seq, ts, type, stage}]}). */
+  async getRunTimeline(runId: number | string): Promise<RunEvent[]> {
+    type CpEvent = { seq: number; ts: string; type: string; stage?: string | null };
+    const r = await this._request<{ run_id?: string; events?: CpEvent[] } | RunEvent[]>('GET', `/api/v2/runs/${encodeURIComponent(String(runId))}/timeline`);
+    if (Array.isArray(r)) return r;
+    const rid = r?.run_id ?? runId;
+    return (r?.events ?? []).map((e) => ({ id: e.seq, run_id: rid, event_type: e.type, ...(e.stage ? { phase: e.stage } : {}), timestamp: e.ts }));
   }
 
   // ------------------------------------------------------------------
@@ -226,39 +241,48 @@ export class AutonomiClient {
   // ------------------------------------------------------------------
 
   async listTenants(): Promise<Tenant[]> {
-    return this._request<Tenant[]>('GET', '/api/v2/tenants');
+    return unavailable('listTenants', NO_TENANTS);
   }
 
-  async getTenant(tenantId: number): Promise<Tenant> {
-    return this._request<Tenant>('GET', `/api/v2/tenants/${tenantId}`);
+  async getTenant(_tenantId: number): Promise<Tenant> {
+    return unavailable('getTenant', NO_TENANTS);
   }
 
-  async createTenant(name: string, description?: string): Promise<Tenant> {
-    const body: Record<string, unknown> = { name };
-    if (description !== undefined) {
-      body.description = description;
-    }
-    return this._request<Tenant>('POST', '/api/v2/tenants', body);
+  async createTenant(_name: string, _description?: string): Promise<Tenant> {
+    return unavailable('createTenant', NO_TENANTS);
   }
 
-  async deleteTenant(tenantId: number): Promise<void> {
-    return this._request<void>('DELETE', `/api/v2/tenants/${tenantId}`);
+  async deleteTenant(_tenantId: number): Promise<void> {
+    return unavailable('deleteTenant', NO_TENANTS);
   }
 
   // ------------------------------------------------------------------
   // Audit
   // ------------------------------------------------------------------
 
+  /**
+   * The Control Plane's audit log of operator actions (GET /v1/audit), newest first. action matches the entry's kind (for example
+   * session.stop); start_date and end_date (inclusive, ISO dates) bound its timestamp. The route pages by cursor, so the filters apply here.
+   */
   async queryAudit(params?: AuditQueryParams): Promise<AuditEntry[]> {
-    const queryParams: Record<string, string> = {};
-    if (params?.start_date) queryParams.start_date = params.start_date;
-    if (params?.end_date) queryParams.end_date = params.end_date;
-    if (params?.action) queryParams.action = params.action;
-    if (params?.limit !== undefined) queryParams.limit = String(params.limit);
-    return this._request<AuditEntry[]>('GET', '/api/v2/audit', undefined, queryParams);
+    type CpAction = { ts?: string; actor?: string; kind?: string; target?: string | null; result?: string };
+    const limit = params?.limit ?? 100, out: AuditEntry[] = [];
+    let cursor: string | null = '0';
+    for (let i = 0; i < 100 && cursor !== null && out.length < limit; i++) {
+      const page: { actions?: CpAction[]; next_cursor?: string | null } = await this._request('GET', '/v1/audit', undefined, { limit: '200', cursor });
+      for (const a of page?.actions ?? []) {
+        const ts = a.ts ?? '';
+        if (params?.action !== undefined && a.kind !== params.action) continue;
+        if (params?.start_date !== undefined && ts < params.start_date) continue;
+        if (params?.end_date !== undefined && ts >= `${params.end_date}\uffff`) continue;
+        out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: a.result === 'ok' });
+      }
+      cursor = page?.next_cursor ?? null;
+    }
+    return out.slice(0, limit);
   }
 
   async verifyAudit(): Promise<AuditVerifyResult> {
-    return this._request<AuditVerifyResult>('GET', '/api/audit/verify');
+    return unavailable('verifyAudit', 'the Control Plane audit log has no hash chain to verify; `loki verify` checks a run\'s own sealed event log');
   }
 }

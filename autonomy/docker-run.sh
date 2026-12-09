@@ -32,8 +32,10 @@
 : "${LOKI_DOCKER_IMAGE:=asklokesh/loki-mode:latest}"
 # In-container path claude reads OAuth credentials from (Linux, no keychain).
 _LOKI_DOCKER_CRED_DEST="/home/loki/.claude/.credentials.json"
-# Dashboard port (kept identical to the local default).
-: "${LOKI_DASHBOARD_PORT:=57374}"
+# Host port for the container's dashboard with --api (the Control Plane listens on
+# 47821 inside the container). Unset: the first free port from 47822 up
+# (loki_docker_pick_host_port); 47821 is left to the host's own dashboard.
+_LOKI_DOCKER_CP_PORT=47821
 
 # Detect which auth method is available on this host.
 # Echoes one of: apikey | oauth | none
@@ -129,11 +131,18 @@ loki_docker_build_argv() {
     # Dashboard: OFF by default, exactly like local `loki start` (which only
     # starts the dashboard with --api). A plain one-shot build does not need it,
     # and publishing a fixed host port made two `loki docker` runs collide on
-    # 57374 and left a lingering container holding the port. With --api we both
-    # enable the dashboard inside the container AND publish the port.
+    # one port and left a lingering container holding it. With --api we both
+    # enable the dashboard inside the container AND publish its port, on the
+    # host's loopback only. Inside, the Control Plane then binds 0.0.0.0 behind a
+    # token (loki-ts/src/commands/control.ts containerPublishPlan): the one in
+    # LOKI_CONTROL_TOKEN (passed by name, so the value is never in this argv),
+    # else one it writes to /workspace/.loki/dashboard/control-token (0600).
     if [ "$with_api" = "1" ]; then
-        argv+=(-p "${LOKI_DASHBOARD_PORT}:${LOKI_DASHBOARD_PORT}")
-        argv+=(-e "LOKI_DASHBOARD=true" -e "LOKI_DASHBOARD_PORT=${LOKI_DASHBOARD_PORT}")
+        local _hp="${LOKI_DASHBOARD_PORT:-}"
+        [ -n "$_hp" ] || _hp="$(loki_docker_pick_host_port)"
+        argv+=(-p "127.0.0.1:${_hp}:${_LOKI_DOCKER_CP_PORT}")
+        argv+=(-e "LOKI_DASHBOARD=true" -e "LOKI_CONTROL_PUBLIC_URL=http://localhost:${_hp}")
+        [ -n "${LOKI_CONTROL_TOKEN:-}" ] && argv+=(-e "LOKI_CONTROL_TOKEN")
     else
         argv+=(-e "LOKI_DASHBOARD=false")
     fi
@@ -254,7 +263,7 @@ loki_docker_build_argv() {
 #   loki_docker_pick_host_port
 #     args: none
 #     stdout: a single free host port number (nothing else)
-#     port precedence: ${DASHBOARD_DEFAULT_PORT:-${LOKI_DASHBOARD_PORT:-57374}};
+#     port precedence: ${LOKI_DASHBOARD_PORT:-${DASHBOARD_DEFAULT_PORT:-47822}};
 #       if that port is bound, increments to the next free port (up to 50 tries).
 #
 #   loki_docker_pull_and_prune
@@ -312,7 +321,7 @@ _loki_docker_port_free() {
 
 # Echo a free host port. Tries the default dashboard port first, then walks up.
 loki_docker_pick_host_port() {
-    local port="${DASHBOARD_DEFAULT_PORT:-${LOKI_DASHBOARD_PORT:-57374}}"
+    local port="${LOKI_DASHBOARD_PORT:-${DASHBOARD_DEFAULT_PORT:-47822}}"
     local attempts=0
     while ! _loki_docker_port_free "$port" && [ "$attempts" -lt 50 ]; do
         port=$((port + 1))

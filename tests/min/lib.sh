@@ -13,6 +13,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
 export PYTHONDONTWRITEBYTECODE=1
 export LOKI_TELEMETRY_DISABLED=true DO_NOT_TRACK=1 LOKI_NO_UPDATE_CHECK=1 CI=true \
     LOKI_NO_BROWSER=1 LOKI_DASHBOARD=false LOKI_CONTROL=0 LOKI_DELEGATE_PR=0
+# A test that runs inside a container (some CI does) must not bind the dashboard for publishing; legs that test that set it themselves.
+export LOKI_IN_CONTAINER=0
 
 _min_pass=0
 _min_fail=0

@@ -20,7 +20,7 @@ controlplane:
 
   podAnnotations:
     prometheus.io/scrape: "true"
-    prometheus.io/port: "57374"
+    prometheus.io/port: "47821"
     prometheus.io/path: "/metrics"
 
 # The worker is a run-to-completion Job (one build per release). replicas /

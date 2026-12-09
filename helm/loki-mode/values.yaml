@@ -84,7 +84,7 @@ receiver:
   replicaCount: 2   # stateless; two for availability across a node drain
 
   # 7373 is trigger-server.py's default port (--port overrides it). The image
-  # EXPOSEs 57374, which is the dashboard, NOT this.
+  # EXPOSEs 47821, which is the dashboard (the Control Plane), NOT this.
   port: 7373
 
   service:

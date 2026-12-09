@@ -1,6 +1,6 @@
 # Autonomi Enterprise - Single Node Evaluation
 # Usage: docker compose up -d
-# Control Plane UI/API: http://localhost:57374 (host port, LOKI_DASHBOARD_PORT)
+# Control Plane UI/API: http://localhost:47821 (host port, LOKI_DASHBOARD_PORT)
 #
 # Observability mode (adds OTEL collector + Jaeger):
 #   docker compose --profile observability up -d
@@ -20,7 +20,7 @@ services:
     ports:
       # Published on loopback only. Set LOKI_BIND_ADDRESS=0.0.0.0 to expose it
       # (the token is then the only protection; put TLS in front).
-      - "${LOKI_BIND_ADDRESS:-127.0.0.1}:${LOKI_DASHBOARD_PORT:-57374}:47821"
+      - "${LOKI_BIND_ADDRESS:-127.0.0.1}:${LOKI_DASHBOARD_PORT:-47821}:47821"
     volumes:
       - checkpoints:/workspace/.loki/state
       - audit:/workspace/.loki/audit

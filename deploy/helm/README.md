@@ -288,7 +288,7 @@ This runs two test pods:
 |    Ingress       |------>|  Control Plane          |
 |  (optional TLS)  |       |  Deployment (serves      |
 +------------------+       |  traffic, HA-capable)   |
-                           |  Control Plane   : 57374  |
+                           |  Control Plane   : 47821  |
                            +-------------------------+
                                     |
                                     | (durable audit volume)
@@ -406,8 +406,8 @@ Three failures account for most cases:
   exist yet. The chart does not create your provider secret; see Quickstart.
 - **Readiness never passes** - the control plane is up but not answering on
   `controlplane.probes.readiness.path`. Port-forward and check by hand:
-  `kubectl port-forward -n <ns> svc/<release>-autonomi-controlplane 57374:57374`
-  then `curl localhost:57374/ready` (the Service maps 57374 to the Control Plane port).
+  `kubectl port-forward -n <ns> svc/<release>-autonomi-controlplane 47821:47821`
+  then `curl localhost:47821/ready` (the Service maps service.port, 47821 by default, to the Control Plane port).
 
 ### No builds are being picked up
 

@@ -5,12 +5,13 @@
  *
  * Usage:
  *   import { AutonomiClient } from 'loki-mode-sdk';
- *   const client = new AutonomiClient({ baseUrl: 'http://localhost:57374', token: 'loki_xxx' });
- *   const projects = await client.listProjects();
+ *   // Defaults: LOKI_CONTROL_URL, else http://127.0.0.1:47821 (the Control Plane); token: LOKI_CONTROL_TOKEN.
+ *   const client = new AutonomiClient();
+ *   const runs = await client.listRuns();
  */
 
 // Main client
-export { AutonomiClient } from './client.js';
+export { AutonomiClient, DEFAULT_BASE_URL, defaultBaseUrl } from './client.js';
 
 // Types
 export type {

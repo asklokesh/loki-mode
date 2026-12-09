@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,17 +46,48 @@ class NotFoundError(AutonomiError):
 
 
 class NotAvailableOnControlPlaneError(AutonomiError):
-    """Raised on 501 or 410: the Control Plane does not serve this legacy route.
+    """The Control Plane has no such feature.
 
-    The legacy dashboard (port 57374) is being replaced by the Control Plane.
-    The shim answers 501 for a feature it cannot back yet and 410 for a retired
-    one. No data is fabricated; callers should treat the feature as unavailable.
+    Raised before any request for a method whose classic dashboard route has no
+    Control Plane equivalent (status_code None; the message names what to use
+    instead), and on a 501 or 410 answer from the Control Plane. No data is
+    fabricated; treat the feature as unavailable.
     """
 
     pass
 
 
-DEFAULT_BASE_URL = "http://localhost:57374"
+# The Control Plane (`loki dashboard`, `loki control serve`). The classic
+# dashboard server on port 57374 was removed.
+DEFAULT_BASE_URL = "http://127.0.0.1:47821"
+
+
+def default_base_url() -> str:
+    """LOKI_CONTROL_URL, else http://127.0.0.1:$LOKI_CONTROL_PORT (default 47821)."""
+    url = os.environ.get("LOKI_CONTROL_URL", "").strip()
+    if url:
+        return url
+    port = os.environ.get("LOKI_CONTROL_PORT", "").strip()
+    return f"http://127.0.0.1:{port}" if port.isdigit() and port != "0" else DEFAULT_BASE_URL
+
+
+def _unavailable(what: str, instead: str) -> NotAvailableOnControlPlaneError:
+    return NotAvailableOnControlPlaneError(
+        f"{what} is not available on the Control Plane: {instead}"
+    )
+
+
+def event_from_control_plane(run_id: str, e: Dict[str, Any]) -> RunEvent:
+    """A RunEvent from a Control Plane event ({seq, ts, type, stage, data})."""
+    data = e.get("data")
+    return RunEvent(
+        id=str(e.get("seq", "")),
+        run_id=run_id,
+        event_type=str(e.get("type", "")),
+        phase=e.get("stage"),
+        details=data if isinstance(data, dict) else {},
+        timestamp=e.get("ts"),
+    )
 
 _STATUS_ERROR_MAP = {
     401: AuthenticationError,
@@ -73,21 +105,22 @@ class AutonomiClient:
 
     Usage::
 
-        client = AutonomiClient(
-            base_url="http://localhost:57374",
-            token="loki_xxx",
-        )
-        projects = client.list_projects()
+        client = AutonomiClient()  # LOKI_CONTROL_URL / LOKI_CONTROL_TOKEN, else http://127.0.0.1:47821
+        runs = client.list_runs()
+
+    base_url defaults to default_base_url() and token to LOKI_CONTROL_TOKEN.
     """
 
     def __init__(
         self,
-        base_url: str = DEFAULT_BASE_URL,
+        base_url: Optional[str] = None,
         token: Optional[str] = None,
         timeout: int = 30,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = (base_url or default_base_url()).rstrip("/")
         self.timeout = timeout
+        if token is None:
+            token = os.environ.get("LOKI_CONTROL_TOKEN") or None
         self._auth: Optional[TokenAuth] = TokenAuth(token) if token else None
 
     # -- internal helpers ----------------------------------------------------
@@ -180,48 +213,35 @@ class AutonomiClient:
 
     # -- projects ------------------------------------------------------------
 
+    _NO_PROJECTS = "runs are grouped by repository, not projects; use list_runs()"
+
     def list_projects(self) -> List[Project]:
-        """List all projects."""
-        result = self._get("/api/projects")
-        if not result:
-            return []
-        items = result if isinstance(result, list) else result.get("projects", [])
-        return [Project.from_dict(p) for p in items]
+        """Not available: the Control Plane has no projects."""
+        raise _unavailable("list_projects", self._NO_PROJECTS)
 
     def get_project(self, project_id: str) -> Project:
-        """Get a single project by ID."""
-        result = self._get(f"/api/projects/{project_id}")
-        return Project.from_dict(result)
+        """Not available: the Control Plane has no projects."""
+        raise _unavailable("get_project", self._NO_PROJECTS)
 
     def create_project(
         self, name: str, description: Optional[str] = None
     ) -> Project:
-        """Create a new project."""
-        payload: Dict[str, Any] = {"name": name}
-        if description is not None:
-            payload["description"] = description
-        result = self._post("/api/projects", data=payload)
-        return Project.from_dict(result)
+        """Not available: the Control Plane has no projects."""
+        raise _unavailable("create_project", self._NO_PROJECTS)
 
     # -- tenants -------------------------------------------------------------
 
+    _NO_TENANTS = "the Control Plane serves one local user and has no tenants"
+
     def list_tenants(self) -> List[Tenant]:
-        """List all tenants."""
-        result = self._get("/api/v2/tenants")
-        if not result:
-            return []
-        items = result if isinstance(result, list) else result.get("tenants", [])
-        return [Tenant.from_dict(t) for t in items]
+        """Not available: the Control Plane has no tenants."""
+        raise _unavailable("list_tenants", self._NO_TENANTS)
 
     def create_tenant(
         self, name: str, description: Optional[str] = None
     ) -> Tenant:
-        """Create a new tenant."""
-        payload: Dict[str, Any] = {"name": name}
-        if description is not None:
-            payload["description"] = description
-        result = self._post("/api/v2/tenants", data=payload)
-        return Tenant.from_dict(result)
+        """Not available: the Control Plane has no tenants."""
+        raise _unavailable("create_tenant", self._NO_TENANTS)
 
     # -- runs ----------------------------------------------------------------
 
@@ -230,10 +250,10 @@ class AutonomiClient:
         project_id: Optional[str] = None,
         status: Optional[str] = None,
     ) -> List[Run]:
-        """List runs, optionally filtered by project and/or status."""
-        params: Dict[str, Any] = {}
+        """List runs, newest first, optionally filtered by status (running or completed)."""
         if project_id is not None:
-            params["project_id"] = project_id
+            raise _unavailable("list_runs(project_id=...)", "runs are not grouped into projects; omit project_id")
+        params: Dict[str, Any] = {}
         if status is not None:
             params["status"] = status
         result = self._get("/api/v2/runs", params=params or None)
@@ -243,54 +263,52 @@ class AutonomiClient:
         return [Run.from_dict(r) for r in items]
 
     def get_run(self, run_id: str) -> Run:
-        """Get a single run by ID."""
+        """Get a single run by ID ("source:run", or a bare run id)."""
         result = self._get(f"/api/v2/runs/{run_id}")
         return Run.from_dict(result)
 
     def cancel_run(self, run_id: str) -> Run:
-        """Cancel a running execution."""
-        result = self._post(f"/api/v2/runs/{run_id}/cancel")
-        return Run.from_dict(result)
+        """Not available: stop a run where it runs."""
+        raise _unavailable(
+            "cancel_run",
+            "run `loki stop` in the run's repository (or POST /v1/control/stop on a loopback Control Plane)",
+        )
 
     def replay_run(self, run_id: str) -> Run:
-        """Replay a previous run."""
-        result = self._post(f"/api/v2/runs/{run_id}/replay")
-        return Run.from_dict(result)
+        """Not available: start a new run instead."""
+        raise _unavailable(
+            "replay_run",
+            "start a new run with `loki start` (or POST /v1/start on a loopback Control Plane)",
+        )
 
     def get_run_timeline(self, run_id: str) -> List[RunEvent]:
         """Get the event timeline for a run."""
         result = self._get(f"/api/v2/runs/{run_id}/timeline")
         if not result:
             return []
+        rid = str(result.get("run_id", run_id)) if isinstance(result, dict) else run_id
         items = result if isinstance(result, list) else result.get("events", [])
-        return [RunEvent.from_dict(e) for e in items]
+        return [event_from_control_plane(rid, e) for e in items]
 
     # -- API keys ------------------------------------------------------------
 
+    _ONE_TOKEN = "the Control Plane uses one bearer token, set by LOKI_CONTROL_TOKEN where it runs"
+
     def list_api_keys(self) -> List[ApiKey]:
-        """List all API keys (tokens are redacted)."""
-        result = self._get("/api/v2/api-keys")
-        if not result:
-            return []
-        items = result if isinstance(result, list) else result.get("keys", [])
-        return [ApiKey.from_dict(k) for k in items]
+        """Not available: the Control Plane has no API keys."""
+        raise _unavailable("list_api_keys", self._ONE_TOKEN)
 
     def create_api_key(
         self, name: str, role: str = "viewer"
     ) -> Dict[str, Any]:
-        """Create a new API key. Returns dict including the raw token."""
-        result = self._post("/api/v2/api-keys", data={"name": name, "role": role})
-        return result or {}
+        """Not available: the Control Plane has no API keys."""
+        raise _unavailable("create_api_key", self._ONE_TOKEN)
 
     def rotate_api_key(
         self, identifier: str, grace_period_hours: int = 24
     ) -> Dict[str, Any]:
-        """Rotate an API key with an optional grace period."""
-        result = self._post(
-            f"/api/v2/api-keys/{identifier}/rotate",
-            data={"grace_period_hours": grace_period_hours},
-        )
-        return result or {}
+        """Not available: rotate by changing LOKI_CONTROL_TOKEN and restarting the Control Plane."""
+        raise _unavailable("rotate_api_key", self._ONE_TOKEN)
 
     # -- audit ---------------------------------------------------------------
 
@@ -301,16 +319,34 @@ class AutonomiClient:
         action: Optional[str] = None,
         limit: int = 100,
     ) -> List[AuditEntry]:
-        """Query the audit log."""
-        params: Dict[str, Any] = {"limit": limit}
-        if start_date is not None:
-            params["start_date"] = start_date
-        if end_date is not None:
-            params["end_date"] = end_date
-        if action is not None:
-            params["action"] = action
-        result = self._get("/api/v2/audit", params=params)
-        if not result:
-            return []
-        items = result if isinstance(result, list) else result.get("entries", [])
-        return [AuditEntry.from_dict(e) for e in items]
+        """The Control Plane's audit log of operator actions (GET /v1/audit), newest first.
+
+        action matches the entry's kind (for example session.stop); start_date
+        and end_date (inclusive, ISO dates) bound its timestamp. The route pages
+        by cursor, so the filters are applied here.
+        """
+        out: List[AuditEntry] = []
+        cursor: Optional[str] = "0"
+        for _ in range(100):
+            if cursor is None or len(out) >= limit:
+                break
+            page = self._get("/v1/audit", params={"limit": 200, "cursor": cursor}) or {}
+            for a in page.get("actions", []) if isinstance(page, dict) else []:
+                ts = str(a.get("ts", ""))
+                if action is not None and a.get("kind") != action:
+                    continue
+                if start_date is not None and ts < start_date:
+                    continue
+                if end_date is not None and ts >= end_date + "\uffff":
+                    continue
+                out.append(AuditEntry(
+                    timestamp=ts,
+                    action=str(a.get("kind", "")),
+                    resource_type="",
+                    resource_id=str(a.get("target") or ""),
+                    user_id=a.get("actor"),
+                    success=a.get("result") == "ok",
+                ))
+            nxt = page.get("next_cursor") if isinstance(page, dict) else None
+            cursor = str(nxt) if nxt is not None else None
+        return out[:limit]

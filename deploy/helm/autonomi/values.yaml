@@ -369,7 +369,9 @@ keda:
 # ---------------------------------------------------------------------------
 service:
   type: ClusterIP
-  port: 57374
+  # The Control Plane's own port. Upgrade note: earlier charts used 57374;
+  # anything outside the chart that called :57374 must use this port.
+  port: 47821
 
 # ---------------------------------------------------------------------------
 # Ingress
@@ -501,7 +503,7 @@ config:
   # Control Plane bind address (LOKI_CONTROL_HOST). Name kept for compatibility.
   dashboardHost: "0.0.0.0"
   # Control Plane bind port (LOKI_CONTROL_PORT). The Service still exposes
-  # service.port (57374 by default) and forwards to this container port.
+  # service.port (47821 by default) and forwards to this container port.
   controlPort: "47821"
   # DEPRECATED alias of controlPort. Empty by default; when set it overrides
   # controlPort, so existing `--set config.dashboardPort=...` keeps working.

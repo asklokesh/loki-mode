@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, TYPE_CHECKING
 
+from .client import _unavailable
+
 if TYPE_CHECKING:
     from .client import AutonomiClient
+
+_NO_SESSIONS = "a session is a run on the Control Plane; use AutonomiClient.list_runs() and get_run()"
 
 
 class SessionManager:
@@ -15,15 +19,9 @@ class SessionManager:
         self._client = client
 
     def list_sessions(self, project_id: str) -> List[Dict[str, Any]]:
-        """List all sessions for a project."""
-        result = self._client._get(f"/api/projects/{project_id}/sessions")
-        if not result:
-            return []
-        if isinstance(result, list):
-            return result
-        return result.get("sessions", [])
+        """Not available: sessions are runs on the Control Plane."""
+        raise _unavailable("list_sessions", _NO_SESSIONS)
 
     def get_session(self, session_id: str) -> Dict[str, Any]:
-        """Get a single session by ID."""
-        result = self._client._get(f"/api/sessions/{session_id}")
-        return result or {}
+        """Not available: sessions are runs on the Control Plane."""
+        raise _unavailable("get_session", _NO_SESSIONS)

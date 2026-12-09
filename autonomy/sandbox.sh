@@ -57,9 +57,13 @@ SANDBOX_CPUS="${LOKI_SANDBOX_CPUS:-2}"
 SANDBOX_MEMORY="${LOKI_SANDBOX_MEMORY:-4g}"
 SANDBOX_READONLY="${LOKI_SANDBOX_READONLY:-false}"
 
-# API ports
-API_PORT="${LOKI_DASHBOARD_PORT:-57374}"
-DASHBOARD_PORT="${LOKI_DASHBOARD_PORT:-57374}"
+# Host port for the sandbox's dashboard and API: the Control Plane listens on
+# 47821 inside the container and binds 0.0.0.0 there behind a token
+# (loki-ts/src/commands/control.ts containerPublishPlan). 47821 on the host is
+# left to the host's own dashboard.
+CONTROL_PLANE_PORT=47821
+API_PORT="${LOKI_DASHBOARD_PORT:-47822}"
+DASHBOARD_PORT="$API_PORT"
 
 # Security: Prompt injection disabled by default for enterprise security
 PROMPT_INJECTION_ENABLED="${LOKI_PROMPT_INJECTION:-false}"
@@ -1555,11 +1559,16 @@ start_sandbox() {
         "--env" "LOKI_SANDBOX_MODE=true"
         "--env" "LOKI_NOTIFICATIONS=false"
         "--env" "LOKI_DASHBOARD=true"
+        "--env" "LOKI_CONTROL_PUBLIC_URL=http://localhost:$API_PORT"
     )
+    # Passed by name: the value never appears in this argv.
+    if [[ -n "${LOKI_CONTROL_TOKEN:-}" ]]; then
+        docker_args+=("--env" "LOKI_CONTROL_TOKEN")
+    fi
 
-    # Expose ports
+    # Expose the dashboard on the host's loopback only
     docker_args+=(
-        "--publish" "$API_PORT:57374"
+        "--publish" "127.0.0.1:$API_PORT:$CONTROL_PLANE_PORT"
     )
 
     # Expose additional ports for testing (e.g., LOKI_EXTRA_PORTS="3000:3000,8080:8080")
@@ -1604,8 +1613,13 @@ start_sandbox() {
     log_success "Sandbox started: ${container_id:0:12}"
     log_info ""
     log_info "Access:"
-    log_info "  Dashboard: http://localhost:$DASHBOARD_PORT"
-    log_info "  API:       http://localhost:$API_PORT"
+    log_info "  Dashboard: http://localhost:$DASHBOARD_PORT/ (append #token=<token>)"
+    log_info "  API:       http://localhost:$API_PORT/v1 (Authorization: Bearer <token>)"
+    if [[ -n "${LOKI_CONTROL_TOKEN:-}" ]]; then
+        log_info "  Token:     your LOKI_CONTROL_TOKEN"
+    else
+        log_info "  Token:     docker exec $CONTAINER_NAME cat /workspace/.loki/dashboard/control-token (written when the dashboard starts)"
+    fi
     if [[ -n "${LOKI_EXTRA_PORTS:-}" ]]; then
         log_info "  Extra:     $LOKI_EXTRA_PORTS"
     fi

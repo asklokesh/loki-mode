@@ -14,7 +14,7 @@ output "cluster_name" {
 
 output "dashboard_url" {
   description = "URL to access the Autonomi dashboard."
-  value       = var.domain_name != "" ? "https://${var.domain_name}" : "http://<ALB_DNS>:57374"
+  value       = var.domain_name != "" ? "https://${var.domain_name}" : "http://<ALB_DNS>:47821"
 }
 
 output "kubeconfig_command" {

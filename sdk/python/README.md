@@ -13,33 +13,37 @@ pip install loki-mode-sdk
 ```python
 from loki_mode_sdk import Client
 
-client = Client(base_url="http://localhost:57374")
+# Defaults: LOKI_CONTROL_URL, else http://127.0.0.1:47821 (LOKI_CONTROL_PORT);
+# token: LOKI_CONTROL_TOKEN.
+client = Client()
 
-# Check dashboard status
-status = client.get_status()
-print(status)
+# Control Plane status
+print(client.get_status())
 
-# List projects
-projects = client.list_projects()
-for p in projects:
-    print(f"{p.id}: {p.name} ({p.status})")
+# Recent runs
+for r in client.list_runs():
+    print(r.id, r.status)
 ```
 
 ## API Reference
 
-The SDK wraps the Loki Mode Dashboard API (default port 57374).
+The SDK talks to the Loki Control Plane (`loki dashboard`, default port 47821).
+The classic dashboard server on port 57374 was removed.
 
 ### Client Methods
 
-- `client.get_status()` - Dashboard status and version
-- `client.list_projects()` - List all projects
-- `client.create_project(name)` - Create a new project
-- `client.get_project(id)` - Get project details
-- `client.list_runs(project_id)` - List runs
-- `client.cancel_run(run_id)` - Cancel a running execution
-- `client.query_audit()` - Query audit trail
-- `client.create_api_key(name)` - Create API key
-- `client.rotate_api_key(key_id)` - Rotate API key
+- `client.get_status()` - Control Plane status and version
+- `client.list_runs(status=None)` - List runs (`running` or `completed`)
+- `client.get_run(run_id)` - Run details (`source:run`, or a bare run id)
+- `client.get_run_timeline(run_id)` - A run's stages and events
+- `client.query_audit()` - The Control Plane's audit log
+- `TaskManager(client).list_tasks()` - The current run's tasks (read-only)
+- `EventStream(client).poll_events(run_id, since=None)` - A run's events
+
+Projects, tenants, API keys, sessions, task writes and `cancel_run` /
+`replay_run` have no Control Plane equivalent. Those methods raise
+`NotAvailableOnControlPlaneError` before any request, and the message names
+what to use instead.
 
 ## Requirements
 

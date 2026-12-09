@@ -5,34 +5,45 @@
  * Uses Node.js built-in fetch (Node 18+). No external dependencies.
  */
 import type { ClientOptions, Project, Task, ApiKey, AuditEntry, AuditQueryParams, AuditVerifyResult, Run, RunEvent, Tenant } from './types.js';
+/** The Control Plane (`loki dashboard`). The classic dashboard server on port 57374 was removed. */
+export declare const DEFAULT_BASE_URL = "http://127.0.0.1:47821";
+/** LOKI_CONTROL_URL, else http://127.0.0.1:${LOKI_CONTROL_PORT} (default 47821). */
+export declare function defaultBaseUrl(env?: Record<string, string | undefined>): string;
 export declare class AutonomiClient {
     private baseUrl;
     private token?;
     private timeout;
-    constructor(options: ClientOptions);
+    constructor(options?: ClientOptions);
     _request<T>(method: string, path: string, body?: unknown, params?: Record<string, string>): Promise<T>;
     getStatus(): Promise<Record<string, unknown>>;
     listProjects(): Promise<Project[]>;
-    getProject(projectId: number): Promise<Project>;
-    createProject(name: string, description?: string): Promise<Project>;
+    getProject(_projectId: number): Promise<Project>;
+    createProject(_name: string, _description?: string): Promise<Project>;
     listTasks(projectId?: number, status?: string): Promise<Task[]>;
-    getTask(taskId: number): Promise<Task>;
-    createTask(projectId: number, title: string, description?: string): Promise<Task>;
+    getTask(_taskId: number): Promise<Task>;
+    createTask(_projectId: number, _title: string, _description?: string): Promise<Task>;
     listApiKeys(): Promise<ApiKey[]>;
-    createApiKey(name: string, role?: string): Promise<ApiKey & {
+    createApiKey(_name: string, _role?: string): Promise<ApiKey & {
         token: string;
     }>;
-    rotateApiKey(identifier: string, gracePeriodHours?: number): Promise<Record<string, unknown>>;
-    deleteApiKey(identifier: string): Promise<void>;
+    rotateApiKey(_identifier: string, _gracePeriodHours?: number): Promise<Record<string, unknown>>;
+    deleteApiKey(_identifier: string): Promise<void>;
+    /** Runs, newest first; status is running or completed. A projectId is refused: runs are not grouped into projects. */
     listRuns(projectId?: number, status?: string): Promise<Run[]>;
-    getRun(runId: number): Promise<Run>;
-    cancelRun(runId: number): Promise<Run>;
-    replayRun(runId: number): Promise<Run>;
-    getRunTimeline(runId: number): Promise<RunEvent[]>;
+    /** runId: "source:run" (as listRuns returns it) or a bare run id. */
+    getRun(runId: number | string): Promise<Run>;
+    cancelRun(_runId: number): Promise<Run>;
+    replayRun(_runId: number): Promise<Run>;
+    /** A run's events, oldest first (the Control Plane answers {run_id, events: [{seq, ts, type, stage}]}). */
+    getRunTimeline(runId: number | string): Promise<RunEvent[]>;
     listTenants(): Promise<Tenant[]>;
-    getTenant(tenantId: number): Promise<Tenant>;
-    createTenant(name: string, description?: string): Promise<Tenant>;
-    deleteTenant(tenantId: number): Promise<void>;
+    getTenant(_tenantId: number): Promise<Tenant>;
+    createTenant(_name: string, _description?: string): Promise<Tenant>;
+    deleteTenant(_tenantId: number): Promise<void>;
+    /**
+     * The Control Plane's audit log of operator actions (GET /v1/audit), newest first. action matches the entry's kind (for example
+     * session.stop); start_date and end_date (inclusive, ISO dates) bound its timestamp. The route pages by cursor, so the filters apply here.
+     */
     queryAudit(params?: AuditQueryParams): Promise<AuditEntry[]>;
     verifyAudit(): Promise<AuditVerifyResult>;
 }

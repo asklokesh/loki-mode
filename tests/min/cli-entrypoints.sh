@@ -237,7 +237,8 @@ for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-m
     stop-and-replace-refuse-a-pid-the-server-does-not-name a-stale-replacement-announces-itself a-wrapper-waiting-to-restart-is-not-doubled \
     keep-refuses-tests-temp-and-throwaway start-clears-a-stop-and-a-tick-honours-it a-stop-between-a-ticks-decision-and-its-spawn-wins \
     another-installs-dashboard-is-used-and-never-signalled this-installs-stale-one-is-replaced-on-start-only two-concurrent-starts-start-one \
-    a-dead-lock-holder-is-taken-over a-tick-starts-at-most-three-times a-failed-automatic-start-is-one-line; do
+    a-dead-lock-holder-is-taken-over a-tick-starts-at-most-three-times a-failed-automatic-start-is-one-line \
+    container-bind-decision container-token-file publish-notice-never-holds-the-token; do
     grep -qx "PASS $leg" <<< "$co" && ok "dashboard, $leg" || bad "dashboard, $leg: $(grep "^FAIL $leg" <<< "$co" | cut -c1-300)"
 done
 # The commands themselves, against a real server from this checkout on a free port (never 47821), in this test's HOME.
@@ -347,6 +348,68 @@ if [ -n "$k_url" ]; then
         ! kill -0 "$k_wrap" 2>/dev/null && [ "$(jget "$k_st" stopped.by)" = "signal" ] && ok "a SIGTERM to the wrapper stops it and records the stop (by signal)" || bad "SIGTERM to the wrapper: $(kill -0 "$k_wrap" 2>/dev/null && echo alive || echo gone), status $k_st"
     else bad "SIGTERM leg setup: wrapper '$k_wrap'"; fi
     rm -f "$rec"
+fi
+
+# ---- rel-cpint: in a container, a dashboard the person asked for binds where its published port reaches it, behind a token ----
+# Real servers from this checkout on free ports (LOKI_CONTROL_PORT=0), each in its own HOME under $T; LOKI_IN_CONTAINER decides "container"
+# (the images set it), so no Docker is needed. Only the wrappers these legs started are stopped, by `loki control stop`.
+# Skipped on macOS with the application firewall on: a 0.0.0.0 bind would raise its prompt.
+cp_fw="off"
+[ "$(uname -s)" = Darwin ] && /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null | grep -q enabled && cp_fw="on"
+cpd() { # cpd <name> <env...>: `loki control open` in $T/cp-<name> with HOME $T/home-<name>; stdout to $T/cp-<name>.out, stderr to .err
+    local n="$1"; shift
+    mkdir -p "$T/cp-$n" "$T/home-$n"
+    (cd "$T/cp-$n" && env HOME="$T/home-$n" LOKI_CONTROL=1 LOKI_CONTROL_PORT=0 LOKI_CONTROL_AUTOINGEST=0 LOKI_CONTROL_START_WAIT_MS=30000 "$@" timeout 90 bash "$ROOT/bin/loki" control open </dev/null >"$T/cp-$n.out" 2>"$T/cp-$n.err")
+}
+cpstop() { (cd "$T/cp-$1" && HOME="$T/home-$1" LOKI_CONTROL=1 timeout 30 bash "$ROOT/bin/loki" control stop </dev/null >/dev/null 2>&1); }
+code_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" 2>/dev/null; }
+if [ "$cp_fw" = on ]; then
+    echo "  SKIP: container publish legs (macOS application firewall is on)"
+else
+    cpd pub LOKI_IN_CONTAINER=1 LOKI_DASHBOARD=true LOKI_CONTROL_PUBLIC_URL=http://localhost:47999; p_rc=$?
+    p_url="$(sed -n 1p "$T/cp-pub.out")"; p_url="${p_url%/}"; p_tf="$T/cp-pub/.loki/dashboard/control-token"
+    p_tok="$(tr -d '[:space:]' < "$p_tf" 2>/dev/null)"; p_rec="$(cat "$T/home-pub/.loki/control/instance.json" 2>/dev/null)"
+    p_mode="$(python3 -I -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$p_tf" 2>/dev/null)"
+    case "$p_url" in http://127.0.0.1:[0-9]*) ok "container, asked: loki control open starts it and prints a loopback URL first" ;; *) bad "container, asked: rc $p_rc, printed $(head -c 300 "$T/cp-pub.out") / $(head -c 300 "$T/cp-pub.err")"; p_url="" ;; esac
+    [[ "$p_tok" =~ ^[0-9a-f]{64}$ ]] && [ "$p_mode" = "0o600" ] && [ "$(cat "$T/cp-pub/.loki/.gitignore" 2>/dev/null)" = "*" ] && ok "container, asked: a token is generated into the run's .loki/dashboard/control-token (0600, .loki/.gitignore *)" || bad "container token file: mode '$p_mode', $(wc -c < "$p_tf" 2>/dev/null) bytes"
+    [ "$(jget "$p_rec" url)" = "$p_url" ] && [ "$(jget "$p_rec" published.host)" = "0.0.0.0" ] && [ "$(jget "$p_rec" published.token_file)" = "$p_tf" ] && ok "container, asked: the record keeps the loopback URL and says it is published (host, token file)" || bad "container record: $(head -c 400 <<< "$p_rec")"
+    grep -q '^loki dashboard: published from this container on port [0-9]*, token required. From your host open http://localhost:47999/#token=<token>$' "$T/cp-pub.err" && grep -qF "loki dashboard: the token is in $p_tf inside the container" "$T/cp-pub.err" && ok "container, asked: the start line names the host URL and where the token is" || bad "container notice: $(head -c 400 "$T/cp-pub.err")"
+    if [ -n "$p_tok" ] && ! grep -rqF "$p_tok" "$T/cp-pub.out" "$T/cp-pub.err" "$T/home-pub/.loki/control" 2>/dev/null; then ok "container, asked: the token is in no output, log or record"; else bad "container: the token appears in output, serve.log or the record"; fi
+    if [ -n "$p_url" ]; then
+        printf 'Authorization: Bearer %s\n' "$p_tok" > "$T/cp-pub.hdr"
+        p_no="$(code_of "$p_url/v1/runs")"; p_yes="$(code_of -H @"$T/cp-pub.hdr" "$p_url/v1/runs")"
+        [ "$p_no" = 401 ] && [ "$p_yes" = 200 ] && ok "container, asked: /v1 refuses without the token (401) and answers with it (200)" || bad "container /v1/runs: $p_no without, $p_yes with the token"
+        p_port="${p_url##*:}"
+        if command -v lsof >/dev/null 2>&1; then
+            lsof -nP -iTCP:"$p_port" -sTCP:LISTEN 2>/dev/null | grep -q "\*:$p_port" && ok "container, asked: it listens on every interface (the published port reaches it)" || bad "container bind: $(lsof -nP -iTCP:"$p_port" -sTCP:LISTEN 2>/dev/null | tail -1)"
+        fi
+    fi
+    cpstop pub
+    cpd loc LOKI_IN_CONTAINER=0 LOKI_DASHBOARD=true; l_rc=$?
+    l_url="$(sed -n 1p "$T/cp-loc.out")"; l_url="${l_url%/}"; l_rec="$(cat "$T/home-loc/.loki/control/instance.json" 2>/dev/null)"
+    case "$l_url" in
+        http://127.0.0.1:[0-9]*)
+            [ ! -e "$T/cp-loc/.loki/dashboard/control-token" ] && [ -z "$(jget "$l_rec" published)" ] && ! grep -q 'published from this container' "$T/cp-loc.err" && [ "$(code_of "$l_url/v1/runs")" = 200 ] \
+                && ok "not a container: loopback as before, no token file, no notice, /v1 open on loopback" || bad "not a container: token file $(ls "$T/cp-loc/.loki/dashboard" 2>&1), record $(head -c 200 <<< "$l_rec"), err $(head -c 200 "$T/cp-loc.err")" ;;
+        *) bad "not a container: rc $l_rc, printed $(head -c 300 "$T/cp-loc.out")" ;;
+    esac
+    cpstop loc
+    cpd env LOKI_IN_CONTAINER=1 LOKI_START_API=true LOKI_CONTROL_TOKEN=cpint-user-token; e_rc=$?
+    e_url="$(sed -n 1p "$T/cp-env.out")"; e_url="${e_url%/}"
+    printf 'Authorization: Bearer cpint-user-token\n' > "$T/cp-env.hdr"
+    [ ! -e "$T/cp-env/.loki/dashboard/control-token" ] && grep -q 'the token is the LOKI_CONTROL_TOKEN you set' "$T/cp-env.err" && [ "$(code_of -H @"$T/cp-env.hdr" "$e_url/v1/runs")" = 200 ] && [ "$(code_of "$e_url/v1/runs")" = 401 ] \
+        && ok "container, --api with LOKI_CONTROL_TOKEN: that token is used and no file is written" || bad "container with a user token: rc $e_rc, $(head -c 300 "$T/cp-env.err")"
+    cpstop env
+fi
+# loki docker --api: the container's dashboard is published on the host's loopback, the token passes by name only, and 57374 is gone.
+d_argv="$(cd "$T" && env LOKI_DASHBOARD_PORT=47999 LOKI_CONTROL_TOKEN=cpint-secret-value ANTHROPIC_API_KEY=x HOME="$T/home" bash -c '. "$1/autonomy/docker-run.sh"; loki_docker_build_argv apikey "" 1 start --api prd.md' _ "$ROOT" 2>&1)"
+d_off="$(cd "$T" && env -u LOKI_DASHBOARD_PORT ANTHROPIC_API_KEY=x HOME="$T/home" bash -c '. "$1/autonomy/docker-run.sh"; loki_docker_build_argv apikey "" 0 start prd.md' _ "$ROOT" 2>&1)"
+d_pick="$(env -u LOKI_DASHBOARD_PORT -u DASHBOARD_DEFAULT_PORT bash -c '. "$1/autonomy/docker-run.sh"; _loki_docker_port_free() { [ "$1" != 47822 ]; }; loki_docker_pick_host_port' _ "$ROOT" 2>&1)"
+if grep -qx -- "127.0.0.1:47999:47821" <<< "$d_argv" && grep -qx "LOKI_DASHBOARD=true" <<< "$d_argv" && grep -qx "LOKI_CONTROL_PUBLIC_URL=http://localhost:47999" <<< "$d_argv" && grep -qx "LOKI_CONTROL_TOKEN" <<< "$d_argv" \
+    && ! grep -q "cpint-secret-value\|57374" <<< "$d_argv" && ! grep -qx -- "-p" <<< "$d_off" && grep -qx "LOKI_DASHBOARD=false" <<< "$d_off" && [ "$d_pick" = 47823 ]; then
+    ok "loki docker --api publishes 127.0.0.1:<host port>:47821, passes LOKI_CONTROL_TOKEN by name only, and picks a free host port from 47822"
+else
+    bad "loki docker argv: --api $(tr '\n' ' ' <<< "$d_argv" | head -c 500) / plain $(tr '\n' ' ' <<< "$d_off" | head -c 200) / pick $d_pick"
 fi
 
 # ---- Help is true (plan row 4): every target loki help advertises runs on the default engine ----

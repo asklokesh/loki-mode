@@ -21,6 +21,8 @@
 #   2. .github/workflows/release.yml: put `plantdir` in the `for d in ...` loop.
 #   3. loki-ts/src/runner/sdk_invoker.ts: restore v11.135.0's file (the static value import of "@anthropic-ai/sdk"):
 #      the control-plane bundle leg fails with Could not resolve.
+#   4. docker/docker-compose.yml: publish "57374:57374" again: the no-57374 leg fails.
+#   5. docker/Dockerfile.sandbox: drop `ENV LOKI_IN_CONTAINER=1`: its EXPOSE/ENV leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need python3
@@ -124,6 +126,16 @@ last = re.split(r"(?m)^FROM\s", open("docker/Dockerfile").read())[-1]
 got = [a.rstrip("/") for l in last.split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l for a in shlex.split(l)[1:-1] if not a.startswith("--")]
 res("docker/Dockerfile runtime stage copies every directory claude_flags.ts loads by path (%s)" % ", ".join(needs or ["none found"]),
     ["parse"] if not needs else [d for d in needs if not any(d == c or d.startswith(c + "/") for c in got)])
+# --- rel-cpint: nothing listens on 57374 since the classic server's removal, so no image, compose, chart or wrapper exposes or publishes it,
+# and both images expose the Control Plane port and say they are a container (the bind and token rule keys on LOKI_IN_CONTAINER) ---
+PUBLISHERS = ("docker/Dockerfile", "docker/Dockerfile.sandbox", "docker/docker-compose.yml", "deploy/docker-compose/docker-compose.yml",
+              "deploy/helm/autonomi/values.yaml", "deploy/helm/autonomi/values-production.yaml", "autonomy/docker-run.sh", "autonomy/sandbox.sh")
+stale = ["%s:%d" % (f, i) for f in PUBLISHERS for i, l in enumerate(open(f).read().split("\n"), 1) if "57374" in l and not l.lstrip().startswith("#")]
+res("no image, compose file, chart or container wrapper exposes or publishes 57374 (%d files)" % len(PUBLISHERS), stale)
+for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
+    text = open(df).read()
+    res("%s exposes the Control Plane port 47821 and sets LOKI_IN_CONTAINER=1" % df,
+        [m for m, ok_ in (("EXPOSE 47821", re.search(r"(?m)^EXPOSE\s+47821\s*$", text)), ("ENV LOKI_IN_CONTAINER=1", re.search(r"(?m)^ENV\s+LOKI_IN_CONTAINER=1\s*$", text))) if not ok_])
 PY
 )"
 printf '%s\n' "$out" > "$T/res.txt"

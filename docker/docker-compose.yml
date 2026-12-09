@@ -1,5 +1,9 @@
 # Loki Mode Docker Compose
 # Usage (from the repo root): docker compose -f docker/docker-compose.yml run loki start prd.md
+# Dashboard: docker compose -f docker/docker-compose.yml run --service-ports loki start prd.md
+#   (`run` publishes `ports:` only with --service-ports), then open
+#   http://localhost:47822/#token=<token> (host port: LOKI_DASHBOARD_PORT). The token is
+#   LOKI_CONTROL_TOKEN from .env, else the one written to .loki/dashboard/control-token.
 # Paths below are relative to this file: .. is the repo root, which is mounted
 # as /workspace, and ../.env is the env file.
 #
@@ -69,8 +73,11 @@ services:
     environment:
       # Loki Mode configuration
       - LOKI_NOTIFICATIONS=false  # No desktop notifications in container
+      # The Control Plane binds 0.0.0.0:47821 in the container, behind a token
+      # (LOKI_CONTROL_TOKEN, else a generated one in .loki/dashboard/control-token).
       - LOKI_DASHBOARD=true
-      - LOKI_DASHBOARD_PORT=57374
+      - LOKI_CONTROL_PUBLIC_URL=http://localhost:${LOKI_DASHBOARD_PORT:-47822}
+      - LOKI_CONTROL_TOKEN
       - LOKI_CHROMA_HOST=chroma
       - LOKI_CHROMA_PORT=8000
       # Auth Option 1 (default): API key, read from .env via env_file above.
@@ -80,11 +87,11 @@ services:
       - GITHUB_TOKEN
       - GH_TOKEN
     ports:
-      # Expose dashboard
-      - "57374:57374"
+      # Dashboard and API (the Control Plane), on the host's loopback only
+      - "127.0.0.1:${LOKI_DASHBOARD_PORT:-47822}:47821"
     # BUG-DK-002: Health check for dashboard API when running
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:57374/health >/dev/null 2>&1 || loki version >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "curl -sf http://localhost:47821/health >/dev/null 2>&1 || loki version >/dev/null 2>&1"]
       interval: 30s
       timeout: 10s
       start_period: 10s

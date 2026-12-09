@@ -31,7 +31,7 @@ What it does for you automatically:
   2. your host's existing Claude Code login (macOS Keychain, or `~/.claude/.credentials.json` on Linux), extracted to a private temp file and mounted read-write so the in-container claude can refresh the short-lived token. A Claude Code Max/Pro subscriber needs no API key; it just reuses the login. Else
   3. an honest error with setup guidance.
 - Forwards `~/.gitconfig` and `~/.config/gh` (read-only) plus `GITHUB_TOKEN`/`GH_TOKEN` if set, so commits and PRs work like local.
-- Registers the project with the host dashboard, so one host `loki dashboard` shows all your `loki docker` and local `loki start` projects in a single unified view (see "Run loki in multiple repos" below). Builds run with the dashboard off by default; add `--api` to publish port 57374 for a single run.
+- Registers the project with the host dashboard, so one host `loki dashboard` shows all your `loki docker` and local `loki start` projects in a single unified view (see "Run loki in multiple repos" below). Builds run with the dashboard off by default; add `--api` to publish the container's dashboard for a single run (host port 47822 by default, `LOKI_DASHBOARD_PORT`; token in `./.loki/dashboard/control-token` unless you set `LOKI_CONTROL_TOKEN`).
 
 Flags:
 
@@ -64,7 +64,7 @@ loki dashboard      # on the host -- lists ALL projects
 
 The host `loki dashboard` lists every project whether it runs via local `loki start` or via `loki docker start`, and derives each project's running state from its bind-mounted `.loki/session.json`. One dashboard, all repos, same as the local CLI experience.
 
-Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over port 57374). The unified view is the host `loki dashboard`. To bring up the dashboard for a single containerized run instead, use `loki docker start --api prd.md`, which publishes port 57374 for that one container.
+Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over one port). The unified view is the host `loki dashboard`. To bring up the dashboard for a single containerized run instead, use `loki docker start --api prd.md`, which publishes the container's dashboard on `127.0.0.1:47822` (the first free port from 47822, or `LOKI_DASHBOARD_PORT`) for that one container. Open it with `#token=<token>` appended; the token is in `./.loki/dashboard/control-token` (0600) unless you set `LOKI_CONTROL_TOKEN`.
 
 Stopping a containerized build: the dashboard Stop button (and `loki stop`) signals a `loki docker` project by writing `.loki/STOP` into the bind-mounted workspace, which the in-container runner honors at the next iteration boundary. So Stop is reliable but not instant for Docker projects: a build can take up to one provider iteration to wind down, versus the immediate signal a host process receives. To stop a container immediately, use `docker stop loki-<hash-of-path>`.
 
@@ -93,7 +93,7 @@ With the dashboard UI:
 
 ```bash
 docker compose -f docker/docker-compose.yml run --service-ports loki start --api prd.md
-# Dashboard at http://localhost:57374
+# Dashboard at http://localhost:47822/#token=<token> (token: LOKI_CONTROL_TOKEN, else ./.loki/dashboard/control-token)
 ```
 
 ## Quick Start (docker run)
@@ -116,10 +116,10 @@ docker run -it \
 # With dashboard UI
 docker run -it \
   -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
-  -p 57374:57374 \
+  -p 127.0.0.1:47821:47821 \
   -v "$(pwd)":/workspace \
   asklokesh/loki-mode start --api prd.md
-# Dashboard at http://localhost:57374
+# Dashboard at http://localhost:47821/#token=<token> (token: ./.loki/dashboard/control-token, or pass -e LOKI_CONTROL_TOKEN)
 ```
 
 ## Authentication
@@ -190,7 +190,7 @@ Loki writes its state to `.loki/` inside `/workspace` (memory, session, queue, c
 | User | `loki` (UID 1000, non-root) |
 | Workdir | `/workspace` |
 | CMD | `loki help` |
-| Exposed Port | `57374` (Dashboard/API) |
+| Exposed Port | `47821` (Control Plane: dashboard and API; token required when published) |
 | Node.js | 20 LTS |
 | Python | 3.x (for dashboard server) |
 | GitHub CLI | v2.65.0 |
@@ -275,7 +275,7 @@ docker run -it \
   -v ~/.gitconfig:/home/loki/.gitconfig:ro \
   -v ~/.ssh:/home/loki/.ssh:ro \
   -v ~/.config/gh:/home/loki/.config/gh:ro \
-  -p 57374:57374 \
+  -p 127.0.0.1:47821:47821 \
   asklokesh/loki-mode start --api prd.md
 ```
 
@@ -299,7 +299,8 @@ docker run -it \
 | `LOKI_MAX_ITERATIONS` | Max autonomous iteration cycles | `1000` |
 | `LOKI_MAX_RETRIES` | Max retry attempts per iteration | `50` |
 | `LOKI_DASHBOARD` | Enable dashboard server | `true` |
-| `LOKI_DASHBOARD_PORT` | Dashboard/API port | `57374` |
+| `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki docker start --api`, `loki sandbox`, compose); the Control Plane listens on 47821 inside | `47822` |
+| `LOKI_CONTROL_TOKEN` | Dashboard/API bearer token; unset: one is written to `.loki/dashboard/control-token` (0600) | unset |
 | `LOKI_BUDGET_LIMIT` | Max USD spend before auto-pause (e.g. `50.00`) | unset |
 | `LOKI_NOTIFICATIONS` | Desktop notifications | `false` |
 
@@ -402,7 +403,7 @@ services:
     environment:
       - ANTHROPIC_API_KEY
     ports:
-      - "57374:57374"
+      - "127.0.0.1:47822:47821"
     working_dir: /workspace
     stdin_open: true
     tty: true

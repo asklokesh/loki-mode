@@ -7840,8 +7840,10 @@ cmd_provider_models() {
 # install started before the upgrade; nothing here starts one.
 DASHBOARD_PID_DIR="${HOME}/.loki/dashboard"
 DASHBOARD_PID_FILE="${DASHBOARD_PID_DIR}/dashboard.pid"
-# Default host port for `loki docker start --api` (autonomy/docker-run.sh).
-DASHBOARD_DEFAULT_PORT=57374
+# Default host port for `loki docker start --api` (autonomy/docker-run.sh): the
+# container's Control Plane (47821 inside) is published here; 47821 on the host
+# is left to the host's own dashboard.
+DASHBOARD_DEFAULT_PORT=47822
 
 # The classic server's opt-in switch now refuses, like `loki web` does.
 _loki_classic_dashboard_refused() {
@@ -39398,6 +39400,12 @@ cmd_docker() {
     # Default the command to 'help' if the user passed only wrapper flags.
     [ ${#fwd[@]} -eq 0 ] && fwd=(help)
 
+    # --api: pick the host port once, so the argv and the line below name the same one.
+    if [ "$with_api" = "1" ]; then
+        [ -n "${LOKI_DASHBOARD_PORT:-}" ] || LOKI_DASHBOARD_PORT="$(loki_docker_pick_host_port)"
+        export LOKI_DASHBOARD_PORT
+    fi
+
     local -a docker_argv=()
     while IFS= read -r line; do docker_argv+=("$line"); done < <(loki_docker_build_argv "$auth" "$creds" "$with_api" "${fwd[@]}")
 
@@ -39475,6 +39483,13 @@ cmd_docker() {
     # its live status from the bind-mounted .loki/session.json. Best-effort and
     # failure-swallowed: registry bookkeeping must never block a build.
     _loki_docker_register_host running
+    if [ "$with_api" = "1" ]; then
+        if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
+            echo "Container dashboard: http://localhost:${LOKI_DASHBOARD_PORT}/ (token: your LOKI_CONTROL_TOKEN; open the URL with #token=<token> appended)" >&2
+        else
+            echo "Container dashboard: http://localhost:${LOKI_DASHBOARD_PORT}/ (token: ./.loki/dashboard/control-token once the run starts; open the URL with #token=<token> appended)" >&2
+        fi
+    fi
     local rc _errlog=""
     # Capture output for a failure summary only when no TTY is attached (a TTY
     # run already shows the live output and must not be piped).

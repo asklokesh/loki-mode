@@ -13,37 +13,37 @@ npm install loki-mode-sdk
 ```typescript
 import { AutonomiClient } from 'loki-mode-sdk';
 
-const client = new AutonomiClient({
-  baseUrl: 'http://localhost:57374',
-  token: 'loki_xxx',
-});
+// Defaults: LOKI_CONTROL_URL, else http://127.0.0.1:47821 (LOKI_CONTROL_PORT);
+// token: LOKI_CONTROL_TOKEN.
+const client = new AutonomiClient();
 
-// Check dashboard health
-const status = await client.getStatus();
-console.log(status);
+// Control Plane status
+console.log(await client.getStatus());
 
-// List projects
-const projects = await client.listProjects();
-for (const p of projects) {
-  console.log(p.name, p.status);
+// Recent runs
+for (const r of await client.listRuns()) {
+  console.log(r.id, r.status);
 }
 ```
 
 ## API Reference
 
-The SDK wraps the Loki Mode Dashboard API (default port 57374).
+The SDK talks to the Loki Control Plane (`loki dashboard`, default port 47821).
+The classic dashboard server on port 57374 was removed.
 
 ### Client Methods
 
-- `client.getStatus()` - Dashboard status and version
-- `client.listProjects()` - List all projects
-- `client.createProject(name)` - Create a new project
-- `client.getProject(id)` - Get project details
-- `client.listRuns(projectId)` - List runs
-- `client.cancelRun(runId)` - Cancel a running execution
-- `client.queryAudit()` - Query audit trail
-- `client.createApiKey(name)` - Create API key
-- `client.rotateApiKey(keyId)` - Rotate API key
+- `client.getStatus()` - Control Plane status and version
+- `client.listRuns(undefined, status?)` - List runs (`running` or `completed`)
+- `client.getRun(runId)` - Run details (`source:run`, or a bare run id)
+- `client.getRunTimeline(runId)` - A run's events
+- `client.listTasks()` - The current run's tasks (read-only)
+- `client.queryAudit()` - The Control Plane's audit log
+
+Projects, tenants, API keys, task writes, `cancelRun`, `replayRun` and
+`verifyAudit` have no Control Plane equivalent. Those methods reject with
+`NotAvailableOnControlPlaneError` before any request, and the message names
+what to use instead.
 
 ## Requirements
 

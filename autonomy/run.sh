@@ -19586,12 +19586,14 @@ _loki_publish_dashboard_url() {
 # background banner.
 start_dashboard() {
     loki_background_services_enabled || return 0
-    local loki_cli="${SCRIPT_DIR}/loki" url=""
+    local loki_cli="${SCRIPT_DIR}/loki" url="" cp_err="" cp_line
+    # stderr is kept only for the "loki dashboard: " lines (a dashboard published
+    # from a container: where to open it and where its token is, never the token).
     if [ "${LOKI_CONTROL:-}" != "0" ] && [ -z "${CI:-}${LOKI_TEST:-}${BATS_VERSION:-}${PYTEST_CURRENT_TEST:-}" ] && [ -x "$loki_cli" ]; then
         if [ "${BACKGROUND_MODE:-false}" != "true" ] && [ -t 1 ] && [ "${LOKI_NO_AUTO_OPEN:-0}" != "1" ]; then
-            "$loki_cli" dashboard </dev/null >/dev/null 2>&1 || true
+            cp_err=$("$loki_cli" dashboard </dev/null 2>&1 >/dev/null) || true
         else
-            "$loki_cli" dashboard start --no-open </dev/null >/dev/null 2>&1 || true
+            cp_err=$("$loki_cli" dashboard start --no-open </dev/null 2>&1 >/dev/null) || true
         fi
     fi
     if [ -x "$loki_cli" ]; then
@@ -19601,6 +19603,9 @@ start_dashboard() {
         http://*)
             log_info "Dashboard: ${CYAN}${url}${NC}"
             _loki_publish_dashboard_url "$url"
+            while IFS= read -r cp_line; do
+                case "$cp_line" in "loki dashboard: "*) log_info "${cp_line#loki dashboard: }" ;; esac
+            done <<< "$cp_err"
             ;;
         *)
             log_info "Dashboard: not running (open it with: loki dashboard)"

@@ -2,33 +2,64 @@
 
 from __future__ import annotations
 
+import urllib.parse
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
+from .client import event_from_control_plane
 from .types import RunEvent
 
 if TYPE_CHECKING:
     from .client import AutonomiClient
 
+# Pages read per poll at most (500 events each; the Control Plane allows up to 1000 a page).
+_MAX_PAGES = 20
+
 
 class EventStream:
-    """Polls for run events (stdlib-only, no WebSocket)."""
+    """Polls a run's events on the Control Plane (stdlib-only, no WebSocket).
+
+    Reads GET /v1/runs/{source}/{run}/events, oldest first.
+    """
 
     def __init__(self, client: AutonomiClient) -> None:
         self._client = client
+
+    def _run_key(self, run_id: str) -> str:
+        if ":" in run_id:
+            return run_id
+        # A bare run id: the Control Plane names it source:run.
+        result = self._client._get(f"/api/v2/runs/{urllib.parse.quote(run_id, safe='')}")
+        return str((result or {}).get("id", run_id))
 
     def poll_events(
         self,
         run_id: str,
         since: Optional[str] = None,
     ) -> List[RunEvent]:
-        """Poll for new events on a run since a given timestamp."""
-        params: Dict[str, Any] = {}
-        if since is not None:
-            params["since"] = since
-        result = self._client._get(
-            f"/api/runs/{run_id}/events", params=params or None
-        )
-        if not result:
-            return []
-        items = result if isinstance(result, list) else result.get("events", [])
-        return [RunEvent.from_dict(e) for e in items]
+        """Events of a run after `since`.
+
+        run_id is "source:run" (as get_run returns it) or a bare run id.
+        since is an event sequence number (the id of the last RunEvent you
+        read) or an ISO timestamp; events at or before it are skipped.
+        """
+        key = self._run_key(run_id)
+        source, _, run = key.partition(":")
+        path = f"/v1/runs/{urllib.parse.quote(source, safe='')}/{urllib.parse.quote(run, safe='')}/events"
+        after: Optional[str] = since if since is not None and since.isdigit() else None
+        ts_since: Optional[str] = since if since is not None and after is None else None
+        out: List[RunEvent] = []
+        for _ in range(_MAX_PAGES):
+            params: Dict[str, Any] = {"limit": 500}
+            if after is not None:
+                params["after"] = after
+            page = self._client._get(path, params=params) or {}
+            items = page.get("events", []) if isinstance(page, dict) else []
+            for e in items:
+                if ts_since is not None and str(e.get("ts", "")) <= ts_since:
+                    continue
+                out.append(event_from_control_plane(key, e))
+            nxt = page.get("next_after") if isinstance(page, dict) else None
+            if not (isinstance(page, dict) and page.get("has_more")) or nxt is None:
+                break
+            after = str(nxt)
+        return out

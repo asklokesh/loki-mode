@@ -43,8 +43,9 @@ exports.NotFoundError = NotFoundError;
  * (501 = not backed yet, 410 = retired). No data is fabricated.
  */
 class NotAvailableOnControlPlaneError extends AutonomiError {
-    constructor(statusCode, route, responseBody) {
-        super(`HTTP ${statusCode}: not available on the Control Plane (${route})`, statusCode, responseBody);
+    /** statusCode 0 and `instead`: refused before any request, naming what to use instead. */
+    constructor(statusCode, route, responseBody, instead) {
+        super(instead ? `${route} is not available on the Control Plane: ${instead}` : `HTTP ${statusCode}: not available on the Control Plane (${route})`, statusCode, responseBody);
         this.name = 'NotAvailableOnControlPlaneError';
     }
 }
