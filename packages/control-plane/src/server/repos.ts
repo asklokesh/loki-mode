@@ -155,10 +155,16 @@ const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/;
 // git's own line only: "This reverts commit <40-hex>." on a line of its own, or git's form for a merge commit ("This reverts commit <sha>, reversing"
 // then "changes made to <sha>." on the next line). A changelog, a quoted line or a sentence that names the sha is not a revert.
 const TRAILER = /^This reverts commit ([0-9a-f]{40})(?:\.|, reversing)?[ \t]*\r?$/gm;
-/** The jq filter gh applies to the revert pull request list: number, creation and merge times and the "Reverts owner/name#N" references of each
- *  body, so no body leaves gh and the output stays small. The search sorts by creation (newest first): a revert pull request is opened after the
- *  merge it reverts, so a full page covers every merge at or after the oldest creation time it holds. */
-export const REVERT_PR_JQ = '[.[] | {number, createdAt, mergedAt, refs: [(.body // "") | scan("[Rr]everts +([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)")]}]';
+/** The jq filter gh applies to the revert pull request list: number, state, creation and merge times, and the body lines that start with
+ *  "Reverts " (at most 20, each cut to 200 characters), so no other body text leaves gh. GitHub's Revert button writes "Reverts owner/name#N" as
+ *  the first line; revertRefOf then matches each returned line in full. The search sorts by creation (newest first): a revert pull request is
+ *  opened after the merge it reverts, so a full page covers every merge at or after the oldest creation time it holds. */
+export const REVERT_PR_JQ = '[.[] | {number, state, createdAt, mergedAt, lines: ([(.body // "") | split("\\n")[] | select(startswith("Reverts ")) | .[0:200]] | .[0:20])}]';
+/** The pull request a revert line names, when the whole line is "Reverts owner/name#N" (trailing whitespace allowed); else null. */
+export const revertRefOf = (line: string): [string, number] | null => {
+  const m = /^Reverts ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)#([0-9]{1,7})\s*$/.exec(line);
+  return m ? [m[1]!, Number(m[2])] : null;
+};
 export const REVERT_PR_SEARCH = "Reverts in:body sort:created-desc";
 
 /** Per server process: when each repo's list and revert scan last ran, the repos with pull requests still waiting for a `pr view`, the cached
@@ -255,7 +261,7 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       if (merged.length > 0 && t - (st.lastRevert.get(repo) ?? -Infinity) >= ACC.REPO_INTERVAL_MS) {
         const failedScan = pass.failed;
         const c = await call(["search", "commits", "This reverts commit", "--repo", repo, "--sort", "committer-date", "--order", "desc", "--limit", String(ACC.SEARCH_LIMIT), "--json", "sha,commit"]);
-        const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", REVERT_PR_SEARCH, "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,createdAt,mergedAt,body", "--jq", REVERT_PR_JQ]);
+        const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", REVERT_PR_SEARCH, "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,state,createdAt,mergedAt,body", "--jq", REVERT_PR_JQ]);
         const commits = c.ok ? json(c.stdout) : undefined, prs = p.ok ? json(p.stdout) : undefined;
         if (Array.isArray(commits) && Array.isArray(prs)) {
           const trailers = new Map<string, Array<{ ref: string; at: string | null }>>();
@@ -267,14 +273,15 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             for (const m of x.commit.message.slice(0, 20_000).matchAll(TRAILER)) trailers.set(m[1]!, [...(trailers.get(m[1]!) ?? []), { ref: x.sha, at }]);
           }
           const revertPrs = new Map<number, Array<{ ref: string; at: string | null; number: number }>>();
-          for (const x of prs as Array<{ number?: unknown; createdAt?: unknown; mergedAt?: unknown; refs?: unknown }>) {
+          for (const x of prs as Array<{ number?: unknown; state?: unknown; createdAt?: unknown; mergedAt?: unknown; lines?: unknown }>) {
             const at = ISO(x?.mergedAt), created = ISO(x?.createdAt);
             if (!created) oldestP = "9999";
             else if (!oldestP || created < oldestP) oldestP = created;
-            if (!Number.isInteger(x?.number) || !Array.isArray(x.refs)) continue;
-            for (const r of x.refs as unknown[]) {
-              if (!Array.isArray(r) || typeof r[0] !== "string" || r[0].toLowerCase() !== repo || !/^[0-9]{1,7}$/.test(String(r[1]))) continue;
-              const target = Number(r[1]);
+            if (!Number.isInteger(x?.number) || !Array.isArray(x.lines)) continue;
+            for (const line of x.lines as unknown[]) {
+              const ref = typeof line === "string" ? revertRefOf(line.slice(0, 200)) : null;
+              if (!ref || ref[0].toLowerCase() !== repo) continue;
+              const target = ref[1];
               revertPrs.set(target, [...(revertPrs.get(target) ?? []), { ref: String(x.number), at, number: x.number as number }]);
             }
           }

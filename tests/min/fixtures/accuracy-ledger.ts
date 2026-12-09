@@ -220,11 +220,11 @@ await leg("D17 a pull request outside the list window is resolved by pr view and
   ok(calls.some((x) => x.join(" ") === "pr view 10 --repo lk/svc --json state,mergedAt,mergeCommit,headRefOid,baseRefName"), "pr view 10 was called");
   eq([R["chg-v"]?.outcome, R["chg-v"]?.merge_sha, R["chg-v"]?.revert_ref, R["chg-v"]?.label], ["reverted", M[10], R10, "FAILED"], "chg-v");
 });
-await leg("D18 REVERT_PR_JQ, run by the real jq on a sample list, yields number, times and every Reverts owner/name#N reference and no body", () => {
+await leg("D18 REVERT_PR_JQ, run by the real jq on a sample list, yields number, state, times and the lines starting Reverts, and no body", () => {
   const sample = [{ number: 9, createdAt: "2026-11-13T12:00:00Z", mergedAt: "2026-11-14T00:00:00Z", body: "Reverts lk/svc#3\n\nAlso reverts Other/Repo#12; <b>not</b> a ref: lk/svc#x", title: "t" }, { number: 4, createdAt: "2026-11-01T00:00:00Z", mergedAt: null, body: null }];
   const r = Bun.spawnSync(["jq", "-c", repos.REVERT_PR_JQ], { stdin: new TextEncoder().encode(JSON.stringify(sample)) });
   eq(r.exitCode, 0, `jq: ${r.stderr.toString()}`);
-  eq(JSON.parse(r.stdout.toString()), [{ number: 9, createdAt: "2026-11-13T12:00:00Z", mergedAt: "2026-11-14T00:00:00Z", refs: [["lk/svc", "3"], ["Other/Repo", "12"]] }, { number: 4, createdAt: "2026-11-01T00:00:00Z", mergedAt: null, refs: [] }], "jq output");
+  eq(JSON.parse(r.stdout.toString()), [{ number: 9, state: null, createdAt: "2026-11-13T12:00:00Z", mergedAt: "2026-11-14T00:00:00Z", lines: ["Reverts lk/svc#3"] }, { number: 4, state: null, createdAt: "2026-11-01T00:00:00Z", mergedAt: null, lines: [] }], "jq output");
 });
 
 // gh failure (rate limit): advance past the repo interval, every call fails; nothing changes and one stderr line is printed
