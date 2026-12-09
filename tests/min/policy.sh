@@ -50,6 +50,9 @@
 #   P26 (A2 item 1). engine.js _lineValue: drop the anchor (&) refusal: the anchor-map leg fails.
 #   P27 (A2 item 2). engine.js structuralErrors: drop the unknown top-level key check: the four unknown-key legs fail.
 #   P28 (A2 item 2). engine.js readPolicyFile: drop jsonDuplicateKey: the JSON duplicate key leg fails.
+#   P32 (A2 item 4). engine.js decide(): answer every local requirement with the approval of the decision id (the old single lookup): the B and E legs allow.
+#   P33 (A2 item 4). engine.js _decideAction: drop the gate from the requirements: the C leg allows on the local approval alone.
+#   P34 (A2 item 4). engine.js _evaluateRules: drop the global scope value for an inherited rule: the C scope leg allows.
 #   P29 (A2 item 3). autonomy/loki _merge_pr_gated: pol_top from git rev-parse --show-toplevel again: the linked worktree merge legs merge.
 #   P30 (A2 item 3). engine.js constructor: _projectDir = the given dir (no policyRoot): the linked worktree deploy and pull request gate legs allow.
 #   P31 (A2 item 3). autonomy/loki _policy_root: drop the --git-dir/commondir fallback: the old-git leg fails.
@@ -440,6 +443,47 @@ for i in $(seq 1 40); do (cd "$S3D" && LOKI_PROJECT_DIR="$S3D" LOKI_POLICY_RECOR
 for p in $pids; do wait "$p"; done
 n="$(grep -c . "$S3D/.loki/policy/events.jsonl")"; u="$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);console.log(new Set(l.map(e=>e.seq)).size)' "$S3D/.loki/policy/events.jsonl")"
 [ "$n" = 40 ] && [ "$u" = 40 ] && [ ! -e "$S3D/.loki/policy/events.jsonl.lock" ] && ok "S3: 40 concurrent decisions write 40 lines with 40 distinct seq, and leave no lock behind" || bad "S3: $n lines, $u distinct seq"
+
+# ---- 5a4. review A2 item 4: every require_approval rule and action gate is answered separately, each by its own source ----
+reqid() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const q=(JSON.parse(s).record.requirements||[]).find(x=>x.rule===process.argv[1]);process.stdout.write(q?q.id:"")}catch(e){}})' "$2"; }
+apv() { (cd "$1" && LOKI_PROJECT_DIR="$1" node "$CHECK" --approve "$2" --by "$3" 2>&1); }
+GHX='"pr_author":"octo","github_review":{"by":"rev2","head":"hb"}' # pr_author is an input of the decision (as loki merge sends it); github_review is not
+# (B) a github_review rule plus a more specific local rule: one local approval answered both
+B4="$(mkfx a4b policies.json '{"rules":[{"name":"needs-gh-review","action":"merge","result":"require_approval","approval_source":"github_review"},{"name":"pay-local","action":"merge","repo":"acme/pay","result":"require_approval"}]}')"
+chk "$B4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo","scope":{"repo":"acme/pay"}}' LOKI_POLICY_RECORD=1
+B4L="$(reqid "$OUT" pay-local)"; B4G="$(reqid "$OUT" needs-gh-review)"
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.requirements.length)" = 2 ] && [ -n "$B4L" ] && [ -n "$B4G" ] && [ "$B4L" != "$B4G" ] && ok "item 4 B: two requirements, each with its own id" || bad "item 4 B setup: rc $RC $(field "$OUT" record.requirements)"
+o="$(apv "$B4" "$B4L" alice)"; chk "$B4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo","scope":{"repo":"acme/pay"}}'
+[ "$RC" = 2 ] && has "item 4 B: a local approval of the local rule does not answer the github_review rule (still refused, naming it)" "$OUT" "unanswered: needs-gh-review (an approving GitHub review" || bad "item 4 B: rc $RC $(field "$OUT" reason)"
+case "$(field "$OUT" reason)" in *"unanswered: needs-gh-review"*pay-local*) bad "item 4 B: the answered local rule is still listed" ;; *) ok "item 4 B: the answered local rule is not listed" ;; esac
+o="$(apv "$B4" "$B4G" alice)"; rc=$?
+[ "$rc" = 1 ] && has "item 4 B: approving the github_review requirement locally is refused" "$o" "a local approval does not count" || bad "item 4 B local for gh: rc $rc $o"
+chk "$B4" pre_deployment "{\"action\":\"merge\",\"subject\":\"hb\",\"scope\":{\"repo\":\"acme/pay\"},$GHX}"
+[ "$RC" = 0 ] && has "item 4 B honest: the GitHub review plus the local approval allow" "$OUT" "approved: needs-gh-review by rev2; pay-local by alice" || bad "item 4 B honest: rc $RC $(field "$OUT" reason)"
+# (C) a global github_review rule plus a project actions.merge require_approval: a repository cannot drop the second-person rule
+mkdir -p "$HOME/.loki"; printf '%s' '{"rules":[{"name":"two-person","action":"merge","result":"require_approval","approval_source":"github_review"}]}' > "$HOME/.loki/policies.json"
+C4="$(mkfx a4c policies.json '{"actions":{"merge":"require_approval"}}')"
+chk "$C4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}' LOKI_POLICY_RECORD=1
+C4A="$(reqid "$OUT" actions.merge)"; o="$(apv "$C4" "$C4A" alice)"
+chk "$C4" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}'
+[ "$RC" = 2 ] && has "item 4 C: a local approval of the project gate does not answer the global github_review rule" "$OUT" "unanswered: global:two-person (an approving GitHub review" || bad "item 4 C: rc $RC $(field "$OUT" reason)"
+chk "$C4" pre_deployment "{\"action\":\"merge\",\"subject\":\"hb\",$GHX}"
+[ "$RC" = 0 ] && ok "item 4 C honest: the GitHub review plus the local approval allow" || bad "item 4 C honest: rc $RC $(field "$OUT" reason)"
+printf '%s' '{"rules":[{"name":"two-person","action":"merge","result":"require_approval","approval_source":"github_review","risk_tier":"high"}],"scope":{"risk_tier":"high"}}' > "$HOME/.loki/policies.json"
+C5="$(mkfx a4c-scope policies.json '{"scope":{"risk_tier":"low"},"actions":{"merge":"allow"}}')"
+chk "$C5" pre_deployment '{"action":"merge","subject":"hb","pr_author":"octo"}'
+[ "$RC" = 2 ] && [ "$(field "$OUT" record.rule)" = global:two-person ] && ok "item 4 C: a project scope block cannot move a global rule out of its scope (risk_tier low over the global high)" || bad "item 4 C scope: rc $RC $(field "$OUT" reason)"
+rm -f "$HOME/.loki/policies.json"
+# (E) two local require_approval rules: one approval covered both
+E4="$(mkfx a4e policies.json '{"rules":[{"name":"r1","action":"deploy","result":"require_approval"},{"name":"r2","action":"deploy","result":"require_approval"}]}')"
+chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}' LOKI_POLICY_RECORD=1
+E1="$(reqid "$OUT" r1)"; E2="$(reqid "$OUT" r2)"; o="$(apv "$E4" "$E1" alice)"
+chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}'
+[ "$RC" = 2 ] && has "item 4 E: one approval answers one rule; the other is named with its own approve command" "$OUT" "unanswered: r2 (record it with: loki policy approve $E2)" || bad "item 4 E: rc $RC $(field "$OUT" reason)"
+o="$(apv "$E4" "$E2" bob)"; chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}' LOKI_POLICY_RECORD=1
+[ "$RC" = 0 ] && has "item 4 E honest: each rule approved on its own allows" "$OUT" "approved: r1 by alice; r2 by bob" || bad "item 4 E honest: rc $RC $(field "$OUT" reason)"
+chk "$E4" pre_deployment '{"action":"deploy","subject":"c4"}'
+[ "$RC" = 2 ] && ok "item 4 E: both approvals were marked used by the gate that acted" || bad "item 4 E used: rc $RC"
 
 # ---- 5b. review M2: an approval lifts no more than allow does; S1: deployment gates do not judge merge ----
 M2D="$(mkfx m2 policies.json '{"actions":{"deploy":"require_approval"},"pre_deployment":[{"name":"ci","gates":["unit"],"action":"deny"}]}')"

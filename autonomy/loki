@@ -27282,8 +27282,13 @@ _merge_policy_refusal() {
             IFS=$'\x1f' read -r id named rule reason src <<< "$(_policy_out_fields "$out" record.id record.named record.rule reason record.approval_source)"
             [ "$rc" = 2 ] || { printf 'denied by %s: %s; decision %s' "${rule:-policy}" "$reason" "${id:0:12}"; return 1; }
         fi
+        # review A2 item 4: with more than one requirement the engine's reason names each one still unanswered and what answers it
+        if [ "$(_policy_out_field "$out" record.requirements.length)" -gt 1 ] 2>/dev/null; then printf '%s; decision %s' "$reason" "${id:0:12}"; return 1; fi
         printf 'approval required by %s: an approving GitHub review of head %s by someone other than the pull request author; decision %s' "${rule:-policy}" "${head:0:12}" "${id:0:12}"
         return 1
+    fi
+    if [ "$rc" = 2 ] && [ "$(_policy_out_field "$out" record.requirements.length)" -gt 1 ] 2>/dev/null; then
+        printf '%s; decision %s (%s)' "$reason" "${id:0:12}" "$(_policy_out_field "$out" record.approval_note)"; return 1
     fi
     case "$rc" in
         0) return 0 ;;
