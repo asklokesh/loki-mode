@@ -651,6 +651,46 @@ await leg("C22 review 2 item 2: the checkout lock is taken over when empty or un
   eq(ran, 1, "an old empty lock does not block");
   a.close();
 });
+const tough = (d: string) => { const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nbash -c 'trap "" TERM; echo $$ > "${d}/gc.pid"; while :; do sleep 1; done' &\nwait\n`, { mode: 0o755 }); return stub; };
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+await leg("C23 review 2 item 3: a grandchild that ignores SIGTERM and holds the output pipe is killed after the grace (1 s here) and the runner returns", async () => {
+  const d = join(T, "c23"); mkdirSync(d, { recursive: true });
+  const ac = new AbortController(), t0 = Date.now();
+  const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
+  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
+  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  ac.abort();
+  const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 8000))]);
+  await new Promise((r) => setTimeout(r, 200));
+  const dead = gone(gc); if (!dead) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
+  ok(res !== "stuck" && dead && Date.now() - t0 < 8000, `returned ${res !== "stuck"}, grandchild ${gc} gone ${dead}, ${Date.now() - t0} ms`);
+});
+await leg("C24 review 2 item 3: the item time limit stops the whole group, not only the leader", async () => {
+  const d = join(T, "c24"); mkdirSync(d, { recursive: true });
+  const was = process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN; process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN = "0.02";
+  const ac = new AbortController();
+  const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
+  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
+  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 10_000))]);
+  if (was === undefined) delete process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN; else process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN = was;
+  await new Promise((r) => setTimeout(r, 200));
+  const dead = gone(gc); if (!dead) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
+  ok(res !== "stuck" && dead, `returned ${res !== "stuck"}, grandchild ${gc} gone ${dead}`);
+});
+await leg("C25 review 2 item 3: once a run is being stopped the worker sends no more heartbeats", async () => {
+  const a = mk({ queue: true }), d = checkout("c25"), c = cli(a, d);
+  await c.run(["add", "#1"]);
+  const stop = new AbortController(); let abortedAt = 0; const beats: number[] = [];
+  const f = (async (u: string, i: RequestInit) => { if (new URL(u).pathname.endsWith("/heartbeat")) beats.push(Date.now()); return a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP); }) as unknown as typeof fetch;
+  const runner = (_r: string, o: { signal?: AbortSignal }) => new Promise((res) => { o.signal?.addEventListener("abort", () => { abortedAt = Date.now(); setTimeout(() => res({ rc: 143, output: "" }), 5000); }); setTimeout(() => stop.abort(), 200); });
+  const deadline = setTimeout(() => stop.abort(), 20_000);
+  await queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: () => {}, runner: runner as never,
+    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: f, cwd: d, stop: stop.signal, owner: "w" } });
+  clearTimeout(deadline);
+  ok(abortedAt > 0 && beats.filter((t) => t > abortedAt).length === 0, `beats after the abort: ${beats.filter((t) => t > abortedAt).length}`);
+  a.close();
+});
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {
   const a = mk({ queue: true }), d = checkout("c4");
   mkdirSync(join(d, ".loki"), { recursive: true });

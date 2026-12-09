@@ -484,6 +484,12 @@ export function itemTimeoutMin(raw: string | undefined, warn: (s: string) => voi
   return 120;
 }
 
+/** Seconds between SIGTERM and SIGKILL for a worker's run group (LOKI_QUEUE_KILL_GRACE_SEC): 0.1 to 600, else 10. */
+export function queueKillGraceMs(raw: string | undefined): number {
+  const n = Number(raw);
+  return raw !== undefined && raw.trim() !== "" && Number.isFinite(n) && n >= 0.1 && n <= 600 ? Math.round(n * 1000) : 10_000;
+}
+
 /** The `loki start` argv for one queue item: engine10 opens a PR by default, so PR-off passes --no-pr and PR-on passes the accepted no-op --pr. */
 export function queueStartArgs(ref: string, pr: boolean): string[] {
   return ["start", ref, pr ? "--pr" : "--no-pr"];
@@ -499,19 +505,37 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
     // review S4: a worker's run (opts.signal set) starts in its own process group and an abort stops the whole group, so nothing it started keeps
     // running; without a signal (loki queue run on the file queue, loki issues run) the spawn is as before.
     const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore", env, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.signal ? { detached: true } : {}) });
+    // review 2 item 3: the group gets SIGTERM, then SIGKILL after a grace (LOKI_QUEUE_KILL_GRACE_SEC, default 10 s); after the SIGKILL the runner
+    // stops waiting on the pipes (a process that left the group, or holds them in another session, cannot keep the worker), and the item timeout
+    // stops the group as well. A process that started its own session (setsid) is outside the group and is not stopped.
+    let gaveUp: Promise<void> = new Promise(() => {}), stopGroup = (): void => { proc.kill(); };
     if (opts.signal) {
-      const stopGroup = () => { try { process.kill(-proc.pid, "SIGTERM"); } catch { proc.kill(); } };
+      const graceMs = queueKillGraceMs((opts.env ?? process.env).LOKI_QUEUE_KILL_GRACE_SEC);
+      let release: () => void = () => {};
+      gaveUp = new Promise<void>((r) => { release = r; });
+      let stopping = false;
+      stopGroup = () => {
+        if (stopping) return;
+        stopping = true;
+        try { process.kill(-proc.pid, "SIGTERM"); } catch { proc.kill(); }
+        setTimeout(() => {
+          try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill("SIGKILL"); } catch { /* gone */ } }
+          setTimeout(release, 1000);
+        }, graceMs);
+      };
       if (opts.signal.aborted) stopGroup(); else opts.signal.addEventListener("abort", stopGroup, { once: true });
     }
-    const timer = opts.live ? null : setTimeout(() => proc.kill(), itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]) * 60_000);
-    const read = async (s: ReadableStream<Uint8Array>, w: NodeJS.WriteStream): Promise<string> => {
-      if (!opts.live) return new Response(s).text();
-      const dec = new TextDecoder(); let t = "";
-      for await (const c of s) { w.write(c); t += dec.decode(c, { stream: true }); }
-      return t + dec.decode();
+    const timer = opts.live ? null : setTimeout(() => stopGroup(), itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]) * 60_000);
+    const got = { so: "", se: "" };
+    const read = async (s: ReadableStream<Uint8Array>, w: NodeJS.WriteStream, k: "so" | "se"): Promise<string> => {
+      if (!opts.live && !opts.signal) return new Response(s).text();
+      const dec = new TextDecoder();
+      for await (const c of s) { if (opts.live) w.write(c); got[k] += dec.decode(c, { stream: true }); }
+      return (got[k] += dec.decode());
     };
-    const [so, se] = await Promise.all([read(proc.stdout, process.stdout), read(proc.stderr, process.stderr)]);
-    const rc = await proc.exited;
+    const done = Promise.all([read(proc.stdout, process.stdout, "so"), read(proc.stderr, process.stderr, "se")]).then(async ([a, b]) => ({ so: a, se: b, rc: await proc.exited }));
+    const r0 = await Promise.race([done, gaveUp.then(() => ({ so: got.so, se: got.se, rc: proc.exitCode ?? 137 }))]);
+    const { so, se } = r0, rc = r0.rc;
     if (timer) clearTimeout(timer);
     const output = so + se;
     try {
@@ -874,6 +898,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let lost = false;
       const onStop = () => runAbort.abort();
       stop.signal.addEventListener("abort", onStop, { once: true });
+      runAbort.signal.addEventListener("abort", () => clearInterval(hb), { once: true }); // review 2 item 3: no beat once the run is being stopped
       // review S5: a beat every third of the lease. A beat that is not answered is retried at the next one, but once the lease would run out
       // before the next beat with none answered since the last good one, the run is stopped: a worker cut off from the store never runs on past
       // its lease while another worker may already hold the item.
