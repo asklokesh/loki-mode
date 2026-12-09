@@ -182,6 +182,26 @@ export const prState = sqliteTable("pr_state", {
   checkedAt: text("checked_at").notNull(),
 });
 
+// D3 ACCURACY LEDGER (migration 0013): what later happened to each pull request a Change opened, read through gh by the refresh pass in
+// server/repos.ts (LOKI_CP_ACCURACY=1 on a loopback-bound server; off, nothing writes or reads GitHub for it). Keyed by pr_url, like pr_state,
+// but its own table so /v1/pr-state is untouched and the ledger can be dropped without breaking it. Only validated values are stored: a state
+// enum, ISO times, 40-hex shas, a rule enum and a revert reference (a sha or a pull request number); never a title, body, branch or author.
+export const prOutcomes = sqliteTable("pr_outcomes", {
+  prUrl: text("pr_url").primaryKey(),
+  repo: text("repo").notNull(), // owner/name from the pull request URL, lower case
+  state: text("state"), // merged | open | closed (closed without merge) | null when gh never answered for it
+  mergedAt: text("merged_at"),
+  mergeSha: text("merge_sha"), // GitHub's mergeCommit oid: the merge, squash or last rebased commit
+  headSha: text("head_sha"), // the pull request's head commit (headRefOid)
+  baseDefault: integer("base_default"), // 1 merged into the default branch, 0 another base, null not known
+  revert: text("revert"), // reverted | none (the scan covered the merge and found no revert) | null not determined; reverted is never downgraded
+  revertRule: text("revert_rule"), // trailer ("This reverts commit <sha>" on the default branch) | revert_pr (a merged pull request whose body says "Reverts owner/name#N")
+  revertRef: text("revert_ref"), // the reverting commit sha, or the reverting pull request number
+  revertAt: text("revert_at"), // when the reverting commit was committed or the reverting pull request merged
+  observedAt: text("observed_at"), // when the current revert value was first observed
+  checkedAt: text("checked_at").notNull(), // the last refresh that wrote this row
+}, (t) => [index("pr_outcomes_repo").on(t.repo)]);
+
 // ---- Tenancy (lane A4, migration 0010). With LOKI_TENANCY unset the server never reads these tables and the commands that write them
 // (`loki control tenancy`, `loki enterprise org|user|member|team|token`) refuse, so nothing writes them either. ----
 // Organisations, teams, users, memberships with a role, projects and their repositories, and API tokens. A token is stored only as the sha256 of its

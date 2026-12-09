@@ -35,7 +35,7 @@ if (keeper !== null) {
 }
 // Restart and stop from the dashboard are exits: 75 asks the wrapper for a new server on the same port, 0 ends it. No signal is ever sent.
 const service = { keeperPid: keeper, stateFile: process.env.LOKI_CONTROL_STATE_FILE || undefined, startedAt: Date.now(), exit: (code: number): void => { if (leaving) return; leaving = true; setTimeout(() => process.exit(code), 250); }, leaving: () => leaving };
-const { app } = createApp({ service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, tenancy: tenancyOn(process.env), queue: queueOn(process.env), loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
+const { app } = createApp({ service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {

@@ -134,6 +134,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/stats", "machine"],
   ["GET", "/v1/stats/cost", "machine"],
   ["GET", "/v1/stats/outcomes", "machine"],
+  ["GET", "/v1/stats/accuracy", "machine"], // lane D3: owner only, as the outcomes block it details
   ["GET", "/v1/doctor", "machine"],
   ["GET", "/v1/fleet/runs", "machine"],
   ["GET", "/v1/fleet/summary", "machine"],

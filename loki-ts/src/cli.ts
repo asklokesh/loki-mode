@@ -206,7 +206,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       // Complements `kpis` (single-run snapshot); does not duplicate it. The
       // bin/loki shim allowlist includes "trust" so this is the live Bun route;
       // bash cmd_trust is the no-bun fallback.
-      const { runTrust } = await import("./commands/trust.ts");
+      // D3: LOKI_OUTCOMES_SOURCE=control adds the Control Plane accuracy ledger; unset, the call below is the only one made
+      const { runTrust, runTrustControl, outcomesFromControl } = await import("./commands/trust.ts");
+      if (outcomesFromControl()) return runTrustControl(rest);
       return runTrust(rest);
     }
 
@@ -494,6 +496,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     default:
+      // D3: `loki outcomes` is a bash command; autonomy/loki cmd_outcomes hands it here only with LOKI_OUTCOMES_SOURCE=control. Unset, it is
+      // an unknown command here, as before.
+      if (cmd === "outcomes" && process.env.LOKI_OUTCOMES_SOURCE === "control") {
+        const { runOutcomesControl } = await import("./commands/trust.ts");
+        return runOutcomesControl(rest);
+      }
       // Unknown command: print help and exit 2. Bash-owned commands are
       // routed by name in bin/loki and never reach this dispatcher.
       process.stderr.write(`Unknown command: ${cmd}\n`);

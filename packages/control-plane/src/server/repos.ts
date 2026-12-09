@@ -3,10 +3,10 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { localRepos, prState, runs } from "../db/schema.ts";
+import { changes, localRepos, prOutcomes, prState, runs } from "../db/schema.ts";
 import { discoverLocalRepos } from "../shipper/discover.ts";
 
 /** Upsert every locally discovered repo. Returns the number of repos known. */
@@ -132,4 +132,161 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
   // default_repo is the folder name of the directory the service was launched from (what a run with no repo chip uses); the path itself is never sent.
   const defaultRepo = repoDir ? basename(resolve(repoDir)) || null : null;
   act.get("/v1/repos", (c) => peerIsLoopback(c) ? c.json({ repos: repoNames(db), default_repo: defaultRepo }) : c.json({ error: "loopback only" }, 403));
+}
+
+// ---- D3 accuracy ledger: what later happened to each pull request a Change opened (pr_outcomes, migration 0013) ----
+// One bounded pass, run from the server's existing 60 s reconcile timer (app.ts), only when LOKI_CP_ACCURACY=1 on a loopback-bound server. Never
+// on a request path: GET /v1/stats/outcomes and /v1/stats/accuracy read the table and never call gh. Per pass at most ACC.REPOS_PER_PASS repos, each
+// at most once per ACC.REPO_INTERVAL_MS; per repo one `repo view` (cached a day), one `pr list` when a pull request needs its state, two searches
+// for reverts, plus at most ACC.VIEWS_PER_PASS `pr view` calls in the whole pass for pull requests older than the list window. A failed call writes
+// nothing (the previous value stays) and the pass prints one stderr line. Text from GitHub is only matched by fixed regexes: no title, body,
+// branch or author is stored, printed or passed to a shell (gh runs with a fixed argv and no shell).
+// Revert rules, ported from autonomy/lib/outcome_ledger.py detect_revert: (1) trailer: a commit on the default branch whose message carries
+// "This reverts commit <sha>" for the pull request's merge commit or its head commit (40 hex, exact, as `git log --fixed-strings` matches);
+// (2) revert_pr: a MERGED pull request of the same repo whose body says "Reverts owner/name#N" (GitHub's Revert button text; detect_revert has no
+// such rule). Where it differs from detect_revert: GitHub search covers the default branch only (detect_revert used `git log --all`), and it
+// reads GitHub, not a local clone. "none" is written only for a pull request merged into the default branch whose merge time the scan covered.
+export const ACC = { REPO_INTERVAL_MS: 30 * 60_000, RETRY_MS: 5 * 60_000, REPOS_PER_PASS: 3, VIEWS_PER_PASS: 10, LIST_LIMIT: 100, SEARCH_LIMIT: 100, DEFAULT_TTL_MS: 24 * 3_600_000 } as const;
+const SHA40 = /^[0-9a-f]{40}$/;
+const ISO = (x: unknown): string | null => (typeof x === "string" && x.length <= 40 && !Number.isNaN(Date.parse(x)) ? new Date(x).toISOString() : null);
+const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/;
+const TRAILER = /This reverts commit ([0-9a-f]{40})/g;
+/** The jq filter gh applies to the revert pull request list: number, merge time and the "Reverts owner/name#N" references of each body, so no body
+ *  leaves gh and the output stays small. */
+export const REVERT_PR_JQ = '[.[] | {number, mergedAt, refs: [(.body // "") | scan("[Rr]everts +([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)")]}]';
+
+export interface AccuracyState { lastScan: Map<string, number>; defaults: Map<string, { branch: string | null; at: number }>; inflight: boolean }
+export const accuracyState = (): AccuracyState => ({ lastScan: new Map(), defaults: new Map(), inflight: false });
+export interface AccuracyPass { repos: number; calls: number; failed: number; reason: string | null }
+type OutRow = typeof prOutcomes.$inferSelect;
+type GhPr = { number?: unknown; state?: unknown; mergedAt?: unknown; mergeCommit?: unknown; headRefOid?: unknown; baseRefName?: unknown };
+
+/** One bounded refresh pass over the pull requests of the Changes (changes.pr_url). Returns what it did; never throws for a gh failure. */
+export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now): Promise<AccuracyPass> {
+  const pass: AccuracyPass = { repos: 0, calls: 0, failed: 0, reason: null };
+  if (st.inflight) return pass;
+  st.inflight = true;
+  try {
+    const byRepo = new Map<string, Map<number, string>>();
+    for (const { u } of db.selectDistinct({ u: changes.prUrl }).from(changes).where(isNotNull(changes.prUrl)).all()) {
+      const m = u ? PR_URL.exec(u) : null;
+      if (!m) continue;
+      const repo = `${m[1]}/${m[2]}`.toLowerCase();
+      (byRepo.get(repo) ?? byRepo.set(repo, new Map()).get(repo)!).set(Number(m[3]), u!);
+    }
+    const t0 = now();
+    const due = [...byRepo.keys()].filter((r) => t0 - (st.lastScan.get(r) ?? -Infinity) >= ACC.REPO_INTERVAL_MS)
+      .sort((a, b) => (st.lastScan.get(a) ?? -Infinity) - (st.lastScan.get(b) ?? -Infinity) || a.localeCompare(b)).slice(0, ACC.REPOS_PER_PASS);
+    let views = 0;
+    const call = async (argv: string[]): Promise<{ ok: boolean; stdout: string }> => {
+      pass.calls++;
+      const r = await gh(argv);
+      if (r.code !== 0) { pass.failed++; pass.reason ??= `gh ${argv[0]} ${argv[1]} exited ${r.code}: ${r.stderr.trim().replace(/\s+/g, " ").slice(0, 160)}`; }
+      return { ok: r.code === 0, stdout: r.stdout };
+    };
+    const json = (s: string): unknown => { try { return JSON.parse(s) as unknown; } catch { pass.failed++; pass.reason ??= "gh returned unreadable JSON"; return undefined; } };
+    for (const repo of due) {
+      pass.repos++;
+      const failedBefore = pass.failed, nums = byRepo.get(repo)!, t = now(), stamp = new Date(t).toISOString();
+      const rows = new Map(db.select().from(prOutcomes).where(eq(prOutcomes.repo, repo)).all().map((r) => [r.prUrl, r]));
+      // the default branch, cached for a day; unknown leaves base_default null, so no "none" can be written for this repo
+      let dflt = st.defaults.get(repo);
+      if (!dflt || t - dflt.at > ACC.DEFAULT_TTL_MS) {
+        const v = await call(["repo", "view", repo, "--json", "defaultBranchRef"]);
+        const name = v.ok ? (json(v.stdout) as { defaultBranchRef?: { name?: unknown } } | undefined)?.defaultBranchRef?.name : undefined;
+        if (typeof name === "string" && BRANCH.test(name)) { dflt = { branch: name, at: t }; st.defaults.set(repo, dflt); } else dflt = undefined;
+      }
+      const saveState = (url: string, p: GhPr): boolean => {
+        const kind = prKind(p.state, p.mergedAt);
+        if (!kind) return false;
+        const merge = (p.mergeCommit as { oid?: unknown } | null | undefined)?.oid, head = p.headRefOid, base = p.baseRefName;
+        const row = {
+          prUrl: url, repo, state: kind, mergedAt: kind === "merged" ? ISO(p.mergedAt) : null,
+          mergeSha: typeof merge === "string" && SHA40.test(merge) ? merge : null, headSha: typeof head === "string" && SHA40.test(head) ? head : null,
+          baseDefault: kind === "merged" && dflt?.branch && typeof base === "string" ? Number(base === dflt.branch) : null, checkedAt: stamp,
+        };
+        db.insert(prOutcomes).values(row).onConflictDoUpdate({ target: prOutcomes.prUrl, set: row }).run();
+        rows.set(url, { ...(rows.get(url) ?? { revert: null, revertRule: null, revertRef: null, revertAt: null, observedAt: null }), ...row });
+        return true;
+      };
+      const needsState = (url: string): boolean => {
+        const r = rows.get(url);
+        if (!r || !r.state) return true;
+        if (r.state === "merged") return !r.mergeSha || (r.baseDefault === null && !!dflt?.branch);
+        return prStale(r.state, r.checkedAt, t);
+      };
+      const want = [...nums].filter(([, u]) => needsState(u)), wanted = new Set(want.map(([n]) => n));
+      if (want.length > 0) {
+        const seen = new Set<number>();
+        const l = await call(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(ACC.LIST_LIMIT), "--json", "number,state,mergedAt,mergeCommit,headRefOid,baseRefName"]);
+        const list = l.ok ? json(l.stdout) : undefined;
+        if (Array.isArray(list)) for (const p of list as GhPr[]) {
+          const n = typeof p.number === "number" ? p.number : -1, url = nums.get(n);
+          if (url && wanted.has(n) && saveState(url, p)) seen.add(n);
+        }
+        for (const [n, url] of want) {
+          if (seen.has(n) || views >= ACC.VIEWS_PER_PASS) continue;
+          views++;
+          const v = await call(["pr", "view", String(n), "--repo", repo, "--json", "state,mergedAt,mergeCommit,headRefOid,baseRefName"]);
+          const p = v.ok ? json(v.stdout) : undefined;
+          if (p && typeof p === "object") saveState(url, p as GhPr);
+        }
+      }
+      // revert scan: only when this repo has a merged pull request whose merge commit is known
+      const mine = new Set(nums.values()), merged = [...rows.values()].filter((r) => r.state === "merged" && !!r.mergeSha && mine.has(r.prUrl));
+      if (merged.length > 0) {
+        const c = await call(["search", "commits", "This reverts commit", "--repo", repo, "--sort", "committer-date", "--order", "desc", "--limit", String(ACC.SEARCH_LIMIT), "--json", "sha,commit"]);
+        const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", "Reverts in:body", "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,mergedAt,body", "--jq", REVERT_PR_JQ]);
+        const commits = c.ok ? json(c.stdout) : undefined, prs = p.ok ? json(p.stdout) : undefined;
+        if (Array.isArray(commits) && Array.isArray(prs)) {
+          const trailers = new Map<string, { ref: string; at: string | null }>();
+          let oldestC: string | null = null, oldestP: string | null = null;
+          for (const x of commits as Array<{ sha?: unknown; commit?: { message?: unknown; committer?: { date?: unknown } } }>) {
+            const at = ISO(x?.commit?.committer?.date);
+            if (at && (!oldestC || at < oldestC)) oldestC = at;
+            if (typeof x?.sha !== "string" || !SHA40.test(x.sha) || typeof x.commit?.message !== "string") continue;
+            for (const m of x.commit.message.slice(0, 20_000).matchAll(TRAILER)) if (!trailers.has(m[1]!)) trailers.set(m[1]!, { ref: x.sha, at });
+          }
+          const revertPrs = new Map<number, { ref: string; at: string | null }>();
+          for (const x of prs as Array<{ number?: unknown; mergedAt?: unknown; refs?: unknown }>) {
+            const at = ISO(x?.mergedAt);
+            if (at && (!oldestP || at < oldestP)) oldestP = at;
+            if (!Number.isInteger(x?.number) || !Array.isArray(x.refs)) continue;
+            for (const r of x.refs as unknown[]) {
+              if (!Array.isArray(r) || typeof r[0] !== "string" || r[0].toLowerCase() !== repo || !/^[0-9]{1,7}$/.test(String(r[1]))) continue;
+              const target = Number(r[1]);
+              if (!revertPrs.has(target)) revertPrs.set(target, { ref: String(x.number), at });
+            }
+          }
+          // a full page means the search may have stopped before older reverts: only merges at or after the oldest hit it returned are covered
+          const cutC = commits.length >= ACC.SEARCH_LIMIT ? oldestC ?? "9999" : null, cutP = prs.length >= ACC.SEARCH_LIMIT ? oldestP ?? "9999" : null;
+          const cut = [cutC, cutP].filter((x): x is string => x !== null).sort().pop() ?? null;
+          const numOf = new Map([...nums].map(([n, u]) => [u, n]));
+          for (const r of merged) {
+            const tr = trailers.get(r.mergeSha!) ?? (r.headSha ? trailers.get(r.headSha) : undefined), rp = revertPrs.get(numOf.get(r.prUrl) ?? -1);
+            const hit = tr ? { rule: "trailer", ...tr } : rp ? { rule: "revert_pr", ...rp } : null;
+            if (hit) {
+              db.update(prOutcomes).set({ revert: "reverted", revertRule: hit.rule, revertRef: hit.ref, revertAt: hit.at, observedAt: stamp, checkedAt: stamp })
+                .where(and(eq(prOutcomes.prUrl, r.prUrl), sql`coalesce(${prOutcomes.revert}, '') <> 'reverted'`)).run();
+            } else if (r.baseDefault === 1 && (cut === null || (r.mergedAt !== null && r.mergedAt >= cut))) {
+              db.update(prOutcomes).set({ revert: "none", revertRule: null, revertRef: null, revertAt: null, observedAt: sql`case when ${prOutcomes.revert} = 'none' then ${prOutcomes.observedAt} else ${stamp} end`, checkedAt: stamp })
+                .where(and(eq(prOutcomes.prUrl, r.prUrl), sql`coalesce(${prOutcomes.revert}, '') <> 'reverted'`)).run();
+            }
+          }
+        }
+      }
+      // a repo whose calls failed is tried again after RETRY_MS, not after the full interval
+      st.lastScan.set(repo, pass.failed > failedBefore ? t - ACC.REPO_INTERVAL_MS + ACC.RETRY_MS : t);
+    }
+  } finally { st.inflight = false; }
+  return pass;
+}
+
+/** The timer body app.ts calls: one pass, and one stderr line when GitHub failed or the pass threw. Never throws, never rejects. */
+export function accuracyTick(db: Db, gh: GhRunner, st: AccuracyState, now: () => number = Date.now): Promise<AccuracyPass | null> {
+  const line = (s: string): void => { try { process.stderr.write(`loki-control: accuracy ledger refresh: ${s}\n`); } catch { /* nothing more */ } };
+  return refreshAccuracy(db, gh, st, now).then((p) => {
+    if (p.failed > 0) line(`${p.failed} of ${p.calls} GitHub call(s) failed, previous values kept (${p.reason ?? "no detail"})`);
+    return p;
+  }, (err: unknown) => { line(`skipped, previous values kept (${err instanceof Error ? err.message : String(err)})`); return null; });
 }
