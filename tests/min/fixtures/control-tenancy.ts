@@ -254,13 +254,13 @@ await leg("audit and actions rows record the real actor of a scoped request, on 
   eq(t.db.$client.query("select actor from audit where action = 'run.remove'").all().map((r: { actor: string }) => r.actor), ["http"], "removal audit actor for the owner is unchanged");
 });
 await leg("threat: a route another lane adds without declaring a scope is refused to scoped tokens and allowed to the owner", async () => {
-  (routeModules as unknown as ((c: { app: { get: (p: string, h: (c: { json: (b: unknown) => Response }) => Response) => void } }) => void)[]).push((ctx) => ctx.app.get("/v1/changes", (c) => c.json({ changes: ["secret-change-of-beta"] })));
+  (routeModules as unknown as ((c: { app: { get: (p: string, h: (c: { json: (b: unknown) => Response }) => Response) => void } }) => void)[]).push((ctx) => ctx.app.get("/v1/added-by-another-lane", (c) => c.json({ changes: ["secret-change-of-beta"] })));
   try {
     const u = mk({ token: OWNER, tenancy: true }); const k = tenants(u.db);
-    const r = await call(u, "GET", "/v1/changes", { tok: k.ada.token });
+    const r = await call(u, "GET", "/v1/added-by-another-lane", { tok: k.ada.token });
     eq([r.status, r.json.code], [403, "scope_undeclared"], "scoped token on an undeclared route");
     ok(!r.text.includes("secret-change"), "nothing of the route's body leaks");
-    eq((await call(u, "GET", "/v1/changes", { tok: OWNER })).status, 200, "owner on an undeclared route");
+    eq((await call(u, "GET", "/v1/added-by-another-lane", { tok: OWNER })).status, 200, "owner on an undeclared route");
     u.close();
   } finally { (routeModules as unknown as unknown[]).pop(); }
 });
@@ -317,20 +317,32 @@ await leg("fail open: with the switch on, a store whose tenancy tables cannot be
   ok(/the store was not updated/.test(String(u.db.$client.query("select detail from actions where kind = 'workspace.save' order by id desc").get()?.detail)), "the store failure is recorded");
   u.close();
 });
-await leg("a store written by 11.208.0 (migrations 0000 to 0008) opens, migrates to 0010 and keeps its runs", async () => {
-  const mig = join(T, "mig-0008"); cpSync(join(ROOT, "packages/control-plane/drizzle"), mig, { recursive: true });
-  const j = JSON.parse(readFileSync(join(mig, "meta/_journal.json"), "utf8"));
-  j.entries = j.entries.filter((e: { tag: string }) => Number(e.tag.slice(0, 4)) <= 8); writeFileSync(join(mig, "meta/_journal.json"), JSON.stringify(j));
-  const file = join(T, "old.db"), s = new Database(file, { create: true });
-  migrate(drizzle(s), { migrationsFolder: mig });
-  s.query("insert into sources (id, first_seen, last_seen) values ('old', 'x', 'x')").run();
-  const had = s.query("select name from sqlite_master where type='table' and name='api_tokens'").get(); s.close();
-  eq(had, null, "the 0008 store has no tenancy tables");
-  const o = openDb(file);
-  eq(o.sqlite.query("select id from sources").all(), [{ id: "old" }], "old rows kept");
-  eq(o.sqlite.query("select count(*) n from api_tokens").get(), { n: 0 }, "tenancy tables created");
-  o.sqlite.close();
-  ok(existsSync(file), "file still there");
+await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
+  const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));
+  const whens = full.entries.map((e: { when: number }) => e.when);
+  eq(whens.every((w: number, i: number) => i === 0 || w > whens[i - 1]), true, "journal when rises with idx");
+  const upTo = (n: number, name: string) => {
+    const mig = join(T, `mig-${name}`); cpSync(join(ROOT, "packages/control-plane/drizzle"), mig, { recursive: true });
+    const j = JSON.parse(readFileSync(join(mig, "meta/_journal.json"), "utf8"));
+    j.entries = j.entries.filter((e: { tag: string }) => Number(e.tag.slice(0, 4)) <= n); writeFileSync(join(mig, "meta/_journal.json"), JSON.stringify(j));
+    return mig;
+  };
+  const has = (s: { query: (q: string) => { get: (...a: unknown[]) => unknown } }, t: string) => !!s.query("select name from sqlite_master where type='table' and name=?").get(t);
+  for (const [name, n] of [["0008", 8], ["0009", 9], ["fresh", -1]] as const) {
+    const file = join(T, `order-${name}.db`);
+    if (n >= 0) {
+      const s = new Database(file, { create: true });
+      migrate(drizzle(s), { migrationsFolder: upTo(n, name) });
+      s.query("insert into sources (id, first_seen, last_seen) values ('old', 'x', 'x')").run();
+      eq([has(s, "changes"), has(s, "api_tokens")], [n >= 9, false], `${name}: before`);
+      s.close();
+    }
+    const o = openDb(file);
+    eq([has(o.sqlite, "changes"), has(o.sqlite, "api_tokens")], [true, true], `${name}: after openDb`);
+    eq((o.sqlite.query("select count(*) n from __drizzle_migrations").get() as { n: number }).n, full.entries.length, `${name}: every migration recorded`);
+    if (n >= 0) eq(o.sqlite.query("select id from sources").all(), [{ id: "old" }], `${name}: old rows kept`);
+    o.sqlite.close();
+  }
 });
 
 t.close();

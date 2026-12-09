@@ -110,6 +110,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/start", "machine"],
   ["POST", "/v1/start/check", "machine"],
   ["GET", "/v1/stream", "machine"],
+  ["GET", "/v1/changes", "machine"], // lane A1: owner only until the change list is filtered by organisation
+  ["GET", "/v1/changes/:id", "machine"],
   ["GET", "/v1/pr-state", "machine"],
   ["GET", "/v1/repos", "machine"],
   ["GET", "/v1/repos/issues", "machine"],
