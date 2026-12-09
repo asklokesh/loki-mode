@@ -68,6 +68,12 @@ function secretKey(v: unknown, depth = 0): string | null {
   return null;
 }
 
+/** The issue forms a start item may hold: owner/repo#N or #N (N from 1). The owner starts with a letter or digit; no part is "." or "..". */
+export function startRefOk(ref: string): boolean {
+  const m = /^(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})\/([A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}))?#([1-9][0-9]{0,9})$/.exec(ref);
+  return !!m && m[2] !== "." && m[2] !== "..";
+}
+
 /** One actions row per state change, in the caller's transaction (the same table and shape audit.ts writes for owner actions). */
 function record(sqlite: Database, at: string, kind: string, id: string, result: string, detail: Record<string, unknown>): void {
   sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
@@ -99,6 +105,14 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   const maxAttempts = b.max_attempts === undefined ? 3 : Number.isInteger(b.max_attempts) && (b.max_attempts as number) >= 1 && (b.max_attempts as number) <= 10 ? (b.max_attempts as number) : NaN;
   if (Number.isNaN(maxAttempts)) return bad("max_attempts must be an integer from 1 to 10");
   const ref = b.ref.trim(), kind = b.kind, now = (o.now ?? new Date()).toISOString();
+  // review M2: what reaches a command line. kind start: the worker runs `loki start <ref>`, so the ref is an issue (owner/repo#N or #N, the forms
+  // `loki queue add` accepts), never a flag, a path or free text. kind trigger.job: the trigger server runs request.spec through its own
+  // valid_spec and handle_job_event (one argv element); it is refused here too when it could not pass there (dash-leading, control characters).
+  if (kind === "start" && !startRefOk(ref)) return bad("a start item's ref must be an issue: owner/repo#N or #N (a flag, a path or free text is refused)", "bad_ref");
+  if (kind === "trigger.job") {
+    const spec = (request as { spec?: unknown }).spec;
+    if (typeof spec !== "string" || spec.trim() === "" || spec.trim().startsWith("-") || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(spec)) return bad("a trigger.job request needs a spec that does not begin with a dash and has no control characters", "bad_spec");
+  }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
     if (key) {

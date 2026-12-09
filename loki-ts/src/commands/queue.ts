@@ -758,6 +758,15 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       held = item.id;
+      // review M2: the store only takes issue refs for start items; the worker checks again before anything reaches `loki start`, and fails an
+      // item whose ref is not an issue reference (owner/repo#N or #N, never dash-leading) instead of running it.
+      if (normalizeRef(item.ref) !== item.ref || item.ref.startsWith("-")) {
+        d.err(`loki queue ${name}: ${item.id} is not an issue reference; failed, not run\n`);
+        try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: "not an issue reference (owner/repo#N or #N); not run" }); } catch { /* the lease expires */ }
+        held = null;
+        if (once) { last = 2; break; }
+        continue;
+      }
       d.err(`[${item.id}] ${item.ref}\n`);
       const runAbort = new AbortController();
       let lost = false;
