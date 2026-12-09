@@ -655,15 +655,15 @@ c1e_v() { (cd "$REPO" && LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/lo
 c1e_bound() { python3 -I -c 'import base64, json, sys; p = json.loads(base64.b64decode(json.load(open(sys.argv[1]))["payload"]))["predicate"]; print(p["eventLog"]["annotations"]["boundBy"], p["changeId"] == p["runId"], [r["control"] for r in p["controls"]["rows"]])' "$1" 2>&1; }
 vout="$(c1e_v "$RUNDIR/receipt.json")"; vrc=$?
 [ "$RC" -eq 0 ] && [ -f "$ATT" ] && [ "$vrc" = 0 ] && grep -q '^  attestation: VERIFIED (kid ' <<< "$vout" && ! grep -q 'attestation skipped' <<< "$OUT" \
-    && ok "C1 E2: LOKI_ATTEST=1 on a real sealed run writes attestation.dsse.json; loki verify on the receipt checks it beside: VERIFIED rc 0" || bad "C1 E2: rc $RC file $([ -f "$ATT" ] && echo yes || echo no) verify rc $vrc: $(tr '\n' '|' <<< "$vout" | head -c 400) $(grep 'attestation' <<< "$OUT")"
+    && ok "C1 E2: LOKI_ATTEST=1 on a real sealed run writes attestation.dsse.json; loki verify on the receipt checks it beside: VERIFIED rc 0" || bad "C1 E2: rc $RC file $([ -f "$ATT" ] && echo yes || echo no) verify rc $vrc: $(tr '\n' '|' <<< "${vout:0:400}") $(grep 'attestation' <<< "$OUT")"
 vout="$(c1e_v "$ATT")"; vrc=$?
 [ "$vrc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$vout" && [ "$(c1e_bound "$ATT")" = "receipt.events_sha256 True ['PO.3.3', 'PS.3.1', 'PW.8.2']" ] \
-    && ok "C1 E3: loki verify <attestation file> on the real run: VERIFIED rc 0; bound by the receipt's events_sha256, change id = run id, rows PO.3.3 PS.3.1 PW.8.2" || bad "C1 E3: rc $vrc $(tr '\n' '|' <<< "$vout" | head -c 300) bound $(c1e_bound "$ATT")"
+    && ok "C1 E3: loki verify <attestation file> on the real run: VERIFIED rc 0; bound by the receipt's events_sha256, change id = run id, rows PO.3.3 PS.3.1 PW.8.2" || bad "C1 E3: rc $vrc $(tr '\n' '|' <<< "${vout:0:300}") bound $(c1e_bound "$ATT")"
 rid="$(basename "$RUNDIR")"
 (cd "$REPO" && LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" proof bundle "$rid" --attest --out "$T/c1e-bundle" >"$T/c1e-bundle.log" 2>&1)
 bout="$(cd "$T/c1e-bundle" 2>/dev/null && bash "$ROOT/bin/loki" verify --pubkey pubkey.jwk attestation.dsse.json 2>&1)"; brc=$?
 [ "$brc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$bout" && case "$(c1e_bound "$T/c1e-bundle/attestation.dsse.json")" in "log.sealed True "*) true ;; *) false ;; esac \
-    && ok "C1 E4: proof bundle --attest after the run binds the signed log.sealed prefix and verifies offline with the bundled key" || bad "C1 E4: rc $brc $(tr '\n' '|' <<< "$bout" | head -c 300) bound $(c1e_bound "$T/c1e-bundle/attestation.dsse.json") log $(head -2 "$T/c1e-bundle.log" | tr '\n' '|')"
+    && ok "C1 E4: proof bundle --attest after the run binds the signed log.sealed prefix and verifies offline with the bundled key" || bad "C1 E4: rc $brc $(tr '\n' '|' <<< "${bout:0:300}") bound $(c1e_bound "$T/c1e-bundle/attestation.dsse.json") log $(head -2 "$T/c1e-bundle.log" | tr '\n' '|')"
 (cd "$REPO" && LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" proof bundle --audit "main..loki/$rid" --attest --out "$T/c1e-audit.tgz" >"$T/c1e-audit.log" 2>&1)
 mkdir -p "$T/c1e-audit" && tar -xzf "$T/c1e-audit.tgz" -C "$T/c1e-audit" 2>/dev/null
 aout="$(LOKI_AUDIT_VERIFIER="bash $ROOT/bin/loki verify" sh "$T/c1e-audit/verify.sh" 2>&1)"; arc=$?
