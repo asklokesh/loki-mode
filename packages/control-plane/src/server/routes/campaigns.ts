@@ -368,7 +368,13 @@ export function mount(ctx: RouteCtx): void {
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
   const id = (c: { req: { param: (n: string) => string } }) => c.req.param("id");
   app.get("/v1/campaigns", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listCampaigns(sqlite, { name: q.name, state: q.state, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
-  app.post("/v1/campaigns", async (c) => send(c, await guard(c, (b) => createCampaign(sqlite, b))));
+  // An instruction campaign stores free text and a directory for a worker to run it in. On a network bind a remote holder of the owner token
+  // would choose both for a worker on another machine, which POST /v1/start never allows (it is not mounted there). Until the worker resolves
+  // checkouts from its own map, this kind is created only on a loopback bind.
+  const loopbackBind = ctx.act === ctx.app;
+  app.post("/v1/campaigns", async (c) => send(c, await guard(c, (b) => (!loopbackBind && (b as CreateIn)?.kind === "instruction"
+    ? { status: 403, body: { error: "an instruction campaign can be created only on a Control Plane bound to loopback in this release", code: "instruction_loopback_only" } } as QueueResult
+    : createCampaign(sqlite, b)))));
   app.get("/v1/campaigns/:id", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => campaignStatus(sqlite, id(c), { failed_cursor: q.failed_cursor, waiting_cursor: q.waiting_cursor }))); });
   app.get("/v1/campaigns/:id/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => campaignItems(sqlite, id(c), { state: q.state, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.post("/v1/campaigns/:id/items", async (c) => send(c, await guard(c, (b) => addItems(sqlite, id(c), b))));
