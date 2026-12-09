@@ -273,8 +273,8 @@ const field = (d: Record<string, unknown>, k: string): string => clipText(d[k], 
 /** One signed event in a plain sentence. Every value is text from the run log, shown as text. */
 export function signedLine(x: KindFact): string {
   const d = x.f.data ?? {};
-  if (x.kind === "decision") return `Policy ${field(d, "decision") || "decided"} on ${field(d, "action") || "an action"}`;
-  if (x.kind === "approval") return `${field(d, "decision") || "Recorded"} by ${field(d, "approver") || "someone"} for ${field(d, "action") || "an action"}`;
+  if (x.kind === "decision") return `Policy decision: ${field(d, "decision") || "recorded"} for ${field(d, "action") || "an action"}`;
+  if (x.kind === "approval") return `Approval: ${field(d, "decision") || "recorded"} by ${field(d, "approver") || "someone"} for ${field(d, "action") || "an action"}`;
   if (x.kind === "deploy") return `Deploy ${field(d, "status") || "recorded"}${field(d, "environment") ? ` in ${field(d, "environment")}` : ""}`;
   return `Linked ${field(d, "rel") || "item"}: ${field(d, "ref") || field(d, "url")}`;
 }
@@ -314,7 +314,7 @@ export const ORG_CLI: Record<"members" | "tokens", string> = {
 export function accessText(what: string, need: string, e: { status: number; code?: string; message?: string }): string {
   if (e.status === 401) return `Sign in to see ${what}: open the link printed by \`loki control serve\`, which carries a token.`;
   if (e.status === 403) return `The signed-in token may not see ${what}. It is open to ${need}.`;
-  if (e.status === 400 && e.code === "owner_no_org") return `You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so there is no ${what} to show. Use the command below on the Control Plane's machine.`;
+  if (e.status === 400 && e.code === "owner_no_org") return `You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so ${what} cannot be shown here. Use the command below on the Control Plane's machine.`;
   if (e.status === 404 && e.code === "change_not_found") return "No change with this id on this machine.";
   if (e.status === 404) return `This Control Plane does not serve ${what}. It may be an older version, or tenancy is off.`;
   return e.message || `Could not load ${what}.`;

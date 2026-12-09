@@ -34,7 +34,7 @@ export function ChangeList({ page, err, loading, st, set, repos, selected }: {
     <section className="list" aria-label="Changes">
       <div className="lh">
         <h1>Changes</h1>
-        <p>{loading ? "Loading" : `${total} change${total === 1 ? "" : "s"}: each is one request and every run, decision and deploy made for it`}</p>
+        <p>{loading ? "Loading" : err ? "Not available to this sign-in" : `${total} change${total === 1 ? "" : "s"}: each is one request and every run, decision and deploy made for it`}</p>
         <input className="lfind" type="search" placeholder="Search this page" value={st.q} onChange={(e) => set({ ...st, q: e.target.value })} aria-label="Search the changes on this page" />
         <div className="lchips" role="group" aria-label="Filter by status">
           {CHANGE_STATUSES.map(([k, label]) => <button key={k || "all"} className="lchip" aria-pressed={st.status === k} onClick={() => set({ ...st, status: k, cursors: [null] })}>{label}</button>)}
@@ -139,10 +139,10 @@ export function ChangePage({ c, err, section, back }: { c: ChangeDetail | null; 
             <div className="tiles">
               <div className="tile"><small>Status</small><b style={{ fontSize: 18 }}>{changeStatusText(c.status)}</b><span>{c.deploy ? `Deploy ${c.deploy.status}${c.deploy.environment ? ` in ${c.deploy.environment}` : ""}` : "No signed deploy"}</span></div>
               <a className="tile" href={to("runs")}><small>Runs</small><b>{c.run_count}</b><span>{c.run_count === 1 ? "one attempt" : "attempts at this request"}</span></a>
-              <div className="tile"><small>Cost</small><b>{changeCost(c)}</b><span>{c.cost_usd === null ? (c.total_sessions > 0 ? `${c.measured_sessions} of ${c.total_sessions} sessions priced` : "nothing priced") : `${c.total_sessions} session${c.total_sessions === 1 ? "" : "s"}`}</span></div>
-              <a className="tile" href={to("record")}><small>Signed record</small><b>{signedN}</b><span>{c.decision_count} decision{c.decision_count === 1 ? "" : "s"}, {c.approval_count} approval{c.approval_count === 1 ? "" : "s"}</span></a>
+              <div className="tile"><small>Cost</small><b>{changeCost(c)}</b><span>{c.cost_usd === null ? (c.total_sessions > 0 ? `${c.measured_sessions} of ${c.total_sessions} sessions priced` : "nothing priced") : (c.total_sessions > 0 ? `${c.total_sessions} session${c.total_sessions === 1 ? "" : "s"}` : "every run priced")}</span></div>
+              <a className="tile" href={to("record")}><small>Decisions and approvals</small><b>{signedN}</b><span>{c.decision_count} decision{c.decision_count === 1 ? "" : "s"}, {c.approval_count} approval{c.approval_count === 1 ? "" : "s"}{signedN > 0 ? ", all signed" : " in a signed log"}</span></a>
             </div>
-            {unsignedN > 0 ? <p className="note">{unsignedN} more entr{unsignedN === 1 ? "y is" : "ies are"} not part of the signed record and count for nothing. <a href={to("record")}>See them</a>.</p> : null}
+            {unsignedN > 0 ? <p className="note">{unsignedN} more entr{unsignedN === 1 ? "y is" : "ies are"} not part of the signed record and {unsignedN === 1 ? "counts" : "count"} for nothing. <a className="lnk" href={to("record")}>See {unsignedN === 1 ? "it" : "them"}</a>.</p> : null}
             {c.pr_url && !safePrHref(c.pr_url) ? <p className="note">The pull request is recorded as text, not as a link Loki can open.</p> : null}
           </div>
         ) : null}
@@ -154,7 +154,7 @@ export function ChangePage({ c, err, section, back }: { c: ChangeDetail | null; 
               {runs.map((r) => (
                 <div className="ln" key={`${r.source_id}/${r.run_id}`}>
                   <span><Dot t={tone(r)} /></span>
-                  <a href={href.run(r.source_id, r.run_id)}>{r.title || r.issue_ref || r.run_id}</a>
+                  <a className="lnk" href={href.run(r.source_id, r.run_id)}>{r.title || r.issue_ref || r.run_id}</a>
                   <span className="ev"><Chip r={r} /> {money(r)}</span>
                   <span className="why">{ago(r.started_at ?? r.last_event_at)} · <span className="mono">{r.run_id}</span></span>
                 </div>
@@ -259,7 +259,7 @@ export function OverviewView({ days, setDays, d }: { days: number; setDays: (n: 
           <div className="blk"><h4>Latest changes</h4>
             <div className="lines">
               {d.active.changes.map((c) => (
-                <div className="ln" key={c.change_id}><span><Dot t={changeTone(c)} /></span><a href={href.change(c.change_id)}>{changeTitle(c)}</a><span className="ev"><ChangeChip c={c} /> {changeCost(c)}</span>
+                <div className="ln" key={c.change_id}><span><Dot t={changeTone(c)} /></span><a className="lnk" href={href.change(c.change_id)}>{changeTitle(c)}</a><span className="ev"><ChangeChip c={c} /> {changeCost(c)}</span>
                   <span className="why">{c.repo ?? "unknown repository"} · {changeStatusText(c.status)} · {ago(c.last_seen)}</span></div>
               ))}
             </div>

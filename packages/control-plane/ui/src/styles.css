@@ -285,3 +285,5 @@ em.a,em.d{font-style:normal;font-variant-numeric:tabular-nums}em.a{color:var(--o
 .grp.unsigned .gt{font-weight:500;color:var(--fg2)}
 .grp.unsigned .ln .why{grid-column:2/-1;overflow-wrap:anywhere}
 .filter select{border:1px solid var(--line2);border-radius:8px;padding:3px 6px;background:var(--panel);margin-left:6px;max-width:220px}
+.lnk{color:var(--fg);text-decoration:none;font-weight:500}
+.lnk:hover{color:var(--ac);text-decoration:underline}

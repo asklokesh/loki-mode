@@ -633,7 +633,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!/<details class="grp unsigned">/.test(html) || /<details class="grp unsigned" open/.test(html)) throw new Error("the unsigned group is not a separate closed group");
     if (!uns.includes("mallory-unsigned") || !uns.includes("Unsigned approval claim") || /st ok|Approved by|approved by mallory/i.test(uns)) throw new Error("an unsigned item is shown as an approval");
     const over = draw(ch.ChangePage, { c: d, err: null, section: "overview", back: null });
-    if (!over.includes("<b>1</b><span>0 decisions, 1 approval</span>")) throw new Error("the signed record tile does not use the server's signed counts");
+    if (!over.includes("<b>1</b><span>0 decisions, 1 approval, all signed</span>")) throw new Error("the signed record tile does not use the server's signed counts");
   });
   await leg("router (E1/E2): the new addresses round-trip and every older hash parses as before", () => {
     const id = "CHG 0030/01?x";
@@ -676,7 +676,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!html.includes("The signed-in token may not see the member list. It is open to tokens with the org:read scope.")) throw new Error("no plain 403 sentence");
     if (html.includes("Loading") || !html.includes("loki control tenancy member add")) throw new Error("a spinner, or no terminal command");
     const owner = view({ status: 400, code: "owner_no_org" }, "tokens");
-    if (!owner.includes("You are signed in as the owner of this Control Plane. The owner belongs to no organisation") || !owner.includes("loki control tenancy token create")) throw new Error("the owner's 400 is not explained");
+    if (!owner.includes("You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so the API tokens cannot be shown here.") || !owner.includes("loki control tenancy token create")) throw new Error("the owner's 400 is not explained");
     const a401 = view({ status: 401 }, "audit"), a404 = view({ status: 404 }, "audit");
     if (!a401.includes("Sign in to see the audit list") || !a404.includes("does not serve the audit list")) throw new Error("401 or 404 not worded");
   });
