@@ -224,6 +224,10 @@ y2 capital-Actions policies.yaml $'Actions:\n  merge: deny' Actions
 y2 policy-wrapper policies.yaml $'policy:\n  actions:\n    merge: deny' policy
 y2 json-typo policies.json '{"action":{"merge":"deny"}}' action
 y2 beside-wrapper policies.json '{"policies":{"actions":{"merge":"deny"}},"autonomy":"operate"}' autonomy
+d="$(mkfx y12-level-comment policies.yaml 'autonomy: operate # full')"; chk "$d" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" record.rule)" = autonomy ] && ok "item 12: autonomy: operate # full reads operate (deploy allowed)" || bad "item 12 level comment: rc $RC $(field "$OUT" reason)"
+d="$(mkfx y12-gates-comment policies.yaml $'pre_deployment:\n  - name: ci\n    gates: [tests] # unit only')"; chk "$d" pre_deployment '{"action":"pr"}'
+[ "$RC" = 1 ] && has "item 12: gates: [tests] # unit only is the list [tests] (pr without the tests gate is denied)" "$OUT" "Required gate not passed: tests" || bad "item 12 gates comment: rc $RC $(field "$OUT" reason)"
 # every policies file example in wiki/, docs/, skills/ and references/ still loads and names no unknown key
 node -e '
 const fs=require("fs"),path=require("path"),root=process.argv[1],out=process.argv[2];let n=0;
