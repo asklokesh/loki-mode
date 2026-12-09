@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.208.0 (2026-12-08)
+
+### Fixed
+
+- Containers: the dashboard works again when you ask for it inside a container. `loki docker start --api`, `loki sandbox` and `docker compose -f docker/docker-compose.yml run --service-ports loki ...` publish it on your machine's loopback, at http://localhost:47822 by default (set `LOKI_DASHBOARD_PORT` to change it). Since 11.205.0 the images still published port 57374, where nothing listened.
+- The dashboard in a container always requires a token: your `LOKI_CONTROL_TOKEN` if you pass one, otherwise one that Loki writes to `.loki/dashboard/control-token` in your project, readable only by you and never printed. Open the URL with `#token=<token>` appended. Outside a container nothing changes: the dashboard stays on loopback.
+- SDKs: the Python and TypeScript SDKs now talk to the Control Plane at http://127.0.0.1:47821 by default, or to `LOKI_CONTROL_URL` with `LOKI_CONTROL_TOKEN`. Methods for features the Control Plane does not have (projects, tenants, API keys, sessions, task writes, cancel and replay, audit verify) now fail at once with an error that says what to use instead, where before they called a port that no longer answers.
+
+### Upgrade notes
+
+- Nothing listens on port 57374 any more. Update port mappings, bookmarks and scripts: a container dashboard is on host port 47822 by default; `deploy/docker-compose` uses host port 47821; the Helm chart's `service.port` and its Prometheus annotation change from 57374 to 47821; the images expose 47821.
+- With plain `docker run`, publish `127.0.0.1:47821:47821` and add `start --api`.
+- SDKs: if you passed a base URL with port 57374, drop it or point it at 47821. In TypeScript, `Run.id` is now `number | string`, because Control Plane runs are named `source:run`.
+
+### Checked, and not checked
+
+- The fast checks pass, with the new SDK suite (38 checks against the real Control Plane app), the CLI suite (158 checks, including a real server bound the way a container binds it, refusing a request without the token), the Docker source checks and the dashboard suite.
+- Not checked: no image was built or run before release, because Docker was not available on the build machine; the release's own image builds are the first. `loki sandbox` is checked by syntax and source only. The Terraform outputs and the Python package build were not run.
+- Known limits: the token file sits in the project folder, where the run's agent can read it; a dashboard already running on loopback inside a container is reused, not rebound; some wiki pages still show the old port in host-side examples.
+
 ## v11.207.1 (2026-12-08)
 
 ### Changed
