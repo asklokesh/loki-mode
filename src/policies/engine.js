@@ -925,7 +925,7 @@ class PolicyEngine {
       meta.scope = null;
       return gate;
     }
-    if (ruled.block) { meta.rule = ruled.rule; meta.scope = ruled.scope; return ruled.block; }
+    if (ruled.block) { meta.rule = ruled.rule; meta.scope = ruled.scope; meta.approvalSource = ruled.approvalSource; return ruled.block; }
     if (ruled.allowRule) { meta.rule = ruled.rule; meta.scope = ruled.scope; }
     else if (override === 'allow') meta.rule = 'actions.' + action;
     else if (!namedOnly && policies.autonomy !== undefined) meta.rule = 'autonomy';
@@ -991,6 +991,7 @@ class PolicyEngine {
     SCOPE_KEYS.forEach(function (k) { if (best.r[k] !== undefined) matched[k] = best.r[k]; });
     const scopeOut = Object.keys(matched).length ? matched : null;
     if (best.res === 'allow') return { block: null, rule: best.name, scope: scopeOut, allowRule: best.r };
+    const approvalSource = best.res === 'require_approval' && best.r.approval_source === 'github_review' ? 'github_review' : 'local';
     const reason = (!best.known ? 'rule ' + best.name + ' has an unknown result (fail-closed)'
       : best.res === 'deny' ? 'rule ' + best.name + ' denies ' + context.action
         : 'rule ' + best.name + ' requires approval for ' + context.action)
@@ -1007,6 +1008,7 @@ class PolicyEngine {
       rule: best.name,
       scope: scopeOut,
       allowRule: null,
+      approvalSource: approvalSource,
     };
   }
 
@@ -1064,7 +1066,7 @@ class PolicyEngine {
     const ev = this._evaluate(enforcementPoint, ctx);
     if (!this._policies) return { result: ev.result, record: null };
     const inputs = {};
-    Object.keys(ctx).forEach(function (k) { if (k !== 'scope' && k !== 'content') inputs[k] = ctx[k]; });
+    Object.keys(ctx).forEach(function (k) { if (k !== 'scope' && k !== 'content' && k !== 'github_review') inputs[k] = ctx[k]; }); // github_review is an answer to the decision, not part of it
     if (typeof ctx.content === 'string') inputs.content_sha256 = sha256(ctx.content); // scanned content is never recorded, only its hash
     inputs.point = enforcementPoint;
     inputs.scope = ev.meta.inputScope;
@@ -1080,7 +1082,27 @@ class PolicyEngine {
     if (this._globalRevision) record.global_policy_revision = this._globalRevision;
     record.named = ev.meta.named;
     let result = ev.result;
-    if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
+    const viaGithub = record.decision === 'require_approval' && ev.meta.approvalSource === 'github_review';
+    if (viaGithub) record.approval_source = 'github_review';
+    if (viaGithub && typeof ctx.subject === 'string' && ctx.subject !== '') {
+      // review M1d: only an approving GitHub review on this head by someone other than the pull request's author answers
+      // this rule (the caller, loki merge, reads it through gh); a local approval does not count.
+      const gr = ctx.github_review && typeof ctx.github_review === 'object' ? ctx.github_review : null;
+      const by = gr && typeof gr.by === 'string' ? gr.by.trim() : '';
+      const author = typeof ctx.pr_author === 'string' ? ctx.pr_author.trim() : '';
+      const why = !gr ? null : !by ? 'it names no reviewer' : gr.head !== ctx.subject ? 'it reviewed another head' : !author ? 'the pull request author is unknown' : by.toLowerCase() === author.toLowerCase() ? 'the reviewer is the pull request author' : null;
+      if (gr && why) record.approval_ignored = ['GitHub review by ' + (by || '?').slice(0, 80) + ' ignored: ' + why];
+      if (gr && !why) {
+        const ev2 = this._evaluate(enforcementPoint, ctx, { approvedAction: true });
+        record.approval = { id: id, source: 'github_review', by: by, head: gr.head };
+        record.decision = RESULT_OF[ev2.result.decision] || 'deny';
+        result = ev2.result.allowed
+          ? { allowed: true, decision: Decision.ALLOW, reason: 'approved by GitHub review from ' + by + ' on head ' + String(gr.head).slice(0, 12) + ' (decision ' + id.slice(0, 12) + ')', requiresApproval: false, violations: [] }
+          : Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the GitHub review covers only ' + record.rule + ')' });
+        if (!ev2.result.allowed) record.rule = ev2.meta.rule;
+        record.reason = result.reason;
+      }
+    } else if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
       const a = this.findApproval(id);
       if (this.approvalProblems && this.approvalProblems.length) record.approval_ignored = this.approvalProblems.slice();
       if (a) {
@@ -1158,7 +1180,7 @@ class PolicyEngine {
    * {v, used: <decision id>, approval_at, at} to approvals.jsonl; a forged used line can only take an approval away.
    */
   consumeApproval(record) {
-    if (!record || !record.approval || record.decision !== 'allow') return false;
+    if (!record || !record.approval || record.decision !== 'allow' || record.approval.source === 'github_review') return false; // a GitHub review is read from GitHub each time
     const ap = approvalsPath(this._projectDir);
     fs.mkdirSync(path.dirname(ap), { recursive: true });
     fs.appendFileSync(ap, JSON.stringify({ v: 1, used: record.id, approval_at: record.approval.at, at: new Date().toISOString() }) + '\n');
@@ -1200,6 +1222,7 @@ class PolicyEngine {
     if (!found) return { ok: false, error: 'no recorded policy decision has id ' + decisionId };
     const key = loadReceiptKey();
     if (!key) return { ok: false, error: 'no receipt signing key: approvals are signed with the receipt key (LOKI_RECEIPT_SIGNING_KEY_FILE or ~/.loki/keys/' + RECEIPT_KEY_BASENAME + '); run loki start once to create it' };
+    if (found.approval_source === 'github_review') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' needs an approving GitHub review on the pull request head by someone other than its author; a local approval does not count' };
     if (found.decision !== 'require_approval') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' is ' + found.decision + '; only a require_approval decision can be approved' };
     if (found.policy_revision !== this._revision) return { ok: false, error: 'the policies file changed since decision ' + decisionId.slice(0, 12) + ' was made; run the command again for a new decision' };
     const prior = this.findApproval(decisionId);
@@ -1279,7 +1302,14 @@ class PolicyEngine {
   recordDecision(record) {
     if (!record) return null;
     const subject = record.inputs && typeof record.inputs.subject === 'string' ? record.inputs.subject : '';
-    return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeIdFor(this._projectDir, record.action, subject, record.id) }));
+    const changeId = changeIdFor(this._projectDir, record.action, subject, record.id);
+    if (record.approval && record.approval.source === 'github_review') {
+      appendPolicyEvent(this._projectDir, 'approval.recorded', {
+        action: record.action || 'unknown', decision: 'approved', approver: record.approval.by, via: 'github',
+        decision_id: record.id, head: record.approval.head, at: new Date().toISOString(), policy_revision: this._revision, change_id: changeId,
+      });
+    }
+    return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeId }));
   }
 
   /** sha256 of the loaded policy file bytes, or null when none is loaded. */

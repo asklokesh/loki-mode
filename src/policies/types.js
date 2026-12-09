@@ -238,7 +238,8 @@ function validateAutonomy(doc) {
 
 /**
  * Validate one entry of the top-level `rules` list:
- *   { name, action, result, org?, team?, repo?, risk_tier?, max_usd?, max_tokens? }
+ *   { name, action, result, org?, team?, repo?, risk_tier?, max_usd?, max_tokens?, approval_source? }
+ * approval_source (local, the default, or github_review) says what may answer the rule's require_approval.
  * action is one of AUTONOMY_ACTION_KEYS; result is allow|deny|require_approval;
  * each scope key is a string or a list of strings (repo accepts * globs).
  * A rule with an unknown result still loads and decides deny (fail-closed).
@@ -264,6 +265,9 @@ function validateRule(entry) {
       : Array.isArray(v) && v.length > 0 && v.every(function (x) { return typeof x === 'string' && x.length > 0; });
     if (!ok) errors.push(k + ' must be a non-empty string or a non-empty list of strings');
   });
+  if (entry.approval_source !== undefined && entry.approval_source !== 'local' && entry.approval_source !== 'github_review') {
+    errors.push('approval_source must be local or github_review');
+  }
   ['max_usd', 'max_tokens'].forEach(function (k) {
     if (entry[k] !== undefined && (typeof entry[k] !== 'number' || !(entry[k] >= 0))) {
       errors.push(k + ' must be a non-negative number');

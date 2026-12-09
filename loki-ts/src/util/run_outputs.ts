@@ -686,7 +686,7 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
   return (x = {}) => { const r = chain.then(() => once(x), () => once(x)); chain = r.catch(() => null); return r.catch(() => null); };
 }
 /** src/policies/engine.js decide(): the record a caller emits as policy.decided (rule and scope null when nothing named the action decided). */
-export type PolicyDecision = { id: string; action: string | null; scope?: Record<string, unknown>; rule: string | null; decision: "allow" | "require_approval" | "deny"; reason?: string; inputs: Record<string, unknown>; policy_revision: string | null; named: boolean; approval?: { id: string; by: string; at: string } }; // lane A1 PolicyDecidedData plus id, rule, named, approval
+export type PolicyDecision = { id: string; action: string | null; scope?: Record<string, unknown>; rule: string | null; decision: "allow" | "require_approval" | "deny"; reason?: string; inputs: Record<string, unknown>; policy_revision: string | null; named: boolean; approval?: { id: string; by: string; at?: string; source?: "github_review"; head?: string }; approval_source?: "github_review"; approval_ignored?: string[] }; // lane A1 PolicyDecidedData plus id, rule, named, approval
 export type PolicyGate = { decision: "allow" | "deny" | "approval"; reason: string; record?: PolicyDecision };
 /** check.js stdout `record`, kept only when it has the decision shape (an older or broken check.js gives none). */
 function decisionRecord(x: unknown): PolicyDecision | undefined {

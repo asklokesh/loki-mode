@@ -37,6 +37,7 @@
 #   P15 (M4). autonomy/loki _merge_policy_refusal: return 0 when the file cannot be evaluated: the broken-file and merge-run legs fail.
 #   P16 (M5). autonomy/loki _merge_pr_gated: pass "." instead of the repository top: the subdirectory leg merges.
 #   P17 (M6 merge). autonomy/loki _merge_policy_refusal: leave scope.repo out of the merge context: the fork-origin leg merges.
+#   P18 (M1d). engine.js decide(): accept a GitHub review by the pull request's author: the self-review leg merges.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -431,6 +432,22 @@ MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL=
 M="$(mrepo nofacts '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
 MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
 [ "$MRC" = 1 ] && has "M6: when gh cannot name the pull request's repository, a repo deny still applies" "$MOUT" "could not be resolved" || bad "M6 no facts: rc $MRC '$MOUT'"
+
+# review M1d: approval_source github_review is answered only by an approving review on the head by someone other than the author (stub gh)
+GHR='{"rules":[{"name":"two-person","action":"merge","result":"require_approval","approval_source":"github_review"}]}'
+M="$(mrepo ghnone "$GHR")"
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_REVIEWER= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "M1d: no approving review: refused, naming the GitHub review it needs" "$MOUT" "an approving GitHub review of head 111111111111 by someone other than the pull request author" || bad "M1d none: rc $MRC '$MOUT'"
+GHID="$(sed -n 's/.*"type":"policy.decided".*"id":"\([0-9a-f]\{64\}\)".*/\1/p' "$M/.loki/policy/events.jsonl" | tail -1)"
+o="$(cd "$M" && LOKI_PROJECT_DIR="$M" node "$CHECK" --approve "$GHID" --by alice 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "M1d: a local approval is refused for a github_review rule" "$o" "a local approval does not count" || bad "M1d local: rc $rc $o"
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_REVIEWER=octo GH_AUTHOR=octo LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && ok "M1d: a review by the pull request's own author does not count" || bad "M1d self-review: rc $MRC '$MOUT'"
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_REVIEWER=rev2 GH_AUTHOR=octo LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && grep -q '"type":"approval.recorded".*"approver":"rev2","via":"github"' "$M/.loki/policy/events.jsonl" \
+    && ok "M1d: an approving review by a second account merges, recorded as approval.recorded via github" || bad "M1d review: rc $MRC '$MOUT'"
+chk "$M" pre_deployment "{\"action\":\"merge\",\"subject\":\"$HEADA\",\"pr_author\":\"octo\",\"github_review\":{\"by\":\"rev2\",\"head\":\"$HEADB\"}}"
+[ "$RC" = 2 ] && has "M1d: the engine refuses a review of another head" "$OUT" "it reviewed another head" || bad "M1d other head: rc $RC"
 
 # review M5: the policy at the repository top decides wherever merge or loki policy runs
 M="$(mrepo subdir '{"actions":{"merge":"deny"}}')"; mkdir -p "$M/sub/deeper"

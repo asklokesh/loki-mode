@@ -27114,7 +27114,8 @@ _merge_policy_refusal() {
     ctx="$(node -e 'const [h,p,u,a]=process.argv.slice(1);const c={action:"merge",subject:h,pr:p};if(u)c.scope={repo:u};if(a)c.pr_author=a;process.stdout.write(JSON.stringify(c))' "$head" "$pr" "$prurl" "$prauthor")" \
         || { printf '%s' "policies file cannot be evaluated: the merge context could not be built"; return 1; }
     out="$(_policy_node "$top" 1 pre_deployment "$ctx" 2>/dev/null)" || rc=$?
-    IFS=$'\x1f' read -r id named rule reason <<< "$(_policy_out_fields "$out" record.id record.named record.rule reason)"
+    local src=""
+    IFS=$'\x1f' read -r id named rule reason src <<< "$(_policy_out_fields "$out" record.id record.named record.rule reason record.approval_source)"
     if [ -z "$id" ]; then
         case "$rc" in 124|142) reason="the policy check ran past ${LOKI_POLICY_TIMEOUT_S:-30} s" ;; esac
         [ -n "$reason" ] || reason="check.js exited $rc"
@@ -27123,6 +27124,21 @@ _merge_policy_refusal() {
         return 1
     fi
     [ "$named" = "true" ] || return 0
+    if [ "$rc" = 2 ] && [ "$src" = "github_review" ]; then
+        # review M1d: the rule wants an approving GitHub review on this head by someone other than the pull request's
+        # author, read through the same gh path; each reviewer's latest review counts. The engine checks it again.
+        local reviewer="" ctx2=""
+        case "$head" in *[!0-9a-f]*) ;; *) reviewer="$(gh pr view "$pr" --json reviews,author -q '.author.login as $a | [.reviews | group_by(.author.login)[] | max_by(.submittedAt) | select(.state == "APPROVED" and .commit.oid == "'"$head"'" and ((.author.login | ascii_downcase) != ($a | ascii_downcase)))] | .[0].author.login // empty' 2>/dev/null)" || reviewer="" ;; esac
+        if [ -n "$reviewer" ]; then
+            ctx2="$(printf '%s' "$ctx" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const c=JSON.parse(s);c.github_review={by:process.argv[1],head:process.argv[2]};process.stdout.write(JSON.stringify(c))})' "$reviewer" "$head")" || ctx2=""
+            rc=0; [ -n "$ctx2" ] && { out="$(_policy_node "$top" 1 pre_deployment "$ctx2" 2>/dev/null)" || rc=$?; }
+            [ -n "$ctx2" ] && [ "$rc" = 0 ] && return 0
+            IFS=$'\x1f' read -r id named rule reason src <<< "$(_policy_out_fields "$out" record.id record.named record.rule reason record.approval_source)"
+            [ "$rc" = 2 ] || { printf 'denied by %s: %s; decision %s' "${rule:-policy}" "$reason" "${id:0:12}"; return 1; }
+        fi
+        printf 'approval required by %s: an approving GitHub review of head %s by someone other than the pull request author; decision %s' "${rule:-policy}" "${head:0:12}" "${id:0:12}"
+        return 1
+    fi
     case "$rc" in
         0) return 0 ;;
         2) printf 'approval required by %s; decision %s; record it with: loki policy approve %s' "${rule:-policy}" "${id:0:12}" "$id"; return 1 ;;
