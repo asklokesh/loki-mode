@@ -21,6 +21,8 @@ export interface LegacyShimOpts {
   repoDir?: string;
   /** The CP bearer token (LOKI_CONTROL_TOKEN). */
   token?: string;
+  /** LOKI_TENANCY=1: a scoped API token (lkt_) is refused on every legacy route, which know nothing of organisations. */
+  tenancy?: boolean;
   /** Environment used to read the legacy auth flags; defaults to process.env. */
   env?: Record<string, string | undefined>;
   /** Origin of the CP UI for 308 targets. Empty (default) means the shim is mounted on the CP app itself, where "/" is already the UI. */
@@ -76,6 +78,7 @@ export function legacyShim(opts: LegacyShimOpts) {
 
   /** Never looser than legacy: a CP token, when set, is always required; with none set, legacy enterprise auth or OIDC being on fails closed (the CP cannot check loki_* tokens); with neither, only a loopback socket peer is served (legacy 403s any other peer, whatever Host says; unknown peer fails closed). */
   const denied = (c: Context): Response | null => {
+    if (opts.tenancy && /^Bearer lkt_/i.test(c.req.header("authorization") ?? "")) return c.json({ detail: "API tokens cannot use the legacy /api routes; use /v1" }, 403);
     if (opts.token) return tokenMatches(c.req.header("authorization"), opts.token) ? null : c.json({ detail: "Not authenticated" }, 401, { "www-authenticate": "Bearer" });
     if (authOn) return c.json({ detail: "Not authenticated" }, 401, { "www-authenticate": "Bearer" });
     return peerIsLoopback(c) ? null : c.json({ detail: "Forbidden" }, 403);

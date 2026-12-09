@@ -447,6 +447,15 @@ await leg("S2: a non-loopback bind with LOKI_TENANCY=1 and no LOKI_CONTROL_TOKEN
   eq(auth.bindRefusal({ LOKI_CONTROL_HOST: "127.0.0.1", LOKI_TENANCY: "1" }), null, "loopback: allowed");
   ok(/without LOKI_CONTROL_TOKEN/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: "0.0.0.0" }))), "no token, no escape: refused as before");
 });
+await leg("review 2 nit: the legacy /api routes refuse a scoped token (tenancy on); the owner and a tenancy-off server are answered as before", async () => {
+  const on = mk({ tenancy: true }); await seed(on); const k = tenants(on.db);
+  const sc = await call(on, "GET", "/api/v2/runs", { tok: k.alice.token });
+  eq(sc.status, 403, `scoped token on a legacy route: ${sc.text.slice(0, 120)}`);
+  eq((await call(on, "GET", "/api/v2/runs")).status, 200, "no token on a tokenless loopback server: the owner, as before");
+  const off = mk({}); await seed(off);
+  eq((await call(off, "GET", "/api/v2/runs", { tok: k.alice.token })).status, 200, "tenancy off: any header, as before");
+  on.close(); off.close();
+});
 await leg("workspace: switch off reads only workspace.json; on, the store's organisations win when it has any, and a save writes both", async () => {
   writeFileSync(join(T, "workspace.json"), JSON.stringify({ account: { name: "me" }, orgs: [{ id: "filed", name: "From file", projects: [] }] }));
   const off = mk({ token: OWNER }); tenants(off.db);
