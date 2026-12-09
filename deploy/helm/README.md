@@ -453,10 +453,14 @@ helm install loki ./deploy/helm/autonomi -n loki \
   --set secrets.existingSecret=loki-control
 ```
 
-What the enterprise profile gives you, each one refused at render time when a
-value breaks it (`autonomi.profile.preflight` in `templates/_helpers.tpl`):
+What the enterprise profile gives you. Items marked (refused) fail the render
+when a value breaks them (`autonomi.profile.preflight` in
+`templates/_helpers.tpl`); where an item names a `profile.allow` value, setting
+it to true turns off that one guarantee on purpose, as a recorded exception.
+Items not marked are what the profile sets, and a later values file can change
+them without a refusal.
 
-- The owner token comes from your existing Secret
+- (refused) The owner token comes from your existing Secret
   (`secrets.controlTokenFromExistingSecret=true`). Setting `secrets.controlToken`
   or any provider key as a value fails the render, and so does an entry in
   `controlplane.extraEnv`, `worker.extraEnv`, `queue.extraEnv` or
@@ -464,18 +468,28 @@ value breaks it (`autonomi.profile.preflight` in `templates/_helpers.tpl`):
   control token key or ends in `_TOKEN`, `_API_KEY`, `_SECRET`, `_PASSWORD` or
   `_KEY` (`valueFrom` is allowed). Free text the chart passes through (pod
   annotations, `queue.command`) is not inspected: do not put a credential there.
-- Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
+- (refused) Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
   directory of `config.controlDb`.
-- One replica with the Recreate strategy. SQLite is single-writer; a render
+- (refused) One replica with the Recreate strategy. SQLite is single-writer; a render
   with `controlplane.replicas` above 1 and persistence on fails with a message
   saying so (in every profile, not only this one).
-- No Ingress. A NetworkPolicy admits only pods in the release namespace
+- (refused) No Ingress (`ingress.enabled=false`).
+- (refused, `profile.allow.loadBalancer`, `profile.allow.nodePort`) The Service
+  is not LoadBalancer or NodePort.
+- (refused, `profile.allow.networkPolicyOff`) A NetworkPolicy is on. As set by
+  the profile it admits only pods in the release namespace
   (`security.networkPolicy.ingressFrom`) and lets the Control Plane reach only
-  port 53 (DNS, any destination) and that namespace.
-- Non-root, all capabilities dropped, seccomp RuntimeDefault, and a read-only
-  root filesystem for the Control Plane container only
-  (`controlplane.containerSecurityContext`), with emptyDir at `/tmp` and
-  `/home/loki` (`controlplane.writableDirs`).
+  port 53 (DNS, any destination) and that namespace; those rules are not
+  themselves refused if you change them.
+- (refused, `profile.allow.writableRootFilesystem`) A read-only root filesystem
+  for the Control Plane container only (`controlplane.containerSecurityContext`),
+  with disk-backed emptyDirs at `/tmp` and `/home/loki`
+  (`controlplane.writableDirs`, `controlplane.writableDirSizeLimit`).
+- (refused, `profile.allow.runAsRoot`) Non-root: `security.podSecurityContext.runAsNonRoot`
+  true, not undone by the container. All capabilities dropped and seccomp
+  RuntimeDefault are set, not refused.
+- (refused, no override) The store directory is not also one of the emptyDirs
+  (`config.controlDb=/tmp/control.db` would put the store off its volume).
 - Resource requests and limits, and liveness and readiness probes on the
   Control Plane's own routes: `/health`, and `/ready`, which queries the store.
 - `LOKI_TENANCY` as a value (`controlplane.tenancy`), off unless you set it.

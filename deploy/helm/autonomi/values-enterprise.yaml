@@ -25,7 +25,12 @@
 #
 # What `profile.enterprise: true` enforces at render time (templates/_helpers.tpl,
 # autonomi.profile.preflight): the token comes from your existing Secret and no
-# token or provider key is a plain value; persistence on; one replica; no Ingress.
+# token or credential is a plain value (secrets.* or any extraEnv); persistence
+# on; one replica; no Ingress; the store is not on an emptyDir; and, unless the
+# named profile.allow exception is set, the NetworkPolicy is on
+# (networkPolicyOff), the Control Plane root filesystem is read-only
+# (writableRootFilesystem), it runs as non-root (runAsRoot), and the Service is
+# not LoadBalancer (loadBalancer) or NodePort (nodePort).
 
 profile:
   enterprise: true

@@ -30,6 +30,13 @@ imagePullSecrets: []
 profile:
   enterprise: false
   airgap: false
+  # Recorded exceptions: each turns off exactly one guarantee a profile checks.
+  allow:
+    networkPolicyOff: false
+    writableRootFilesystem: false
+    runAsRoot: false
+    loadBalancer: false
+    nodePort: false
 
 # -- Air-gapped profile: the private registry every rendered image must be under.
 airgap:

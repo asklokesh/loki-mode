@@ -144,7 +144,17 @@ enterprise:
     be empty, so no token or key is ever in the rendered manifests;
   - the SQLite store is persisted (persistence.controlDb.enabled=true) and has
     exactly one writer (controlplane.replicas=1);
-  - no Ingress (ingress.enabled=false): exposure is the operator's decision.
+  - no Ingress (ingress.enabled=false): exposure is the operator's decision;
+  - the store directory (dir of config.controlDb) is not also one of
+    controlplane.writableDirs (two volumes on one path; no override);
+  and, each with an explicit override under profile.allow for a recorded
+  exception:
+  - the NetworkPolicy is on (allow.networkPolicyOff);
+  - the Control Plane container has a read-only root filesystem
+    (allow.writableRootFilesystem);
+  - the pod runs as non-root and the container does not undo it (allow.runAsRoot);
+  - the Service is not LoadBalancer (allow.loadBalancer) or NodePort
+    (allow.nodePort).
 airgap (on top of enterprise):
   - airgap.registry is set and every image the chart renders is under it and
     pinned by digest: image.digest, tests.image, and workspace.initClone.image
@@ -185,6 +195,33 @@ airgap (on top of enterprise):
 {{- end }}
 {{- if .Values.ingress.enabled }}
 {{- fail "profile: ingress.enabled must be false. The profile renders no Ingress; expose the Service through your own gateway and add it to security.networkPolicy.ingressFrom." }}
+{{- end }}
+{{- $storeDir := dir .Values.config.controlDb }}
+{{- $wd := ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs) }}
+{{- range $d := $wd }}
+{{- if eq (trimSuffix "/" (toString $d)) $storeDir }}
+{{- fail (printf "profile: config.controlDb is in %s, which controlplane.writableDirs also mounts as an emptyDir: the store would not be on its persistent volume (and two volumes cannot share one mountPath). Put config.controlDb in its own directory, for example /home/loki/.loki/control/control.db. There is no override." $storeDir) }}
+{{- end }}
+{{- end }}
+{{- if and (not .Values.security.networkPolicy.enabled) (not (include "autonomi.on" (list .Values "profile" "allow" "networkPolicyOff"))) }}
+{{- fail "profile: security.networkPolicy.enabled must be true. To run without the NetworkPolicy on purpose, set profile.allow.networkPolicyOff=true." }}
+{{- end }}
+{{- $csc := .Values.controlplane.containerSecurityContext }}
+{{- $eff := ternary $csc .Values.security.containerSecurityContext (and (kindIs "map" $csc) (gt (len $csc) 0)) }}
+{{- $ro := ternary (get $eff "readOnlyRootFilesystem") false (kindIs "map" $eff) }}
+{{- if and (not (and (kindIs "bool" $ro) $ro)) (not (include "autonomi.on" (list .Values "profile" "allow" "writableRootFilesystem"))) }}
+{{- fail "profile: the Control Plane container must have readOnlyRootFilesystem: true (controlplane.containerSecurityContext). To run it with a writable root filesystem on purpose, set profile.allow.writableRootFilesystem=true." }}
+{{- end }}
+{{- $podNonRoot := get .Values.security.podSecurityContext "runAsNonRoot" }}
+{{- $ctrNonRoot := ternary (get $eff "runAsNonRoot") true (and (kindIs "map" $eff) (hasKey $eff "runAsNonRoot")) }}
+{{- if and (not (and (kindIs "bool" $podNonRoot) $podNonRoot (kindIs "bool" $ctrNonRoot) $ctrNonRoot)) (not (include "autonomi.on" (list .Values "profile" "allow" "runAsRoot"))) }}
+{{- fail "profile: security.podSecurityContext.runAsNonRoot must be true and controlplane.containerSecurityContext must not set it false. To run as root on purpose, set profile.allow.runAsRoot=true." }}
+{{- end }}
+{{- if and (eq (toString .Values.service.type) "LoadBalancer") (not (include "autonomi.on" (list .Values "profile" "allow" "loadBalancer"))) }}
+{{- fail "profile: service.type is LoadBalancer, which exposes the Control Plane outside the cluster. Use ClusterIP and your own gateway, or set profile.allow.loadBalancer=true on purpose." }}
+{{- end }}
+{{- if and (eq (toString .Values.service.type) "NodePort") (not (include "autonomi.on" (list .Values "profile" "allow" "nodePort"))) }}
+{{- fail "profile: service.type is NodePort, which opens the Control Plane port on every node. Use ClusterIP and your own gateway, or set profile.allow.nodePort=true on purpose." }}
 {{- end }}
 {{- end }}
 {{- if $air }}

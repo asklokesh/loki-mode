@@ -324,6 +324,24 @@ PY
     else
         bad "enterprise render failed: $(head -c 300 "$T/ent.err")"
     fi
+    # Each guarantee with a recorded exception: refused as set, rendered with its profile.allow override.
+    while IFS='|' read -r setv allow; do
+        t="$(helm template rel "$H" "${E[@]}" --set "$setv" 2>&1)"; rc=$?
+        if [ "$rc" -ne 0 ] && case "$t" in *"$allow"*) true ;; *) false ;; esac; then
+            if helm template rel "$H" "${E[@]}" --set "$setv" --set "$allow=true" >/dev/null 2>&1; then ok "enterprise refuses $setv and names $allow, which allows it"; else bad "enterprise with $setv and $allow=true still refused"; fi
+        else
+            bad "enterprise rendered $setv, or did not name $allow (rc=$rc)"
+        fi
+    done <<'ALLOW'
+security.networkPolicy.enabled=false|profile.allow.networkPolicyOff
+controlplane.containerSecurityContext.readOnlyRootFilesystem=false|profile.allow.writableRootFilesystem
+security.podSecurityContext.runAsNonRoot=false|profile.allow.runAsRoot
+controlplane.containerSecurityContext.runAsNonRoot=false|profile.allow.runAsRoot
+service.type=LoadBalancer|profile.allow.loadBalancer
+service.type=NodePort|profile.allow.nodePort
+ALLOW
+    t="$(helm template rel "$H" "${E[@]}" --set config.controlDb=/tmp/control.db 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"There is no override"*) true ;; *) false ;; esac; then ok "enterprise refuses a store directory that is also an emptyDir (config.controlDb=/tmp/control.db)"; else bad "enterprise rendered the store on an emptyDir (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" --set controlplane.tenancy=true 2>&1)"
     has "enterprise: controlplane.tenancy=true sets LOKI_TENANCY=1" "$t" $'- name: LOKI_TENANCY\n              value: "1"'
     t="$(helm template rel "$H" -f "$H/values-enterprise.yaml" 2>&1)"; rc=$?
