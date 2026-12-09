@@ -45,6 +45,8 @@
 #   F7. integrations/servicenow.ts req(): drop redirect: "error"; the F7 leg must fail (the ServiceNow PATCH reaches /captured).
 #   F8a. util/outbox.ts drainNow(): drop the first-tickets term from the sort; the F8 leg must fail (NEW-1 not sent before the deadline).
 #   F8b. util/outbox.ts drainNow(): drop `blocked.add(ticket)` after a retry; the F8 leg must fail (the transition goes before its comment).
+#   F9a. integrations/writeback.ts writeBack: call perform only when steps exist; the F9 leg must fail (no start drain).
+#   F9b. util/outbox.ts drainNow(): drop the prune loop; the F9 leg must fail (old done and dead entries stay).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -282,6 +284,16 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(sent.includes("NEW-1") && !r.reqs.some((q) => q.path.endsWith("/transitions")) && st("ticket.comment") === "pending" && st("ticket.status") === "pending",
     `F8: this run first (${JSON.stringify(sent)}), no transition while its comment is pending (${JSON.stringify(r.reqs.map((q) => q.path))})`); }
 
+// F9: a run-start writeBack with nothing of its own drains older due entries; old done and dead entries are pruned
+{ const dir = T + "/spool-f9", inst = new URL(B).host, day = 86_400_000;
+  const k = (n: string) => ob.idempotencyKey("t", "f9", n), put = (n: string, extra: any) => { ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: inst, key: k(n), payload: { ref: "INC0010001", text: "f9 " + n, status: "", internal: "1" } });
+    const f = path.join(dir, k(n) + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), ...extra }), { mode: 0o600 }); };
+  put("due", {}); put("olddone", { state: "done", done_at: Date.now() - 8 * day }); put("newdone", { state: "done", done_at: Date.now() - day }); put("olddead", { state: "dead", created_at: Date.now() - 31 * day });
+  const r = await run({ ...SPOOL, LOKI_WRITEBACK_ISSUE: undefined, LOKI_OUTBOX_DIR: dir }, { phase: "started" });
+  const left = new Set(fs.readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)));
+  say(r.reqs.some((q) => q.method === "PATCH" && String(q.body.work_notes).startsWith("f9 due")) && !left.has(k("olddone")) && !left.has(k("olddead")) && left.has(k("newdone")) && left.has(k("due")),
+    `F9: start drain sent the due entry (${r.reqs.length} requests); pruned old done and dead, kept recent (${[...left].length} left)`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -302,7 +314,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 31 ] || bad "expected 31 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 32 ] || bad "expected 32 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

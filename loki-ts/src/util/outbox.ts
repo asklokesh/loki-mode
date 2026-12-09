@@ -80,7 +80,13 @@ export interface SpoolEntry {
   result?: Record<string, string>;
   /** Set just before the outside call and cleared with its result: still set on a pending entry means a process died mid-call. */
   sending_at?: number;
+  /** When it was delivered: a done entry is deleted KEEP_DONE_MS later. */
+  done_at?: number;
 }
+/** Done entries are deleted 7 days after delivery, dead ones 30 days after they were made (kept that long for inspection). */
+export const KEEP_DONE_MS = 7 * 86_400_000, KEEP_DEAD_MS = 30 * 86_400_000;
+/** At most this many entry files are parsed by one drain (the caller's own keys always are); pruning keeps the directory far below it. */
+export const MAX_SCAN = 500;
 /** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows). */
 export type Deliver = (e: SpoolEntry, ctx: { replay: boolean }) => Promise<AdapterResult<Record<string, string> | undefined>>;
 /** The deliverer for an entry, or null when its adapter is not configured here or points at another instance: the entry waits. */
@@ -210,7 +216,11 @@ export function drain(dir: string, deliverFor: DeliverFor, o: DrainOpts = {}): P
 async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Promise<DrainResult> {
   const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
   const want = o.only ? new Set(o.only) : null, firstKeys = new Set(o.first ?? []);
-  const pending = listSpool(dir).filter((e) => e.state === "pending" && (!want || want.has(e.key)));
+  const all = listSpool(dir, { max: MAX_SCAN, include: [...firstKeys, ...(o.only ?? [])] }), t = now();
+  for (const e of all) { // prune: a delivered entry after a week, a dead one after a month
+    if ((e.state === "done" && t - (e.done_at ?? e.created_at) > KEEP_DONE_MS) || (e.state === "dead" && t - e.created_at > KEEP_DEAD_MS)) { try { unlinkSync(entryFile(dir, e.key)); } catch { /* gone */ } }
+  }
+  const pending = all.filter((e) => e.state === "pending" && (!want || want.has(e.key)));
   const firstTickets = new Set(pending.filter((e) => firstKeys.has(e.key)).map(ticketOf));
   const order = pending.sort((a, b) => Number(firstTickets.has(ticketOf(b))) - Number(firstTickets.has(ticketOf(a)))
     || a.created_at - b.created_at || (a.seq ?? 0) - (b.seq ?? 0) || (a.key < b.key ? -1 : 1)); // the caller's tickets first, then enqueue order
@@ -236,7 +246,7 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
       let r: AdapterResult<Record<string, string> | undefined>;
       try { r = await deliver(e, { replay }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
       e.attempts++;
-      if (r.ok) { e.state = "done"; if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
+      if (r.ok) { e.state = "done"; e.done_at = now(); if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
       else {
         e.last_error = redactSecrets(r.reason);
         if (!r.retryable || e.attempts >= MAX_ATTEMPTS) { e.state = "dead"; res.dead++; }
@@ -247,7 +257,14 @@ async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Prom
   }
   return res;
 }
-/** The entries as stored (for status and tests). */
-export function listSpool(dir: string): SpoolEntry[] {
-  try { return readdirSync(dir).filter((n) => n.endsWith(".json")).sort().map((n) => readEntry(join(dir, n))).filter((e): e is SpoolEntry => e !== null); } catch { return []; }
+/** The entries as stored. max: parse at most this many files, always including the `include` keys (a drain's own entries). */
+export function listSpool(dir: string, o: { max?: number; include?: string[] } = {}): SpoolEntry[] {
+  try {
+    let names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
+    if (o.max !== undefined && names.length > o.max) {
+      const inc = new Set((o.include ?? []).map((k) => `${k}.json`));
+      names = [...names.filter((n) => inc.has(n)), ...names.filter((n) => !inc.has(n))].slice(0, Math.max(o.max, inc.size));
+    }
+    return names.map((n) => readEntry(join(dir, n))).filter((e): e is SpoolEntry => e !== null);
+  } catch { return []; }
 }

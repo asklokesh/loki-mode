@@ -179,7 +179,7 @@ export async function writeBack(i: WritebackInput, env: Env = process.env): Prom
       }
     }
     if (snOn && sn !== null) steps.push(...serviceNowWriteback(sn, i, commentText(i), env));
-    if (steps.length) await perform(steps, env);
+    if (steps.length || outboxOn(env as NodeJS.ProcessEnv)) await perform(steps, env); // with LOKI_OUTBOX=1 every call drains (the run-start "started" call included)
   } catch {
     process.stderr.write("writeback: skipped (unexpected error)\n");
   }
