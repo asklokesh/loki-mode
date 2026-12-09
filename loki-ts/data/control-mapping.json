@@ -23,15 +23,15 @@
       "id": "soc2-tsc",
       "name": "AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022)",
       "source": "https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022",
-      "status": "not_mapped",
-      "reason": "the official criteria text is a download behind an AICPA account and was not read; no row is listed until it is"
+      "status": "source not read",
+      "reason": "the official criteria text is a download behind an AICPA account and was not read; this framework contributes no row and no coverage is implied"
     },
     {
       "id": "iso27001-2022",
       "name": "ISO/IEC 27001:2022 Annex A",
       "source": "https://www.iso.org/standard/27001",
-      "status": "not_mapped",
-      "reason": "the official control text is sold by ISO and was not readable (iso.org returned 403); no row is listed until it is"
+      "status": "source not read",
+      "reason": "the official control text is sold by ISO and was not readable (iso.org returned 403); this framework contributes no row and no coverage is implied"
     }
   ],
   "rows": [
@@ -45,7 +45,11 @@
         "eventLog"
       ],
       "supports": "Loki generated a signed receipt and a signed event log for this change: artifacts of the checks and decisions it ran.",
-      "doesNotShow": "That the organization defined the practices these artifacts support, or that Loki was configured to that definition."
+      "doesNotShow": "That the organization defined the practices these artifacts support, or that Loki was configured to that definition.",
+      "nistCrossReference": [
+        "SP80053: SA-15",
+        "EO14028: 4e(i)(F), 4e(ii), 4e(v), 4e(ix)"
+      ]
     },
     {
       "id": "nist-ssdf:PO.4.2",
@@ -57,7 +61,11 @@
         "eventLog"
       ],
       "supports": "The policy decisions for this change are recorded, with the action and the policy revision, inside a signed event log.",
-      "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki."
+      "doesNotShow": "That the criteria themselves (PO.4.1) are defined or adequate, or any decision made outside Loki.",
+      "nistCrossReference": [
+        "SP80053: SA-15, SA-15(1), SA-15(11)",
+        "EO14028: 4e(iv), 4e(v), 4e(ix)"
+      ]
     },
     {
       "id": "nist-ssdf:PW.7.2",
@@ -68,7 +76,12 @@
         "codeReview"
       ],
       "supports": "A review of the change ran and is recorded, with any findings, in the signed receipt.",
-      "doesNotShow": "That the review followed the organization's secure coding standards, that a person reviewed the change, or that findings were triaged in the team's issue tracker."
+      "doesNotShow": "That the review followed the organization's secure coding standards, that a person reviewed the change, or that findings were triaged in the team's issue tracker.",
+      "nistCrossReference": [
+        "SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)",
+        "ISO27034: 7.3.6",
+        "EO14028: 4e(iv), 4e(v), 4e(ix)"
+      ]
     },
     {
       "id": "nist-ssdf:PW.8.2",
@@ -79,7 +92,12 @@
         "checks"
       ],
       "supports": "The checks run on the change and the result of each are recorded in the signed receipt.",
-      "doesNotShow": "That the test scope is adequate, that the tests cover the software's security, or that failures were triaged in the team's issue tracker."
+      "doesNotShow": "That the test scope is adequate, that the tests cover the software's security, or that failures were triaged in the team's issue tracker.",
+      "nistCrossReference": [
+        "SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)",
+        "ISO27034: 7.3.6",
+        "EO14028: 4e(iv), 4e(v), 4e(ix)"
+      ]
     }
   ],
   "consideredNotMapped": [
@@ -99,5 +117,6 @@
       "control": "approvals",
       "reason": "no SSDF task read here is an approval control; the SOC 2 change control criterion would be, and its official text was not read"
     }
-  ]
+  ],
+  "crossReferenceNote": "nistCrossReference on a row is NIST's own cross-reference from the References column of SP 800-218 Table 1, copied as printed (only entries checked against the PDF text of that task). It is not Loki's mapping, and it is not verified by Loki against the cited documents."
 }

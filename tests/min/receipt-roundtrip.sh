@@ -52,6 +52,8 @@
 #   C1g writeAttestation: print a second hint line when there is no key; C1-7 (one stderr line) fails. (A rethrow is not a usable plant:
 #       contrib/index.ts wraps the call too, so the hook still returns with one line.)
 #   C1h verifyAttestation: skip the claimed-row evidence test; C1-5 forged row reads VERIFIED.
+#   C1j buildAttestation: drop the mappedIds test (rows from any framework); the C1-5 'source not read' build leg shows 2 rows.
+#   C1k verifyAttestation: drop the not-mapped framework test; the C1-5 'source not read' signed claim falls to the evidence test, a different reason.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -494,6 +496,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 const root = process.env.RT_ROOT!, [inp, outp, keyf, edit] = process.argv.slice(2) as [string, string, string, string];
 const d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
 const st = JSON.parse(Buffer.from(JSON.parse(readFileSync(inp, "utf8")).payload, "base64").toString("utf8"));
+if (edit === "soc2row") st.predicate.controls.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", evidence: ["signedReceipt"] });
 if (edit === "addrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PO.4.2", framework: "nist-ssdf", control: "PO.4.2", evidence: ["policyDecisions", "eventLog"] });
 const k = createPrivateKey(readFileSync(keyf));
 writeFileSync(outp, JSON.stringify(d.signStatement(st, k, sg.kidOf(createPublicKey(k)))) + "\n");
@@ -541,7 +544,7 @@ r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"
 r="$(c1v --pubkey "$C1/k.jwk" "$A")"
 case "$r" in "0 VERIFIED|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
+[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
 
 # C1-3: an altered or missing referenced file, or an altered bundle, fails closed with the reason.
 c1copy() { rm -rf "${C1:?}/$1"; cp -R "$C1/on" "$C1/$1"; }
@@ -582,7 +585,14 @@ rows() { c1pred "$(RD "$1")/attestation.dsse.json" '",".join(r["control"] for r 
 r="$(c1pred "$(RD late)/attestation.dsse.json" '[len(p["policyDecisions"]), p["unsignedChangeEvents"], "policyDecisions" in p["evidence"]]')"
 [ "$r" = "[0, [{'seq': 22, 'type': 'policy.decided'}], False]" ] && [ "$(rows late)" = "PO.3.3,PW.8.2" ] && ok "C1-5 a decision after the signed prefix is listed as unsigned, counted 0, and claims no row" || bad "C1-5 late decision: $r rows $(rows late)"
 r="$(c1pred "$A" '[(f["id"], f["status"]) for f in p["controls"]["frameworks"]]')"
-[ "$r" = "[('nist-ssdf', 'mapped'), ('soc2-tsc', 'not_mapped'), ('iso27001-2022', 'not_mapped')]" ] && ok "C1-5 SOC 2 and ISO 27001 say not_mapped (official text not read), never a row" || bad "C1-5 frameworks: $r"
+[ "$r" = "[('nist-ssdf', 'mapped'), ('soc2-tsc', 'source not read'), ('iso27001-2022', 'source not read')]" ] && ok "C1-5 the two frameworks whose official text was not read say 'source not read' in the bundle" || bad "C1-5 frameworks: $r"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"); const m = JSON.parse(await Bun.file("data/control-mapping.json").text()); const notRead = m.frameworks.filter((f: { status: string }) => f.status !== "mapped").map((f: { id: string }) => f.id); const shipped = m.rows.filter((x: { framework: string }) => notRead.includes(x.framework)).length; const fake = { ...m, rows: [...m.rows, { id: "soc2-tsc:X", framework: "soc2-tsc", control: "X", controlText: "", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }, { id: "nowhere:Y", framework: "nowhere", control: "Y", controlText: "", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }] }; const b = d.buildAttestation(process.argv[1], "export", "0.0.0", fake); console.log(notRead.join("+"), shipped, b.ok ? b.statement.predicate.controls.rows.filter((x: { framework: string }) => x.framework !== "nist-ssdf").length : b.error)' "$(RD on)" 2>&1)"
+[ "$r" = "soc2-tsc+iso27001-2022 0 0" ] && ok "C1-5 a framework with status 'source not read' (or one not listed) contributes no row to a bundle, even when a row for it is in the mapping and its evidence is present; the shipped file has 0 such rows" || bad "C1-5 source-not-read rows: $r"
+rm -rf "${C1:?}/f2"; cp -R "$C1/plain" "$C1/f2"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f2)/attestation.dsse.json" "$C1/k.pem" soc2row)
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD f2)/attestation.dsse.json")"
+case "$r" in "1 TAMPERED|attestation: control row soc2-tsc:CC8.1 belongs to a framework that is not mapped"*) ok "C1-5 a signed bundle that claims a row from a 'source not read' framework: TAMPERED rc 1" ;; *) bad "C1-5 source-not-read row claim gave: $r" ;; esac
+r="$(c1pred "$A" '[(r["control"], r["nistCrossReference"][0]) for r in p["controls"]["rows"]] + ["not verified by Loki" in p["controls"]["crossReferenceNote"]]')"
+[ "$r" = "[('PO.3.3', 'SP80053: SA-15'), ('PO.4.2', 'SP80053: SA-15, SA-15(1), SA-15(11)'), ('PW.7.2', 'SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)'), ('PW.8.2', 'SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)'), True]" ] && ok "C1-5 each row carries NIST's own SP 800-218 cross-reference, kept apart from Loki's mapping under a note that Loki has not verified it" || bad "C1-5 cross-references: $r"
 rm -rf "${C1:?}/f1"; cp -R "$C1/plain" "$C1/f1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f1)/attestation.dsse.json" "$C1/k.pem" addrow)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f1)/attestation.dsse.json")"
 case "$r" in "1 TAMPERED|attestation: control row nist-ssdf:PO.4.2 is claimed without its evidence") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac

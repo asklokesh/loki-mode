@@ -146,7 +146,10 @@ export const ATTEST_PREDICATE_TYPE = "https://autonomi.dev/loki/attestation/v1";
 export const ATTEST_AI_BOM = "ai-bom.cdx.json"; // contrib/ai_bom.ts AI_BOM_FILE: core never imports contrib/, so receipt-roundtrip C1 checks the two are equal
 type Rec = Record<string, unknown>;
 interface MappingRow { id: string; framework: string; control: string; controlText: string; evidence: string[]; supports: string; doesNotShow: string }
-const MAPPING = controlMapping as unknown as { schema: string; statement: string; frameworks: { id: string; name: string; status: string; source: string; reason?: string }[]; rows: MappingRow[] };
+export interface ControlMapping { schema: string; statement: string; crossReferenceNote?: string; frameworks: { id: string; name: string; status: string; source: string; reason?: string }[]; rows: MappingRow[] }
+const MAPPING = controlMapping as unknown as ControlMapping;
+/** The only framework status that may contribute rows. "source not read" (and any other or unknown status) contributes none: fail closed. */
+export const MAPPED = "mapped";
 const sha256Hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
 const HEX = /^[0-9a-f]{40,64}$/;
 const isRec = (x: unknown): x is Rec => !!x && typeof x === "object" && !Array.isArray(x);
@@ -166,7 +169,7 @@ export type AttestBuild = { ok: true; statement: Rec; kid: string } | { ok: fals
 /** The attestation Statement for the sealed run in runDir. mode "seal" binds the prefix the signed receipt hashes (events_sha256): the hook runs before
  *  the supervisor writes log.sealed. mode "export" binds the longer prefix the signed log.sealed line covers when the receipt has one (log_seal true),
  *  so decisions recorded after the seal and before run.completed count too. Pure read of the run dir; never writes. */
-export function buildAttestation(runDir: string, mode: "seal" | "export", version: string): AttestBuild {
+export function buildAttestation(runDir: string, mode: "seal" | "export", version: string, mapping: ControlMapping = MAPPING): AttestBuild {
   const bad = (error: string): AttestBuild => ({ ok: false, error });
   let rbytes: Buffer, raw: string;
   try { rbytes = readFileSync(join(runDir, "receipt.json")); } catch { return bad("receipt.json is missing"); }
@@ -211,7 +214,8 @@ export function buildAttestation(runDir: string, mode: "seal" | "export", versio
   if (aiBom) present.add("aiBom");
   if (decisions.length > 0) present.add("policyDecisions");
   if (approvals.length > 0) present.add("approvals");
-  const rows = MAPPING.rows.filter((row) => row.evidence.every((k) => present.has(k)));
+  const mappedIds = new Set(mapping.frameworks.filter((f) => f.status === MAPPED).map((f) => f.id));
+  const rows = mapping.rows.filter((row) => mappedIds.has(row.framework) && row.evidence.every((k) => present.has(k)));
   const subject: Rec[] = [{ name: `git+commit:${head}`, digest: { gitCommit: head, ...(typeof tree === "string" && HEX.test(tree) ? { gitTree: tree } : {}) } }];
   if (typeof diff === "string" && /^[0-9a-f]{64}$/.test(diff)) subject.push({ name: "diff", digest: { sha256: diff } });
   const predicate = {
@@ -221,9 +225,10 @@ export function buildAttestation(runDir: string, mode: "seal" | "export", versio
     aiBom, checks, review, policyDecisions: decisions, approvals, unsignedChangeEvents: unsigned,
     evidence: [...present].sort(),
     controls: {
-      statement: MAPPING.statement,
-      mapping: { name: "control-mapping.json", schema: MAPPING.schema, digest: { sha256: sha256Hex(JSON.stringify(MAPPING)) } },
-      frameworks: MAPPING.frameworks.map((f) => ({ id: f.id, name: f.name, source: f.source, status: f.status, ...(f.reason ? { reason: f.reason } : {}) })),
+      statement: mapping.statement,
+      ...(mapping.crossReferenceNote ? { crossReferenceNote: mapping.crossReferenceNote } : {}),
+      mapping: { name: "control-mapping.json", schema: mapping.schema, digest: { sha256: sha256Hex(JSON.stringify(mapping)) } },
+      frameworks: mapping.frameworks.map((f) => ({ id: f.id, name: f.name, source: f.source, status: f.status, ...(f.reason ? { reason: f.reason } : {}) })),
       rows,
     },
     generator: { name: "loki-mode", version: idOf(version) },
@@ -252,6 +257,8 @@ export function writeAttestation(runDir: string, version: string, err: (m: strin
 export function isAttestationFile(path: string): boolean {
   try { const j: unknown = JSON.parse(readFileSync(path, "utf8")); return isEnvelope(j) && (JSON.parse(Buffer.from(j.payload, "base64").toString("utf8")) as Rec)["predicateType"] === ATTEST_PREDICATE_TYPE; } catch { return false; }
 }
+/** "; no rows for <names> (source not read)" for every framework the bundle lists as not mapped; empty when there is none. */
+const notRead = (fws: unknown[]): string => { const n = fws.filter((f) => isRec(f) && f["status"] !== MAPPED).map((f) => `${String((f as Rec)["name"])} (${String((f as Rec)["status"])})`); return n.length ? `; no rows, no coverage implied: ${n.join(", ")}` : ""; };
 export interface AttestVerifyDeps {
   pubFor: (kid: string) => KeyObject | undefined;
   verifyReceipt: (path: string) => Promise<{ verdict: string; reasons: string[] }>; // verify_cmd.ts verifyReceipt, injected so this module never imports it
@@ -310,7 +317,10 @@ export async function verifyAttestation(path: string, d: AttestVerifyDeps): Prom
   for (const k of COMPARED) if (JSON.stringify(p[k] ?? null) !== JSON.stringify(q[k] ?? null)) return T(`its ${k} does not match the files beside it`);
   const have = new Set(q["evidence"] as string[]), rows = Array.isArray(p["controls"]["rows"]) ? (p["controls"]["rows"] as unknown[]) : null;
   if (!rows) return T("it carries no control rows list");
+  const fws = Array.isArray(p["controls"]["frameworks"]) ? (p["controls"]["frameworks"] as unknown[]) : [];
+  const mappedFw = new Set(fws.filter((f) => isRec(f) && f["status"] === MAPPED).map((f) => (f as Rec)["id"]));
+  for (const row of rows) if (!isRec(row) || !mappedFw.has(row["framework"])) return T(`control row ${isRec(row) ? String(row["id"]) : "?"} belongs to a framework that is not mapped (its source was not read); it contributes no row`);
   for (const row of rows) if (!isRec(row) || !Array.isArray(row["evidence"]) || !(row["evidence"] as unknown[]).every((k) => typeof k === "string" && have.has(k))) return T(`control row ${isRec(row) ? String(row["id"]) : "?"} is claimed without its evidence`);
   const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
-  return { verdict: "VERIFIED", reasons: [], summary: `attestation: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s)` };
+  return { verdict: "VERIFIED", reasons: [], summary: `attestation: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s)${notRead(fws)}` };
 }
