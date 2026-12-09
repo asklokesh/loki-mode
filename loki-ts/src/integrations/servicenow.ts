@@ -24,7 +24,7 @@
 // Off unless LOKI_SERVICENOW_URL (https, or http only to a loopback host) and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow
 // number. Requests never follow a redirect. Never throws.
 import { createHash } from "node:crypto";
-import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, shown, thrownFailure } from "./adapter.ts";
 import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
@@ -112,14 +112,14 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     const row = await lookup(ref, "ServiceNow note and state change");
     if (!row.ok) return row;
     const id = row.value["sys_id"] as string, r = await patchRow(ref, { [field]: text, state }, "ServiceNow note and state change", id);
-    if (r.ok) return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${String(r.value["state"] ?? "none")})`, retryable: false };
+    if (r.ok) return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${shown(r.value["state"])})`, retryable: false };
     const st = (r as { status?: number }).status;
     if (st !== undefined && st >= 500) { // the state may be what the instance chokes on: save the note alone, then try the state on its own
       const note = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
       if (!note.ok) return note;
       const s2 = await patchRow(ref, { state }, "ServiceNow state change", id);
       if (!s2.ok) return { ok: false, reason: `ServiceNow state ${state} failed after the note was saved alone (${s2.reason.replace(/^ServiceNow state change /, "")})`, retryable: false };
-      return String(s2.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${String(s2.value["state"] ?? "none")})`, retryable: false };
+      return String(s2.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${shown(s2.value["state"])})`, retryable: false };
     }
     if (st === undefined || st < 400 || st === 404 || st === 408 || st === 429) return r;
     const alone = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
@@ -151,7 +151,7 @@ export function serviceNowAdapter(env: Env = process.env): ServiceNowAdapter {
     async setStatus(ref, state) {
       const r = await patchRow(ref, { state }, "ServiceNow state change");
       if (!r.ok) return r;
-      return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the record reports state ${String(r.value["state"] ?? "none")})`, retryable: false };
+      return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the record reports state ${shown(r.value["state"])})`, retryable: false };
     },
     noteAndState,
     async createChangeRecord(input: ChangeRecordInput): Promise<AdapterResult<{ key: string; id: string }>> {

@@ -6,7 +6,7 @@
 // the durable spool (util/outbox.ts): one attempt now, the rest retried with backoff by the next writeBack in any later process. ServiceNow (servicenow.ts)
 // joins only for a ServiceNow number in LOKI_WRITEBACK_ISSUE; a ServiceNow number never reaches Jira or Linear and a Jira key never reaches ServiceNow.
 import { randomUUID } from "node:crypto";
-import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, shown, thrownFailure } from "./adapter.ts";
 import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
 import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, listSpool, outboxOn, spoolDir } from "../util/outbox.ts";
 
@@ -137,7 +137,7 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
             if (want) {
               const rec = await s.read!(ref); // the raw state (the probe reads display values)
               if (!rec.ok) return rec;
-              if (rec.value.state !== want) return { ok: false, reason: `ServiceNow state ${want} not applied (the note was saved earlier; the record reports state ${rec.value.state ?? "none"})`, retryable: false };
+              if (rec.value.state !== want) return { ok: false, reason: `ServiceNow state ${want} not applied (the note was saved earlier; the record reports state ${shown(rec.value.state)})`, retryable: false };
             }
             return { ok: true, value: { probe: "found" } };
           }

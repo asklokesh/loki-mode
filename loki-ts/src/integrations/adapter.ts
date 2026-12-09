@@ -92,6 +92,11 @@ export function secretFingerprint(token: string): string {
   return `h:${createHash("sha256").update(`loki-outbox-fingerprint\0${token}`).digest("hex").slice(0, 12)}`;
 }
 
+/** A value an outside system sent back, made safe to print: control characters removed, at most 40 characters. */
+export function shown(v: unknown): string {
+  return String(v ?? "none").replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 40) || "none";
+}
+
 /** https, or http to a loopback host (a local stub or tunnel). Anything else would send credentials in clear. */
 export function secureUrl(url: string | undefined): boolean {
   try {

@@ -71,6 +71,7 @@
 #   P1. writeback.ts ticketDeliverer: return `sent` without the read-back; the F10 dropped-note leg must fail (done at once).
 #   N12. writeback.ts ticketDeliverer: drop the LOKI_SERVICENOW_DELIVERY_MARKER line; the N12 leg must fail.
 #   N13. outbox.ts readLock(): drop the time-ahead line; the N13 leg must fail.
+#   N15. adapter.ts shown(): return String(v) unchanged; the N15 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -115,6 +116,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
     if (r.method === "PATCH" && mode.state503 && body?.state !== undefined && body?.work_notes !== undefined) return j(503, { error: { message: "stub: busy" } });
     if (r.method === "PATCH" && !mode.dropNote && typeof body?.work_notes === "string") snNotes += body.work_notes + "\n";
     if (r.method === "PATCH" && body?.state === "99") return j(400, { error: { message: "Invalid state" } });
+    if (r.method === "PATCH" && mode.evilState) return j(200, { result: { sys_id: u.pathname.split("/")[5], state: "\u001b[2J\u0007" + "Z".repeat(100) } });
     if (r.method === "PATCH") return j(200, { result: { sys_id: u.pathname.split("/")[5], state: body?.state === "98" || body?.state === undefined ? "2" : body.state } });
     if (r.method === "POST" && table === "change_request" && mode.post404) return j(404, { error: { message: "No such table" } });
     if (r.method === "POST" && table === "change_request") { const c = { sys_id: "f".repeat(32), number: "CHG0030001" }; changes[body.correlation_id] = c; return j(201, { result: c }); }
@@ -493,6 +495,10 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const got = ob.claimLock(dir, k); if (got) ob.releaseLock(dir, k); sl.kill();
   say(got === true, `N13: a lock stamped an hour ahead is not held forever (claimed ${got})`); }
 
+// N15: a state value the instance reports is stripped of control characters and capped before it is printed
+{ mode = { evilState: 1 }; const r = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_SERVICENOW_CHANGE: "0", LOKI_SERVICENOW_STARTED_STATE: "2" }, { phase: "started" }); mode = {};
+  say(/not applied/.test(r.err) && !/[\x00-\x08\x0b-\x1f\x7f]/.test(r.err) && !r.err.includes("Z".repeat(41)), `N15: a hostile reported state is cleaned (${JSON.stringify(r.err).slice(0, 160)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -513,7 +519,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 53 ] || bad "expected 53 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 54 ] || bad "expected 54 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
