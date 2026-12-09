@@ -3,6 +3,16 @@
 // Everything runs in-process on SQLite files under the temp directory given as argv[3]; no server is bound, no run is started, nothing is spawned
 // (the one per-run write route used, stop, refuses before its handler because no repository is registered).
 // Usage: bun control-tenancy.ts <repo root> <temp dir>
+//
+// Planted defects used to prove these legs can fail (run 2026-12-08, each applied to one file after commit 1054cc8b3 and restored with git checkout;
+// every one turned at least one leg red; files are packages/control-plane/src/ unless named):
+//   P1 auth.ts tenancyGuard: skip runInOrg; P2 app.ts: listRuns without repos; P3 auth.ts: skip the scope check; P4 db/tenancy.ts resolveToken:
+//   ignore revoked_at; P5 resolveToken: ignore expires_at; P6 resolveToken: compare the hash with ===; P7 auth.ts: 401 body echoes the token;
+//   P8 auth.ts: an undeclared route passes for a scoped token; P9 auth.ts ingestRefusal: always null; P10 app.ts: tenancyGuard with the switch
+//   off; P11 audit.ts: actor ignores actorLabel; P12 resolveToken: a missing membership reads as member; P13 auth.ts runOfPath: no source:run
+//   form; P14 routes/workspace.ts: read the store with the switch off; P15 runs.ts: an empty repos list matches every run; P16 auth.ts: refuse
+//   an lkt_ token when no token exists; P17 db/tenancy.ts listTokens: include the hash; P18 autonomy/loki cmd_enterprise: ignore LOKI_TENANCY
+//   (the control-ui.sh CLI leg fails).
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
