@@ -51,9 +51,10 @@
 #   C1f buildAttestation: copy data.reason into each decision; C1-6 finds the canary.
 #   C1g writeAttestation: print a second hint line when there is no key; C1-7 (one stderr line) fails. (A rethrow is not a usable plant:
 #       contrib/index.ts wraps the call too, so the hook still returns with one line.)
-#   C1h verifyAttestation: skip the claimed-row evidence test; C1-5 forged row reads VERIFIED.
+#   C1h verifyAttestation: compare only the old field list (drop unsignedChangeEvents and the unknown-key test); C1-9 extra key reads VERIFIED.
 #   C1j buildAttestation: drop the mappedIds test (rows from any framework); the C1-5 'source not read' build leg shows 2 rows.
-#   C1k verifyAttestation: drop the not-mapped framework test; the C1-5 signed claim of a 'source not read' row reads VERIFIED.
+#   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
+#   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -496,6 +497,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 const root = process.env.RT_ROOT!, [inp, outp, keyf, edit] = process.argv.slice(2) as [string, string, string, string];
 const d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
 const st = JSON.parse(Buffer.from(JSON.parse(readFileSync(inp, "utf8")).payload, "base64").toString("utf8"));
+if (edit === "compliant") { const c = st.predicate.controls; c.frameworks[1].status = "mapped"; c.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", controlText: "SOC 2 CC8.1 compliant", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }); c.statement = "This change is SOC 2 and ISO 27001 compliant."; }
+if (edit === "compliantflag") st.predicate.compliant = true;
+if (edit === "zerodigest") st.predicate.controls.mapping.digest.sha256 = "0".repeat(64);
+if (edit === "inventrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PS.2.1", framework: "nist-ssdf", control: "PS.2.1", controlText: "x", evidence: [], supports: "x", doesNotShow: "x" });
+if (edit === "statement") st.predicate.controls.statement = "This change is compliant.";
+if (edit === "generator") st.predicate.generator = { name: "loki-mode", version: "1.0.0", note: "compliant" };
+if (edit === "unsigned") st.predicate.unsignedChangeEvents = [];
+if (edit === "dropreview") st.predicate.review = null;
 if (edit === "soc2row") st.predicate.controls.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", evidence: ["signedReceipt"] });
 if (edit === "addrow") st.predicate.controls.rows.push({ id: "nist-ssdf:PO.4.2", framework: "nist-ssdf", control: "PO.4.2", evidence: ["policyDecisions", "eventLog"] });
 const k = createPrivateKey(readFileSync(keyf));
@@ -590,12 +599,12 @@ r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receip
 [ "$r" = "soc2-tsc+iso27001-2022 0 0" ] && ok "C1-5 a framework with status 'source not read' (or one not listed) contributes no row to a bundle, even when a row for it is in the mapping and its evidence is present; the shipped file has 0 such rows" || bad "C1-5 source-not-read rows: $r"
 rm -rf "${C1:?}/f2"; cp -R "$C1/plain" "$C1/f2"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f2)/attestation.dsse.json" "$C1/k.pem" soc2row)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f2)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: control row soc2-tsc:CC8.1 belongs to a framework that is not mapped"*) ok "C1-5 a signed bundle that claims a row from a 'source not read' framework: TAMPERED rc 1" ;; *) bad "C1-5 source-not-read row claim gave: $r" ;; esac
+case "$r" in "1 TAMPERED|attestation: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims a row from a 'source not read' framework: TAMPERED rc 1" ;; *) bad "C1-5 source-not-read row claim gave: $r" ;; esac
 r="$(c1pred "$A" '[(r["control"], r["nistCrossReference"][0]) for r in p["controls"]["rows"]] + ["not verified by Loki" in p["controls"]["crossReferenceNote"]]')"
 [ "$r" = "[('PO.3.3', 'SP80053: SA-15'), ('PO.4.2', 'SP80053: SA-15, SA-15(1), SA-15(11)'), ('PW.7.2', 'SP80053: SA-11, SA-11(1), SA-11(4), SA-15(7)'), ('PW.8.2', 'SP80053: SA-11, SA-11(5), SA-11(8), SA-15(7)'), True]" ] && ok "C1-5 each row carries NIST's own SP 800-218 cross-reference, kept apart from Loki's mapping under a note that Loki has not verified it" || bad "C1-5 cross-references: $r"
 rm -rf "${C1:?}/f1"; cp -R "$C1/plain" "$C1/f1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$(RD plain)/attestation.dsse.json" "$(RD f1)/attestation.dsse.json" "$C1/k.pem" addrow)
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD f1)/attestation.dsse.json")"
-case "$r" in "1 TAMPERED|attestation: control row nist-ssdf:PO.4.2 is claimed without its evidence") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
+case "$r" in "1 TAMPERED|attestation: its controls.rows does not match this verifier's control mapping") ok "C1-5 a signed bundle that claims PO.4.2 with no decision in the log: TAMPERED rc 1" ;; *) bad "C1-5 forged row gave: $r" ;; esac
 
 c1mk notrun C1_NOTRUN=1; c1hook notrun LOKI_ATTEST=1 >/dev/null
 [ "$(rows notrun)" = "PO.3.3" ] && [ "$(c1pred "$(RD notrun)/attestation.dsse.json" '[c["result"] for c in p["checks"]], "checks" in p["evidence"]')" = "(['not_run'], False)" ] && ok "C1-5 checks that never ran are listed but claim no testing row (no PW.8.2)" || bad "C1-5 not_run checks: rows $(rows notrun)"
@@ -621,5 +630,17 @@ c1mk nolog; rm -f "$(RD nolog)/events.jsonl"; r="$(c1hook nolog LOKI_ATTEST=1)"
 r="$(cd "$C1/b1" && bash "$ROOT/bin/loki" verify --pubkey pubkey.jwk attestation.dsse.json 2>&1 | sed -n 's/^verdict: //p' | head -1)"
 [ "$(ls "$C1/b1" | tr '\n' ' ')" = "VERIFY.md ai-bom.cdx.json attestation.dsse.json events.jsonl pubkey.jwk receipt.json " ] && [ "$r" = VERIFIED ] && grep -q 'loki verify --pubkey pubkey.jwk attestation.dsse.json' "$C1/b1/VERIFY.md" \
     && ok "C1-8 proof bundle --attest: attestation and AI-BOM in the bundle, VERIFY.md says how, and it verifies offline with the bundled key" || bad "C1-8 attest bundle: $(ls "$C1/b1" 2>&1 | tr '\n' ' ') verify '$r' log $(head -3 "$C1/b1.log" | tr '\n' '|')"
+
+# C1-9 (review M1): verify rebuilds the whole predicate from the files and its own mapping; nothing is taken on the signer's word, even re-signed with the run key.
+m1() { rm -rf "${C1:?}/m1-$1"; cp -R "$C1/on" "$C1/m1-$1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD "m1-$1")/attestation.dsse.json" "$C1/k.pem" "$1"); c1v --pubkey "$C1/k.jwk" "$(RD "m1-$1")/attestation.dsse.json"; }
+r="$(m1 compliant)"; case "$r" in "1 TAMPERED|"*"controls.statement"*) ok "C1-9 a re-signed bundle that flips a framework to mapped, adds a compliance row and a compliance statement: TAMPERED, the field named" ;; *) bad "C1-9 compliance claim gave: $r" ;; esac
+r="$(m1 compliantflag)"; case "$r" in "1 TAMPERED|"*"unknown predicate key compliant"*) ok "C1-9 a re-signed bundle with an extra predicate key (compliant: true): TAMPERED, the key named" ;; *) bad "C1-9 extra key gave: $r" ;; esac
+r="$(m1 inventrow)"; case "$r" in "1 TAMPERED|"*"controls.rows"*) ok "C1-9 a re-signed bundle with an invented SSDF row and no evidence: TAMPERED, controls.rows named" ;; *) bad "C1-9 invented row gave: $r" ;; esac
+r="$(m1 statement)"; case "$r" in "1 TAMPERED|"*"controls.statement"*) ok "C1-9 a re-signed bundle whose mapping statement says compliant: TAMPERED" ;; *) bad "C1-9 statement gave: $r" ;; esac
+r="$(m1 zerodigest)"; case "$r" in "2 UNCHECKED|"*"control mapping"*"unknown to this verifier"*"not checked"*) ok "C1-9 a mapping digest this verifier does not know: UNCHECKED rc 2, the rows not checked and said so" ;; *) bad "C1-9 unknown mapping gave: $r" ;; esac
+r="$(m1 generator)"; case "$r" in "1 TAMPERED|"*"generator"*) ok "C1-9 a re-signed generator with an extra key: TAMPERED" ;; *) bad "C1-9 generator gave: $r" ;; esac
+r="$(m1 dropreview)"; case "$r" in "1 TAMPERED|"*"its review does not match"*) ok "C1-9 a re-signed bundle that drops the review the receipt records: TAMPERED" ;; *) bad "C1-9 dropped review gave: $r" ;; esac
+r="$(c1v --pubkey "$C1/k.jwk" "$(RD late)/attestation.dsse.json")"
+case "$r" in "0 VERIFIED|") true ;; *) false ;; esac && ok "C1-9 an honest bundle listing an unsigned change event still verifies" || bad "C1-9 late bundle gave: $r"
 
 finish

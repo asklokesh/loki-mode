@@ -169,7 +169,9 @@ export type AttestBuild = { ok: true; statement: Rec; kid: string } | { ok: fals
 /** The attestation Statement for the sealed run in runDir. mode "seal" binds the prefix the signed receipt hashes (events_sha256): the hook runs before
  *  the supervisor writes log.sealed. mode "export" binds the longer prefix the signed log.sealed line covers when the receipt has one (log_seal true),
  *  so decisions recorded after the seal and before run.completed count too. Pure read of the run dir; never writes. */
-export function buildAttestation(runDir: string, mode: "seal" | "export", version: string, mapping: ControlMapping = MAPPING): AttestBuild {
+export interface BuildOpts { mapping?: ControlMapping; linesSeen?: number }
+export function buildAttestation(runDir: string, mode: "seal" | "export", version: string, opts: BuildOpts = {}): AttestBuild {
+  const mapping = opts.mapping ?? MAPPING;
   const bad = (error: string): AttestBuild => ({ ok: false, error });
   let rbytes: Buffer, raw: string;
   try { rbytes = readFileSync(join(runDir, "receipt.json")); } catch { return bad("receipt.json is missing"); }
@@ -192,9 +194,12 @@ export function buildAttestation(runDir: string, mode: "seal" | "export", versio
     if (ls?.["type"] === "log.sealed" && done + 1 >= n && isRec(ls["data"]) && ls["data"]["events_sha256"] === d) { n = done + 1; digest = d; boundBy = "log.sealed"; }
   }
   if (ev.slice(0, n).some((e) => e === null)) return bad("the signed prefix of events.jsonl holds a line that is not a JSON object");
+  // The log is append-only, so an unsigned event recorded at build time stays at its seq; lines appended after the build are not part of this bundle.
+  const seen = opts.linesSeen === undefined ? lines.length : opts.linesSeen;
+  if (!Number.isInteger(seen) || seen < n || seen > lines.length) return bad(`events.jsonl holds ${lines.length} lines, fewer than the ${seen} the bundle saw`);
   let changeId: string | null = null;
   const decisions: Rec[] = [], approvals: Rec[] = [], unsigned: Rec[] = [];
-  for (let i = 0; i < ev.length; i++) {
+  for (let i = 0; i < seen; i++) {
     const e = ev[i], t = e?.["type"], d = isRec(e?.["data"]) ? (e!["data"] as Rec) : {};
     if (i < n && t === "run.started" && changeId === null) changeId = idOf(d["change_id"]);
     if (t !== "policy.decided" && t !== "approval.recorded") continue;
@@ -221,7 +226,7 @@ export function buildAttestation(runDir: string, mode: "seal" | "export", versio
   const predicate = {
     runId: idOf(r["run_id"]), changeId, verdict: idOf(r["verdict"]), baseSha: typeof r["base_sha"] === "string" && HEX.test(r["base_sha"]) ? r["base_sha"] : null,
     receipt: { name: "receipt.json", digest: { sha256: sha256Hex(rbytes) }, annotations: { receiptSha256: rsha, kid } },
-    eventLog: { name: "events.jsonl", digest: { sha256: digest }, annotations: { lines: n, boundBy } },
+    eventLog: { name: "events.jsonl", digest: { sha256: digest }, annotations: { lines: n, linesSeen: seen, boundBy } },
     aiBom, checks, review, policyDecisions: decisions, approvals, unsignedChangeEvents: unsigned,
     evidence: [...present].sort(),
     controls: {
@@ -264,7 +269,12 @@ export interface AttestVerifyDeps {
   verifyReceipt: (path: string) => Promise<{ verdict: string; reasons: string[] }>; // verify_cmd.ts verifyReceipt, injected so this module never imports it
 }
 export type AttestVerdict = { verdict: "VERIFIED" | "TAMPERED" | "UNCHECKED"; reasons: string[]; summary?: string };
-const COMPARED = ["runId", "changeId", "verdict", "baseSha", "receipt", "eventLog", "aiBom", "checks", "review", "policyDecisions", "approvals", "evidence"] as const;
+/** M1: every predicate key. All but controls and generator are rebuilt from the files and must be equal; controls must equal this verifier's own mapping
+ *  when the bundle names the same mapping digest, else they are not checked and the verdict is UNCHECKED; generator is checked for shape (it is the signer's
+ *  own version, which no verifier can rebuild). Any other key is refused. */
+export const PREDICATE_KEYS = ["runId", "changeId", "verdict", "baseSha", "receipt", "eventLog", "aiBom", "checks", "review", "policyDecisions", "approvals", "unsignedChangeEvents", "evidence", "controls", "generator"] as const;
+const REBUILT = PREDICATE_KEYS.filter((k) => k !== "controls" && k !== "generator");
+const STATEMENT_KEYS = ["_type", "subject", "predicateType", "predicate"];
 /** Verifies an attestation and every file it names beside it. Fails closed: an unreadable, missing or altered file, a different signer, or a claim
  *  the files do not back is TAMPERED with the reason; an unknown signing key or a receipt that cannot be checked is UNCHECKED. */
 export async function verifyAttestation(path: string, d: AttestVerifyDeps): Promise<AttestVerdict> {
@@ -278,8 +288,15 @@ export async function verifyAttestation(path: string, d: AttestVerifyDeps): Prom
   const st = sc.statement;
   if (st["predicateType"] !== ATTEST_PREDICATE_TYPE) return T(`unexpected predicateType: ${String(st["predicateType"])}`);
   if (jsonTooDeep(st)) return { verdict: "UNCHECKED", reasons: ["attestation: payload cannot be read (nested too deeply)"] };
+  const extraTop = Object.keys(st).find((k) => !STATEMENT_KEYS.includes(k));
+  if (extraTop !== undefined) return T(`unknown statement key ${JSON.stringify(extraTop)}`);
   const p = st["predicate"];
-  if (!isRec(p) || !isRec(p["receipt"]) || !isRec(p["eventLog"]) || !isRec(p["controls"])) return T("the statement has no usable predicate");
+  if (!isRec(p)) return T("the statement has no usable predicate");
+  const extra = Object.keys(p).find((k) => !(PREDICATE_KEYS as readonly string[]).includes(k));
+  if (extra !== undefined) return T(`unknown predicate key ${extra}`);
+  const absentKey = PREDICATE_KEYS.find((k) => !(k in p));
+  if (absentKey !== undefined) return T(`the predicate has no ${absentKey}`);
+  if (!isRec(p["receipt"]) || !isRec(p["eventLog"]) || !isRec(p["controls"])) return T("the statement has no usable predicate");
   const pr = p["receipt"] as Rec, pe = p["eventLog"] as Rec, pb = p["aiBom"];
   // The files are fixed names beside the attestation, never paths taken from the statement.
   if (pr["name"] !== "receipt.json" || pe["name"] !== "events.jsonl" || (pb !== null && (!isRec(pb) || pb["name"] !== ATTEST_AI_BOM))) return T("it names a file other than receipt.json, events.jsonl and ai-bom.cdx.json");
@@ -310,17 +327,19 @@ export async function verifyAttestation(path: string, d: AttestVerifyDeps): Prom
     let ls: unknown; try { ls = JSON.parse(lines[n] ?? ""); } catch { ls = null; }
     if (r["log_seal"] !== true || !isRec(ls) || ls["type"] !== "log.sealed" || !isRec(ls["data"]) || ls["data"]["events_sha256"] !== dg) return T("the event log it names is not the prefix the signed log.sealed line covers");
   } else return T(`unknown event log binding ${JSON.stringify(boundBy)}`);
-  const re = buildAttestation(dir, boundBy === "log.sealed" ? "export" : "seal", "");
+  const seenAt = ann["linesSeen"];
+  if (typeof seenAt !== "number" || !Number.isInteger(seenAt) || seenAt < n || seenAt > lines.length) return T("events.jsonl is shorter than the log the bundle saw");
+  const re = buildAttestation(dir, boundBy === "log.sealed" ? "export" : "seal", "", { linesSeen: seenAt });
   if (!re.ok) return T(`it cannot be rebuilt from the files beside it: ${re.error}`);
   const q = re.statement["predicate"] as Rec;
   if (JSON.stringify(st["subject"]) !== JSON.stringify(re.statement["subject"])) return T("its subject (commit, tree, diff) does not match the receipt");
-  for (const k of COMPARED) if (JSON.stringify(p[k] ?? null) !== JSON.stringify(q[k] ?? null)) return T(`its ${k} does not match the files beside it`);
-  const have = new Set(q["evidence"] as string[]), rows = Array.isArray(p["controls"]["rows"]) ? (p["controls"]["rows"] as unknown[]) : null;
-  if (!rows) return T("it carries no control rows list");
-  const fws = Array.isArray(p["controls"]["frameworks"]) ? (p["controls"]["frameworks"] as unknown[]) : [];
-  const mappedFw = new Set(fws.filter((f) => isRec(f) && f["status"] === MAPPED).map((f) => (f as Rec)["id"]));
-  for (const row of rows) if (!isRec(row) || !mappedFw.has(row["framework"])) return T(`control row ${isRec(row) ? String(row["id"]) : "?"} belongs to a framework that is not mapped (its source was not read); it contributes no row`);
-  for (const row of rows) if (!isRec(row) || !Array.isArray(row["evidence"]) || !(row["evidence"] as unknown[]).every((k) => typeof k === "string" && have.has(k))) return T(`control row ${isRec(row) ? String(row["id"]) : "?"} is claimed without its evidence`);
+  for (const k of REBUILT) if (JSON.stringify(p[k]) !== JSON.stringify(q[k])) return T(`its ${k} does not match what the files beside it show`);
+  const g = p["generator"];
+  if (!isRec(g) || Object.keys(g).sort().join(",") !== "name,version" || g["name"] !== "loki-mode" || (g["version"] !== null && idOf(g["version"]) === null)) return T("its generator is not { name: loki-mode, version }");
+  const pc = p["controls"] as Rec, qc = q["controls"] as Rec, fws = Array.isArray(pc["frameworks"]) ? (pc["frameworks"] as unknown[]) : [], rows = Array.isArray(pc["rows"]) ? (pc["rows"] as unknown[]) : [];
+  const theirs = isRec(pc["mapping"]) && isRec(pc["mapping"]["digest"]) ? pc["mapping"]["digest"]["sha256"] : undefined, ours = ((qc["mapping"] as Rec)["digest"] as Rec)["sha256"];
+  if (theirs !== ours) return { verdict: "UNCHECKED", reasons: [`attestation: the evidence checks passed (receipt, event log${isRec(pb) ? ", AI-BOM" : ""}), but its control mapping (sha256 ${String(theirs)}) is unknown to this verifier (this Loki's is sha256 ${String(ours)}), so its control rows were not checked`] };
+  for (const k of [...new Set([...Object.keys(pc), ...Object.keys(qc)])]) if (JSON.stringify(pc[k]) !== JSON.stringify(qc[k])) return T(`its controls.${k} does not match this verifier's control mapping`);
   const nd = (q["policyDecisions"] as unknown[]).length, na = (q["approvals"] as unknown[]).length;
   return { verdict: "VERIFIED", reasons: [], summary: `attestation: VERIFIED (kid ${sc.kid}); receipt, event log (${n} lines, bound by ${boundBy})${isRec(pb) ? ", AI-BOM" : ""} digests match; ${nd} policy decision(s) and ${na} approval(s) in the signed log; ${rows.length} control row(s)${notRead(fws)}` };
 }
