@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { actorStore, type Actor } from "./actor.ts";
-import { apiTokens, localRepos, runs, sourceOrgs } from "../db/schema.ts";
+import { apiTokens, localRepos, runs, scopedRuns, sourceOrgs } from "../db/schema.ts";
 import { orgRepos, resolveToken, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
@@ -195,8 +195,15 @@ export function runInOrg(db: Db, source: string, run: string, orgId: string): bo
 export type IngestRefusal = { status: 403 | 409; code: "org_mismatch" | "source_claimed"; error: string };
 /** The organisation that claimed a source (its first ingest was made with a scoped token), or null. */
 export const sourceClaim = (db: Db, source: string): string | null => db.select({ o: sourceOrgs.orgId }).from(sourceOrgs).where(eq(sourceOrgs.sourceId, source)).get()?.o ?? null;
-/** Records that a scoped token's organisation owns a source (first accepted scoped ingest). Never replaces another claim. */
-export const claimSource = (db: Db, source: string, orgId: string): void => { db.insert(sourceOrgs).values({ sourceId: source, orgId, claimedAt: new Date().toISOString() }).onConflictDoNothing().run(); };
+/** Records that a scoped token's organisation owns a source and shipped this run (every accepted scoped batch, inside the ingest transaction).
+ *  Never replaces another claim. */
+export const claimSource = (db: Db, source: string, run: string, orgId: string): void => {
+  const at = new Date().toISOString();
+  db.insert(sourceOrgs).values({ sourceId: source, orgId, claimedAt: at }).onConflictDoNothing().run();
+  db.insert(scopedRuns).values({ sourceId: source, runId: run, orgId, firstAt: at }).onConflictDoNothing().run();
+};
+/** True when a scoped token shipped this run. */
+export const scopedShipped = (db: Db, source: string, run: string): boolean => !!db.select({ r: scopedRuns.runId }).from(scopedRuns).where(and(eq(scopedRuns.sourceId, source), eq(scopedRuns.runId, run))).get();
 /** Why a request may not ingest this body, or null. The run must belong to the token's organisation: by its stored origin_repo, else by the
  *  origin_repo of the run.started or run.resumed events in the batch (every one of them). The source id is chosen by the client, and some routes
  *  map it to a checkout on this machine, so a scoped token may not ship into a source that is a repository discovered on this machine or that
@@ -204,7 +211,7 @@ export const claimSource = (db: Db, source: string, orgId: string): void => { db
  *  organisation, or a source that already holds runs no token of this organisation shipped, is refused. The owner (tenancy on) may not ship into
  *  a claimed source: refused 409 source_claimed, never landing on a row another organisation owns; `loki control tenancy source release`
  *  drops a wrong claim. Tenancy off (actor null): always null. */
-export function ingestRefusal(db: Db, actor: Actor | null, body: unknown): IngestRefusal | null {
+export function ingestRefusal(db: Db, actor: Actor | null, body: unknown, opts: { refreshLocal?: () => void } = {}): IngestRefusal | null {
   if (!actor) return null;
   const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
   const source = b?.source ?? b?.source_id, run = b?.run_id;
@@ -215,7 +222,10 @@ export function ingestRefusal(db: Db, actor: Actor | null, body: unknown): Inges
   if (claim && claim !== actor.orgId) return no("this source belongs to another organisation");
   if (!claim && db.select({ r: runs.runId }).from(runs).where(eq(runs.sourceId, source)).limit(1).get()) return no("this source already holds runs this organisation did not ship");
   const repos = orgRepos(db, actor.orgId);
-  if (db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, source)).get()) return no("this source is a repository on the Control Plane's machine; only the owner token ships its runs");
+  const isLocal = () => !!db.select({ s: localRepos.sourceId }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
+  // a checkout first used after the server started is not in local_repos yet: refresh discovery before a scoped token may take a new source
+  if (!claim && !isLocal()) { try { opts.refreshLocal?.(); } catch { /* discovery is best effort; the checks below still run */ } }
+  if (isLocal()) return no("this source is a repository on the Control Plane's machine; only the owner token ships its runs");
   if (db.select({ repo: runs.originRepo }).from(runs).where(eq(runs.sourceId, source)).all().some((r) => !(r.repo && repos.includes(r.repo.toLowerCase())))) return no("this source holds runs of another organisation");
   const row = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   if (row && !(row.repo && repos.includes(row.repo.toLowerCase()))) return no("this run does not belong to the token's organisation");

@@ -256,3 +256,11 @@ export const sourceOrgs = sqliteTable("source_orgs", {
   orgId: text("org_id").notNull().references(() => orgs.id),
   claimedAt: text("claimed_at").notNull(),
 });
+
+// Runs a scoped token shipped (first accepted batch). A scoped answer is refused for any of them, whatever the source's claim says later.
+export const scopedRuns = sqliteTable("scoped_runs", {
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  orgId: text("org_id").notNull(),
+  firstAt: text("first_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.sourceId, t.runId] })]);

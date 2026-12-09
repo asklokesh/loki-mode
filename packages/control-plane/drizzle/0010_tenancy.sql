@@ -48,6 +48,14 @@ CREATE TABLE `projects` (
 	FOREIGN KEY (`org_id`) REFERENCES `orgs`(`id`) ON UPDATE no action ON DELETE no action
 );
 --> statement-breakpoint
+CREATE TABLE `scoped_runs` (
+	`source_id` text NOT NULL,
+	`run_id` text NOT NULL,
+	`org_id` text NOT NULL,
+	`first_at` text NOT NULL,
+	PRIMARY KEY(`source_id`, `run_id`)
+);
+--> statement-breakpoint
 CREATE TABLE `source_orgs` (
 	`source_id` text PRIMARY KEY NOT NULL,
 	`org_id` text NOT NULL,

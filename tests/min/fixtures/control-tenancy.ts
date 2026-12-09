@@ -217,6 +217,32 @@ await leg("threat (S1): a source is claimed by the first organisation that ships
   eq(ten.runTenancyCommand(t.db, ["source", "release", "srcSQ"], io), 0, "release");
   eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcSQ", run_id: "rsq9", events: done("rsq9", "acme/api") } })).status, 400, "after release the owner's ship reaches ingest (400 here only because the checkout is under the temp dir)");
 });
+await leg("threat (review 2, item 1): a 409 batch still claims its source and is audited; a run a scoped token shipped never takes a scoped answer; a checkout used after start is local", async () => {
+  const blocked = (run: string, repo: string) => [started(run, repo), ev(run, 1, "stage.completed", { task: "t" }), { ...ev(run, 2, "stage.completed", { exit: "spec_conflict", spec_conflict_reason: "x." }), stage: "implement" }, ev(run, 3, "run.completed", { verdict: "SPEC_CONFLICT" })];
+  // (a) two different events with one seq: 409, yet events were stored
+  const dup = [...blocked("rdup", "acme/api"), ev("rdup", 3, "run.completed", { verdict: "VERIFIED" })];
+  const r = await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcDUP", run_id: "rdup", events: dup } });
+  eq([r.status, (r.json.accepted as number) > 0], [409, true], `a conflicting batch: ${r.text.slice(0, 120)}`);
+  eq(t.db.$client.query("select org_id from source_orgs where source_id = 'srcDUP'").get(), { org_id: "acme" }, "the source is claimed anyway");
+  ok(t.db.$client.query("select 1 from actions where kind = 'ingest' and target = 'srcDUP/rdup' and result = 'new run'").get(), "and audited");
+  const own = await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcDUP", run_id: "rdup", events: [ev("rdup", 9, "stage.started", {})] } });
+  ok(own.status !== 200, `the owner cannot append to the planted run: ${own.status}`);
+  // (b) a scoped-shipped run in a source that is local and (in a store from before claims) unclaimed: still no scoped answer
+  t.db.$client.query("delete from source_orgs where source_id = 'srcDUP'").run();
+  mkdirSync(join(T, "dup-checkout"), { recursive: true });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcDUP", realpath: join(T, "dup-checkout"), name: "dup", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const ans = await call(t, "POST", "/v1/runs/srcDUP/rdup/answer", { tok: tk.alice.token, body: { answer: "attacker text" } });
+  eq([ans.status, ans.json.code], [403, "source_not_local"], "a run a scoped token shipped never takes a scoped answer");
+  // (c) a checkout first used after the server started is a local repository too
+  const late = join(T, `late-checkout-${n}`);
+  const u = createApp({ dbPath: join(T, "late.db"), repoDir: late, answerDir: join(T, "late-ans"), loopbackOnly: true, token: OWNER, tenancy: true });
+  const k = tenants(u.db);
+  mkdirSync(late, { recursive: true });
+  const { sourceId } = await import(join(CP, "shipper/ship.ts"));
+  const sq = await call(u, "POST", "/v1/ingest", { tok: k.svc.token, body: { source: sourceId(late), run_id: "rl1", events: [started("rl1", "acme/api")] } });
+  eq([sq.status, sq.json.code], [403, "org_mismatch"], "the checkout discovered at ingest is refused as local");
+  u.close();
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");

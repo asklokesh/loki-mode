@@ -7,7 +7,7 @@ import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, claimSource, currentActor, hostGuard, ingestRefusal, sourceClaim, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
+import { actorLabel, claimSource, currentActor, hostGuard, ingestRefusal, scopedShipped, sourceClaim, isLoopbackHost, peerIsLoopback, tenancyGuard, tokenGuard } from "./auth.ts";
 import { orgRepos } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
@@ -66,12 +66,14 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // tenancy: a scoped token ingests only its organisation's runs, and its refusals and new runs are audited (all null or skipped when off)
     const actor = currentActor(), scoped = !!actor && actor.kind !== "owner", b = body as { source?: unknown; source_id?: unknown; run_id?: unknown } | null;
     const target = `${String(b?.source ?? b?.source_id ?? "")}/${String(b?.run_id ?? "")}`.slice(0, 300);
-    const refused = ingestRefusal(db, actor, body);
+    const refused = ingestRefusal(db, actor, body, { refreshLocal: () => syncLocalRepos(db, repoDir) });
     if (refused) { audit(db, { kind: "ingest", target, result: "refused", detail: refused.error }); return c.json({ error: refused.error, code: refused.code }, refused.status); }
-    const isNew = scoped && typeof b?.run_id === "string" && !sqlite.query("select 1 from runs where source_id = ? and run_id = ?").get(String(b?.source ?? b?.source_id ?? ""), b.run_id);
-    const r = ingest(db, body);
-    if (scoped && r.status === 200 && r.body.accepted > 0) claimSource(db, String(b?.source ?? b?.source_id), (actor as { orgId: string }).orgId); // S1: the source is this organisation's from now on
-    if (isNew && r.status === 200 && r.body.accepted > 0) audit(db, { kind: "ingest", target, result: "new run", detail: `${r.body.accepted} event(s)` });
+    // review 2 item 1: the claim, the shipped-run record and the audit row are written inside the ingest transaction whenever an event was
+    // stored, whatever the status (a 409 batch can store events), so no response code skips them
+    const r = ingest(db, body, scoped ? { onAccepted: (tx, source, run, accepted, isNew) => {
+      claimSource(tx, source, run, (actor as { orgId: string }).orgId);
+      if (isNew) audit(tx, { kind: "ingest", target, result: "new run", detail: `${accepted} event(s)` });
+    } } : {});
     return c.json(r.body, r.status);
   });
 
@@ -102,7 +104,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // is a repository discovered here and claimed by no organisation (a source a token chose or claimed is never read as anyone's answer); the
     // reply carries no server path for it.
     const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
-    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source) || sourceClaim(db, source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
+    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source) || sourceClaim(db, source) || scopedShipped(db, source, run))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
