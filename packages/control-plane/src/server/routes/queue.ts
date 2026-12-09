@@ -8,7 +8,7 @@
 // through one server process per file on a local disk: SQLite locking over a network volume is not relied on (the v1 bound, plan decision 3).
 // A lease is fenced by a token the server mints and returns once: heartbeat, complete and fail need it and state 'leased', so a worker whose
 // lease expired and was taken by another gets 409 and can change nothing.
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
@@ -54,6 +54,8 @@ export const itemOut = (r: Row) => ({
 export type QueueItemOut = ReturnType<typeof itemOut>;
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+/** review N2: two hex digests compared in constant time. */
+const sameHash = (a: string, b: string): boolean => { const x = Buffer.from(a, "hex"), y = Buffer.from(b, "hex"); return x.length === y.length && x.length > 0 && timingSafeEqual(x, y); };
 const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const KEY_RE = /^[A-Za-z0-9._:#/@+=-]{1,200}$/;
@@ -131,6 +133,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
+    // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items and the queue's
+    // own actions rows older than LOKI_QUEUE_RETENTION_DAYS, 100 of each per enqueue (indexed on state and finished_at, and on ts).
+    const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
+    sqlite.query(`delete from queue_items where id in (select id from queue_items where state in ${TERMINAL} and finished_at < ? limit 100)`).run(cutoff);
+    sqlite.query("delete from actions where id in (select id from actions where ts < ? and kind like 'queue.%' limit 100)").run(cutoff);
     // review M3: the dedupe key is the caller's idempotency key for one item. It is remembered for finished items too, for as long as the row is
     // kept (LOKI_QUEUE_RETENTION_DAYS), so a replayed enqueue of an item that already ran answers with that item and creates nothing.
     if (key) {
@@ -149,8 +156,6 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     }
     const open = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN}`).get() as { n: number }).n;
     if (open >= lim.maxOpen) { out = { status: 429, body: { error: `the queue holds ${open} open items (limit ${lim.maxOpen}); retry later`, code: "queue_full" } }; return; }
-    const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
-    sqlite.query(`delete from queue_items where id in (select id from queue_items where state in ${TERMINAL} and finished_at < ? limit 100)`).run(cutoff);
     const id = `q-${randomUUID()}`;
     const changeId = changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
     sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at)
@@ -217,7 +222,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
 const held = (sqlite: Database, id: string, token: unknown): Row | QueueResult => {
   const r = sqlite.query("select * from queue_items where id = ?").get(id) as Row | null;
   if (!r) return { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
-  if (typeof token !== "string" || r.state !== "leased" || !r.lease_token_sha256 || sha(token) !== r.lease_token_sha256)
+  if (typeof token !== "string" || r.state !== "leased" || !r.lease_token_sha256 || !sameHash(sha(token), r.lease_token_sha256))
     return { status: 409, body: { error: `this lease is no longer held (item is ${r.state})`, code: "lease_lost", state: r.state } };
   return r;
 };
