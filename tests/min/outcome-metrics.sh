@@ -590,4 +590,17 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "improve causes driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# A1 CHANGE GRAPH: the driver (tests/min/fixtures/change-graph.ts) holds C1 to C10 on its own file stores, apart from the outcome fixtures above:
+# change_id and change event validation (C1), the change_id a run records (C2), the emitter that never throws (C3), a store written at 11.208.0
+# migrating with every run a Change of its own (C4), the 11.208.0 migrator opening the 0009 store and its rows folded in on the next start (C5),
+# one issue's runs as one Change with cost null when one run is unpriced (C6), which change events count (C7), a change stream with no runs row
+# (C8), GET /v1/changes filters, order, paging and 404 (C9), and prune, run removal and reconcile re-folding Changes (C10). Planted defects are
+# listed in the header of this file.
+mkdir -p "$T/change-graph"
+res="$(bun "$ROOT/tests/min/fixtures/change-graph.ts" "$T/change-graph" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "change graph ${l#PASS }" ;; FAIL\ *) bad "change graph ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "change graph driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 finish

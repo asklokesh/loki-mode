@@ -93,8 +93,58 @@ export const EVENT_TYPES = [
   "session.group_reaped",
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
   "proof.rerun", "proof.base", "proof.relevance", "acceptance.round", "review.early", "repo.card", "knowledge.pack", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "already.attested", "cancel_requested", "cancel_effective", "loop.repeat", "deps.install", "scaffold.applied", "watchdog.silent", "sysedit.kept", "sysedit.undone", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
+  "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/* CHANGE GRAPH (A1): the four event types that record what is not a run. This block is the one definition of their data; every emitter builds
+ * exactly these shapes and appends through events.ts recordChangeEvent, which never throws (a bad shape is reported on stderr and dropped).
+ * Rules every emitter follows:
+ *  - The Change of an event is data.change_id when present, else the change_id of the run whose log holds it (run.started data.change_id, else
+ *    the run id). A change id matches CHANGE_ID_RE: 1 to 128 of A-Z a-z 0-9 . _ : - (it is a URL path segment).
+ *  - Only the supervisor writes these types into a run's log (they are supervisor-only: a worker's copy is dropped).
+ *  - Never append to a run's log after its log.sealed: `loki verify` then reads the log as TAMPERED. A fact that comes after the run (a deploy,
+ *    a later approval) goes in a change stream: an events.jsonl whose run id starts with CHANGE_STREAM_PREFIX, that holds no run.started, and
+ *    whose every event of these types carries data.change_id (required there). The Control Plane makes no runs row for a change stream.
+ *  - Never put a `verdict` key in these events: after a seal, a verdict-bearing line marks the run as tampered.
+ *  - Validation checks only that the required keys are non-empty strings; extra keys are kept and other lanes may add them. Values named
+ *    "e.g." below are the ones the Control Plane reads; others are stored and shown as given. */
+export const CHANGE_STREAM_PREFIX = "change-";
+export const CHANGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export interface ChangeEventData { change_id?: string }
+/** policy.decided: one decision of the policy engine (A2), recorded with what it was asked. */
+export interface PolicyDecidedData extends ChangeEventData {
+  action: string; // required, e.g. "pr", "deploy", "merge", "run", "spend", "incident"
+  decision: string; // required, e.g. "allow", "deny", "require_approval"
+  reason?: string | null; policy_revision?: string | null; // policy_revision: sha256 of the policy file(s) that decided, as run.started records it
+  scope?: Record<string, string>; inputs?: Record<string, unknown>; // scope: org, team, repo, risk tier; inputs: what the engine was asked
+}
+/** approval.recorded: a person's (or an authorised system's) answer to a require_approval decision. */
+export interface ApprovalRecordedData extends ChangeEventData {
+  action: string; // required: the action approved, as in policy.decided
+  decision: string; // required, e.g. "approved", "rejected"
+  approver: string; // required: who answered (a login, an email, a token subject)
+  reason?: string | null; via?: string | null; // via: where the answer came from, e.g. "cli", "github", "servicenow"
+}
+/** deploy.recorded: one step of a deploy of the change (C2: `loki deploy --execute` and the pipeline watch). */
+export interface DeployRecordedData extends ChangeEventData {
+  environment: string; // required, e.g. "staging", "production"
+  status: string; // required, e.g. "started", "succeeded", "failed", "rolled_back"
+  commit?: string | null; url?: string | null; health?: string | null;
+  record_sha256?: string | null; // sha256 of the signed loki.deploy/1 record in .loki/deploys, when one was written
+}
+/** change.linked: an outside reference that belongs to the change (the ticket, the pull request, a pipeline run). */
+export interface ChangeLinkedData extends ChangeEventData {
+  rel: string; // required, e.g. "request" (the ticket the change answers), "pr", "pipeline", "ticket"
+  ref: string; // required: the reference as the outside system names it ("owner/repo#12", "CHG0030001", a URL)
+  url?: string | null;
+}
+export interface ChangeEventDataOf { "policy.decided": PolicyDecidedData; "approval.recorded": ApprovalRecordedData; "deploy.recorded": DeployRecordedData; "change.linked": ChangeLinkedData }
+export type ChangeEventType = keyof ChangeEventDataOf;
+/** The required string keys of each change event type (events.ts validateEnvelope checks them). */
+export const CHANGE_EVENT_REQUIRED: { readonly [K in ChangeEventType]: readonly string[] } = {
+  "policy.decided": ["action", "decision"], "approval.recorded": ["action", "decision", "approver"], "deploy.recorded": ["environment", "status"], "change.linked": ["rel", "ref"],
+};
 /** One line of events.jsonl. All keys required; stage is null for run-level events; readers tolerate unknown `type` values. */
 export interface EventEnvelope<D extends Record<string, unknown> = Record<string, unknown>> {
   v: 1; seq: number; ts: string; run: string;

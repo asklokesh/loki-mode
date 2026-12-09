@@ -1,0 +1,242 @@
+// Driver for the A1 Change graph checks (C1 to C10), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// New file: no driver owns the Change graph (the change_id on run.started, the change event shapes, migration 0009, the changes projection and
+// GET /v1/changes). No model, no network, no server socket: every store is a file under the temp dir given, served by createApp in this process.
+// Usage: bun change-graph.ts <temp dir> <signing key pem>
+import { Database } from "bun:sqlite";
+import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const ROOT = resolve(import.meta.dir, "../../..");
+const [TMP, KEYFILE] = process.argv.slice(2) as [string, string];
+const ev = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
+const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+const { pruneRuns } = await import(join(ROOT, "packages/control-plane/src/db/prune.ts"));
+const { reconcileDeadRuns } = await import(join(ROOT, "packages/control-plane/src/server/reconcile.ts"));
+const { pubkeysFromEnv } = await import(join(ROOT, "packages/control-plane/src/server/integrity.ts"));
+const { localRepos } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+const { drizzle } = await import("drizzle-orm/bun-sqlite");
+const { migrate } = await import("drizzle-orm/bun-sqlite/migrator");
+
+const out: string[] = [];
+const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+const env0 = (o: Record<string, string> = {}): NodeJS.ProcessEnv => ({ ...o });
+const quiet = <T>(f: () => T): T => { const w = process.stderr.write; process.stderr.write = (() => true) as typeof w; try { return f(); } finally { process.stderr.write = w; } };
+
+// ---- an engine-shaped event log: envelopes in the engine's key order, ended by receipt.sealed, run.completed and a signed log.sealed
+const KEY = createPrivateKey(readFileSync(KEYFILE));
+const KID = createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${createPublicKey(KEY).export({ format: "jwk" }).x}"}`).digest("base64url"); // the kid the engine records (as outcome-metrics gen.ts)
+type E = { v: 1; seq: number; ts: string; run: string; type: string; stage: string | null; data: Record<string, unknown> };
+class Run {
+  evs: E[] = [];
+  constructor(readonly id: string, readonly day: number) {}
+  add(type: string, data: Record<string, unknown> = {}, stage: string | null = null): this {
+    const n = this.evs.length;
+    this.evs.push({ v: 1, seq: n, ts: `2026-11-${String(this.day).padStart(2, "0")}T10:00:${String(n).padStart(2, "0")}.000Z`, run: this.id, type, stage, data });
+    return this;
+  }
+  started(d: Record<string, unknown>): this { return this.add("run.started", { task_source: "text", provider: "claude", model: "sonnet", ...d }); }
+  cost(usd: number | null): this { this.add("session.started", { session_id: `${this.id}-s0`, provider: "claude", model: "sonnet", pgid: null }, "implement"); return this.add("cost", { session_id: `${this.id}-s0`, model: "sonnet", ...(usd === null ? {} : { usd }), input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 }, "implement"); }
+  seal(verdict: string, prUrl: string | null = null): this {
+    this.add("receipt.sealed", { verdict, signed: true, kid: KID, receipt_sha256: createHash("sha256").update(this.id).digest("hex"), path: `.loki/runs/${this.id}/receipt.json` }, "seal");
+    if (prUrl) this.add("pr.opened", { url: prUrl, draft: false });
+    this.add("run.completed", { verdict, not_proven: [], wall_s: 30, ...(prUrl ? { pr_url: prUrl } : {}) });
+    const sha = createHash("sha256").update(this.evs.map((e) => JSON.stringify(e)).join("\n") + "\n").digest("hex");
+    return this.add("log.sealed", { tampered: false, kid: KID, events_sha256: sha, sig: sign(null, Buffer.from(`${sha}:false`), KEY).toString("base64url") });
+  }
+}
+const ingest = async (app: { request: (p: string, i?: RequestInit) => Promise<Response> }, run: string, evs: E[], source = "cg-src") =>
+  app.request("/v1/ingest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source, run_id: run, events: evs }) });
+const getJ = async (app: { request: (p: string) => Promise<Response> }, p: string) => { const r = await app.request(p); return { status: r.status, body: await r.json() as Record<string, any> }; };
+const rid = (n: number) => `e10-20261120T1000${String(n).padStart(2, "0")}Z-cg${String(n).padStart(2, "0")}`;
+
+// C1 envelope: change_id and the four change event shapes; extra keys are kept; unknown types stay accepted.
+await leg("C1 validateEnvelope checks change_id and the required keys of the four change event types, and nothing more", () => {
+  const env = (type: string, data: Record<string, unknown>, run = "e10-x") => ev.validateEnvelope({ v: 1, seq: 0, ts: "2026-11-20T10:00:00.000Z", run, type, stage: null, data });
+  eq(env("run.started", { change_id: "chg-0123abcd" }), null, "valid change_id");
+  ok(env("run.started", { change_id: "has space" }), "a change_id with a space is refused");
+  ok(env("run.started", { change_id: "a/b" }), "a change_id with a slash is refused (it is a URL path segment)");
+  ok(env("run.started", { change_id: "x".repeat(129) }), "a 129-character change_id is refused");
+  eq(env("policy.decided", { action: "pr", decision: "allow", future_key: { any: 1 } }), null, "policy.decided with an extra key");
+  ok(env("policy.decided", { action: "pr" }), "policy.decided without decision is refused");
+  ok(env("approval.recorded", { action: "merge", decision: "approved" }), "approval.recorded without approver is refused");
+  ok(env("deploy.recorded", { environment: "prod", status: "" }), "deploy.recorded with an empty status is refused");
+  ok(env("change.linked", { rel: "pr", ref: "x", verdict: "VERIFIED" }), "a change event carrying a verdict key is refused");
+  eq(env("deploy.recorded", { environment: "prod", status: "brand_new_status" }), null, "a status value no reader knows is accepted (no enum)");
+  ok(env("deploy.recorded", { environment: "prod", status: "succeeded" }, "change-s1"), "a change stream event without change_id is refused");
+  eq(env("deploy.recorded", { environment: "prod", status: "succeeded", change_id: "CHG0030001" }, "change-s1"), null, "a change stream event with change_id");
+  eq(env("some.future.type", { anything: true }), null, "an unknown type is still accepted");
+});
+
+// C2 the change_id a run records: LOKI_CHANGE_ID, else the canonical issue, else the run id.
+await leg("C2 changeIdFor: a valid LOKI_CHANGE_ID wins, an invalid one is ignored, one issue named five ways is one id, a text task is its run id", () => {
+  eq(ev.changeIdFor({ env: env0({ LOKI_CHANGE_ID: "CHG0030001" }), issueRef: "acme/api#12", runId: "r1" }), "CHG0030001", "env wins");
+  eq(quiet(() => ev.changeIdFor({ env: env0({ LOKI_CHANGE_ID: "bad id!" }), issueRef: null, runId: "r1" })), "r1", "an invalid env value falls back");
+  const ways = ["acme/api#12", "Acme/API#12", "https://github.com/acme/api/issues/12", "https://github.com/Acme/Api/issues/12/", "#12"];
+  const ids = ways.map((w) => ev.changeIdFor({ env: env0(), issueRef: w, originRepo: "acme/api", runId: "rX" }));
+  eq(new Set(ids).size, 1, `one id for ${ways.join(", ")}`);
+  ok(/^chg-[0-9a-f]{20}$/.test(ids[0]!), `the derived id has the chg- form: ${ids[0]}`);
+  ok(ev.changeIdFor({ env: env0(), issueRef: "acme/api#13", runId: "rX" }) !== ids[0], "another issue gives another id");
+  eq(ev.changeIdFor({ env: env0(), issueRef: "jira:proj-7", runId: "a" }), ev.changeIdFor({ env: env0(), issueRef: "https://acme.atlassian.net/browse/PROJ-7", runId: "b" }), "jira key and browse URL");
+  eq(ev.changeIdFor({ env: env0(), issueRef: null, runId: "e10-run-1" }), "e10-run-1", "text task");
+  ok(ev.validateEnvelope({ v: 1, seq: 0, ts: "2026-11-20T10:00:00.000Z", run: "r", type: "run.started", stage: null, data: { change_id: ids[0] } }) === null, "a derived id passes validateEnvelope");
+});
+
+// C3 the emitter never throws: a bad shape or a failing log records nothing and returns false.
+await leg("C3 recordChangeEvent never throws: a bad shape is not appended, a throwing log returns false, a good event is appended once", () => {
+  const got: unknown[] = [];
+  const log = { append: (t: string, _s: unknown, d: unknown) => { got.push([t, d]); } };
+  eq(quiet(() => ev.recordChangeEvent(log, "policy.decided", { action: "pr" } as never)), false, "missing decision");
+  eq(quiet(() => ev.recordChangeEvent(log, "change.linked", { rel: "pr", ref: "x", change_id: "no spaces allowed" })), false, "bad change_id");
+  eq(got.length, 0, "nothing appended for a bad shape");
+  eq(quiet(() => ev.recordChangeEvent({ append: () => { throw new Error("disk full"); } }, "deploy.recorded", { environment: "prod", status: "started" })), false, "a log that throws");
+  eq(ev.recordChangeEvent(log, "approval.recorded", { action: "merge", decision: "approved", approver: "octocat" }), true, "good event");
+  eq(got, [["approval.recorded", { action: "merge", decision: "approved", approver: "octocat" }]], "appended as given");
+});
+
+// A store at 11.208.0's schema: migrations 0000 to 0008 only (a copy of drizzle/ without 0009).
+const OLD_MIG = join(TMP, "drizzle-0008");
+rmSync(OLD_MIG, { recursive: true, force: true });
+cpSync(join(ROOT, "packages/control-plane/drizzle"), OLD_MIG, { recursive: true });
+rmSync(join(OLD_MIG, "0009_change_graph.sql"), { force: true });
+rmSync(join(OLD_MIG, "meta/0009_snapshot.json"), { force: true });
+const journal = JSON.parse(readFileSync(join(OLD_MIG, "meta/_journal.json"), "utf8"));
+journal.entries = journal.entries.filter((e: { tag: string }) => !e.tag.startsWith("0009"));
+writeFileSync(join(OLD_MIG, "meta/_journal.json"), JSON.stringify(journal));
+const oldMigrate = (path: string) => { const s = new Database(path, { create: true }); migrate(drizzle(s), { migrationsFolder: OLD_MIG }); return s; };
+const insertOld = (s: Database, row: Record<string, unknown>) => {
+  const cols = (s.query("pragma table_info(runs)").all() as { name: string; notnull: number }[]);
+  const base: Record<string, unknown> = { partial_usd: 0, measured_sessions: 0, total_sessions: 0, input_tokens: 0, output_tokens: 0, last_seq: 0, tampered: 0, conflict: 0, cache_read_tokens: 0, cache_creation_tokens: 0, fix_rounds: 0, escalations: 0 };
+  const full = { ...base, ...row }, names = cols.map((c) => c.name).filter((n) => n in full);
+  s.query(`insert into runs (${names.join(", ")}) values (${names.map(() => "?").join(", ")})`).run(...names.map((n) => full[n] as never));
+};
+const cwd = join(TMP, "cwd"); mkdirSync(cwd, { recursive: true }); process.chdir(cwd); // createApp discovers local repos from the cwd: an empty folder
+
+// C4 upgrade: a store 11.208.0 wrote opens, migrates, and every existing run is a Change of its own (the list is never empty after upgrade).
+const UP = join(TMP, "upgrade.db");
+await leg("C4 a store written at 11.208.0 migrates to 0009 and lists each existing run as a Change of its own, events kept or gone", async () => {
+  const s = oldMigrate(UP);
+  ok(!(s.query("pragma table_info(runs)").all() as { name: string }[]).some((c) => c.name === "change_id"), "the 0008 store has no change_id column");
+  const fp = pubkeysFromEnv().fingerprint ?? "";
+  // attested set and the current key fingerprint: recomputeLegacy skips these rows, so only the change sync can fill them
+  const at = (n: number) => `2026-11-0${n}T10:00:00.000Z`;
+  insertOld(s, { source_id: "old-src", run_id: "e10-old-1", origin_repo: "acme/api", issue_ref: "acme/api#1", started_at: at(1), ended_at: at(1), verdict: "VERIFIED", cost_usd: 0.5, partial_usd: 0.5, last_event_at: at(1), attested: 1, sig_checked: 1, integrity_key_fp: fp, integrity_reasons: "[]" });
+  insertOld(s, { source_id: "old-src", run_id: "e10-old-2", origin_repo: "acme/api", issue_ref: "acme/api#1", started_at: at(2), ended_at: at(2), verdict: "FAILED", cost_usd: null, last_event_at: at(2), attested: 1, sig_checked: 1, integrity_key_fp: fp, integrity_reasons: "[]" });
+  const r3 = new Run("e10-old-3", 3).started({ origin_repo: "acme/web" }).cost(0.2).seal("VERIFIED");
+  for (const e of r3.evs) s.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("old-src", e.run, e.seq, e.ts, e.type, e.stage, JSON.stringify(e.data), createHash("sha256").update(JSON.stringify(e)).digest("hex"), e.ts);
+  insertOld(s, { source_id: "old-src", run_id: "e10-old-3", origin_repo: "acme/web", started_at: r3.evs[0]!.ts, ended_at: r3.evs.at(-1)!.ts, verdict: "VERIFIED", cost_usd: 0.2, partial_usd: 0.2, last_event_at: r3.evs.at(-1)!.ts, attested: 1, sig_checked: 1, integrity_key_fp: fp, integrity_reasons: "[]" });
+  s.close();
+  const cp = createApp({ dbPath: UP });
+  try {
+    const l = await getJ(cp.app, "/v1/changes?limit=200");
+    eq(l.status, 200, "GET /v1/changes status");
+    eq(l.body.total, 3, "one Change per existing run");
+    eq(l.body.changes.map((c: { change_id: string }) => c.change_id).sort(), ["e10-old-1", "e10-old-2", "e10-old-3"], "change ids are the run ids");
+    const c1 = l.body.changes.find((c: { change_id: string }) => c.change_id === "e10-old-1");
+    eq([c1.run_count, c1.verdict, c1.cost_usd, c1.request_ref, c1.status], [1, "VERIFIED", 0.5, "acme/api#1", "completed"], "a row without events still folds from its runs row");
+    const runsNow = (await getJ(cp.app, "/v1/runs?limit=200")).body.runs as { run_id: string; change_id: string }[];
+    eq(runsNow.map((r) => [r.run_id, r.change_id]).sort(), [["e10-old-1", "e10-old-1"], ["e10-old-2", "e10-old-2"], ["e10-old-3", "e10-old-3"]], "runs carry their change_id");
+  } finally { cp.close(); }
+});
+
+// C5 the other direction: 11.208.0's migrator opens the migrated file, applies nothing, and inserts with its own column set; this version then picks the row up.
+await leg("C5 an older Loki opens the 0009 store (applies nothing, writes runs with its own columns), and the next start of this version folds that run in", async () => {
+  const before = (() => { const s = new Database(UP); const n = (s.query("select count(*) n from __drizzle_migrations").get() as { n: number }).n; s.close(); return n; })();
+  const s = oldMigrate(UP);
+  eq((s.query("select count(*) n from __drizzle_migrations").get() as { n: number }).n, before, "the 0008 migrator applies nothing");
+  insertOld(s, { source_id: "old-src", run_id: "e10-old-4", origin_repo: "acme/api", started_at: "2026-11-04T10:00:00.000Z", ended_at: "2026-11-04T10:00:09.000Z", verdict: "PARTIAL", last_event_at: "2026-11-04T10:00:09.000Z", attested: 1, sig_checked: 1, integrity_key_fp: pubkeysFromEnv().fingerprint ?? "", integrity_reasons: "[]" });
+  eq((s.query("select change_id c from runs where run_id = 'e10-old-4'").get() as { c: string | null }).c, null, "an older Loki leaves change_id empty");
+  s.close();
+  const cp = createApp({ dbPath: UP });
+  try {
+    const d = await getJ(cp.app, "/v1/changes/e10-old-4");
+    eq([d.status, d.body.change_id, d.body.verdict, d.body.runs?.length], [200, "e10-old-4", "PARTIAL", 1], "the run an older Loki wrote is a Change after the next start");
+    eq((await getJ(cp.app, "/v1/changes")).body.total, 4, "four Changes");
+  } finally { cp.close(); }
+});
+
+// C6 to C10 on one fresh store fed through POST /v1/ingest.
+const DB = join(TMP, "graph.db");
+const cp = createApp({ dbPath: DB });
+const ISSUE = ev.changeIdFor({ env: env0(), issueRef: "https://github.com/acme/api/issues/42", originRepo: "acme/api", runId: "unused" });
+const a1 = new Run(rid(1), 11).started({ task_source: "issue", issue_ref: "acme/api#42", origin_repo: "acme/api", change_id: ISSUE }).cost(0.3)
+  .add("policy.decided", { action: "pr", decision: "require_approval", policy_revision: "ab".repeat(32) }).seal("PARTIAL", "https://github.com/acme/api/pull/7");
+const a2 = new Run(rid(2), 12).started({ task_source: "issue", issue_ref: "https://github.com/acme/api/issues/42", origin_repo: "acme/api", change_id: ISSUE }).cost(0.2)
+  .add("policy.decided", { action: "pr", decision: "allow" }).seal("VERIFIED", "https://github.com/acme/api/pull/8")
+  .add("approval.recorded", { action: "merge", decision: "approved", approver: "late-writer" }); // after the end seal: listed, never counted
+const a3 = new Run(rid(3), 13).started({ task_source: "issue", issue_ref: "acme/api#42", origin_repo: "acme/api", change_id: ISSUE }).cost(null).seal("VERIFIED");
+const t1 = new Run(rid(4), 14).started({ origin_repo: "acme/web", change_id: rid(4) }).cost(0.1).add("change.linked", { rel: "request", ref: "CHG0030001" }).seal("VERIFIED");
+const tz = new Run(rid(5), 15).started({ origin_repo: "acme/web", change_id: "camp-1" }).cost(0.1).add("policy.decided", { action: "pr", decision: "allow" }).add("tamper.detected", { reason: "fixture" }).seal("FAILED");
+const stream = new Run("change-deploy-1", 16).add("deploy.recorded", { change_id: ISSUE, environment: "production", status: "started" }).add("deploy.recorded", { change_id: ISSUE, environment: "production", status: "succeeded", commit: "abc123" });
+
+await leg("C6 runs of one issue are one Change: count, verdict of the last finished run, cost null when one run is unpriced, PR, request, tokens", async () => {
+  for (const r of [a1, a2, t1, tz]) { const x = await ingest(cp.app, r.id, r.evs); eq(x.status, 200, `ingest ${r.id}`); }
+  let d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+  eq([d.run_count, d.verdict, d.cost_usd, d.partial_usd, d.pr_url, d.request_ref, d.status, d.input_tokens], [2, "VERIFIED", 0.5, 0.5, "https://github.com/acme/api/pull/8", "acme/api#42", "pr_opened", 20], "two priced runs");
+  eq(d.runs.map((r: { run_id: string }) => r.run_id), [a1.id, a2.id], "runs oldest first");
+  eq((await ingest(cp.app, a3.id, a3.evs)).status, 200, "ingest the unpriced run");
+  d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+  eq([d.run_count, d.cost_usd, d.partial_usd, d.measured_sessions, d.total_sessions], [3, null, 0.5, 2, 3], "one unpriced run makes the cost unknown, never a fake sum");
+  const t = (await getJ(cp.app, `/v1/changes/${rid(4)}`)).body;
+  eq([t.run_count, t.request_ref, t.status], [1, "CHG0030001", "completed"], "a text run is its own Change; change.linked rel request names its ticket");
+});
+
+await leg("C7 change events: a decision in the signed log counts, one after the seal is listed but not counted, a tampered run's decision is not counted", async () => {
+  const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+  eq([d.decision_count, d.approval_count], [2, 0], "two decisions in signed logs, the late approval not counted");
+  eq(d.policy_decisions.map((x: { data: { decision: string }; counted: boolean; in_signed_log: boolean }) => [x.data.decision, x.counted, x.in_signed_log]), [["require_approval", true, true], ["allow", true, true]], "decisions");
+  eq(d.approvals.map((x: { counted: boolean; in_signed_log: boolean; data: { approver: string } }) => [x.data.approver, x.counted, x.in_signed_log]), [["late-writer", false, false]], "the approval after the seal");
+  const z = (await getJ(cp.app, "/v1/changes/camp-1")).body;
+  eq([z.tampered, z.decision_count, z.policy_decisions[0]?.counted], [true, 0, false], "tampered run");
+});
+
+await leg("C8 a change stream is not a run: no runs row, its deploy lands on the named Change and sets the status", async () => {
+  eq((await ingest(cp.app, stream.id, stream.evs, "cg-deployer")).status, 200, "ingest the stream");
+  const runIds = ((await getJ(cp.app, "/v1/runs?limit=200")).body.runs as { run_id: string }[]).map((r) => r.run_id);
+  ok(!runIds.includes(stream.id), "GET /v1/runs does not list the change stream");
+  const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+  eq([d.status, d.deploy, d.deploys.length, d.deploys[1]?.from_stream, d.run_count], ["deployed", { status: "succeeded", environment: "production", at: stream.evs[1]!.ts }, 2, true, 3], "deploy on the Change");
+  const bad = await ingest(cp.app, "change-deploy-2", [new Run("change-deploy-2", 17).add("deploy.recorded", { environment: "production", status: "failed" }).evs[0]!], "cg-deployer");
+  eq(bad.status, 400, "a stream deploy without change_id is refused at ingest");
+});
+
+await leg("C9 the list: newest first, repo and status filters, paging, unknown id 404 with a code", async () => {
+  const l = (await getJ(cp.app, "/v1/changes")).body;
+  eq(l.changes.map((c: { change_id: string }) => c.change_id), [ISSUE, "camp-1", rid(4)], "ordered by last seen, newest first");
+  eq((await getJ(cp.app, "/v1/changes?repo=acme/web")).body.changes.map((c: { change_id: string }) => c.change_id), ["camp-1", rid(4)], "repo filter");
+  eq((await getJ(cp.app, "/v1/changes?status=deployed")).body.total, 1, "status filter");
+  const p = (await getJ(cp.app, "/v1/changes?limit=2")).body;
+  eq([p.changes.length, p.next_cursor, p.total], [2, "2", 3], "paging");
+  const nf = await getJ(cp.app, "/v1/changes/no-such-change");
+  eq([nf.status, nf.body.code], [404, "change_not_found"], "unknown change");
+  const bad = await ingest(cp.app, rid(9), [new Run(rid(9), 19).started({ change_id: "bad id" }).evs[0]!]);
+  eq(bad.status, 400, "a run.started with an invalid change_id is refused at ingest");
+});
+
+await leg("C10 removing a run re-sums its Change, removing the last run of a Change drops it, a run stopped by reconcile stops its Change running", async () => {
+  const live = new Run(rid(6), 18).started({ origin_repo: "acme/api", change_id: "live-1" }).cost(0.1);
+  eq((await ingest(cp.app, live.id, live.evs)).status, 200, "ingest a run that never ends");
+  eq((await getJ(cp.app, "/v1/changes/live-1")).body.status, "running", "running");
+  const { sqlite, db } = openDb(DB);
+  try {
+    db.insert(localRepos).values({ sourceId: "cg-src", realpath: cwd, name: "cg", discoveredAt: "2026-11-20T10:00:00.000Z" }).run();
+    eq(reconcileDeadRuns(db, { now: Date.parse("2030-01-01T00:00:00Z"), verify: () => ({ ok: false }) as never }), 1, "reconcile stops one run");
+    eq((await getJ(cp.app, "/v1/changes/live-1")).body.status, "completed", "the Change of the stopped run");
+    sqlite.query("delete from local_repos where source_id = 'cg-src'").run();
+    const c = pruneRuns(sqlite, { repo: "acme/web" }, { actor: "test" });
+    eq(c.runs, 2, "pruned the two acme/web runs");
+    eq((await getJ(cp.app, `/v1/changes/${rid(4)}`)).status, 404, "the Change of a removed run is gone");
+    eq((await getJ(cp.app, "/v1/changes/camp-1")).status, 404, "camp-1 gone");
+    sqlite.query("delete from events where run_id = ?").run(a3.id);
+    pruneRuns(sqlite, { before: "2026-11-13T00:00:00Z" }, { actor: "test" });
+    const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+    eq([d.run_count, d.runs.map((r: { run_id: string }) => r.run_id), d.cost_usd, d.status], [1, [a3.id], null, "deployed"], "re-summed after removing two of its three runs; the stream deploy stays");
+  } finally { sqlite.close(); }
+});
+cp.close();
+
+console.log(out.join("\n"));
+process.exit(0);

@@ -8,6 +8,8 @@ import { plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
+import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
+import { namedChangeIds, rebuildChange } from "./changes.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 
@@ -47,21 +49,33 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     wallS: typeof done.wall_s === "number" ? done.wall_s : null,
     lastSeq: f.lastSeq, lastEventAt: evs[evs.length - 1]?.ts ?? null, tampered: Number(tampered),
     attested: Number(integ.attested), sigChecked: Number(integ.sig_checked), integrityKeyFp: keys.fingerprint ?? "", integrityReasons: JSON.stringify(integ.reasons),
+    changeId: str(sd.change_id) ?? runId, // A1: a run that recorded no change_id (every run before it existed) is a Change of its own
   };
 }
 
-/** Rebuilds the runs projection row from stored events with the real fold(). The only writer of `runs`. */
-export function rebuildRun(db: Db, sourceId: string, runId: string): void {
-  const evs = loadEvents(db, sourceId, runId);
-  if (evs.length === 0) return;
+/** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
+function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId)): string[] | null {
+  if (evs.length === 0) return null;
+  const prior = db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get()?.c;
   const row = projectRun(evs, sourceId, runId);
   // conflict is owned by ingest, so it is left out of the update set and survives a rebuild
   db.insert(runs).values(row).onConflictDoUpdate({ target: [runs.sourceId, runs.runId], set: row }).run();
+  return [...new Set([row.changeId, ...(prior && prior !== row.changeId ? [prior] : []), ...namedChangeIds(evs)])];
 }
+/** Rebuilds the runs projection row from stored events with the real fold(), and re-folds every Change it touches in the same transaction (A1).
+ *  The only writer of `runs`. A change stream (run id starting CHANGE_STREAM_PREFIX) is not a run: it gets no runs row, only its Changes re-folded. */
+export function rebuildRun(db: Db, sourceId: string, runId: string): void {
+  const evs = loadEvents(db, sourceId, runId);
+  if (evs.length === 0) return;
+  const ids = runId.startsWith(CHANGE_STREAM_PREFIX) ? namedChangeIds(evs) : upsertRun(db, sourceId, runId, evs) ?? [];
+  for (const id of ids) rebuildChange(db, id);
+}
+/** syncChanges' fill step: the runs row again from its events, without re-folding Changes (the sync folds them all after). */
+export const fillRun = (db: Db, sourceId: string, runId: string): boolean => upsertRun(db, sourceId, runId) !== null;
 
 const reasonsOf = (j: string | null): string[] => { try { const x = JSON.parse(j ?? "[]"); return Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : []; } catch { return []; } };
 
-const parseRun = (r: typeof runs.$inferSelect) => ({
+export const parseRun = (r: typeof runs.$inferSelect) => ({
   source_id: r.sourceId, run_id: r.runId, origin_repo: r.originRepo, issue_ref: r.issueRef, task_source: r.taskSource,
   group_id: r.groupId, unit_id: r.unitId, provider: r.provider, model: r.model, started_at: r.startedAt, ended_at: r.endedAt, verdict: r.verdict,
   pr_url: r.prUrl, pr_draft: r.prDraft === null ? null : r.prDraft === 1,
@@ -72,6 +86,7 @@ const parseRun = (r: typeof runs.$inferSelect) => ({
   attested: r.attested === 1, sig_checked: r.sigChecked === 1, integrity_reasons: reasonsOf(r.integrityReasons),
   effective_verdict: effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }),
   status: r.endedAt ? "completed" : "running", elapsed_s: elapsedS(r),
+  change_id: r.changeId ?? r.runId, // A1: the Change this run belongs to (GET /v1/changes/:id)
 });
 /** The task title the intake stage recorded (its `title`, else the first line of `task`), for sidebar rows of runs that have no issue ref. Null when intake has not completed. */
 export function taskTitle(db: Db, sourceId: string, runId: string): string | null {

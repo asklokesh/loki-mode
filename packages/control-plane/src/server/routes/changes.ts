@@ -1,0 +1,63 @@
+// A1 CHANGE GRAPH: GET /v1/changes and GET /v1/changes/:id. Read-only, served wherever the runs routes are (ctx.app: every bind, bearer-gated
+// by tokenGuard when a token is set). New file: no route file owned changes. PR state is joined from the pr_state cache when read, never stored.
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import type { Db } from "../../db/migrate.ts";
+import { changes, prState } from "../../db/schema.ts";
+import { changeParts, type ChangeFact } from "../changes.ts";
+import { parseRun } from "../runs.ts";
+import type { RouteCtx } from "./index.ts";
+
+type ChangeRow = typeof changes.$inferSelect;
+const prStates = (db: Db, urls: (string | null)[]): Map<string, { state: string; merged_at: string | null; checked_at: string }> => {
+  const want = [...new Set(urls.filter((u): u is string => !!u))];
+  if (want.length === 0) return new Map();
+  return new Map(db.select().from(prState).where(inArray(prState.prUrl, want)).all().map((p) => [p.prUrl, { state: p.state, merged_at: p.mergedAt, checked_at: p.checkedAt }]));
+};
+
+export const parseChange = (r: ChangeRow, pr: ReturnType<typeof prStates>) => ({
+  change_id: r.changeId, request_ref: r.requestRef, repo: r.repo, status: r.status, pr_url: r.prUrl, pr_state: r.prUrl ? (pr.get(r.prUrl) ?? null) : null,
+  verdict: r.verdict, last_run: r.lastRunId && r.lastSourceId ? { source_id: r.lastSourceId, run_id: r.lastRunId } : null, run_count: r.runCount, tampered: r.tampered === 1,
+  cost_usd: r.costUsd, partial_usd: r.partialUsd, measured_sessions: r.measuredSessions, total_sessions: r.totalSessions,
+  input_tokens: r.inputTokens, output_tokens: r.outputTokens, cache_read_tokens: r.cacheReadTokens, cache_creation_tokens: r.cacheCreationTokens,
+  decision_count: r.decisionCount, approval_count: r.approvalCount,
+  deploy: r.deployStatus ? { status: r.deployStatus, environment: r.deployEnv, at: r.deployAt } : null,
+  first_seen: r.firstSeen, last_seen: r.lastSeen,
+});
+
+export interface ChangeQuery { repo?: string; status?: string; since?: string; until?: string; limit?: number; cursor?: string }
+export function listChanges(db: Db, q: ChangeQuery) {
+  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? q.limit! : 50, 1), 200);
+  const offset = Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0); // opaque offset, as GET /v1/runs
+  const where = and(q.repo ? eq(changes.repo, q.repo) : undefined, q.status ? eq(changes.status, q.status) : undefined,
+    q.since ? gte(changes.lastSeen, q.since) : undefined, q.until ? lt(changes.lastSeen, q.until) : undefined);
+  const total = db.select({ n: sql<number>`count(*)` }).from(changes).where(where).get()?.n ?? 0;
+  const rows = db.select().from(changes).where(where).orderBy(desc(changes.lastSeen), asc(changes.changeId)).limit(limit).offset(offset).all();
+  const pr = prStates(db, rows.map((r) => r.prUrl));
+  return { changes: rows.map((r) => parseChange(r, pr)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
+}
+
+const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, data: f.data });
+/** The Change with its runs (oldest first) and every change event that names it; an event that does not count (after a run's seal, or in a
+ *  tampered run) is listed with counted false. Null when the Change is unknown. */
+export function changeDetail(db: Db, id: string) {
+  const r = db.select().from(changes).where(eq(changes.changeId, id)).get();
+  if (!r) return null;
+  const p = changeParts(db, id), of = (t: string) => p.facts.filter((f) => f.type === t).map(factOut);
+  const members = [...p.members].sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || a.runId.localeCompare(b.runId));
+  return {
+    ...parseChange(r, prStates(db, [r.prUrl])),
+    runs: members.map(parseRun),
+    policy_decisions: of("policy.decided"), approvals: of("approval.recorded"), deploys: of("deploy.recorded"), links: of("change.linked"),
+  };
+}
+
+export function mount(ctx: RouteCtx): void {
+  ctx.app.get("/v1/changes", (c) => {
+    const q = c.req.query();
+    return c.json(listChanges(ctx.db, { repo: q.repo, status: q.status, since: q.since, until: q.until, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }));
+  });
+  ctx.app.get("/v1/changes/:id", (c) => {
+    const d = changeDetail(ctx.db, c.req.param("id"));
+    return d ? c.json(d) : c.json({ error: "change not found", code: "change_not_found" }, 404);
+  });
+}
