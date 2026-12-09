@@ -279,7 +279,7 @@ export const queueItems = sqliteTable("queue_items", {
   lastError: text("last_error"),
   result: text("result"),
 }, (t) => [
-  index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt, t.id),
+  index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
   index("queue_items_repo").on(t.state, t.repo),
   index("queue_items_ref").on(t.ref),

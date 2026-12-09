@@ -159,7 +159,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
     const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : [])];
     const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : [])];
-    const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, id limit 1`).get(...args) as Row | null;
+    const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
       const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []));
       out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : "empty" } };
@@ -249,7 +249,7 @@ export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   if (q.dedupe_key) { where.push("dedupe_key = ?"); args.push(q.dedupe_key); }
   const w = where.length ? `where ${where.join(" and ")}` : "";
   const total = (sqlite.query(`select count(*) n from queue_items ${w}`).get(...args) as { n: number }).n;
-  const rows = sqlite.query(`select * from queue_items ${w} order by created_at desc, id desc limit ? offset ?`).all(...args, limit, offset) as Row[];
+  const rows = sqlite.query(`select * from queue_items ${w} order by created_at desc, rowid desc limit ? offset ?`).all(...args, limit, offset) as Row[];
   return { status: 200, body: { items: rows.map(itemOut), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null } };
 }
 

@@ -21,7 +21,7 @@ CREATE TABLE `queue_items` (
 	`result` text
 );
 --> statement-breakpoint
-CREATE INDEX `queue_items_pick` ON `queue_items` (`state`,"priority" desc,`created_at`,`id`);--> statement-breakpoint
+CREATE INDEX `queue_items_pick` ON `queue_items` (`state`,"priority" desc,`created_at`);--> statement-breakpoint
 CREATE INDEX `queue_items_lease` ON `queue_items` (`state`,`lease_expires_at`);--> statement-breakpoint
 CREATE INDEX `queue_items_repo` ON `queue_items` (`state`,`repo`);--> statement-breakpoint
 CREATE INDEX `queue_items_ref` ON `queue_items` (`ref`);--> statement-breakpoint

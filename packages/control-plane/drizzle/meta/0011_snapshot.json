@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2825f427-43c0-4917-a9ba-b6b024ba6e91",
+  "id": "0b3e2c04-593c-4e20-889e-6d8cb7246184",
   "prevId": "0ab85b32-8ba1-45c0-a3c4-182a39434c4c",
   "tables": {
     "actions": {
@@ -1237,8 +1237,7 @@
           "columns": [
             "state",
             "\"priority\" desc",
-            "created_at",
-            "id"
+            "created_at"
           ],
           "isUnique": false
         },
