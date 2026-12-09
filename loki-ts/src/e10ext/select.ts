@@ -113,3 +113,26 @@ export function quickScope(o: Record<string, Record<string, unknown> | undefined
   if (process.env["LOKI_E10_QUICK_VERIFY"] === "0" || typeof o.fix?.round !== "number" || !hashes || typeof hashes !== "object" || !Array.isArray(blocking)) return null;
   return { blocking: new Set(blocking as string[]), since: changedSince(hashes as Record<string, string>, now) };
 }
+/** CARRY-FAILURES (LOKI_E10_CARRY_FAILURES, default on, =0 opts out; #761, the run-safety delpkg fixture on 11.208.0). A failure a verify recorded stays in
+ *  force until a verify that reran that check shows it passing. A quick re-verify after a fix round, and a verify stopped at its limit, rerun only part of the
+ *  selection, so every check the previous verify recorded as fail, or as not_run, that `now` has no pass, fail or flaky result for is carried into the new
+ *  result as it was recorded (ids, first error, base-red status, exogenous attribution), marked `carried`. Before it, a full-suite failure the complete verify
+ *  saw vanished when the quick verify after the fix round excused its own reds, and the run was delivered PARTIAL in place of FAILED. `now` is in the
+ *  published form (a held-out check named "holdout"). Pre-red judgment is never redone: a carried check is base-red exactly when the earlier verify said so. */
+export const carryFailuresOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_CARRY_FAILURES"] ?? "").trim());
+export const CARRIED_FROM_COMPLETE = "carried from the complete verify", CARRIED_FROM_EARLIER = "carried from an earlier quick verify that ran it";
+export type CarriedCheck = VerifyCheck & { carried?: string };
+export function carriedChecks(prev: Record<string, unknown> | undefined, now: ReadonlyArray<{ name: string; result?: unknown }>, env: NodeJS.ProcessEnv = process.env): { checks: CarriedCheck[]; preRed: string[]; preRedIds: string[]; exo: Record<string, unknown>; indep: string[] } {
+  const out = { checks: [] as CarriedCheck[], preRed: [] as string[], preRedIds: [] as string[], exo: {} as Record<string, unknown>, indep: [] as string[] };
+  if (!carryFailuresOn(env) || !prev || !Array.isArray(prev.checks)) return out;
+  const strs = (x: unknown): Set<string> => new Set(Array.isArray(x) ? x.map(String) : []), seen = new Set(now.map((c) => c.name)), ran = new Set(now.filter((c) => c.result === "pass" || c.result === "fail" || c.result === "flaky").map((c) => c.name));
+  const pre = strs(prev.pre_red_checks), preIds = strs(prev.pre_red), reds = strs(prev.independent_reds), exo = (prev.exogenous_attribution && typeof prev.exogenous_attribution === "object" ? prev.exogenous_attribution : {}) as Record<string, unknown>;
+  for (const c of prev.checks as CarriedCheck[]) {
+    if (!c || typeof c.name !== "string" || ran.has(c.name) || !(c.result === "fail" || (c.result === "not_run" && !seen.has(c.name)))) continue;
+    out.checks.push({ ...c, carried: typeof c.carried === "string" ? c.carried : prev.verify_scope === "complete" ? CARRIED_FROM_COMPLETE : CARRIED_FROM_EARLIER });
+    if (pre.has(c.name)) { out.preRed.push(c.name); out.preRedIds.push(...(c.ids ?? []).filter((i) => preIds.has(i))); }
+    if (exo[c.name] !== undefined) out.exo[c.name] = exo[c.name];
+    if (c.result === "fail" && reds.has(c.name) && !pre.has(c.name)) out.indep.push(c.name);
+  }
+  return out;
+}
