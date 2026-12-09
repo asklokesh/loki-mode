@@ -20,7 +20,8 @@
 //   Cross-process (control-ui.sh): P2 lease without a transaction and without the state guard on its update: the two-server proof finds an item
 //   held twice. P1 lease without a transaction stays GREEN at normal speed (the count-to-update window is a few microseconds of synchronous
 //   code); P1b the same with a 2 ms pause between the cap count and the update: the proof sees 4 leased against a cap of 3 (red); P1c the
-//   transaction kept with the same pause: green. Trigger server (trigger-server.sh): see its header.
+//   transaction kept with the same pause: green. The store race leg (four hammer processes) goes red under P2 (an item held twice) and stays
+//   green under P1b. Trigger server and consumer plants (trigger-server.sh): see its header; each turned its own leg red on 2026-12-09.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
