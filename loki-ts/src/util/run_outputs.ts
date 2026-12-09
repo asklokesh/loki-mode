@@ -686,7 +686,7 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
 }
 export type PolicyGate = { decision: "allow" | "deny" | "approval"; reason: string };
 /** Autonomy/policy gate before an engine10 action (pr). No policy file: allow, byte-identical to before. File present and node or check.js missing: deny (fail-closed, mirrors run.sh check_policy). Exit 0 allow, 2 approval, anything else deny. */
-export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = resolve(import.meta.dir, "../../../src/policies/check.js"), timeoutMs: number = 30000): PolicyGate {
+export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessEnv = process.env, checkJs: string = join(REPO_ROOT, "src/policies/check.js"), timeoutMs: number = 30000): PolicyGate { // REPO_ROOT, not import.meta.dir: from the bundle (loki-ts/dist) the relative path pointed outside the install, so a run with a policies file was refused its pull request as "check.js is missing"
   if (policyFile(repoDir, env) === null) return { decision: "allow", reason: "no policy file" };
   if (env.LOKI_POLICY_REQUIRE_NODE === "0" && spawnSync("node", ["--version"], { env: { PATH: env.PATH }, encoding: "utf8" }).status !== 0) return { decision: "allow", reason: "policy NOT evaluated: node unavailable, enforcement skipped (LOKI_POLICY_REQUIRE_NODE=0)" };
   if (!existsSync(checkJs)) return { decision: "deny", reason: "policy file present but check.js is missing (fail-closed)" };
