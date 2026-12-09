@@ -76,6 +76,7 @@
 #   TB. outbox.ts drainNow(): never call stop.abort() (drop the timer); the TB leg must fail (about 9 s).
 #   S8. commands/outbox.ts list: print e.payload.text in each row; the S8 leg must fail (a payload body shown).
 #   A1. writeback.ts ticketDeliverer: drop `&& e.attempts === 0` from the read-back retry; the A1 leg must fail (8 PATCH).
+#   A2. writeback.ts ticketDeliverer: print the "posted the note anyway" line before noteAndState; the A2 leg must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -538,6 +539,12 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const dropped = await go({ dropNote: 1 }, "drop"), hidden = await go({ hideJournal: 1 }, "hide");
   say(dropped.patches === 2 && dropped.st === "done" && hidden.patches === 1 && hidden.st === "done", `A1: read-back re-sends at most once (not there: ${dropped.patches} PATCH ${dropped.st}; cannot tell: ${hidden.patches} PATCH ${hidden.st})`); }
 
+// A2: the "posted anyway" line comes only after the note was saved; a PATCH that then draws a 403 holds the target and says nothing of the kind
+{ const dir = T + "/spool-a2", k = ob.idempotencyKey("t", "a2", "x");
+  ob.enqueue(dir, { kind: "ticket.note_status", target: "servicenow", instance: SNI, key: k, payload: { ref: "INC0010001", text: "a2 note", status: "", internal: "1" } });
+  const f = path.join(dir, k + ".json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), attempts: 1 }), { mode: 0o600 });
+  mode = { probe403: 1, patch403: 1 }; stderr = ""; await ob.drain(dir, wb.ticketDeliverer({ ...base, ...SPOOL })); mode = {}; keep(stderr);
+  say(!/posted the note anyway/.test(stderr) && ob.listSpool(dir)[0]?.state === "pending", `A2: no "posted anyway" line when the post was refused (${JSON.stringify(stderr)}, ${ob.listSpool(dir)[0]?.state})`); }
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -558,7 +565,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 58 ] || bad "expected 58 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 59 ] || bad "expected 59 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

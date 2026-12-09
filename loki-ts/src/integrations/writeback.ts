@@ -129,10 +129,11 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
       if (e.kind === "ticket.note_status" && a.system === "servicenow") { // the marker line lets a replay find a note that landed before a crash
         const s = serviceNowAdapter(env, ctx.signal), marker = `[loki-delivery ${e.key.slice(0, 16)}]`, internal = e.payload["internal"] !== "0";
         if (env.LOKI_SERVICENOW_DELIVERY_MARKER === "0") return s.noteAndState(ref, e.payload["text"] ?? "", e.payload["status"] || null, internal); // no marker: no probe and no read-back, at least once
+        let probeFailed: string | null = null; // a duplicate check that failed for good: the note is posted anyway, and that is said once the post is known
         if (ctx.replay || e.attempts > 0) { // a kill mid-call, or an earlier attempt that may have landed before its error (a timeout, a 5xx)
           const seen = await s.hasNote(ref, marker);
           if (!seen.ok && seen.retryable) return seen; // cannot tell yet: retry later rather than risk a second note
-          if (!seen.ok) process.stderr.write(`writeback: ServiceNow duplicate check for ${ref.key} ${seen.reason.replace(/^ServiceNow note probe /, "")}; posted the note anyway (at least once beats never; it may appear twice)\n`);
+          if (!seen.ok) probeFailed = seen.reason.replace(/^ServiceNow note probe /, "");
           else if (seen.value === "found") { // the note landed earlier; the state it carried must still be checked, or a refused state would vanish
             const want = e.payload["status"] || null;
             if (want) {
@@ -144,6 +145,9 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
           }
         }
         const sent = await s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, e.payload["status"] || null, internal);
+        if (probeFailed !== null) process.stderr.write(sent.ok
+          ? `writeback: ServiceNow duplicate check for ${ref.key} ${probeFailed}; posted the note anyway (at least once beats never; it may appear twice)\n`
+          : `writeback: ServiceNow duplicate check for ${ref.key} ${probeFailed}, and posting the note failed too (${sent.reason})\n`);
         if (!sent.ok) return sent;
         // The PATCH response carries sys_id and state only, so a 200 that dropped the note would pass: read the marker back. A failed read is not
         // proof either way and the PATCH was accepted, so the entry stands as delivered.
