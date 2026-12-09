@@ -958,6 +958,21 @@ await leg("K11 rule 2: with campaigns and campaign_items dropped, enqueue, lease
   eq(Q.cancel(db, l2.body.item.id).body.item.state, "cancelled", "cancel");
   ok(captured.filter((x) => x.includes("campaigns unavailable")).length <= 1, `stderr: ${captured.join("")}`);
 });
+await leg("K12 a campaign item whose lease expires at max_attempts is failed by the sweep, and that same lease records it and leases the next item", () => {
+  const db = store(), id = camp(db, "exp", refsOf(2), { concurrency: 1 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  for (let k = 0; k < 3; k++) eq(Q.lease(db, { owner: "w", lease_seconds: 1 }, { now: at(10 + k * 10), limits: KLIM }).body.item.ref, "acme/api#1", `attempt ${k + 1}`);
+  const next = Q.lease(db, { owner: "w" }, { now: at(100), limits: KLIM });
+  eq(next.body.item?.ref, "acme/api#2", "the next item is leased in the same call");
+  const r = ci(db as DB, id)[0]!;
+  ok(r.state === "failed" && /expired/.test(r.last_error ?? ""), `${r.state} ${r.last_error}`);
+});
+await leg("K13 a campaign item cancelled from outside (loki queue remove) is recorded cancelled and the campaign moves on to its next item", () => {
+  const db = store(), id = camp(db, "rm", refsOf(2), { concurrency: 1 });
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  Q.cancel(db, ci(db as DB, id)[0]!.queue_item_id!, { now: at(2) });
+  eq(ci(db as DB, id).map((r) => r.state), ["cancelled", "queued"], "recorded and topped up");
+});
 const KROUTES: [string, string][] = [["GET", "/v1/campaigns"], ["POST", "/v1/campaigns"], ["GET", "/v1/campaigns/cmp-1"], ["GET", "/v1/campaigns/cmp-1/items"], ["POST", "/v1/campaigns/cmp-1/items"], ["POST", "/v1/campaigns/cmp-1/seal"], ["POST", "/v1/campaigns/cmp-1/start"], ["POST", "/v1/campaigns/cmp-1/pause"], ["POST", "/v1/campaigns/cmp-1/resume"], ["POST", "/v1/campaigns/cmp-1/stop"]];
 await leg("KR1 switch off: every /v1/campaigns route is 404 and nothing is written", async () => {
   const a = mk();
