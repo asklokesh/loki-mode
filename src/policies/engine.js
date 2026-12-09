@@ -14,14 +14,243 @@
  * File I/O only on init and reload (watched via fs.watchFile).
  *
  * When no policy file exists: all evaluations return ALLOW with zero overhead.
+ *
+ * decide() wraps evaluate() and also returns a decision record (action, scope
+ * matched, rule matched, result, inputs, policy file revision, id) that callers
+ * emit as a policy.decided event. A require_approval decision whose id has a
+ * recorded approval (.loki/policy/approvals.jsonl) is lifted to allow; an
+ * approval never lifts a deny.
  */
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
+const childProcess = require('child_process');
 const { Decision, evaluateRule, scanContent, validatePreExecution,
   validatePreDeployment, validateResource, validateData,
-  validateApprovalGate, validateAutonomy, allowedActions, RULE_EVALUATORS } = require('./types');
+  validateApprovalGate, validateAutonomy, validateRule, allowedActions, RULE_EVALUATORS,
+  NAMED_ONLY_ACTIONS, SCOPE_KEYS, AUTONOMY_ACTION_KEYS, SECRET_PATTERNS } = require('./types');
+
+const RESULT_OF = { ALLOW: 'allow', DENY: 'deny', REQUIRE_APPROVAL: 'require_approval' };
+const RANK = { allow: 0, require_approval: 1, deny: 2 };
+
+/** JSON with object keys sorted at every depth, so equal inputs hash equally. */
+function canonicalJson(v) {
+  if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort().filter(function (k) { return v[k] !== undefined; })
+      .map(function (k) { return JSON.stringify(k) + ':' + canonicalJson(v[k]); }).join(',') + '}';
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+function sha256(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
+
+/** Case-insensitive match of one scope value (both trimmed); `*` in a pattern matches any run of characters. */
+function scopeValueMatches(pattern, value) {
+  const re = new RegExp('^' + String(pattern).trim().replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+  return re.test(String(value).trim());
+}
+
+/**
+ * The repository a remote or pull request url names, as scope.repo compares it:
+ * "owner/repo" for github.com, "<host>/<full path>" for any other host (so a
+ * gitlab group path or an Azure DevOps project never matches a bare
+ * owner/repo rule). Accepts https, http, ssh, git and scp forms; drops user
+ * info, port, a trailing ".git" or "/.git", a "/pull/<n>" tail and doubled
+ * slashes. null when the url cannot be read (a rule scoped by repo then
+ * applies if it denies or requires approval).
+ */
+function repoFromRemote(url) {
+  const u = String(url || '').trim();
+  let host = null, p = null, m;
+  if ((m = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.*)$/i.exec(u))) { host = m[1]; p = m[2]; }
+  else if ((m = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(u))) { host = m[1]; p = m[2]; }
+  if (!host || !p) return null;
+  host = host.toLowerCase().replace(/^www\./, '');
+  p = p.replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/pull\/\d+.*$/, '').replace(/(\/\.git|\.git)$/, '').replace(/\/+$/, '');
+  if (!p || /(^|\/)\.\.?(\/|$)/.test(p)) return null;
+  if (host === 'github.com') return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p) ? p : null;
+  return host + '/' + p;
+}
+
+// -------------------------------------------------------------------
+// Signed approvals (review M1): the receipt's Ed25519 key, no second scheme
+// -------------------------------------------------------------------
+
+/** Same key file name and precedence as loki-ts util/receipt_signer.ts loadSigningKey (inline PEM, then KEY_FILE, then
+ *  ~/.loki/keys/receipt-ed25519.pem). Never generates a key: an approval made without the receipt key is refused. */
+const RECEIPT_KEY_BASENAME = 'receipt-ed25519.pem';
+function loadReceiptKey() {
+  try {
+    const inline = (process.env.LOKI_RECEIPT_SIGNING_KEY || '').trim();
+    let pem = inline;
+    if (!inline) {
+      const given = (process.env.LOKI_RECEIPT_SIGNING_KEY_FILE || '').trim();
+      pem = fs.readFileSync(given || path.join(process.env.HOME || os.homedir(), '.loki', 'keys', RECEIPT_KEY_BASENAME));
+    }
+    const k = crypto.createPrivateKey(pem);
+    return k.asymmetricKeyType === 'ed25519' ? k : null;
+  } catch (_) { return null; }
+}
+/** RFC 7638 thumbprint, the kid receipt_signer.ts kidOf derives. */
+function kidOf(pub) {
+  return crypto.createHash('sha256').update('{"crv":"Ed25519","kty":"OKP","x":"' + pub.export({ format: 'jwk' }).x + '"}').digest().toString('base64url');
+}
+/** canonicalJson with non-ASCII escaped as receipt_signer.ts canonicalJson does, the bytes a signature covers. */
+function signingBytes(body) {
+  return Buffer.from(canonicalJson(body).replace(/[\u0080-\uffff]/g, function (c) { return '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'); }));
+}
+/** { ...body, signature: { alg: "EdDSA", kid, sig } }, the shape receipt_signer.ts gives a signed deploy record. */
+function signRecord(body, key) {
+  return Object.assign({}, body, { signature: { alg: 'EdDSA', kid: kidOf(crypto.createPublicKey(key)), sig: crypto.sign(null, signingBytes(body), key).toString('base64url') } });
+}
+/** Why a signed record does not verify against `key`, or null when it does. */
+function signatureProblem(rec, key) {
+  const sg = rec && rec.signature;
+  if (!sg || typeof sg !== 'object' || typeof sg.sig !== 'string' || typeof sg.kid !== 'string') return 'it is not signed';
+  if (!key) return 'no receipt signing key on this machine to check its signature';
+  const pub = crypto.createPublicKey(key);
+  if (sg.kid !== kidOf(pub)) return 'it is signed by another key (kid ' + sg.kid.slice(0, 12) + ')';
+  const body = Object.assign({}, rec); delete body.signature;
+  let ok = false;
+  try { ok = crypto.verify(null, signingBytes(body), pub, Buffer.from(sg.sig, 'base64url')); } catch (_) { ok = false; }
+  return ok ? null : 'its signature does not verify';
+}
+/** Secret-shaped text (types.js SECRET_PATTERNS, the data-policy scanner's list) masked before a note is stored. */
+function redactNote(text) {
+  let t = String(text);
+  SECRET_PATTERNS.forEach(function (re) { t = t.replace(new RegExp(re.source, re.flags.indexOf('g') === -1 ? re.flags + 'g' : re.flags), '[REDACTED]'); });
+  return t;
+}
+/** Printed with a merge or deploy decision that a local approval can answer (no approval_source: github_review). */
+const LOCAL_APPROVAL_NOTE = "a local approval (loki policy approve) is same-machine evidence: it shows this machine's signing key signed it, not that a second person approved; approval_source: github_review on the rule requires a second GitHub account";
+
+/**
+ * Where a used approval is marked (review item 7): outside every checkout, under the Loki data directory
+ * (LOKI_DATA_DIR, else ~/.loki: the root the signing key lives under), so deleting a line in a checkout or
+ * copying an approval to a second checkout or worktree does not make it good again. One line per use, keyed by
+ * the approval's signature. Same OS user still: this stops a file edit and a copied checkout, not a build session
+ * that sets out to defeat it.
+ */
+function usedStorePath() {
+  return path.join(process.env.LOKI_DATA_DIR || path.join(process.env.HOME || os.homedir(), '.loki'), 'policy', 'approvals-used.jsonl');
+}
+/** Signatures of used approvals. A missing store is empty; a store that exists but cannot be read throws (fail closed). */
+function readUsedSignatures() {
+  let text = '';
+  try { text = fs.readFileSync(usedStorePath(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return new Set(); throw e; }
+  const out = new Set();
+  text.split('\n').forEach(function (l) { try { const x = JSON.parse(l); if (x && typeof x.sig === 'string') out.add(x.sig); } catch (_) { /* torn line */ } });
+  return out;
+}
+
+/** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
+const SESSION_MARKER = 'LOKI_E10_STAGE';
+
+/** The append-only file for decisions and approvals made outside a run (merge, deploy, approve). */
+function policyLogPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'events.jsonl'); }
+function approvalsPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'approvals.jsonl'); }
+
+/** Valid JSON objects of a JSONL file; unreadable file or line is skipped. */
+function readJsonl(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return []; }
+  const out = [];
+  text.split('\n').forEach(function (line) {
+    if (!line.trim()) return;
+    try { const x = JSON.parse(line); if (x && typeof x === 'object' && !Array.isArray(x)) out.push(x); } catch (_) { /* torn line */ }
+  });
+  return out;
+}
+
+// A change stream (lane A1, loki-ts/src/engine10/types.ts CHANGE GRAPH): an
+// envelope-shaped log whose run id starts with "change-", holding no
+// run.started; the Control Plane folds its events into data.change_id.
+const CHANGE_STREAM_RUN = 'change-policy';
+const CHANGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * change_id of the Loki run that sealed `commit`: the newest .loki/runs/<id>
+ * whose receipt.json head_sha equals it and whose events.jsonl run.started
+ * carries a valid change_id. null when none does (lane A1: the run that made a
+ * PR or a commit is the record that links it to its Change).
+ */
+function runChangeIdForCommit(projectDir, commit) {
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(commit || ''))) return null;
+  const runsDir = path.join(projectDir, '.loki', 'runs');
+  let ids = [];
+  try { ids = fs.readdirSync(runsDir).sort().reverse(); } catch (_) { return null; }
+  for (let i = 0; i < ids.length; i++) {
+    try { if (fs.lstatSync(path.join(runsDir, ids[i])).isSymbolicLink()) continue; } catch (_) { continue; } // a linked run dir is not this repo's record
+    let receipt = null;
+    try { receipt = JSON.parse(fs.readFileSync(path.join(runsDir, ids[i], 'receipt.json'), 'utf8')); } catch (_) { continue; }
+    if (!receipt || receipt.head_sha !== commit) continue;
+    const started = readJsonl(path.join(runsDir, ids[i], 'events.jsonl')).filter(function (e) { return e.type === 'run.started'; })[0];
+    const cid = started && started.data ? started.data.change_id : null;
+    if (typeof cid === 'string' && CHANGE_ID_RE.test(cid)) return cid;
+  }
+  return null;
+}
+
+/**
+ * The Change a decision made outside a run belongs to: LOKI_CHANGE_ID when the
+ * caller set a valid one; else the change_id of the run that sealed the subject
+ * commit (the PR head for merge, the deployed commit for deploy); else
+ * policy:<action>:<subject>, else policy:<action>:<first 16 of the decision id>
+ * (a Change of its own).
+ */
+function changeIdFor(projectDir, action, subject, decisionId) {
+  const env = process.env.LOKI_CHANGE_ID || '';
+  if (CHANGE_ID_RE.test(env)) return env;
+  const fromRun = runChangeIdForCommit(projectDir, subject);
+  if (fromRun) return fromRun;
+  const tail = typeof subject === 'string' && subject ? subject.replace(/[^A-Za-z0-9._:-]+/g, '-') : String(decisionId || '').slice(0, 16);
+  return ('policy:' + String(action || 'none').replace(/[^A-Za-z0-9._:-]+/g, '-') + ':' + tail).slice(0, 128);
+}
+
+/**
+ * Append one event envelope ({v, seq, ts, run, type, stage, data}, the run log
+ * shape) to the repo policy change stream in a single write. Every line carries
+ * data.change_id, which a change stream requires.
+ */
+function appendPolicyEvent(projectDir, type, data) {
+  if (!data || typeof data.change_id !== 'string' || !CHANGE_ID_RE.test(data.change_id)) throw new Error(type + ': change_id is required in a change stream');
+  const file = policyLogPath(projectDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  return withLock(file + '.lock', function () {
+    let seq = 0;
+    readJsonl(file).forEach(function (e) { if (Number.isInteger(e.seq) && e.seq >= seq) seq = e.seq + 1; });
+    const env = { v: 1, seq: seq, ts: new Date().toISOString(), run: CHANGE_STREAM_RUN, type: type, stage: null, data: data };
+    fs.appendFileSync(file, JSON.stringify(env) + '\n');
+    return env;
+  });
+}
+
+/**
+ * Run fn holding an exclusive-create lock file (review S3: concurrent appends read the same last seq). Waits up to 10 s,
+ * taking over a lock older than 30 s (its writer died); throws when the lock cannot be had, so the caller records nothing
+ * rather than a duplicate seq.
+ */
+function withLock(lockFile, fn) {
+  const deadline = Date.now() + 10000;
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    let fd = null;
+    try { fd = fs.openSync(lockFile, 'wx'); } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(lockFile).mtimeMs > 30000) { fs.unlinkSync(lockFile); continue; } } catch (_) { continue; }
+      if (Date.now() > deadline) throw new Error('the policy log is locked by another writer (' + lockFile + ')');
+      Atomics.wait(nap, 0, 0, 5 + Math.floor(Math.random() * 20));
+      continue;
+    }
+    try { fs.writeSync(fd, String(process.pid)); return fn(); } finally {
+      try { fs.closeSync(fd); } catch (_) { /* closed */ }
+      try { fs.unlinkSync(lockFile); } catch (_) { /* gone */ }
+    }
+  }
+}
 
 // -------------------------------------------------------------------
 // Minimal YAML parser for policy files
@@ -36,6 +265,17 @@ function parseSimpleYaml(text) {
   if (!text || typeof text !== 'string') return null;
   const lines = text.split('\n');
   return _parseBlock(lines, 0, 0).value;
+}
+
+/** A git conflict marker at the start of a line: a file mid-merge is refused, never half-read. */
+const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
+
+/** An unquoted scalar loses a trailing " #" comment; a value that is only a comment is empty. */
+function _stripComment(v) {
+  if (v.startsWith('"') || v.startsWith("'")) return v;
+  if (v.startsWith('#')) return '';
+  const m = /\s#/.exec(v);
+  return m ? v.slice(0, m.index).trimEnd() : v;
 }
 
 function _parseBlock(lines, startIdx, baseIndent) {
@@ -64,7 +304,7 @@ function _parseBlock(lines, startIdx, baseIndent) {
     }
 
     const key = trimmed.substring(0, colonIdx).trim();
-    const rawValue = trimmed.substring(colonIdx + 1).trim();
+    const rawValue = _stripComment(trimmed.substring(colonIdx + 1).trim());
 
     if (rawValue === '' || rawValue === '|' || rawValue === '>') {
       // Could be nested object or array
@@ -76,7 +316,7 @@ function _parseBlock(lines, startIdx, baseIndent) {
         const nextTrimmed = lines[nextIdx].trimStart();
         const nextIndent = lines[nextIdx].length - nextTrimmed.length;
 
-        if (nextIndent > indent && nextTrimmed.startsWith('- ')) {
+        if (nextIndent >= indent && (nextTrimmed.startsWith('- ') || nextTrimmed === '-')) { // a list may sit at the key's own indent
           // Array of items
           const arr = _parseArray(lines, nextIdx, nextIndent);
           result[key] = arr.value;
@@ -133,11 +373,25 @@ function _parseArray(lines, startIdx, baseIndent) {
     const indent = line.length - trimmed.length;
     if (indent < baseIndent) break;
 
+    if (trimmed === '-') { // a lone "-": the item is the indented block below it
+      let j = i + 1;
+      while (j < lines.length && (!lines[j].trim() || lines[j].trimStart().startsWith('#'))) j++;
+      const ji = j < lines.length ? lines[j].length - lines[j].trimStart().length : -1;
+      if (ji > indent) {
+        const nested = _parseBlock(lines, j, ji);
+        result.push(nested.value);
+        i = nested.endIdx;
+      } else {
+        result.push(null);
+        i++;
+      }
+      continue;
+    }
     if (!trimmed.startsWith('- ')) {
       break;
     }
 
-    const itemContent = trimmed.substring(2).trim();
+    const itemContent = _stripComment(trimmed.substring(2).trim());
     const colonIdx = itemContent.indexOf(':');
 
     if (colonIdx === -1) {
@@ -147,7 +401,7 @@ function _parseArray(lines, startIdx, baseIndent) {
     } else {
       // Object array item -- first key:value is on the "- " line
       const firstKey = itemContent.substring(0, colonIdx).trim();
-      const firstVal = itemContent.substring(colonIdx + 1).trim();
+      const firstVal = _stripComment(itemContent.substring(colonIdx + 1).trim());
       const obj = {};
       if (firstVal.startsWith('[') && firstVal.endsWith(']')) {
         const inner = firstVal.substring(1, firstVal.length - 1);
@@ -183,7 +437,7 @@ function _parseArray(lines, startIdx, baseIndent) {
           continue;
         }
         const subKey = subTrimmed.substring(0, subColonIdx).trim();
-        const subVal = subTrimmed.substring(subColonIdx + 1).trim();
+        const subVal = _stripComment(subTrimmed.substring(subColonIdx + 1).trim());
         if (subVal.startsWith('[') && subVal.endsWith(']')) {
           const inner2 = subVal.substring(1, subVal.length - 1);
           obj[subKey] = inner2.split(',').map(function (s) {
@@ -220,6 +474,63 @@ function _parseScalar(v) {
   return v;
 }
 
+/** Read, check and parse one policy file: { parsed, revision } or a throw (a load error, fail-closed). */
+function readPolicyFile(file) {
+  const bytes = fs.readFileSync(file);
+  const content = bytes.toString('utf8');
+  if (CONFLICT_MARKER.test(content)) throw new Error('the file holds git conflict markers');
+  const parsed = file.endsWith('.json') ? JSON.parse(content) : parseSimpleYaml(content);
+  normalizePolicies(parsed);
+  return { parsed: parsed, revision: sha256(bytes) };
+}
+
+/**
+ * Lower-case (and trim) what names an action or a result, so "Merge" and
+ * "MERGE" mean merge: rules[].action, rules[].result, rules[].approval_source
+ * and the keys of actions.
+ */
+function normalizePolicies(parsed) {
+  const p = parsed && typeof parsed === 'object' ? (parsed.policies || parsed) : null;
+  if (!p || typeof p !== 'object') return;
+  if (Array.isArray(p.rules)) {
+    p.rules.forEach(function (r) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return;
+      ['action', 'result', 'approval_source'].forEach(function (k) { if (typeof r[k] === 'string') r[k] = r[k].trim().toLowerCase(); });
+    });
+  }
+  if (p.actions && typeof p.actions === 'object' && !Array.isArray(p.actions)) {
+    const out = {};
+    Object.keys(p.actions).forEach(function (k) {
+      const v = p.actions[k];
+      out[k.trim().toLowerCase()] = typeof v === 'string' ? v.trim().toLowerCase() : v;
+    });
+    p.actions = out;
+  }
+}
+
+/**
+ * The errors that make a policy file unusable for action decisions: rules is
+ * not a list, an entry of rules does not validate, actions is not a map or
+ * names an unknown action, scope is not a map. Any of them denies every action
+ * (fail-closed): a deny the reader cannot see must never turn into an allow.
+ */
+function structuralErrors(parsed) {
+  const errors = [];
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ['the policy file is not a map'];
+  const p = parsed.policies || parsed;
+  if (p.rules !== undefined) {
+    if (!Array.isArray(p.rules)) errors.push('rules must be a list');
+    else p.rules.forEach(function (r, i) { const v = validateRule(r); if (!v.valid) errors.push('rules[' + i + ']: ' + v.errors.join(', ')); });
+  }
+  if (p.actions !== undefined) {
+    if (!p.actions || typeof p.actions !== 'object' || Array.isArray(p.actions)) errors.push('actions must be a map of action to allow, deny or require_approval');
+    else Object.keys(p.actions).forEach(function (k) { if (AUTONOMY_ACTION_KEYS.indexOf(k) === -1) errors.push('actions.' + k + ': unknown action'); });
+  }
+  if (p.scope !== undefined && (!p.scope || typeof p.scope !== 'object' || Array.isArray(p.scope))) errors.push('scope must be a map');
+  if (p.approval_ttl_hours !== undefined && !(typeof p.approval_ttl_hours === 'number' && p.approval_ttl_hours > 0)) errors.push('approval_ttl_hours must be a positive number');
+  return errors;
+}
+
 // -------------------------------------------------------------------
 // Policy Engine class
 // -------------------------------------------------------------------
@@ -238,6 +549,12 @@ class PolicyEngine {
     this._loaded = false;
     this._watcher = null;
     this._validationErrors = [];
+    this._revision = null;       // sha256 of the policy file bytes (run.started policy_revision)
+    this._structuralErrors = []; // a rules list, rule, actions map or scope block the engine cannot read: every action is denied
+    this._globalPath = null;     // the global policy file when a project file is the policy
+    this._globalPolicies = null; // its parsed content (only its deny and require_approval entries and its scope are used)
+    this._globalRevision = null; // sha256 of its bytes
+    this._originRepo = undefined; // owner/repo from git, read once and only when a rule names repo
 
     this._init();
   }
@@ -265,15 +582,17 @@ class PolicyEngine {
     const globalJson = path.join(globalDir, 'policies.json');
     const globalYaml = path.join(globalDir, 'policies.yaml');
 
-    // Try JSON first, then YAML, project-local before global.
-    if (fs.existsSync(jsonPath)) {
-      this._policyPath = jsonPath;
-    } else if (fs.existsSync(yamlPath)) {
-      this._policyPath = yamlPath;
-    } else if (fs.existsSync(globalJson)) {
-      this._policyPath = globalJson;
-    } else if (fs.existsSync(globalYaml)) {
-      this._policyPath = globalYaml;
+    // Try JSON first, then YAML, project-local before global. When both a
+    // project and a global file exist, the project file is the policy and the
+    // global file's deny and require_approval rules and actions still apply
+    // (the strictest wins), so a repository cannot drop an organisation deny.
+    const projectPath = fs.existsSync(jsonPath) ? jsonPath : fs.existsSync(yamlPath) ? yamlPath : null;
+    const globalPath = fs.existsSync(globalJson) ? globalJson : fs.existsSync(globalYaml) ? globalYaml : null;
+    if (projectPath && globalPath && path.resolve(globalPath) !== path.resolve(projectPath)) this._globalPath = globalPath;
+    if (projectPath) {
+      this._policyPath = projectPath;
+    } else if (globalPath) {
+      this._policyPath = globalPath;
     } else {
       // No policy file -- zero overhead mode
       this._policies = null;
@@ -292,16 +611,20 @@ class PolicyEngine {
     if (!this._policyPath) return;
 
     try {
-      const content = fs.readFileSync(this._policyPath, 'utf8');
-      let parsed;
-
-      if (this._policyPath.endsWith('.json')) {
-        parsed = JSON.parse(content);
-      } else {
-        parsed = parseSimpleYaml(content);
-      }
+      const read = readPolicyFile(this._policyPath);
+      this._revision = read.revision;
+      const parsed = read.parsed;
 
       this._validationErrors = this._validatePolicies(parsed);
+      this._structuralErrors = structuralErrors(parsed);
+      if (this._globalPath) {
+        let g;
+        try { g = readPolicyFile(this._globalPath); } catch (e) { throw new Error('global policy file ' + this._globalPath + ': ' + e.message); }
+        this._globalRevision = g.revision;
+        this._globalPolicies = g.parsed;
+        const self = this;
+        structuralErrors(g.parsed).forEach(function (e) { self._structuralErrors.push('global: ' + e); });
+      }
       if (this._validationErrors.length > 0) {
         // Still load, but track errors
       }
@@ -378,6 +701,26 @@ class PolicyEngine {
         }
       });
     }
+    if (policies.rules !== undefined) {
+      if (!Array.isArray(policies.rules)) {
+        errors.push('rules must be a list');
+      } else {
+        policies.rules.forEach(function (entry, i) {
+          const result = validateRule(entry);
+          if (!result.valid) errors.push('rules[' + i + ']: ' + result.errors.join(', '));
+        });
+      }
+    }
+    if (policies.scope !== undefined) {
+      if (!policies.scope || typeof policies.scope !== 'object' || Array.isArray(policies.scope)) {
+        errors.push('scope must be an object keyed by: ' + SCOPE_KEYS.join(', '));
+      } else {
+        Object.keys(policies.scope).forEach(function (k) {
+          if (SCOPE_KEYS.indexOf(k) === -1) errors.push('scope.' + k + ': unknown scope key (expected ' + SCOPE_KEYS.join(', ') + ')');
+          else if (typeof policies.scope[k] !== 'string' || policies.scope[k] === '') errors.push('scope.' + k + ' must be a non-empty string');
+        });
+      }
+    }
 
     return errors;
   }
@@ -404,6 +747,23 @@ class PolicyEngine {
    * @returns {{ allowed: boolean, decision: string, reason: string, requiresApproval: boolean, violations: Array }}
    */
   evaluate(enforcementPoint, context) {
+    return this._evaluate(enforcementPoint, context).result;
+  }
+
+  /**
+   * evaluate() plus what decided it: meta.rule (the rule, actions.<a>,
+   * autonomy or pre_deployment entry that decided, null when nothing did),
+   * meta.scope (the matched rule's scope keys), meta.named (the policy names
+   * this action) and meta.inputScope (the scope values the rules were matched
+   * against).
+   */
+  _evaluate(enforcementPoint, context, opts) {
+    const meta = { rule: null, scope: null, named: false, inputScope: {} };
+    return { result: this._evaluateWith(enforcementPoint, context, meta, opts || {}), meta: meta };
+  }
+
+  /** opts.approvedAction: the action gate's require_approval has a valid approval, so it counts as allow; the rest of the point still decides. */
+  _evaluateWith(enforcementPoint, context, meta, opts) {
     // No policies loaded: instant ALLOW
     if (!this._policies) {
       return {
@@ -417,13 +777,24 @@ class PolicyEngine {
 
     const policies = this._policies.policies || this._policies;
 
-    // Autonomy ladder: only consulted for a pre_deployment check that names an action.
+    // A file the engine cannot read whole decides nothing but deny for every action, and names it, so no caller skips it.
+    if (enforcementPoint === 'pre_deployment' && context && context.action && this._structuralErrors.length) {
+      const why = 'policy file is invalid (fail-closed): ' + this._structuralErrors.join('; ');
+      meta.rule = 'policy-file'; meta.scope = null; meta.named = true;
+      return { allowed: false, decision: Decision.DENY, reason: why, requiresApproval: false, violations: [{ name: 'policy-file', action: 'deny', reason: why }] };
+    }
+    // Autonomy ladder, actions.<a> and scoped rules: only consulted for a pre_deployment check that names an action.
     if (enforcementPoint === 'pre_deployment' && context && context.action) {
-      const gate = this._evaluateAutonomy(policies, context.action);
-      if (gate) return gate;
+      const gate = this._decideAction(policies, context, meta);
+      if (gate && !(opts && opts.approvedAction && gate.decision === Decision.REQUIRE_APPROVAL)) return gate;
     }
 
     const entries = policies[enforcementPoint];
+    // pre_deployment gates (passed_gates) judge pr, push and deploy. merge, run, spend and incident are not deployments and
+    // send no passed_gates, so a gate list must not deny every one of them (review S1).
+    if (enforcementPoint === 'pre_deployment' && context && NAMED_ONLY_ACTIONS.indexOf(context.action) !== -1 && Array.isArray(entries) && entries.length) {
+      return { allowed: true, decision: Decision.ALLOW, reason: 'pre_deployment gates do not apply to ' + context.action, requiresApproval: false, violations: [] };
+    }
 
     if (!entries || !Array.isArray(entries) || entries.length === 0) {
       return {
@@ -470,6 +841,8 @@ class PolicyEngine {
     }
 
     const denied = violations.some(function (v) { return v.action === 'deny'; });
+    const decider = violations.filter(function (v) { return v.action === (denied ? 'deny' : 'require_approval'); })[0];
+    if (decider) { meta.rule = decider.name === undefined ? null : String(decider.name); meta.scope = null; }
 
     if (denied) {
       return {
@@ -525,7 +898,7 @@ class PolicyEngine {
    * permitted (or no autonomy is configured). An unknown level fails closed.
    */
   _evaluateAutonomy(policies, action) {
-    const level = policies.autonomy;
+    const level = NAMED_ONLY_ACTIONS.indexOf(action) !== -1 ? undefined : policies.autonomy; // merge/run/spend/incident: the level never decides them
     const override = policies.actions && typeof policies.actions === 'object' ? policies.actions[action] : undefined;
     if (level === undefined && override === undefined) return null;
     const mk = function (decision, reason) {
@@ -547,6 +920,440 @@ class PolicyEngine {
     const key = action === 'push' ? 'pr' : action;
     if (allowed[key] === true) return null;
     return mk(Decision.DENY, 'autonomy ' + level + ' does not permit ' + action);
+  }
+
+  /**
+   * One action against the autonomy ladder, actions.<a> and the scoped rules.
+   * The strictest wins (deny over require_approval over allow); on a tie the
+   * ladder decides, then the most specific rule, then the first in the file.
+   * Returns the blocking result or null (permitted so far), and fills meta.
+   */
+  _decideAction(policies, context, meta) {
+    const action = context.action;
+    const namedOnly = NAMED_ONLY_ACTIONS.indexOf(action) !== -1;
+    const actions = policies.actions && typeof policies.actions === 'object' && !Array.isArray(policies.actions) ? policies.actions : {};
+    const override = actions[action];
+    const rules = (Array.isArray(policies.rules) ? policies.rules : []).concat(this._inheritedRules());
+    meta.named = override !== undefined || rules.some(function (r) { return r && r.action === action; })
+      || (!namedOnly && policies.autonomy !== undefined);
+    meta.inputScope = this._resolveScope(policies, context, rules);
+
+    const gate = this._evaluateAutonomy(policies, action);
+    const ruled = this._evaluateRules(rules, context, meta.inputScope);
+    const rank = function (r) { return r ? RANK[RESULT_OF[r.decision]] : -1; };
+    if (gate && rank(gate) >= rank(ruled.block)) {
+      const badLevel = !namedOnly && policies.autonomy !== undefined && !allowedActions(policies.autonomy);
+      meta.rule = !badLevel && override !== undefined ? 'actions.' + action : 'autonomy';
+      meta.scope = null;
+      return gate;
+    }
+    if (ruled.block) { meta.rule = ruled.rule; meta.scope = ruled.scope; meta.approvalSource = ruled.approvalSource; return ruled.block; }
+    if (ruled.allowRule) { meta.rule = ruled.rule; meta.scope = ruled.scope; }
+    else if (override === 'allow') meta.rule = 'actions.' + action;
+    else if (!namedOnly && policies.autonomy !== undefined) meta.rule = 'autonomy';
+    return null;
+  }
+
+  /**
+   * The global file's entries that still apply under a project file: its rules
+   * that deny or require approval (an unknown result counts as deny) and its
+   * actions.<a> deny or require_approval, as rules named global:actions.<a>.
+   */
+  _inheritedRules() {
+    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : null;
+    if (!g) return [];
+    const out = [];
+    (Array.isArray(g.rules) ? g.rules : []).forEach(function (r, i) {
+      if (r && typeof r === 'object' && r.result !== 'allow') out.push(Object.assign({}, r, { name: 'global:' + (typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']') }));
+    });
+    const acts = g.actions && typeof g.actions === 'object' && !Array.isArray(g.actions) ? g.actions : {};
+    Object.keys(acts).forEach(function (a) {
+      if (acts[a] === 'deny' || acts[a] === 'require_approval') out.push({ name: 'global:actions.' + a, action: a, result: acts[a] });
+    });
+    return out;
+  }
+
+  /**
+   * The strictest matching rule for context.action: { block, rule, scope, allowRule }.
+   * A scope key the rule names but the context cannot resolve (no git origin, no
+   * scope block) does not stop a deny or require_approval rule: it applies, and
+   * the reason says which key was unresolved. It does stop an allow rule.
+   */
+  _evaluateRules(rules, context, scope) {
+    let best = null;
+    rules.forEach(function (r, i) {
+      if (!r || typeof r !== 'object' || r.action !== context.action) return;
+      let spec = 0;
+      const unresolved = [];
+      const restrictive = r.result !== 'allow';
+      for (let k = 0; k < SCOPE_KEYS.length; k++) {
+        const key = SCOPE_KEYS[k];
+        if (r[key] === undefined) continue;
+        if (scope[key] === undefined) {
+          if (!restrictive) return;
+          unresolved.push(key); spec++; continue;
+        }
+        const pats = Array.isArray(r[key]) ? r[key] : [r[key]];
+        if (!pats.some(function (p) { return scopeValueMatches(p, scope[key]); })) return;
+        spec++;
+      }
+      if (r.max_usd !== undefined || r.max_tokens !== undefined) {
+        const over = (typeof r.max_usd === 'number' && typeof context.usd === 'number' && context.usd > r.max_usd)
+          || (typeof r.max_tokens === 'number' && typeof context.tokens === 'number' && context.tokens > r.max_tokens);
+        if (!over) return;
+      }
+      const known = r.result === 'allow' || r.result === 'deny' || r.result === 'require_approval';
+      const res = known ? r.result : 'deny';
+      if (!best || RANK[res] > RANK[best.res] || (RANK[res] === RANK[best.res] && spec > best.spec)) {
+        best = { r: r, res: res, spec: spec, known: known, unresolved: unresolved, name: typeof r.name === 'string' && r.name ? r.name : 'rules[' + i + ']' };
+      }
+    });
+    if (!best) return { block: null, rule: null, scope: null, allowRule: null };
+    const matched = {};
+    SCOPE_KEYS.forEach(function (k) { if (best.r[k] !== undefined) matched[k] = best.r[k]; });
+    const scopeOut = Object.keys(matched).length ? matched : null;
+    if (best.res === 'allow') return { block: null, rule: best.name, scope: scopeOut, allowRule: best.r };
+    const approvalSource = best.res === 'require_approval' && best.r.approval_source === 'github_review' ? 'github_review' : 'local';
+    const reason = (!best.known ? 'rule ' + best.name + ' has an unknown result (fail-closed)'
+      : best.res === 'deny' ? 'rule ' + best.name + ' denies ' + context.action
+        : 'rule ' + best.name + ' requires approval for ' + context.action)
+      + (best.unresolved.length ? ' (scope ' + best.unresolved.join(', ') + ' could not be resolved, so the rule applies)' : '');
+    const decision = best.res === 'deny' ? Decision.DENY : Decision.REQUIRE_APPROVAL;
+    return {
+      block: {
+        allowed: false,
+        decision: decision,
+        reason: reason,
+        requiresApproval: decision === Decision.REQUIRE_APPROVAL,
+        violations: [{ name: best.name, action: best.res, reason: reason }],
+      },
+      rule: best.name,
+      scope: scopeOut,
+      allowRule: null,
+      approvalSource: approvalSource,
+    };
+  }
+
+  /**
+   * Scope values the rules are matched against: the caller's context.scope
+   * first, then the policy file's own `scope` block; repo falls back to the
+   * git origin (read only when a rule for this action names repo).
+   */
+  _resolveScope(policies, context, rules) {
+    const asMap = function (x) { return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; };
+    const g = this._globalPolicies && typeof this._globalPolicies === 'object' ? (this._globalPolicies.policies || this._globalPolicies) : {};
+    const fileScope = Object.assign({}, asMap(g.scope), asMap(policies.scope));
+    const ctxScope = asMap(context.scope);
+    const s = {};
+    SCOPE_KEYS.forEach(function (k) {
+      let v = ctxScope[k] !== undefined ? ctxScope[k] : fileScope[k];
+      if (typeof v !== 'string') return;
+      v = v.trim();
+      if (k === 'repo' && /^[a-z][a-z0-9+.-]*:\/\/|^[^@/\s]+@[^:/\s]+:/i.test(v)) v = repoFromRemote(v) || ''; // a url (the pull request's, from loki merge) becomes the canonical repo
+      if (v) s[k] = v;
+    });
+    if (s.repo === undefined && rules.some(function (r) { return r && r.action === context.action && r.repo !== undefined; })) {
+      const o = this._gitOriginRepo();
+      if (o) s.repo = o;
+    }
+    return s;
+  }
+
+  _gitOriginRepo() {
+    if (this._originRepo !== undefined) return this._originRepo;
+    this._originRepo = null;
+    try {
+      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
+      if (r.status === 0) this._originRepo = repoFromRemote(r.stdout);
+    } catch (_) { /* no git: repo stays unknown, so no repo-scoped rule matches */ }
+    return this._originRepo;
+  }
+
+  // -----------------------------------------------------------------
+  // Public: decide (evaluate plus a decision record) and approvals
+  // -----------------------------------------------------------------
+
+  /**
+   * evaluate() plus the decision record callers emit as policy.decided, in
+   * the lane A1 shape (PolicyDecidedData) plus extra keys:
+   *   { id, action, scope?, rule, decision, reason, inputs, policy_revision, named, approval? }
+   * scope (the matched rule's scope keys) is absent when no scoped rule decided.
+   * record is null when no policy file is loaded (nothing to record).
+   * A require_approval decision with a recorded approval for its id (same
+   * policy revision, a non-empty context.subject) becomes allow; the result
+   * then reads "approved by ...". An approval never lifts a deny.
+   */
+  decide(enforcementPoint, context) {
+    const ctx = context && typeof context === 'object' && !Array.isArray(context) ? context : {};
+    const ev = this._evaluate(enforcementPoint, ctx);
+    if (!this._policies) return { result: ev.result, record: null };
+    const inputs = {};
+    Object.keys(ctx).forEach(function (k) { if (k !== 'scope' && k !== 'content' && k !== 'github_review') inputs[k] = ctx[k]; }); // github_review is an answer to the decision, not part of it
+    if (typeof ctx.content === 'string') inputs.content_sha256 = sha256(ctx.content); // scanned content is never recorded, only its hash
+    inputs.point = enforcementPoint;
+    inputs.scope = ev.meta.inputScope;
+    const action = typeof ctx.action === 'string' ? ctx.action : null;
+    const id = sha256(canonicalJson(this._globalRevision ? [action, ev.meta.rule, inputs, this._revision, this._globalRevision] : [action, ev.meta.rule, inputs, this._revision]));
+    const record = { id: id, action: action };
+    if (ev.meta.scope) record.scope = ev.meta.scope;
+    record.rule = ev.meta.rule;
+    record.decision = RESULT_OF[ev.result.decision] || 'deny';
+    record.reason = ev.result.reason;
+    record.inputs = inputs;
+    record.policy_revision = this._revision;
+    if (this._globalRevision) record.global_policy_revision = this._globalRevision;
+    record.named = ev.meta.named;
+    let result = ev.result;
+    const viaGithub = record.decision === 'require_approval' && ev.meta.approvalSource === 'github_review';
+    if (record.decision === 'require_approval' && !viaGithub && (action === 'merge' || action === 'deploy')) record.approval_note = LOCAL_APPROVAL_NOTE; // review: the safe default is visible at decision time
+    if (viaGithub) record.approval_source = 'github_review';
+    if (viaGithub && typeof ctx.subject === 'string' && ctx.subject !== '') {
+      // review M1d: only an approving GitHub review on this head by someone other than the pull request's author answers
+      // this rule (the caller, loki merge, reads it through gh); a local approval does not count.
+      const gr = ctx.github_review && typeof ctx.github_review === 'object' ? ctx.github_review : null;
+      const by = gr && typeof gr.by === 'string' ? gr.by.trim() : '';
+      const author = typeof ctx.pr_author === 'string' ? ctx.pr_author.trim() : '';
+      const why = !gr ? null : !by ? 'it names no reviewer' : gr.head !== ctx.subject ? 'it reviewed another head' : !author ? 'the pull request author is unknown' : by.toLowerCase() === author.toLowerCase() ? 'the reviewer is the pull request author' : null;
+      if (gr && why) record.approval_ignored = ['GitHub review by ' + (by || '?').slice(0, 80) + ' ignored: ' + why];
+      if (gr && !why) {
+        const ev2 = this._evaluate(enforcementPoint, ctx, { approvedAction: true });
+        record.approval = { id: id, source: 'github_review', by: by, head: gr.head };
+        record.decision = RESULT_OF[ev2.result.decision] || 'deny';
+        result = ev2.result.allowed
+          ? { allowed: true, decision: Decision.ALLOW, reason: 'approved by GitHub review from ' + by + ' on head ' + String(gr.head).slice(0, 12) + ' (decision ' + id.slice(0, 12) + ')', requiresApproval: false, violations: [] }
+          : Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the GitHub review covers only ' + record.rule + ')' });
+        if (!ev2.result.allowed) record.rule = ev2.meta.rule;
+        record.reason = result.reason;
+      }
+    } else if (record.decision === 'require_approval' && typeof ctx.subject === 'string' && ctx.subject !== '') {
+      const a = this.findApproval(id);
+      this._lastApproval = a; // consumeApproval marks this one used
+      if (this.approvalProblems && this.approvalProblems.length) record.approval_ignored = this.approvalProblems.slice();
+      if (a) {
+        // The approval answers the action gate only. Everything else at this point (the pre_deployment gates) decides
+        // again with that gate as allow, so an approval never lifts more than an allow would (review M2).
+        const ev2 = this._evaluate(enforcementPoint, ctx, { approvedAction: true });
+        record.approval = { id: id, by: a.by, at: a.at };
+        record.decision = RESULT_OF[ev2.result.decision] || 'deny';
+        if (ev2.result.allowed) {
+          result = {
+            allowed: true,
+            decision: Decision.ALLOW,
+            reason: 'approved by ' + a.by + ' at ' + a.at + ' (decision ' + id.slice(0, 12) + ')',
+            requiresApproval: false,
+            violations: [],
+          };
+        } else {
+          result = Object.assign({}, ev2.result, { reason: ev2.result.reason + ' (the approval for decision ' + id.slice(0, 12) + ' covers only ' + record.rule + ')' });
+          record.rule = ev2.meta.rule;
+        }
+        record.reason = result.reason;
+      }
+    }
+    return { result: result, record: record };
+  }
+
+  /**
+   * The valid approval for a decision id, or null. The signature is the only
+   * thing trusted: the signed body itself carries the approver, the time, the
+   * decision id and the policy revision, and those are what is checked (kid and
+   * signature against this machine's receipt key, a non-empty approver and time,
+   * the current policy revision and global revision, unused, unexpired). The
+   * approval.recorded event is written for the record only; it is an unsigned
+   * line anyone can append, so it is not required (review item 8). The recorded
+   * require_approval decision under the id is a consistency check (approve()
+   * refuses an id never decided), not a control against a file edit. Every line
+   * that fails is ignored and its reason is kept in this.approvalProblems.
+   */
+  findApproval(decisionId) {
+    this.approvalProblems = [];
+    const lines = readJsonl(approvalsPath(this._projectDir)).filter(function (a) { return a.decision_id === decisionId && a.used === undefined; });
+    if (!lines.length) return null;
+    const key = loadReceiptKey();
+    const self = this;
+    let decided = null, used = null;
+    for (let i = 0; i < lines.length; i++) {
+      const a = lines[i];
+      const why = (function () {
+        if (typeof a.by !== 'string' || !a.by.trim() || typeof a.at !== 'string' || !a.at.trim()) return 'it has no approver or no time';
+        const sp = signatureProblem(a, key); if (sp) return sp;
+        if (a.policy_revision !== self._revision || (a.global_policy_revision || null) !== (self._globalRevision || null)) return 'it was made under another policy revision';
+        if (used === null) {
+          try { used = readUsedSignatures(); } catch (e) { used = e; }
+        }
+        if (used instanceof Error) return 'the approval-use store ' + usedStorePath() + ' cannot be read (' + (used.code || used.message) + '), so whether it was used cannot be checked (fail-closed)';
+        if (used.has(a.signature.sig)) return 'it was already used once (an approval is good for one decision; uses are kept in ' + usedStorePath() + ')';
+        const ttl = self._approvalTtlHours();
+        if (ttl !== null && !(Date.now() - Date.parse(a.at) <= ttl * 3600000)) return 'it expired (approval_ttl_hours ' + ttl + ')';
+        if (decided === null) decided = self._recordedDecision(decisionId);
+        if (!decided || decided.decision !== 'require_approval') return 'no require_approval decision is recorded under its id';
+        return null;
+      })();
+      if (!why) return a;
+      this.approvalProblems.push('approval by ' + String(a.by || '?').slice(0, 80) + ' ignored: ' + why);
+    }
+    return null;
+  }
+
+  /** approval_ttl_hours from the project file, else the global file; null when neither sets a positive number. */
+  _approvalTtlHours() {
+    const p = this._policies ? (this._policies.policies || this._policies) : {};
+    const g = this._globalPolicies ? (this._globalPolicies.policies || this._globalPolicies) : {};
+    const v = p.approval_ttl_hours !== undefined ? p.approval_ttl_hours : g.approval_ttl_hours;
+    return typeof v === 'number' && v > 0 ? v : null;
+  }
+
+  /**
+   * Mark the approval that lifted a decision as used (review S5, item 7): one approval answers one decision, once.
+   * Called by check.js when the gate acts on the decision (LOKI_POLICY_RECORD=1), never by a probe. The mark that
+   * decides goes to the machine's use store (usedStorePath, outside the checkout) under an exclusive lock; a copy in
+   * the checkout's approvals.jsonl is only a convenience. Throws when the store cannot be written: check.js then
+   * refuses the action (fail closed).
+   */
+  consumeApproval(record) {
+    if (!record || !record.approval || record.decision !== 'allow' || record.approval.source === 'github_review') return false; // a GitHub review is read from GitHub each time
+    const a = this._lastApproval;
+    if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
+    const store = usedStorePath();
+    fs.mkdirSync(path.dirname(store), { recursive: true, mode: 0o700 });
+    const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: record.id, approval_at: a.at, at: new Date().toISOString(), project_dir: this._projectDir }) + '\n';
+    withLock(store + '.lock', function () { fs.appendFileSync(store, line, { mode: 0o600 }); });
+    try { fs.appendFileSync(approvalsPath(this._projectDir), JSON.stringify({ v: 1, used: record.id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
+    return true;
+  }
+
+  /** The last require_approval policy.decided record with this id (else the last of any kind), from the repo change stream or a run log; null when none. */
+  _recordedDecision(decisionId) {
+    const dir = this._projectDir;
+    const files = [policyLogPath(dir)];
+    const runsDir = path.join(dir, '.loki', 'runs');
+    try {
+      fs.readdirSync(runsDir).sort().forEach(function (r) {
+        try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
+      });
+    } catch (_) { /* no runs */ }
+    let found = null, asked = null;
+    files.forEach(function (f) {
+      readJsonl(f).forEach(function (e) {
+        if (e.type !== 'policy.decided' || !e.data || e.data.id !== decisionId) return;
+        found = e.data;
+        if (e.data.decision === 'require_approval') asked = e.data;
+      });
+    });
+    return asked || found; // the decision as it was asked: a later allow (an approval used) or deny (a use that could not be marked) under the same id does not hide it
+  }
+
+  /**
+   * Record that `by` approves one require_approval decision. The decision must
+   * have been recorded (policy.decided in .loki/policy/events.jsonl or in a run
+   * log under .loki/runs) under the current policy revision. Appends the
+   * approval to .loki/policy/approvals.jsonl and an approval.recorded event to
+   * .loki/policy/events.jsonl. Returns { ok, approval, existing } or { ok: false, error }.
+   */
+  approve(decisionId, by, note) {
+    if (process.env[SESSION_MARKER]) return { ok: false, error: 'refused: this shell is inside a Loki build session (' + SESSION_MARKER + ' is set); a build session must not approve a policy decision' };
+    if (!/^[0-9a-f]{64}$/.test(String(decisionId || ''))) return { ok: false, error: 'decision id must be 64 lowercase hex characters' };
+    const who = String(by || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
+    if (!who) return { ok: false, error: 'who approves is unknown: pass --by <name> or set LOKI_ACTOR' };
+    if (!this._policies) return { ok: false, error: 'no policy file is loaded, so there is nothing to approve' };
+    const dir = this._projectDir;
+    const found = this._recordedDecision(decisionId);
+    if (!found) return { ok: false, error: 'no recorded policy decision has id ' + decisionId };
+    const key = loadReceiptKey();
+    if (!key) return { ok: false, error: 'no receipt signing key: approvals are signed with the receipt key (LOKI_RECEIPT_SIGNING_KEY_FILE or ~/.loki/keys/' + RECEIPT_KEY_BASENAME + '); run loki start once to create it' };
+    if (found.approval_source === 'github_review') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' needs an approving GitHub review on the pull request head by someone other than its author; a local approval does not count' };
+    if (found.decision !== 'require_approval') return { ok: false, error: 'decision ' + decisionId.slice(0, 12) + ' is ' + found.decision + '; only a require_approval decision can be approved' };
+    if (found.policy_revision !== this._revision) return { ok: false, error: 'the policies file changed since decision ' + decisionId.slice(0, 12) + ' was made; run the command again for a new decision' };
+    const prior = this.findApproval(decisionId);
+    if (prior) return { ok: true, approval: prior, existing: true };
+    const subject = found.inputs && typeof found.inputs.subject === 'string' ? found.inputs.subject : '';
+    const gitOut = function (args) { try { const r = childProcess.spawnSync('git', ['-C', dir].concat(args), { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() : ''; } catch (_) { return ''; } };
+    let osUser = null; try { osUser = os.userInfo().username || null; } catch (_) { osUser = null; }
+    const gitEmail = gitOut(['config', 'user.email']) || null;
+    // Is the approver the author of the change? Known when the decision names the pull request's author (merge), or when the
+    // subject is a commit this checkout has (its author email against the approver's git email); null when it cannot be known.
+    let isAuthor = null;
+    const prAuthor = found.inputs && typeof found.inputs.pr_author === 'string' ? found.inputs.pr_author.trim().toLowerCase() : '';
+    if (prAuthor) isAuthor = prAuthor === who.toLowerCase();
+    if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(subject) && gitEmail) {
+      const ae = gitOut(['log', '-1', '--format=%ae', subject]).toLowerCase();
+      if (ae) isAuthor = isAuthor === true || ae === gitEmail.toLowerCase();
+    }
+    const body = {
+      v: 1,
+      decision_id: decisionId,
+      action: typeof found.action === 'string' ? found.action : null,
+      policy_revision: this._revision,
+      by: who,
+      os_user: osUser,
+      git_email: gitEmail,
+      approver_is_author: isAuthor,
+      source: 'local',
+      at: new Date().toISOString(),
+      note: typeof note === 'string' && note ? redactNote(note.replace(/[\x00-\x1f\x7f]+/g, ' ')).slice(0, 500) : null,
+    };
+    if (this._globalRevision) body.global_policy_revision = this._globalRevision;
+    const approval = signRecord(body, key);
+    // Both or neither (review S4): the approval line goes first; if its approval.recorded event cannot be written the
+    // approvals file is cut back to its old size, and the caller gets an error, never a half-recorded approval.
+    const ap = approvalsPath(dir);
+    let before = 0;
+    try {
+      fs.mkdirSync(path.dirname(ap), { recursive: true });
+      try { before = fs.statSync(ap).size; } catch (_) { before = 0; }
+      fs.appendFileSync(ap, JSON.stringify(approval) + '\n');
+    } catch (e) {
+      return { ok: false, error: 'approval not recorded: ' + e.message };
+    }
+    const data = {
+      action: approval.action || 'unknown', decision: 'approved', approver: approval.by, via: 'cli', os_user: approval.os_user, git_email: approval.git_email, approver_is_author: approval.approver_is_author,
+      decision_id: approval.decision_id, at: approval.at, policy_revision: approval.policy_revision,
+      change_id: typeof found.change_id === 'string' && CHANGE_ID_RE.test(found.change_id) ? found.change_id : changeIdFor(dir, approval.action, subject, decisionId),
+    };
+    if (approval.note) data.reason = approval.note;
+    try {
+      appendPolicyEvent(dir, 'approval.recorded', data);
+    } catch (e) {
+      let kept = false;
+      try { fs.truncateSync(ap, before); } catch (_) { kept = true; }
+      return { ok: false, error: 'approval not recorded: its approval.recorded event could not be written (' + e.message + ')' + (kept ? '; the approval line could not be removed and is ignored, because it has no event' : '; nothing was kept') };
+    }
+    return { ok: true, approval: approval, existing: false };
+  }
+
+  /**
+   * Record that a gate refused an action because the policy file could not be evaluated (it does not load, or the check
+   * timed out): a policy.decided deny with rule policy-file. Works on a file that does not parse; the revision is the
+   * sha256 of its bytes when they can be read.
+   */
+  recordUnevaluable(action, subject, reason) {
+    let rev = this._revision;
+    if (!rev && this._policyPath) { try { rev = sha256(fs.readFileSync(this._policyPath)); } catch (_) { rev = null; } }
+    const id = sha256(canonicalJson([action, 'policy-file', { point: 'pre_deployment', action: action, subject: subject || null }, rev]));
+    return appendPolicyEvent(this._projectDir, 'policy.decided', {
+      id: id, action: String(action || 'unknown'), rule: 'policy-file', decision: 'deny', reason: 'policies file cannot be evaluated: ' + String(reason || 'unknown').slice(0, 500),
+      inputs: { point: 'pre_deployment', action: action, subject: subject || null }, policy_revision: rev, named: true,
+      change_id: changeIdFor(this._projectDir, action, subject, id),
+    });
+  }
+
+  /** Append a policy.decided event for a record to the repo policy change stream (decisions made outside a run). */
+  recordDecision(record) {
+    if (!record) return null;
+    const subject = record.inputs && typeof record.inputs.subject === 'string' ? record.inputs.subject : '';
+    const changeId = changeIdFor(this._projectDir, record.action, subject, record.id);
+    if (record.approval && record.approval.source === 'github_review') {
+      appendPolicyEvent(this._projectDir, 'approval.recorded', {
+        action: record.action || 'unknown', decision: 'approved', approver: record.approval.by, via: 'github',
+        decision_id: record.id, head: record.approval.head, at: new Date().toISOString(), policy_revision: this._revision, change_id: changeId,
+      });
+    }
+    return appendPolicyEvent(this._projectDir, 'policy.decided', Object.assign({}, record, { change_id: changeId }));
+  }
+
+  /** sha256 of the loaded policy file bytes, or null when none is loaded. */
+  getRevision() {
+    return this._revision;
   }
 
   _evaluatePreDeployment(entries, context, violations) {
@@ -617,24 +1424,6 @@ class PolicyEngine {
   // -----------------------------------------------------------------
 
   /**
-   * Get the list of approval gate definitions from the loaded policies.
-   */
-  getApprovalGates() {
-    if (!this._policies) return [];
-    const policies = this._policies.policies || this._policies;
-    return policies.approval_gates || [];
-  }
-
-  /**
-   * Get resource policies (for cost control integration).
-   */
-  getResourcePolicies() {
-    if (!this._policies) return [];
-    const policies = this._policies.policies || this._policies;
-    return policies.resource || [];
-  }
-
-  /**
    * Whether any policies are loaded.
    */
   hasPolicies() {
@@ -690,4 +1479,4 @@ class PolicyEngine {
 // Exports
 // -------------------------------------------------------------------
 
-module.exports = { PolicyEngine, parseSimpleYaml, allowedActions };
+module.exports = { PolicyEngine, parseSimpleYaml, allowedActions, canonicalJson, repoFromRemote, policyLogPath, approvalsPath };

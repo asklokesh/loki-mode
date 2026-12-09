@@ -1,7 +1,50 @@
 #!/usr/bin/env node
 'use strict';
 
+// Policy gate entry point, called by the engine10 PR gate (loki-ts
+// util/run_outputs.ts policyGate), `loki deploy --execute`, `loki merge` and
+// `loki policy`.
+//
+//   node check.js <enforcement_point> [context_json]
+//     stdout: {allowed, decision, reason, requiresApproval, violations} and, when
+//     a policy file is loaded, a `record` key (the decision record: id, action,
+//     scope?, rule, decision, reason, inputs, policy_revision, named, approval?). Exit 0 allow,
+//     2 require approval, 1 deny. No policy file: the output has no record key.
+//     LOKI_POLICY_RECORD=1 also appends a policy.decided event to
+//     .loki/policy/events.jsonl (a change stream, run change-policy; change_id from
+//     LOKI_CHANGE_ID, else the run whose receipt head_sha is the subject commit,
+//     else policy:<action>:<subject>) when the policy names the action.
+//
+//   node check.js --approve <decision-id> [--by <name>] [--note <text>]
+//     records an approval for one require_approval decision (who defaults to
+//     LOKI_ACTOR). stdout: the approval as JSON. Exit 0 recorded (or already
+//     recorded), 1 refused, 2 usage.
+
 var PolicyEngine = require('./engine').PolicyEngine;
+
+var projectDir = process.env.LOKI_PROJECT_DIR || process.cwd();
+
+if (process.argv[2] === '--approve') {
+    var args = process.argv.slice(3), id = args[0], by = process.env.LOKI_ACTOR || '', note = '';
+    for (var i = 1; i < args.length; i++) {
+        if (args[i] === '--by' && i + 1 < args.length) { by = args[++i]; }
+        else if (args[i] === '--note' && i + 1 < args.length) { note = args[++i]; }
+        else { process.stderr.write('Usage: node check.js --approve <decision-id> [--by <name>] [--note <text>]\n'); process.exit(2); }
+    }
+    if (!id) { process.stderr.write('Usage: node check.js --approve <decision-id> [--by <name>] [--note <text>]\n'); process.exit(2); }
+    var ae;
+    try { ae = new PolicyEngine(projectDir); } catch (e) { process.stderr.write('Policy engine failed to initialize: ' + e.message + '\n'); process.exit(1); }
+    if (ae.hasLoadErrors()) { process.stderr.write('Policy file present but could not be loaded: ' + ae.getValidationErrors().join('; ') + '\n'); process.exit(1); }
+    var res = ae.approve(id, by, note);
+    if (!res.ok) { process.stderr.write(res.error + '\n'); process.exit(1); }
+    process.stdout.write(JSON.stringify(Object.assign({ existing: res.existing }, res.approval)) + '\n');
+    process.exit(0);
+}
+
+if (process.argv[2] === '--record-unevaluable') {
+    // node check.js --record-unevaluable <action> <subject> <reason>: a gate refused because the policy could not be evaluated
+    try { new PolicyEngine(projectDir).recordUnevaluable(process.argv[3], process.argv[4], process.argv[5]); process.exit(0); } catch (e) { process.stderr.write('refusal not recorded: ' + e.message + '\n'); process.exit(1); }
+}
 
 var enforcementPoint = process.argv[2];
 if (!enforcementPoint) {
@@ -19,7 +62,6 @@ if (process.argv[3]) {
     }
 }
 
-var projectDir = process.env.LOKI_PROJECT_DIR || process.cwd();
 var engine;
 try {
     engine = new PolicyEngine(projectDir);
@@ -58,7 +100,28 @@ if (engine.hasLoadErrors()) {
     process.exit(1);
 }
 
-var result = engine.evaluate(enforcementPoint, context);
+var decided = engine.decide(enforcementPoint, context);
+var result = decided.result;
+if (decided.record && decided.record.approval_note) {
+    process.stderr.write('policy: decision ' + decided.record.id.slice(0, 12) + ' accepts a local approval; ' + decided.record.approval_note + '\n');
+}
+if (decided.record && decided.record.approval_ignored) {
+    decided.record.approval_ignored.forEach(function (w) { process.stderr.write('policy: decision ' + decided.record.id.slice(0, 12) + ': ' + w + '\n'); });
+}
+if (decided.record) {
+    if (process.env.LOKI_POLICY_RECORD === '1' && decided.record.named) {
+        // Mark the approval used before the decision is recorded or acted on: if the machine's use store cannot be
+        // written, the approval must not lift the gate (fail closed), and the recorded decision says deny.
+        try { engine.consumeApproval(decided.record); } catch (e) {
+            result = { allowed: false, decision: 'DENY', reason: 'the approval for decision ' + decided.record.id.slice(0, 12) + ' could not be marked used (' + e.message + '), so it does not lift the gate (fail-closed)', requiresApproval: false, violations: [] };
+            decided.record.decision = 'deny';
+            decided.record.reason = result.reason;
+            process.stderr.write('policy: ' + result.reason + '\n');
+        }
+        try { engine.recordDecision(decided.record); } catch (e) { process.stderr.write('policy decision not recorded: ' + e.message + '\n'); }
+    }
+    result = Object.assign({}, result, { record: decided.record });
+}
 process.stdout.write(JSON.stringify(result));
 
 if (!result.allowed) {

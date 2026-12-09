@@ -1108,6 +1108,7 @@ f="$(pr_facts)"; set -- $f
 [ "$4" = 1 ] && ok "exactly one review session in the run (the pre-seal cross-review)" || bad "review sessions in the run: $4 (want 1)"
 [ "$6" = PARTIAL ] && [ "$2" = True ] && ok "reviewer BLOCK caps the verdict at PARTIAL (draft PR)" || bad "BLOCK review gave verdict $6, draft $2"
 [ "$7" = True ] && ok "draft run: result-cost sum equals receipt cost to the cent" || bad "draft run: cost sum differs from the receipt"
+grep -q '"type":"policy.decided"' "$RUNDIR/events.jsonl" 2>/dev/null && bad "A2: a PR run with no policies file wrote a policy.decided event" || ok "A2: a PR run with no policies file writes no policy.decided event (the event stream is unchanged)"
 grep -q '"base_red"' "$RUNDIR/receipt-addendum-1.json" 2>/dev/null && bad "addendum marked a suite base_red with no red base" || ok "no base_red mark on a green base"
 # FR08: the review queue and the merge gate bind a receipt to a PR by head_sha, so the pushed PR branch must be exactly the sealed head
 pushed="$(git -C "$D/origin.git" rev-parse "loki/$(basename "$RUNDIR")" 2>/dev/null)"
@@ -1523,6 +1524,35 @@ run_pr snnew new LOKI_RISK_TIER=medium LOKI_PR_DRAFT=1
 SNN="$(snote)"
 [ "$SNB" = "VERIFIED False" ] && ok "G5 skip note: a full suite red only on base ids seals VERIFIED with no fix-round-skipped note holding it" || bad "G5 skip note: base-red-only suite sealed '$SNB' (want VERIFIED False)"
 case "$SNN" in "VERIFIED"*) bad "G5 skip note: a suite with a new failing id sealed VERIFIED ($SNN)" ;; *" True") ok "G5 skip note: the same suite with one new failing id is held by the fix-round-skipped note ($SNN)" ;; *) bad "G5 skip note: the new-id suite sealed '$SNN' (want the note to hold it)" ;; esac
+
+# A2 (policy engine, 2026-12-08): a policies file that requires approval for pr turns the PR into a draft, and the supervisor records the
+# PR gate's decision as one policy.decided event (stage pr, before pr.opened, inside the signed log): rule actions.pr, result
+# require_approval, the run id as the subject, revision = sha256 of the file. The file sits in the throwaway HOME's ~/.loki (the global
+# fallback engine.js reads) and is removed after the leg. From the bundle this leg also proves policyGate finds src/policies/check.js (it
+# resolved ../../../src from loki-ts/dist, outside the repo, and denied every PR as "check.js is missing" before A2).
+# Planted: drop the supervisor's policy.decided append (0 events); policyGate default path back to import.meta.dir (no PR, 0 events).
+mkdir -p "$HOME/.loki"; printf '%s' '{"actions":{"pr":"require_approval"}}' > "$HOME/.loki/policies.json"
+POLSHA="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$HOME/.loki/policies.json")"
+run_pr policy none LOKI_RISK_TIER=medium
+rm -f "$HOME/.loki/policies.json"
+f="$(python3 -I - "$RUNDIR" "$POLSHA" <<'PY'
+import json, os, sys
+rd, sha = sys.argv[1:3]
+ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl")) if l.strip().startswith("{")]
+pol = [e for e in ev if e.get("type") == "policy.decided"]
+pr = [e for e in ev if e.get("type") == "pr.opened"]
+sealed = [i for i, e in enumerate(ev) if e.get("type") == "log.sealed"]
+d = pol[0]["data"] if pol else {}
+before_pr = bool(pol and pr and ev.index(pol[0]) < ev.index(pr[0]))
+covered = bool(pol and sealed and ev.index(pol[0]) < sealed[-1])
+print(len(pol), pol[0]["stage"] if pol else None, d.get("rule"), d.get("decision"), d.get("inputs", {}).get("subject") == os.path.basename(rd), d.get("policy_revision") == sha,
+      bool(pr and pr[0]["data"].get("draft")), before_pr, covered)
+PY
+)"
+[ "$f" = "1 pr actions.pr require_approval True True True True True" ] && ok "A2: actions.pr require_approval: draft PR and one policy.decided (rule, result, run id subject, file revision) before pr.opened, inside the sealed log" || { bad "A2 policy PR run facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+A2KEY="${KEY:-}"; KEY="$D/k.pem"; git -C "$REPO" checkout -q --detach "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$RUNDIR/receipt.json" 2>/dev/null)" 2>/dev/null # a PR run ends on main; verify reads the sealed head
+r="$(verify_run)"; KEY="$A2KEY"; git -C "$REPO" checkout -q main 2>/dev/null # verify_run reads the global KEY; later legs keep theirs
+[ "$r" = "0 VERIFIED" ] && ok "A2: loki verify on the run with a policy.decided event: VERIFIED rc 0 (the event is inside the signed log)" || bad "A2: loki verify on the policy run gave '$r'"
 
 # FAILED-PR (2026-11-16, work-ps-1): a FAILED run with committed work opens a labelled draft PR instead of keeping its branch local,
 # with the failing checks first in the body and no pending deep-verify status. SECRET-PUSH: the one exception is a security scan

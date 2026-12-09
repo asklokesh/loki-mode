@@ -94,6 +94,7 @@ const RAW_RULES: Array<[string, (c: string) => boolean]> = [
   ["pattern", (c) => inOrder(c, ["eval"], ["base64"]) || inOrder(c, ["base64"], ["|"], ["sh"]) || c.includes("$(base64") || inOrder(c, ["eval"], ["$("])],
   ["pattern", (c) => inOrder(c, ["curl", "wget"], ["|"], ["sh"])],
   ["pattern", (c) => inOrder(c, ["rm "], LOKI_STATE) || c.includes("> .loki/council/") || c.includes("> .loki/config.yaml")],
+  ["pattern", (c) => c.includes(".loki/polic") || inOrder(c, ["loki"], ["policy"], ["approve"]) || inOrder(c, ["check.js"], ["--approve"])], // policy self-protection (validate-bash.sh _policy_guard): a superset of its path and approve patterns; an ordinary "approve" stays in-process
   ["pattern", (c) => { const m = FORK_HEAD.exec(c); return m !== null && inOrder(c.slice(m.index + m[0].length), ["|"], ["&"]); }],
 ];
 /** The first raw-text rule the command matches ("port" or "pattern"), or null. */

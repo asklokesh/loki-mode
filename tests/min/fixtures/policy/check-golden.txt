@@ -1,0 +1,156 @@
+none|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+none|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}
+propose|pre_deployment|{"action":"pr"}|1|{"allowed":false,"decision":"DENY","reason":"autonomy propose does not permit pr","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"autonomy propose does not permit pr"}]}
+propose|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+propose|pre_deployment|{"action":"deploy"}|1|{"allowed":false,"decision":"DENY","reason":"autonomy propose does not permit deploy","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"autonomy propose does not permit deploy"}]}
+propose|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+propose|pre_deployment|{"action":"push"}|1|{"allowed":false,"decision":"DENY","reason":"autonomy propose does not permit push","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"autonomy propose does not permit push"}]}
+propose|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+propose|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+propose|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+propose|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+propose|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+propose|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+propose|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+execute|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+execute|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+execute|pre_deployment|{"action":"deploy"}|1|{"allowed":false,"decision":"DENY","reason":"autonomy execute does not permit deploy","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"autonomy execute does not permit deploy"}]}
+execute|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+execute|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+execute|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+execute|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+execute|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+execute|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+execute|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+execute|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+execute|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+operate|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+operate|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+operate|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+operate|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+operate|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+operate|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+operate|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+operate|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+operate|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+operate|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+operate|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+operate|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prdeny|pre_deployment|{"action":"pr"}|1|{"allowed":false,"decision":"DENY","reason":"actions.pr is deny","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"actions.pr is deny"}]}
+prdeny|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prdeny|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prdeny|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prdeny|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prdeny|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prdeny|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prdeny|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prdeny|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prdeny|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prdeny|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prdeny|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prappr|pre_deployment|{"action":"pr"}|2|{"allowed":false,"decision":"REQUIRE_APPROVAL","reason":"actions.pr requires approval","requiresApproval":true,"violations":[{"name":"autonomy","action":"require_approval","reason":"actions.pr requires approval"}]}
+prappr|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prappr|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prappr|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prappr|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prappr|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prappr|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prappr|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prappr|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prappr|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+prappr|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+prappr|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+depallow|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+depallow|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+depallow|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+depallow|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+depallow|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+depallow|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+depallow|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+depallow|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+depallow|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+depallow|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+depallow|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+depallow|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badval|pre_deployment|{"action":"pr"}|1|{"allowed":false,"decision":"DENY","reason":"actions.pr has an unknown value (fail-closed)","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"actions.pr has an unknown value (fail-closed)"}]}
+badval|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badval|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badval|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badval|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badval|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badval|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badval|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badval|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badval|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badval|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badval|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badlevel|pre_deployment|{"action":"pr"}|1|{"allowed":false,"decision":"DENY","reason":"unknown autonomy level \"yolo\" (fail-closed)","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"unknown autonomy level \"yolo\" (fail-closed)"}]}
+badlevel|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badlevel|pre_deployment|{"action":"deploy"}|1|{"allowed":false,"decision":"DENY","reason":"unknown autonomy level \"yolo\" (fail-closed)","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"unknown autonomy level \"yolo\" (fail-closed)"}]}
+badlevel|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badlevel|pre_deployment|{"action":"push"}|1|{"allowed":false,"decision":"DENY","reason":"unknown autonomy level \"yolo\" (fail-closed)","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"unknown autonomy level \"yolo\" (fail-closed)"}]}
+badlevel|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badlevel|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badlevel|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badlevel|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badlevel|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+badlevel|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+badlevel|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+broken|pre_deployment|{"action":"pr"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_execution|{"action":"pr"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_deployment|{"action":"deploy"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_execution|{"action":"deploy"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_deployment|{"action":"push"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_execution|{"action":"push"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_deployment|{"action":"merge"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_execution|{"action":"merge"}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_deployment|{}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_execution|{}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_deployment|{"active_agents":3}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+broken|pre_execution|{"active_agents":3}|1|{"allowed":false,"decision":"DENY","reason":"Policy file present but could not be loaded (fail-closed): Failed to load policy file: Unexpected end of JSON input","requiresApproval":false,"violations":[]}
+yaml|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+yaml|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+yaml|pre_deployment|{"action":"deploy"}|2|{"allowed":false,"decision":"REQUIRE_APPROVAL","reason":"actions.deploy requires approval","requiresApproval":true,"violations":[{"name":"autonomy","action":"require_approval","reason":"actions.deploy requires approval"}]}
+yaml|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+yaml|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+yaml|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+yaml|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+yaml|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+yaml|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+yaml|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+yaml|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+yaml|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+preexec|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+preexec|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"All policies passed","requiresApproval":false,"violations":[]}
+preexec|pre_deployment|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+preexec|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"All policies passed","requiresApproval":false,"violations":[]}
+preexec|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+preexec|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"All policies passed","requiresApproval":false,"violations":[]}
+preexec|pre_deployment|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+preexec|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"All policies passed","requiresApproval":false,"violations":[]}
+preexec|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+preexec|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"All policies passed","requiresApproval":false,"violations":[]}
+preexec|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+preexec|pre_execution|{"active_agents":3}|1|{"allowed":false,"decision":"DENY","reason":"agents: Rule violated: active_agents <= 2","requiresApproval":false,"violations":[{"name":"agents","action":"deny","reason":"Rule violated: active_agents <= 2"}]}
+mergename|pre_deployment|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+mergename|pre_execution|{"action":"pr"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+mergename|pre_deployment|{"action":"deploy"}|1|{"allowed":false,"decision":"DENY","reason":"autonomy execute does not permit deploy","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"autonomy execute does not permit deploy"}]}
+mergename|pre_execution|{"action":"deploy"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+mergename|pre_deployment|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+mergename|pre_execution|{"action":"push"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+mergename|pre_deployment|{"action":"merge"}|1|{"allowed":false,"decision":"DENY","reason":"actions.merge is deny","requiresApproval":false,"violations":[{"name":"autonomy","action":"deny","reason":"actions.merge is deny"}]}
+mergename|pre_execution|{"action":"merge"}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+mergename|pre_deployment|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+mergename|pre_execution|{}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}
+mergename|pre_deployment|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_deployment","requiresApproval":false,"violations":[]}
+mergename|pre_execution|{"active_agents":3}|0|{"allowed":true,"decision":"ALLOW","reason":"No policies defined for pre_execution","requiresApproval":false,"violations":[]}

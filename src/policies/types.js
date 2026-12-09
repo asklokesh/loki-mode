@@ -185,8 +185,17 @@ function validateApprovalGate(entry) {
 // -------------------------------------------------------------------
 
 const AUTONOMY_LEVELS = ['propose', 'execute', 'operate'];
-const AUTONOMY_ACTION_KEYS = ['pr', 'push', 'deploy'];
+// pr, push and deploy are governed by the autonomy level. merge, run, spend and
+// incident are decided only by a policy that names them (actions.<a> or a rule):
+// a level alone never decides them, so a file that sets only `autonomy` leaves
+// those commands deciding exactly as they did before these actions existed.
+const LEVEL_ACTIONS = ['pr', 'push', 'deploy'];
+const NAMED_ONLY_ACTIONS = ['merge', 'run', 'spend', 'incident'];
+const AUTONOMY_ACTION_KEYS = LEVEL_ACTIONS.concat(NAMED_ONLY_ACTIONS);
 const AUTONOMY_ACTION_VALUES = ['allow', 'deny', 'require_approval'];
+// Scope keys a rule may name, each a flat key on the rule (the YAML reader
+// does not parse a map nested inside a list item).
+const SCOPE_KEYS = ['org', 'team', 'repo', 'risk_tier'];
 
 /**
  * What an autonomy level permits: propose = nothing, execute = open a PR,
@@ -225,6 +234,46 @@ function validateAutonomy(doc) {
     }
   }
   return errors;
+}
+
+/**
+ * Validate one entry of the top-level `rules` list:
+ *   { name, action, result, org?, team?, repo?, risk_tier?, max_usd?, max_tokens?, approval_source? }
+ * approval_source (local, the default, or github_review) says what may answer the rule's require_approval.
+ * action is one of AUTONOMY_ACTION_KEYS; result is allow|deny|require_approval;
+ * each scope key is a string or a list of strings (repo accepts * globs).
+ * A rule with an unknown result still loads and decides deny (fail-closed).
+ */
+function validateRule(entry) {
+  const errors = [];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { valid: false, errors: ['Entry must be an object'] };
+  }
+  if (typeof entry.name !== 'string' || entry.name.length === 0) {
+    errors.push('name is required and must be a non-empty string');
+  }
+  if (AUTONOMY_ACTION_KEYS.indexOf(entry.action) === -1) {
+    errors.push('action must be one of: ' + AUTONOMY_ACTION_KEYS.join(', '));
+  }
+  if (AUTONOMY_ACTION_VALUES.indexOf(entry.result) === -1) {
+    errors.push('result must be one of: ' + AUTONOMY_ACTION_VALUES.join(', ') + ' (an unknown result decides deny)');
+  }
+  SCOPE_KEYS.forEach(function (k) {
+    const v = entry[k];
+    if (v === undefined) return;
+    const ok = typeof v === 'string' ? v.length > 0
+      : Array.isArray(v) && v.length > 0 && v.every(function (x) { return typeof x === 'string' && x.length > 0; });
+    if (!ok) errors.push(k + ' must be a non-empty string or a non-empty list of strings');
+  });
+  if (entry.approval_source !== undefined && entry.approval_source !== 'local' && entry.approval_source !== 'github_review') {
+    errors.push('approval_source must be local or github_review');
+  }
+  ['max_usd', 'max_tokens'].forEach(function (k) {
+    if (entry[k] !== undefined && (typeof entry[k] !== 'number' || !(entry[k] >= 0))) {
+      errors.push(k + ' must be a non-negative number');
+    }
+  });
+  return { valid: errors.length === 0, errors };
 }
 
 // -------------------------------------------------------------------
@@ -343,8 +392,13 @@ module.exports = {
   validateData,
   validateApprovalGate,
   validateAutonomy,
+  validateRule,
   allowedActions,
   evaluateRule,
+  LEVEL_ACTIONS,
+  NAMED_ONLY_ACTIONS,
+  AUTONOMY_ACTION_KEYS,
+  SCOPE_KEYS,
   scanContent,
   SECRET_PATTERNS,
   PII_PATTERNS,

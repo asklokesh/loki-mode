@@ -70,12 +70,6 @@ policies:
       rule: "file_path must start with project_dir"
       action: deny
 
-  resource:
-    - name: token-budget
-      max_tokens: 1000000
-      alerts: [50, 80, 95]
-      on_exceed: require_approval
-
   data:
     - name: secret-scan
       type: secret_detection
@@ -86,12 +80,8 @@ No env var needed -- the engine auto-detects the policy file.
 
 **Verify:**
 ```bash
-# Check policies are loaded
-node -e "
-  const p = require('./src/policies');
-  p.init('.');
-  console.log('Policies loaded:', p.hasPolicies());
-"
+# Print the decision the policy engine makes for an action (pr, deploy, merge, ...)
+loki policy check pr
 ```
 
 ### Audit Logging
