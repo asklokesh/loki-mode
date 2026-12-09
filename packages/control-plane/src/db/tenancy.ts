@@ -165,7 +165,7 @@ export function resolveToken(db: Db, presented: string, at: Date = new Date(), e
   const ok = equal(sha256hex(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
   if (!m || !row || !ok) return null;
   if (row.revokedAt) return null;
-  if (row.expiresAt && Date.parse(row.expiresAt) <= at.getTime()) return null;
+  if (row.expiresAt && !(Date.parse(row.expiresAt) > at.getTime())) return null; // an unparseable expiry counts as expired
   let role: string | null = row.role;
   if (row.userId) role = db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, row.orgId), eq(memberships.userId, row.userId))).get()?.role ?? null;
   if (!isRole(role)) return null;

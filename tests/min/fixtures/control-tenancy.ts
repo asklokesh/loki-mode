@@ -246,6 +246,9 @@ await leg("threat: a revoked token, an expired token and a removed member's toke
   eq([r.status, r.json], [401, { error: "unauthorized" }], "revoked");
   const old = ten.createToken(t.db, { orgId: "acme", name: "old", userId: "alice", expiresDays: 1, at: new Date(Date.now() - 2 * 86_400_000) });
   eq([(await call(t, "GET", "/v1/runs", { tok: old.token })).status], [401], "expired");
+  const odd = ten.createToken(t.db, { orgId: "acme", name: "odd-expiry", userId: "alice", expiresDays: 30 });
+  t.db.$client.query("update api_tokens set expires_at = 'not a date' where id = ?").run(odd.id);
+  eq((await call(t, "GET", "/v1/runs", { tok: odd.token })).status, 401, "an unparseable expiry counts as expired");
   const ok1 = ten.createToken(t.db, { orgId: "acme", name: "soon", userId: "alice", expiresDays: 1 });
   eq((await call(t, "GET", "/v1/runs", { tok: ok1.token })).status, 200, "not yet expired");
   ten.createUser(t.db, { id: "leaver" }); ten.setMembership(t.db, { orgId: "acme", userId: "leaver", role: "member" });
