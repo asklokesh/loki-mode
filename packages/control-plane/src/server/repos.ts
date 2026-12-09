@@ -136,27 +136,32 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
 
 // ---- D3 accuracy ledger: what later happened to each pull request a Change opened (pr_outcomes, migration 0013) ----
 // One bounded pass, run from the server's existing 60 s reconcile timer (app.ts), only when LOKI_CP_ACCURACY=1 on a loopback-bound server. Never
-// on a request path: GET /v1/stats/outcomes and /v1/stats/accuracy read the table and never call gh. Per pass at most ACC.REPOS_PER_PASS repos, each
-// at most once per ACC.REPO_INTERVAL_MS; per repo one `repo view` (cached a day), one `pr list` when a pull request needs its state, two searches
-// for reverts, plus at most ACC.VIEWS_PER_PASS `pr view` calls in the whole pass for pull requests older than the list window. A failed call writes
-// nothing (the previous value stays) and the pass prints one stderr line. Text from GitHub is only matched by fixed regexes: no title, body,
+// on a request path: GET /v1/stats/outcomes and /v1/stats/accuracy read the table and never call gh. Per pass at most ACC.REPOS_PER_PASS repos; per
+// repo one `repo view` (cached a day), one `pr list` (newest ACC.LIST_LIMIT) and two revert searches, each at most once per ACC.REPO_INTERVAL_MS,
+// plus at most ACC.VIEWS_PER_PASS `pr view` calls in the whole pass for pull requests older than the list window. A repo with such a backlog stays
+// due every pass (views only) until it is drained. A failed call writes nothing (the previous value stays), a failed list spends no views, and
+// the pass prints one stderr line. Text from GitHub is only matched by fixed regexes: no title, body,
 // branch or author is stored, printed or passed to a shell (gh runs with a fixed argv and no shell).
 // Revert rules, ported from autonomy/lib/outcome_ledger.py detect_revert: (1) trailer: a commit on the default branch whose message carries
 // "This reverts commit <sha>" for the pull request's merge commit or its head commit (40 hex, exact, as `git log --fixed-strings` matches);
 // (2) revert_pr: a MERGED pull request of the same repo whose body says "Reverts owner/name#N" (GitHub's Revert button text; detect_revert has no
 // such rule). Where it differs from detect_revert: GitHub search covers the default branch only (detect_revert used `git log --all`), and it
 // reads GitHub, not a local clone. "none" is written only for a pull request merged into the default branch whose merge time the scan covered.
-export const ACC = { REPO_INTERVAL_MS: 30 * 60_000, RETRY_MS: 5 * 60_000, REPOS_PER_PASS: 3, VIEWS_PER_PASS: 10, LIST_LIMIT: 100, SEARCH_LIMIT: 100, DEFAULT_TTL_MS: 24 * 3_600_000 } as const;
+export const ACC = { REPO_INTERVAL_MS: 30 * 60_000, RETRY_MS: 5 * 60_000, REPOS_PER_PASS: 3, VIEWS_PER_PASS: 20, LIST_LIMIT: 500, SEARCH_LIMIT: 100, DEFAULT_TTL_MS: 24 * 3_600_000 } as const;
 const SHA40 = /^[0-9a-f]{40}$/;
 const ISO = (x: unknown): string | null => (typeof x === "string" && x.length <= 40 && !Number.isNaN(Date.parse(x)) ? new Date(x).toISOString() : null);
 const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/;
 const TRAILER = /This reverts commit ([0-9a-f]{40})/g;
-/** The jq filter gh applies to the revert pull request list: number, merge time and the "Reverts owner/name#N" references of each body, so no body
- *  leaves gh and the output stays small. */
-export const REVERT_PR_JQ = '[.[] | {number, mergedAt, refs: [(.body // "") | scan("[Rr]everts +([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)")]}]';
+/** The jq filter gh applies to the revert pull request list: number, creation and merge times and the "Reverts owner/name#N" references of each
+ *  body, so no body leaves gh and the output stays small. The search sorts by creation (newest first): a revert pull request is opened after the
+ *  merge it reverts, so a full page covers every merge at or after the oldest creation time it holds. */
+export const REVERT_PR_JQ = '[.[] | {number, createdAt, mergedAt, refs: [(.body // "") | scan("[Rr]everts +([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)")]}]';
+export const REVERT_PR_SEARCH = "Reverts in:body sort:created-desc";
 
-export interface AccuracyState { lastScan: Map<string, number>; defaults: Map<string, { branch: string | null; at: number }>; inflight: boolean }
-export const accuracyState = (): AccuracyState => ({ lastScan: new Map(), defaults: new Map(), inflight: false });
+/** Per server process: when each repo's list and revert scan last ran, the repos with pull requests still waiting for a `pr view`, the cached
+ *  default branches. Lost on restart, which only makes the next pass scan again. */
+export interface AccuracyState { lastList: Map<string, number>; lastRevert: Map<string, number>; backlog: Set<string>; viewFailed: Map<string, number>; defaults: Map<string, { branch: string | null; at: number }>; inflight: boolean }
+export const accuracyState = (): AccuracyState => ({ lastList: new Map(), lastRevert: new Map(), backlog: new Set(), viewFailed: new Map(), defaults: new Map(), inflight: false });
 export interface AccuracyPass { repos: number; calls: number; failed: number; reason: string | null }
 type OutRow = typeof prOutcomes.$inferSelect;
 type GhPr = { number?: unknown; state?: unknown; mergedAt?: unknown; mergeCommit?: unknown; headRefOid?: unknown; baseRefName?: unknown };
@@ -174,9 +179,10 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
       const repo = `${m[1]}/${m[2]}`.toLowerCase();
       (byRepo.get(repo) ?? byRepo.set(repo, new Map()).get(repo)!).set(Number(m[3]), u!);
     }
-    const t0 = now();
-    const due = [...byRepo.keys()].filter((r) => t0 - (st.lastScan.get(r) ?? -Infinity) >= ACC.REPO_INTERVAL_MS)
-      .sort((a, b) => (st.lastScan.get(a) ?? -Infinity) - (st.lastScan.get(b) ?? -Infinity) || a.localeCompare(b)).slice(0, ACC.REPOS_PER_PASS);
+    const t0 = now(), since = (m: Map<string, number>, r: string): number => t0 - (m.get(r) ?? -Infinity);
+    const last = (r: string): number => Math.min(st.lastList.get(r) ?? -Infinity, st.lastRevert.get(r) ?? -Infinity);
+    const due = [...byRepo.keys()].filter((r) => st.backlog.has(r) || since(st.lastList, r) >= ACC.REPO_INTERVAL_MS || since(st.lastRevert, r) >= ACC.REPO_INTERVAL_MS)
+      .sort((a, b) => last(a) - last(b) || a.localeCompare(b)).slice(0, ACC.REPOS_PER_PASS);
     let views = 0;
     const call = async (argv: string[]): Promise<{ ok: boolean; stdout: string }> => {
       pass.calls++;
@@ -216,27 +222,37 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
         return prStale(r.state, r.checkedAt, t);
       };
       const want = [...nums].filter(([, u]) => needsState(u)), wanted = new Set(want.map(([n]) => n));
+      st.backlog.delete(repo);
       if (want.length > 0) {
         const seen = new Set<number>();
-        const l = await call(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(ACC.LIST_LIMIT), "--json", "number,state,mergedAt,mergeCommit,headRefOid,baseRefName"]);
-        const list = l.ok ? json(l.stdout) : undefined;
-        if (Array.isArray(list)) for (const p of list as GhPr[]) {
-          const n = typeof p.number === "number" ? p.number : -1, url = nums.get(n);
-          if (url && wanted.has(n) && saveState(url, p)) seen.add(n);
+        let listOk = true;
+        if (t - (st.lastList.get(repo) ?? -Infinity) >= ACC.REPO_INTERVAL_MS) {
+          const l = await call(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(ACC.LIST_LIMIT), "--json", "number,state,mergedAt,mergeCommit,headRefOid,baseRefName"]);
+          const list = l.ok ? json(l.stdout) : undefined;
+          listOk = Array.isArray(list);
+          if (Array.isArray(list)) for (const p of list as GhPr[]) {
+            const n = typeof p.number === "number" ? p.number : -1, url = nums.get(n);
+            if (url && wanted.has(n) && saveState(url, p)) seen.add(n);
+          }
+          st.lastList.set(repo, listOk ? t : t - ACC.REPO_INTERVAL_MS + ACC.RETRY_MS);
         }
         for (const [n, url] of want) {
-          if (seen.has(n) || views >= ACC.VIEWS_PER_PASS) continue;
+          // a pull request whose view failed waits a full interval before it is viewed again, so it never spends the budget every pass
+          if (seen.has(n) || t - (st.viewFailed.get(url) ?? -Infinity) < ACC.REPO_INTERVAL_MS) continue;
+          if (!listOk || views >= ACC.VIEWS_PER_PASS) { if (listOk) st.backlog.add(repo); continue; }
           views++;
           const v = await call(["pr", "view", String(n), "--repo", repo, "--json", "state,mergedAt,mergeCommit,headRefOid,baseRefName"]);
           const p = v.ok ? json(v.stdout) : undefined;
-          if (p && typeof p === "object") saveState(url, p as GhPr);
+          if (p && typeof p === "object" && saveState(url, p as GhPr)) st.viewFailed.delete(url);
+          else st.viewFailed.set(url, t);
         }
-      }
+      } else st.lastList.set(repo, t);
       // revert scan: only when this repo has a merged pull request whose merge commit is known
       const mine = new Set(nums.values()), merged = [...rows.values()].filter((r) => r.state === "merged" && !!r.mergeSha && mine.has(r.prUrl));
-      if (merged.length > 0) {
+      if (merged.length > 0 && t - (st.lastRevert.get(repo) ?? -Infinity) >= ACC.REPO_INTERVAL_MS) {
+        const failedScan = pass.failed;
         const c = await call(["search", "commits", "This reverts commit", "--repo", repo, "--sort", "committer-date", "--order", "desc", "--limit", String(ACC.SEARCH_LIMIT), "--json", "sha,commit"]);
-        const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", "Reverts in:body", "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,mergedAt,body", "--jq", REVERT_PR_JQ]);
+        const p = await call(["pr", "list", "--repo", repo, "--state", "merged", "--search", REVERT_PR_SEARCH, "--limit", String(ACC.SEARCH_LIMIT), "--json", "number,createdAt,mergedAt,body", "--jq", REVERT_PR_JQ]);
         const commits = c.ok ? json(c.stdout) : undefined, prs = p.ok ? json(p.stdout) : undefined;
         if (Array.isArray(commits) && Array.isArray(prs)) {
           const trailers = new Map<string, { ref: string; at: string | null }>();
@@ -248,9 +264,10 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             for (const m of x.commit.message.slice(0, 20_000).matchAll(TRAILER)) if (!trailers.has(m[1]!)) trailers.set(m[1]!, { ref: x.sha, at });
           }
           const revertPrs = new Map<number, { ref: string; at: string | null }>();
-          for (const x of prs as Array<{ number?: unknown; mergedAt?: unknown; refs?: unknown }>) {
-            const at = ISO(x?.mergedAt);
-            if (at && (!oldestP || at < oldestP)) oldestP = at;
+          for (const x of prs as Array<{ number?: unknown; createdAt?: unknown; mergedAt?: unknown; refs?: unknown }>) {
+            const at = ISO(x?.mergedAt), created = ISO(x?.createdAt);
+            if (!created) oldestP = "9999";
+            else if (!oldestP || created < oldestP) oldestP = created;
             if (!Number.isInteger(x?.number) || !Array.isArray(x.refs)) continue;
             for (const r of x.refs as unknown[]) {
               if (!Array.isArray(r) || typeof r[0] !== "string" || r[0].toLowerCase() !== repo || !/^[0-9]{1,7}$/.test(String(r[1]))) continue;
@@ -258,7 +275,8 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
               if (!revertPrs.has(target)) revertPrs.set(target, { ref: String(x.number), at });
             }
           }
-          // a full page means the search may have stopped before older reverts: only merges at or after the oldest hit it returned are covered
+          // a full page means the search may have stopped before older reverts: only merges at or after the oldest hit it returned (commit time,
+          // pull request creation time) are covered; a hit with no readable time covers nothing
           const cutC = commits.length >= ACC.SEARCH_LIMIT ? oldestC ?? "9999" : null, cutP = prs.length >= ACC.SEARCH_LIMIT ? oldestP ?? "9999" : null;
           const cut = [cutC, cutP].filter((x): x is string => x !== null).sort().pop() ?? null;
           const numOf = new Map([...nums].map(([n, u]) => [u, n]));
@@ -274,9 +292,10 @@ export async function refreshAccuracy(db: Db, gh: GhRunner, st: AccuracyState, n
             }
           }
         }
-      }
-      // a repo whose calls failed is tried again after RETRY_MS, not after the full interval
-      st.lastScan.set(repo, pass.failed > failedBefore ? t - ACC.REPO_INTERVAL_MS + ACC.RETRY_MS : t);
+        st.lastRevert.set(repo, pass.failed > failedScan ? t - ACC.REPO_INTERVAL_MS + ACC.RETRY_MS : t);
+      } else if (merged.length === 0) st.lastRevert.set(repo, t);
+      // the default-branch read and the revert scan failing are tried again after RETRY_MS, not after the full interval
+      if (pass.failed > failedBefore && !dflt) st.lastList.set(repo, Math.min(st.lastList.get(repo) ?? t, t - ACC.REPO_INTERVAL_MS + ACC.RETRY_MS));
     }
   } finally { st.inflight = false; }
   return pass;

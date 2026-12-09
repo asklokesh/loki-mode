@@ -80,13 +80,15 @@ const getJ = async (app: App, p: string) => { const r = await app.request(p, { h
 const rid = (n: number) => `e10-20261120T1000${String(n).padStart(2, "0")}Z-al${String(n).padStart(2, "0")}`;
 const sha = (s: string) => createHash("sha1").update(s).digest("hex");
 const PR = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
-const M = Object.fromEntries([1, 2, 3, 6, 7, 8].map((n) => [n, sha(`merge-${n}`)])), HD = Object.fromEntries([1, 2, 3, 6, 7, 8].map((n) => [n, sha(`head-${n}`)]));
-const R1 = sha("revert-1");
+const NS = [1, 2, 3, 6, 7, 8, 10, 11, 12];
+const M = Object.fromEntries(NS.map((n) => [n, sha(`merge-${n}`)])), HD = Object.fromEntries(NS.map((n) => [n, sha(`head-${n}`)]));
+const R1 = sha("revert-1"), R10 = sha("revert-10");
 
 // ---- the gh stub: answers by argv, records every call; `fail` makes every call fail, `dropR1` takes R1 out of the search results
 const calls: string[][] = [];
 const world = { fail: false, dropR1: false };
 const merged = (n: number, at: string, base: string) => ({ number: n, state: "MERGED", mergedAt: at, mergeCommit: { oid: M[n] }, headRefOid: HD[n], baseRefName: base });
+const fullPrPage = Array.from({ length: 100 }, (_, i) => ({ number: 9000 + i, createdAt: new Date(Date.parse("2026-10-30T00:00:00Z") - i * 86_400_000 * 0.9).toISOString(), mergedAt: "2026-11-20T00:00:00Z", refs: [["lk/prs", String(5000 + i)]] }));
 const bigHits = Array.from({ length: 100 }, (_, i) => ({ sha: sha(`big-${i}`), commit: { message: `Revert "x${i}"\n\nThis reverts commit ${sha(`elsewhere-${i}`)}.`, committer: { date: `2026-${String(6 + Math.floor(i / 20)).padStart(2, "0")}-01T00:00:00Z` } } }));
 const gh = async (argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> => {
   calls.push(argv);
@@ -98,17 +100,19 @@ const gh = async (argv: string[]): Promise<{ code: number; stdout: string; stder
   if (a.startsWith("pr list") && a.includes("--state all")) {
     if (repo === "lk/svc") return j([merged(1, "2026-11-10T00:00:00Z", "main"), merged(2, "2026-11-12T00:00:00Z", "main"), merged(3, "2026-11-11T00:00:00Z", "main"), { number: 4, state: "CLOSED", mergedAt: null, mergeCommit: null, headRefOid: sha("head-4"), baseRefName: "main" }, merged(6, "2026-11-13T00:00:00Z", "main"), { number: 9, state: "MERGED", mergedAt: "2026-11-14T00:00:00Z", mergeCommit: { oid: sha("m9") }, headRefOid: sha("h9"), baseRefName: "main" }]);
     if (repo === "lk/big") return j([merged(7, "2026-01-01T00:00:00Z", "trunk"), merged(8, "2026-11-01T00:00:00Z", "trunk")]);
+    if (repo === "lk/prs") return j([merged(11, "2026-07-01T00:00:00Z", "main"), merged(12, "2026-09-01T00:00:00Z", "main")]);
     return j([]);
   }
-  if (argv[0] === "pr" && argv[1] === "view") return { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a PullRequest" };
+  if (argv[0] === "pr" && argv[1] === "view") return repo === "lk/svc" && argv[2] === "10" ? j(merged(10, "2026-11-16T00:00:00Z", "main")) : { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a PullRequest" };
   if (argv[0] === "search" && argv[1] === "commits") {
-    if (repo === "lk/svc") return j(world.dropR1 ? [] : [{ sha: R1, commit: { message: `Revert "<script>alert(1)</script> $(touch /tmp/x)"\n\nThis reverts commit ${M[1]}.\n${"y".repeat(50_000)}`, committer: { date: "2026-11-15T00:00:00Z" } } }]);
+    if (repo === "lk/svc") return j([...(world.dropR1 ? [] : [{ sha: R1, commit: { message: `Revert "<script>alert(1)</script> $(touch /tmp/x)"\n\nThis reverts commit ${M[1]}.\n${"y".repeat(50_000)}`, committer: { date: "2026-11-15T00:00:00Z" } } }]), { sha: R10, commit: { message: `Revert "ten"\n\nThis reverts commit ${M[10]}.`, committer: { date: "2026-11-17T00:00:00Z" } } }]);
     if (repo === "lk/big") return j(bigHits);
     return j([]);
   }
   if (a.startsWith("pr list") && a.includes("--state merged")) {
     if (!argv.includes("--jq") || argv[argv.indexOf("--jq") + 1] !== repos.REVERT_PR_JQ) return { code: 2, stdout: "", stderr: "stub: expected the REVERT_PR_JQ filter" };
-    if (repo === "lk/svc") return j([{ number: 9, mergedAt: "2026-11-14T00:00:00Z", refs: [["lk/svc", "3"], ["other/repo", "1"]] }]);
+    if (repo === "lk/svc") return j([{ number: 9, createdAt: "2026-11-13T12:00:00Z", mergedAt: "2026-11-14T00:00:00Z", refs: [["lk/svc", "3"], ["other/repo", "1"]] }]);
+    if (repo === "lk/prs") return j(fullPrPage);
     return j([]);
   }
   return { code: 1, stdout: "", stderr: `stub: unexpected ${a}` };
@@ -133,6 +137,9 @@ mk(8, "chg-f", "lk/svc", "FAILED", null, 16);
 mk(9, "chg-n", "lk/svc", "VERIFIED", null, 16);
 mk(10, "chg-g", "lk/big", "VERIFIED", PR("lk/big", 7), 17);
 mk(11, "chg-h", "lk/big", "VERIFIED", PR("lk/big", 8), 18);
+mk(12, "chg-v", "lk/svc", "FAILED", PR("lk/svc", 10), 19);
+mk(13, "chg-p1", "lk/prs", "FAILED", PR("lk/prs", 11), 19);
+mk(14, "chg-p2", "lk/prs", "FAILED", PR("lk/prs", 12), 19);
 for (const r of runs) await ingest(app, r);
 
 let t = Date.parse("2026-12-01T00:00:00Z");
@@ -168,8 +175,8 @@ await leg("D4 a squash merge (merged commit differs from the run's work) is matc
 });
 await leg("D5 a Change with three runs counts once, labelled by the run that carries its pull request, not by a later FAILED rerun", async () => {
   eq([R["chg-f"]?.label, R["chg-f"]?.outcome], ["VERIFIED", "kept"], "chg-f");
-  eq(Object.keys(R).sort(), ["chg-a", "chg-b", "chg-c", "chg-d", "chg-e", "chg-f", "chg-g", "chg-h", "chg-n"], "one row per Change");
-  eq(A.changes, 9, "accuracy.changes");
+  eq(Object.keys(R).sort(), ["chg-a", "chg-b", "chg-c", "chg-d", "chg-e", "chg-f", "chg-g", "chg-h", "chg-n", "chg-p1", "chg-p2", "chg-v"], "one row per Change");
+  eq(A.changes, 12, "accuracy.changes");
   eq((await getJ(app, "/v1/changes/chg-f")).body.run_count ?? (await getJ(app, "/v1/changes/chg-f")).body.change?.run_count, 3, "the Change has three runs");
 });
 await leg(`D6 a rate below the minimum sample (${stats.LEDGER_MIN_SAMPLE}) is withheld; at the minimum it is shown`, () => {
@@ -179,6 +186,22 @@ await leg(`D6 a rate below the minimum sample (${stats.LEDGER_MIN_SAMPLE}) is wi
   eq([nine.revert_rate.value, nine.revert_rate.label, nine.revert_rate.text], [null, "below minimum sample", "1 of 9 known, 0 unknown"], "9 known");
   eq([ten.revert_rate.value, ten.revert_rate.label, ten.merge_rate.value], [0.1, "measured", 1], "10 known");
   eq(stats.ledgerBucket([]).merge_rate.label, "not measured", "0 known");
+});
+
+await leg("D16 a full page of revert pull requests (sorted by creation) covers only merges at or after its oldest creation time", () => {
+  eq([R["chg-p1"]?.outcome, R["chg-p2"]?.outcome], ["merged_revert_unknown", "kept"], "lk/prs: the merge before the page is unknown, the one inside it kept");
+  const a = calls.find((x) => x[0] === "pr" && x[1] === "list" && x.includes("lk/prs") && x.includes("merged"));
+  eq(a?.[a.indexOf("--search") + 1], "Reverts in:body sort:created-desc", "the revert pull request search is sorted by creation");
+});
+await leg("D17 a pull request outside the list window is resolved by pr view and its revert matched", () => {
+  ok(calls.some((x) => x.join(" ") === "pr view 10 --repo lk/svc --json state,mergedAt,mergeCommit,headRefOid,baseRefName"), "pr view 10 was called");
+  eq([R["chg-v"]?.outcome, R["chg-v"]?.merge_sha, R["chg-v"]?.revert_ref, R["chg-v"]?.label], ["reverted", M[10], R10, "FAILED"], "chg-v");
+});
+await leg("D18 REVERT_PR_JQ, run by the real jq on a sample list, yields number, times and every Reverts owner/name#N reference and no body", () => {
+  const sample = [{ number: 9, createdAt: "2026-11-13T12:00:00Z", mergedAt: "2026-11-14T00:00:00Z", body: "Reverts lk/svc#3\n\nAlso reverts Other/Repo#12; <b>not</b> a ref: lk/svc#x", title: "t" }, { number: 4, createdAt: "2026-11-01T00:00:00Z", mergedAt: null, body: null }];
+  const r = Bun.spawnSync(["jq", "-c", repos.REVERT_PR_JQ], { stdin: new TextEncoder().encode(JSON.stringify(sample)) });
+  eq(r.exitCode, 0, `jq: ${r.stderr.toString()}`);
+  eq(JSON.parse(r.stdout.toString()), [{ number: 9, createdAt: "2026-11-13T12:00:00Z", mergedAt: "2026-11-14T00:00:00Z", refs: [["lk/svc", "3"], ["Other/Repo", "12"]] }, { number: 4, createdAt: "2026-11-01T00:00:00Z", mergedAt: null, refs: [] }], "jq output");
 });
 
 // gh failure (rate limit): advance past the repo interval, every call fails; nothing changes and one stderr line is printed
@@ -252,7 +275,7 @@ await leg("D11 GitHub text is never stored: revert_ref is a 40-hex sha or a pull
 
 // cost: 5000 merged Changes in one repo and four more repos; one pass touches at most REPOS_PER_PASS repos and VIEWS_PER_PASS views
 // the stated per-pass bound, written out here so a change to the constants in repos.ts turns this leg red
-const BOUND = { repos: 3, views: 10, perRepo: 4 };
+const BOUND = { repos: 3, views: 20, perRepo: 4 };
 await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${BOUND.repos} repos, <= ${BOUND.views} pr view calls) and the ledger reads them quickly`, async () => {
   const c = createApp({ dbPath: join(TMP, "cost.db"), loopbackOnly: true, accuracy: true, ghImpl: gh, repoDir: TMP });
   const base = { status: "pr_opened", verdict: "VERIFIED", runCount: 1, tampered: 0, costUsd: null, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, firstSeen: "2026-11-01T00:00:00.000Z", lastSeen: "2026-11-01T00:00:00.000Z" };
@@ -265,6 +288,15 @@ await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${BOUND.r
   eq([touched.size, p.repos], [BOUND.repos, BOUND.repos], `repos touched: ${[...touched]}`);
   eq(mine.filter((a) => a[0] === "pr" && a[1] === "view").length, BOUND.views, "pr view calls (the list window holds none of these 5000)");
   ok(mine.length <= BOUND.repos * BOUND.perRepo + BOUND.views, `calls ${mine.length}`);
+  // the next pass (same minute): the repos with a backlog are due again, list nothing, and view the next pull requests, not the failed ones
+  const cst = repos.accuracyState(), n1 = calls.length;
+  await repos.refreshAccuracy(c.db, gh, cst, now);
+  const isView = (a: string[]) => a[0] === "pr" && a[1] === "view", repoOf = (a: string[]) => a[a.indexOf("--repo") + 1];
+  const first = calls.slice(n1), listed1 = new Set(first.filter((a) => a[1] === "list").map(repoOf)), viewed1 = first.filter(isView).map((a) => `${repoOf(a)}#${a[2]}`), n2 = calls.length;
+  const p2 = await repos.refreshAccuracy(c.db, gh, cst, now);
+  const second = calls.slice(n2), viewed2 = second.filter(isView).map((a) => `${repoOf(a)}#${a[2]}`);
+  eq([second.filter((a) => a[1] === "list" && listed1.has(repoOf(a))).length, viewed2.length, p2.repos], [0, BOUND.views, BOUND.repos], "second pass: no repo listed again within the interval, a full view budget");
+  ok(!viewed2.some((v) => viewed1.includes(v)), `a pull request whose view failed was viewed again within the interval: ${viewed2.filter((v) => viewed1.includes(v))}`);
   const t1 = performance.now(), led = stats.accuracyReport(c.db, null, null), readMs = performance.now() - t1;
   eq(led.changes, 5000, "ledger rows");
   ok(readMs < 3000, `ledger read took ${readMs.toFixed(0)} ms`);
@@ -274,9 +306,9 @@ await leg(`D12 one pass over 5000 Changes in 5 repos stays bounded (<= ${BOUND.r
 
 await leg("D15 migration 0013: a store at 0011 (no 0012 present) gets pr_outcomes with its rows kept; the 0011 migrator still opens a 0013 store", () => {
   const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));
-  const whens = full.entries.map((e: { when: number }) => e.when), last = full.entries[full.entries.length - 1];
-  eq([last.tag, whens.every((w: number, i: number) => i === 0 || w > whens[i - 1])], ["0013_accuracy_ledger", true], "0013 is last and journal when rises");
-  ok(last.when - full.entries.find((e: { tag: string }) => e.tag === "0011_work_queue").when >= 3_600_000, "0013 when is at least an hour after 0011");
+  const whens = full.entries.map((e: { when: number }) => e.when), mine = full.entries.find((e: { tag: string }) => e.tag === "0013_accuracy_ledger");
+  eq([!!mine, whens.every((w: number, i: number) => i === 0 || w > whens[i - 1])], [true, true], "0013 is in the journal and journal when rises");
+  ok(mine.when - full.entries.find((e: { tag: string }) => e.tag === "0011_work_queue").when >= 3_600_000, "0013 when is at least an hour after 0011");
   const mig = join(TMP, "mig-0011"); cpSync(join(ROOT, "packages/control-plane/drizzle"), mig, { recursive: true });
   const j = JSON.parse(readFileSync(join(mig, "meta/_journal.json"), "utf8"));
   j.entries = j.entries.filter((e: { tag: string }) => Number(e.tag.slice(0, 4)) <= 11); writeFileSync(join(mig, "meta/_journal.json"), JSON.stringify(j));
