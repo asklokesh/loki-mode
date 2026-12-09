@@ -281,6 +281,15 @@ await leg("review 2 item 5: source assign gives a source to an organisation (com
   eq(t.db.$client.query("select org_id from source_orgs where source_id = 'srcA'").get(), { org_id: "beta" }, "reassigned");
   ten.runTenancyCommand(t.db, ["source", "release", "srcA"], io);
 });
+await leg("review 2 item 6: removal matches case the way access does, and a removal that changed nothing exits non-zero", async () => {
+  const io = { out: () => {}, err: () => {} };
+  ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--add", "Acme/Case-Test"], io); // stored mixed case: both sides must be lower-cased
+  eq(ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--remove", "acme/CASE-test"], io), 0, "different case removes");
+  ok(!ten.orgRepos(t.db, "acme").includes("acme/case-test"), "access gone");
+  eq(ten.runTenancyCommand(t.db, ["org", "repos", "acme", "--remove", "acme/case-test"], io), 1, "removing nothing exits 1");
+  eq(ten.runTenancyCommand(t.db, ["org", "repos", "nosuchorg", "--remove", "x/y"], io), 1, "an unknown organisation exits 1");
+  eq(ten.runTenancyCommand(t.db, ["member", "remove", "acme", "bob"], io), 1, "removing a non-member exits 1");
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");

@@ -289,7 +289,15 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
         const add = opt(rest, "--add"), del = opt(rest, "--remove"); if (!pos[0] || (!add && !del)) break;
         const list = (v: string) => v.split(",").map((r) => r.trim()).filter(Boolean);
         if (add) { addProjectRepos(db, { orgId: pos[0], projectId: opt(rest, "--project"), repos: list(add), at }); io.out(`Added ${list(add).length} repository(s) to ${pos[0]}\n`); }
-        if (del) { let n = 0; for (const r of list(del)) n += db.delete(projectRepos).where(and(eq(projectRepos.orgId, pos[0]), eq(projectRepos.repo, r))).returning().all().length; io.out(`Removed ${n} repository entry(s) from ${pos[0]}\n`); }
+        if (del) {
+          // review 2 item 6: access matches case-insensitively, so removal does too; a removal that changed nothing is an error, not a quiet 0
+          needOrg(db, pos[0]);
+          const want = new Set(list(del).map((r) => r.toLowerCase()));
+          const hit = db.select().from(projectRepos).where(eq(projectRepos.orgId, pos[0])).all().filter((x) => want.has(x.repo.toLowerCase()));
+          for (const x of hit) db.delete(projectRepos).where(and(eq(projectRepos.orgId, x.orgId), eq(projectRepos.projectId, x.projectId), eq(projectRepos.repo, x.repo))).run();
+          if (!hit.length) { io.err(`loki tenancy: none of ${[...want].join(", ")} is a repository of ${pos[0]}\n`); return 1; }
+          io.out(`Removed ${hit.length} repository entry(s) from ${pos[0]}\n`);
+        }
         return 0;
       }
       case "team create": if (!pos[0] || !pos[1]) break; createTeam(db, { orgId: pos[0], id: pos[1], name: opt(rest, "--name"), at }); io.out(`Created team ${pos[0]}/${pos[1]}\n`); return 0;
@@ -297,7 +305,7 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
       case "user create": if (!pos[0]) break; createUser(db, { id: pos[0], email: opt(rest, "--email"), name: opt(rest, "--name"), at }); io.out(`Created user ${pos[0]}\n`); return 0;
       case "user list": { const us = db.select().from(users).orderBy(users.id).all(); io.out(us.length ? us.map((u) => `${u.id}${u.email ? `  ${u.email}` : ""}\n`).join("") : "(no users)\n"); return 0; }
       case "member add": { const role = opt(rest, "--role"); if (!pos[0] || !pos[1] || !role) break; setMembership(db, { orgId: pos[0], userId: pos[1], role, at }); io.out(`${pos[1]} is ${role} of ${pos[0]}\n`); return 0; }
-      case "member remove": if (!pos[0] || !pos[1]) break; io.out(removeMembership(db, { orgId: pos[0], userId: pos[1] }) ? `Removed ${pos[1]} from ${pos[0]}\n` : `${pos[1]} was not a member of ${pos[0]}\n`); return 0;
+      case "member remove": if (!pos[0] || !pos[1]) break; if (!removeMembership(db, { orgId: pos[0], userId: pos[1] })) { io.err(`loki tenancy: ${pos[1]} is not a member of ${pos[0]}\n`); return 1; } io.out(`Removed ${pos[1]} from ${pos[0]}\n`); return 0;
       case "member list": { if (!pos[0]) break; const ms = listMembers(db, pos[0]); io.out(ms.length ? ms.map((m) => `${m.user_id}  ${m.role}\n`).join("") : "(no members)\n"); return 0; }
       case "token create": case "token generate": case "token new": {
         const org = opt(rest, "--org"); if (!pos[0] || !org) break;
