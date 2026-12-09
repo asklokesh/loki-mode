@@ -534,8 +534,10 @@ await leg("C18 review S5: a worker whose heartbeats go unanswered stops its run 
     setTimeout(() => { res({ rc: 0, output: "" }); stop.abort(); }, 20_000);
   });
   const errs: string[] = [];
+  const deadline = setTimeout(() => stop.abort(), 25_000); // a run that never starts still ends the leg
   await queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (x: string) => errs.push(x), runner: runner as never,
     control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: f, cwd: d, stop: stop.signal, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) } });
+  clearTimeout(deadline);
   ok(abortedAt > 0 && abortedAt <= 11_000, `run stopped at ${abortedAt} ms`);
   ok(errs.join("").includes("no heartbeat"), errs.join(""));
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "leased", "not completed; it expires back to the queue");
