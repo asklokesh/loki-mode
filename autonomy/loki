@@ -28273,8 +28273,18 @@ cmd_enterprise() {
             local auth_enabled="${LOKI_ENTERPRISE_AUTH:-false}"
             local audit_disabled="${LOKI_AUDIT_DISABLED:-false}"
             local audit_force_on="${LOKI_ENTERPRISE_AUDIT:-false}"
+            # Tenancy lines only with LOKI_TENANCY on; off, this output is the 11.208.0 text (plus the truth fixes below)
+            local tenancy_on=""
+            case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) tenancy_on=1 ;; esac
 
-            if [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
+            if [ -n "$tenancy_on" ]; then
+                if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
+                    echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
+                else
+                    echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then serves 127.0.0.1 only)"
+                fi
+                echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)"
+            elif [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
                 echo -e "  Token Auth:     ${GREEN}Enabled${NC}"
             else
                 echo -e "  Token Auth:     ${DIM}Disabled${NC}"
@@ -28297,7 +28307,12 @@ cmd_enterprise() {
 
             echo ""
             echo "Configure with environment variables:"
-            echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
+            if [ -n "$tenancy_on" ]; then
+                echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
+                echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
+            else
+                echo "  export LOKI_ENTERPRISE_AUTH=true     # Token authentication"
+            fi
             echo "  export LOKI_AUDIT_DISABLED=true      # Disable audit logging"
             echo "  export LOKI_ENTERPRISE_AUDIT=true    # Force audit on (legacy)"
             echo ""
