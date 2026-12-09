@@ -216,10 +216,10 @@ await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated
 
 // ---------- routes ----------
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
-const mk = (o: { queue?: boolean; tenancy?: boolean; token?: string } = {}) => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ...o }); };
-const call = async (a: { app: { fetch: (r: Request, e: unknown) => Promise<Response> | Response } }, method: string, path: string, o: { tok?: string; body?: unknown } = {}) => {
-  const headers: Record<string, string> = { host: "127.0.0.1", ...(o.tok ? { authorization: `Bearer ${o.tok}` } : {}), ...(o.body !== undefined ? { "content-type": "application/json" } : {}) };
-  const r = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }), LOOP);
+const mk = (o: { queue?: boolean; tenancy?: boolean; token?: string; loopbackOnly?: boolean } = {}) => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ...o }); };
+const call = async (a: { app: { fetch: (r: Request, e: unknown) => Promise<Response> | Response } }, method: string, path: string, o: { tok?: string; body?: unknown; headers?: Record<string, string>; peer?: string } = {}) => {
+  const headers: Record<string, string> = { host: "127.0.0.1", ...(o.tok ? { authorization: `Bearer ${o.tok}` } : {}), ...(o.body !== undefined ? { "content-type": "application/json" } : {}), ...(o.headers ?? {}) };
+  const r = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }), o.peer ? { requestIP: () => ({ address: o.peer }) } : LOOP);
   let b: Record<string, unknown> = {}; try { b = await r.json() as Record<string, unknown>; } catch { /* empty */ }
   return { status: r.status, body: b };
 };
@@ -267,6 +267,32 @@ await leg("R4 rule 2: with queue_items dropped the server still starts, runs and
   eq([r1.status, r1.body.code, r2.status], [503, "queue_unavailable", 503], "503");
   eq(captured.filter((l) => l.includes("work queue unavailable")).length, 1, "one stderr line");
   a.close();
+});
+
+await leg("R5 review M1: on a loopback bind every queue route refuses a foreign Origin, a text/plain POST, a foreign Host and a remote peer (403), as /v1/start does; nothing is written", async () => {
+  const a = mk({ queue: true });
+  for (const [m, p] of ROUTES) {
+    const body = m === "POST" ? { kind: "start", ref: "acme/api#1", repo: "acme/api", owner: "w" } : undefined;
+    eq((await call(a, m, p, { body, headers: { origin: "https://evil.example" } })).status, 403, `${m} ${p} foreign origin`);
+    if (m === "POST") eq((await call(a, m, p, { body, headers: { "content-type": "text/plain" } })).status, 403, `${m} ${p} text/plain`);
+    eq((await call(a, m, p, { body, headers: { host: "evil.example" } })).status, 403, `${m} ${p} foreign host`);
+    eq((await call(a, m, p, { body, peer: "10.0.0.5" })).status, 403, `${m} ${p} remote peer`);
+  }
+  eq((await call(a, "POST", "/v1/queue/items", { body: { kind: "start", ref: "acme/api#1", repo: "acme/api" }, headers: { origin: "http://127.0.0.1:57374" } })).status, 201, "a loopback page and a non-browser client still pass");
+  eq((a.db as unknown as { $client: { query: (s: string) => { get: () => { n: number } } } }).$client.query("select count(*) n from queue_items").get().n, 1, "only the allowed one written");
+  a.close();
+});
+await leg("R6 review M1: on a non-loopback bind the queue is not mounted without the owner token (404, one stderr line); with it a remote worker passes and a browser Origin is refused", async () => {
+  captured.length = 0;
+  const open = mk({ queue: true, loopbackOnly: false });
+  for (const [m, p] of ROUTES) eq((await call(open, m, p, { body: m === "POST" ? {} : undefined, peer: "10.0.0.5" })).status, 404, `${m} ${p} no token`);
+  ok(captured.some((l) => l.includes("not mounted")), "stderr line");
+  open.close();
+  const t = mk({ queue: true, loopbackOnly: false, token: "own" });
+  eq((await call(t, "GET", "/v1/queue/stats", { peer: "10.0.0.5" })).status, 401, "no token");
+  eq((await call(t, "POST", "/v1/queue/items", { tok: "own", peer: "10.0.0.5", body: { kind: "start", ref: "acme/api#1", repo: "acme/api" } })).status, 201, "remote worker with the owner token");
+  eq((await call(t, "POST", "/v1/queue/items", { tok: "own", peer: "10.0.0.5", body: { kind: "start", ref: "acme/api#2", repo: "acme/api" }, headers: { origin: "https://evil.example" } })).status, 403, "browser origin");
+  t.close();
 });
 
 // ---------- loki queue (CLI) ----------

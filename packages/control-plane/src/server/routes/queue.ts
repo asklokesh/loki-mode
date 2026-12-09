@@ -12,7 +12,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { actorLabel } from "../actor.ts";
+import { isLoopbackHost } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
+import { originOk } from "./start.ts";
 
 export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
 
@@ -73,7 +75,7 @@ function record(sqlite: Database, at: string, kind: string, id: string, result: 
 }
 
 export type EnqueueIn = { kind?: unknown; ref?: unknown; repo?: unknown; request?: unknown; dedupe_key?: unknown; priority?: unknown; max_attempts?: unknown };
-export type QueueResult = { status: 200 | 201 | 400 | 404 | 409 | 429 | 503; body: Record<string, unknown> };
+export type QueueResult = { status: 200 | 201 | 400 | 403 | 404 | 409 | 429 | 503; body: Record<string, unknown> };
 const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400, body: { error, code } });
 
 /** Enqueue one item. Idempotent on dedupe_key while an item with that key is open (200 with deduped true; a different kind, ref or repo under the
@@ -264,11 +266,26 @@ const MAX_BODY = 64_000;
  *  stderr line; the rest of the server is untouched (rule 2). */
 export function mount(ctx: RouteCtx): void {
   if (!ctx.queue || !ctx.sqlite) return;
-  const sqlite = ctx.sqlite, app = ctx.app;
+  // Mounted as /v1/start is (review M1): on a loopback bind only loopback requests (the socket peer and the Host) from a loopback page or a
+  // non-browser client, and a JSON body on every POST, so no web page open on this machine can queue work. On any other bind only with the owner
+  // token (the bearer guard enforces it) and never from a browser (an Origin header is refused); with no token the queue is not mounted at all.
+  const loopback = ctx.act === ctx.app;
+  if (!loopback && !ctx.token) { process.stderr.write("loki-control: the work queue is not mounted: a non-loopback bind needs LOKI_CONTROL_TOKEN\n"); return; }
+  const sqlite = ctx.sqlite, app = loopback ? ctx.act : ctx.app;
+  type C = { req: { text: () => Promise<string>; header: (n: string) => string | undefined; method: string } };
+  const refusal = (c: C): string | null => {
+    if (loopback && (!ctx.peerIsLoopback(c as never) || !isLoopbackHost(c.req.header("host")))) return "loopback requests only";
+    const origin = c.req.header("origin");
+    if (loopback ? !originOk(origin) : origin !== undefined) return "origin not allowed";
+    if (c.req.method === "POST" && !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return "content-type must be application/json";
+    return null;
+  };
   let warned = false;
-  const guard = async (c: { req: { text: () => Promise<string> } } | null, f: (body: Record<string, unknown>) => QueueResult): Promise<QueueResult> => {
+  const guard = async (c: C, f: (body: Record<string, unknown>) => QueueResult): Promise<QueueResult> => {
+    const no = refusal(c);
+    if (no) return { status: 403, body: { error: no, code: "refused" } };
     let body: Record<string, unknown> = {};
-    if (c) {
+    if (c.req.method === "POST") {
       const text = await c.req.text();
       if (text.length > MAX_BODY) return { status: 400, body: { error: `body over ${MAX_BODY} characters`, code: "body_too_large" } };
       if (text.trim() !== "") {
@@ -283,12 +300,12 @@ export function mount(ctx: RouteCtx): void {
   };
   const send = (c: { json: (b: unknown, s: number) => Response }, r: QueueResult) => c.json(r.body, r.status);
   app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => enqueue(sqlite, b))));
-  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(null, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
-  app.get("/v1/queue/items/:id", async (c) => send(c, await guard(null, () => {
+  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
+  app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {
     const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
     return r ? { status: 200, body: { item: itemOut(r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
   })));
-  app.get("/v1/queue/stats", async (c) => send(c, await guard(null, () => queueStats(sqlite))));
+  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => queueStats(sqlite))));
   app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => lease(sqlite, b))));
   app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
