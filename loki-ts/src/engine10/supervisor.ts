@@ -39,7 +39,7 @@ import { alreadyDoneTextComment, policyGate, prGate, renderMainOutput, runIntent
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
 import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
-import { encodeEstimate, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
+import { encodeEstimate, quoteAfterSizing, sizedQuoteLine, startText } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
 export const BARE_START_LINE = "Build session: bare (one tool, short prompt; Loki still proves the result).";
@@ -263,7 +263,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const onWorkerLine = (line: string): void => {
     const e = log.ingest(line); if (e) { lastEventMs = Date.now(); stuck.event(String(e.stage ?? "unknown"), Date.now()); quiet.event(e.stage ?? null, e.type, Date.now()); }
     if (e?.type === "session.started" && typeof e.data.pgid === "number") sessionGroups.add(e.data.pgid); if (e?.type === "receipt.sealed") { sealed = e.data; log.checkpoint(e.data["receipt_sha256"]); }
-    if (e?.type === "variant" && !sizedQuoteSaid) { const sl = sizedQuoteLine(env, opts.sizedQuote !== true, false, e.type, e.data.size, join(opts.repoDir, ".loki", "runs")); if (typeof e.data.size === "string") sizedQuoteSaid = true; if (sl) process.stdout.write(`${sl}\n`); } // #694: once the run has sized its task, a second quote from finished runs of that size
+    if (e?.type === "variant" && !sizedQuoteSaid) { const sl = sizedQuoteLine(env, opts.sizedQuote !== true, false, e.type, e.data.size, join(opts.repoDir, ".loki", "runs"), env.LOKI_E10_COST_ESTIMATE, Number(opts.started?.["max_cost_usd"]) || 0); if (typeof e.data.size === "string") sizedQuoteSaid = true; if (sl) process.stdout.write(`${sl}\n`); } // #694: once the run has sized its task, a second quote from finished runs of that size
     if (e?.type === "variant" && e.data.intent_confirm === true && workerEnv.LOKI_INTENT_TTY === "1") {
       void askIntent(String(e.data.card ?? ""), join(opts.repoDir, ".loki", "runs", opts.runId));
     }
@@ -606,6 +606,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   for (const e of [env, process.env]) { if (buildMode.mode === "bare") e[SESSION_MODE_ENV] = "bare"; else delete e[SESSION_MODE_ENV]; delete e.LOKI_E10_BARE_SESSION; }
   const routeStart = routeStartLine(process.env, provider); // FC-35: printed before any stage, so it states the pre-plan state only (route.json does not exist yet). R1-15: null unless LOKI_ROUTER is on, so the start line is byte-identical otherwise
   const costEst = encodeEstimate(process.env, repoDir, undefined, model, { road, provider }); if (costEst) env.LOKI_E10_COST_ESTIMATE = costEst; // 11.3.0 T1: null under LOKI_COST_PREVIEW=0
+  const afterSizing = !json && costEst !== null && quoteAfterSizing(process.env, join(repoDir, ".loki", "runs")); // #694: ONE estimate per run: the start line, or the sized line once the task is sized, never both
   const downgrades = modelDowngrades(provider); // D86 L1: any downgrade is printed here and recorded on run.started (key only when non-empty, receipt hashes stay stable)
   // PR-BASE begin (2 of 2): where the run starts and what its pull request targets, decided before the header and before any model spend (util/base_guard.ts prBasePlan). A run with no pull request, and a run whose HEAD is already in the target, change nothing here.
   for (const e of [env, process.env]) { delete e.LOKI_E10_START_FROM; delete e.LOKI_E10_PR_TARGET; } // never inherited: only this run's own plan sets them
@@ -618,7 +619,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (prPlan?.pr_base) process.env.LOKI_PR_BASE = env.LOKI_PR_BASE = prPlan.pr_base; // the push opens the pull request into the user's branch (stages/pr.ts stackBase)
   // The header is at most three short lines: target and base; the model and how to change it; the cap (when one is set), the estimate and, under --verified, the verified-mode bounds. The rest (no-cap note, downgrades) is behind --verbose. Only a run with LOKI_ROUTER on gets a fourth line: its route and the downgrades that route makes.
   const downLine = downgrades.length ? `downgrade: ${downgrades.map((d) => `${d.stage} ${d.model} (${d.reason})`).join(", ")}` : "";
-  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", costEst ? startText(JSON.parse(costEst), cap.usd) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
+  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", costEst && !afterSizing ? startText(JSON.parse(costEst), cap.usd) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
     verbose ? [cap.usd > 0 ? "" : capNote(cap.usd, cap.source), routeStart ? "" : downLine].filter(Boolean).join("; ") : ""].filter(Boolean);
   if (!json) process.stdout.write(`${headLines.join("\n")}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
   if (!json && buildMode.mode === "bare") process.stdout.write(`${BARE_START_LINE}\n`); else if (!json && buildMode.set) process.stdout.write(`Build session: full (${buildMode.why}).\n`); // BARE-SESSION D8: nothing when LOKI_SESSION is unset and the mode is full, so the default header is unchanged
@@ -659,7 +660,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const statusStep = noPr || !ISSUE_RE.test(task) ? undefined : (await import("../util/run_outputs.ts")).issueStatusProjector({ pushSh: (await import("./stages/pr.ts")).DEFAULT_PUSH_SH, env, origin: readOriginUrl(repoDir), repoDir, runDir, runId, issueRef: task, eventsPath }), stopPlan = statusStep ? tail(eventsPath, (e) => { if (e.type === "stage.completed" && e.stage === "plan") void statusStep(); }, { intervalMs: 500 }) : () => {};
   let refusedAs: PreflightBlocker = "other"; // AN-08
   const res = await runSupervisor({
-    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: !json, notProvenShown: !json && !quiet,
+    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet,
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,

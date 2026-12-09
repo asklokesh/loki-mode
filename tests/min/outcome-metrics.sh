@@ -330,7 +330,7 @@ const opencode = m.priorFor("openrouter/some-vendor/model", {});
 console.log(JSON.stringify({ tier: def?.tier, first, auto, autoNoHaiku, off, opencode }));' "$QDIR/cache" 2>&1)"
 tier="$(printf '%s' "$qout" | jq -r .tier 2>/dev/null)"; first="$(printf '%s' "$qout" | jq -r .first 2>/dev/null)"
 [ "$tier" = "loki-default" ] && ok "default-path model has a prior (loki-default)" || bad "default-path prior: $qout"
-grep -qE '^estimate: about \$0\.19 \(range \$0\.12-\$0\.39\), about 1 min \(range 1-5 min\), first run in this repo' <<< "$first" && ok "first-run quote carries dollars and a time band: $first" || bad "first-run quote text: $first"
+[ "$first" = "estimate: about \$0.19 (range \$0.12-\$0.39), about 1 min (range 1-5 min), prior (loki-default): no project shape here" ] && ok "prior quote carries dollars and a time band, says it is a prior and why, never 'first run in this repo': $first" || bad "prior quote text: $first"
 [ "$(printf '%s' "$qout" | jq -r .auto 2>/dev/null)" = "loki-haiku-flag" ] && ok "LOKI_ROUTER=auto quotes the haiku-flag band" || bad "router auto tier: $qout"
 [ "$(printf '%s' "$qout" | jq -r .autoNoHaiku 2>/dev/null)" = "loki-default" ] && ok "LOKI_ROUTER=auto with LOKI_ALLOW_HAIKU=false keeps the provider-default quote" || bad "router auto, no haiku tier: $qout"
 grep -q '^estimate: NOT AVAILABLE' <<< "$(printf '%s' "$qout" | jq -r .off 2>/dev/null)" && ok "LOKI_COST_PRIOR=0 drops the first-run prior" || bad "LOKI_COST_PRIOR=0: $qout"
@@ -452,6 +452,11 @@ const rows = cp.rowsFromReceipts(runs);
 out.large = cp.sizedText(rows, "large");
 out.small = cp.sizedText(rows, "small");
 out.none = cp.sizedText([], "large");
+// #694: fewer than 3 finished runs of the size: the carried start quote (here the benchmark prior), then the count
+const prior = { ok: false, reason: "0 finished runs for shape ts-lib, need 3", prior: cp.priorFor("claude-opus-4-1", {}) };
+out.small_prior = cp.sizedText(rows, "small", prior);
+out.large_cap = cp.sizedText(rows, "large", undefined, 5);
+out.after = [cp.quoteAfterSizing({}, runs), cp.quoteAfterSizing({ LOKI_COST_CONFIRM: "1" }, runs), cp.quoteAfterSizing({ LOKI_COST_PREVIEW: "0" }, runs), cp.quoteAfterSizing({}, join(base, "nope"))];
 const skipDir = join(base, "skip"); mkdirSync(skipDir, { recursive: true });
 mk(skipDir, "b1", rc("FAILED", 3, 100), "large"); mk(skipDir, "b2", null, "large"); mk(skipDir, "b3", rc("VERIFIED", "NOT RECORDED", 100), "large"); mk(skipDir, "b4", rc("PARTIAL", 2, 0), "large");
 let threw = false, skipRows: unknown[] = [];
@@ -467,12 +472,16 @@ out.json = line({}, true, false, "variant", "large");
 out.again = line({}, false, true, "variant", "large");
 out.other = line({}, false, false, "stage.started", "large");
 out.on = line({}, false, false, "variant", "large");
+out.on_small = cp.sizedQuoteLine({}, false, false, "variant", "small", runs, JSON.stringify({ ...prior, road: "issue" }));
 console.log(JSON.stringify(out));
 TS
 QS="$(cd "$ROOT/loki-ts" && bun "$QSJS" "$ROOT/loki-ts/src" "$T/qs" 2>&1)"
 qsj() { printf '%s' "$QS" | jq -r "$1" 2>/dev/null; }
-[ "$(qsj .large)" = 'sized large: about $5.42 (range $4.65-$7.22), about 33 min, from 3 finished large runs in this repository' ] && ok "sizedText: three finished large runs give the median, range and minutes" || bad "sizedText large: $QS"
-[ "$(qsj .small)" = 'sized small: no estimate yet (0 finished small runs here); the largest finished run in this repository cost $7.22 and took 42 min' ] && ok "sizedText: a size with no finished run says so and names the largest finished run" || bad "sizedText small: $QS"
+[ "$(qsj .large)" = 'estimate: about $5.42 (range $4.65-$7.22), about 33 min (range 21-42 min), from 3 finished large runs in this repository' ] && ok "sizedText: three finished large runs give the one estimate: median, range and minutes" || bad "sizedText large: $QS"
+[ "$(qsj .small)" = 'estimate: NOT AVAILABLE (no estimate carried from the run start); 0 finished small runs in this repository, 3 needed for a small estimate' ] && ok "sizedText: a size with too few finished runs and no carried quote says NOT AVAILABLE and the count" || bad "sizedText small: $QS"
+[ "$(qsj .small_prior)" = "estimate: about \$0.21 (range \$0.13-\$0.41), about 1 min (range 1-6 min), prior (loki-opus): 0 of 3 runs of this shape here; 0 finished small runs in this repository, 3 needed for a small estimate" ] && [ "$(qsj .on_small)" = "$(qsj .small_prior)" ] && ok "sizedText: too few finished runs of the size quote the carried prior, say it is a prior, and give the count (FireLater#101 printed a prior and a 5-run quote)" || bad "sizedText small prior: $QS"
+[ "$(qsj .large_cap)" = "$(qsj .large); WARNING estimate high \$7.22 exceeds cap \$5.00" ] && ok "sizedText: the size quote carries the cap warning the start line had" || bad "sizedText cap: $QS"
+[ "$(qsj '.after|@json')" = '[true,false,false,false]' ] && ok "quoteAfterSizing: finished runs on record hold the quote for the sized line; LOKI_COST_CONFIRM=1, the preview off or no finished run keep it on the start line" || bad "quoteAfterSizing: $QS"
 [ "$(qsj .none)" = "" ] && ok "sizedText: no finished run on record prints nothing" || bad "sizedText none: $QS"
 [ "$(qsj '[.skip_rows,.skip_threw,.missing_dir]|@json')" = "[0,false,0]" ] && ok "rowsFromReceipts: FAILED, no receipt, NOT RECORDED cost and zero time are skipped; a missing dir reads empty; no throw" || bad "rowsFromReceipts skips: $QS"
 [ "$(qsj .start)" = 'estimate: about $0.51 (range $0.16-$0.86), about 2 min (range 2-2 min), from 10 finished runs of this pipeline (P) and shape ts-lib' ] && ok "start line on ten pass rows: the released numbers, now naming the pipeline" || bad "start line: $QS"
@@ -563,7 +572,7 @@ rm9j .na | grep -q 'benchmark prior\|about \$' && bad "RM9: the NOT AVAILABLE li
 rm9j .one_cap | grep -q 'WARNING estimate high \$10.41 exceeds cap \$5.00' && ok "RM9: the cap warning uses the range of matching rows" || bad "RM9 cap on thin: $RM9"
 [ "$(rm9j .three)" = "estimate: about \$9.00 (range \$8.00-\$10.41), about 55 min (range 50-60 min), from 3 finished runs of this pipeline ($KEY) and shape multi-root:vitest" ] && ok "RM9: three matching runs print the median from matching rows, naming the pipeline" || bad "RM9 three matching: $RM9"
 [ "$(rm9j .three_cheap_other)" = "$(rm9j .three)" ] && ok "RM9: a cheap row of another pipeline does not move the median" || bad "RM9 cheap other row moved the quote: $RM9"
-rm9j .none | grep -q 'first run in this repo (benchmark prior, loki-default)$' && ok "RM9: no rows at all keeps the benchmark prior line" || bad "RM9 no rows: $RM9"
+rm9j .none | grep -q "prior (loki-default): 0 of 3 runs of this shape here\$" && ok "RM9: no rows at all keeps the benchmark prior line, named as a prior with the count it found" || bad "RM9 no rows: $RM9"
 rm9j .knob_off | grep -q '^estimate: about \$0.86 (range \$0.24-\$2.56), .*, from 6 finished runs of shape multi-root:vitest$' && ok "RM9: LOKI_COST_PIPELINE_KEY=0 prints today's shape-only line" || bad "RM9 knob off: $RM9"
 [ "$(rm9j '.rb.other|@json')" = '["history_other_pipeline","issue: author + proof writer",0,0.24,2.56,false]' ] && [ "$(rm9j '.rb.thin|@json')" = '["history_thin","issue: author + proof writer",1,10.41,10.41,false]' ] && [ "$(rm9j '.rb.hist|@json')" = '["history","issue: author + proof writer",3,true]' ] && ok "RM9: the receipt block carries history_thin and history_other_pipeline with pipeline, matched_runs, the range and no usd_mid" || bad "RM9 receipt block: $RM9"
 [ "$(rm9j '.qa|@json')" = '[3,1,500,1,1,1]' ] && ok "RM9: quoteAccuracy counts thin and other-pipeline quotes for within-range and keeps them out of the median error" || bad "RM9 quoteAccuracy: $RM9"
