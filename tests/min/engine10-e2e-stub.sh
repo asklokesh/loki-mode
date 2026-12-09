@@ -2925,8 +2925,11 @@ F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_REA
 # Unit, from source (no dist needed), except the words legs, which run bin/loki on the stub (route.sh and the committed bundle):
 #   layout:     "Merges into main: yes" is its own line right under the PR line; the Time line carries time only; the dashboard link, readiness and
 #               risk each get a line; one "Next:" line carries next, the uncovered requirements, review and proof; the Spend line ends with no link.
-#   count:      the FireLater#101 run with 88 "pre red:" lines: the terminal's "N disclosures hold nothing" equals the Control Plane's source
-#               (hold_labels.ts holdsNothingLines over displayLabel(displayFactsOf(events only))), never the raw line count.
+#   count:      the FireLater#101 run with 88 "pre red:" lines: the terminal's "N disclosures hold nothing" equals what the same list gives from the
+#               events alone (hold_labels.ts holdsNothingLines over displayLabel(displayFactsOf(events only)), the reading the Control Plane's
+#               runs.ts can use; its tile does not read it yet), never the raw line count.
+#   capped:     supervisor.ts runDisplay (one computation for the terminal, the PR-body handoff, HANDOFF.md and Slack) reads a sealed run that hit its
+#               cap as BUDGET_STOP whatever outcome the caller passes.
 #   slack:      the finished message's Outcome field shows the display label and its reason; the webhook body never carries it; with no display
 #               label the payload is unchanged.
 #   handoff:    HANDOFF.md opens with the display label and its reason, names the receipt verdict, lists the item and the holds-nothing count;
@@ -2938,7 +2941,7 @@ F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_REA
 # Planted defects (each turned its leg red, then reverted): output.ts prints merges after the Receipt line (layout); withNextBlock folds the
 # dashboard onto the Time line (layout); formatSummary counts raw not_proven lines (count); slackPayload ignores shown (slack); composeHandoff
 # drops shown (handoff); CandidateView ignores runBaseOverride (candidate); route.sh drops --words (words); supervisor.ts isIssue ignores
-# briefWords (words).
+# briefWords (words); supervisor.ts runDisplay passes the caller's outcome instead of BUDGET_STOP for a cap.hit run (capped).
 cat > "$T/o765.ts" <<'TS'
 const root = process.argv[2]!, fs = await import("node:fs"), cp = await import("node:child_process");
 const o = await import(root + "/loki-ts/src/engine10/output.ts"), s = await import(root + "/loki-ts/src/util/run_summary.ts"), h = await import(root + "/loki-ts/src/engine10/hold_labels.ts");
@@ -2961,7 +2964,11 @@ rc.not_proven = [...rc.not_proven, ...pre]; for (const e of ev) if (Array.isArra
 ev.findLast((e: { type: string; stage?: string }) => e.type === "stage.completed" && e.stage === "verify").data.flaky = ["bun:flaky.test.ts"];
 const dlT = h.displayLabel(h.displayFactsOf(ev, rc, "PARTIAL")), term = o.formatSummary({ pr: null, verdict: "PARTIAL", outcome: "PARTIAL", receipt: { sha: "ab".repeat(32), signed: true }, notProven: rc.not_proven, flaky: h.flakyOf(ev), display: dlT, cost: { usd: 1, provider: "claude", tokens: 1 }, wallS: 1, stages: [] });
 const cpN = h.holdsNothingLines(h.displayLabel(h.displayFactsOf(ev, null, "PARTIAL")), h.flakyOf(ev)).length, termLine = term.split("\n").find((l: string) => l.includes("hold nothing")) ?? "", termN = (termLine.match(/(\d+) disclosures?/) ?? [])[1];
-res("count: the terminal's holds-nothing count equals the Control Plane's source, and is not the raw line count", termN !== undefined && Number(termN) === cpN && cpN < rc.not_proven.length - 50, `terminal '${termLine}', control plane ${cpN}, raw ${rc.not_proven.length}`);
+res("count: the terminal's holds-nothing count equals the same list read from the events alone (the Control Plane's reading), and is not the raw line count", termN !== undefined && Number(termN) === cpN && cpN < rc.not_proven.length - 50, `terminal '${termLine}', control plane ${cpN}, raw ${rc.not_proven.length}`);
+// capped: a sealed PARTIAL run with a cap.hit event reads the same whatever outcome the caller holds
+const sup = await import(root + "/loki-ts/src/engine10/supervisor.ts"), capEv = [...C(fx.events), { v: 1, seq: 98, ts: "2026-12-09T19:39:00Z", run: "r", type: "cap.hit", stage: "implement", data: {} }];
+const capA = await sup.runDisplay(capEv, "PARTIAL", "PARTIAL", "/nonexistent"), capB = await sup.runDisplay(capEv, "PARTIAL", "BUDGET_STOP", "/nonexistent"), capV = await sup.runDisplay(capEv, "VERIFIED", "VERIFIED", "/nonexistent");
+res("capped: runDisplay reads a capped sealed run as BUDGET_STOP whatever outcome is passed; VERIFIED gets none", capA !== null && capA.label === "PARTIAL" && capA.reason === "the run did not finish normally" && JSON.stringify(capA) === JSON.stringify(capB) && capV === null, JSON.stringify([capA?.label, capA?.reason, capB?.reason, capV]));
 // slack
 const fin = { summary: "s", outcome: "PARTIAL", cost: "$1.00", time: "1s", receipt: "PARTIAL" }, field = (p: { attachments: unknown[] }, t: string) => (p.attachments[0] as { fields: { title: string; value: string }[] }).fields.find((f) => f.title === t)?.value;
 const pShown = sl.slackPayload("finished", { ...fin, shown: "READY FOR REVIEW (1 item to check)" }), pPlain = sl.slackPayload("finished", { ...fin, outcome: "VERIFIED", receipt: "VERIFIED" });
@@ -2987,9 +2994,9 @@ TS
 O765="$(cd "$ROOT/loki-ts" && bun "$T/o765.ts" "$ROOT" "$T/o765-cand" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$O765" || bad "#765 output unit script crashed: $(printf '%s\n' "$O765" | tail -5 | tr '\n' ' ')"
 while IFS= read -r line; do case "$line" in "OK "*) ok "#765 ${line#OK }" ;; "NO "*) bad "#765 ${line#NO }" ;; esac; done <<< "$O765"
-[ "$(grep -c '^OK ' <<< "$O765")" = 10 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 10 legs passed"
+[ "$(grep -c '^OK ' <<< "$O765")" = 11 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 11 legs passed"
 # words: through bin/loki and route.sh on the stub, in a checkout whose origin is github.com/acme/x, with a gh that only logs (no network).
-o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls>|<issue when the goal line read it as an issue, else words>"
+o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>"
     local name="$1" d; shift; d="$(mktemp -d "$T/o765w.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main && git -C "$d/repo" config user.name e2e && git -C "$d/repo" config user.email e2e@example.invalid
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml && git -C "$d/repo" commit -q -m base && git -C "$d/repo" remote add origin https://github.com/acme/x.git
@@ -3002,12 +3009,14 @@ ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/repo/.loki/runs/*/events.
 st = next((e["data"] for e in ev if e["type"] == "run.started"), {})
 try: gh = sum(1 for l in open(sys.argv[1] + "/gh.log") if l.strip())
 except OSError: gh = 0
-issue = "issue" if "as issue acme/x#" in open(sys.argv[1] + "/out.log").read() else "words"
-print("%s|%s|%d|%s" % (st.get("task_source", "none"), st.get("issue_ref"), gh, issue))' "$d"
+out = open(sys.argv[1] + "/out.log").read()
+issue = "issue" if "as issue acme/x#" in out else "words"
+outcome = next((l.split()[1] for l in out.splitlines() if l.startswith("Outcome:") and len(l.split()) > 1), "none")
+print("%s|%s|%d|%s|%s" % (st.get("task_source", "none"), st.get("issue_ref"), gh, issue, outcome))' "$d"
 }
 W1="$(o765_words ref start --brief 'acme/x#5')"; W2="$(o765_words fix start --brief 'fix #12')"; W3="$(o765_words typed start 'fix #12')"
-[ "$W1" = "text|None|0|words" ] && [ "$W2" = "text|None|0|words" ] && ok "#765 words: --brief \"acme/x#5\" and --brief \"fix #12\" run as text in the engine too (no issue fetched)" || bad "#765 words: --brief runs gave '$W1' and '$W2'"
-case "$W3" in *"|"[1-9]*"|issue") ok "#765 words: a typed \"fix #12\" is still read as an issue of the checkout (read as acme/x#12, gh asked for it: $W3)" ;; *) bad "#765 words: the typed fix #12 gave '$W3'" ;; esac
+[ "$W1" = "text|None|0|words|VERIFIED" ] && [ "$W2" = "text|None|0|words|VERIFIED" ] && ok "#765 words: --brief \"acme/x#5\" and --brief \"fix #12\" run as text in the engine too (no issue fetched) and end VERIFIED on the stub" || bad "#765 words: --brief runs gave '$W1' and '$W2'"
+case "$W3" in *"|"[1-9]*"|issue|"*) ok "#765 words: a typed \"fix #12\" is still read as an issue of the checkout (read as acme/x#12, gh asked for it: $W3)" ;; *) bad "#765 words: the typed fix #12 gave '$W3'" ;; esac
 # ---- end #765 OUTPUT ----
 
 # --- MANY: the digest counts merge-ready work, and the combined pull request head carries loki/receipt ------------------------------------------
