@@ -267,6 +267,16 @@ await leg("C10 removing a run re-sums its Change, removing the last run of a Cha
     eq([d.run_count, d.runs.map((r: { run_id: string }) => r.run_id), d.cost_usd, d.status, d.unsigned_deploy_count], [1, [a3.id], null, "completed", 2], "re-summed after removing two of its three runs; the stream deploys stay listed");
   } finally { sqlite.close(); }
 });
+// C17 (review S4): the Change verdict is the effective verdict of its last finished run.
+await leg("C17 a run sealed VERIFIED with tamper.detected gives the Change TAMPERED; a VERIFIED run with no signed log seal gives UNVERIFIED", async () => {
+  const t = new Run(rid(17), 22).started({ origin_repo: "acme/api", change_id: "tamp-1" }).add("tamper.detected", { reason: "fixture" }).seal("VERIFIED");
+  const u = new Run(rid(18), 23).started({ origin_repo: "acme/api", change_id: "unsig-1" }).add("receipt.sealed", { verdict: "VERIFIED", signed: false, receipt_sha256: "a".repeat(64), path: "r.json" }, "seal").add("run.completed", { verdict: "VERIFIED", not_proven: [] });
+  for (const r of [t, u]) eq((await ingest(cp.app, r.id, r.evs)).status, 200, `ingest ${r.id}`);
+  const runV = async (id: string) => ((await getJ(cp.app, "/v1/runs?limit=200")).body.runs as { run_id: string; effective_verdict: string }[]).find((r) => r.run_id === id)?.effective_verdict;
+  eq([(await getJ(cp.app, "/v1/changes/tamp-1")).body.verdict, await runV(t.id)], ["TAMPERED", "TAMPERED"], "tampered");
+  eq([(await getJ(cp.app, "/v1/changes/unsig-1")).body.verdict, await runV(u.id)], ["UNVERIFIED", "UNVERIFIED"], "unsigned seal");
+});
+
 // C16 (review S3): an unsigned run from another source cannot raise another Change's signed counts.
 await leg("C16 an approval from an unsigned run of another source is listed on the Change it names but counted only as unsigned", async () => {
   const before = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
