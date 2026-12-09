@@ -51,12 +51,6 @@ policies:
       rule: "file_path must start with project_dir"
       action: deny
 
-  resource:
-    - name: token-budget
-      max_tokens: 1000000
-      alerts: [50, 80, 95]
-      on_exceed: require_approval
-
   data:
     - name: secret-scan
       type: secret_detection

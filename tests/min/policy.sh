@@ -38,6 +38,7 @@
 #   P16 (M5). autonomy/loki _merge_pr_gated: pass "." instead of the repository top: the subdirectory leg merges.
 #   P17 (M6 merge). autonomy/loki _merge_policy_refusal: leave scope.repo out of the merge context: the fork-origin leg merges.
 #   P18 (M1d). engine.js decide(): accept a GitHub review by the pull request's author: the self-review leg merges.
+#   P19 (M1e/S2). wiki/Enterprise.md: drop the GitHub review sentence; the wiki leg fails (and the help leg when the help sentence goes).
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -483,6 +484,16 @@ o="$(cd "$SC" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge
 [ "$rc" = 2 ] && has "loki policy check merge prints the decision" "$o" "rule: high-risk-merge-needs-approval" || bad "policy check: rc $rc $o"
 o="$(cd "$T/fx/none" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
 [ "$rc" = 0 ] && has "loki policy check with no file says nothing changes" "$o" "merge decides as it does without policy" || bad "policy check no file: rc $rc $o"
+
+# ---- 6b. review M1e, S2, nit: the help and the wiki say what each approval proves and what is enforced ----
+o="$(SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy help 2>&1)"
+has "M1e: loki policy help says what a local approval proves" "$o" "proves that someone with that"
+has "M1e: loki policy help says what a GitHub review proves" "$o" "second GitHub account approved"
+W="$(cat "$ROOT/wiki/Enterprise.md")"
+has "M1e: the wiki says what a local approval proves" "$W" "It proves that someone with this machine's signing key approved"
+has "M1e: the wiki says what a GitHub review proves" "$W" "It proves that a second GitHub account approved"
+has "S2: the wiki says run, spend and incident are evaluated on request only" "$W" "run, spend and incident are evaluated on request only"
+grep -q 'token-budget' "$ROOT/wiki/Enterprise-Setup.md" && bad "nit: wiki/Enterprise-Setup.md still shows a token-budget entry no caller evaluates" || ok "nit: no token-budget example that nothing evaluates"
 
 # ---- 7. deploy refusal ----
 fnx() { awk '/^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }

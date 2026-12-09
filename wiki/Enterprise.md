@@ -39,9 +39,22 @@ OpenTelemetry instrumentation with zero-dependency OTLP/HTTP+JSON export. Provid
 
 Governance-as-code through a declarative YAML or JSON policy file, evaluated by `src/policies/engine.js` (entry `src/policies/check.js`) with three results: allow, require_approval, deny. It is consulted before a `loki start` run opens its pull request (deny: no PR; require_approval: a draft PR), by `loki deploy --execute`, and by `loki merge pr`, `run` and `watch` (only when the policy names `merge`). The legacy route also calls it before each iteration (`check_policy` in `autonomy/run.sh`).
 
-Every decision has a record: action, scope matched, rule matched, result, inputs, the policy file revision (sha256) and an id. A run's PR decision is a `policy.decided` event in its `events.jsonl`; merge and deploy decisions, and approvals, go to `.loki/policy/events.jsonl`. A require_approval decision can be approved with `loki policy approve <decision-id>`; the gate honours it the next time it makes the same decision (same subject, same policy revision). An approval never lifts a deny.
+Every decision has a record: action, scope matched, rule matched, decision, reason, inputs, the policy file revision (sha256) and an id. A run's PR decision is a `policy.decided` event in its `events.jsonl`; merge and deploy decisions, and approvals, go to `.loki/policy/events.jsonl`, a change stream the Control Plane can fold into the Change.
 
-`autonomy` (propose, execute, operate) decides pr, push and deploy. `actions.<action>` overrides one action. `rules` add scoped decisions by organisation, team, repository and risk tier for pr, push, deploy, merge, run, spend and incident; the strictest matching decision wins. merge, run, spend and incident are decided only by a policy that names them. Example (`.loki/policies.yaml`):
+`autonomy` (propose, execute, operate) decides pr, push and deploy. `actions.<action>` overrides one action. `rules` add scoped decisions by organisation, team, repository and risk tier for pr, push, deploy, merge, run, spend and incident; the strictest matching decision wins. merge, run, spend and incident are decided only by a policy that names them, and `pre_deployment` gate lists judge only pr, push and deploy. Today merge, pr and deploy are enforced by their commands; run, spend and incident are evaluated on request only (`loki policy check run`): no command asks the engine before it runs, spends or opens an incident, so a `max_usd` rule never fires on its own yet.
+
+Scope. A rule's `repo` is compared with the repository the action is about: for `loki merge` the pull request's own repository, otherwise the checkout's `origin` (read with `git remote get-url`, so `url.insteadOf` applies). On github.com it reads `owner/repo`; on any other host it reads `<host>/<full path>` (`gitlab.com/group/acme/app`, `dev.azure.com/org/proj/_git/app`), so a bare `acme/app` rule never matches another host. A deny or require_approval rule whose scope key cannot be resolved (no git, no origin, no `scope` block) applies; an allow rule needs every key it names. Values are trimmed and matched case-insensitively.
+
+A project file and a global file (`LOKI_DATA_DIR` or `~/.loki`). The project file is the policy; the global file's deny and require_approval rules and actions still apply (named `global:<rule>`) and the strictest decision wins, so a repository cannot drop an organisation's deny. Global allow rules are not inherited. A global file that cannot be loaded fails closed.
+
+A file the engine cannot read whole fails closed: a `rules` value that is not a list, a rule that does not validate (an unknown action or result), an `actions` value that is not a map or names an unknown action, a `scope` that is not a map, or git conflict markers deny every action. Action names are matched case-insensitively, a trailing ` # comment` is ignored and a list may start at its key's indent.
+
+Approvals. A require_approval decision prints its id and the command to answer it. There are two sources, and they prove different things:
+
+- A local approval, `loki policy approve <decision-id> [--by <name>] [--note <text>]`, is signed with this machine's receipt signing key (the key `loki verify` checks receipts with) and records `--by`, the OS user, the git email and whether the approver is the author of the change. It proves that someone with this machine's signing key approved; it does not prove who, or that it was a second person. It refuses to run inside a Loki build session, and a build session's shell is refused any command that touches `.loki/policy` or the policies files.
+- A GitHub review, for a rule with `approval_source: github_review`: an approving review on the pull request's current head by an account other than the pull request's author. It proves that a second GitHub account approved. A local approval does not count for such a rule.
+
+A gate honours an approval only for the decision it answers (same action, rule, inputs and subject, same policy revision), once (it is marked used when the gate acts on it), and until `approval_ttl_hours` passes when the policy sets it. An approval lifts only the action gate: everything else at that point (a failing `pre_deployment` gate) still decides, and an approval never lifts a deny. Example (`.loki/policies.yaml`):
 
 ```yaml
 autonomy: execute
@@ -60,7 +73,7 @@ rules:
     result: deny
 ```
 
-`loki policy check merge` prints the decision for this repository. With no policy file nothing changes; a policy file that cannot be loaded denies pr and deploy (fail-closed) and leaves merge as it is without policy.
+`loki policy check merge` prints the decision for this repository, from any directory in it. With no policy file nothing changes. A policy file that cannot be evaluated (it does not load, node or `check.js` is missing, the check runs past 30 s) denies pr, deploy and merge (fail-closed); `LOKI_POLICY_REQUIRE_NODE=0` skips enforcement with a note when node is missing.
 
 **Activate:** Create `.loki/policies.yaml` in your project directory.
 
