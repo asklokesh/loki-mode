@@ -28,7 +28,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   cleanupLeakedFixtures(sqlite);
   recomputeLegacy(db);
   try { syncChanges(db, fillRun); } catch (err) { process.stderr.write(`loki-control: change projection not rebuilt: ${err instanceof Error ? err.message : String(err)}\n`); } // A1: never blocks the server
-  reconcileDeadRuns(db);
+  try { reconcileDeadRuns(db); } catch (err) { process.stderr.write(`loki-control: dead runs not reconciled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // review M1: the server always starts
   const reconciler = setInterval(() => { try { reconcileDeadRuns(db); } catch { /* best effort */ } }, 60_000);
   reconciler.unref();
   let ready = true;

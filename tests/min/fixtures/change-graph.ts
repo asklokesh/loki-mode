@@ -269,5 +269,41 @@ await leg("C10 removing a run re-sums its Change, removing the last run of a Cha
 });
 cp.close();
 
+// C14 (review M1): one change_id on many runs (a nightly job with a fixed LOKI_CHANGE_ID). The fold once built an OR per run and failed at run 996.
+await leg("C14 1200 runs with one change_id all ingest, the Change counts 1200, and its detail lists the newest 200 with runs_truncated", async () => {
+  const big = createApp({ dbPath: join(TMP, "big.db") });
+  try {
+    for (let i = 0; i < 1200; i++) {
+      const id = `e10-20261122T${String(i).padStart(6, "0")}Z-big1`;
+      const r = await ingest(big.app, id, [{ v: 1, seq: 0, ts: `2026-11-22T10:00:00.000Z`, run: id, type: "run.started", stage: null, data: { task_source: "text", origin_repo: "acme/api", change_id: "nightly-1" } }]);
+      if (r.status !== 200) throw new Error(`run ${i + 1}: HTTP ${r.status} ${(await r.text()).slice(0, 100)}`);
+    }
+    const d = (await getJ(big.app, "/v1/changes/nightly-1")).body;
+    eq([d.run_count, d.runs.length, d.runs_truncated, d.runs.at(-1).run_id], [1200, 200, true, "e10-20261122T001199Z-big1"], "the Change and its capped detail");
+  } finally { big.close(); }
+});
+
+// C15 (review M1): a fold that fails (here: the changes table is gone) never fails ingest, prune, reconcile or the server start.
+await leg("C15 with the fold failing, the server starts, ingest stores the events, reconcile and prune still work", async () => {
+  const path = join(TMP, "broken.db");
+  { const { sqlite } = openDb(path); sqlite.exec("drop table changes"); sqlite.close(); }
+  const b = quiet(() => createApp({ dbPath: path }));
+  try {
+    const r = new Run(rid(30), 20).started({ origin_repo: "acme/api", change_id: "broken-1" }).cost(0.1);
+    const x = await quiet(() => ingest(b.app, r.id, r.evs));
+    eq(x.status, 200, "ingest answers 200");
+    const runIds = ((await getJ(b.app, "/v1/runs?limit=200")).body.runs as { run_id: string }[]).map((y) => y.run_id);
+    ok(runIds.includes(r.id), "the run is stored and readable");
+    const { sqlite, db } = openDb(path);
+    try {
+      eq((sqlite.query("select count(*) n from events where run_id = ?").get(r.id) as { n: number }).n, r.evs.length, "every event stored");
+      db.insert(localRepos).values({ sourceId: "cg-src", realpath: cwd, name: "cg", discoveredAt: "2026-11-20T10:00:00.000Z" }).run();
+      eq(quiet(() => reconcileDeadRuns(db, { now: Date.parse("2030-01-01T00:00:00Z"), verify: () => ({ ok: false }) as never })), 1, "reconcile stops the run");
+      sqlite.query("delete from local_repos where source_id = 'cg-src'").run();
+      eq(quiet(() => pruneRuns(sqlite, { repo: "acme/api" }, { actor: "test" })).runs, 1, "prune removes the run");
+    } finally { sqlite.close(); }
+  } finally { b.close(); }
+});
+
 console.log(out.join("\n"));
 process.exit(0);

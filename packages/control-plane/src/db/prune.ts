@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "./schema.ts";
-import { rebuildChange } from "../server/changes.ts";
+import { refoldSafely } from "../server/changes.ts";
 
 export interface PruneFilter { repo?: string; before?: string }
 export interface PruneCounts { runs: number; events: number; sources: number }
@@ -58,7 +58,7 @@ const dropOrphanSources = (sqlite: Database, ids: Iterable<string>): void => {
 /** A1: the Changes of these runs, read before they are deleted. */
 const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => new Set(keys.map((k) => (sqlite.query("select change_id c from runs where source_id = ? and run_id = ?").get(k.source_id, k.run_id) as { c: string | null } | null)?.c ?? k.run_id));
 /** A1: re-folds those Changes after the delete, inside the same transaction: a Change left with no run disappears, a smaller one is re-summed. */
-const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = drizzle(sqlite, { schema }); for (const id of ids) rebuildChange(db, id); };
+const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = drizzle(sqlite, { schema }); for (const id of ids) refoldSafely(db, id); };
 
 /** Read-only handle for dry runs: no migrations, no journal-mode change, no writes. */
 export const openReadOnly = (path: string): Database => new Database(path, { readonly: true });

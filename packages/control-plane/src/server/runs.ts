@@ -9,7 +9,7 @@ import { diffStatFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
-import { namedChangeIds, rebuildChange } from "./changes.ts";
+import { namedChangeIds, refoldSafely } from "./changes.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 
@@ -68,7 +68,7 @@ export function rebuildRun(db: Db, sourceId: string, runId: string): void {
   const evs = loadEvents(db, sourceId, runId);
   if (evs.length === 0) return;
   const ids = runId.startsWith(CHANGE_STREAM_PREFIX) ? namedChangeIds(evs) : upsertRun(db, sourceId, runId, evs) ?? [];
-  for (const id of ids) rebuildChange(db, id);
+  for (const id of ids) refoldSafely(db, id); // a fold failure never fails ingest or rolls back the events (review M1)
 }
 /** syncChanges' fill step: the runs row again from its events, without re-folding Changes (the sync folds them all after). */
 export const fillRun = (db: Db, sourceId: string, runId: string): boolean => upsertRun(db, sourceId, runId) !== null;

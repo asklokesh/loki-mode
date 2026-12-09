@@ -2,8 +2,8 @@
 // by tokenGuard when a token is set). New file: no route file owned changes. PR state is joined from the pr_state cache when read, never stored.
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
-import { changes, prState } from "../../db/schema.ts";
-import { changeParts, type ChangeFact } from "../changes.ts";
+import { changes, prState, runs } from "../../db/schema.ts";
+import { changeFacts, type ChangeFact } from "../changes.ts";
 import { parseRun } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -39,14 +39,16 @@ export function listChanges(db: Db, q: ChangeQuery) {
 const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, data: f.data });
 /** The Change with its runs (oldest first) and every change event that names it; an event that does not count (after a run's seal, or in a
  *  tampered run) is listed with counted false. Null when the Change is unknown. */
+export const DETAIL_RUNS = 200;
 export function changeDetail(db: Db, id: string) {
   const r = db.select().from(changes).where(eq(changes.changeId, id)).get();
   if (!r) return null;
-  const p = changeParts(db, id), of = (t: string) => p.facts.filter((f) => f.type === t).map(factOut);
-  const members = [...p.members].sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || a.runId.localeCompare(b.runId));
+  const facts = changeFacts(db, id), of = (t: string) => facts.filter((f) => f.type === t).map(factOut);
+  // review M1: the newest DETAIL_RUNS runs only (oldest first); run_count has the total and runs_truncated says when some are left out
+  const newest = db.select().from(runs).where(eq(runs.changeId, id)).orderBy(desc(sql`coalesce(${runs.startedAt}, '')`), desc(runs.runId)).limit(DETAIL_RUNS).all().reverse();
   return {
     ...parseChange(r, prStates(db, [r.prUrl])),
-    runs: members.map(parseRun),
+    runs: newest.map(parseRun), runs_truncated: r.runCount > newest.length,
     policy_decisions: of("policy.decided"), approvals: of("approval.recorded"), deploys: of("deploy.recorded"), links: of("change.linked"),
   };
 }
