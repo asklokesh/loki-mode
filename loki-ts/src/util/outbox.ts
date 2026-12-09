@@ -155,7 +155,7 @@ export function enqueue(dir: string, e: { kind: OutboxKind; target: string; key:
   try {
     if (!privateDir(dir)) return null;
     const f = entryFile(dir, e.key), had = existsSync(f) ? readEntry(f) : null;
-    if (had && e.rearm && had.state === "dead") { const back: SpoolEntry = { ...had, state: "pending", attempts: 0, next_at: now }; writeEntry(f, back); return back; }
+    if (had && e.rearm && had.state === "dead") { const back: SpoolEntry = { ...had, state: "pending", attempts: 0, next_at: now, created_at: now }; writeEntry(f, back); return back; } // its age starts again, or an old one would expire at once
     if (had) return had;
     const rec: SpoolEntry = { v: 1, kind: e.kind, target: e.target, ...(e.instance ? { instance: e.instance } : {}), key: e.key, payload: clean(e.payload), state: "pending", attempts: 0, next_at: now, created_at: now, seq: seqNext++ };
     writeEntry(f, rec);

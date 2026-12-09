@@ -65,6 +65,7 @@
 #   S5. outbox.ts stale(): drop the other-host line; the S5 leg must fail (a fresh foreign lock is taken).
 #   S6. outbox.ts readEntry(): return e whenever it parses (drop the shape checks); the S6 leg must fail (skipped, unexpected error).
 #   S7. servicenow.ts noteAndState: drop the 5xx branch; the S7 leg must fail (one PATCH, 503).
+#   S9. outbox.ts enqueue(): rearm without resetting created_at; the S9 leg must fail (expired at once).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -440,6 +441,15 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const p = r.reqs.filter((q) => q.method === "PATCH").map((q) => [("work_notes" in q.body) ? "note" : "", ("state" in q.body) ? "state" : ""].filter(Boolean).join("+"));
   say(JSON.stringify(p) === JSON.stringify(["note+state", "note", "state"]) && r.err === "", `S7: after a 5xx the note goes alone, then the state (${JSON.stringify(p)}, ${JSON.stringify(r.err)})`); }
 
+// S9: a re-armed dead change entry starts its age again, so an old one is retried, not re-armed and expired on every run
+{ const dir = T + "/spool-s9", pr = "https://github.com/o/r/pull/191", cid = "loki-" + new Bun.CryptoHasher("sha256").update(pr).digest("hex").slice(0, 32);
+  const key = ob.idempotencyKey("ticket.change", `servicenow:${SNI}`, cid); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, key + ".json"), JSON.stringify({ v: 1, kind: "ticket.change", target: "servicenow", instance: SNI, key, payload: { ref: "INC0010001", correlation_id: cid, title: "t", text: "x" },
+    state: "dead", attempts: 1, next_at: 0, created_at: Date.now() - 31 * 86_400_000, last_error: "ServiceNow change create failed (HTTP 404)" }), { mode: 0o600 });
+  const r = await run({ ...SN, LOKI_JIRA_URL: undefined, LOKI_OUTBOX_DIR: dir }, { phase: "done", prUrl: pr });
+  const e = ob.listSpool(dir).find((x) => x.key === key);
+  say(r.reqs.some((q) => q.method === "POST") && e?.state === "done", `S9: an old dead change entry is re-armed and delivered (${e?.state}, ${JSON.stringify(e?.last_error)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -460,7 +470,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 47 ] || bad "expected 47 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 48 ] || bad "expected 48 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
