@@ -996,6 +996,82 @@ await leg("KR3 over HTTP: create, items, seal, start, status; two clients creati
   a.close();
 });
 
+// ---------- B2 loki queue campaign (CLI) ----------
+const camps = (a: ReturnType<typeof mk>) => (a.db as unknown as { $client: DB }).$client;
+await leg("KC1 switch off: loki queue campaign refuses with one usage line (exit 2) and makes no request; with the switch on and no queue on the server (404) it says so and exits 2", async () => {
+  const a = mk({ queue: true }), d = checkout("kc1");
+  const c = cli(a, d, { LOKI_QUEUE: undefined });
+  eq(await c.run(["campaign", "create", "x", "acme/api#1"]), 2, "rc"); eq(c.calls, [], "no request");
+  ok(c.errs.join("").startsWith("loki queue campaign: campaigns need the Control Plane work queue (LOKI_QUEUE=control"), c.errs.join(""));
+  const off = mk(), c2 = cli(off, checkout("kc1b"));
+  eq(await c2.run(["campaign", "status", "x"]), 2, "404 server"); ok(c2.errs.join("").includes("has no work queue"), c2.errs.join(""));
+  a.close(); off.close();
+});
+await leg("KC2 dry run prints exactly what would be queued in order, the effective concurrency, and every refused line with why (a duplicate names both lines); it creates nothing", async () => {
+  const a = mk({ queue: true }), d = checkout("kc2"), c = cli(a, d), f = join(d, "list.txt");
+  writeFileSync(f, "# deps bump\nacme/api#1\nhttps://github.com/Acme/Web/issues/2\n\n--pr\nacme/api#1\n#7\nfix the bug\n");
+  eq(await c.run(["campaign", "create", "deps", "--file", f, "--concurrency", "8", "--dry-run"]), 2, "refusals exit 2");
+  const o = c.outs.join("");
+  ok(o.includes("2 items in 2 repositories") && o.includes("  1  acme/api#1\n  2  acme/web#2\n") && o.includes("concurrency 8, effective 2 (work queue: at most 4 at once, 1 per repository)"), o);
+  for (const want of [`${f}:5: not an issue`, `${f}:6: acme/api#1 is a duplicate of ${f}:2`, `${f}:7: not an issue`, `${f}:8: not an issue`]) ok(o.includes(`refused: ${want}`), `missing ${want} in ${o}`);
+  eq((camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, 0, "nothing created");
+  c.outs.length = 0;
+  eq(await c.run(["campaign", "create", "deps", "--file", f]), 2, "create refuses the whole list");
+  ok(c.errs.join("").includes("nothing was created (4 refused lines)"), c.errs.join(""));
+  a.close();
+});
+await leg("KC3 create, start, then loki queue work in a checkout runs every item with its change id; status shows counts, cost unknown until Changes exist, and done", async () => {
+  const a = mk({ queue: true }), d = checkout("kc3"), c = cli(a, d), f = join(d, "l.txt");
+  writeFileSync(f, ["acme/api#1", "acme/api#2", "acme/api#3"].join("\n"));
+  eq(await c.run(["campaign", "create", "three", "--file", f, "--concurrency", "2", "--no-pr"]), 0, "create");
+  ok(c.outs.join("").includes("created campaign three") && c.outs.join("").includes("next: loki queue campaign start three"), c.outs.join(""));
+  eq(await c.run(["campaign", "start", "three"]), 0, "start");
+  const seen: string[] = [];
+  eq(await c.run(["run"], { runner: async (ref: string, o: { env?: Record<string, string>; pr?: boolean }) => { seen.push(`${ref} ${o.pr} ${o.env?.LOKI_CHANGE_ID?.slice(0, 4)}`); return { rc: 0, output: "", verdict: "VERIFIED" }; } }), 0, "worker drains");
+  eq(seen, ["acme/api#1 false chg-", "acme/api#2 false chg-", "acme/api#3 false chg-"], "every item once, pr false, change id set");
+  c.outs.length = 0;
+  eq(await c.run(["campaign", "status", "three"]), 0, "status");
+  const o = c.outs.join("");
+  ok(o.includes(": done\n") && o.includes("items: 3  pending 0  in queue 0  done 3") && o.includes("cost: unknown (3 of 3 finished items have no known cost; known so far $0.00)"), o);
+  c.outs.length = 0; eq(await c.run(["campaign", "status"]), 0, "list"); ok(c.outs.join("").startsWith("three  done  3 items"), c.outs.join(""));
+  a.close();
+});
+await leg("KC4 kill half way: the client dies after two of five batches; the same command again ends with one sealed campaign of exactly 1000 items; a second create is a no-op", async () => {
+  const a = mk({ queue: true }), d = checkout("kc4"), f = join(d, "l.txt");
+  writeFileSync(f, refsOf(1000).join("\n"));
+  let posts = 0;
+  const dying = cli(a, d);
+  const fetchDie = (async (u: string, init: RequestInit) => {
+    if (new URL(u).pathname.endsWith("/items") && init?.method === "POST" && ++posts > 2) throw new Error("killed");
+    return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+  }) as unknown as typeof fetch;
+  const rc1 = await queueCmd.runQueue(["campaign", "create", "big", "--file", f], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (s: string) => dying.errs.push(s), control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl: fetchDie, cwd: d } });
+  eq(rc1, 1, "cut"); ok(dying.errs.join("").includes("run the same command again"), dying.errs.join(""));
+  eq((camps(a).query("select count(*) n from campaign_items").get() as { n: number }).n, 400, "two batches stored");
+  const c = cli(a, d);
+  eq(await c.run(["campaign", "start", "big"]), 1, "a cut campaign cannot start"); ok(c.errs.join("").includes("not sealed"), c.errs.join(""));
+  eq(await c.run(["campaign", "create", "big", "--file", f]), 0, "again");
+  eq(await c.run(["campaign", "create", "big", "--file", f]), 0, "and again"); ok(c.outs.join("").includes("already exists with these items"), c.outs.join(""));
+  eq([(camps(a).query("select count(*) n from campaigns").get() as { n: number }).n, (camps(a).query("select count(*) n from campaign_items").get() as { n: number }).n, (camps(a).query("select sealed from campaigns").get() as { sealed: number }).sealed], [1, 1000, 1], "one sealed campaign, 1000 items");
+  a.close();
+});
+await leg("KC5 pause, resume and stop from the CLI: each says what it did and what keeps running; a second stop says it is already stopped; status names the item still running", async () => {
+  const a = mk({ queue: true }), d = checkout("kc5"), c = cli(a, d);
+  eq(await c.run(["campaign", "create", "s", "acme/api#1", "acme/api#2", "acme/api#3"]), 0, "create from argv");
+  await c.run(["campaign", "start", "s"]);
+  const l = await call(a, "POST", "/v1/queue/lease", { body: { owner: "w", repo: "acme/api" } });
+  c.outs.length = 0;
+  eq(await c.run(["campaign", "pause", "s"]), 0, "pause"); ok(c.outs.join("").includes("campaign s: paused\nitems already running finish"), c.outs.join(""));
+  eq(await c.run(["campaign", "resume", "s"]), 0, "resume");
+  eq(await c.run(["campaign", "stop", "s"]), 0, "stop"); eq(await c.run(["campaign", "stop", "s"]), 0, "stop again");
+  ok(c.outs.join("").includes("campaign s is already stopped"), c.outs.join(""));
+  c.outs.length = 0; await c.run(["campaign", "status", "s"]);
+  ok(c.outs.join("").includes(`running now: ${(l.body.item as { ref: string }).ref} (w`) && c.outs.join("").includes("still running after the stop: 1"), c.outs.join(""));
+  eq(await c.run(["campaign", "resume", "s"]), 1, "a stopped campaign does not resume");
+  eq(await c.run(["campaign", "bogus"]), 2, "unknown subcommand"); eq(await c.run(["campaign", "start", "s", "--file", "x"]), 2, "start takes only a name");
+  a.close();
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);
