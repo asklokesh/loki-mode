@@ -58,7 +58,7 @@
 #   R3. outbox.ts drainNow(): drop the drainableDir check; the F6 drain-side leg must fail.
 #   R4. writeback.ts perform: drop the deferred line; the deferral leg must fail.
 #   R5. outbox.ts drainNow(): drop the pending expiry branch; the F9 leg must fail.
-#   M1. writeback.ts jiraAdapter and linearAdapter instance(): use the host only (drop the base path and account); the M1 leg must fail.
+#   M1. writeback.ts jiraAdapter and linearAdapter instance(): drop the account (email, token fingerprint); the M1 leg must fail.
 #   M2. writeback.ts ticketDeliverer: return any failed probe (drop `&& seen.retryable`); the M2 leg must fail (no PATCH).
 #   M3. adapter.ts httpFailure(): auth: false always; the M3 leg must fail (6 requests, all dead).
 #   S4. outbox.ts drainNow(): read only the first 500 names (listSpool(dir).slice(0, 500)); the S4 leg must fail.
@@ -71,7 +71,7 @@
 #   P1. writeback.ts ticketDeliverer: return `sent` without the read-back; the F10 dropped-note leg must fail (done at once).
 #   N12. writeback.ts ticketDeliverer: drop the LOKI_SERVICENOW_DELIVERY_MARKER line; the N12 leg must fail.
 #   N13. outbox.ts readLock(): drop the time-ahead line; the N13 leg must fail.
-#   N15. adapter.ts shown(): return String(v) unchanged; the N15 leg must fail.
+#   N15. adapter.ts shown(): drop the 40-character cap; the N15 leg must fail.
 #   N16. servicenow.ts hasNote: on a truncated body return false instead of searching the text read; the N16 leg must fail (the note is posted again).
 #   TB. outbox.ts drainNow(): never call stop.abort() (drop the timer); the TB leg must fail (about 9 s).
 #   S8. commands/outbox.ts list: print e.payload.text in each row; the S8 leg must fail (a payload body shown).
