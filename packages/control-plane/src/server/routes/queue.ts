@@ -115,14 +115,21 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
+    // review M3: the dedupe key is the caller's idempotency key for one item. It is remembered for finished items too, for as long as the row is
+    // kept (LOKI_QUEUE_RETENTION_DAYS), so a replayed enqueue of an item that already ran answers with that item and creates nothing.
     if (key) {
-      const have = sqlite.query(`select * from queue_items where dedupe_key = ? and state in ${OPEN}`).get(key) as Row | null;
+      const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as Row | null;
       if (have) {
         out = have.kind === kind && have.ref === ref && have.repo === repo
           ? { status: 200, body: { item: itemOut(have), deduped: true } }
-          : { status: 409, body: { error: "an open item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", item: itemOut(have) } };
+          : { status: 409, body: { error: "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", item: itemOut(have) } };
         return;
       }
+    }
+    // One open start item per issue and repository, as the file queue holds a ref once: a second add answers with the open one.
+    if (kind === "start") {
+      const open = sqlite.query(`select * from queue_items where ref = ? and kind = 'start' and repo is ? and state in ${OPEN} limit 1`).get(ref, repo) as Row | null;
+      if (open) { out = { status: 200, body: { item: itemOut(open), deduped: true } }; return; }
     }
     const open = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN}`).get() as { n: number }).n;
     if (open >= lim.maxOpen) { out = { status: 429, body: { error: `the queue holds ${open} open items (limit ${lim.maxOpen}); retry later`, code: "queue_full" } }; return; }

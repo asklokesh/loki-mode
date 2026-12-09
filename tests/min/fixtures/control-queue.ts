@@ -97,7 +97,7 @@ await leg("Q1 enqueue: the server mints the id, the item is queued, change_id co
   eq(actions(db).map((a) => [a.kind, a.target]), [["queue.enqueue", r.body.item.id]], "actions");
   ok(!("lease_token_sha256" in r.body.item), "item shows no lease hash");
 });
-await leg("Q2 dedupe: a retried enqueue returns the open item (200, deduped); another ref under the key is 409; once done the key queues again", () => {
+await leg("Q2 dedupe: a retried enqueue returns the item (200, deduped), also after it finished (review M3); another ref under the key is 409; one open item per issue", () => {
   const db = store();
   const a = add(db, "acme/api#1", { dedupe_key: "k" }), b = add(db, "acme/api#1", { dedupe_key: "k" });
   eq([a.status, b.status, b.body.deduped, b.body.item.id], [201, 200, true, a.body.item.id], "retry");
@@ -105,7 +105,9 @@ await leg("Q2 dedupe: a retried enqueue returns the open item (200, deduped); an
   const l = Q.lease(db, { owner: "w" }, { now: at(1), limits: LIM });
   eq(Q.finish(db, l.body.item.id, "complete", { lease_token: l.body.lease_token }, { now: at(2) }).status, 200, "complete");
   const c = add(db, "acme/api#1", { dedupe_key: "k" }, 3);
-  ok(c.status === 201 && c.body.item.id !== a.body.item.id, `after done: ${c.status}`);
+  eq([c.status, c.body.deduped, c.body.item.id, c.body.item.state], [200, true, a.body.item.id, "done"], "review M3: a replay after it ran answers with the finished item");
+  eq(add(db, "acme/api#1", { dedupe_key: "k2" }, 4).status, 201, "a new key for the same issue after it ran queues it again");
+  eq(add(db, "acme/api#1", { dedupe_key: "k3" }, 5).body.deduped, true, "while that one is open, a second add of the issue answers with it");
   eq((db.query("select count(*) n from queue_items").get() as { n: number }).n, 2, "rows");
 });
 await leg("Q3 a request field that looks like a credential or a reply URL is refused (400) and nothing is stored; bad kind, repo and key are 400", () => {
@@ -364,7 +366,7 @@ await leg("C9 the store answers the probe and then fails (a 503 on enqueue, then
   const errs: string[] = [], outs: string[] = [];
   const run = (args: string[]) => queueCmd.runQueue(args, { lokiDir: join(d, ".loki"), out: (x: string) => outs.push(x), err: (x: string) => errs.push(x), control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl: flaky, cwd: d } });
   eq(await run(["add", "#21", "#22"]), 0, "add");
-  ok(errs.join("").includes("the Control Plane work queue failed (HTTP 503 busy on acme/api#21); using the file queue"), errs.join(""));
+  ok(errs.join("").includes("did not take acme/api#21, acme/api#22 (HTTP 503 busy); added to the file queue"), errs.join(""));
   eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["#21", "#22"], "both refs in the file");
   outs.length = 0; eq(await run(["list", "--json"]), 0, "list"); eq(outs.join(""), '["#21","#22"]\n', "list from the file");
   a.close();
@@ -393,6 +395,34 @@ await leg("C11 review M2: an item whose ref is not an issue (written into the st
   eq(await c.run(["work", "--once"], { runner: async () => { ran++; return { rc: 0, output: "" }; } }), 2, "exit 2");
   eq(ran, 0, "runner never called");
   eq((sqlite.query("select state, last_error from queue_items").get() as { state: string }).state, "failed", "failed");
+  a.close();
+});
+await leg("C12 review M3a: the store takes a file item, the client dies before rewriting the file, a worker runs the item; the next command's move of the stale entry creates nothing", async () => {
+  const a = mk({ queue: true }), d = checkout("c12"), c = cli(a, d);
+  mkdirSync(join(d, ".loki"), { recursive: true });
+  const file = JSON.stringify({ version: 1, items: [{ ref: "#7", added_at: "2026-12-09T00:00:00.000Z" }] });
+  writeFileSync(join(d, ".loki/issue-queue.json"), file);
+  let runs = 0; const runner = async () => { runs++; return { rc: 0, output: "" }; };
+  await c.run(["list"]); await c.run(["work", "--once"], { runner });
+  writeFileSync(join(d, ".loki/issue-queue.json"), file);
+  await c.run(["work", "--once"], { runner }); await c.run(["work", "--once"], { runner });
+  eq(runs, 1, "runner calls"); eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items, [], "stale entry gone");
+  eq((await call(a, "GET", "/v1/queue/stats")).body.states, { queued: 0, leased: 0, done: 1, failed: 0, cancelled: 0 }, "one item");
+  a.close();
+});
+await leg("C13 review M3b: add #1 #2 with the second enqueue failing: #1 is only in the store, #2 only in the file; draining runs each once", async () => {
+  const a = mk({ queue: true }), d = checkout("c13"); let posts = 0;
+  const f = (async (u: string, init: RequestInit) => {
+    if ((init?.method ?? "GET") === "POST" && new URL(u).pathname === "/v1/queue/items" && ++posts === 2) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
+    return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+  }) as unknown as typeof fetch;
+  const ran: string[] = [];
+  const run = (args: string[]) => queueCmd.runQueue(args, { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: () => {}, runner: async (ref: string) => { ran.push(ref); return { rc: 0, output: "" }; }, control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl: f, cwd: d } });
+  eq(await run(["add", "#1", "#2"]), 0, "add");
+  eq(JSON.parse(readFileSync(join(d, ".loki/issue-queue.json"), "utf8")).items.map((i: { ref: string }) => i.ref), ["#2"], "file holds only #2");
+  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { ref: string }[]).map((i) => i.ref), ["acme/api#1"], "store holds only #1");
+  await run(["run", "--no-pr"]);
+  eq(ran.sort(), ["acme/api#1", "acme/api#2"], "each ran once");
   a.close();
 });
 await leg("C4 read both: items left in .loki/issue-queue.json move into the store on the next control command, each removed from the file once stored", async () => {

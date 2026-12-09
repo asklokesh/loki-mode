@@ -1994,6 +1994,12 @@ class ControlQueue:
             return "ok"
         if status == 429:
             return "full"
+        if status == 0:
+            # review M3: no answer can still mean the store committed the job (the answer was lost after the 5 s timeout). Ask by the job's key
+            # before keeping it in memory, so it never runs from both.
+            st, body = self._call("GET", "/v1/queue/items?" + urllib.parse.urlencode({"kind": CP_QUEUE_KIND, "dedupe_key": "trigger:%s" % job.get("job_id", ""), "limit": "1"}))
+            if st == 200 and body.get("items"):
+                return "ok"
         logging.warning("Control Plane work queue refused a job (HTTP %s); keeping it in memory", status or "no answer")
         return "error"
 

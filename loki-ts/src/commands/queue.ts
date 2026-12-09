@@ -584,10 +584,13 @@ function qualify(ref: string, repo: string | null): { ref: string; repo: string 
   const n = ref.replace(/^#/, "");
   return repo ? { ref: `${repo}#${n}`, repo } : { ref: `#${n}`, repo: null };
 }
-const dedupeKey = (q: { ref: string; repo: string | null }): string => `start:${q.repo ?? "-"}:${q.ref}`.slice(0, 200);
+/** review M3: the idempotency key of one queued item: its repository, ref and the moment it was added. A file queue entry keeps that moment
+ *  (added_at), so the add that wrote it and every later move of it send the same key, and the store answers a replay with the item it already
+ *  has (open or finished) instead of a second one. */
+const itemKey = (q: { ref: string; repo: string | null }, addedAt: string): string => `q:${q.repo ?? "-"}:${q.ref}:${addedAt}`.slice(0, 200);
 
-async function enqueueRef(cp: Cp, q: { ref: string; repo: string | null }, pr?: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
-  return cp.call("POST", "/v1/queue/items", { kind: "start", ref: q.ref, repo: q.repo, request: pr === undefined ? {} : { pr }, dedupe_key: dedupeKey(q) });
+async function enqueueRef(cp: Cp, q: { ref: string; repo: string | null }, addedAt: string, pr?: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
+  return cp.call("POST", "/v1/queue/items", { kind: "start", ref: q.ref, repo: q.repo, request: pr === undefined ? {} : { pr }, dedupe_key: itemKey(q, addedAt) });
 }
 
 /** Read both (plan decision 2): items left in .loki/issue-queue.json (added while the Control Plane was away, or before the switch) move into the
@@ -598,7 +601,7 @@ async function moveFileItems(cp: Cp, d: QueueDeps, repo: string | null): Promise
   let left = [...items], moved = 0;
   for (const it of items) {
     try {
-      const r = await enqueueRef(cp, qualify(it.ref, repo));
+      const r = await enqueueRef(cp, qualify(it.ref, repo), it.added_at);
       if (r.status !== 200 && r.status !== 201) continue;
     } catch { continue; }
     left = left.filter((x) => x.ref !== it.ref);
@@ -626,19 +629,31 @@ async function openItems(cp: Cp, repo: string | null, state = "queued,leased"): 
 
 async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: string | null): Promise<number> {
   if (refs.length === 0) { d.err("usage: loki queue add <issue...>   (owner/repo#N, #N, N or a GitHub issue URL)\n"); return 2; }
-  const qs: { ref: string; repo: string | null }[] = [];
+  const qs: { ref: string; repo: string | null; raw: string; at: string }[] = [];
   for (const r of refs) {
     const n = normalizeRef(r);
     if (!n) { d.err(`loki queue add: not an issue reference: ${r}\n`); return 2; }
-    qs.push(qualify(n, repo));
+    qs.push({ ...qualify(n, repo), raw: n, at: d.now().toISOString() });
   }
   let added = 0;
-  for (const q of qs) {
-    const r = await enqueueRef(cp, q);
-    if (r.status === 201) { added++; d.out(`queued: ${q.ref}\n`); }
-    else if (r.status === 200) d.out(`already queued: ${q.ref}\n`);
-    else if (r.status === 400 || r.status === 409) { d.err(`loki queue add: the Control Plane refused ${q.ref}: HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}\n`); return 1; }
-    else throw new Error(`HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""} on ${q.ref}`); // 429, 5xx: the file queue takes it
+  for (let i = 0; i < qs.length; i++) {
+    const q = qs[i]!;
+    let r: { status: number; body: Record<string, unknown> };
+    try { r = await enqueueRef(cp, q, q.at); }
+    catch (e) { r = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
+    if (r.status === 201) { added++; d.out(`queued: ${q.ref}\n`); continue; }
+    if (r.status === 200) { d.out(`already queued: ${q.ref}\n`); continue; }
+    if (r.status === 400 || r.status === 409) { d.err(`loki queue add: the Control Plane refused ${q.ref}: HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}\n`); return 1; }
+    // review M3: 429, 5xx or no answer. Only the refs the store did not take go to the file queue, each with the moment used in its key, so if the
+    // store did take one (it committed, then the answer was lost) the next command's move is answered with that item and nothing runs twice.
+    const rest = qs.slice(i);
+    quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
+    const items = readQueue(d.lokiDir), have = new Set(items.map((x) => x.ref));
+    for (const x of rest) if (!have.has(x.raw)) { items.push({ ref: x.raw, added_at: x.at }); have.add(x.raw); d.out(`queued: ${x.raw}\n`); }
+    writeQueue(d.lokiDir, items);
+    d.err(`loki queue: the Control Plane work queue did not take ${rest.map((x) => x.ref).join(", ")} (${r.status === 0 ? `no answer: ${String(r.body.error)}` : `HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}`}); added to the file queue (${queuePath(d.lokiDir)})\n`);
+    d.out(`${added + rest.length} added, ${items.length} in the file queue\n`);
+    return 0;
   }
   const open = await openItems(cp, repo);
   d.out(`${added} added, ${typeof open === "string" ? "?" : open.length} in queue (Control Plane ${cp.url})\n`);

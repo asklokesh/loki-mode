@@ -461,6 +461,20 @@ kill "$T4" 2>/dev/null; wait "$T4" 2>/dev/null; TQ_PID=""
     && ok "B1 fail open: the store does not answer, the job is kept in memory and runs, and the log says so" || bad "B1 fail open: id '$JC', ran $ran, log: $(tail -c 300 "$CPD/trigger.log")"
 trap _min_cleanup EXIT
 
+# B1 review M3c: a store that committed the job but answered after the timeout (no answer) is asked by the job's key before the job is kept in
+# memory, so it never runs from both; when the store does not have it, the job stays in memory as before.
+m3c="$(python3 -I - "$SRV" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ts", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+def mk(has):
+    q = m.ControlQueue("http://127.0.0.1:9")
+    q._call = lambda method, path, body=None: (0, {}) if method == "POST" else (200, {"items": [{"id": "q-1"}] if has else []})
+    return q
+print(mk(True).enqueue({"spec": "acme/calc#1", "job_id": "j1"}), mk(False).enqueue({"spec": "acme/calc#1", "job_id": "j2"}))
+PY
+)"
+[ "$m3c" = "ok error" ] && ok "B1 review M3c: a lost answer is checked by key: stored means not kept in memory; not stored means kept in memory" || bad "B1 review M3c: $m3c"
+
 # B1 queue consumer: LOKI_QUEUE_BACKEND=control hands over to `loki queue work` only with LOKI_QUEUE=control; without it, the old error.
 : > "$T/calls.log"
 co="$(env -u LOKI_QUEUE LOKI_QUEUE_BACKEND=control LOKI_QUEUE_ONESHOT=1 LOKI_BIN="$T/bin/loki" bash "$ROOT/autonomy/queue-consumer.sh" 2>&1)"; co_rc=$?
