@@ -123,7 +123,7 @@
 #   40. loki-ts/src/util/receipt_surface.ts proofCardOf: drop the ownSteps return (the ONE-PROOF-LINE cell reads "false not run" first).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-unset LOKI_CHANGE_ID # A1: a change id set in the calling shell would change every run.started this suite reads
+unset LOKI_CHANGE_ID LOKI_CHANGE_LINK # A1: a change id set in the calling shell would change every run.started this suite reads
 need bun
 need git
 cd "$ROOT" || exit 2
@@ -653,6 +653,28 @@ LOKI_SESSION=bare LOKI_CHANGE_ID='not a valid id' run_engine done
 [ -n "$RUNDIR" ] && [ "$(started_change)" = "$(basename "$RUNDIR")" ] && grep -q 'ignoring LOKI_CHANGE_ID' <<< "$OUT" && ok "A1: an invalid LOKI_CHANGE_ID is reported and ignored (change_id = the run id); the run goes on" || bad "A1: invalid LOKI_CHANGE_ID gave change_id '$(started_change)'"
 [ "$(started_mode)" = full ] && grep -qx 'Build session: full (LOKI_E10_INVOKER=cli: the CLI invoker applies no engine10 prefix).' <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" \
     && ok "BARE-SESSION T6: LOKI_SESSION=bare on the CLI invoker runs full (session_mode full, the reason on the Build line) and still seals VERIFIED" || bad "BARE-SESSION T6: bare on the CLI invoker gave session_mode '$(started_mode)', Build line '$(grep '^Build session:' <<< "$OUT")'"
+# D2 CHANGE LINK: LOKI_CHANGE_LINK in the start env is recorded by the supervisor as one change.linked right after run.started, inside the signed
+# prefix (before log.sealed), and the run still seals VERIFIED and verifies; an invalid value is one stderr line and nothing recorded; unset records
+# nothing. Plants: supervisor.ts: drop the recordChangeEvent call (the valid leg is red); events.ts changeLinkFromEnv: accept any rel (the invalid
+# leg is red); supervisor.ts: record a link when the variable is unset (the unset leg is red).
+links() { python3 -I -c 'import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
+seal = next((e["seq"] for e in ev if e["type"] == "log.sealed"), None)
+st = next((e["seq"] for e in ev if e["type"] == "run.started"), None)
+ls = [e for e in ev if e["type"] == "change.linked"]
+print(len(ls), json.dumps(ls[0]["data"], sort_keys=True) if ls else "-", "before-seal" if ls and seal is not None and all(e["seq"] < seal for e in ls) else "no-seal-order",
+      "after-started" if ls and st is not None and ls[0]["seq"] == st + 1 else "not-next")' "$RUNDIR/events.jsonl" 2>/dev/null || echo "no-log"; }
+LOKI_CHANGE_LINK='{"rel":"request","ref":"pagerduty:Q1ABC","url":"https://acme.pagerduty.com/incidents/Q1ABC"}' run_engine done
+lk="$(links)"; vr="$(verify_run)"
+[ "$lk" = '1 {"ref": "pagerduty:Q1ABC", "rel": "request", "url": "https://acme.pagerduty.com/incidents/Q1ABC"} before-seal after-started' ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && [ "${vr%% *}" = 0 ] \
+    && ok "D2: LOKI_CHANGE_LINK is recorded once as change.linked right after run.started, before the seal; the run seals VERIFIED and verifies" || bad "D2: valid LOKI_CHANGE_LINK gave '$lk', verify '$vr'"
+LOKI_CHANGE_LINK='{"rel":"merge-now","ref":"pagerduty:Q1ABC"}' run_engine done
+lk="$(links)"
+[ "${lk%% *}" = 0 ] && grep -q 'ignoring LOKI_CHANGE_LINK (rel must be one of' <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" \
+    && ok "D2: an invalid LOKI_CHANGE_LINK is one stderr line, nothing is recorded, and the run seals VERIFIED" || bad "D2: invalid LOKI_CHANGE_LINK gave '$lk'"
+run_engine done
+lk="$(links)"
+[ "${lk%% *}" = 0 ] && ! grep -q 'LOKI_CHANGE_LINK' <<< "$OUT" && ok "D2: with LOKI_CHANGE_LINK unset a run records no change.linked and says nothing about it" || bad "D2: unset LOKI_CHANGE_LINK gave '$lk'"
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"
 run_engine done --verbose
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"

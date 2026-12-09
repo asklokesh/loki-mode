@@ -17,7 +17,7 @@ import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } fr
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
 import { stageCapability, workerStages } from "./worker.ts"; import { withholdGithubTokens } from "../runner/github_token.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { standardsStartLines } from "../util/knowledge.ts";
-import { EventLog, changeIdFor, conflictReasonOf, fold, partialCost, recordChangeEvent, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { stageShareText } from "../util/cost_breakdown.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
+import { EventLog, changeIdFor, changeLinkFromEnv, conflictReasonOf, fold, partialCost, recordChangeEvent, runCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { stageShareText } from "../util/cost_breakdown.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { resolveRunProvider } from "../runner/state.ts";
@@ -244,7 +244,11 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const originRepo = githubRepoFromUrl(origin), issueRefStarted = opts.started?.["issue_ref"];
   log.append(opts.resume ? "run.resumed" : "run.started", null, { ...opts.started, ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : {}), origin_repo: originRepo,
     ...(opts.resume ? {} : { change_id: changeIdFor({ env, issueRef: typeof issueRefStarted === "string" ? issueRefStarted : null, originRepo, runId: opts.runId }) }), // A1 CHANGE GRAPH: the Change this run belongs to (run.started only; a resume keeps the first)
-  }); if (!opts.resume) void import("../integrations/writeback.ts").then((m) => m.writeBack({ phase: "started", verdict: "", prUrl: null, receiptSha256: null, task: "" }, env)); // P12-18: opt-in tracker "started" comment + transition, never throws
+  });
+  if (!opts.resume && env.LOKI_CHANGE_LINK) { // D2: an outside reference the starter named (the trigger server's incident), recorded by the supervisor inside the signed prefix; invalid is one stderr line, never a failed start
+    try { const l = changeLinkFromEnv(env.LOKI_CHANGE_LINK); if (typeof l === "string") process.stderr.write(`loki: ignoring LOKI_CHANGE_LINK (${l})\n`); else recordChangeEvent(log, "change.linked", l); } catch { /* never fails a start */ }
+  }
+  if (!opts.resume) void import("../integrations/writeback.ts").then((m) => m.writeBack({ phase: "started", verdict: "", prUrl: null, receiptSha256: null, task: "" }, env)); // P12-18: opt-in tracker "started" comment + transition, never throws
   if (opts.resume) { log.verify(); log.sealLog(); } // resume checkpoint: signs the log up to and including run.resumed, so a hard kill of the resumed part stays resumable from here
   const stuck = createStuckWatch(stuckMinutes(env), Date.now(), (f) => { // PG-24: one alert per silence, stderr always, Slack when configured
     process.stderr.write(`engine10: no event for ${stuckMinutes(env)} min; last stage ${f.stage} at ${f.lastEventAt}; ${f.action}\n`); void slackEvent(env, "stuck", f); });
