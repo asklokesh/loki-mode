@@ -75,15 +75,15 @@ export function QuestionCard({ card, source, run }: { card: Card; source: string
 
 const TAG = { yes: "Holds the label", no: "For your information", unknown: null } as const;
 /** One not-proven line: the plain sentence, its tag, and the raw line under Details. */
-export function HoldLine({ h }: { h: PlainHold }) {
-  const tag = TAG[h.holds];
+export function HoldLine({ h, bare = false }: { h: PlainHold; bare?: boolean }) {
+  const tag = bare ? null : TAG[h.holds]; // bare: the line sits in a group that already says whether it holds the label
   return (
     <div className="ln">
       <span className="st idle" />
       <span>{h.plain}{tag ? <span className={`qtag${h.holds === "yes" ? " hold" : ""}`}>{tag}</span> : null}
         {h.raw.trim() !== h.plain.trim() ? <details className="qdetails"><summary>Details</summary><div className="checkout mono">{h.raw}</div></details> : null}
       </span>
-      <span className="ev">NOT PROVEN</span>
+      {bare ? <span /> : <span className="ev">NOT PROVEN</span>}
     </div>
   );
 }

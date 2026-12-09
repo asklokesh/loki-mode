@@ -1,5 +1,5 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Shell } from "./components/Shell";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail } from "./components/WorkDetail";
@@ -9,7 +9,7 @@ import { Causes } from "./components/Causes";
 import { Settings } from "./components/Settings";
 import { repoList, startableRepos, useData, usePrState, useSeen, useTheme } from "./lib/data";
 import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, type View } from "./lib/model";
-import { href, useRoute } from "./lib/router";
+import { href, parse, useRoute } from "./lib/router";
 
 const PAGE = 100;
 type ListView = "needs" | "running" | "delivered" | "all";
@@ -27,8 +27,24 @@ export function App() {
   const [shown, setShown] = useState(PAGE);
   const [last, setLast] = useState<ListView>(() => (route.run ? "all" : isListView(route.view) ? route.view : "needs")); // the list a run was opened from, for the back link
   useEffect(() => { if (!route.run && isListView(route.view)) setLast(route.view); setShown(PAGE); setNavOpen(false); }, [route.view, route.run, repo]);
+  const lastRef = useRef(last); lastRef.current = last;
   useEffect(() => {
-    const on = (e: KeyboardEvent): void => { if (e.key === "n" && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName)) { e.preventDefault(); setNewOpen(true); } };
+    const on = (e: KeyboardEvent): void => {
+      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
+      if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
+      // j and k (or the arrows) step through the rows on screen; a digit opens that section of the open run; Escape goes back to the list.
+      const cur = parse(location.hash).run;
+      if (e.key === "j" || e.key === "k" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")];
+        if (links.length === 0) return;
+        const i = links.findIndex((a) => a.getAttribute("aria-selected") === "true"), down = e.key === "j" || e.key === "ArrowDown";
+        const next = links[i < 0 ? 0 : Math.min(links.length - 1, Math.max(0, i + (down ? 1 : -1)))]!;
+        e.preventDefault(); location.hash = next.getAttribute("href")!; next.scrollIntoView({ block: "nearest" });
+      } else if (cur && /^[1-9]$/.test(e.key)) {
+        const tab = document.querySelectorAll<HTMLAnchorElement>(".tabs a")[Number(e.key) - 1];
+        if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
+      } else if (cur && e.key === "Escape") { e.preventDefault(); location.hash = href.view(lastRef.current); }
+    };
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, []);
@@ -61,7 +77,7 @@ export function App() {
       <WorkList title={title} sub={d.loading ? "Loading" : sub} rows={rows.slice(0, shown)} selected={sel} filter={repo} onClearFilter={() => setRepo(null)} prs={listView === "delivered" ? prs : undefined}
         empty={d.loading ? "Loading" : listView === "needs" ? "Nothing waiting on you. New work starts from the button on the left." : "Nothing here yet."} more={Math.max(0, rows.length - shown)} onMore={() => setShown((n) => n + PAGE)} />
       {route.run
-        ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} tick={d.tick} bucket={selRow ? bucket(selRow, d.blocked, seen, prs) : null} onDismiss={markSeen}
+        ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick} bucket={selRow ? bucket(selRow, d.blocked, seen, prs) : null} onDismiss={markSeen}
             onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
         : <section className="detail" aria-live="polite"><div className="empty" style={{ paddingTop: 120 }}>Pick a piece of work to see what it promised and what it proved.</div></section>}
     </div>

@@ -169,3 +169,63 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
   const l = recent[recent.length - 1]!, how = l.requested ? "requested" : l.signal ? `signal ${l.signal}` : `exit ${l.exit}`;
   return `Restarted ${recent.length} time${recent.length === 1 ? "" : "s"} in the last 10 minutes, last at ${new Date(l.at).toLocaleTimeString()} (${how}).`;
 }
+
+// ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
+export type RunSection = "overview" | "promised" | "open" | "change" | "cost";
+export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["cost", "Cost and time"]];
+export const isSection = (s: string | undefined): s is RunSection => SECTIONS.some(([k]) => k === s);
+
+export interface HoldItem { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
+export interface HoldGroup { key: string; title: string; note: string; holds: "yes" | "no" | "unknown"; items: { text: string; h: HoldItem }[] }
+/** Kinds the product words itself: a line that starts with one of these prefixes belongs to that group and is shown without the prefix. */
+const HOLD_PREFIX: [RegExp, string, string, string][] = [
+  [/^pre red:\s*/i, "pre-red", "Tests that were already failing before this change", "Not caused by this run. Listed so nothing is hidden."],
+  [/^outside stated scope:\s*/i, "outside-scope", "Files changed outside the stated scope", "Worth a look. They do not lower the label."],
+];
+const HOLD_RANK = { yes: 0, unknown: 1, no: 2 } as const;
+const sentence = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+/** The not-proven lines of a run as groups: what holds the label first, then what Loki could not class, then what is only for information. Order inside a group is the run's own. */
+export function groupHolds(list: readonly HoldItem[]): HoldGroup[] {
+  const groups = new Map<string, HoldGroup>();
+  for (const h of list) {
+    const hit = HOLD_PREFIX.find(([re]) => re.test(h.plain));
+    const key = `${h.holds}|${hit ? hit[1] : h.kind || "other"}`;
+    let g = groups.get(key);
+    if (!g) {
+      const title = hit ? hit[2] : h.holds === "yes" ? sentence(h.kind || "Other") : h.kind === "disclosure" ? "Other things Loki is telling you" : sentence(h.kind || "Other");
+      const note = hit ? hit[3] : h.holds === "yes" ? "This is why the label is not VERIFIED." : h.holds === "unknown" ? "Loki could not tell whether this lowers the label." : "For your information. It does not lower the label.";
+      g = { key, title, note, holds: h.holds, items: [] };
+      groups.set(key, g);
+    }
+    g.items.push({ text: hit ? h.plain.replace(hit[0], "") : h.plain, h });
+  }
+  return [...groups.values()].sort((a, b) => HOLD_RANK[a.holds] - HOLD_RANK[b.holds]);
+}
+export const holdCounts = (list: readonly HoldItem[]): { holding: number; unknown: number; info: number } => ({
+  holding: list.filter((h) => h.holds === "yes").length, unknown: list.filter((h) => h.holds === "unknown").length, info: list.filter((h) => h.holds === "no").length,
+});
+/** "17 of 17 promises proven": promises are the acceptance lines only, never the information lines. */
+export const promisedText = (proven: number, total: number): string => (total === 0 ? "No promise list" : `${proven} of ${total} promise${total === 1 ? "" : "s"} proven`);
+
+// ---- Work list: one row per piece of work, with its earlier attempts folded under it ----
+export interface WorkGroup { key: string; latest: RunRow; earlier: RunRow[] }
+const workKey = (r: RunRow): string => `${repoName(r)}|${r.issue_ref ?? (r.title ? `t:${r.title}` : `r:${r.run_id}`)}`;
+/** Rows arrive newest first; the first row of a key is the latest attempt and the rest fold under it. A row with no issue and no title stands alone. */
+export function groupRuns(rows: readonly RunRow[]): WorkGroup[] {
+  const by = new Map<string, WorkGroup>();
+  for (const r of rows) {
+    const k = workKey(r), g = by.get(k);
+    if (g) g.earlier.push(r); else by.set(k, { key: k, latest: r, earlier: [] });
+  }
+  return [...by.values()];
+}
+export type ListFilter = "all" | "attention" | "verified" | "running";
+export const LIST_FILTERS: [ListFilter, string][] = [["all", "All"], ["attention", "Not verified"], ["verified", "Verified"], ["running", "Running"]];
+export function matchesFilter(r: RunRow, f: ListFilter, q: string): boolean {
+  const t = tone(r);
+  if (f === "attention" && !(t === "warn" || t === "bad")) return false;
+  if (f === "verified" && t !== "ok") return false;
+  if (f === "running" && t !== "run") return false;
+  const s = q.trim().toLowerCase();
+  return !s || `${runTitle(r)} ${repoName(r)} ${r.issue_ref ?? ""} ${r.run_id}`.toLowerCase().includes(s);
+}

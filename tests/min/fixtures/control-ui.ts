@@ -490,5 +490,65 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+
+// Run page layers and the grouped work list (the 2026-12-08 redesign): promises are counted apart from information lines, what holds the label comes first, sections have addresses.
+{
+  const router = await import(join(ui, "lib/router.ts"));
+  const hold = (plain: string, holds: "yes" | "no" | "unknown", kind = "disclosure") => ({ kind, plain, holds, raw: plain });
+  const list = [hold("pre red: renders search input", "no"), hold("outside stated scope: README.md", "no"), hold("pre red: has search icon", "no"), hold("An existing test was changed.", "yes", "weakened or changed tests"), hold("ran no test in verify", "no")];
+  await leg("run page: what holds the label is the first group, and information lines are grouped by kind with the prefix removed", () => {
+    const g = model.groupHolds(list);
+    eq(g.map((x: { holds: string; items: unknown[] }) => `${x.holds}:${x.items.length}`), ["yes:1", "no:2", "no:1", "no:1"], "groups");
+    eq(g[0].title, "Weakened or changed tests", "the holding group's title");
+    eq(g[1].title, "Tests that were already failing before this change", "pre-red title");
+    eq(g[1].items.map((x: { text: string }) => x.text), ["renders search input", "has search icon"], "prefix removed, run order kept");
+    eq(g[2].title, "Files changed outside the stated scope", "scope title");
+    eq(model.holdCounts(list), { holding: 1, unknown: 0, info: 4 }, "counts");
+  });
+  await leg("run page: promises are counted apart from information lines", () => {
+    eq(model.promisedText(17, 17), "17 of 17 promises proven", "all proven");
+    eq(model.promisedText(0, 1), "0 of 1 promise proven", "singular");
+    eq(model.promisedText(0, 0), "No promise list", "none");
+  });
+  await leg("run page: each section has its own address and an unknown one falls back to the overview", () => {
+    eq(router.parse("#run/s/r").run, { source: "s", run: "r", section: "overview" }, "no section");
+    eq(router.parse("#run/s/r/open").run.section, "open", "open items");
+    eq(router.parse("#run/s/r/nonsense").run.section, "overview", "unknown section");
+    eq(router.href.run("s", "r"), "#run/s/r", "overview has the short address");
+    eq(router.href.run("s", "r", "cost"), "#run/s/r/cost", "section address");
+    eq(router.parse(router.href.run("a b", "r", "change")).run, { source: "a b", run: "r", section: "change" }, "round trip");
+  });
+  await leg("work list: runs of one issue fold under the latest attempt; other work stands alone", () => {
+    const a = row({ run_id: "r3", issue_ref: "o/r#7", title: "T" }), b = row({ run_id: "r2", issue_ref: "o/r#7", title: "T" }), c = row({ run_id: "r1", issue_ref: "o/r#9", title: "U" }), t1 = row({ run_id: "x1" }), t2 = row({ run_id: "x2" });
+    const g = model.groupRuns([a, c, b, t1, t2]);
+    eq(g.map((x: { latest: { run_id: string }; earlier: { run_id: string }[] }) => `${x.latest.run_id}+${x.earlier.map((e) => e.run_id).join(",")}`), ["r3+r2", "r1+", "x1+", "x2+"], "groups");
+  });
+  await leg("work list: the label filter and the search box", () => {
+    const v = row({ verdict: "VERIFIED", status: "completed", title: "Add paging" }), f = row({ verdict: "FAILED", status: "completed", title: "Fix login" }), r = row({ status: "running", title: "Bulk api" });
+    eq([v, f, r].map((x) => model.matchesFilter(x, "attention", "")), [false, true, false], "not verified");
+    eq([v, f, r].map((x) => model.matchesFilter(x, "verified", "")), [true, false, false], "verified");
+    eq([v, f, r].map((x) => model.matchesFilter(x, "running", "")), [false, false, true], "running");
+    eq([v, f, r].map((x) => model.matchesFilter(x, "all", "LOGIN")), [false, true, false], "search ignores case");
+  });
+  await leg("run page: the overview says the promise count and the holding item, and keeps the information lines out", async () => {
+    const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+    const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+    const wd = await import(join(ui, "components/WorkDetail.tsx"));
+    const d = { ...row({ verdict: "PARTIAL", status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null,
+      acceptance: [{ line: "creates an alert", status: "met", checks: 1, reason: null }, { line: "pages the on-call", status: "met", checks: 1, reason: null }],
+      not_proven: list.map((x) => x.raw), not_proven_plain: list };
+    const page = (section: string): string => renderToStaticMarkup(createElement(wd.RunPage, { r: d, d, err: null, section, back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {} }));
+    const over = page("overview");
+    if (!over.includes("2 of 2 promises proven")) throw new Error("the reason line does not count promises alone");
+    if (!over.includes("An existing test was changed.")) throw new Error("the item that holds the label is not on the overview");
+    if (over.includes("renders search input")) throw new Error("an information line is on the overview");
+    for (const s of ["promised", "open", "cost"]) if (!over.includes(`#run/s/r/${s}`)) throw new Error(`no link to the ${s} section`);
+    const open = page("open");
+    if (open.indexOf("Weakened or changed tests") > open.indexOf("Tests that were already failing before this change")) throw new Error("the holding group is not first");
+    if (!/<details class="grp hold" open="">/.test(open) || /<details class="grp " open="">/.test(open)) throw new Error("only the holding group is open by default");
+    if (!page("promised").includes("creates an alert") || page("promised").includes("renders search input")) throw new Error("the promised section mixes in other lines");
+  });
+}
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);
