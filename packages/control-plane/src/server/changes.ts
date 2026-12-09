@@ -2,7 +2,8 @@
 // approval.recorded, deploy.recorded, change.linked) that belong to it. New file: no existing module owns the change projection, and runs.ts,
 // reconcile.ts and db/prune.ts each re-fold a Change after they write runs (prune must not import the whole run read path of runs.ts).
 // The fold reads runs rows, not raw run events, so a run whose events are gone still counts. Change events count only when they are inside the
-// authenticated prefix of a run that is not tampered (the rule projectRun applies to the verdict) or come from a change stream (types.ts).
+// end-sealed prefix of a run that is attested and not tampered (review S3: a signed log). Any other change event (a running or unsigned run, a
+// line after the seal, a change stream, which carries no signature) is listed with counted false and only ever reported as unsigned.
 // Cost (review M1): the runs of a Change are summed by SQL aggregates on the runs_change index and the few rows the fold names are read by
 // ordered LIMIT 1 queries, so a fold never loads its member rows; its change events are found through the events_type_ts index. No query
 // grows with the number of runs in its expression tree.
@@ -43,8 +44,9 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
     const changeId = str(data.change_id) ?? (stream ? null : (run?.changeId ?? e.runId));
     if (!changeId) continue;
-    const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut, tampered = run?.tampered === 1;
-    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: !tampered && !after, in_signed_log: !stream && cut !== undefined && !after && !tampered });
+    const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
+    const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
+    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed, in_signed_log: signed });
   }
   return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
 }

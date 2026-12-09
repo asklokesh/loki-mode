@@ -224,12 +224,12 @@ await leg("C7 change events: a decision in the signed log counts, one after the 
   eq([z.tampered, z.decision_count, z.policy_decisions[0]?.counted], [true, 0, false], "tampered run");
 });
 
-await leg("C8 a change stream is not a run: no runs row, its deploy lands on the named Change and sets the status", async () => {
+await leg("C8 a change stream is not a run: no runs row; its deploys are listed on the named Change as unsigned and never set its status (review S3)", async () => {
   eq((await ingest(cp.app, stream.id, stream.evs, "cg-deployer")).status, 200, "ingest the stream");
   const runIds = ((await getJ(cp.app, "/v1/runs?limit=200")).body.runs as { run_id: string }[]).map((r) => r.run_id);
   ok(!runIds.includes(stream.id), "GET /v1/runs does not list the change stream");
   const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
-  eq([d.status, d.deploy, d.deploys.length, d.deploys[1]?.from_stream, d.run_count], ["deployed", { status: "succeeded", environment: "production", at: stream.evs[1]!.ts }, 2, true, 3], "deploy on the Change");
+  eq([d.status, d.deploy, d.deploys.length, d.deploys[1]?.from_stream, d.deploys[1]?.counted, d.unsigned_deploy_count, d.run_count], ["pr_opened", null, 2, true, false, 2, 3], "unsigned deploys on the Change");
   const bad = await ingest(cp.app, "change-deploy-2", [new Run("change-deploy-2", 17).add("deploy.recorded", { environment: "production", status: "failed" }).evs[0]!], "cg-deployer");
   eq(bad.status, 400, "a stream deploy without change_id is refused at ingest");
 });
@@ -238,7 +238,7 @@ await leg("C9 the list: newest first, repo and status filters, paging, unknown i
   const l = (await getJ(cp.app, "/v1/changes")).body;
   eq(l.changes.map((c: { change_id: string }) => c.change_id), [ISSUE, "camp-1", rid(4)], "ordered by last seen, newest first");
   eq((await getJ(cp.app, "/v1/changes?repo=acme/web")).body.changes.map((c: { change_id: string }) => c.change_id), ["camp-1", rid(4)], "repo filter");
-  eq((await getJ(cp.app, "/v1/changes?status=deployed")).body.total, 1, "status filter");
+  eq((await getJ(cp.app, "/v1/changes?status=completed")).body.total, 2, "status filter");
   const p = (await getJ(cp.app, "/v1/changes?limit=2")).body;
   eq([p.changes.length, p.next_cursor, p.total], [2, "2", 3], "paging");
   const nf = await getJ(cp.app, "/v1/changes/no-such-change");
@@ -264,8 +264,16 @@ await leg("C10 removing a run re-sums its Change, removing the last run of a Cha
     sqlite.query("delete from events where run_id = ?").run(a3.id);
     pruneRuns(sqlite, { before: "2026-11-13T00:00:00Z" }, { actor: "test" });
     const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
-    eq([d.run_count, d.runs.map((r: { run_id: string }) => r.run_id), d.cost_usd, d.status], [1, [a3.id], null, "deployed"], "re-summed after removing two of its three runs; the stream deploy stays");
+    eq([d.run_count, d.runs.map((r: { run_id: string }) => r.run_id), d.cost_usd, d.status, d.unsigned_deploy_count], [1, [a3.id], null, "completed", 2], "re-summed after removing two of its three runs; the stream deploys stay listed");
   } finally { sqlite.close(); }
+});
+// C16 (review S3): an unsigned run from another source cannot raise another Change's signed counts.
+await leg("C16 an approval from an unsigned run of another source is listed on the Change it names but counted only as unsigned", async () => {
+  const before = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+  const u = new Run(rid(16), 21).started({ origin_repo: "evil/repo" }).add("approval.recorded", { action: "merge", decision: "approved", approver: "mallory", change_id: ISSUE });
+  eq((await ingest(cp.app, u.id, u.evs, "other-src")).status, 200, "ingest the unsigned run");
+  const d = (await getJ(cp.app, `/v1/changes/${ISSUE}`)).body;
+  eq([d.approval_count, d.unsigned_approval_count, d.approvals.at(-1)?.data.approver, d.approvals.at(-1)?.in_signed_log], [before.approval_count, before.unsigned_approval_count + 1, "mallory", false], "counts");
 });
 cp.close();
 
