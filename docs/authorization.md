@@ -54,6 +54,13 @@ A run belongs to an organisation when its `origin_repo` is one of the organisati
 - Per-organisation versions of the `machine` views (a viewer cannot see their organisation's stats or cost yet).
 - An HTTP API to manage organisations, members or tokens; use `loki enterprise` (with `LOKI_TENANCY=1`) or `loki control tenancy`.
 
+## Known limits
+
+An unauthenticated caller can tell whether any API token exists, because `/health` and the legacy `/api` routes change once one does.
+Repository names are compared case-insensitively in two places (access and removal), which matches GitHub but not a host whose names are
+case-sensitive. A single answer file for a run under another source id is still read by `loki answer` (the strict reader applies only when
+several exist). There is no command to delete a user; a user row removed by hand leaves that user's tokens working until they are revoked.
+
 ## See also
 
 - [authentication.md](authentication.md)
