@@ -25,8 +25,10 @@ export function validateEnvelope(x: unknown): string | null {
   if (!isObj(x.data)) return "data must be an object";
   for (const k of ["group_id", "unit_id"]) if (k in x.data && (typeof x.data[k] !== "string" || x.data[k] === "")) return `${k} must be a non-empty string`; // D61-14
   if ("deps" in x.data && (!Array.isArray(x.data.deps) || x.data.deps.some((d) => typeof d !== "string"))) return "deps must be a string array";
-  if ("change_id" in x.data && (typeof x.data.change_id !== "string" || !CHANGE_ID_RE.test(x.data.change_id))) return "change_id must be 1 to 128 of A-Z a-z 0-9 . _ : -";
-  return Object.hasOwn(CHANGE_EVENT_REQUIRED, x.type) ? changeEventError(x.type as ChangeEventType, x.data, x.run) : null;
+  // A1: change_id is checked only where it is read (run.started and the four change types); on any other type it is inert, as before change_id existed, so a worker line carrying one is never refused
+  const changeTyped = Object.hasOwn(CHANGE_EVENT_REQUIRED, x.type);
+  if ((changeTyped || x.type === "run.started") && "change_id" in x.data && (typeof x.data.change_id !== "string" || !CHANGE_ID_RE.test(x.data.change_id))) return "change_id must be 1 to 128 of A-Z a-z 0-9 . _ : -";
+  return changeTyped ? changeEventError(x.type as ChangeEventType, x.data, x.run) : null;
 }
 
 /** A1 CHANGE GRAPH: why this change event data is unusable, or null (types.ts ChangeEventData block). In a change stream data.change_id is required. */

@@ -97,6 +97,19 @@ await leg("C3 recordChangeEvent never throws: a bad shape is not appended, a thr
   eq(got, [["approval.recorded", { action: "merge", decision: "approved", approver: "octocat" }]], "appended as given");
 });
 
+// C11 (review S6): a worker line of any other type carrying a bad change_id is appended as at 67eaf6a71, never refused or thrown on.
+await leg("C11 a worker line of another type with an invalid data.change_id is accepted and appended by the supervisor log, as before change_id existed", async () => {
+  const env = (type: string, data: Record<string, unknown>) => ev.validateEnvelope({ v: 1, seq: 0, ts: "2026-11-20T10:00:00.000Z", run: "e10-x", type, stage: "implement", data });
+  eq(env("stage.completed", { change_id: "not a valid id" }), null, "stage.completed with a bad change_id");
+  ok(env("run.started", { change_id: "not a valid id" }) !== null, "run.started still checks change_id");
+  const { SupervisorLog } = await import(join(ROOT, "loki-ts/src/engine10/supervisor.ts"));
+  const dir = join(TMP, "s6"); mkdirSync(dir, { recursive: true });
+  const log = new SupervisorLog(join(dir, "events.jsonl"), "e10-s6");
+  const got = log.ingest(JSON.stringify({ type: "stage.completed", stage: "implement", data: { change_id: "not a valid id", summary: "x" } }));
+  ok(got !== null, "the worker line is appended");
+  eq(readFileSync(join(dir, "events.jsonl"), "utf8").trim().split("\n").length, 1, "one line in the log");
+});
+
 // A store at 11.208.0's schema: migrations 0000 to 0008 only (a copy of drizzle/ without 0009).
 const OLD_MIG = join(TMP, "drizzle-0008");
 rmSync(OLD_MIG, { recursive: true, force: true });
