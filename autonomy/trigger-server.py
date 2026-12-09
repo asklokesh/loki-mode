@@ -1729,8 +1729,10 @@ def redact_incident_text(value):
 
 def build_incident_brief(incident_id, urgency, service_name, title, url):
     fields = ["id: %s" % incident_text(incident_id, 32), "urgency: %s" % incident_text(urgency, 16),
-              "service: %s" % incident_text(redact_incident_text(service_name), 120),
-              "title: %s" % incident_text(redact_incident_text(title), 400)]
+              # clean first, then redact, then clip: redacting the raw text let a token split by a zero-width character or a
+              # bracket pass the redactor and be rejoined by the cleaning that followed
+              "service: %s" % incident_text(redact_incident_text(incident_text(service_name, 4000)), 120),
+              "title: %s" % incident_text(redact_incident_text(incident_text(title, 4000)), 400)]
     if url:
         fields.append("url: %s" % incident_text(url, 200))
     return "%s %s %s %s %s" % (INCIDENT_BRIEF_LEAD, INCIDENT_FENCE_OPEN, "; ".join(fields), INCIDENT_FENCE_CLOSE, INCIDENT_BRIEF_TAIL)

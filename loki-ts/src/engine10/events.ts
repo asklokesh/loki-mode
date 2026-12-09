@@ -97,6 +97,8 @@ export function changeIdFor(o: { env?: NodeJS.ProcessEnv; issueRef?: string | nu
  *  bytes): rel one of CHANGE_LINK_RELS, ref 1 to 200 of A-Z a-z 0-9 . _ : # / @ + -, url https with no space, quote or angle bracket, at most
  *  500. Returns the data, or why it is ignored. Never throws. */
 export const CHANGE_LINK_RELS = ["request", "pr", "pipeline", "ticket"] as const;
+/** An https URL that parses, with a host and no user or password part (a link with credentials or a look-alike "host@other" form is refused). */
+function plainHttpsUrl(u: string): boolean { try { const x = new URL(u); return x.protocol === "https:" && x.username === "" && x.password === "" && x.host !== ""; } catch { return false; } }
 export function changeLinkFromEnv(raw: string): ChangeLinkedData | string {
   try {
     if (raw.length > 2048) return "over 2048 bytes";
@@ -106,7 +108,7 @@ export function changeLinkFromEnv(raw: string): ChangeLinkedData | string {
     if (extra !== undefined) return "unknown key";
     if (!(CHANGE_LINK_RELS as readonly unknown[]).includes(o.rel)) return `rel must be one of ${CHANGE_LINK_RELS.join(", ")}`;
     if (typeof o.ref !== "string" || !/^[A-Za-z0-9._:#/@+-]{1,200}$/.test(o.ref)) return "ref must be 1 to 200 of A-Z a-z 0-9 . _ : # / @ + -";
-    if (o.url !== undefined && (typeof o.url !== "string" || o.url.length > 500 || !/^https:\/\/[^\s"'`<>]+$/.test(o.url))) return "url must be https, at most 500, no space, quote or angle bracket";
+    if (o.url !== undefined && (typeof o.url !== "string" || o.url.length > 500 || !/^https:\/\/[\x21-\x7e]+$/.test(o.url) || /["'`<>\\]/.test(o.url) || !plainHttpsUrl(o.url))) return "url must be https with no credentials in it, printable ASCII, at most 500, no quote, backslash or angle bracket";
     return { rel: o.rel as string, ref: o.ref, ...(typeof o.url === "string" ? { url: o.url } : {}) };
   } catch { return "not JSON"; }
 }
