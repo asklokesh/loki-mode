@@ -1087,7 +1087,8 @@ function snapshotTree(repoDir: string, runId: string): string | null {
   const idx = git(repoDir, ["rev-parse", "--git-path", `loki-merge-attempt-${runId}.index`]); if (!idx) return null;
   const file = resolve(repoDir, idx), env = { GIT_INDEX_FILE: file };
   try {
-    if (git(repoDir, ["read-tree", "HEAD"], 60000, env) === null || git(repoDir, ["add", "-A", "--", ".", ":(exclude).loki"], 60000, env) === null) return null;
+    // Not `add -A -- . ":(exclude).loki"`: naming the ignored .loki in a pathspec, even to exclude it, makes git add exit 1 ("paths are ignored"), so a run never saved its tree
+    if (git(repoDir, ["read-tree", "HEAD"], 60000, env) === null || git(repoDir, ["add", "-A", "--", "."], 60000, env) === null || git(repoDir, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".loki"], 60000, env) === null) return null;
     const tree = git(repoDir, ["write-tree"], 60000, env), c = tree && SHA40.test(tree) ? git(repoDir, ["-c", "user.name=loki", "-c", "user.email=loki@localhost", "commit-tree", tree, "-p", "HEAD", "-m", `loki: the session's tree before the merge was undone (${runId})`]) : null;
     return c && SHA40.test(c) ? c : null;
   } finally { try { rmSync(file, { force: true }); } catch { /* best effort */ } }

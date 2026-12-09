@@ -2532,6 +2532,7 @@ prb_same "PR-BASE e"
 #   B7. implement.ts withMergeTask: append the block after the task (unit brief row).
 #   B8. supervisor.ts: drop the merge result line (e2e up-to-date leg).
 #   B9. util/run_outputs.ts runBaseOverride: return null (continue unresolved leg: the body names the target tip as the base).
+#   B10. base_guard.ts snapshotTree: add -A with the .loki exclude pathspec (continue unresolved leg: no saved attempt ref).
 U="$(cd "$ROOT/loki-ts" && BSY_T="$T/bsy-unit" bun --no-env-file --config=/dev/null -e '
 import { execFileSync } from "node:child_process"; import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";
 const bg = await import("./src/util/base_guard.ts"), pr = await import("./src/engine10/stages/pr.ts"), im = await import("./src/engine10/stages/implement.ts");
@@ -2758,6 +2759,10 @@ f="$(bsy_cfacts)"; set -- $f
 has "BASE-SYNC continue unresolved: the result line names the conflict" "$OUT" "Merges into main: no, conflicts in calc.ts"
 grep -q "^Base and target: built from ${BSY_B0:0:7}," "$RUNDIR/pr-body.md" && grep -q "measured from ${BSY_B0:0:12}\." "$RUNDIR/pr-body.md" && ok "BASE-SYNC continue unresolved: the pull request body names the base the receipt measured from (the draft's own base, not the target tip)" || bad "BASE-SYNC continue unresolved: the body names another base: $(grep -oE 'built from [0-9a-f]+|measured from [0-9a-f]+' "$RUNDIR/pr-body.md" | tr '\n' ' ')"
 [ -z "$(git -C "$REPO" rev-parse -q --verify MERGE_HEAD)" ] && ok "BASE-SYNC continue unresolved: no merge is left in progress" || bad "BASE-SYNC continue unresolved: MERGE_HEAD left in the checkout"
+BSY_REF="refs/loki/merge-attempt/$(basename "$RUNDIR")"; BSY_SAVED="$(git -C "$REPO" show "$BSY_REF:calc.ts" 2>/dev/null)"
+grep -q '^export function multiply' <<< "$BSY_SAVED" && grep -q '^<<<<<<< ' <<< "$BSY_SAVED" && ! git -C "$REPO" show "$BSY_REF" --stat --format= -- .loki 2>/dev/null | grep -q . \
+    && ok "BASE-SYNC continue unresolved: the session's work is kept: $BSY_REF holds its calc.ts (its multiply() and the markers it left), and no .loki file" || bad "BASE-SYNC continue unresolved: $BSY_REF missing or without the session's calc.ts"
+has "BASE-SYNC continue unresolved: the result says where the session's work is" "$OUT" "your session's attempt is saved at $BSY_REF"
 
 # leg behind: the target moved on cleanly: merged in before the build, verified on the merged tree
 bsy_cont cbeh clean
