@@ -50,6 +50,7 @@
 #   F10. integrations/servicenow.ts noteAndState: return r on any failure (no note-alone resend) and ok on any 200; the F10 leg must fail.
 #   F11a. integrations/servicenow.ts createChangeRecord: drop the 404 branch; the F11 leg must fail (the entry stays pending).
 #   F11b. util/outbox.ts drainNow(): drop `unwritable.has(f)`; the F11 leg must fail (2 sends).
+#   L1. integrations/writeback.ts linearAdapter: drop the `if (!outboxOn(env)) return ok` line; the linear body leg must fail (10 s, a warning).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -78,6 +79,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
   if (u.pathname === "/captured") return new Response(null, { status: 201 });
   if (mode.redirect && r.method !== "GET") return new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${server.port}/captured` } });
   if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number((u.pathname.endsWith("/comment") ? mode.jiraComment : undefined) ?? mode.jira ?? 201) });
+  if (u.pathname === "/graphql" && mode.stall) return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"data":')); } }), { status: 200, headers: { "content-type": "application/json" } });
   if (u.pathname === "/graphql") return j(200, { data: { [body?.query?.includes("commentCreate") ? "commentCreate" : "issueUpdate"]: { success: mode.linear !== "false" } } });
   if (u.pathname.startsWith("/api/now/table/")) {
     if (mode.slow) await Bun.sleep(Number(mode.slow));
@@ -119,8 +121,9 @@ const JIRA = { LOKI_JIRA_URL: B, LOKI_JIRA_TOKEN: SECRETS.jira, LOKI_JIRA_EMAIL:
   say(lo.reqs.length === 1 && lo.reqs[0]!.path === "/graphql", "jira-origin: a Linear-origin run never reaches Jira"); }
 
 // linear confirmation
-{ mode = { linear: "false" }; const r = await run({ LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }, { phase: "done", origin: { kind: "linear", ref: "ENG-4" } }); keep(r.err);
-  say(r.reqs.length === 1 && r.reqs[0]!.auth === SECRETS.linear && r.err === "writeback: Linear comment not confirmed\n", "linear: success:false on a 200 is not confirmed"); mode = {}; }
+{ mode = { linear: "false" }; const r = await run({ LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-linc" }, { phase: "done", origin: { kind: "linear", ref: "ENG-4" } }); keep(r.err);
+  const legacy = await run({ LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }, { phase: "done", origin: { kind: "linear", ref: "ENG-4" } });
+  say(r.reqs.length === 1 && r.reqs[0]!.auth === SECRETS.linear && r.err === "writeback: Linear comment not confirmed; given up\n" && legacy.err === "", "linear: with the outbox on, success:false on a 200 is not confirmed; without it, the pre-A3 behaviour (no warning)"); mode = {}; }
 
 // servicenow
 const SN = { LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_USER: "loki", LOKI_SERVICENOW_PASSWORD: SECRETS.snpass, LOKI_WRITEBACK_ISSUE: "INC0010001", LOKI_SERVICENOW_DONE_STATE: "6", LOKI_SERVICENOW_CHANGE: "1",
@@ -318,6 +321,12 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   await ob.drain(dir, fake as any); fs.chmodSync(dir, 0o700); await ob.drain(dir, fake as any); keep(stderr);
   say(ch?.state === "dead" && ch.attempts === 1 && sends === 1, `F11: a 404 change create is final (${ch?.state}, ${ch?.attempts} attempt); an unwritable result is not resent (${sends} sends)`); }
 
+// Linear body: with LOKI_OUTBOX unset the body is not read (as before A3), so a stalled body costs nothing; with it on, the read is bounded
+{ const L = { LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }; mode = { stall: 1 };
+  let t = Date.now(); const off = await run(L, { phase: "started", origin: { kind: "linear", ref: "ENG-9" } }); const offMs = Date.now() - t;
+  t = Date.now(); const on = await run({ ...L, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-lin" }, { phase: "started", origin: { kind: "linear", ref: "ENG-9" } }); const onMs = Date.now() - t; mode = {};
+  say(offMs < 1500 && off.err === "" && onMs < 4500 && /Linear comment/.test(on.err), `linear body: off ${offMs} ms (${JSON.stringify(off.err)}), outbox ${onMs} ms (${JSON.stringify(on.err)})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -338,7 +347,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 34 ] || bad "expected 34 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 35 ] || bad "expected 35 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 

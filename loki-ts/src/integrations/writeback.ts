@@ -23,6 +23,7 @@ export interface WritebackInput {
 type Env = Record<string, string | undefined>;
 const KEY_RE = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/;
 const TIMEOUT_MS = 10_000;
+const BODY_MS = 2_000; // a Linear response body read (outbox mode only)
 
 /** Issue key: the origin ref, then LOKI_WRITEBACK_ISSUE, else (legacy opt-in only, see writeBack) the first KEY-123 reference in the brief. */
 export function issueKeyOf(task: string, env: Env = process.env, origin?: WritebackInput["origin"], useTask = true): string | null {
@@ -76,15 +77,20 @@ export function jiraAdapter(env: Env = process.env): TicketingAdapter {
   };
 }
 
-/** Linear GraphQL (commentCreate, issueUpdate stateId). Settings: LOKI_LINEAR_TOKEN|LINEAR_API_KEY, optional LOKI_LINEAR_URL. A 200 counts as delivered
- *  only when the mutation's own success field is true (GraphQL reports errors with a 200). */
+/** Linear GraphQL (commentCreate, issueUpdate stateId). Settings: LOKI_LINEAR_TOKEN|LINEAR_API_KEY, optional LOKI_LINEAR_URL. With LOKI_OUTBOX unset a
+ *  200 counts as delivered and the body is never read, exactly as before A3 (so a stalled body costs nothing). With it on, a 200 counts only when the
+ *  mutation's own success field is true (GraphQL reports errors with a 200), and the body read is bounded at BODY_MS. */
 export function linearAdapter(env: Env = process.env): TicketingAdapter {
   const token = () => env.LOKI_LINEAR_TOKEN ?? env.LINEAR_API_KEY;
   const gql = async (query: string, variables: Record<string, string>, field: string, what: string): Promise<AdapterResult> => {
     const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what, outboxOn(env as NodeJS.ProcessEnv));
     if (!r.ok) return r;
-    let success: unknown = null;
-    try { success = ((await r.value.json()) as { data?: Record<string, { success?: unknown } | null> }).data?.[field]?.success; } catch { /* unreadable body */ }
+    if (!outboxOn(env as NodeJS.ProcessEnv)) return { ok: true, value: undefined };
+    let success: unknown = null, timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const body = await Promise.race([r.value.json(), new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error("body timeout")), BODY_MS); })]);
+      success = (body as { data?: Record<string, { success?: unknown } | null> }).data?.[field]?.success;
+    } catch { try { await r.value.body?.cancel(); } catch { /* already closed */ } return { ok: false, reason: `${what} response unreadable`, retryable: true }; } finally { clearTimeout(timer); }
     return success === true ? { ok: true, value: undefined } : { ok: false, reason: `${what} not confirmed`, retryable: false };
   };
   return {
