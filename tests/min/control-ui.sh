@@ -107,11 +107,13 @@ grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$
 # ---- Control Plane work queue (lane B1, LOKI_QUEUE=control): driver tests/min/fixtures/control-queue.ts, in-process, stub runner ----
 echo "TEST: control plane work queue (store, routes, loki queue with a Control Plane)"
 mkdir -p "$T/queue"
-res="$(bun "$ROOT/tests/min/fixtures/control-queue.ts" "$ROOT" "$T/queue" 2>&1)"
+res="$(bun "$ROOT/tests/min/fixtures/control-queue.ts" "$ROOT" "$T/queue" 2>&1)"; qrc=$?
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "queue: ${l#PASS }" ;; FAIL\ *) bad "queue: ${l#FAIL }" ;; COST\ *) echo "  $l" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+fails="$(grep -c '^FAIL ' <<< "$res")"
+{ [ "$fails" = 0 ] && [ "$qrc" = 0 ]; } || { [ "$fails" != 0 ] && [ "$qrc" != 0 ]; } && ok "queue driver exit code agrees with its legs (rc $qrc, $fails failed)" || bad "queue driver exited $qrc with $fails failed legs"
 
 # Two real servers on one SQLite file and six real worker processes (`loki queue work` with a stub runner), two per repository, one per server.
 # No item may be held twice and the caps (3 at once, 2 per repository) may never be passed, read back from the store's own actions rows in order.

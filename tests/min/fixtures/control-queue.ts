@@ -594,4 +594,5 @@ await leg("C8 run with the switch on drains this repository's items through the 
 });
 
 for (const l of out) console.log(l);
-process.exit(0); // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here
+// a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
+process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);
