@@ -43,6 +43,7 @@
 #   P21 (guard review 4). engine.js decide(): drop approval_note: the merge and deploy note legs fail.
 #   P22 (item 8). engine.js findApproval: require a matching approval.recorded event again: the signed-without-event leg fails.
 #   P23 (item 7). engine.js findApproval: decide "used" from the checkout's approvals.jsonl again: the deleted-line and copied-checkout legs fail.
+#   P24 (guard review 4, item 7 docs). wiki/Enterprise.md: drop the confirmed-bypass sentence: the wiki bypass leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -541,6 +542,9 @@ has "M1e: loki policy help says what a GitHub review proves" "$o" "second GitHub
 W="$(cat "$ROOT/wiki/Enterprise.md")"
 has "M1e: the wiki says what a local approval proves" "$W" "it proves that this machine's signing key signed it"
 has "G4: the wiki states the guard is not a security boundary" "$W" "That guard is not a security boundary"
+has "G4: the wiki gives the confirmed LOKI_E10_STAGE= bypass" "$W" "both guards allow that command. A local approval is same-machine evidence, not proof against the build session itself; approval_source: github_review is the control that does not depend on the machine."
+has "item 7: the wiki states where uses are kept and the bound" "$W" "this stops a file edit and a copied checkout, not a build session that sets out to defeat it"
+has "G4: loki policy help gives the confirmed bypass and the control that does not depend on the machine" "$(SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy help 2>&1 | tr -s ' \n' ' ')" "the control that does not depend on the machine"
 has "M1e: the wiki says what a GitHub review proves" "$W" "It proves that a second GitHub account approved"
 has "S2: the wiki says run, spend and incident are evaluated on request only" "$W" "run, spend and incident are evaluated on request only"
 grep -q 'token-budget' "$ROOT/wiki/Enterprise-Setup.md" && bad "nit: wiki/Enterprise-Setup.md still shows a token-budget entry no caller evaluates" || ok "nit: no token-budget example that nothing evaluates"
