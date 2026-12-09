@@ -8,10 +8,11 @@
 //                               write and print a morning digest. --max-total-cost stops
 //                               before the next item once cumulative recorded spend reaches the cap.
 // The runner and the governor are injectable so tests never call claude.
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { hostname, uptime } from "node:os";
+import { hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts";
+import { hostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -998,7 +999,7 @@ function runDirSince(lokiDir: string, t0: number): boolean {
 }
 
 /** review S4 and review 2 item 2: one queue worker runs an item in a checkout at a time, through <lokiDir>/queue-work.lock. The rules follow lane A3's
- *  spool lock (util/outbox.ts claimLock): the file is written whole (a temp file hard-linked into place, which fails when one exists) and holds
+ *  spool lock, through its code (util/outbox.ts takeLockFile): the file is written whole (a temp file hard-linked into place, which fails when one exists) and holds
  *  the owner's pid, the pid's start time, the host and a per-worker id. A lock is taken over (stale) when it is: a symlink (never written here);
  *  empty or unreadable and older than LOCK_GRACE_MS; from another host and not refreshed for LOCK_TTL_MS (its holder refreshes it while it
  *  works); from this host with a pid that is gone or whose start time differs (pid reuse, or this worker's own pid after a container restart).
@@ -1006,13 +1007,6 @@ function runDirSince(lokiDir: string, t0: number): boolean {
  *  back. Null when taken, else who holds it. */
 export const LOCK_TTL_MS = 10 * 60_000;
 const LOCK_GRACE_MS = 5_000;
-let lockHostMemo: string | null = null;
-function lockHost(): string {
-  if (lockHostMemo !== null) return lockHostMemo;
-  let boot = "";
-  try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { boot = `bt${Math.round((Date.now() - uptime() * 1000) / 60_000)}`; }
-  return (lockHostMemo = `${hostname()}/${boot}`);
-}
 type LockRead = { text: string; rec: { pid?: unknown; start?: unknown; host?: unknown; id?: unknown; at?: unknown } | null; mtimeMs: number; link: boolean };
 function readLock(p: string): LockRead | null {
   try {
@@ -1031,36 +1025,19 @@ function lockHolder(l: LockRead, now: number, startOf: (pid: number) => string |
   const r = l.rec;
   if (!r || typeof r.pid !== "number" || typeof r.host !== "string") return { stale: now - l.mtimeMs > LOCK_GRACE_MS, who: `an unreadable lock file (${age} s old; taken over after ${LOCK_GRACE_MS / 1000} s)` };
   const who = `pid ${r.pid} on ${r.host.split("/")[0]} (last refreshed ${age} s ago)`;
-  if (r.host !== lockHost()) return { stale: now - l.mtimeMs > LOCK_TTL_MS, who };
+  if (r.host !== hostId()) return { stale: now - l.mtimeMs > LOCK_TTL_MS, who };
   const start = startOf(r.pid);
   return { stale: start === null || start !== r.start, who };
 }
 export function takeCheckoutLock(lokiDir: string, id: string, now: Date = new Date(), startOf: (pid: number) => string | null = processStartTime): string | null {
   const p = join(lokiDir, "queue-work.lock");
-  let who = "another queue worker";
-  for (let tries = 0; tries < 3; tries++) {
-    const tmp = `${p}.${id}.tmp`;
-    try {
-      mkdirSync(lokiDir, { recursive: true });
-      writeFileSync(tmp, JSON.stringify({ pid: process.pid, start: startOf(process.pid), host: lockHost(), id, at: now.toISOString() }) + "\n", { mode: 0o600 });
-      try { linkSync(tmp, p); return null; } catch (e) {
-        if ((e as { code?: string }).code !== "EEXIST") { try { writeFileSync(p, readFileSync(tmp), { flag: "wx", mode: 0o600 }); return null; } catch { /* exists or unwritable: judged below */ } }
-      } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
-    } catch (e) { return `cannot write ${p}: ${e instanceof Error ? e.message : String(e)}`; }
-    const l = readLock(p);
-    if (l === null) continue; // removed between the link and the read
-    const h = lockHolder(l, now.getTime(), startOf);
-    who = h.who;
-    if (!h.stale) return who;
-    const aside = `${p}.stale.${id}`;
-    try { renameSync(p, aside); } catch { continue; } // another worker moved it first
-    if (lockText(aside) !== l.text) { // a fresh lock was moved by mistake: put it back, never delete it
-      try { linkSync(aside, p); unlinkSync(aside); } catch { /* a third worker holds the name now; the moved file is left as it is */ }
-      return who;
-    }
-    try { unlinkSync(aside); } catch { /* gone */ }
-  }
-  return who;
+  try { mkdirSync(lokiDir, { recursive: true }); } catch (e) { return `cannot write ${p}: ${e instanceof Error ? e.message : String(e)}`; }
+  const r = takeLockFile(p, {
+    tries: 3, token: () => JSON.stringify({ pid: process.pid, start: startOf(process.pid), host: hostId(), id, at: now.toISOString() }) + "\n",
+    tmpPath: () => `${p}.${id}.tmp`, asidePath: () => `${p}.stale.${id}`, read: readLock, judge: (l) => lockHolder(l, now.getTime(), startOf), readText: lockText,
+  });
+  if (r.taken) return null;
+  return r.error !== undefined ? `cannot write ${p}: ${r.error}` : (r.who ?? "another queue worker");
 }
 /** The holder refreshes its lock while it works, so a worker on another host sharing the volume never takes it over (LOCK_TTL_MS). */
 export function refreshCheckoutLock(lokiDir: string, id: string): void {
