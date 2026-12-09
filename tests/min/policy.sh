@@ -36,6 +36,7 @@
 #   P14 (S3). engine.js appendPolicyEvent: write without the lock: the 40-concurrent leg fails (distinct seq below 40).
 #   P15 (M4). autonomy/loki _merge_policy_refusal: return 0 when the file cannot be evaluated: the broken-file and merge-run legs fail.
 #   P16 (M5). autonomy/loki _merge_pr_gated: pass "." instead of the repository top: the subdirectory leg merges.
+#   P17 (M6 merge). autonomy/loki _merge_policy_refusal: leave scope.repo out of the merge context: the fork-origin leg merges.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -372,7 +373,7 @@ cat > "$GHB/gh" <<'EOF'
 #!/usr/bin/env bash
 # stub gh for the merge gate: a non-draft PR at $GH_HEAD, green checks, merges recorded in $GH_LOG
 case "$1 $2" in
-    "pr view") case "$*" in *isDraft*) echo false ;; *headRefOid*) echo "$GH_HEAD" ;; *) exit 1 ;; esac ;;
+    "pr view") case "$*" in *isDraft*) echo false ;; *headRefOid*) echo "$GH_HEAD" ;; *url,author*) [ -n "${GH_URL-x}" ] || exit 1; printf '%s\t%s\n' "${GH_URL:-https://github.com/acme/pay/pull/5}" "${GH_AUTHOR:-octo}" ;; *reviews*) printf '%s\n' "${GH_REVIEWER:-}" ;; *) exit 1 ;; esac ;;
     "pr checks") exit 0 ;;
     "pr merge") echo "merge $*" >> "$GH_LOG"; exit 0 ;;
     *) exit 1 ;;
@@ -418,6 +419,19 @@ merge_run "$M" "$HEADA" "$ROOT"
 [ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && ok "after the approval the same head merges" || bad "approved merge: rc $MRC '$MOUT'"
 merge_run "$M" "$HEADB" "$ROOT"
 [ "$MRC" = 1 ] && [ "$(merges "$M")" = 1 ] && ok "a new head needs a new approval" || bad "new head merged without approval: rc $MRC"
+# review M6 (merge): the repository is the pull request's, not the checkout's origin
+M="$(mrepo fork '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
+git -C "$M" remote add origin https://github.com/me/pay.git
+merge_run "$M" "$HEADA" "$ROOT"
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "M6: a fork origin does not dodge a repo deny: merge reads the pull request's repository" "$MOUT" "denied by pay" || bad "M6 fork: rc $MRC '$MOUT'"
+grep -q '"repo":"acme/pay"' "$M/.loki/policy/events.jsonl" && grep -q '"pr_author":"octo"' "$M/.loki/policy/events.jsonl" && ok "M6: the decision inputs carry the PR repository and author" || bad "M6 inputs: $(tail -1 "$M/.loki/policy/events.jsonl" | head -c 300)"
+M="$(mrepo forkok '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL=https://github.com/acme/web/pull/9 LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 0 ] && ok "M6: a pull request in another repository is not denied by the acme/pay rule" || bad "M6 other repo: rc $MRC '$MOUT'"
+M="$(mrepo nofacts '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
+MOUT="$(cd "$M" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" GH_URL= LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && has "M6: when gh cannot name the pull request's repository, a repo deny still applies" "$MOUT" "could not be resolved" || bad "M6 no facts: rc $MRC '$MOUT'"
+
 # review M5: the policy at the repository top decides wherever merge or loki policy runs
 M="$(mrepo subdir '{"actions":{"merge":"deny"}}')"; mkdir -p "$M/sub/deeper"
 MOUT="$(cd "$M/sub/deeper" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
