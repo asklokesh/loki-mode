@@ -39,6 +39,7 @@
 #   P17 (M6 merge). autonomy/loki _merge_policy_refusal: leave scope.repo out of the merge context: the fork-origin leg merges.
 #   P18 (M1d). engine.js decide(): accept a GitHub review by the pull request's author: the self-review leg merges.
 #   P19 (M1e/S2). wiki/Enterprise.md: drop the GitHub review sentence; the wiki leg fails (and the help leg when the help sentence goes).
+#   P20 (nit). engine.js runChangeIdForCommit: drop the lstat skip of a symlinked run directory: the symlink leg fails.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -421,6 +422,14 @@ merge_run "$M" "$HEADA" "$ROOT"
 [ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && ok "after the approval the same head merges" || bad "approved merge: rc $MRC '$MOUT'"
 merge_run "$M" "$HEADB" "$ROOT"
 [ "$MRC" = 1 ] && [ "$(merges "$M")" = 1 ] && ok "a new head needs a new approval" || bad "new head merged without approval: rc $MRC"
+# nit: a symlinked run directory is not this repository's record, so its change_id is never borrowed
+M="$(mrepo symrun '{"actions":{"merge":"deny"}}')"; EXT="$T/elsewhere/e10-9"; mkdir -p "$EXT"
+printf '{"schema":"loki.v10.receipt/1","head_sha":"%s"}\n' "$HEADA" > "$EXT/receipt.json"
+printf '{"v":1,"seq":0,"ts":"2026-12-08T00:00:00.000Z","run":"e10-9","type":"run.started","stage":null,"data":{"change_id":"gh:evil:1"}}\n' > "$EXT/events.jsonl"
+mkdir -p "$M/.loki/runs" && ln -s "$EXT" "$M/.loki/runs/e10-9"
+merge_run "$M" "$HEADA" "$ROOT"
+grep -q '"change_id":"gh:evil:1"' "$M/.loki/policy/events.jsonl" && bad "nit: a symlinked run directory lent its change_id" || ok "nit: a symlinked run directory is skipped by the change_id lookup"
+
 # review M6 (merge): the repository is the pull request's, not the checkout's origin
 M="$(mrepo fork '{"rules":[{"name":"pay","action":"merge","repo":"acme/pay","result":"deny"}]}')"
 git -C "$M" remote add origin https://github.com/me/pay.git
