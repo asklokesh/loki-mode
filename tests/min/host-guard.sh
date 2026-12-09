@@ -58,18 +58,18 @@
 # #709 SCRATCH CWD / RECOVERY / INTERPRETER HEREDOC planted defects (each reverted afterwards):
 #  30. host_guard.ts validScratch: drop the ancestor check (within(root, real)); a scratch that holds the workspace is honored (scratch cells).
 #  31. host_guard.ts recoveryCd: accept any absolute `cd` target; `cd /etc && ls` is allowed from an outside cwd (recovery cells).
-# A2 POLICY-GUARD planted defects (review M1c; each reverted afterwards):
-#  32. host_guard.ts RAW_RULES: drop the policy self-protection trigger; the six .loki/policy, policies.json and approve cases
-#      are allowed in-process and fail parity.
-#  33. validate-bash.sh BLOCKED_PATTERNS: drop the three policy patterns; the same six cases are allowed by the script.
-#  39. host_guard.ts RAW_RULES: put back the broad trigger (policy...approve, any --approve); the twelve ordinary approve commands
-#      reach the script.
-#  38. validate-bash.sh _policy_segment_reads: drop the git read-only and commit forms; the seven git cells are denied.
-#  37. validate-bash.sh BLOCKED_PATTERNS: the approve pattern without its optional quotes; the two quoted shapes are allowed.
-#  36. validate-bash.sh BLOCKED_PATTERNS: check\.js.*--approve again (no adjacency); the check.js-then-gh-review command is denied.
-#  35. validate-bash.sh _policy_path_non_reader: treat every segment as a non-reader (return 0 at the reader test); the six
-#      policy reads in notOrdinaryButAllowed are denied.
 #  32. validate-bash.sh mask_quoted_heredocs: mask whatever the reader (no reader check, no shell-word check); the shell and `while read` cells are allowed.
+# A2 POLICY-GUARD planted defects (review M1c and the A2 guard review; each reverted afterwards):
+#  33. host_guard.ts RAW_RULES: drop the policy self-protection trigger; the policy write and approve cases are allowed
+#      in-process and fail parity.
+#  34. validate-bash.sh: make _policy_guard return 1 at once; the policy write and approve cases are allowed by the script.
+#  35. validate-bash.sh _policy_guard: treat every segment as a non-reader (_policy_segment_reads returns 1 at once); the
+#      policy reads in notOrdinaryButAllowed are denied.
+#  36. validate-bash.sh _POLICY_APPROVE: check\.js.*--approve again (no adjacency); the check.js-then-gh-review command is denied.
+#  37. validate-bash.sh _POLICY_APPROVE: the approve pattern without its optional quotes; the two quoted shapes are allowed.
+#  38. validate-bash.sh _policy_segment_reads: drop the git read-only and commit forms; the seven git cells are denied.
+#  39. host_guard.ts RAW_RULES: put back the broad trigger (policy...approve, any --approve); the twelve ordinary approve
+#      commands reach the script.
 # FENCE-IN-COMMIT planted defect (reverted afterwards):
 #  29. util/config_fence.ts fenceNotes: drop "|| inCommit.length > 0" from capped (the FENCE-IN-COMMIT cell reads false and VERIFIED).
 
