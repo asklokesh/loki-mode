@@ -112,8 +112,9 @@ await leg("Q2 dedupe: a retried enqueue returns the item (200, deduped), also af
 });
 await leg("Q3 a request field that looks like a credential or a reply URL is refused (400) and nothing is stored; bad kind, repo and key are 400", () => {
   const db = store();
-  eq(add(db, "x", { request: { response_url: "https://hooks.slack.com/x" } }).status, 400, "response_url");
-  eq(add(db, "x", { request: { nested: { api_key: "k" } } }).body.code, "secret_refused", "nested api_key");
+  eq(add(db, "acme/api#1", { request: { response_url: "https://hooks.slack.com/x" } }).body.code, "secret_refused", "response_url (the redactor leaves it alone)");
+  eq(add(db, "acme/api#1", { request: { reply: { session_cookie: "abc" } } }).body.code, "secret_refused", "nested session_cookie");
+  eq(add(db, "acme/api#1", { request: { nested: { api_key: "k" } } }).body.code, "secret_refused", "nested api_key");
   eq(Q.enqueue(db, { kind: "deploy", ref: "x" }).status, 400, "kind");
   eq(Q.enqueue(db, { kind: "start", ref: "x", repo: "not a repo" }).status, 400, "repo");
   eq(Q.enqueue(db, { kind: "start", ref: "x", dedupe_key: "has space" }).status, 400, "key");
