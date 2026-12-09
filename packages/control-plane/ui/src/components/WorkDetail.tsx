@@ -28,6 +28,7 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
   const [d, setD] = useState<RunDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [events, setEvents] = useState<RunEvent[] | null>(null);
+  const [eventsCut, setEventsCut] = useState(false);
   const [checks, setChecks] = useState<RunChecks | null>(null);
   const [work, setWork] = useState<WorkItem | null>(null);
   const [pr, setPr] = useState<{ state: PrStateEntry | null; checking: boolean } | null>(null);
@@ -49,7 +50,7 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
     let stop: (() => void) | null = null;
     getRunEvents(source, run, ctl.signal).then((x) => {
       if (ctl.signal.aborted) return;
-      setEvents(x.events);
+      setEvents(x.events); setEventsCut(!x.complete);
       if (running) stop = watchRunEvents(source, run, x.last, (add) => setEvents((have) => mergeEvents(have ?? [], add)));
     }).catch(() => { if (!ctl.signal.aborted) setEvents(null); });
     return () => { ctl.abort(); stop?.(); };
@@ -82,7 +83,7 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
 
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
   if (!r) return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
-  return <RunPage r={r} d={d} err={err} section={section} back={back} bucket={bucket} onDismiss={onDismiss} onGone={onGone} events={events} checks={checks} work={work} pr={pr} />;
+  return <RunPage r={r} d={d} err={err} section={section} back={back} bucket={bucket} onDismiss={onDismiss} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} pr={pr} />;
 }
 
 /** A named file in a holding line ("weakened test: backend/x.test.ts"), when the plain sentence does not already name it. */
@@ -93,9 +94,9 @@ function fileOfRaw(raw: string, plain: string): string | null {
 }
 
 /** The page for one run, pure in its props so it can be drawn in a test. Every fetched input is optional: without it the page draws from d alone. */
-export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, events = null, checks = null, work = null, pr = null }: {
+export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, events = null, eventsCut = false, checks = null, work = null, pr = null }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; bucket: Bucket | null; onDismiss: (k: string) => void; onGone: () => void;
-  events?: RunEvent[] | null; checks?: RunChecks | null; work?: WorkItem | null; pr?: { state: PrStateEntry | null; checking: boolean } | null;
+  events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; pr?: { state: PrStateEntry | null; checking: boolean } | null;
 }) {
   const [extra, setExtra] = useState<Extra | null>(null);
   useEffect(() => { setExtra(null); }, [section, r.source_id, r.run_id]);
@@ -114,9 +115,13 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const bad = !running && tone(r) !== "ok";
   // What holds the label: the checks route when it answered, else the holding lines of the run itself (and, on a run that did not pass, the lines
   // Loki could not class, so a failed run shows what failed).
-  const items: CheckItem[] = checks?.items ?? open.filter((h) => h.holds === "yes" || (h.holds === "unknown" && bad))
-    .map((h) => ({ kind: h.kind, plain: h.plain, file: fileOfRaw(h.raw, h.plain), holds: true as const, diff: null }));
+  // The checks route lists only lines that hold the label, so on a run that did not pass the unclassed lines are added from the run itself.
+  const asItem = (h: { kind: string; plain: string; raw: string }): CheckItem => ({ kind: h.kind, plain: h.plain, file: fileOfRaw(h.raw, h.plain), holds: true, diff: null });
+  const items: CheckItem[] = checks
+    ? [...checks.items, ...(bad ? open.filter((h) => h.holds === "unknown").map(asItem) : [])]
+    : open.filter((h) => h.holds === "yes" || (h.holds === "unknown" && bad)).map(asItem);
   const holding = checks ? checks.items.length : counts.holding;
+  const rest = groups.filter((g) => g.holds === "no" || (g.holds === "unknown" && !bad)); // what holds nothing: shown apart from the items
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
   const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
@@ -149,7 +154,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span>{money(r)} spent</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
-            {d?.merge?.target ? <span>merges into {d.merge.target}</span> : null}
+            {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
           </div>
           <RunTabs tabs={tabs} active={shown} onPick={pick} />
         </div>
@@ -188,7 +193,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v">{money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>
             </div>
             <GitHubCard merge={d?.merge} prUrl={r.pr_url} prDraft={r.pr_draft} prState={pr?.state ?? null} checking={pr?.checking ?? false} />
-            <Disclosed checks={checks} groups={groups} bad={bad} openHref={to("open")} />
+            <Disclosed groups={groups} bad={bad} openHref={to("open")} />
           </>
         ) : null}
 
@@ -202,8 +207,8 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               </div>
             ) : null}
             <div className="blk">
-              <h4>{checks ? "Everything else Loki disclosed" : "Open items"} <span>{checks ? `${checks.disclosed.count} for your information` : `${counts.holding} ${counts.holding === 1 ? "holds" : "hold"} the label, ${counts.info + counts.unknown} for your information`}</span></h4>
-              {(checks ? groups.filter((g) => g.holds !== "yes") : groups).map((g) => <Group key={g.key} g={g} open={g.holds === "yes"} />)}
+              <h4>{checks ? "Everything else Loki disclosed" : "Open items"} <span>{checks ? `${rest.reduce((s, g) => s + g.items.length, 0)} for your information` : `${counts.holding} ${counts.holding === 1 ? "holds" : "hold"} the label, ${counts.info + counts.unknown} for your information`}</span></h4>
+              {(checks ? rest : groups).map((g) => <Group key={g.key} g={g} open={g.holds === "yes"} />)}
             </div>
           </>
         ) : null}
@@ -246,7 +251,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
 
         {shown === "proof" ? <Proof r={r} d={d} /> : null}
 
-        {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} running={running} /> : null}
+        {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
 
         {shown === "history" && work ? <Attempts work={work} current={r} /> : null}
       </div>
@@ -270,9 +275,9 @@ function Feed({ events }: { events: RunEvent[] }) {
 }
 
 /** The notes that hold nothing: counts by kind, the lines themselves on the To check tab. */
-function Disclosed({ checks, groups, bad, openHref }: { checks: RunChecks | null; groups: HoldGroup[]; bad: boolean; openHref: string }) {
-  const rows = checks ? checks.disclosed.groups.map((g) => ({ t: g.plain, n: g.count })) : groups.filter((g) => g.holds === "no" || (g.holds === "unknown" && !bad)).map((g) => ({ t: g.title, n: g.items.length }));
-  const total = checks ? checks.disclosed.count : rows.reduce((s, x) => s + x.n, 0);
+function Disclosed({ groups, bad, openHref }: { groups: HoldGroup[]; bad: boolean; openHref: string }) {
+  const rows = groups.filter((g) => g.holds === "no" || (g.holds === "unknown" && !bad)).map((g) => ({ t: g.title, n: g.items.length }));
+  const total = rows.reduce((s, x) => s + x.n, 0);
   if (total === 0) return null;
   const top = [...rows].sort((a, b) => b.n - a.n)[0];
   return (
@@ -397,7 +402,7 @@ function Proof({ r, d }: { r: RunRow; d: RunDetail | null }) {
   );
 }
 
-function Cost({ r, d, folded, events, running }: { r: RunRow; d: RunDetail | null; folded: ReturnType<typeof foldStages>; events: RunEvent[] | null; running: boolean }) {
+function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail | null; folded: ReturnType<typeof foldStages>; events: RunEvent[] | null; cut: boolean; running: boolean }) {
   const c = events ? stageCosts(events, typeof r.cost_usd === "number" ? r.cost_usd : null) : null;
   const maxS = Math.max(1, ...folded.map((g) => g.seconds ?? 0));
   return (
@@ -414,9 +419,9 @@ function Cost({ r, d, folded, events, running }: { r: RunRow; d: RunDetail | nul
         ))}
         <p className="sub" style={{ marginTop: 10 }}>
           {c && c.proof !== null ? `The proof session cost ${usd(c.proof)}; it runs inside Build. ` : ""}
-          {c && c.other !== null ? `${usd(c.other)} of the total is not carried by any stage's cost record. ` : ""}
+          {c && c.other !== null && !cut ? `${usd(c.other)} of the total is not carried by any stage's cost record. ` : ""}
           {`${running ? "Spent so far" : "Total"} ${money(r)}${r.model ? ` on ${r.model}` : ""}.`}
-          {!c ? " Cost per stage is read from the run's events, which have not loaded." : ""}
+          {!c ? " Cost per stage is read from the run's events, which have not loaded." : cut ? " This run has more events than the page reads, so the stage costs may be incomplete." : ""}
         </p>
       </div>
       <div className="grid2">

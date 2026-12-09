@@ -23,7 +23,8 @@ export async function getRunEvents(source: string, run: string, signal?: AbortSi
   const out: RunEvent[] = [];
   let after = -1, complete = false;
   for (let i = 0; i < MAX_PAGES; i++) {
-    const res = await fetch(`${base()}${runPath(source, run)}/events?after=${after}&limit=${PAGE}`, { headers: headers(), signal });
+    // the route takes only a non-negative after, so the first page sends none (it starts at the first event)
+    const res = await fetch(`${base()}${runPath(source, run)}/events?${after >= 0 ? `after=${after}&` : ""}limit=${PAGE}`, { headers: headers(), signal });
     await failIfNotOk(res);
     const j = (await res.json()) as { events?: RunEvent[]; next_after?: number | null; has_more?: boolean };
     for (const e of j.events ?? []) if (keepEvent(e)) out.push(e);
