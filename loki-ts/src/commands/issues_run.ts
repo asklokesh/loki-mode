@@ -231,7 +231,8 @@ export function openLokiPrGuard(o: { repoDir: string; slug: string; number: numb
   if (h.verdict === "SPEC_CONFLICT" && pr.runId) return refuse("a draft that waits on one answer", `answer it with loki answer ${pr.runId}`);
   if (!pr.headSha || !/^loki\/[A-Za-z0-9._\/-]+$/.test(branch) || branch.includes("..")) return refuse("a draft whose head commit could not be read", "rerun once gh shows it");
   if (h.holds.length === 0) return refuse(`a draft with no open holds in ${h.from}`, "finish or mark it ready there");
-  return { kind: "continue", pr, holds: h.holds, holdsFrom: h.from, line: `loki: continuing the draft ${pr.url} on ${branch}: ${h.holds.length} open hold${h.holds.length === 1 ? "" : "s"} from ${h.from} are the task (${fresh.replace(/^start/, "to start")})` };
+  const n = h.holds.length; // two plain sentences (what is continued, what the task is), then how to start over on a line of its own
+  return { kind: "continue", pr, holds: h.holds, holdsFrom: h.from, line: `loki: continuing the draft ${pr.url} on branch ${branch}. The task is the ${n} open hold${n === 1 ? "" : "s"} recorded in ${h.from}.\nTo start over instead, run loki start ${ref} --fresh; the new pull request will say it replaces this one.` };
 }
 
 /** #687 continue: what a continued run carries from the supervisor to intake (the start and the holds) and to the pr stage (the branch to update). */

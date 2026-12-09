@@ -453,8 +453,10 @@ console.log([
 ].join("\n"));
 ' 2>&1)"
 printf '%s\n' "$RCU" | sed 's/^/    continue unit: /'
-[ "$RCU" = "continue[acceptance 2 not proven: the search box shows ranked results]:loki: continuing the draft https://github.com/acme/search/pull/7 on loki/e10-20261201T000000Z-aa01: 1 open hold from the receipt of e10-20261201T000000Z-aa01 are the task (to start over with loki start acme/search#24 --fresh (its pull request says it replaces this one))
-continue[failing when the run stopped: calc.test.ts]:loki: continuing the draft https://github.com/acme/search/pull/7 on loki/e10-20261201T000000Z-ff99: 1 open hold from the pull request body are the task (to start over with loki start acme/search#24 --fresh (its pull request says it replaces this one))
+[ "$RCU" = "continue[acceptance 2 not proven: the search box shows ranked results]:loki: continuing the draft https://github.com/acme/search/pull/7 on branch loki/e10-20261201T000000Z-aa01. The task is the 1 open hold recorded in the receipt of e10-20261201T000000Z-aa01.
+To start over instead, run loki start acme/search#24 --fresh; the new pull request will say it replaces this one.
+continue[failing when the run stopped: calc.test.ts]:loki: continuing the draft https://github.com/acme/search/pull/7 on branch loki/e10-20261201T000000Z-ff99. The task is the 1 open hold recorded in the pull request body.
+To start over instead, run loki start acme/search#24 --fresh; the new pull request will say it replaces this one.
 refuse:loki: acme/search#24 already has an open Loki pull request: https://github.com/acme/search/pull/7 (a draft with no open holds in the receipt of e10-20261201T000000Z-aa02); not starting a second one. Either finish or mark it ready there, or start over with loki start acme/search#24 --fresh (its pull request says it replaces this one)
 refuse:loki: acme/search#24 already has an open Loki pull request: https://github.com/acme/search/pull/7 (a draft that waits on one answer); not starting a second one. Either answer it with loki answer e10-20261201T000000Z-aa03, or start over with loki start acme/search#24 --fresh (its pull request says it replaces this one)
 fresh:loki: starting acme/search#24 over (--fresh): its pull request will say it replaces https://github.com/acme/search/pull/7, which stays open until you close it" ] \
@@ -515,7 +517,8 @@ for l in open(sys.argv[1]):
 printf '%s\n' "$OUT" | grep -E '^(loki: continuing|Outcome:|PR:)' | sed 's/^/    continue e2e: /'
 CVERDICT="$(printf '%s\n' "$OUT" | sed -n 's/^Outcome: *//p' | head -1)"
 [ -n "$CTIP" ] && [ "$CTIP" != "$CHEAD" ] && [ "${CRUNP:-0}" = 0 ] && git -C "$RCE" merge-base --is-ancestor "$CHEAD" "$CTIP" && [ "$CIBASE" = "$CBASE" ] \
-    && grep -q 'loki: continuing the draft https://github.com/acme/search/pull/7 on loki/e10-20261201T000000Z-bb01: 1 open hold' <<< "$OUT" \
+    && grep -q 'loki: continuing the draft https://github.com/acme/search/pull/7 on branch loki/e10-20261201T000000Z-bb01. The task is the 1 open hold' <<< "$OUT" \
+    && grep -qx 'To start over instead, run loki start acme/search#24 --fresh; the new pull request will say it replaces this one.' <<< "$OUT" \
     && grep -q 'CONTINUE_HOLD_MARK acceptance 4 not proven' "$T/cont-e2e-stub.log.prompt.implement0" 2>/dev/null \
     && ! grep -q '^pr create' "$T/cont-gh-writes.log" && grep -q '^pr edit https://github.com/acme/search/pull/7 .*--body-file' "$T/cont-gh-writes.log" \
     && grep -q 'Continues this draft: Loki run' "$T/cont-gh-writes.log" \
