@@ -320,7 +320,7 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   order by merged_at again (a scan of changes): C26 C28 query plan. Q19 delivery.ts signatureHolds: accept any encoding of the signature bytes,
 //   and changes.ts dedupe on the signature string: C30. Q20 changes.ts: order a stream deploy by started_at, then the envelope ts, when it has no
 //   finished_at, and count it: C31. Q21 changes.ts laterDeploy: break a finish-time tie by arrival order: C31. Q22 changes.ts signedTimeOk: no
-//   future bound: C31. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
+//   future bound: C31. Q29 repos.ts deliveryWhere: any failed observation ends the watch for good: C33. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -440,7 +440,7 @@ cp.close();
 
 // C26 (lane C2): the Control Plane pipeline watch. No settings file: no gh call. Configured: at most DELIVERY_PER_PASS Changes per pass, two gh
 // calls each, an observed event that is listed and never counted; a gh failure writes nothing.
-await leg("C26 C28 the Control Plane pipeline watch: zero gh calls unconfigured, 10 Changes and 20 calls per pass, observed never counted, a failure writes nothing, no Change starves", async () => {
+await leg("C26 C28 C33 the Control Plane pipeline watch: zero gh calls unconfigured, 10 Changes and 20 calls per pass, observed never counted, a failure writes nothing, no Change starves", async () => {
   const { observeDeploys, DELIVERY_PER_PASS } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
   const { prState } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
   const p = join(TMP, "dlv.db"), w = createApp({ dbPath: p }), M = "c".repeat(40);
@@ -450,10 +450,10 @@ await leg("C26 C28 the Control Plane pipeline watch: zero gh calls unconfigured,
     try {
       for (let i = 0; i < 12; i++) db.insert(prState).values({ prUrl: `https://github.com/acme/web/pull/${100 + i}`, state: "merged", mergedAt: `2026-11-26T1${String(i).padStart(1, "0")}:00:00Z`, checkedAt: "2026-11-26T12:00:00Z" }).run();
       const calls: string[][] = [];
-      let fail = false;
+      let fail = false, concl = "success";
       const gh = async (argv: string[]) => { calls.push(argv); if (fail) return { code: 1, stdout: "", stderr: "API rate limit exceeded" };
         return argv[0] === "pr" ? { code: 0, stdout: JSON.stringify({ state: "MERGED", mergedAt: "2026-11-26T12:00:00Z", mergeCommit: { oid: M } }), stderr: "" }
-          : { code: 0, stdout: JSON.stringify([{ databaseId: 77, status: "completed", conclusion: "failure", url: "https://github.com/acme/web/actions/runs/77", createdAt: "2026-11-26T12:01:00Z", headSha: M }]), stderr: "" }; };
+          : { code: 0, stdout: JSON.stringify([{ databaseId: 77, status: "completed", conclusion: concl, url: "https://github.com/acme/web/actions/runs/77", createdAt: "2026-11-26T12:01:00Z", headSha: M }]), stderr: "" }; };
       const home = join(TMP, "dlv-home"); mkdirSync(home, { recursive: true });
       eq(await quiet(() => observeDeploys(db, gh, { LOKI_DATA_DIR: home })), 0, "no settings file: nothing written");
       eq(calls.length, 0, "no settings file: zero gh calls");
@@ -465,7 +465,7 @@ await leg("C26 C28 the Control Plane pipeline watch: zero gh calls unconfigured,
       eq(await observeDeploys(db, gh, { LOKI_DATA_DIR: home }), DELIVERY_PER_PASS, "one pass records 10 Changes");
       eq(calls.length, DELIVERY_PER_PASS * 2, "two gh calls per Change");
       const d = (await getJ(w.app, "/v1/changes/w-11")).body, f = d.deploys.at(-1);
-      eq([d.status, f?.counted, f?.signed, f?.source, f?.data.status, d.unsigned_deploy_count], ["pr_opened", false, false, "observed:github_actions", "failed", 1], "observed, not counted");
+      eq([d.status, f?.counted, f?.signed, f?.source, f?.data.status, d.unsigned_deploy_count], ["pr_opened", false, false, "observed:github_actions", "succeeded", 1], "observed, not counted");
       calls.length = 0;
       eq(await observeDeploys(db, gh, { LOKI_DATA_DIR: home }), 2, "the next pass takes the 2 left");
       eq(calls.length, 4, "and only those");
@@ -476,6 +476,20 @@ await leg("C26 C28 the Control Plane pipeline watch: zero gh calls unconfigured,
       const cur = { after: "" }, seen = new Set<string>();
       for (let pass = 0; pass < 2; pass++) { calls.length = 0; await observeDeploys(db, none, { LOKI_DATA_DIR: home }, cur); for (const c of calls) if (c[0] === "pr") seen.add(c[2]!); }
       eq([...seen].sort(), Array.from({ length: 12 }, (_, i) => String(200 + i)).sort(), "two passes reach all 12 pending Changes");
+      // C33 (S5): a failed observation is read again within failed_recheck_hours, so a re-run that succeeds is recorded; a success ends it
+      const r33 = new Run(rid(99), 28).started({ origin_repo: "acme/web", change_id: "rr-1" }).seal("VERIFIED", "https://github.com/acme/web/pull/300");
+      eq((await ingest(w.app, r33.id, r33.evs)).status, 200, "ingest rr-1");
+      db.insert(prState).values({ prUrl: "https://github.com/acme/web/pull/300", state: "merged", mergedAt: "2026-11-28T10:00:00Z", checkedAt: "2026-11-28T23:00:00Z" }).run();
+      const sweep = async (cfg: object) => { writeFileSync(join(home, "delivery.json"), JSON.stringify(cfg)); const c = { after: "" }; for (let p = 0; p < 4; p++) await observeDeploys(db, gh, { LOKI_DATA_DIR: home }, c); };
+      const repo = { repos: { "acme/web": { provider: "github_actions", workflow: "deploy.yml", environment: "production" } } };
+      concl = "failure"; await sweep(repo);
+      eq((await getJ(w.app, "/v1/changes/rr-1")).body.deploys.map((f: any) => f.data.status), ["failed"], "the failure is recorded");
+      concl = "success"; await sweep({ ...repo, failed_recheck_hours: 0 });
+      eq((await getJ(w.app, "/v1/changes/rr-1")).body.deploys.map((f: any) => f.data.status), ["failed"], "failed_recheck_hours 0: not read again");
+      await sweep(repo);
+      eq((await getJ(w.app, "/v1/changes/rr-1")).body.deploys.map((f: any) => f.data.status), ["failed", "succeeded"], "within 24 h the re-run's success is recorded");
+      calls.length = 0; await sweep(repo);
+      ok(!calls.some((c) => c[2] === "300"), "after a success the Change is not read again");
       // the page is a keyset read: the changes primary key from the cursor and pr_state by its primary key, never a scan of changes
       const { deliveryPage, deliveryWhere } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
       const q = deliveryPage(db, deliveryWhere(["acme/web"]), "s-3").toSQL();

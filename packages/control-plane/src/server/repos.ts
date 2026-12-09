@@ -105,9 +105,15 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
 // source "observed-delivery" through ingest(), source observed:github_actions, never signed and never counted. A gh failure or rate limit ends the
 // pass, writes nothing, keeps the previous value and prints one stderr line. Passes are at least DELIVERY_RETRY_MS apart.
 export const DELIVERY_PER_PASS = 10, DELIVERY_RETRY_MS = 60_000, OBSERVED_SOURCE_ID = "observed-delivery", OBSERVED_RUN = "change-observed";
-/** Watch candidates: merged, in a configured repository, with no terminal observation yet. */
-export function deliveryWhere(repoNames: string[]): SQL | undefined {
-  const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID} and json_extract(${events.data}, '$.status') in ('succeeded', 'failed'))`;
+/** Watch candidates: merged, in a configured repository, and not done. A Change is done once a run of its merge commit was observed succeeded; one
+ *  observed failed stays a candidate while its newest observation is younger than failed_recheck_hours (24 by default; 0 never re-checks), so a
+ *  workflow re-run that succeeds after a recorded failure is still read. */
+export function deliveryWhere(repoNames: string[], recheckFailedHours = 24, now: number = Date.now()): SQL | undefined {
+  const cutoff = recheckFailedHours === 0 ? "9999-12-31T23:59:59Z" : new Date(now - recheckFailedHours * 3_600_000).toISOString().replace(/\.\d+Z$/, "Z");
+  const st = sql`json_extract(${events.data}, '$.status')`;
+  const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID}
+    group by json_extract(${events.data}, '$.change_id') having sum(case when ${st} = 'succeeded' then 1 else 0 end) > 0
+    or (sum(case when ${st} = 'failed' then 1 else 0 end) > 0 and max(json_extract(${events.data}, '$.observed_at')) < ${cutoff}))`;
   const repos = sql.join(repoNames.map((r) => sql`lower(${changes.prUrl}) like ${`https://github.com/${r}/pull/%`}`), sql` or `);
   return and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`, sql`(${repos})`);
 }
@@ -122,7 +128,7 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
   const { settings, problem } = loadDeliverySettings(env);
   if (problem) { process.stderr.write(`loki-control: delivery settings ignored: ${problem.slice(0, 300)}\n`); return 0; }
   if (!settings || Object.keys(settings.repos).length === 0) return 0;
-  const where = deliveryWhere(Object.keys(settings.repos));
+  const where = deliveryWhere(Object.keys(settings.repos), settings.failed_recheck_hours);
   const page = () => deliveryPage(db, where, cursor.after).all();
   let rows = page();
   if (rows.length === 0 && cursor.after !== "") { cursor.after = ""; rows = page(); }

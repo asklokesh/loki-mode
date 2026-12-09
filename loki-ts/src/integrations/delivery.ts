@@ -24,7 +24,7 @@ export const deliveryStreamPath = (repoDir: string): string => join(repoDir, ".l
 export const deliverySettingsPath = (env: NodeJS.ProcessEnv = process.env): string => join(env.LOKI_DATA_DIR || join(env.HOME || homedir(), ".loki"), "delivery.json");
 
 export interface RepoPipeline { provider: "github_actions"; workflow: string; environment: string }
-export interface DeliverySettings { record_deploys: boolean; repos: Record<string, RepoPipeline> }
+export interface DeliverySettings { record_deploys: boolean; repos: Record<string, RepoPipeline>; failed_recheck_hours: number }
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 const WORKFLOW_RE = /^[A-Za-z0-9][A-Za-z0-9 ._\/-]{0,99}$/, ENV_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -37,8 +37,10 @@ export function loadDeliverySettings(env: NodeJS.ProcessEnv = process.env): { se
   const bad = (why: string) => ({ settings: null, problem: `${f}: ${why}` });
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return bad("not a JSON object");
   const o = raw as Obj;
-  for (const k of Object.keys(o)) if (k !== "record_deploys" && k !== "repos") return bad(`unknown key ${JSON.stringify(k.slice(0, 40))}`);
+  for (const k of Object.keys(o)) if (k !== "record_deploys" && k !== "repos" && k !== "failed_recheck_hours") return bad(`unknown key ${JSON.stringify(k.slice(0, 40))}`);
   if (o.record_deploys !== undefined && typeof o.record_deploys !== "boolean") return bad("record_deploys must be true or false");
+  const fh = o.failed_recheck_hours;
+  if (fh !== undefined && (typeof fh !== "number" || !Number.isFinite(fh) || fh < 0 || fh > 720)) return bad("failed_recheck_hours must be a number from 0 to 720");
   const repos: Record<string, RepoPipeline> = {};
   if (o.repos !== undefined) {
     if (typeof o.repos !== "object" || o.repos === null || Array.isArray(o.repos)) return bad("repos must be an object keyed by owner/name");
@@ -55,7 +57,7 @@ export function loadDeliverySettings(env: NodeJS.ProcessEnv = process.env): { se
       repos[name.toLowerCase()] = { provider: "github_actions", workflow: p.workflow, environment: p.environment };
     }
   }
-  return { settings: { record_deploys: o.record_deploys === true, repos }, problem: null };
+  return { settings: { record_deploys: o.record_deploys === true, repos, failed_recheck_hours: typeof fh === "number" ? fh : 24 }, problem: null };
 }
 
 const say = (line: string): void => { try { process.stderr.write(`${line.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").slice(0, 400)}\n`); } catch { /* nothing more */ } };
