@@ -6,7 +6,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
-import { apiTokens, memberships, orgs, projectRepos, projects, sourceOrgs, teamMembers, teams, users } from "./schema.ts";
+import { apiTokens, memberships, orgs, projectRepos, projects, scopedRuns, sourceOrgs, teamMembers, teams, users } from "./schema.ts";
+import { removeRun } from "./prune.ts";
 
 /** The switch that turns tenancy on (server and CLI). Off (unset): the server answers as before and `loki control tenancy` refuses to write. */
 export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true"].includes((env.LOKI_TENANCY ?? "").toLowerCase());
@@ -312,7 +313,17 @@ export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string)
         return 0;
       }
       case "source list": { const ss = db.select().from(sourceOrgs).orderBy(sourceOrgs.sourceId).all(); io.out(ss.length ? ss.map((x) => `${x.sourceId}  ${x.orgId}  ${x.claimedAt}\n`).join("") : "(no claimed sources)\n"); return 0; }
-      case "source release": { if (!pos[0]) break; const n = db.delete(sourceOrgs).where(eq(sourceOrgs.sourceId, pos[0])).returning().all().length; if (!n) { io.err(`loki tenancy: source ${pos[0]} is not claimed\n`); return 1; } io.out(`Released ${pos[0]}\n`); return 0; }
+      case "source release": {
+        // review 2 item 4: the runs an organisation's token shipped into the source go too (they could answer or collide under the real source)
+        if (!pos[0]) break; const src = pos[0];
+        const shipped = db.select({ r: scopedRuns.runId }).from(scopedRuns).where(eq(scopedRuns.sourceId, src)).all().map((x) => x.r);
+        const n = db.delete(sourceOrgs).where(eq(sourceOrgs.sourceId, src)).returning().all().length;
+        if (!n && !shipped.length) { io.err(`loki tenancy: source ${src} is not claimed\n`); return 1; }
+        const removed = shipped.filter((run) => removeRun(db.$client, src, run, "cli") !== null);
+        db.delete(scopedRuns).where(eq(scopedRuns.sourceId, src)).run();
+        io.out(`Released ${src}; removed ${removed.length} run(s) a token had shipped there${removed.length ? `: ${removed.join(", ")}` : ""}\n`);
+        return 0;
+      }
       case "token revoke": if (!pos[0]) break; io.out(`Revoked ${revokeToken(db, { ref: pos[0], orgId: opt(rest, "--org"), at })}\n`); return 0;
       default: break;
     }

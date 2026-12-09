@@ -259,6 +259,15 @@ await leg("review 2 item 3: the owner's shipper does not treat a claimed source 
   const r2 = await shipRun({ runDir, url: "http://127.0.0.1", source: "srcSHIP", token: OWNER, fetchImpl });
   eq([r2.ok, r2.acked_seq, t.db.$client.query("select count(*) n from events where source_id = 'srcSHIP' and run_id = 'rship1'").get()], [true, 1, { n: 2 }], "after release the next ship delivers the run");
 });
+await leg("review 2 item 4: source release removes the runs an organisation's token shipped there and says so; the owner's run with that id then lands", async () => {
+  eq((await call(t, "POST", "/v1/ingest", { tok: tk.svc.token, body: { source: "srcREL", run_id: "rrel1", events: [started("rrel1", "acme/api")] } })).status, 200, "acme squats srcREL with run rrel1");
+  const lines: string[] = [];
+  eq(ten.runTenancyCommand(t.db, ["source", "release", "srcREL"], { out: (x: string) => lines.push(x), err: (x: string) => lines.push(x) }), 0, "release");
+  ok(/removed 1 run/.test(lines.join("")) && lines.join("").includes("rrel1"), `release says what it removed: ${lines.join("")}`);
+  eq([t.db.$client.query("select count(*) n from runs where source_id = 'srcREL'").get(), t.db.$client.query("select count(*) n from events where source_id = 'srcREL'").get(), t.db.$client.query("select count(*) n from scoped_runs where source_id = 'srcREL'").get()], [{ n: 0 }, { n: 0 }, { n: 0 }], "its runs, events and records are gone");
+  const own = await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcREL", run_id: "rrel1", events: [started("rrel1", "beta/web"), ev("rrel1", 1, "stage.started", {})] } });
+  eq(own.status, 200, `the owner's real run with that id lands: ${own.text.slice(0, 120)}`);
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");
@@ -367,7 +376,7 @@ await leg("audit and actions rows record the real actor of a scoped request, on 
   eq(t.db.$client.query("select actor, kind from actions where id > ?").all(mark), [{ actor: "local", kind: "run.stop" }], "the owner's stop row is as before");
   const del = await call(t, "DELETE", "/v1/runs/srcN/rn1", { tok: OWNER, body: {} });
   eq(del.status, 200, "owner removes a run");
-  eq(t.db.$client.query("select actor from audit where action = 'run.remove'").all().map((r: { actor: string }) => r.actor), ["http"], "removal audit actor for the owner is unchanged");
+  eq(t.db.$client.query("select actor from audit where action = 'run.remove' and json_extract(detail, '$.run_id') = 'rn1'").all().map((r: { actor: string }) => r.actor), ["http"], "removal audit actor for the owner is unchanged");
 });
 await leg("threat: a route another lane adds without declaring a scope is refused to scoped tokens and allowed to the owner", async () => {
   (routeModules as unknown as ((c: { app: { get: (p: string, h: (c: { json: (b: unknown) => Response }) => Response) => void } }) => void)[]).push((ctx) => ctx.app.get("/v1/added-by-another-lane", (c) => c.json({ changes: ["secret-change-of-beta"] })));
