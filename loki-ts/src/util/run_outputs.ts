@@ -627,10 +627,24 @@ export function unmergedLokiWorkNote(events: EventEnvelope[]): string | null {
 }
 
 // Moved from engine10/supervisor.ts (core line budget); supervisor re-exports both.
-/** The policies file policyGate reads (first of repo .loki, then the data dir; json before yaml), or null when there is none. */
+/** The checkout whose .loki holds the policy for repoDir: the main worktree, as src/policies/engine.js policyRoot reads it (review A2 item 3: .loki is
+ *  gitignored, so a run in a linked worktree saw no policies file and opened its PR ungoverned). Not in git, or a bare common dir: repoDir. */
+export function policyRootDir(repoDir: string): string {
+  const git = (args: string[]): string | null => { const r = spawnSync("git", ["-C", repoDir, ...args], { encoding: "utf8", timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, "") : null; };
+  let common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (!common || common.includes("\n") || !common.startsWith("/")) {
+    const gd = git(["rev-parse", "--git-dir"]);
+    if (!gd || gd.includes("\n")) return repoDir;
+    const gdir = resolve(repoDir, gd);
+    let rel: string | null = null; try { rel = readFileSync(join(gdir, "commondir"), "utf8").trim(); } catch { rel = null; }
+    common = rel ? resolve(gdir, rel) : gdir;
+  }
+  return basename(common) === ".git" ? resolve(common, "..") : repoDir;
+}
+/** The policies file policyGate reads (first of the main checkout's .loki, then the data dir; json before yaml), or null when there is none. */
 export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const dataDir = env.LOKI_DATA_DIR || join(env.HOME ?? "", ".loki");
-  for (const d of [join(repoDir, ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f))) return join(d, f);
+  for (const d of [join(policyRootDir(repoDir), ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f))) return join(d, f);
   return null;
 }
 /** run.started intent record: who asked (LOKI_ACTOR, else the repo user.name), under which policy (sha256 of the policies file, null when none) and,

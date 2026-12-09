@@ -50,6 +50,9 @@
 #   P26 (A2 item 1). engine.js _lineValue: drop the anchor (&) refusal: the anchor-map leg fails.
 #   P27 (A2 item 2). engine.js structuralErrors: drop the unknown top-level key check: the four unknown-key legs fail.
 #   P28 (A2 item 2). engine.js readPolicyFile: drop jsonDuplicateKey: the JSON duplicate key leg fails.
+#   P29 (A2 item 3). autonomy/loki _merge_pr_gated: pol_top from git rev-parse --show-toplevel again: the linked worktree merge legs merge.
+#   P30 (A2 item 3). engine.js constructor: _projectDir = the given dir (no policyRoot): the linked worktree deploy and pull request gate legs allow.
+#   P31 (A2 item 3). autonomy/loki _policy_root: drop the --git-dir/commondir fallback: the old-git leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need node; need git; need bun
 
@@ -471,6 +474,9 @@ case "$1 $2" in
 esac
 EOF
 chmod +x "$GHB/gh"
+awk '/^_policy_root\(\) \{/,/^}/' "$ROOT/autonomy/loki" > "$T/root-fn.sh"
+mkdir -p "$T/oldgit" # a git older than 2.31: rev-parse echoes --path-format=absolute instead of honouring it
+printf '#!/usr/bin/env bash\nif [ "$3 $4" = "rev-parse --path-format=absolute" ]; then d="$2"; echo "$4"; shift 4; exec %s -C "$d" rev-parse "$@"; fi\nexec %s "$@"\n' "$(command -v git)" "$(command -v git)" > "$T/oldgit/git"; chmod +x "$T/oldgit/git"
 OLD="$T/old"; mkdir -p "$OLD" # autonomy/ and src/policies/ as they were before lane A2, to compare outputs
 git -C "$ROOT" archive "$BASE_SHA" autonomy providers src/policies 2>/dev/null | tar -x -C "$OLD" 2>/dev/null
 HEADA=1111111111111111111111111111111111111111; HEADB=2222222222222222222222222222222222222222
@@ -605,7 +611,7 @@ has "S2: the wiki says run, spend and incident are evaluated on request only" "$
 grep -q 'token-budget' "$ROOT/wiki/Enterprise-Setup.md" && bad "nit: wiki/Enterprise-Setup.md still shows a token-budget entry no caller evaluates" || ok "nit: no token-budget example that nothing evaluates"
 
 # ---- 7. deploy refusal ----
-fnx() { awk '/^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }
+fnx() { awk '/^_policy_root\(\) \{/,/^}/; /^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }
 fnx "$ROOT/autonomy/loki" > "$T/deploy-new.sh"; fnx "$OLD/autonomy/loki" > "$T/deploy-old.sh"
 dep() { bash -c '. "$1"; SKILL_DIR="$2"; _deploy_policy_refusal "$3"' _ "$1" "${3:-$ROOT}" "$2" 2>/dev/null; } # dep <functions> <repo> [skill dir]
 same=0; total=0
@@ -653,6 +659,28 @@ o="$(gate "$T/fx/prappr" run-y)"
 o="$(gate "$T/fx/prdeny" run-x)"
 has "PR gate, actions.pr deny: no PR, with a deny record" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
 [ "$(field "$o" g.policy.decision)" = deny ] || bad "PR gate deny record: $o"
+
+# review A2 item 3: .loki is gitignored, so a linked worktree has no policies file of its own; the main checkout's policy governs it
+M="$(mrepo wtmain '{"actions":{"merge":"deny","deploy":"deny","pr":"deny"}}')"
+git -C "$M" -c user.email=t@e -c user.name=t commit -q --allow-empty -m base && printf '*\n' > "$M/.loki/.gitignore"
+WT="$T/merge/wt-linked"; git -C "$M" worktree add -q -b wt-linked "$WT" 2>/dev/null; mkdir -p "$WT/sub/deeper"
+[ ! -e "$WT/.loki/policies.json" ] && ok "item 3 setup: the linked worktree has no policies file of its own" || bad "item 3 setup: $WT/.loki/policies.json exists"
+for where in "$WT" "$WT/sub/deeper"; do
+    lab="${where#"$T/merge/"}"
+    MOUT="$(cd "$where" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+    [ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "item 3: loki merge pr from $lab is refused by the main checkout's actions.merge deny" "$MOUT" "gate: policy (denied by actions.merge" || bad "item 3 merge from $lab: rc $MRC '$MOUT'"
+    o="$(cd "$where" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
+    [ "$rc" = 1 ] && has "item 3: loki policy check merge from $lab reads the main checkout's policy" "$o" "rule: actions.merge" || bad "item 3 policy check from $lab: rc $rc $o"
+    o="$(dep "$T/deploy-new.sh" "$where")"
+    has "item 3: the deploy refusal from $lab reads the main checkout's policy" "$o" "policy denied deploy: actions.deploy is deny"
+    o="$(cd "$where" && bun "$T/gate.ts" "$ROOT" "$where" run-wt 2>/dev/null)"
+    has "item 3: the pull request gate from $lab is denied by the main checkout's actions.pr deny" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
+done
+[ -s "$M/.loki/policy/events.jsonl" ] && [ ! -e "$WT/.loki/policy/events.jsonl" ] && ok "item 3: decisions made in the linked worktree are recorded in the main checkout" || bad "item 3: decision log location"
+o="$(cd "$M" && node -e 'process.stdout.write(require(process.argv[1]).PolicyEngine.policyRoot(process.argv[2]))' "$ROOT/src/policies/engine.js" "$WT/sub" 2>&1)"
+[ "$(cd "$o" 2>/dev/null && pwd -P)" = "$(cd "$M" && pwd -P)" ] && ok "item 3: engine policyRoot of a linked worktree subdirectory is the main checkout" || bad "item 3 policyRoot: '$o'"
+o="$(cd "$WT" && PATH="$T/oldgit:$PATH" bash -c '. "$1"; _policy_root "$2"' _ "$T/root-fn.sh" "$WT/sub" 2>&1)"
+[ "$(cd "$o" 2>/dev/null && pwd -P)" = "$(cd "$M" && pwd -P)" ] && ok "item 3: _policy_root on a git without --path-format (it echoes the flag) still finds the main checkout by hand" || bad "item 3 old git root: '$o'"
 
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done

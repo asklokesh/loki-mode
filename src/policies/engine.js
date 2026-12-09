@@ -146,6 +146,33 @@ function readUsedSignatures() {
   return out;
 }
 
+/**
+ * The checkout whose .loki holds the policy for `dir` (review A2 item 3): the main worktree. Loki writes
+ * .loki/.gitignore with `*`, so the policies file is untracked and absent in a linked worktree; reading there
+ * found no policy and allowed everything. The main worktree is the directory above the common git dir
+ * (`git rev-parse --path-format=absolute --git-common-dir`, git 2.31+; older git: --git-dir plus its commondir
+ * file, resolved here). A subdirectory resolves to its checkout's top. Not in git, a bare common dir or a
+ * submodule: the worktree top, else dir itself (as before).
+ */
+function policyRoot(dir) {
+  const d = path.resolve(dir || process.cwd());
+  const git = function (args) {
+    try { const r = childProcess.spawnSync('git', ['-C', d].concat(args), { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, '') : null; } catch (_) { return null; }
+  };
+  let common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!common || common.indexOf('\n') !== -1 || !path.isAbsolute(common)) { // an older git echoes the unknown flag on a line of its own
+    const gd = git(['rev-parse', '--git-dir']);
+    if (!gd || gd.indexOf('\n') !== -1) return d;
+    const gdir = path.resolve(d, gd);
+    let rel = null;
+    try { rel = fs.readFileSync(path.join(gdir, 'commondir'), 'utf8').trim(); } catch (_) { rel = null; }
+    common = rel ? path.resolve(gdir, rel) : gdir;
+  }
+  if (path.basename(common) === '.git') return path.dirname(common);
+  const top = git(['rev-parse', '--show-toplevel']);
+  return top && top.indexOf('\n') === -1 && path.isAbsolute(top) ? top : d;
+}
+
 /** The env var the engine sets in every build session's environment (loki-ts engine10/session.ts childEnv). */
 const SESSION_MARKER = 'LOKI_E10_STAGE';
 
@@ -504,30 +531,6 @@ function readPolicyFile(file) {
   return { parsed: parsed, revision: sha256(bytes) };
 }
 
-/**
- * Lower-case (and trim) what names an action or a result, so "Merge" and
- * "MERGE" mean merge: rules[].action, rules[].result, rules[].approval_source
- * and the keys of actions.
- */
-function normalizePolicies(parsed) {
-  const p = parsed && typeof parsed === 'object' ? (parsed.policies || parsed) : null;
-  if (!p || typeof p !== 'object') return;
-  if (Array.isArray(p.rules)) {
-    p.rules.forEach(function (r) {
-      if (!r || typeof r !== 'object' || Array.isArray(r)) return;
-      ['action', 'result', 'approval_source'].forEach(function (k) { if (typeof r[k] === 'string') r[k] = r[k].trim().toLowerCase(); });
-    });
-  }
-  if (p.actions && typeof p.actions === 'object' && !Array.isArray(p.actions)) {
-    const out = {};
-    Object.keys(p.actions).forEach(function (k) {
-      const v = p.actions[k];
-      out[k.trim().toLowerCase()] = typeof v === 'string' ? v.trim().toLowerCase() : v;
-    });
-    p.actions = out;
-  }
-}
-
 /** Throws on the first object key repeated in one JSON object (JSON.parse would keep the last one silently). */
 function jsonDuplicateKey(text) {
   const stack = [];
@@ -554,6 +557,30 @@ function jsonDuplicateKey(text) {
 
 /** Top-level keys of a policies file: what engine.js, types.js and claude_permissions.js read, and the documented legacy sections. */
 const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions'];
+
+/**
+ * Lower-case (and trim) what names an action or a result, so "Merge" and
+ * "MERGE" mean merge: rules[].action, rules[].result, rules[].approval_source
+ * and the keys of actions.
+ */
+function normalizePolicies(parsed) {
+  const p = parsed && typeof parsed === 'object' ? (parsed.policies || parsed) : null;
+  if (!p || typeof p !== 'object') return;
+  if (Array.isArray(p.rules)) {
+    p.rules.forEach(function (r) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return;
+      ['action', 'result', 'approval_source'].forEach(function (k) { if (typeof r[k] === 'string') r[k] = r[k].trim().toLowerCase(); });
+    });
+  }
+  if (p.actions && typeof p.actions === 'object' && !Array.isArray(p.actions)) {
+    const out = {};
+    Object.keys(p.actions).forEach(function (k) {
+      const v = p.actions[k];
+      out[k.trim().toLowerCase()] = typeof v === 'string' ? v.trim().toLowerCase() : v;
+    });
+    p.actions = out;
+  }
+}
 
 /**
  * The errors that make a policy file unusable for action decisions: rules is
@@ -595,7 +622,8 @@ class PolicyEngine {
    * @param {boolean} [options.watch=false] - Watch policy file for changes
    */
   constructor(projectDir, options) {
-    this._projectDir = projectDir || process.cwd();
+    this._workDir = path.resolve(projectDir || process.cwd()); // where the command runs (its origin; a linked worktree's runs)
+    this._projectDir = policyRoot(this._workDir); // the main checkout: its policies file, approvals and decision log govern every worktree
     this._options = options || {};
     this._policies = null;       // parsed policy object (cached)
     this._policyPath = null;     // resolved path to policy file
@@ -1116,7 +1144,7 @@ class PolicyEngine {
     if (this._originRepo !== undefined) return this._originRepo;
     this._originRepo = null;
     try {
-      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
+      const r = childProcess.spawnSync('git', ['-C', this._workDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
       if (r.status === 0) this._originRepo = repoFromRemote(r.stdout);
     } catch (_) { /* no git: repo stays unknown, so no repo-scoped rule matches */ }
     return this._originRepo;
@@ -1279,12 +1307,14 @@ class PolicyEngine {
   _recordedDecision(decisionId) {
     const dir = this._projectDir;
     const files = [policyLogPath(dir)];
-    const runsDir = path.join(dir, '.loki', 'runs');
-    try {
-      fs.readdirSync(runsDir).sort().forEach(function (r) {
-        try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
-      });
-    } catch (_) { /* no runs */ }
+    this._checkouts().forEach(function (top) {
+      const runsDir = path.join(top, '.loki', 'runs');
+      try {
+        fs.readdirSync(runsDir).sort().forEach(function (r) {
+          try { if (!fs.lstatSync(path.join(runsDir, r)).isSymbolicLink()) files.push(path.join(runsDir, r, 'events.jsonl')); } catch (_) { /* gone */ }
+        });
+      } catch (_) { /* no runs */ }
+    });
     let found = null, asked = null;
     files.forEach(function (f) {
       readJsonl(f).forEach(function (e) {
@@ -1294,6 +1324,18 @@ class PolicyEngine {
       });
     });
     return asked || found; // the decision as it was asked: a later allow (an approval used) or deny (a use that could not be marked) under the same id does not hide it
+  }
+
+  /** The main checkout, the directory the command runs in, and every linked worktree (a run in a linked worktree writes its run log there). */
+  _checkouts() {
+    const out = [this._projectDir];
+    const add = function (p) { if (p && out.indexOf(p) === -1) out.push(p); };
+    add(this._workDir);
+    try {
+      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', timeout: 5000 });
+      if (r.status === 0) r.stdout.split('\n').forEach(function (l) { if (l.indexOf('worktree ') === 0) add(l.slice(9)); });
+    } catch (_) { /* no git */ }
+    return out;
   }
 
   /**
@@ -1527,6 +1569,9 @@ class PolicyEngine {
     this._loadPolicies();
   }
 }
+
+/** policyRoot as a static (the exports list is left as it was): `node -e` callers in autonomy/loki and tests resolve the same checkout. */
+PolicyEngine.policyRoot = policyRoot;
 
 // -------------------------------------------------------------------
 // Exports

@@ -53,6 +53,8 @@ YAML the reader accepts. `.loki/policies.json` is read as JSON and is always acc
 
 Top-level keys. A policies file may use autonomy, actions, rules, scope, approval_ttl_hours, pre_execution, pre_deployment, resource, data, approval_gates and claude_permissions, at the top or all under one `policies` key. Any other top-level key (a typo such as `action`, `Actions`, a `policy:` wrapper, a key beside `policies`) denies every action and the reason names the key and the allowed keys.
 
+Worktrees. Loki writes `.loki/.gitignore` with `*`, so the policies file is not tracked and a linked git worktree has none of its own. The policy, the approvals and the decision log of the main checkout (the directory above `git rev-parse --git-common-dir`) govern every linked worktree and every subdirectory: `loki merge`, `loki policy`, `loki deploy --execute` and the pull request gate of a `loki start` run all read them there. A policies file inside a linked worktree is not read.
+
 What changed for an existing policies file (A2 review fixes). A trailing ` # comment` is now removed from an unquoted value, which cuts both ways: `autonomy: operate # full` used to be the unknown level `operate # full` and denied everything, and now reads `operate`; `gates: [tests] # unit only` used to be the plain text `[tests] # unit only`, which no gate list matched, and now is the list `[tests]`, so a pr or deploy without the `tests` gate is denied. A YAML file that uses a form outside the subset above, a duplicate key, or an unknown top-level key, which used to be read in part or ignored, now fails closed with the line or the key named.
 
 Approvals. A require_approval decision prints its id and the command to answer it. There are two sources, and they prove different things:
