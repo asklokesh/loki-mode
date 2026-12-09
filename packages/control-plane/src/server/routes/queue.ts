@@ -11,6 +11,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
@@ -46,9 +47,9 @@ type Row = {
 const parseJson = (s: string | null): unknown => { if (s === null) return null; try { return JSON.parse(s); } catch { return null; } };
 /** The public shape of an item. Never the lease token or its hash. */
 export const itemOut = (r: Row) => ({
-  id: r.id, kind: r.kind, repo: r.repo, ref: r.ref, request: parseJson(r.request), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
+  id: r.id, kind: r.kind, repo: r.repo, ref: redactSecrets(r.ref), request: parseJson(r.request), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
   priority: r.priority, attempts: r.attempts, max_attempts: r.max_attempts, lease_owner: r.lease_owner, lease_expires_at: r.lease_expires_at,
-  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error, result: parseJson(r.result),
+  created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result),
 });
 export type QueueItemOut = ReturnType<typeof itemOut>;
 
@@ -81,7 +82,7 @@ export function startRefOk(ref: string): boolean {
 /** One actions row per state change, in the caller's transaction (the same table and shape audit.ts writes for owner actions). */
 function record(sqlite: Database, at: string, kind: string, id: string, result: string, detail: Record<string, unknown>): void {
   sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
-    .run(at, actorLabel("local"), `queue.${kind}`, id, result, clip(JSON.stringify(detail), 2000));
+    .run(at, actorLabel("local"), `queue.${kind}`, id, result, clip(redactSecrets(JSON.stringify(detail)), 2000));
 }
 
 export type EnqueueIn = { kind?: unknown; ref?: unknown; repo?: unknown; request?: unknown; dedupe_key?: unknown; priority?: unknown; max_attempts?: unknown };
@@ -102,6 +103,9 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
   const requestText = JSON.stringify(request);
   if (requestText.length > 16_000) return bad("request is over 16000 characters");
+  // review S6: the redactor ingest uses. A ref or request it would change holds a secret-looking value: refused, so nothing secret is stored and
+  // what runs is never silently altered (the caller removes the value and enqueues again).
+  if (redactSecrets(b.ref) !== b.ref || redactSecrets(requestText) !== requestText) return bad("a secret-looking value (a token, a key or a password) was found in the ref or the request; remove it and enqueue again", "secret_refused");
   const key = b.dedupe_key === undefined || b.dedupe_key === null ? null : typeof b.dedupe_key === "string" && KEY_RE.test(b.dedupe_key) ? b.dedupe_key : undefined;
   if (key === undefined) return bad("dedupe_key must be 1 to 200 of A-Z a-z 0-9 . _ : # / @ + = -");
   const priority = b.priority === undefined ? 0 : Number.isInteger(b.priority) && Math.abs(b.priority as number) <= 100 ? (b.priority as number) : NaN;
@@ -237,10 +241,10 @@ export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unkno
 
 /** Finish a held item: done (complete) or failed (fail, terminal: a run that ran and failed is not retried by the queue). */
 export function finish(sqlite: Database, id: string, how: "complete" | "fail", b: { lease_token?: unknown; result?: unknown; error?: unknown }, o: { now?: Date } = {}): QueueResult {
-  const resultText = b.result === undefined || b.result === null ? null : JSON.stringify(b.result);
+  const resultText = b.result === undefined || b.result === null ? null : redactSecrets(JSON.stringify(b.result));
   if (resultText !== null && resultText.length > 4000) return bad("result is over 4000 characters");
   if (b.result !== undefined && b.result !== null && secretKey(b.result)) return bad("result carries a field that looks like a credential", "secret_refused");
-  const err = how === "fail" ? (typeof b.error === "string" && b.error.trim() ? clip(b.error.trim(), 500) : "failed") : null;
+  const err = how === "fail" ? (typeof b.error === "string" && b.error.trim() ? clip(redactSecrets(b.error.trim()), 500) : "failed") : null;
   const now = (o.now ?? new Date()).toISOString();
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {

@@ -138,6 +138,17 @@ await leg("Q12 review S3: a repository spelled in another case or with .git is t
   eq(Q.lease(db, { owner: "w", repo: "acme/api" }, { limits: lim }).body.reason, "limit_repo", "one cap");
   eq(Q.listItems(db, { repo: "Acme/Api.git" }).body.total, 2, "list filter");
 });
+await leg("Q13 review S6: a brief with a token, a key or a password is refused (400 secret_refused) and nothing is stored; a fail reason with one is stored and audited redacted", () => {
+  const db = store(), tok = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB";
+  for (const spec of [`fix it with ${tok}`, "use AKIA" + "IOSFODNN7EXAMPLE", "password=hunter2xyz"]) eq(Q.enqueue(db, { kind: "trigger.job", ref: "job", request: { spec } }).body.code, "secret_refused", spec.slice(0, 12));
+  eq(Q.enqueue(db, { kind: "trigger.job", ref: `brief ${tok}`, request: { spec: "fine" } }).body.code, "secret_refused", "ref");
+  eq((db.query("select count(*) n from queue_items").get() as { n: number }).n, 0, "nothing stored");
+  add(db, "acme/api#1");
+  const l = Q.lease(db, { owner: "w" }, { limits: LIM });
+  Q.finish(db, l.body.item.id, "fail", { lease_token: l.body.lease_token, error: `push refused for ${tok}`, result: { note: tok } });
+  const all = JSON.stringify(db.query("select * from queue_items").all()) + JSON.stringify(db.query("select * from actions").all());
+  ok(!all.includes(tok) && all.includes("[REDACTED:GITHUB_TOKEN]"), "redacted in the item and the actions rows");
+});
 await leg("Q4 lease takes the highest priority, then the oldest; returns a token once; the item is leased with an expiry; one queue.lease row", () => {
   const db = store();
   const a = add(db, "acme/api#1", {}, 0), b = add(db, "acme/api#2", {}, 1), c = add(db, "acme/web#3", { priority: 5 }, 2);
