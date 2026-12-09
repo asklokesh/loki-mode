@@ -35,6 +35,7 @@
 #   P13 (S5). engine.js findApproval: ignore the used markers: the single-use leg fails.
 #   P14 (S3). engine.js appendPolicyEvent: write without the lock: the 40-concurrent leg fails (distinct seq below 40).
 #   P15 (M4). autonomy/loki _merge_policy_refusal: return 0 when the file cannot be evaluated: the broken-file and merge-run legs fail.
+#   P16 (M5). autonomy/loki _merge_pr_gated: pass "." instead of the repository top: the subdirectory leg merges.
 #   P8 (M2). engine.js decide(): lift to allow on an approval without evaluating again: the approved-deploy-with-a-failing-gate leg fails.
 #   P9 (S1). engine.js: judge merge against pre_deployment gates again: the gate-list-on-merge leg fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -417,6 +418,13 @@ merge_run "$M" "$HEADA" "$ROOT"
 [ "$MRC" = 0 ] && [ "$(merges "$M")" = 1 ] && ok "after the approval the same head merges" || bad "approved merge: rc $MRC '$MOUT'"
 merge_run "$M" "$HEADB" "$ROOT"
 [ "$MRC" = 1 ] && [ "$(merges "$M")" = 1 ] && ok "a new head needs a new approval" || bad "new head merged without approval: rc $MRC"
+# review M5: the policy at the repository top decides wherever merge or loki policy runs
+M="$(mrepo subdir '{"actions":{"merge":"deny"}}')"; mkdir -p "$M/sub/deeper"
+MOUT="$(cd "$M/sub/deeper" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_MERGE_POLL_S=0 SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" merge pr 5 2>&1)"; MRC=$?
+[ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "M5: a deny file at the repository top refuses merge run from a subdirectory" "$MOUT" "gate: policy (denied by actions.merge" && [ -s "$M/.loki/policy/events.jsonl" ] && [ ! -e "$M/sub/deeper/.loki/policy" ] && ok "M5: the decision is recorded at the top" || bad "M5 subdir merge: rc $MRC '$MOUT'"
+o="$(cd "$M/sub" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "M5: loki policy check from a subdirectory reads the top policy" "$o" "rule: actions.merge" || bad "M5 subdir check: rc $rc $o"
+
 # review M4: a policies file that cannot be evaluated refuses the merge (fail closed, as pr and deploy), and the refusal is recorded
 M="$(mrepo broken '{"actions": ')"
 merge_run "$M" "$HEADA" "$ROOT"

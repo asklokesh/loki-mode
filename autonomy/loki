@@ -27082,7 +27082,7 @@ EOF_RENAMES
     return 0
 }
 
-# _merge_policy_refusal <pr> <head>: the merge policy decision, asked last, after every
+# _merge_policy_refusal <pr> <head> [repo top]: the merge policy decision, asked last, after every
 # other gate passed. Returns 0 to merge, 1 with the reason on stdout to refuse.
 # Only a policy that NAMES merge (actions.merge or a rules[] entry with
 # action: merge) decides; an autonomy level alone never does. No policies file,
@@ -27095,7 +27095,7 @@ EOF_RENAMES
 # commit, so an approval recorded with `loki policy approve <id>` covers that
 # head only; a named decision is appended to .loki/policy/events.jsonl.
 _merge_policy_refusal() {
-    local pr="$1" head="$2" top="." out="" rc=0 ctx="" rule="" id="" named="" reason=""
+    local pr="$1" head="$2" top="${3:-.}" out="" rc=0 ctx="" rule="" id="" named="" reason=""
     _policy_files_present "$top" || return 0
     if ! command -v node >/dev/null 2>&1; then
         if [ "${LOKI_POLICY_REQUIRE_NODE:-1}" = "0" ]; then
@@ -27242,8 +27242,10 @@ _merge_pr_gated() {
         esac
         return 1
     fi
-    local pol_why=""
-    pol_why="$(_merge_policy_refusal "$pr" "$head")" || {
+    local pol_why="" pol_top=""
+    pol_top="$(git rev-parse --show-toplevel 2>/dev/null)" || pol_top="" # review M5: the policy lives at the repository top, whatever directory merge runs from
+    [ -n "$pol_top" ] || pol_top="$(pwd)"
+    pol_why="$(_merge_policy_refusal "$pr" "$head" "$pol_top")" || {
         echo "$pr: not merged, gate: policy ($pol_why); PR left open" >&2
         _pr_record_merge "$pr" "blocked:policy" "policy" "passing"
         return 1
@@ -27365,8 +27367,10 @@ cmd_merge() {
 #   decisions                        list decisions and approvals made outside a run (.loki/policy/events.jsonl)
 # Read-only except `approve`, which appends to .loki/policy/. Nothing changes without a policies file.
 cmd_policy() {
-    local sub="${1:-help}" checkjs="" out="" rc=0 ctx="" a="" subject="" who=""
+    local sub="${1:-help}" checkjs="" out="" rc=0 ctx="" a="" subject="" who="" top=""
     shift 2>/dev/null || true
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="" # review M5: one lookup at the repository top, from any subdirectory
+    [ -n "$top" ] || top="$(pwd)"
     case "$sub" in
         check)
             a="${1:-}"; shift 2>/dev/null || true
@@ -27380,14 +27384,14 @@ cmd_policy() {
                     *) echo "loki policy check: unknown argument: $1" >&2; return 2 ;;
                 esac
             done
-            if ! _policy_files_present "."; then
+            if ! _policy_files_present "$top"; then
                 echo "No policies file (.loki/policies.json or .yaml, or ${LOKI_DATA_DIR:-$HOME/.loki}/policies.json or .yaml): $a decides as it does without policy"
                 return 0
             fi
             checkjs="$(_policy_checkjs)"
             command -v node >/dev/null 2>&1 && [ -n "$checkjs" ] || { echo "loki policy: node or src/policies/check.js is missing; cannot evaluate" >&2; return 1; }
             ctx="$(_policy_ctx "$a" "$subject")" || return 1
-            out="$(env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$(pwd)" \
+            out="$(env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$top" \
                 ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_RECEIPT_SIGNING_KEY_FILE:+LOKI_RECEIPT_SIGNING_KEY_FILE="$LOKI_RECEIPT_SIGNING_KEY_FILE"} ${LOKI_RECEIPT_SIGNING_KEY:+LOKI_RECEIPT_SIGNING_KEY="$LOKI_RECEIPT_SIGNING_KEY"} \
                 node "$checkjs" pre_deployment "$ctx" 2>/dev/null)" || rc=$?
             echo "action $a: $(_policy_out_field "$out" record.decision | sed 's/^$/deny/')"
@@ -27410,15 +27414,15 @@ cmd_policy() {
             command -v node >/dev/null 2>&1 && [ -n "$checkjs" ] || { echo "loki policy: node or src/policies/check.js is missing" >&2; return 1; }
             who="${LOKI_ACTOR:-}"
             [ -n "$who" ] || who="$(git config user.name 2>/dev/null || true)"
-            env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$(pwd)" LOKI_ACTOR="$who" \
+            env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$top" LOKI_ACTOR="$who" \
                 ${LOKI_DATA_DIR:+LOKI_DATA_DIR="$LOKI_DATA_DIR"} ${LOKI_RECEIPT_SIGNING_KEY_FILE:+LOKI_RECEIPT_SIGNING_KEY_FILE="$LOKI_RECEIPT_SIGNING_KEY_FILE"} ${LOKI_RECEIPT_SIGNING_KEY:+LOKI_RECEIPT_SIGNING_KEY="$LOKI_RECEIPT_SIGNING_KEY"} ${LOKI_CHANGE_ID:+LOKI_CHANGE_ID="$LOKI_CHANGE_ID"} \
                 node "$checkjs" --approve "$@"
             ;;
         approvals)
-            if [ -s .loki/policy/approvals.jsonl ]; then cat .loki/policy/approvals.jsonl; else echo "No approvals recorded"; fi
+            if [ -s "$top/.loki/policy/approvals.jsonl" ]; then cat "$top/.loki/policy/approvals.jsonl"; else echo "No approvals recorded"; fi
             ;;
         decisions)
-            if [ -s .loki/policy/events.jsonl ]; then cat .loki/policy/events.jsonl; else echo "No policy decisions recorded outside a run"; fi
+            if [ -s "$top/.loki/policy/events.jsonl" ]; then cat "$top/.loki/policy/events.jsonl"; else echo "No policy decisions recorded outside a run"; fi
             ;;
         help|--help|-h|*)
             echo "Usage: loki policy <check|approve|approvals|decisions>"
