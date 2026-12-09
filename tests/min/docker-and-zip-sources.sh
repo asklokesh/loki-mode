@@ -48,6 +48,17 @@
 #  22. autonomy/loki: clear the required-egress verdict when LOKI_AIRGAP=true: the doctor exit-code leg fails.
 #  23. autonomy/loki: drop network_policy_enforcement from not_audited: the could-not-check leg fails.
 #  24. values-enterprise.yaml: swap the backup for shutil.copyfile: the backup leg fails.
+#  25. configmap.yaml: read config.airgap as truthy again: the old-typed values leg fails.
+#  26. _helpers.tpl: refuse only the control token key in env lists: 20 route-and-name legs fail.
+#  27. docker-compose.enterprise.yml: backup copy to /tmp again: the compose backup-location leg fails.
+#  28. values-enterprise.yaml: writableDirSizeLimit "": the backup-location and sizeLimit legs fail.
+#  29. _helpers.tpl: skip the LoadBalancer refusal: its refuse-and-allow leg fails.
+#  30. _helpers.tpl: skip the store-on-an-emptyDir refusal: its leg fails.
+#  31. deployment-controlplane.yaml: hard-code automountServiceAccountToken: true: the no-API-token leg fails.
+#  32. values-enterprise.yaml: accessMode ReadWriteOnce: the ReadWriteOncePod leg fails.
+#  33. _helpers.tpl: skip the allowedHosts refusal: 5 air-gapped host legs fail.
+#  34. _helpers.tpl: skip "airgap needs enterprise": its leg fails.
+#  35. _helpers.tpl: match an allowed host as a bare suffix (no dot): the notexample.internal leg fails.
 # The doctor tmpfs-store leg runs on Linux only (it reads /proc/self/mountinfo); it was not run or planted on macOS.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
