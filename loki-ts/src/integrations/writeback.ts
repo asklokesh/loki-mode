@@ -147,7 +147,7 @@ async function perform(steps: Step[], env: Env): Promise<void> {
     if (s.instance && enqueue(dir, { kind: s.kind, target: s.target, instance: s.instance, key, payload: s.payload })) keys.push(key);
     else { const r = await s.now(); if (!r.ok) process.stderr.write(`writeback: ${r.reason}\n`); } // spool not writable: the one attempt, as before
   }
-  const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20, ...(spool ? {} : { only: keys }) });
+  const r = await drain(dir, ticketDeliverer(env), { deadlineMs: 20_000, max: 20, first: keys, ...(spool ? {} : { only: keys }) });
   if (r.retry || r.dead) { // name each of this call's failures, as the single attempt always did
     const mine = new Set(keys);
     for (const e of listSpool(dir)) if (mine.has(e.key) && e.last_error && e.state !== "done") process.stderr.write(`writeback: ${e.last_error}; ${e.state === "dead" ? "given up" : `queued for retry (spool ${dir})`}\n`);

@@ -193,22 +193,39 @@ export function releaseLock(dir: string, key: string): void {
 }
 
 export interface DrainResult { done: number; retry: number; dead: number; busy: number }
+/** The ticket an entry acts on: steps for one ticket are delivered in enqueue order, never a later one while an earlier one is pending. */
+const ticketOf = (e: SpoolEntry): string => `${e.target}\0${e.instance ?? ""}\0${e.payload["ref"] ?? ""}`;
 /** Deliver due pending entries. deliverFor returns null for an entry whose adapter is not configured now or points at another instance: it waits.
- *  only: restrict to these keys. deadlineMs: start no new delivery after it (a stage has a time limit). Never throws. */
-export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () => number; only?: string[]; deadlineMs?: number; max?: number } = {}): Promise<DrainResult> {
+ *  only: restrict to these keys. first: the caller's own keys; their tickets (with any older pending step on them) go before every other entry,
+ *  so old entries against a hung host cannot spend the time this run's own delivery needs. deadlineMs: start no new delivery after it. Never throws. */
+type DrainOpts = { now?: () => number; only?: string[]; first?: string[]; deadlineMs?: number; max?: number };
+/** Drains in one process run one after another: an overlapping writeBack (the supervisor's "started" call is not awaited) waits for the one in
+ *  flight, so its own later step on the same ticket goes out in order in this run instead of waiting for a later one. */
+let drainChain: Promise<unknown> = Promise.resolve();
+export function drain(dir: string, deliverFor: DeliverFor, o: DrainOpts = {}): Promise<DrainResult> {
+  const p = drainChain.then(() => drainNow(dir, deliverFor, o));
+  drainChain = p.catch(() => undefined);
+  return p;
+}
+async function drainNow(dir: string, deliverFor: DeliverFor, o: DrainOpts): Promise<DrainResult> {
   const res: DrainResult = { done: 0, retry: 0, dead: 0, busy: 0 }, now = o.now ?? Date.now, started = now();
-  const want = o.only ? new Set(o.only) : null;
-  const order = listSpool(dir).filter((e) => e.state === "pending" && (!want || want.has(e.key)))
-    .sort((a, b) => a.created_at - b.created_at || (a.seq ?? 0) - (b.seq ?? 0) || (a.key < b.key ? -1 : 1)); // enqueue order
+  const want = o.only ? new Set(o.only) : null, firstKeys = new Set(o.first ?? []);
+  const pending = listSpool(dir).filter((e) => e.state === "pending" && (!want || want.has(e.key)));
+  const firstTickets = new Set(pending.filter((e) => firstKeys.has(e.key)).map(ticketOf));
+  const order = pending.sort((a, b) => Number(firstTickets.has(ticketOf(b))) - Number(firstTickets.has(ticketOf(a)))
+    || a.created_at - b.created_at || (a.seq ?? 0) - (b.seq ?? 0) || (a.key < b.key ? -1 : 1)); // the caller's tickets first, then enqueue order
+  const blocked = new Set<string>(); // tickets with an earlier step still pending after this pass
   let tried = 0;
   for (const { key } of order) {
     if (o.deadlineMs !== undefined && now() - started >= o.deadlineMs) break;
     if (o.max !== undefined && tried >= o.max) break;
     const f = entryFile(dir, key), e0 = readEntry(f);
-    if (!e0 || e0.state !== "pending" || e0.next_at > now()) continue;
-    const deliver = deliverFor(e0);
-    if (!deliver) continue;
-    if (!claimLock(dir, key)) { res.busy++; continue; }
+    if (!e0 || e0.state !== "pending") continue;
+    const ticket = ticketOf(e0);
+    if (blocked.has(ticket)) continue;
+    const deliver = e0.next_at > now() ? null : deliverFor(e0);
+    if (!deliver) { blocked.add(ticket); continue; }
+    if (!claimLock(dir, key)) { res.busy++; blocked.add(ticket); continue; }
     tried++;
     try {
       const e = readEntry(f); // re-read under the lock: another drainer may have finished it
@@ -223,7 +240,7 @@ export async function drain(dir: string, deliverFor: DeliverFor, o: { now?: () =
       else {
         e.last_error = redactSecrets(r.reason);
         if (!r.retryable || e.attempts >= MAX_ATTEMPTS) { e.state = "dead"; res.dead++; }
-        else { e.next_at = now() + spoolBackoffMs(e.attempts); res.retry++; }
+        else { e.next_at = now() + spoolBackoffMs(e.attempts); res.retry++; blocked.add(ticket); }
       }
       try { writeEntry(f, e); } catch { /* the entry stays as it was: delivered again later (at least once) */ }
     } finally { releaseLock(dir, key); }

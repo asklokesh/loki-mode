@@ -43,6 +43,8 @@
 #   F5. integrations/writeback.ts ticketDeliverer: skip the hasNote probe on replay; the F5 leg must fail (the landed note posts again).
 #   F6. util/outbox.ts privateDir(): return true without the mode check; the F6 leg must fail (an entry lands in the open directory).
 #   F7. integrations/servicenow.ts req(): drop redirect: "error"; the F7 leg must fail (the ServiceNow PATCH reaches /captured).
+#   F8a. util/outbox.ts drainNow(): drop the first-tickets term from the sort; the F8 leg must fail (NEW-1 not sent before the deadline).
+#   F8b. util/outbox.ts drainNow(): drop `blocked.add(ticket)` after a retry; the F8 leg must fail (the transition goes before its comment).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -70,7 +72,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(r) {
   const j = (s: number, o: unknown) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json" } });
   if (u.pathname === "/captured") return new Response(null, { status: 201 });
   if (mode.redirect && r.method !== "GET") return new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${server.port}/captured` } });
-  if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number(mode.jira ?? 201) });
+  if (u.pathname.startsWith("/rest/api/3/issue/")) return new Response(null, { status: Number((u.pathname.endsWith("/comment") ? mode.jiraComment : undefined) ?? mode.jira ?? 201) });
   if (u.pathname === "/graphql") return j(200, { data: { [body?.query?.includes("commentCreate") ? "commentCreate" : "issueUpdate"]: { success: mode.linear !== "false" } } });
   if (u.pathname.startsWith("/api/now/table/")) {
     if (mode.slow) await Bun.sleep(Number(mode.slow));
@@ -267,6 +269,19 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   say(cap(sn7) === 0 && sn7.reqs.some((q) => q.method === "PATCH") && cap(jOff) === 1 && cap(jOn) === 0 && plain.reqs.length === 0 && /https/.test(plain.err),
     `F7: redirects (ServiceNow ${cap(sn7)}, Jira off ${cap(jOff)}, Jira outbox ${cap(jOn)} followed), plain http to a remote host refused (${plain.reqs.length} requests)`); }
 
+// F8: this run's entries go before older ones against a hung host; a later step for a ticket waits while an earlier one is pending
+{ const dir = T + "/spool-f8", inst = new URL(B).host, t0 = Date.now() - 60_000;
+  const olds = [0, 1, 2, 3, 4].map((i) => { const k = ob.idempotencyKey("t", "f8", "old" + i); ob.enqueue(dir, { kind: "ticket.comment", target: "jira", instance: inst, key: k, payload: { ref: "OLD-" + (i + 1), text: "old" } }, t0 + i); return k; });
+  const mine = ob.idempotencyKey("t", "f8", "mine"); ob.enqueue(dir, { kind: "ticket.comment", target: "jira", instance: inst, key: mine, payload: { ref: "NEW-1", text: "mine" } });
+  const sent: string[] = [];
+  const fake = () => async (e: any) => { if (e.payload.ref.startsWith("OLD")) { await Bun.sleep(300); return { ok: false, reason: "hung", retryable: true }; } sent.push(e.payload.ref); return { ok: true, value: undefined }; };
+  await ob.drain(dir, fake as any, { deadlineMs: 500, first: [mine] } as any);
+  mode = { jiraComment: 503 };
+  const r = await run({ ...JIRA, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-f8b" }, { phase: "done", origin: { kind: "jira", ref: "OPS-80" } }); mode = {};
+  const es = ob.listSpool(T + "/spool-f8b"), st = (k: string) => es.find((e) => e.kind === k)?.state;
+  say(sent.includes("NEW-1") && !r.reqs.some((q) => q.path.endsWith("/transitions")) && st("ticket.comment") === "pending" && st("ticket.status") === "pending",
+    `F8: this run first (${JSON.stringify(sent)}), no transition while its comment is pending (${JSON.stringify(r.reqs.map((q) => q.path))})`); }
+
 // secrets
 { const spoolText = (function walk(d: string): string { try { return fs.readdirSync(d).map((n) => { const p = path.join(d, n); return fs.statSync(p).isDirectory() ? walk(p) : fs.readFileSync(p, "utf8"); }).join("\n"); } catch { return ""; } })(T + "/spool");
   fs.rmSync(T + "/spool2", { recursive: true, force: true });
@@ -287,7 +302,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 30 ] || bad "expected 30 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 31 ] || bad "expected 31 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
