@@ -37,6 +37,13 @@ installed on a real cluster. Details:
 [deploy/helm/README.md](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)
 and [docs/air-gapped.md](https://github.com/asklokesh/loki-mode/blob/main/docs/air-gapped.md).
 
+To run only the Hub (the Control Plane with no engine and no model keys, while
+builds run on developer machines, queue workers and CI), use the Hub image
+(`deploy/hub/Dockerfile`), its compose file (`deploy/hub/compose.yaml`) or the
+`deploy/helm/control-plane` chart. The three ways, and how a CLI, a queue worker
+and CI point at the Hub:
+[docs/control-plane-container.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-container.md).
+
 ## Feature Activation Checklist
 
 Check the features you need and set the corresponding environment variables.

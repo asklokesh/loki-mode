@@ -1,3 +1,4 @@
+{{- include "lcp.noModelKeys" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,6 +17,8 @@ spec:
       labels:
         {{- include "lcp.selector" . | nindent 8 }}
     spec:
+      # The Hub never calls the Kubernetes API.
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -45,6 +48,14 @@ spec:
                 secretKeyRef:
                   name: {{ required "controlToken.existingSecret is required: set it to a Secret holding LOKI_CONTROL_TOKEN, or set allowInsecureBind=true to accept an unauthenticated bind" .Values.controlToken.existingSecret }}
                   key: {{ .Values.controlToken.key }}
+            {{- end }}
+            {{- if .Values.tenancy }}
+            - name: LOKI_TENANCY
+              value: "1"
+            {{- end }}
+            {{- if .Values.queue }}
+            - name: LOKI_QUEUE
+              value: control
             {{- end }}
             {{- if .Values.existingSecret }}
             {{- range .Values.secretKeys }}

@@ -19,7 +19,6 @@
         { "name": "LOKI_CONTROL_DB", "value": "/data/control.db" }
       ],
       "secrets": [
-        { "name": "ANTHROPIC_API_KEY", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:loki/anthropic-api-key" },
         { "name": "LOKI_CONTROL_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:loki/control-token" }
       ],
       "mountPoints": [{ "sourceVolume": "control-data", "containerPath": "/data" }],
