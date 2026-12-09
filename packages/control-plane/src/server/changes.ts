@@ -1,0 +1,156 @@
+// A1 CHANGE GRAPH: the `changes` projection. One Change folds the runs rows that carry its change_id and the change events (policy.decided,
+// approval.recorded, deploy.recorded, change.linked) that belong to it. New file: no existing module owns the change projection, and runs.ts,
+// reconcile.ts and db/prune.ts each re-fold a Change after they write runs (prune must not import the whole run read path of runs.ts).
+// The fold reads runs rows, not raw run events, so a run whose events are gone still counts. Change events count only when they are inside the
+// end-sealed prefix of a run that is attested and not tampered (review S3: a signed log). Any other change event (a running or unsigned run, a
+// line after the seal, a change stream, which carries no signature) is listed with counted false and only ever reported as unsigned.
+// Cost (review M1): the runs of a Change are summed by SQL aggregates on the runs_change index and the few rows the fold names are read by
+// ordered LIMIT 1 queries, so a fold never loads its member rows; its change events are found through the events_type_ts index. No query
+// grows with the number of runs in its expression tree.
+import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
+import type { Db } from "../db/migrate.ts";
+import { changes, events, runs } from "../db/schema.ts";
+import { effectiveVerdict } from "./integrity.ts";
+
+export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
+const SEAL_TYPES = ["log.sealed", "receipt.sealed"];
+type RunRow = typeof runs.$inferSelect;
+type EvRow = { sourceId: string; runId: string; seq: number; ts: string; type: string; data: unknown };
+export interface ChangeFact { source_id: string; run_id: string; seq: number; ts: string; type: string; data: Obj; change_id: string; from_stream: boolean; counted: boolean; in_signed_log: boolean }
+
+const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? x : null);
+const key = (s: string, r: string): string => `${s}\u0000${r}`;
+const objOf = (x: unknown): Obj => (typeof x === "object" && x !== null && !Array.isArray(x) ? (x as Obj) : {});
+const evCols = { sourceId: events.sourceId, runId: events.runId, seq: events.seq, ts: events.ts, type: events.type, data: events.data };
+const typesIn = (ts: readonly string[]): SQL => sql.join(ts.map((t) => sql`${t}`), sql`, `);
+
+/** The seq of each run's end seal (a log.sealed whose previous line is not receipt.sealed, integrity.ts isCheckpoint); a run without one is absent. */
+function endSeals(seals: EvRow[]): Map<string, number> {
+  const receiptAt = new Set(seals.filter((e) => e.type === "receipt.sealed").map((e) => `${key(e.sourceId, e.runId)}\u0000${e.seq}`));
+  const out = new Map<string, number>();
+  for (const e of seals) {
+    if (e.type !== "log.sealed" || receiptAt.has(`${key(e.sourceId, e.runId)}\u0000${e.seq - 1}`)) continue;
+    const k = key(e.sourceId, e.runId), prev = out.get(k);
+    if (prev === undefined || e.seq < prev) out.set(k, e.seq);
+  }
+  return out;
+}
+
+/** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
+ *  defaults to the run's change. */
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>): ChangeFact[] {
+  const out: ChangeFact[] = [];
+  for (const e of evs) {
+    const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
+    const changeId = str(data.change_id) ?? (stream ? null : (run?.changeId ?? e.runId));
+    if (!changeId) continue;
+    const cut = seals.get(key(e.sourceId, e.runId)), after = cut !== undefined && e.seq > cut;
+    const signed = !stream && run !== undefined && run.tampered !== 1 && run.attested === 1 && cut !== undefined && !after; // review S3
+    out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed, in_signed_log: signed });
+  }
+  return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
+}
+
+/** What a fold needs from the runs of one Change: sums and the few rows it names, never the member list. */
+export interface MemberAgg {
+  n: number; running: number; tampered: number; nullCost: number; cost: number; partialUsd: number; measured: number; total: number;
+  input: number; output: number; cacheRead: number; cacheCreation: number; firstSeen: string | null; lastSeen: string | null;
+  latest: RunRow | undefined; lastDone: RunRow | undefined; requestRef: string | null; prUrl: string | null;
+}
+function memberAgg(db: Db, changeId: string): MemberAgg {
+  const m = eq(runs.changeId, changeId);
+  const a = db.select({
+    n: sql<number>`count(*)`, running: sql<number>`coalesce(sum(case when ${runs.endedAt} is null then 1 else 0 end), 0)`, tampered: sql<number>`coalesce(max(${runs.tampered}), 0)`,
+    nullCost: sql<number>`coalesce(sum(case when ${runs.costUsd} is null then 1 else 0 end), 0)`, cost: sql<number>`coalesce(sum(${runs.costUsd}), 0)`,
+    partialUsd: sql<number>`coalesce(sum(${runs.partialUsd}), 0)`, measured: sql<number>`coalesce(sum(${runs.measuredSessions}), 0)`, total: sql<number>`coalesce(sum(${runs.totalSessions}), 0)`,
+    input: sql<number>`coalesce(sum(${runs.inputTokens}), 0)`, output: sql<number>`coalesce(sum(${runs.outputTokens}), 0)`,
+    cacheRead: sql<number>`coalesce(sum(${runs.cacheReadTokens}), 0)`, cacheCreation: sql<number>`coalesce(sum(${runs.cacheCreationTokens}), 0)`,
+    firstSeen: sql<string | null>`min(${runs.startedAt})`, lastSeen: sql<string | null>`max(coalesce(${runs.lastEventAt}, ${runs.startedAt}))`,
+  }).from(runs).where(m).get()!;
+  const byStart = [desc(sql`coalesce(${runs.startedAt}, '')`), desc(runs.runId)];
+  const latest = db.select().from(runs).where(m).orderBy(...byStart).limit(1).get();
+  const lastDone = db.select().from(runs).where(and(m, isNotNull(runs.endedAt))).orderBy(desc(runs.endedAt), desc(runs.runId)).limit(1).get();
+  const requestRef = db.select({ r: runs.issueRef }).from(runs).where(and(m, isNotNull(runs.issueRef))).orderBy(asc(sql`coalesce(${runs.startedAt}, '')`), asc(runs.runId)).limit(1).get()?.r ?? null;
+  const prUrl = db.select({ p: runs.prUrl }).from(runs).where(and(m, isNotNull(runs.prUrl))).orderBy(...byStart).limit(1).get()?.p ?? null;
+  return { ...a, latest, lastDone, requestRef, prUrl };
+}
+
+const DEPLOY_STATUS = (s: string): string => (s === "succeeded" ? "deployed" : `deploy_${s.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`);
+
+/** The changes row for one Change, or null when nothing belongs to it any more. */
+export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]): typeof changes.$inferInsert | null {
+  if (m.n === 0 && facts.length === 0) return null;
+  const counted = facts.filter((f) => f.counted), link = (rel: string) => counted.findLast((f) => f.type === "change.linked" && f.data.rel === rel);
+  const pr = link("pr"), deploy = counted.findLast((f) => f.type === "deploy.recorded");
+  const prUrl = m.prUrl ?? (pr ? (str(pr.data.url) ?? str(pr.data.ref)) : null);
+  const status = m.running > 0 ? "running" : deploy ? DEPLOY_STATUS(String(deploy.data.status)) : prUrl ? "pr_opened" : m.n ? "completed" : "recorded";
+  const seen = [m.firstSeen, m.lastSeen, ...facts.map((f) => f.ts)].filter((t): t is string => !!t).sort();
+  return {
+    changeId,
+    requestRef: m.requestRef ?? str(link("request")?.data.ref),
+    repo: m.latest?.originRepo ?? null, status, prUrl,
+    verdict: m.lastDone ? effectiveVerdict({ verdict: m.lastDone.verdict, tampered: m.lastDone.tampered === 1, attested: m.lastDone.attested === 1, sig_checked: m.lastDone.sigChecked === 1 }) : null, // review S4: the effective verdict, as GET /v1/runs shows it lastRunId: m.latest?.runId ?? null, lastSourceId: m.latest?.sourceId ?? null,
+    runCount: m.n, tampered: Number(m.tampered > 0),
+    costUsd: m.n > 0 && m.nullCost === 0 ? m.cost : null, // never a fake sum: one unpriced run makes it unknown
+    partialUsd: m.partialUsd, measuredSessions: m.measured, totalSessions: m.total,
+    inputTokens: m.input, outputTokens: m.output, cacheReadTokens: m.cacheRead, cacheCreationTokens: m.cacheCreation,
+    decisionCount: counted.filter((f) => f.type === "policy.decided").length, approvalCount: counted.filter((f) => f.type === "approval.recorded").length,
+    deployStatus: deploy ? String(deploy.data.status) : null, deployEnv: deploy ? String(deploy.data.environment) : null, deployAt: deploy?.ts ?? null,
+    firstSeen: seen[0] ?? null, lastSeen: seen[seen.length - 1] ?? null,
+  };
+}
+
+/** The change events of one Change: those in its runs' logs (a row-value subquery on runs_change, never an OR per run) and those naming it. */
+export function changeFacts(db: Db, changeId: string): ChangeFact[] {
+  const members = sql`(${events.sourceId}, ${events.runId}) in (select source_id, run_id from runs where change_id = ${changeId})`;
+  const named = sql`json_extract(${events.data}, '$.change_id') = ${changeId}`;
+  const evs = db.select(evCols).from(events).where(and(inArray(events.type, [...CHANGE_TYPES]), sql`(${members} or ${named})`)).orderBy(asc(events.seq)).all();
+  if (evs.length === 0) return [];
+  // the runs that hold these events, and their seal lines: bounded by the number of change events, not by the number of runs in the Change
+  const holders = sql`(select distinct source_id, run_id from events where type in (${typesIn(CHANGE_TYPES)}) and ((source_id, run_id) in (select source_id, run_id from runs where change_id = ${changeId}) or json_extract(data, '$.change_id') = ${changeId}))`;
+  const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
+  const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals)).filter((f) => f.change_id === changeId);
+}
+
+/** Re-folds one Change (deletes its row when nothing belongs to it). Callers run it inside the transaction that wrote the runs rows. */
+export function rebuildChange(db: Db, changeId: string): void {
+  const row = foldChange(changeId, memberAgg(db, changeId), changeFacts(db, changeId));
+  if (!row) { db.delete(changes).where(eq(changes.changeId, changeId)).run(); return; }
+  db.insert(changes).values(row).onConflictDoUpdate({ target: changes.changeId, set: row }).run();
+}
+
+/** rebuildChange for a caller that must not fail because of it (ingest, prune, reconcile): a failure is one stderr line and the Change waits for the
+ *  next boot sync; the runs and events the caller wrote stay written. */
+export function refoldSafely(db: Db, changeId: string): void {
+  try { rebuildChange(db, changeId); } catch (err) {
+    try { process.stderr.write(`loki-control: change ${changeId} not re-folded (the next start re-folds it): ${err instanceof Error ? err.message : String(err)}\n`); } catch { /* nothing more */ }
+  }
+}
+
+/** The change ids the change events of one event list name (data.change_id). */
+export const namedChangeIds = (evs: readonly { type: string; data: Obj }[]): string[] =>
+  [...new Set(evs.filter((e) => CHANGE_TYPES.includes(e.type)).map((e) => str(e.data.change_id)).filter((x): x is string => x !== null))];
+
+/** Boot sync, after recomputeLegacy. (1) A runs row with no change_id (written by an older Loki, which knows no change_id) gets one from fillRun,
+ *  the run projection, or its run id when its events are gone. (2) Every Change is folded again from the store with the same rebuildChange the
+ *  ingest path uses, in chunked transactions, and rows of Changes nothing names any more are removed. Returns the number of Changes. */
+export function syncChanges(db: Db, fillRun: (db: Db, sourceId: string, runId: string) => boolean): number {
+  for (;;) {
+    const rows = db.select({ s: runs.sourceId, r: runs.runId }).from(runs).where(sql`${runs.changeId} is null`).limit(200).all();
+    if (rows.length === 0) break;
+    db.transaction((tx) => {
+      const t = tx as unknown as Db;
+      for (const x of rows) if (!fillRun(t, x.s, x.r)) t.update(runs).set({ changeId: x.r }).where(and(eq(runs.sourceId, x.s), eq(runs.runId, x.r))).run();
+    });
+  }
+  const ids = new Set<string>([
+    ...db.selectDistinct({ c: runs.changeId }).from(runs).all().map((x) => x.c).filter((c): c is string => !!c),
+    ...db.select({ c: sql<string | null>`json_extract(${events.data}, '$.change_id')` }).from(events).where(inArray(events.type, [...CHANGE_TYPES])).all().map((x) => x.c).filter((c): c is string => typeof c === "string" && c !== ""),
+    ...db.select({ c: changes.changeId }).from(changes).all().map((x) => x.c),
+  ]);
+  const list = [...ids];
+  for (let i = 0; i < list.length; i += 200) db.transaction((tx) => { for (const id of list.slice(i, i + 200)) rebuildChange(tx as unknown as Db, id); });
+  return list.length;
+}

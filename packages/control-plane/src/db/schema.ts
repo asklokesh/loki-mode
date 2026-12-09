@@ -59,11 +59,47 @@ export const runs = sqliteTable("runs", {
   sigChecked: integer("sig_checked"), // log seal signature verified against a configured key
   integrityKeyFp: text("integrity_key_fp"), // key-set fingerprint the integrity result was computed under; a change triggers a boot recompute
   integrityReasons: text("integrity_reasons"), // JSON string[]
+  changeId: text("change_id"), // A1: run.started data.change_id, else the run id; null only on a row an older Loki wrote (the boot sync fills it)
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
   index("runs_verdict").on(t.verdict),
   index("runs_group").on(t.groupId),
+  index("runs_change").on(t.changeId),
+]);
+
+// A1 CHANGE GRAPH: one row per Change, a projection folded from the runs rows of the change plus its change events (policy.decided,
+// approval.recorded, deploy.recorded, change.linked). Never written any other way: runs.ts rebuildChange (in the same transaction as the run
+// rebuild) and syncChanges (boot) are its only writers. PR state is not here: pr_state is a cache, joined when read.
+export const changes = sqliteTable("changes", {
+  changeId: text("change_id").primaryKey(),
+  requestRef: text("request_ref"), // the issue ref of the change's runs, else the last change.linked rel "request"
+  repo: text("repo"), // origin repo of the latest run
+  status: text("status").notNull(), // running | deployed (last signed deploy succeeded) | deploy_<status> for any other deploy status (deploy_started, deploy_failed, deploy_rolled_back) | pr_opened | completed | recorded (facts but no run)
+  prUrl: text("pr_url"),
+  verdict: text("verdict"), // the verdict of the last finished run
+  lastRunId: text("last_run_id"),
+  lastSourceId: text("last_source_id"),
+  runCount: integer("run_count").notNull(),
+  tampered: integer("tampered").notNull(), // 1 when any run of the change is tampered
+  costUsd: real("cost_usd"), // null when any run is unpriced, never a fake sum
+  partialUsd: real("partial_usd").notNull(),
+  measuredSessions: integer("measured_sessions").notNull(),
+  totalSessions: integer("total_sessions").notNull(),
+  inputTokens: integer("input_tokens").notNull(),
+  outputTokens: integer("output_tokens").notNull(),
+  cacheReadTokens: integer("cache_read_tokens").notNull(),
+  cacheCreationTokens: integer("cache_creation_tokens").notNull(),
+  decisionCount: integer("decision_count").notNull(),
+  approvalCount: integer("approval_count").notNull(),
+  deployStatus: text("deploy_status"),
+  deployEnv: text("deploy_env"),
+  deployAt: text("deploy_at"),
+  firstSeen: text("first_seen"),
+  lastSeen: text("last_seen"),
+}, (t) => [
+  index("changes_last_seen").on(t.lastSeen),
+  index("changes_repo").on(t.repo),
 ]);
 
 // Append-only record of destructive operator actions (run removal, prune). Written before the delete runs.

@@ -5,7 +5,8 @@ import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { openDb } from "../db/migrate.ts";
 import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
-import { listRuns, recomputeLegacy, runDetail } from "./runs.ts";
+import { fillRun, listRuns, recomputeLegacy, runDetail } from "./runs.ts";
+import { syncChanges } from "./changes.ts";
 import { hostGuard, isLoopbackHost, peerIsLoopback, tokenGuard } from "./auth.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { removeRun } from "../db/prune.ts";
@@ -26,7 +27,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const { db, sqlite } = openDb(opts.dbPath);
   cleanupLeakedFixtures(sqlite);
   recomputeLegacy(db);
-  reconcileDeadRuns(db);
+  try { syncChanges(db, fillRun); } catch (err) { process.stderr.write(`loki-control: change projection not rebuilt: ${err instanceof Error ? err.message : String(err)}\n`); } // A1: never blocks the server
+  try { reconcileDeadRuns(db); } catch (err) { process.stderr.write(`loki-control: dead runs not reconciled at start: ${err instanceof Error ? err.message : String(err)}\n`); } // review M1: the server always starts
   const reconciler = setInterval(() => { try { reconcileDeadRuns(db); } catch { /* best effort */ } }, 60_000);
   reconciler.unref();
   let ready = true;

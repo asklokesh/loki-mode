@@ -2,7 +2,9 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, truncateSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { costUsdOf, runCost } from "../util/child_ledger.ts";
-import type { EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
+import { createHash } from "node:crypto";
+import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX } from "./types.ts";
+import type { ChangeEventDataOf, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { clipWords, firstSentence } from "../util/term_width.ts";
 
@@ -23,7 +25,65 @@ export function validateEnvelope(x: unknown): string | null {
   if (!isObj(x.data)) return "data must be an object";
   for (const k of ["group_id", "unit_id"]) if (k in x.data && (typeof x.data[k] !== "string" || x.data[k] === "")) return `${k} must be a non-empty string`; // D61-14
   if ("deps" in x.data && (!Array.isArray(x.data.deps) || x.data.deps.some((d) => typeof d !== "string"))) return "deps must be a string array";
+  // A1: change_id is checked only where it is read (run.started and the four change types); on any other type it is inert, as before change_id existed, so a worker line carrying one is never refused
+  const changeTyped = Object.hasOwn(CHANGE_EVENT_REQUIRED, x.type);
+  if ((changeTyped || x.type === "run.started") && "change_id" in x.data && (typeof x.data.change_id !== "string" || !CHANGE_ID_RE.test(x.data.change_id))) return "change_id must be 1 to 128 of A-Z a-z 0-9 . _ : -";
+  return changeTyped ? changeEventError(x.type as ChangeEventType, x.data, x.run) : null;
+}
+
+/** A1 CHANGE GRAPH: why this change event data is unusable, or null (types.ts ChangeEventData block). In a change stream data.change_id is required. */
+export function changeEventError(type: ChangeEventType, data: Obj, run = ""): string | null {
+  for (const k of CHANGE_EVENT_REQUIRED[type]) if (typeof data[k] !== "string" || data[k] === "") return `${type}: ${k} must be a non-empty string`;
+  if ("verdict" in data) return `${type}: must not carry a verdict key`;
+  if (run.startsWith(CHANGE_STREAM_PREFIX) && !("change_id" in data)) return `${type}: change_id is required in a change stream`;
   return null;
+}
+/** A1: appends one change event and never throws: a bad shape, or a log that cannot be written, is reported on stderr and nothing is recorded,
+ *  so a recording failure never stops or fails a run (plan section 5a rule 3). Returns whether the event was written. */
+export function recordChangeEvent<T extends ChangeEventType>(log: { append(type: string, stage: StageName | null, data: Obj): unknown }, type: T, data: ChangeEventDataOf[T], stage: StageName | null = null): boolean {
+  try { // everything inside: null data or an unknown type is reported, never thrown
+    const d = data as unknown as Obj;
+    if (!Object.hasOwn(CHANGE_EVENT_REQUIRED, type)) throw new Error("not a change event type");
+    if (typeof d !== "object" || d === null || Array.isArray(d)) throw new Error("data must be an object");
+    const bad = changeEventError(type, d) ?? ("change_id" in d && (typeof d.change_id !== "string" || !CHANGE_ID_RE.test(d.change_id)) ? "change_id is not a valid change id" : null);
+    if (bad) throw new Error(bad);
+    log.append(type, stage, d);
+    return true;
+  } catch (err) {
+    try { process.stderr.write(`loki: ${type} not recorded: ${err instanceof Error ? err.message : String(err)}\n`); } catch { /* nothing more to do */ }
+    return false;
+  }
+}
+
+/** A1: the issue reference in one spelling, so one issue is one Change however it was named (a GitHub issue or pull request URL or owner/repo#N, any
+ *  case: GitHub numbers issues and pull requests from one sequence; jira:KEY or a Jira browse URL; linear:KEY or a Linear issue URL). A bare #N or N is
+ *  qualified with the origin repo; with no origin repo it names no issue anyone else can share, so the result is null (the caller uses the run id). */
+export function canonicalIssueRef(ref: string, originRepo: string | null = null): string | null {
+  const s = ref.trim();
+  let m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:\/[^?#]*)?(?:[?#].*)?$/i.exec(s) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s);
+  if (m) return `${m[1]!.toLowerCase()}#${m[2]}`;
+  m = /^#?(\d+)$/.exec(s);
+  if (m) return originRepo ? `${originRepo.toLowerCase()}#${m[1]}` : null;
+  m = /^jira:([A-Za-z][A-Za-z0-9_]*-\d+)$/i.exec(s) ?? /^https?:\/\/[^/\s]+\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)\/?(?:[?#].*)?$/i.exec(s);
+  if (m) return `jira:${m[1]!.toUpperCase()}`;
+  m = /^linear:([A-Za-z][A-Za-z0-9]*-\d+)$/i.exec(s) ?? /^https?:\/\/linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]*-\d+)(?:[/?#].*)?$/i.exec(s);
+  if (m) return `linear:${m[1]!.toUpperCase()}`;
+  return s.replace(/\/+$/, "").toLowerCase();
+}
+/** A1: the change_id a run records on run.started. LOKI_CHANGE_ID when a caller set a valid one (an invalid one is reported once on stderr and
+ *  ignored); else derived from the issue reference (the same issue always gives the same id); else the run id (a text task is a Change of its own).
+ *  Never throws: any failure falls back to the run id. */
+export function changeIdFor(o: { env?: NodeJS.ProcessEnv; issueRef?: string | null; originRepo?: string | null; runId: string }): string {
+  try {
+    const set = o.env?.LOKI_CHANGE_ID?.trim();
+    if (set) {
+      if (CHANGE_ID_RE.test(set)) return set;
+      process.stderr.write(`loki: ignoring LOKI_CHANGE_ID (need 1 to 128 of A-Z a-z 0-9 . _ : -); this run records its own change id\n`);
+    }
+    const canon = o.issueRef ? canonicalIssueRef(o.issueRef, o.originRepo ?? null) : null;
+    if (canon) return `chg-${createHash("sha256").update(canon).digest("hex").slice(0, 20)}`;
+  } catch { /* fall through to the run id */ }
+  return o.runId;
 }
 export function makeEvent(
   run: string, seq: number, type: EventType | (string & {}), stage: EventEnvelope["stage"], data: Obj,

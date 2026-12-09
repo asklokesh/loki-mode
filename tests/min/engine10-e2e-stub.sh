@@ -123,6 +123,7 @@
 #   40. loki-ts/src/util/receipt_surface.ts proofCardOf: drop the ownSteps return (the ONE-PROOF-LINE cell reads "false not run" first).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+unset LOKI_CHANGE_ID # A1: a change id set in the calling shell would change every run.started this suite reads
 need bun
 need git
 cd "$ROOT" || exit 2
@@ -621,6 +622,12 @@ ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
 d = next((e["data"] for e in ev if e["type"] == "run.started"), None)
 print("none" if d is None else d.get("session_mode", "absent"))' "$RUNDIR/events.jsonl" 2>/dev/null; }
 [ "$(started_mode)" = absent ] && ! grep -q '^Build session:' <<< "$OUT" && ok "BARE-SESSION T6: a default run has no session_mode on run.started and no Build line" || bad "BARE-SESSION T6: the default run gave session_mode '$(started_mode)' or a Build line"
+# A1 CHANGE GRAPH: run.started carries change_id; a text task with no LOKI_CHANGE_ID is a Change of its own (its run id). Plant: supervisor.ts: drop the change_id key (red).
+started_change() { python3 -I -c 'import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
+d = next((e["data"] for e in ev if e["type"] == "run.started"), None)
+print("none" if d is None else d.get("change_id", "absent"))' "$RUNDIR/events.jsonl" 2>/dev/null; }
+[ -n "$RUNDIR" ] && [ "$(started_change)" = "$(basename "$RUNDIR")" ] && ok "A1: a default text run records change_id = its run id on run.started" || bad "A1: the default run recorded change_id '$(started_change)' (run dir '$RUNDIR')"
 if [ -n "$RUNDIR" ] && [ -f "$RUNDIR/receipt.json" ]; then
     r="$(verify_run)"
     [ "$r" = "0 VERIFIED" ] && ok "loki verify on the run receipt: VERIFIED rc 0" || bad "loki verify gave: $r"
@@ -639,9 +646,11 @@ fi
 
 # BARE-SESSION T6 (D8): LOKI_SESSION=full records session_mode "full" and says why on one line; LOKI_SESSION=bare on the CLI invoker (out of scope: it applies no
 # engine10 prefix) runs full and says why on the same line. Plant: supervisor.ts: drop the session_mode key (red).
-LOKI_SESSION=full run_engine done
+LOKI_SESSION=full LOKI_CHANGE_ID=CHG0030001 run_engine done
+[ "$(started_change)" = CHG0030001 ] && ok "A1: LOKI_CHANGE_ID=CHG0030001 is recorded as the run's change_id" || bad "A1: LOKI_CHANGE_ID gave change_id '$(started_change)'"
 [ "$(started_mode)" = full ] && grep -qx 'Build session: full (LOKI_SESSION=full).' <<< "$OUT" && ok "BARE-SESSION T6: LOKI_SESSION=full records session_mode full on run.started and prints 'Build session: full (LOKI_SESSION=full).'" || bad "BARE-SESSION T6: LOKI_SESSION=full gave session_mode '$(started_mode)' and Build line '$(grep '^Build session:' <<< "$OUT")'"
-LOKI_SESSION=bare run_engine done
+LOKI_SESSION=bare LOKI_CHANGE_ID='not a valid id' run_engine done
+[ -n "$RUNDIR" ] && [ "$(started_change)" = "$(basename "$RUNDIR")" ] && grep -q 'ignoring LOKI_CHANGE_ID' <<< "$OUT" && ok "A1: an invalid LOKI_CHANGE_ID is reported and ignored (change_id = the run id); the run goes on" || bad "A1: invalid LOKI_CHANGE_ID gave change_id '$(started_change)'"
 [ "$(started_mode)" = full ] && grep -qx 'Build session: full (LOKI_E10_INVOKER=cli: the CLI invoker applies no engine10 prefix).' <<< "$OUT" && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" \
     && ok "BARE-SESSION T6: LOKI_SESSION=bare on the CLI invoker runs full (session_mode full, the reason on the Build line) and still seals VERIFIED" || bad "BARE-SESSION T6: bare on the CLI invoker gave session_mode '$(started_mode)', Build line '$(grep '^Build session:' <<< "$OUT")'"
 grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"

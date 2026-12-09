@@ -42,6 +42,17 @@
 #   2. packages/control-plane/src/server/routes/stats.ts costPerVerified: count ALREADY_SATISFIED as verified.
 #   3. packages/control-plane/src/server/routes/stats.ts pct: Math.ceil the rank instead of round half to even.
 #   4. packages/control-plane/src/server/routes/stats.ts computeOutcomes: first pass ignores fix rounds.
+#   A1 change graph (each run against tests/min/fixtures/change-graph.ts on 2026-12-08 and restored; the legs that failed):
+#   P1 runs.ts projectRun: changeId ignores run.started change_id: C6, C7, C8, C9, C10. P2 changes.ts syncChanges: skip filling the rows an
+#   older Loki wrote: C5. P3 changes.ts factsOf: an event after the end seal counts: C7. P4 events.ts validateEnvelope: skip the change event
+#   check: C1, C8. P5 db/prune.ts: no re-fold after a delete: C10. P6 runs.ts rebuildRun: a change stream gets a runs row: C8, C9. P7 changes.ts
+#   foldChange: cost sums the priced runs only: C6, C10. P8 reconcile.ts: no re-fold after stopping a run: C10. P9 events.ts changeIdFor:
+#   hash the issue ref as given: C2.
+#   Review fixes (each run against the driver on 2026-12-09 and restored; each failed only its own leg): S6 events.ts: check change_id on every
+#   type again: C11. S2 events.ts: touch data before the try: C12. S5 events.ts: canonicalize issue URLs only, not pull: C13. M1 changes.ts:
+#   one OR term per member run: C14. M1 changes.ts refoldSafely: rethrow: C15. S3 changes.ts: count events of unattested or unsealed runs: C16.
+#   S4 changes.ts: the stored verdict: C17. S1 db/prune.ts: skip the ids the events name: C18. N1 routes/changes.ts: no floor on limit: C19.
+#   N2 changes.ts: write rolled_back for a rolled back deploy: C20.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -613,5 +624,19 @@ console.log(JSON.stringify([[live.costUsd, live.partialUsd], [fin.costUsd, fin.p
 TS
 CPC="$(bun "$T/cp-child.ts" "$ROOT" 2>&1)"
 [ "$CPC" = '[[3.25,3.25],[4.5,4.5,2],[3.25]]' ] && ok "dashboard cost: a finished run reads the run.completed total (child sessions included), a live or tampered run reads its cost events" || bad "dashboard cost with child sessions: $CPC"
+
+# A1 CHANGE GRAPH: the driver (tests/min/fixtures/change-graph.ts) holds C1 to C10 on its own file stores, apart from the outcome fixtures above:
+# change_id and change event validation (C1), the change_id a run records (C2), the emitter that never throws (C3), a store written at 11.208.0
+# migrating with every run a Change of its own (C4), the 11.208.0 migrator opening the 0009 store and its rows folded in on the next start (C5),
+# one issue's runs as one Change with cost null when one run is unpriced (C6), which change events count (C7), a change stream with no runs row
+# (C8), GET /v1/changes filters, order, paging and 404 (C9), prune, run removal and reconcile re-folding Changes (C10), and the review fixes
+# C11 to C20 (worker change_id, emitter, pull request ids, 1200-run Change, failing fold, effective verdict, unsigned counts, prune of named
+# Changes, limit and cursor, status names). Planted defects are listed in the header of this file.
+mkdir -p "$T/change-graph"
+res="$(bun "$ROOT/tests/min/fixtures/change-graph.ts" "$T/change-graph" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "change graph ${l#PASS }" ;; FAIL\ *) bad "change graph ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "change graph driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 finish

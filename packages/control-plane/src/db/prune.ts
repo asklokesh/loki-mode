@@ -1,6 +1,9 @@
 // Removal of runs from the control DB: shared by `loki control prune` (direct DB) and DELETE /v1/runs/:source/:run (server).
 // One transaction deletes the runs, their events, and any source left with neither. An audit row is written first, inside the same transaction.
 import { Database } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import * as schema from "./schema.ts";
+import { CHANGE_TYPES, refoldSafely } from "../server/changes.ts";
 
 export interface PruneFilter { repo?: string; before?: string }
 export interface PruneCounts { runs: number; events: number; sources: number }
@@ -52,6 +55,18 @@ const dropOrphanSources = (sqlite: Database, ids: Iterable<string>): void => {
   for (const id of ids) sqlite.query("delete from sources where id = ? and not exists (select 1 from runs where source_id = ?) and not exists (select 1 from events where source_id = ?)").run(id, id, id);
 };
 
+/** A1: the Changes of these runs and every Change their change events name (review S1), read before they are deleted. */
+const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => {
+  const ids = new Set<string>(), q = `select json_extract(data, '$.change_id') c from events where source_id = ? and run_id = ? and type in (${CHANGE_TYPES.map(() => "?").join(", ")})`;
+  for (const k of keys) {
+    ids.add((sqlite.query("select change_id c from runs where source_id = ? and run_id = ?").get(k.source_id, k.run_id) as { c: string | null } | null)?.c ?? k.run_id);
+    for (const r of sqlite.query(q).all(k.source_id, k.run_id, ...CHANGE_TYPES) as { c: unknown }[]) if (typeof r.c === "string" && r.c !== "") ids.add(r.c);
+  }
+  return ids;
+};
+/** A1: re-folds those Changes after the delete, inside the same transaction: a Change left with no run disappears, a smaller one is re-summed. */
+const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = drizzle(sqlite, { schema }); for (const id of ids) refoldSafely(db, id); };
+
 /** Read-only handle for dry runs: no migrations, no journal-mode change, no writes. */
 export const openReadOnly = (path: string): Database => new Database(path, { readonly: true });
 
@@ -67,10 +82,12 @@ export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boo
     if (keys.length === 0) return;
     out = countFor(sqlite, keys);
     audit(sqlite, "prune", opts.actor ?? "cli", { filter: f, counts: out });
+    const ids = changeIdsOf(sqlite, keys);
     for (const k of keys) {
       sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
       sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
     }
+    refoldChanges(sqlite, ids);
     dropOrphanSources(sqlite, new Set(keys.map((k) => k.source_id)));
   }).immediate();
   return out;
@@ -83,8 +100,10 @@ export function removeRun(sqlite: Database, source: string, run: string, actor =
     if (!sqlite.query("select 1 x from runs where source_id = ? and run_id = ?").get(source, run)) return;
     out = countFor(sqlite, [{ source_id: source, run_id: run }]);
     audit(sqlite, "run.remove", actor, { source_id: source, run_id: run, counts: out });
+    const ids = changeIdsOf(sqlite, [{ source_id: source, run_id: run }]);
     sqlite.query("delete from events where source_id = ? and run_id = ?").run(source, run);
     sqlite.query("delete from runs where source_id = ? and run_id = ?").run(source, run);
+    refoldChanges(sqlite, ids);
     dropOrphanSources(sqlite, [source]);
   }).immediate();
   return out;
