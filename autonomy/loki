@@ -9198,15 +9198,16 @@ json.dump({
 # _deploy_record_change <dir> <record>
 # C2 delivery: when ${LOKI_DATA_DIR:-~/.loki}/delivery.json exists, puts the executed deploy on its Change as one
 # deploy.recorded line in <dir>/.loki/delivery/events.jsonl (loki-ts integrations/delivery.ts; the status is the
-# one the signed record proves). Without that file it does nothing at all. Bounded at 20 s (then stopped, one
-# stderr line); it never changes the deploy's exit code or stdout, only adds at most one stderr line.
+# one the signed record proves). Without that file it does nothing at all. It runs after the deploy's result lines,
+# bounded at 10 s (the writer's own lock wait is 5 s; then it is stopped, one stderr line); it never changes the
+# deploy's exit code or stdout, only adds at most one stderr line.
 _deploy_record_change() {
     local dir="$1" rec="$2" p i=0
     [ -f "${LOKI_DATA_DIR:-$HOME/.loki}/delivery.json" ] && [ -n "$rec" ] || return 0
     case "$rec" in /*) ;; *) rec="$(pwd -P)/$rec" ;; esac
     ( cd "$dir" 2>/dev/null && LOKI_E10_REPO_DIR="$(pwd -P)" _loki_bun_delegate internal delivery-record "$rec" ) >/dev/null &
     p=$!
-    while kill -0 "$p" 2>/dev/null && [ "$i" -lt "${LOKI_DELIVERY_RECORD_TICKS:-200}" ]; do sleep 0.1; i=$((i + 1)); done
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt "${LOKI_DELIVERY_RECORD_TICKS:-100}" ]; do sleep 0.1; i=$((i + 1)); done
     if kill -0 "$p" 2>/dev/null; then
         kill "$p" 2>/dev/null || true
         sleep 0.2
@@ -9995,7 +9996,6 @@ _deploy_try_execute() {
         "$anchor_state" "$health_status" "$health_url" "$rb_attempted" "$rb_exit" \
         "$rsha" "$started_at" "$finished_at" "${command%% *}" "$canary" "$post_rb" "$hcode" "$health_match" "$(git -C "$dir" rev-parse 'HEAD^{tree}' 2>/dev/null || true)" "$dest" "$deployed_url" "$health_src" "$env_keys" "$env_file" \
         "$domain" "$_DD_STATUS" "$_DD_TLS" "$_DD_NOTAFTER" "$_DD_PROV" "$live_binding")"
-    [ -z "$rec" ] || _deploy_record_change "$dir" "$rec"
     echo ""
     if [ "$rc" -eq 0 ]; then
         echo -e "${GREEN}Deploy command exited 0.${NC}"
@@ -10020,6 +10020,8 @@ _deploy_try_execute() {
         echo "  Authorizing receipt run_id: ${run_id:-unknown}; anchor: ${anchor:-unknown}" >&2
         echo "  Record this yourself: a deploy with no record of itself is unevidenced." >&2
     fi
+    # After the deploy's own result lines: the Change record never delays or reorders them.
+    [ -z "$rec" ] || _deploy_record_change "$dir" "$rec"
     # A deploy that exited 0 but failed its health probe is a failed deploy.
     if [ "$rc" -eq 0 ] && [ "$health_status" = "FAILED_HEALTH" ]; then
         # 5: the rollback ran and the service is still down.

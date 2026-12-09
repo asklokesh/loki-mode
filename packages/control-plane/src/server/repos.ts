@@ -121,12 +121,17 @@ export function deliveryWhere(repoNames: string[], recheckFailedHours = 24, now:
 export const deliveryPage = (db: Db, where: SQL | undefined, after: string) =>
   db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).innerJoin(prState, eq(prState.prUrl, changes.prUrl))
     .where(and(where, gt(changes.changeId, after))).orderBy(asc(changes.changeId)).limit(DELIVERY_PER_PASS);
-/** cursor: a keyset cursor, the last change id the previous pass read. A pass walks the changes primary key from there in change id order and
- *  stops at DELIVERY_PER_PASS candidates, so a Change whose run is missing or still running does not hold the others back (every candidate is
- *  read within ceil(candidates / DELIVERY_PER_PASS) passes) and no pass skips over the rows before the cursor. The caller keeps it between passes. */
+/** An invalid settings file is reported once per process and problem, not on every pass. */
+const settingsWarned = new Set<string>();
+/** cursor: a keyset cursor, the last change id the previous pass read. A pass walks the changes primary key from there in change id order (no OFFSET)
+ *  and stops at DELIVERY_PER_PASS candidates, so a Change whose run is missing or still running does not hold the others back: every candidate is
+ *  read within ceil(candidates / DELIVERY_PER_PASS) passes. It is not "never a scan": rows that are not candidates (not merged, another repository,
+ *  already done) are walked over, and when fewer than a page of candidates remain the cursor resets and that pass walks the whole primary key.
+ *  Measured at 5000 merged Changes with 4995 done: about 5 ms per page, most of it the done-list subquery over the observed events. The caller
+ *  keeps the cursor between passes. */
 export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEnv = process.env, cursor: { after: string } = { after: "" }): Promise<number> {
   const { settings, problem } = loadDeliverySettings(env);
-  if (problem) { process.stderr.write(`loki-control: delivery settings ignored: ${problem.slice(0, 300)}\n`); return 0; }
+  if (problem) { if (!settingsWarned.has(problem)) { settingsWarned.add(problem); process.stderr.write(`loki-control: delivery settings ignored: ${problem.slice(0, 300)}\n`); } return 0; }
   if (!settings || Object.keys(settings.repos).length === 0) return 0;
   const where = deliveryWhere(Object.keys(settings.repos), settings.failed_recheck_hours);
   const page = () => deliveryPage(db, where, cursor.after).all();

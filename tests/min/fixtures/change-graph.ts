@@ -320,7 +320,7 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 //   order by merged_at again (a scan of changes): C26 C28 query plan. Q19 delivery.ts signatureHolds: accept any encoding of the signature bytes,
 //   and changes.ts dedupe on the signature string: C30. Q20 changes.ts: order a stream deploy by started_at, then the envelope ts, when it has no
 //   finished_at, and count it: C31. Q21 changes.ts laterDeploy: break a finish-time tie by arrival order: C31. Q22 changes.ts signedTimeOk: no
-//   future bound: C31. Q29 repos.ts deliveryWhere: any failed observation ends the watch for good: C33. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
+//   future bound: C31. Q31 repos.ts observeDeploys: report an invalid settings file on every pass: C26. Q29 repos.ts deliveryWhere: any failed observation ends the watch for good: C33. Q24 changes.ts sealingRunBinds: always bind: C32 (and the victim case the review reproduced).
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -456,6 +456,12 @@ await leg("C26 C28 C33 the Control Plane pipeline watch: zero gh calls unconfigu
           : { code: 0, stdout: JSON.stringify([{ databaseId: 77, status: "completed", conclusion: concl, url: "https://github.com/acme/web/actions/runs/77", createdAt: "2026-11-26T12:01:00Z", headSha: M }]), stderr: "" }; };
       const home = join(TMP, "dlv-home"); mkdirSync(home, { recursive: true });
       eq(await quiet(() => observeDeploys(db, gh, { LOKI_DATA_DIR: home })), 0, "no settings file: nothing written");
+      writeFileSync(join(home, "delivery.json"), JSON.stringify({ c26_unknown_key: true }));
+      const w0 = process.stderr.write; let warned = 0;
+      process.stderr.write = ((x: string) => { if (String(x).includes("delivery settings ignored")) warned++; return true; }) as typeof w0;
+      try { for (let k = 0; k < 3; k++) await observeDeploys(db, gh, { LOKI_DATA_DIR: home }); } finally { process.stderr.write = w0; }
+      eq([warned, calls.length], [1, 0], "an invalid settings file: one line in three passes, no gh call");
+      rmSync(join(home, "delivery.json"));
       eq(calls.length, 0, "no settings file: zero gh calls");
       writeFileSync(join(home, "delivery.json"), JSON.stringify({ repos: { "acme/web": { provider: "github_actions", workflow: "deploy.yml", environment: "production" } } }));
       fail = true;

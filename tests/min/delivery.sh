@@ -37,6 +37,7 @@
 #   Q26 delivery.ts verified: trust any receipt: the D11 hand and badsig legs.
 #   Q27 run_status.ts and backfill.ts: read and ship the stream without the settings check: the D12 legs.
 #   Q28 delivery.ts appendDeliveryEvent: next seq is the largest seq plus one: the D13 leg.
+#   Q30 autonomy/loki: put the Change record back before the deploy's result lines: the D4 order leg.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -271,6 +272,8 @@ R="$(mkrepo d4)"; mkdir -p "$R/.loki"; printf 'not a dir' > "$R/.loki/delivery"
 sealrun "$R" chg-d4; run "$T/new.sh" "$R" STUB_RC=3; d4="$(mask "$OUT")|$RC"; d4err="$ERR"
 R0="$(mkrepo d4base)"; run "$T/old.sh" "$R0" STUB_RC=3
 [ "$d4" = "$(mask "$OUT")|$RC" ] && [ "$(grep -c 'not on its Change' <<< "$d4err")" = 1 ] && ok "D4 the stream cannot be written: stdout and exit 3 unchanged, one stderr line" || bad "D4 write failure: $d4 vs $(mask "$OUT")|$RC; err $d4err"
+l_exit="$(grep -n 'Deploy command exited 3' <<< "$d4err" | cut -d: -f1)"; l_rec="$(grep -n 'not on its Change' <<< "$d4err" | cut -d: -f1)"
+[ -n "$l_exit" ] && [ -n "$l_rec" ] && [ "$l_exit" -lt "$l_rec" ] && ok "D4 the record line comes after the deploy's own result lines (stderr line $l_exit, then $l_rec)" || bad "D4 order: exit line $l_exit, record line $l_rec"
 R="$(mkrepo d4l)"; mkdir -p "$R/.loki/delivery"; : > "$R/.loki/delivery/events.jsonl.lock"
 sealrun "$R" chg-d4l; t0=$(date +%s); run "$T/new.sh" "$R" LOKI_DELIVERY_RECORD_TICKS=5; t1=$(date +%s)
 [ "$RC" = 0 ] && [ "$(grep -c 'took too long' <<< "$ERR")" = 1 ] && ! grep -q 'locked by another writer' <<< "$ERR" && [ $((t1 - t0)) -lt 10 ] && [ ! -s "$R/.loki/delivery/events.jsonl" ] && ok "D4 a stuck writer is stopped at the bound: exit 0, one stderr line, $((t1 - t0)) s" || bad "D4 stuck: rc $RC $((t1 - t0)) s err $ERR"
