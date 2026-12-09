@@ -59,6 +59,7 @@
 #   S3 verify_cmd.ts attestFileCmd: drop the sealDrift call; engine10-e2e-stub C1 E3b (checkout moved to main) reads VERIFIED.
 #   S4 buildAttestation: digest JSON.stringify of the parsed mapping again; C1-12 shasum leg fails.
 #   N2 receipt_dsse.ts: import the mapping statically again; C1-12 lazy-mapping leg fails.
+#   S5 verifyAttestation: drop the absent list from the summary; the four C1-13 legs fail.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -504,6 +505,7 @@ const root = process.env.RT_ROOT!, [inp, outp, keyf, edit] = process.argv.slice(
 const d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
 const st = JSON.parse(Buffer.from(JSON.parse(readFileSync(inp, "utf8")).payload, "base64").toString("utf8"));
 if (edit === "nullpayload") { const k0 = createPrivateKey(readFileSync(keyf)); writeFileSync(outp, JSON.stringify(d.signStatement(null as never, k0, sg.kidOf(createPublicKey(k0)))) + "\n"); process.exit(0); }
+if (edit === "nobom") { st.predicate.aiBom = null; st.predicate.evidence = st.predicate.evidence.filter((e: string) => e !== "aiBom"); }
 if (edit === "compliant") { const c = st.predicate.controls; c.frameworks[1].status = "mapped"; c.rows.push({ id: "soc2-tsc:CC8.1", framework: "soc2-tsc", control: "CC8.1", controlText: "SOC 2 CC8.1 compliant", evidence: ["signedReceipt"], supports: "", doesNotShow: "" }); c.statement = "This change is SOC 2 and ISO 27001 compliant."; }
 if (edit === "compliantflag") st.predicate.compliant = true;
 if (edit === "zerodigest") st.predicate.controls.mapping.digest.sha256 = "0".repeat(64);
@@ -560,7 +562,7 @@ r="$(c1pred "$A" '[st["_type"], st["predicateType"], p["changeId"], p["eventLog"
 r="$(c1v --pubkey "$C1/k.jwk" "$A")"
 case "$r" in "0 VERIFIED (head drift not checked: no checkout beside this file)|") ok "C1-2 loki verify <attestation file>: VERIFIED rc 0, and the verdict line says head drift was not checked (no checkout beside the file)" ;; *) bad "C1-2 attestation verify gave: $r" ;; esac
 out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/receipt.json" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
+[ "$rc" = 0 ] && grep -q '^  attestation: VERIFIED (kid .*1 policy decision(s) and 1 approval(s) in the signed log; 4 control row(s); absent: nothing; 0 unsigned change event(s) listed, not counted; no rows, no coverage implied: AICPA 2017 Trust Services Criteria (With Revised Points of Focus, 2022) (source not read), ISO/IEC 27001:2022 Annex A (source not read)$' <<< "$out" && ok "C1-2 loki verify <receipt> checks the attestation beside it and says so" || bad "C1-2 receipt verify with attestation: rc $rc $(tr '\n' '|' <<< "$out")"
 
 # C1-3: an altered or missing referenced file, or an altered bundle, fails closed with the reason.
 c1copy() { rm -rf "${C1:?}/$1"; cp -R "$C1/on" "$C1/$1"; }
@@ -676,5 +678,16 @@ sh="$(shasum -a 256 "$ROOT/loki-ts/data/control-mapping.json" | cut -d' ' -f1)"
 r="$(cd "$ROOT/loki-ts" && bun -e 'const d = await import("./src/features/receipt_dsse.ts"); console.log(JSON.stringify(d.readControlMapping(process.argv[1])))' "$C1/no-such-mapping.json" 2>&1)"
 n="$(grep -rlE 'control-mapping\.json"? with|from "[./]*data/control-mapping' "$ROOT/loki-ts/src" | grep -c .)"
 [ "$r" = '{"error":"control-mapping.json cannot be read (ENOENT)"}' ] && [ "$n" = 0 ] && ok "C1-12 no source file imports the mapping (it is read on first use); a missing mapping is a reason, not a crash" || bad "C1-12 lazy mapping: $r, static imports $n"
+
+# C1-13 (review S5): the VERIFIED summary names what is absent, every time: an omitted AI-BOM, no review, no decision, no approval, unsigned events.
+summ() { (cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$1" 2>&1 | grep '^attestation: VERIFIED'); }
+r="$(summ "$(RD plain)/attestation.dsse.json")"
+case "$r" in *"; absent: no review, 0 policy decisions, 0 approvals; 0 unsigned change event(s) listed, not counted"*) ok "C1-13 a run with no review, decision or approval: the summary says each is absent" ;; *) bad "C1-13 plain summary: $r" ;; esac
+c1copy s5; rm -f "$(RD s5)/ai-bom.cdx.json"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s5)/attestation.dsse.json" "$C1/k.pem" nobom)
+r="$(summ "$(RD s5)/attestation.dsse.json")"
+case "$r" in *"; absent: no AI-BOM;"*) ok "C1-13 the AI-BOM deleted and the bundle re-signed without it: verifies, and the summary says no AI-BOM" ;; *) bad "C1-13 no-AI-BOM summary: $r" ;; esac
+r="$(summ "$(RD late)/attestation.dsse.json")"
+case "$r" in *"; 1 unsigned change event(s) listed, not counted"*) ok "C1-13 an event after the signed prefix: the summary counts it as listed, not counted" ;; *) bad "C1-13 late summary: $r" ;; esac
+r="$(summ "$A")"; case "$r" in *"; absent: nothing;"*) ok "C1-13 nothing absent is said too" ;; *) bad "C1-13 full summary: $r" ;; esac
 
 finish
