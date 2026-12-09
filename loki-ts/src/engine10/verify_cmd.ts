@@ -241,7 +241,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   const receiptPath = isPath ? runId : join(runsRoot, runId, "receipt.json"); // a receipt file path works directly
   const byRunId = !isPath; rec.runId = runId; rec.receiptPath = receiptPath; // TEN-GATES-14
   if (exportDsse) return exportDsseReceipt({ receiptPath, runId: byRunId ? runId : null, deps, verify: verifyReceipt, key: loadSigningKey(false), kidOf }); // INTEL-1 / INTEL-1b
-  if (isPath && basename(receiptPath) !== "receipt.json" && isAttestationFile(receiptPath)) return attestFileCmd(receiptPath, deps, rec, ma.raw !== null); // C1: an attestation given as the file
+  if (isPath && (basename(receiptPath) === ATTEST_FILE || (basename(receiptPath) !== "receipt.json" && isAttestationFile(receiptPath)))) return attestFileCmd(receiptPath, deps, rec, ma.raw !== null); // C1: an attestation given as the file; that name is always the attestation verifier's, whatever it holds (S2)
   const bad = byRunId ? (runIdGuard(receiptPath, runId) ?? signedRunIdProblem(receiptPath, runId)) : null; // INTEL-1b: an envelope found under a run id must be for that run; a receipt must carry the run id it is found under
   if (bad) return (rec.verdict = "TAMPERED", rec.reasons = [bad], process.stdout.write(`run: ${runId}\nverdict: TAMPERED\n  ${bad}\n`), 1);
   let result = await verifyReceipt(receiptPath, deps); if (result.verdict === "VERIFIED" || result.verdict === "UNSIGNED") { const d = (() => { try { return sealDrift(receiptPath, JSON.parse(readFileSync(receiptPath, "utf8"))); } catch { return null; } })(); if (d) result = { verdict: d.verdict, reasons: [d.reason] }; } // P12-01

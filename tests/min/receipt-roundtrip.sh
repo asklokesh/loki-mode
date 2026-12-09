@@ -55,6 +55,7 @@
 #   C1j buildAttestation: drop the mappedIds test (rows from any framework); the C1-5 'source not read' build leg shows 2 rows.
 #   S1a readRef: drop the regular-file test; C1-10 AI-BOM and log directories read UNCHECKED (EISDIR), not the named TAMPERED.
 #   S1b verifyStatementSig: drop the null/array/scalar guard; C1-10 null payload is a stack trace again.
+#   S2 verify_cmd.ts: dispatch on content only (drop the basename test); C1-11 empty, non-JSON, deleted and unreadable files are answered by the receipt verifier.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
 #   C1k verifyAttestation: drop the controls comparison (M1); the C1-5 signed claim of a 'source not read' row and the C1-9 forged controls read VERIFIED.
 #   C1i buildAttestation: count checks as evidence when any is listed (checks.length > 0); C1-5 not_run claims PW.8.2.
@@ -654,6 +655,14 @@ c1copy s1b; rm -f "$(RD s1b)/events.jsonl"; mkdir "$(RD s1b)/events.jsonl"
 r="$(s1 "$(RD s1b)/attestation.dsse.json")"; case "$r" in "1 TAMPERED|attestation: events.jsonl is not a regular file|0") ok "C1-10 the event log replaced by a directory: TAMPERED rc 1, named, no stack trace" ;; *) bad "C1-10 log directory gave: $r" ;; esac
 c1copy s1c; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD s1c)/attestation.dsse.json" "$C1/k.pem" nullpayload)
 r="$(s1 "$(RD s1c)/attestation.dsse.json")"; j="$(cd "$C1" && bash "$ROOT/bin/loki" verify --json --pubkey "$C1/k.jwk" "$(RD s1c)/attestation.dsse.json" 2>/dev/null | grep -c '"verdict":"TAMPERED"')"
-case "$r" in "1 TAMPERED|"*"payload is not an in-toto Statement v1|0") [ "$j" = 1 ] && ok "C1-10 a signed null payload: TAMPERED rc 1 with a verdict line and the --json object" || bad "C1-10 null payload --json: $j" ;; *) bad "C1-10 null payload gave: $r" ;; esac
+case "$r" in "1 TAMPERED|attestation: payload is not an in-toto Statement v1|0") [ "$j" = 1 ] && ok "C1-10 a signed null payload: TAMPERED rc 1 with a verdict line and the --json object" || bad "C1-10 null payload --json: $j" ;; *) bad "C1-10 null payload gave: $r" ;; esac
+
+# C1-11 (review S2): a file named attestation.dsse.json is answered by the attestation verifier, whatever it holds, never by the receipt verifier.
+c1copy s2; S2F="$(RD s2)/attestation.dsse.json"
+: > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|attestation: the file is not valid JSON|0") ok "C1-11 an empty attestation file: TAMPERED, the attestation verifier says why" ;; *) bad "C1-11 empty gave: $r" ;; esac
+echo 'not json' > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|attestation: the file is not valid JSON|0") ok "C1-11 a non-JSON attestation file: TAMPERED" ;; *) bad "C1-11 non-JSON gave: $r" ;; esac
+rm -f "$S2F"; r="$(s1 "$S2F")"; case "$r" in "2 UNCHECKED|attestation: not found: "*"attestation.dsse.json|0") ok "C1-11 a deleted attestation file: UNCHECKED, named as the attestation, not as a receipt" ;; *) bad "C1-11 deleted gave: $r" ;; esac
+echo '{}' > "$S2F"; chmod 000 "$S2F"; r="$(s1 "$S2F")"; chmod 600 "$S2F"
+if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-11 unreadable file (running as root reads it anyway)"; else case "$r" in "2 UNCHECKED|attestation: "*"cannot be read (EACCES)|0") ok "C1-11 an unreadable attestation file: UNCHECKED, named" ;; *) bad "C1-11 unreadable gave: $r" ;; esac; fi
 
 finish
