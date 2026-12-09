@@ -243,7 +243,7 @@ await leg("C1 switch off: loki queue add, list, remove, clear, run and work make
   const a = mk({ queue: true }), d = checkout("c1");
   const c = cli(a, d, { LOKI_QUEUE: undefined });
   eq(await c.run(["add", "#3", "acme/api#4"]), 0, "add"); eq(await c.run(["list"]), 0, "list"); eq(await c.run(["remove", "#3"]), 0, "remove");
-  eq(await c.run(["run", "--no-pr"]), 0, "run"); eq(await c.run(["clear"]), 0, "clear"); eq(await c.run(["work"]), 2, "work is unknown with the switch off");
+  eq(await c.run(["run", "--no-pr"]), 0, "run"); eq(await c.run(["clear"]), 0, "clear"); eq(await c.run(["work"], { stop: AbortSignal.timeout(2000) }), 2, "work is unknown with the switch off");
   eq(c.calls, [], "requests");
   ok(c.outs.join("").includes("queued: #3\n") && c.errs.join("").includes("unknown subcommand 'work'"), `${c.outs.join("")} ${c.errs.join("")}`);
   ok(!c.outs.concat(c.errs).join("").includes("Control Plane"), "no new line");
