@@ -407,7 +407,7 @@ export const OUTCOMES_SOURCE_ENV = "LOKI_OUTCOMES_SOURCE";
 export const outcomesFromControl = (env: NodeJS.ProcessEnv = process.env): boolean => env[OUTCOMES_SOURCE_ENV] === "control";
 
 type Rate = { value: number | null; label: string; text: string };
-type Bucket = { changes: number; no_pr: number; open: number; closed_unmerged: number; merged: number; reverted: number; kept: number; revert_unknown: number; pr_unknown: number; merge_rate: Rate; revert_rate: Rate };
+type Bucket = { changes: number; no_pr: number; open: number; closed_unmerged: number; merged: number; reverted: number; kept: number; revert_unknown: number; pr_unknown: number; merge_rate: Rate; revert_rate: Rate; merged_of_all?: Rate };
 export interface Ledger { url: string; accuracy: { min_sample: number; changes: number; by_label: Record<string, Bucket>; by_repo: Record<string, Record<string, Bucket>>; refresh?: { pr_outcomes_rows?: number; last_checked_at?: string | null } } }
 
 /** The Control Plane URL (LOKI_CONTROL_URL, else the recorded running instance), or the one-line reason there is none. */
@@ -443,11 +443,12 @@ export async function fetchLedger(env: NodeJS.ProcessEnv = process.env, fetchImp
 
 const rateText = (r: Rate): string => (r.value === null ? `${r.label} (${r.text})` : `${(r.value * 100).toFixed(1)}% (${r.text})`);
 const bucketLine = (label: string, b: Bucket): string =>
-  `  ${label}: ${b.changes} Change${b.changes === 1 ? "" : "s"}, ${b.no_pr} with no pull request; merged ${rateText(b.merge_rate)}; reverted ${rateText(b.revert_rate)}`;
+  `  ${label}: ${b.changes} Change${b.changes === 1 ? "" : "s"}, ${b.no_pr} with no pull request; merged ${rateText(b.merge_rate)}; reverted ${rateText(b.revert_rate)}${b.merged_of_all ? `; merged of all ${rateText(b.merged_of_all)}` : ""}`;
 /** The ledger as text: one line per label, overall, then per repository. */
 export function formatLedger(l: Ledger): string {
   const a = l.accuracy, out = [`Accuracy ledger (Control Plane ${l.url}): what happened to each Change's pull request after Loki labelled it`];
   out.push(`  A rate is shown only when at least ${a.min_sample} Changes are known; "unknown" is never counted as merged or kept. ${a.changes} Change${a.changes === 1 ? "" : "s"} in all; pull requests last checked ${a.refresh?.last_checked_at ?? "never (the refresh pass is off or has not run; LOKI_CP_ACCURACY=1 on the server turns it on)"}.`);
+  out.push(`  Kept means no revert was found by two text rules (a "This reverts commit <sha>." line, a "Reverts owner/name#N" pull request); an undo by a later fix, an edited revert message or a force-push is not detected.`);
   for (const [k, b] of Object.entries(a.by_label)) out.push(bucketLine(k, b));
   for (const [repo, labels] of Object.entries(a.by_repo)) {
     out.push(`  ${repo}:`);

@@ -264,6 +264,8 @@ export interface LedgerBucket {
   changes: number; no_pr: number; with_pr: number; pull_requests: number; changes_sharing_a_pr: number; pr_other_repo: number; pr_unknown: number; open: number; closed_unmerged: number;
   /** merged = reverted + kept + too_recent + revert_unknown; too_recent (merged under the minimum age, no revert found) is in no rate */
   merged: number; reverted: number; kept: number; too_recent: number; revert_unknown: number; merge_rate: LedgerRate; revert_rate: LedgerRate;
+  /** selection made visible: Changes with this label that have a merged pull request, over every Change with this label (no pull request included) */
+  merged_of_all: LedgerRate;
   /** Changes in this bucket whose earlier finished runs include one that was not VERIFIED (a failed or partial attempt the label leaves out) */
   prior_attempts_not_verified: number;
   /** pull requests whose outcome comes from an owner override */
@@ -274,8 +276,9 @@ export const ledgerDefinitions = (minAgeDays: number) => ({
   no_pr: "Changes with no GitHub pull request: not a success and not in any rate",
   pr_unknown: "pull request whose state GitHub has not answered for yet: in no rate's denominator, always shown",
   pr_other_repo: "a pull request of another repository than the Change's origin repository: not this Change's merge, in no rate, always shown",
-  merge_rate: "merged over merged + closed without merge; open and unknown pull requests are listed beside it, never counted as merged",
-  revert_rate: `reverted over reverted + kept; kept = merged, and a revert scan that covered the merge found no revert within ${minAgeDays} days of the merge (the scan ran at least ${minAgeDays} days after it). A merge younger than ${minAgeDays} days with no revert found is too_recent, and a merge whose revert is not determined is revert_unknown: both are listed beside the rate, never in it`,
+  merge_rate: "merged over merged + closed without merge, per pull request; open and unknown pull requests are listed beside it, never counted as merged. A merge into a non-default branch counts here as merged and its revert stays revert_unknown (the scan reads the default branch only)",
+  merged_of_all: "Changes with this label that have a merged pull request over every Change with this label, those with no pull request included, so a label that rarely reaches a pull request cannot look good on its merges alone",
+  revert_rate: `reverted over reverted + kept; kept = merged, and a revert scan that covered the merge found no revert within ${minAgeDays} days of the merge (the scan ran at least ${minAgeDays} days after it). A merge younger than ${minAgeDays} days with no revert found is too_recent, and a merge whose revert is not determined is revert_unknown: both are listed beside the rate, never in it. Kept means no revert was found by the two text rules (revert_rules); an undo by a later fix, an edited revert message or a force-push is not detected`,
   min_age_days: `LOKI_CP_ACCURACY_MIN_AGE_DAYS (default ${LEDGER_MIN_AGE_DAYS}): ${minAgeDays} here`,
   min_sample: `a rate is withheld (value null, "below minimum sample") when its denominator is under ${LEDGER_MIN_SAMPLE}`,
   revert_rules: "trailer: a default-branch commit after the merge whose own line says \"This reverts commit <merge sha>.\"; revert_pr: another pull request merged after it whose body has the line \"Reverts owner/name#N\"",
@@ -287,6 +290,7 @@ const ledgerRate = (num: number, known: number, unknown: number, extra = ""): Le
   label: known === 0 ? "not measured" : known < LEDGER_MIN_SAMPLE ? "below minimum sample" : "measured",
   text: `${num} of ${known} known, ${unknown} unknown${extra}`,
 });
+const MERGED_OUTCOMES: ReadonlySet<LedgerOutcome> = new Set(["reverted", "kept", "merged_too_recent", "merged_revert_unknown"]);
 export function ledgerBucket(rows: readonly LedgerRow[], ctx: { minAgeDays: number; lastChecked: string | null } = { minAgeDays: LEDGER_MIN_AGE_DAYS, lastChecked: null }): LedgerBucket {
   // a pull request counts once in every outcome count and rate, whatever number of Changes sit on it
   const keyOf = (r: LedgerRow, i: number): string => r.pr_key ?? `change:${r.change_id ?? i}`;
@@ -300,6 +304,11 @@ export function ledgerBucket(rows: readonly LedgerRow[], ctx: { minAgeDays: numb
     changes: new Set(rows.map((r) => r.change_id)).size, no_pr, with_pr: rows.length - no_pr, pull_requests: per.size, changes_sharing_a_pr: [...per.values()].filter((n) => n > 1).reduce((a, b) => a + b, 0), pr_other_repo: other, pr_unknown, open, closed_unmerged: closed, merged, reverted, kept, too_recent: recent, revert_unknown: ru,
     merge_rate: ledgerRate(merged, merged + closed, pr_unknown, `, ${open} open, ${no_pr} with no pull request`), revert_rate: ledgerRate(reverted, reverted + kept, ru, `, ${recent} too recent; kept = no revert found within ${ctx.minAgeDays} days of merge as of ${ctx.lastChecked ?? "(never checked)"}`),
     prior_attempts_not_verified: rows.filter((r) => r.earlier_not_verified).length,
+    merged_of_all: (() => {
+      const all = new Set(rows.map((r) => r.change_id)), withMerge = new Set(rows.filter((r) => MERGED_OUTCOMES.has(r.outcome)).map((r) => r.change_id));
+      const noPr = new Set(rows.filter((r) => r.outcome === "no_pr").map((r) => r.change_id));
+      return { ...ledgerRate(withMerge.size, all.size, 0), text: `${withMerge.size} of ${all.size} Changes with this label have a merged pull request, ${noPr.size} with no pull request` };
+    })(),
     overridden: prs.filter((r) => r.source === "override").length,
   };
 }

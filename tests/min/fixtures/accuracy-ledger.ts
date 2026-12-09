@@ -521,6 +521,14 @@ await leg("R8 the merge rate text names the Changes with no pull request; the bl
   eq(A.by_label.VERIFIED.prior_attempts_not_verified, 1, "chg-f: FAILED, then VERIFIED");
   ok(A.definitions.label.includes("earlier"), A.definitions.label);
 });
+await leg("F a third figure shows selection: merged over every Change with the label; definitions and the CLI say what kept cannot see", async () => {
+  const m = A.by_label.VERIFIED.merged_of_all;
+  eq([m?.value, m?.label, m?.n, m?.text], [null, "below minimum sample", 8, "5 of 8 Changes with this label have a merged pull request, 1 with no pull request"], "merged_of_all");
+  ok(/two text rules/.test(A.definitions.revert_rate) && /later fix/.test(A.definitions.revert_rate) && /force-push/.test(A.definitions.revert_rate), A.definitions.revert_rate);
+  ok(/non-default branch/.test(A.definitions.merge_rate), A.definitions.merge_rate);
+  const text = (await import(join(ROOT, "loki-ts/src/commands/trust.ts"))).formatLedger({ url: "http://x", accuracy: A });
+  ok(text.includes("merged of all below minimum sample (5 of 8 Changes with this label have a merged pull request, 1 with no pull request)") && /force-push/.test(text), text);
+});
 await leg("R10 migration journal: idx unique and `when` strictly rising with idx across every entry", () => {
   const e = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8")).entries as Array<{ idx: number; when: number; tag: string }>;
   const s2 = [...e].sort((a, b) => a.idx - b.idx);
