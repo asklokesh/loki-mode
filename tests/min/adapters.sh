@@ -34,7 +34,9 @@
 #   7. util/outbox.ts clean(): run every payload value through redaction and append a character to correlation_id (redaction
 #      alone left a 32-hex id intact; the plant stands in for a rule that would not); the spooled ServiceNow assertion must fail.
 #   8. util/outbox.ts drain(): sort pending entries by key only; the spooled Jira order assertion fails in most runs (4 of 6).
-#   F1. util/outbox.ts claim(): drop the `held` check; the F1 leg must fail (the started note posts twice).
+#   F1a. util/outbox.ts drain(): call drainNow directly (no per-process serialization); the F1 overlap leg must fail.
+#   F1b. util/outbox.ts claimLock() drop `if (held.has(lock)) return false` and stale() treat our own pid as stale (the whole lock layer);
+#        the F1 lock leg must fail (the overlap leg alone does not: the per-process serialization covers it).
 #   F2. integrations/writeback.ts ticketDeliverer: drop the instance comparison; the F2 leg must fail (OPS-90 posted to the other URL).
 #   F3a. integrations/servicenow.ts serviceNowWriteback: drop `key:` from the change step (back to the per-process nonce key); the F3 two-process leg must fail.
 #   F3b. integrations/servicenow.ts findOne: read a body without a result list as no record; the F3 non-JSON leg must fail.
@@ -214,6 +216,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const notes = reqs.filter((q) => q.method === "PATCH").map((q) => String(q.body.work_notes).split("\n")[0]);
   say(notes.filter((n) => n.startsWith("Loki started")).length === 1 && notes.filter((n) => n.startsWith("Loki run failed")).length === 1, `F1: overlapping writeBacks in one process post each note once (${JSON.stringify(notes)})`); }
 
+// F1 (lock layer, behind the per-process serialization): a lock this process holds is refused to a second claim in the same process
+{ const dir = T + "/spool-f1l", k = ob.idempotencyKey("t", "f1", "lock"); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const a = ob.claimLock(dir, k), b = ob.claimLock(dir, k); ob.releaseLock(dir, k);
+  say(a === true && b === false && !fs.existsSync(path.join(dir, k + ".lock")), `F1: a held lock is refused to a second claim in this process (first ${a}, second ${b})`); }
+
 // F2: an entry spooled for one instance is never delivered to another instance's URL with that instance's credentials
 { const dir = T + "/spool-f2"; mode = {};
   await run({ ...JIRA, LOKI_JIRA_URL: "http://127.0.0.2:1", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: dir }, { phase: "done", origin: { kind: "jira", ref: "OPS-90" } });
@@ -347,7 +354,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 35 ] || bad "expected 35 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 36 ] || bad "expected 36 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
