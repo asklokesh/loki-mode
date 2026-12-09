@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { conflictReasonOf, DECIDE_ANSWER, questionOf, readEvents, type QuestionCard } from "../engine10/events.ts";
 import { clipWords } from "../util/term_width.ts";
 import { eventsPath, latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
+import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 
 export interface AnswerDeps {
   repoDir: string; env: NodeJS.ProcessEnv; answerDir: string;
@@ -45,13 +46,16 @@ export function newestBlocked(repoDir: string): string | null {
   for (let i = ids.length - 1; i >= 0; i--) if (typeof readBlocked(repoDir, ids[i]!) !== "string") return ids[i]!;
   return null;
 }
-/** First <answerDir>/<source>/<run>.answer.txt found, or null. decide is true only when a <run>.decide marker beside it holds the sha256 of that
- *  answer file (written by the Control Plane for Let Loki decide); a marker for another answer, or none, is a typed answer. */
-export function readAnswerFile(answerDir: string, runId: string): { text: string; decide: boolean; files: string[] } | null {
+/** The <answerDir>/<source>/<run>.answer.txt to use, or null. One source directory holding an answer for the run: that one, as always. Several
+ *  (a source id another client chose can hold one too): only ownSource, this repository's own source id, counts; none of them is it: null.
+ *  decide is true only when a <run>.decide marker beside it holds the sha256 of that answer file (written by the Control Plane for Let Loki
+ *  decide); a marker for another answer, or none, is a typed answer. */
+export function readAnswerFile(answerDir: string, runId: string, ownSource?: string): { text: string; decide: boolean; files: string[] } | null {
   if (!validId(runId) || !existsSync(answerDir)) return null;
-  for (const src of readdirSync(answerDir)) {
+  const holders = readdirSync(answerDir).filter((src) => existsSync(join(answerDir, src, `${runId}.answer.txt`)));
+  const pick = holders.length <= 1 ? holders : holders.filter((src) => src === ownSource);
+  for (const src of pick) {
     const p = join(answerDir, src, `${runId}.answer.txt`), m = join(answerDir, src, `${runId}.decide`);
-    if (!existsSync(p)) continue;
     const raw = readFileSync(p, "utf8"), text = raw.slice(0, MAX_ANSWER).trim();
     if (!text) return null;
     let mark = ""; try { mark = readFileSync(m, "utf8").trim(); } catch { /* no marker: a typed answer */ }
@@ -99,7 +103,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
     if (!Number.isInteger(n) || n < 1 || n > choices.length) { d.err(choices.length ? `loki answer: --choice must be 1 to ${choices.length}:\n${choices.map((x, i) => `  ${i + 1}  ${x}`).join("\n")}` : `loki answer: run ${id} offered no choices; use --decide or --text`); return 2; }
     text = choices[n - 1];
   }
-  const file = text === undefined && !decide ? readAnswerFile(d.answerDir, id) : null;
+  const file = text === undefined && !decide ? readAnswerFile(d.answerDir, id, sourceId(d.repoDir)) : null;
   if (text === undefined && !decide && !file && d.ask) { // a TTY: show the card and take one reply
     for (const l of cardLines(id, b.card, b.question)) d.out(l);
     const reply = ((await d.ask("Your answer (a number, d, ? for details, or your own words): ")) ?? "").trim();

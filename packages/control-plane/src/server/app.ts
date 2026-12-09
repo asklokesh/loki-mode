@@ -102,7 +102,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
     if (decide && d.question?.decidable === false) return c.json({ error: "Loki will not decide this one by itself; please answer it" }, 409);
+    // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run whose source
+    // is a repository discovered here (a source it chose itself is never read as anyone's answer); the reply carries no server path for it.
+    const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
+    if (scoped && !sqlite.query("select 1 from local_repos where source_id = ?").get(source)) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const r = writeAnswer(answerDir, source, run, body?.answer, decide);
+    if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json(rest, 200); }
     return c.json(r.body, r.status);
   });
   // Machine-touching actions exist ONLY on a loopback-bound server (otherwise they are never registered: 404).

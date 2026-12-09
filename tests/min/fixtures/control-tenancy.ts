@@ -171,6 +171,22 @@ await leg("threat: a scoped token cannot ship into a source of this machine or o
   try { eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcL", run_id: "rX", events: [started("rX", "beta/web")] } })).status, 200, "the owner still ships it"); }
   finally { delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; }
 });
+await leg("threat (M2): a scoped token cannot answer a run whose source is not a repository on this machine; on a local one it can, without the server path", async () => {
+  const blocked = (run: string, repo: string) => [started(run, repo), ev(run, 1, "stage.completed", { task: "add multiply" }), { ...ev(run, 2, "stage.completed", { exit: "spec_conflict", spec_conflict_reason: "the test and the task disagree." }), stage: "implement" }, ev(run, 3, "run.completed", { verdict: "SPEC_CONFLICT" })];
+  const planted = await call(t, "POST", "/v1/ingest", { tok: tk.alice.token, body: { source: "0000-evil", run_id: "rq1", events: blocked("rq1", "acme/api") } });
+  eq(planted.status, 200, `the member ships its own blocked run: ${planted.text}`);
+  const a = await call(t, "POST", "/v1/runs/0000-evil/rq1/answer", { tok: tk.alice.token, body: { answer: "attacker text" } });
+  eq([a.status, a.json.code], [403, "source_not_local"], "answer on a source this machine does not hold");
+  mkdirSync(join(T, "acme-checkout"), { recursive: true });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcLA", realpath: join(T, "acme-checkout"), name: "api", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+  try { eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcLA", run_id: "rq2", events: blocked("rq2", "acme/api") } })).status, 200, "owner ships the local run"); }
+  finally { delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; }
+  const okA = await call(t, "POST", "/v1/runs/srcLA/rq2/answer", { tok: tk.alice.token, body: { answer: "keep the test" } });
+  eq([okA.status, "path" in okA.json, okA.json.resume], [200, false, "loki answer rq2"], "member answers the local run; no server path in the reply");
+  const own = await call(t, "POST", "/v1/runs/srcLA/rq2/answer", { tok: OWNER, body: { answer: "keep the test" } });
+  eq([own.status, typeof own.json.path], [200, "string"], "the owner's reply keeps the path, as before");
+});
 await leg("threat: a viewer token cannot call a write route; a member can; scopes narrow a token below its role", async () => {
   const w = await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.vic.token, body: { answer: "x" } });
   eq([w.status, w.json.code], [403, "scope_missing"], "viewer answer");
