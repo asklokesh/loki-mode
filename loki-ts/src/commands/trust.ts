@@ -401,8 +401,8 @@ export function runTrust(args: readonly string[], stdin?: string, extra?: { json
 // ---- D3 accuracy ledger in the CLI (LOKI_OUTCOMES_SOURCE=control; unset, nothing below runs and both commands print what they always did) ----
 // The ledger is the accuracy block of the Control Plane's GET /v1/stats/outcomes (owner token in LOKI_CONTROL_TOKEN when the server has one).
 // The Control Plane is LOKI_CONTROL_URL, else the running instance this install recorded (discoverControlUrl, as `loki queue` finds it); it is never
-// started or restarted from here. `loki trust --check` keeps its decision and exit code from the local Seal record (lead decision 8): with the switch
-// on it only adds the ledger to stderr, which the merge gate discards.
+// started or restarted from here. `loki trust --check` keeps its decision and exit code from the local Seal record (lead decision 8) and reads no
+// Control Plane even with the switch on.
 export const OUTCOMES_SOURCE_ENV = "LOKI_OUTCOMES_SOURCE";
 export const outcomesFromControl = (env: NodeJS.ProcessEnv = process.env): boolean => env[OUTCOMES_SOURCE_ENV] === "control";
 
@@ -457,15 +457,12 @@ export function formatLedger(l: Ledger): string {
 }
 
 /** `loki trust` with LOKI_OUTCOMES_SOURCE=control. Text: the usual output, then the ledger. --json: the usual object plus accuracy_ledger.
- *  --check: stdout and exit code exactly as without the switch; the ledger goes to stderr. No ledger: the usual output and one stderr line. */
+ *  --check: exactly as without the switch (no fetch). No ledger: the usual output and one stderr line. */
 export async function runTrustControl(args: readonly string[], stdin?: string, fetchImpl: typeof fetch = fetch): Promise<number> {
   if (args.some((a) => a === "--help" || a === "-h" || a === "help") || args.some((a) => a !== "--json" && a !== "--check")) return runTrust(args, stdin);
+  // --check feeds the merge gate, which discards stderr: it reads no Control Plane at all, so the switch costs it no time and changes no byte
+  if (args.includes("--check")) return runTrust(args, stdin);
   const l = await fetchLedger(process.env, fetchImpl);
-  if (args.includes("--check")) {
-    const rc = runTrust(args, stdin);
-    process.stderr.write(typeof l === "string" ? `loki trust: no accuracy ledger: ${l}\n` : `display only; the decisions above come from the local Seal record\n${formatLedger(l)}`);
-    return rc;
-  }
   if (typeof l === "string") {
     process.stderr.write(`loki trust: no accuracy ledger: ${l}\n`);
     return runTrust(args, stdin);

@@ -542,7 +542,8 @@ await leg("D8 CLI: with the switch unset no command reads the Control Plane; wit
     ok(!/accuracy ledger|Accuracy ledger|accuracy_ledger/.test(off[k]!.o + off[k]!.e), `${k} unset mentions the ledger: ${off[k]!.o.slice(-300)}`);
     const d = await sh(a, { LOKI_CONTROL_URL: dead, LOKI_OUTCOMES_SOURCE: "control" }, i);
     eq([norm(d.o), d.rc], [norm(off[k]!.o), off[k]!.rc], `${k} with the switch and no Control Plane`);
-    ok(/no accuracy ledger|printing the local ledger/.test(d.e), `${k} names the fallback on stderr: ${d.e}`);
+    if (k === "trust --check") eq(d.e, off[k]!.e, "--check stderr is the unset one (it reads no Control Plane)");
+    else ok(/no accuracy ledger|printing the local ledger/.test(d.e), `${k} names the fallback on stderr: ${d.e}`);
   }
 });
 await leg("D13 switch on: loki trust appends the ledger, --json adds accuracy_ledger, loki outcomes prints the Control Plane ledger", async () => {
@@ -559,11 +560,18 @@ await leg("D13 switch on: loki trust appends the ledger, --json adds accuracy_le
   const oe = await sh(["outcomes", "--run-id", "x"], on), ol = await sh(["outcomes", "--run-id", "x"], {});
   eq([oe.o, oe.rc], [ol.o, ol.rc], "outcomes --run-id keeps the local ledger");
 });
-await leg("D14 switch on: loki trust --check keeps its stdout and exit code byte for byte (the merge gate's decision); the ledger goes to stderr only", async () => {
-  const c = await sh(["trust", "--check"], { LOKI_CONTROL_URL: url, LOKI_OUTCOMES_SOURCE: "control" }, PATHS);
-  eq([c.o, c.rc], [off["trust --check"]!.o, off["trust --check"]!.rc], "--check stdout and exit");
-  ok(c.o.split("\n").filter(Boolean).every((l) => /^(ok|refuse)\t/.test(l)), `--check stdout lines: ${c.o}`);
-  ok(c.e.includes("display only; the decisions above come from the local Seal record") && c.e.includes("Accuracy ledger"), `--check stderr: ${c.e}`);
+await leg("D14 switch on: loki trust --check keeps its stdout, exit code and stderr byte for byte and reads no Control Plane (a server that never answers costs nothing)", async () => {
+  let hits = 0;
+  const hang = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { hits++; return new Promise<Response>(() => {}); } });
+  try {
+    const t0 = performance.now();
+    const c = await sh(["trust", "--check"], { LOKI_CONTROL_URL: `http://127.0.0.1:${hang.port}`, LOKI_OUTCOMES_SOURCE: "control" }, PATHS);
+    const ms = performance.now() - t0;
+    eq([c.o, c.rc, c.e], [off["trust --check"]!.o, off["trust --check"]!.rc, off["trust --check"]!.e], "--check stdout, exit and stderr");
+    ok(c.o.split("\n").filter(Boolean).every((l) => /^(ok|refuse)\t/.test(l)), `--check stdout lines: ${c.o}`);
+    eq(hits, 0, "requests to the Control Plane");
+    ok(ms < 2500, `--check took ${ms.toFixed(0)} ms`);
+  } finally { hang.stop(true); }
 });
 await leg("R3c loki outcomes override records an owner correction through the CLI (switch on), refuses bad usage, and does nothing new with the switch unset", async () => {
   const on = { LOKI_CONTROL_URL: url, LOKI_OUTCOMES_SOURCE: "control", USER: "qa-lead" };
