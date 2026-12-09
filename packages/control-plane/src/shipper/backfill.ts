@@ -19,11 +19,11 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
   const attempts = o.attempts ?? 3;
   const root = join(o.repoDir, ".loki", "runs");
   let ids: string[] = [];
-  try { ids = readdirSync(root).sort(); } catch { return { runs: 0, sent: 0, failed: [] }; }
+  const delivery = join(o.repoDir, ".loki", "delivery"); // C2: the delivery change stream (deploy.recorded), when one exists
+  try { ids = readdirSync(root).sort(); } catch { if (!hasSpool(delivery)) return { runs: 0, sent: 0, failed: [] }; }
   const source = sourceId(o.repoDir);
   let runs = 0, sent = 0;
   const failed: string[] = [];
-  const delivery = join(o.repoDir, ".loki", "delivery"); // C2: the delivery change stream (deploy.recorded), when one exists
   for (const id of hasSpool(delivery) ? [...ids, ""] : ids) {
     const runDir = id === "" ? delivery : join(root, id);
     if (!hasSpool(runDir)) continue;

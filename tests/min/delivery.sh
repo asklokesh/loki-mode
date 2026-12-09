@@ -25,7 +25,8 @@
 #   Q7 delivery.ts observePr: drop the already-recorded check: the D5 not-recorded-twice leg.
 #   Q10 autonomy/loki _deploy_record_change: drop the SIGKILL after the bound: the D4 stuck-writer leg.
 #   Q11 run_status.ts: add the deploys key to --json even when none is recorded: the D7 unchanged leg.
-#   Fold and watch plants (Q5, Q6, Q8) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
+#   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
+#   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun; need git; need python3; need node
 
@@ -85,12 +86,13 @@ mkrepo() {
 run() {
     local fns="$1" repo="$2"; shift 2
     env "$@" bash -c '
+        set -euo pipefail
         . "$1"; RED= GREEN= YELLOW= NC= BOLD= CYAN=; _LOKI_SCRIPT_DIR="$3/autonomy"
         _deploy_gate() { printf ""; }
         _deploy_latest_receipt() { printf "%s" "$2/.loki/proofs/run-1/proof.json"; }
         _LOKI_DEPLOY_HEALTH_URL="${H_URL:-}" _LOKI_DEPLOY_AUTO_ROLLBACK="${H_RB:-false}" _LOKI_DEPLOY_HEALTH_MATCH="" _LOKI_DEPLOY_CANARY=false
         _LOKI_DEPLOY_DESTINATION="" _LOKI_DEPLOY_ENV_FILE="" _LOKI_DEPLOY_DOMAIN=""
-        _deploy_try_execute "$2" nextjs' _ "$fns" "$repo" "$ROOT" >"$T/out" 2>"$T/err"
+        rc=0; _deploy_try_execute "$2" nextjs || rc=$?; exit "$rc"' _ "$fns" "$repo" "$ROOT" >"$T/out" 2>"$T/err"
     RC=$?; OUT="$(cat "$T/out")"; ERR="$(cat "$T/err")"
 }
 mask() { sed -E 's#[^ ]*/\.loki/deploys/[0-9TZ]+-[0-9]+\.json#<record>#g; s#[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z#<ts>#g; s#\([0-9a-f]{12}\)#(<sha>)#g' <<< "$1"; }
@@ -133,6 +135,12 @@ R="$(mkrepo d2p)"; H="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/.loki/policy"
 printf '{"v":1,"seq":0,"ts":"2026-12-09T10:00:00Z","run":"change-policy","type":"policy.decided","stage":null,"data":{"id":"%s","action":"deploy","decision":"allow","inputs":{"point":"pre_deployment","action":"deploy","subject":"%s"},"change_id":"chg-pol"}}\n' "$(printf '%064d' 1)" "$H" > "$R/.loki/policy/events.jsonl"
 run "$T/new.sh" "$R"; S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")|$(jf data.decision_id <<< "$S")" = "chg-pol|$(printf '%064d' 1)" ] && ok "D2 with no LOKI_CHANGE_ID the change and decision_id come from the deploy's policy decision (request, decision, deploy on one Change)" || bad "D2 policy chain: $(jf data.change_id <<< "$S") $(jf data.decision_id <<< "$S")"
+# the same chain with the real policy engine: check.js records the deploy decision (as _deploy_policy_refusal asks it), the deploy reuses it
+R="$(mkrepo d2real)"; H="$(git -C "$R" rev-parse HEAD)"; printf '{"actions":{"deploy":"allow"}}' > "$R/.loki/policies.json"
+(cd "$R" && env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$R" LOKI_POLICY_RECORD=1 node "$ROOT/src/policies/check.js" pre_deployment "{\"action\":\"deploy\",\"subject\":\"$H\"}" >/dev/null 2>&1)
+DID="$(sed -n 's/.*"type":"policy.decided".*"id":"\([0-9a-f]\{64\}\)".*/\1/p' "$R/.loki/policy/events.jsonl" | sed -n '1p')"
+run "$T/new.sh" "$R"; S="$(stream "$R")"
+[ -n "$DID" ] && [ "$(jf data.decision_id <<< "$S")|$(jf data.change_id <<< "$S")" = "$DID|policy:deploy:$H" ] && ok "D2 a decision check.js recorded is the deploy's decision_id and names its Change (policy:deploy:<commit> when no run sealed the commit)" || bad "D2 real decision: did=$DID event=$(jf data <<< "$S")"
 # no change named: nothing written, one stderr line, the deploy unchanged
 R="$(mkrepo d2none)"; run "$T/new.sh" "$R"
 [ ! -s "$R/.loki/delivery/events.jsonl" ] && [ "$RC" = 0 ] && [ "$(grep -c 'not on a Change' <<< "$ERR")" = 1 ] && ok "D2 a deploy no run or decision names is not put on any Change: one stderr line, exit 0" || bad "D2 unnamed: rc $RC err $ERR"
@@ -148,10 +156,15 @@ printf '{"schema":"loki.deploy/1","head_sha":"%s","exit_code":0,"health_status":
 cat > "$T/cp.ts" <<'TS'
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-const [ROOT, DB, ...files] = process.argv.slice(2);
+const [ROOT, DB, SHIPREPO, ...files] = process.argv.slice(2);
 const { createApp } = await import(join(ROOT!, "packages/control-plane/src/server/app.ts"));
+const { backfill } = await import(join(ROOT!, "packages/control-plane/src/shipper/backfill.ts"));
 const cp = createApp({ dbPath: DB });
 const out: unknown[] = [];
+// the shipper path: a repo with a delivery stream and no .loki/runs ships the stream through backfill
+const b = await backfill({ repoDir: SHIPREPO!, env: { LOKI_CONTROL_URL: "http://cp.invalid" }, attempts: 1, fetchImpl: ((u: string, init: RequestInit) => cp.app.request(new URL(u).pathname, init)) as unknown as typeof fetch });
+const shipped = await (await cp.app.request("/v1/changes/chg-d2")).json() as any;
+out.push(["shipped", b.runs, b.failed.length, shipped.status, shipped.deploys?.at(-1)?.counted]);
 for (const f of files) {
   const evs = readFileSync(f!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const r = await cp.app.request("/v1/ingest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: `src-${out.length}`, run_id: evs[0].run, events: evs }) });
@@ -161,8 +174,9 @@ for (const f of files) {
 cp.close();
 console.log(JSON.stringify(out));
 TS
-cpres="$(cd "$T" && bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2u/.loki/delivery/events.jsonl" 2>/dev/null)"
-[ "$cpres" = '[[200,"deployed",true,true,"performed:loki",0],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 the Control Plane counts the signed event (deployed, signed) and lists the unsigned one uncounted" || bad "D2 control plane: $cpres"
+[ ! -e "$T/repo-d2/.loki/runs" ] && ok "D2 the deployed repo has no .loki/runs (the gate reads .loki/proofs), so shipping must not need one" || bad "D2 fixture has .loki/runs"
+cpres="$(cd "$T" && LOKI_CONTROL_ALLOW_TEMP_SOURCES=1 bun "$T/cp.ts" "$ROOT" "$T/cp.db" "$T/repo-d2" "$T/repo-d2/.loki/delivery/events.jsonl" "$T/repo-d2u/.loki/delivery/events.jsonl" 2>/dev/null)"
+[ "$cpres" = '[["shipped",1,0,"deployed",true],[200,"deployed",false,false,"performed:loki",1],[200,"recorded",false,false,"performed:loki",1]]' ] && ok "D2 the shipper's backfill carries the stream to the Control Plane, which counts the signed event (deployed); the same event posted again from another source is listed uncounted; the unsigned one is uncounted" || bad "D2 control plane: $cpres"
 
 # ---- D3. failed and rolled back ----
 R="$(mkrepo d3f)"; run "$T/new.sh" "$R" LOKI_CHANGE_ID=chg-d3f STUB_RC=3; S="$(stream "$R")"

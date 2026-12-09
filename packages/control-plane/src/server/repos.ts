@@ -105,13 +105,20 @@ async function refreshPrState(db: Db, gh: GhRunner, want: string[], failed: Map<
 // source "observed-delivery" through ingest(), source observed:github_actions, never signed and never counted. A gh failure or rate limit ends the
 // pass, writes nothing, keeps the previous value and prints one stderr line. Passes are at least DELIVERY_RETRY_MS apart.
 export const DELIVERY_PER_PASS = 10, DELIVERY_RETRY_MS = 60_000, OBSERVED_SOURCE_ID = "observed-delivery", OBSERVED_RUN = "change-observed";
-export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+/** cursor: where the next pass starts in the candidate list (newest merge first), so a Change whose run is missing or still running does not hold
+ *  the others back: every candidate is read within ceil(candidates / DELIVERY_PER_PASS) passes. The caller keeps it between passes. */
+export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEnv = process.env, cursor: { at: number } = { at: 0 }): Promise<number> {
   const { settings, problem } = loadDeliverySettings(env);
   if (problem) { process.stderr.write(`loki-control: delivery settings ignored: ${problem.slice(0, 300)}\n`); return 0; }
   if (!settings || Object.keys(settings.repos).length === 0) return 0;
   const terminal = sql`(select json_extract(${events.data}, '$.change_id') from ${events} where ${events.type} = 'deploy.recorded' and ${events.sourceId} = ${OBSERVED_SOURCE_ID} and json_extract(${events.data}, '$.status') in ('succeeded', 'failed'))`;
-  const rows = db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).innerJoin(prState, eq(prState.prUrl, changes.prUrl))
-    .where(and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`)).orderBy(desc(prState.mergedAt)).limit(DELIVERY_PER_PASS * 20).all();
+  const repos = sql.join(Object.keys(settings.repos).map((r) => sql`lower(${changes.prUrl}) like ${`https://github.com/${r}/pull/%`}`), sql` or `);
+  const where = and(eq(prState.state, "merged"), sql`${changes.changeId} not in ${terminal}`, sql`(${repos})`);
+  const page = () => db.select({ id: changes.changeId, url: changes.prUrl }).from(changes).innerJoin(prState, eq(prState.prUrl, changes.prUrl))
+    .where(where).orderBy(desc(prState.mergedAt), changes.changeId).limit(DELIVERY_PER_PASS).offset(cursor.at).all();
+  let rows = page();
+  if (rows.length === 0 && cursor.at > 0) { cursor.at = 0; rows = page(); }
+  cursor.at = rows.length < DELIVERY_PER_PASS ? 0 : cursor.at + rows.length;
   let written = 0, tried = 0;
   for (const r of rows) {
     const m = r.url ? PR_URL.exec(r.url) : null;
@@ -140,6 +147,7 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
 export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, gh: GhRunner = defaultGh, now: () => number = Date.now): void {
   const failed = new Map<string, number>();
   let inflight: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
+  const cursor = { at: 0 };
   act.get("/v1/pr-state", (c) => {
     if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
     const urls = [...new Set(db.select({ u: runs.prUrl }).from(runs).where(isNotNull(runs.prUrl)).orderBy(desc(runs.startedAt)).limit(PR_MAX_URLS * 2).all().map((r) => r.u!).filter((u) => PR_URL.test(u)))].slice(0, PR_MAX_URLS);
@@ -150,7 +158,7 @@ export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => 
     // C2: the pipeline watch rides the same background pass, never this request (a failure is one stderr line inside observeDeploys or here)
     if (!observing && t - lastObserve >= DELIVERY_RETRY_MS && existsSync(deliverySettingsPath())) {
       lastObserve = t;
-      observing = (inflight ?? Promise.resolve()).then(() => observeDeploys(db, gh)).then(() => undefined, (e) => { try { process.stderr.write(`loki-control: pipeline watch failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } catch { /* nothing more */ } }).finally(() => { observing = null; });
+      observing = (inflight ?? Promise.resolve()).then(() => observeDeploys(db, gh, process.env, cursor)).then(() => undefined, (e) => { try { process.stderr.write(`loki-control: pipeline watch failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } catch { /* nothing more */ } }).finally(() => { observing = null; });
     }
     const states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string }> = {};
     for (const u of urls) { const r = cached.get(u); if (r) states[u] = { state: r.state as PrKind, merged_at: r.mergedAt, checked_at: r.checkedAt }; }

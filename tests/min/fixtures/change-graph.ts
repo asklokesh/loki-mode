@@ -314,7 +314,8 @@ await leg("C16 an approval from an unsigned run of another source is listed on t
 });
 // Planted defects for C21 to C26 (lane C2; each reverted, each turned the named legs red):
 //   Q5 changes.ts factsOf: count a change-stream deploy without checking its signature: C22, C23. Q6 changes.ts factsOf: drop the
-//   performed:loki source check: C23. Q8 repos.ts observeDeploys: drop the per-pass cap: C26.
+//   performed:loki source check: C23. Q8 repos.ts observeDeploys: drop the per-pass limit: C26. Q9 changes.ts factsOf: drop the repeated-signature
+//   check: C27. Q12 changes.ts foldChange: order deploys by the envelope ts: C27. Q13 repos.ts observeDeploys: never advance the cursor: C28.
 // C21 to C25 (lane C2 delivery): a deploy.recorded in a change stream counts only when its data is signed with a key the Control Plane holds
 // and its source is performed:loki. Each fact carries source and signed; in_signed_log stays false (it is not a run log).
 const { canonicalJson } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -359,11 +360,17 @@ await leg("C25 a rolled back deploy is recorded and the Change shows it: deploy_
   const d = await detail("dlv-rb");
   eq([d.status, d.deploys.at(-1).data.rollback], ["deploy_rolled_back", { exit: 0, post_health: "healthy" }], "rolled back");
 });
+await leg("C27 a signed deploy copied into a later event (another source) counts once, and the Change's deploy is the one with the latest signed finished_at", async () => {
+  const first = signed(dep("dlv-rp", "succeeded", { finished_at: "2026-11-26T09:00:00Z" })), second = signed(dep("dlv-rp", "failed", { finished_at: "2026-11-26T09:30:00Z" }));
+  await dstream(first); await dstream(second); await dstream(first, "replay-src");
+  const d = await detail("dlv-rp");
+  eq([d.status, d.deploy?.at, d.deploys.map((f: any) => f.counted), d.unsigned_deploy_count], ["deploy_failed", "2026-11-26T09:30:00Z", [true, true, false], 1], "replay");
+});
 cp.close();
 
 // C26 (lane C2): the Control Plane pipeline watch. No settings file: no gh call. Configured: at most DELIVERY_PER_PASS Changes per pass, two gh
 // calls each, an observed event that is listed and never counted; a gh failure writes nothing.
-await leg("C26 the Control Plane pipeline watch: zero gh calls unconfigured, 10 Changes and 20 calls per pass, observed never counted, a failure writes nothing", async () => {
+await leg("C26 C28 the Control Plane pipeline watch: zero gh calls unconfigured, 10 Changes and 20 calls per pass, observed never counted, a failure writes nothing, no Change starves", async () => {
   const { observeDeploys, DELIVERY_PER_PASS } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
   const { prState } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
   const p = join(TMP, "dlv.db"), w = createApp({ dbPath: p }), M = "c".repeat(40);
@@ -392,6 +399,13 @@ await leg("C26 the Control Plane pipeline watch: zero gh calls unconfigured, 10 
       calls.length = 0;
       eq(await observeDeploys(db, gh, { LOKI_DATA_DIR: home }), 2, "the next pass takes the 2 left");
       eq(calls.length, 4, "and only those");
+      // C28: Changes whose workflow run never appears do not starve the rest: a kept cursor reaches every candidate in turn
+      for (let i = 0; i < 12; i++) { const r = new Run(rid(80 + i), 27).started({ origin_repo: "acme/web", change_id: `s-${i}` }).seal("VERIFIED", `https://github.com/acme/web/pull/${200 + i}`); eq((await ingest(w.app, r.id, r.evs)).status, 200, `ingest s${i}`);
+        db.insert(prState).values({ prUrl: `https://github.com/acme/web/pull/${200 + i}`, state: "merged", mergedAt: `2026-11-27T${String(10 + i).padStart(2, "0")}:00:00Z`, checkedAt: "2026-11-27T23:00:00Z" }).run(); }
+      const none = async (argv: string[]) => { calls.push(argv); return argv[0] === "pr" ? { code: 0, stdout: JSON.stringify({ state: "MERGED", mergeCommit: { oid: M } }), stderr: "" } : { code: 0, stdout: "[]", stderr: "" }; };
+      const cur = { at: 0 }, seen = new Set<string>();
+      for (let pass = 0; pass < 2; pass++) { calls.length = 0; await observeDeploys(db, none, { LOKI_DATA_DIR: home }, cur); for (const c of calls) if (c[0] === "pr") seen.add(c[2]!); }
+      eq([...seen].sort(), Array.from({ length: 12 }, (_, i) => String(200 + i)).sort(), "two passes reach all 12 pending Changes");
     } finally { sqlite.close(); }
   } finally { w.close(); }
 });

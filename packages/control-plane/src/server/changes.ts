@@ -44,7 +44,7 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, keys: KeyResolver = pubkeysFromEnv()): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, keys: KeyResolver = receiptKeys()): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
@@ -56,8 +56,21 @@ function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefin
     const source = str(data.source) ?? (stream ? "change_stream" : "run_log");
     out.push({ source_id: e.sourceId, run_id: e.runId, seq: e.seq, ts: e.ts, type: e.type, data, change_id: changeId, from_stream: stream, counted: signed || delivered, in_signed_log: signed, source, signed: signed || delivered });
   }
-  return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
+  out.sort((a, b) => a.ts.localeCompare(b.ts) || a.run_id.localeCompare(b.run_id) || a.seq - b.seq);
+  // C2: a signed deploy copied into another event (another source, a later ts) is listed but counts once
+  const sigs = new Set<string>();
+  for (const f of out) {
+    if (!f.from_stream || !f.counted) continue;
+    const sig = String((f.data.signature as Obj | undefined)?.sig ?? "");
+    if (sigs.has(sig)) { f.counted = false; f.signed = false; } else sigs.add(sig);
+  }
+  return out;
 }
+/** C2: when a counted deploy happened. A run log line by its ts; a signed stream deploy by its signed finished_at (an envelope ts is not signed). */
+const deployAt = (f: ChangeFact): string => (f.from_stream ? (str(f.data.finished_at) ?? str(f.data.started_at) ?? f.ts) : f.ts);
+let keyMemo: { at: number; fn: KeyResolver } | null = null;
+/** The receipt key set, read at most every 5 s (a boot sync folds every Change). */
+const receiptKeys = (): KeyResolver => { const now = Date.now(); if (!keyMemo || now - keyMemo.at > 5000) keyMemo = { at: now, fn: pubkeysFromEnv() }; return keyMemo.fn; };
 
 /** What a fold needs from the runs of one Change: sums and the few rows it names, never the member list. */
 export interface MemberAgg {
@@ -89,7 +102,7 @@ const DEPLOY_STATUS = (s: string): string => (s === "succeeded" ? "deployed" : `
 export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]): typeof changes.$inferInsert | null {
   if (m.n === 0 && facts.length === 0) return null;
   const counted = facts.filter((f) => f.counted), link = (rel: string) => counted.findLast((f) => f.type === "change.linked" && f.data.rel === rel);
-  const pr = link("pr"), deploy = counted.findLast((f) => f.type === "deploy.recorded");
+  const pr = link("pr"), deploy = counted.filter((f) => f.type === "deploy.recorded").reduce<ChangeFact | undefined>((a, f) => (a === undefined || deployAt(f) >= deployAt(a) ? f : a), undefined);
   const prUrl = m.prUrl ?? (pr ? (str(pr.data.url) ?? str(pr.data.ref)) : null);
   const status = m.running > 0 ? "running" : deploy ? DEPLOY_STATUS(String(deploy.data.status)) : prUrl ? "pr_opened" : m.n ? "completed" : "recorded";
   const seen = [m.firstSeen, m.lastSeen, ...facts.map((f) => f.ts)].filter((t): t is string => !!t).sort();
@@ -105,7 +118,7 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
     partialUsd: m.partialUsd, measuredSessions: m.measured, totalSessions: m.total,
     inputTokens: m.input, outputTokens: m.output, cacheReadTokens: m.cacheRead, cacheCreationTokens: m.cacheCreation,
     decisionCount: counted.filter((f) => f.type === "policy.decided").length, approvalCount: counted.filter((f) => f.type === "approval.recorded").length,
-    deployStatus: deploy ? String(deploy.data.status) : null, deployEnv: deploy ? String(deploy.data.environment) : null, deployAt: deploy?.ts ?? null,
+    deployStatus: deploy ? String(deploy.data.status) : null, deployEnv: deploy ? String(deploy.data.environment) : null, deployAt: deploy ? deployAt(deploy) : null,
     firstSeen: seen[0] ?? null, lastSeen: seen[seen.length - 1] ?? null,
   };
 }

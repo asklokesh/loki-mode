@@ -45,7 +45,7 @@ export async function ingestAndWatch(o: WatchOpts): Promise<Watcher> {
       for (const repoDir of repos) {
         const root = join(repoDir, ".loki", "runs");
         let ids: string[] = [];
-        try { ids = readdirSync(root); } catch { continue; }
+        try { ids = readdirSync(root); } catch { if (sig(join(repoDir, ".loki", "delivery", "events.jsonl")) === "") continue; }
         const source = sourceId(repoDir);
         const dirs = ids.map((id) => join(root, id));
         if (sig(join(repoDir, ".loki", "delivery", "events.jsonl")) !== "") dirs.push(join(repoDir, ".loki", "delivery")); // C2: the delivery change stream
