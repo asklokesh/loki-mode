@@ -70,6 +70,7 @@ BUMP_ONLY="false"
 CHECK_CLEAN="false"
 CHECK_CI="false"
 CHECK_CAL="false"
+TRUTH_NOTES=""
 SHIP="false"
 SHIP_NOTES=""
 BUMP_TYPE=""
@@ -98,6 +99,14 @@ parse_args() {
                 ;;
             --check-calibration)
                 CHECK_CAL="true"
+                ;;
+            --truth-notes)
+                if [[ $# -lt 2 ]]; then
+                    log_error "--truth-notes needs a FILE"
+                    exit 1
+                fi
+                TRUTH_NOTES="$2"
+                shift
                 ;;
             --ship)
                 SHIP="true"
@@ -139,7 +148,7 @@ parse_args() {
         exit 1
     fi
 
-    if [[ -z "$BUMP_TYPE" && "$CHECK_CLEAN" != "true" && "$CHECK_CI" != "true" && "$CHECK_CAL" != "true" ]]; then
+    if [[ -z "$BUMP_TYPE" && "$CHECK_CLEAN" != "true" && "$CHECK_CI" != "true" && "$CHECK_CAL" != "true" && -z "$TRUTH_NOTES" ]]; then
         log_error "Bump type required: patch, minor, or major"
         usage
         exit 1
@@ -166,6 +175,9 @@ Options:
                Exit 0 when the release changes no label file, or a calibration result
                was committed since the last tag and is no worse than the previous one;
                exit 4 (SHIP_NO_CALIBRATION, SHIP_CALIBRATION_*) otherwise. --ship runs it.
+  --truth-notes FILE
+               Print FILE with the '### Truth meter' section --ship would append (the blind
+               score measured on identical runtime files, or "not measured"). No writes.
   --check-clean  Run after the release commit: exit 1 naming any tracked file
                still modified (E-151: a version file left out of the commit).
   --ship --notes FILE
@@ -721,6 +733,81 @@ ship_check_notes_format() {
     (cd "$ROOT_DIR" && bash scripts/release-notes.sh "$2" --file "$1" >/dev/null 2>&1)
 }
 
+# TRUTH-METER (plan item 1): print the path of the notes to ship. When the notes have no '### Truth meter' section, a
+# copy is made with one appended: the newest blind score in ${LOKI_TRUTH_DIR:-~/.loki-dev/truth/scores}/*.json whose
+# measured commit has runtime files identical to HEAD (the dist build inputs, packages/control-plane/src, every
+# package.json "files" entry except the version-bump files, and package.json apart from "version"), else a "not
+# measured on this candidate" line naming the last score. Never fails: any error keeps the original notes.
+# LOKI_RELEASE_TRUTH_REPO (tests only) names the repository to compare in, as LOKI_RELEASE_CAL_REPO does.
+ship_truth_section() {
+    local notes="$1" version="$2" bullet tmp
+    if grep -q '^### Truth meter' "$notes" 2>/dev/null; then
+        printf '%s\n' "$notes"
+        return 0
+    fi
+    bullet="$(python3 -I - "${LOKI_TRUTH_DIR:-$HOME/.loki-dev/truth/scores}" "${LOKI_RELEASE_TRUTH_REPO:-$ROOT_DIR}" \
+        "$SHIP_BUILD_INPUTS packages/control-plane/src" "$RELEASE_COMMIT_FILES" 2>/dev/null <<'TRUTHPY'
+import glob, json, os, subprocess, sys
+sdir, repo, inputs, bump = sys.argv[1], sys.argv[2], sys.argv[3].split(), set(sys.argv[4].split())
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+
+
+def pkg(ref):
+    r = git("show", f"{ref}:package.json")
+    if r.returncode != 0:
+        return None
+    d = json.loads(r.stdout)
+    d.pop("version", None)
+    return d
+
+
+head = git("rev-parse", "HEAD").stdout.strip()
+scores = []
+for f in sorted(glob.glob(os.path.join(sdir, "*.json"))):
+    try:
+        d = json.load(open(f))
+        if isinstance(d.get("line"), str) and isinstance(d.get("engine"), dict):
+            scores.append(d)
+    except Exception:
+        continue
+if not scores:
+    print(f"- Truth meter: not measured on this candidate ({head[:9]}); no score exists on this machine.")
+    sys.exit(0)
+hp = pkg("HEAD")
+paths = inputs + [p for p in (hp or {}).get("files", []) if p not in bump]
+newest = lambda xs: max(xs, key=lambda d: d["engine"].get("frozen_utc") or "")
+match = []
+for d in scores:
+    sha = d["engine"].get("sha") or ""
+    if not sha or git("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        continue
+    if hp is not None and git("diff", "--quiet", sha, "HEAD", "--", *paths).returncode == 0 and pkg(sha) == hp:
+        match.append(d)
+if match:
+    print(f"- {newest(match)['line']} Runtime files identical to this release.")
+else:
+    print(f"- Truth meter: not measured on this candidate ({head[:9]}). Last score: {newest(scores)['line']}")
+TRUTHPY
+)" || true
+    [ -n "$bullet" ] || bullet="- Truth meter: not measured on this candidate ($(git -C "$ROOT_DIR" rev-parse --short=9 HEAD 2>/dev/null)); no score exists on this machine."
+    tmp="$(mktemp "${TMPDIR:-/tmp}/loki-ship-truth.XXXXXX")" || { printf '%s\n' "$notes"; return 0; }
+    if ! { cat "$notes"; echo; echo "### Truth meter"; echo; echo "$bullet"; } > "$tmp"; then
+        rm -f "$tmp"
+        printf '%s\n' "$notes"
+        return 0
+    fi
+    if ship_check_notes_format "$tmp" "$version"; then
+        printf '%s\n' "$tmp"
+    else
+        rm -f "$tmp"
+        printf '%s\n' "$notes"
+    fi
+    return 0
+}
+
 # Insert the notes file as the new top section immediately before the first
 # '## v' header (any preamble is kept as is), dropping its trailing blank lines
 # and keeping exactly one blank line before the previous section.
@@ -785,6 +872,7 @@ run_ship() {
     command -v gitleaks >/dev/null 2>&1 || ship_refuse SHIP_NO_GITLEAKS "gitleaks is not on PATH"
     ship_header_is "$notes" 1 "$new" \
         || ship_refuse SHIP_NOTES_HEADER "the first line of $notes must be '## v$new ...'"
+    notes="$(ship_truth_section "$notes" "$new")"
     # FC-RELEASE-NOTES-FORMAT-UNCHECKED-LOCALLY: CI's release-notes.sh rejects a section
     # with no '### ' subsection AFTER npm has published, skipping the tag and GitHub
     # release. Run the same validator on the notes before any write. Not bypassable.
@@ -832,6 +920,7 @@ run_ship() {
 
     ship_phase "write CHANGELOG section"
     ship_write_changelog "$notes" || ship_refuse SHIP_CHANGELOG_WRITE "could not write CHANGELOG.md"
+    [ "$notes" = "$SHIP_NOTES" ] || rm -f "$notes"
     cl_top="$(ship_changelog_top_line "$ROOT_DIR/CHANGELOG.md")" \
         || ship_refuse SHIP_CHANGELOG_NO_HEADER "CHANGELOG.md has no '## v' section header after the insert"
     ship_header_is "$ROOT_DIR/CHANGELOG.md" "$cl_top" "$new" \
@@ -960,6 +1049,14 @@ main() {
     fi
     if [ "$CHECK_CAL" = "true" ]; then
         ship_require_calibration
+        return
+    fi
+    if [ -n "$TRUTH_NOTES" ]; then
+        local tn_ver tn_out
+        tn_ver="$(sed -n 's/^## v\([0-9][0-9.]*\).*/\1/p' "$TRUTH_NOTES" | sed -n 1p)"
+        tn_out="$(ship_truth_section "$TRUTH_NOTES" "$tn_ver")"
+        cat "$tn_out"
+        [ "$tn_out" = "$TRUTH_NOTES" ] || rm -f "$tn_out"
         return
     fi
 
