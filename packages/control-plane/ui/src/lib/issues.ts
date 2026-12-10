@@ -78,6 +78,7 @@ export const keepSelected = (selected: readonly number[], issues: readonly Issue
 /** One result line per issue after Start. A run id and a lease time are not shown: neither helps the person decide anything here. */
 export function answerText(a: IssueAnswer): string {
   if (a.status === "started") return "Started";
+  if (a.status === "queued") return a.code === "deduped" ? "Queued already: a runner will pick this up" : "Queued: a runner will pick this up";
   const why = a.code === "leased" ? "another run is working on this issue now"
     : a.code === "covered_by_pr" ? "an open Loki pull request already covers it"
     : a.code === "in_flight" ? "it is already starting from this Hub"
@@ -87,8 +88,10 @@ export function answerText(a: IssueAnswer): string {
 
 /** The sentence above the per-issue results. */
 export function outcomeText(ok: boolean, issues: readonly IssueAnswer[], error?: string, capLine?: string): string {
-  const n = issues.filter((a) => a.status === "started").length;
-  if (ok) return `Started ${n} ${n === 1 ? "run" : "runs"}${capLine ? `, ${capLine}` : ""}. They show under All work as they begin.`;
+  const n = issues.filter((a) => a.status === "started").length, q = issues.filter((a) => a.status === "queued").length;
+  // the work queue took them (routes/queue.ts hubStartIssues answers status "queued"): a runner starts them, not this machine
+  if (ok && q > 0 && n === 0) return `Queued ${q} ${q === 1 ? "issue" : "issues"}${capLine ? `, ${capLine}` : ""}. A runner will pick ${q === 1 ? "it" : "them"} up, and ${q === 1 ? "it shows" : "they show"} under All work as ${q === 1 ? "it begins" : "they begin"}.`;
+  if (ok) return `Started ${n} ${n === 1 ? "run" : "runs"}${q > 0 ? ` and queued ${q} for a runner` : ""}${capLine ? `, ${capLine}` : ""}. They show under All work as they begin.`;
   if (issues.length > 0 && issues.every((a) => a.status === "skipped" && a.code === "covered_by_pr")) return "Nothing new to start: open Loki pull requests already cover these issues.";
   return `Nothing was started${error && error !== "nothing was started" ? `: ${error}` : "."}`;
 }

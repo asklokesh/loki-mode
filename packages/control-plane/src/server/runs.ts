@@ -260,6 +260,15 @@ export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly st
   return { branch: b && BRANCH_NAME.test(b) && !b.includes("..") ? b : null, pr_url: prUrl ?? pub?.url ?? null, published: pub, not_opened: line ? line.slice(PR_NOT_OPENED.length).trim().slice(0, 1000) || null : null, publish_command: PUBLISH_ARGV("loki", runId).join(" ") };
 }
 
+/** The intake event's continued_from.continues (the attempt this run continues, its met lines and findings), or null. Only that object is passed
+ *  on, with its numbers and ids as recorded; the UI (lib/model.ts continuesOf) validates each field. */
+export function continuedFrom(intake: Record<string, unknown> | undefined | null): { continues: Record<string, unknown> } | null {
+  const cf = intake?.["continued_from"], c = cf && typeof cf === "object" && !Array.isArray(cf) ? (cf as Record<string, unknown>)["continues"] : null;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return null;
+  const o = c as Record<string, unknown>, pick: Record<string, unknown> = {};
+  for (const k of ["run_id", "lines_met", "lines_total", "findings", "fix_run", "proof_reused"]) if (k in o) pick[k] = o[k];
+  return { continues: pick };
+}
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -300,6 +309,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
+    ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
     delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
   };

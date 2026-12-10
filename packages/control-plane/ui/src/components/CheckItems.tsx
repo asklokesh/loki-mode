@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RetryRequest, type RunDecisions } from "../api";
 import { diffReading } from "../lib/detail";
-import { ago, findingOf, groupHolding, holdKindOf, itemGroups, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
+import { adviceOf, advisedGroups, ago, findingOf, groupHolding, holdKindOf, noRunHelps, noRunLine, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
 
 /** Why an item matters, in one sentence, by kind. Only a person can judge intent, so a sentence asks for a read, never for a verdict. */
 function why(it: { kind: string; raw?: string; plain?: string }): string {
@@ -17,6 +17,13 @@ function why(it: { kind: string; raw?: string; plain?: string }): string {
   if (kind.includes("scope")) return "Read the edit and decide whether it belongs in this change.";
   if (kind.includes("fail")) return "Read why it failed before sending the work back.";
   return "Loki counts this as a reason the work is not verified.";
+}
+
+/** The next step under an item: the model's advice when it gave one (items[].advice.next), else the fixed sentence by kind. */
+export const nextStep = (it: CheckItem): string => adviceOf(it)?.next ?? why(it);
+/** The line an item shows when the advice says another run cannot help it (its fix is not offered). */
+function NoRun({ it }: { it: CheckItem }) {
+  return noRunHelps(it) ? <p className="note warn">{noRunLine(it)}</p> : null;
 }
 
 /** Items that name the same file are one item: the server de-duplicates by file, and this keeps an older answer from showing a file twice. */
@@ -67,7 +74,8 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
     return (
       <>
         <b>{f.tag ? <><span className={`k ${f.tag}`}>{f.tag}</span> </> : null}{f.short}</b>
-        <div className="do">{why(it)}</div>
+        <div className="do">{nextStep(it)}</div>
+        <NoRun it={it} />
         {f.more || f.cut ? (
           <details><summary>Read the whole finding</summary>
             <div className="raw">{f.text}</div>
@@ -82,7 +90,8 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
     return (
       <>
         <b>A check did not run{it.file ? <>: <span className="mono">{it.file}</span></> : null}</b>
-        <div className="do">{w ? `${w} ` : ""}{why(it)}</div>
+        <div className="do">{w ? `${w} ` : ""}{nextStep(it)}</div>
+        <NoRun it={it} />
         {it.cmd ? <><CopyCommand cmd={it.cmd} cwd={it.cwd ?? null} />{it.cwd ? <p className="note">It runs from the <span className="mono">{it.cwd}</span> folder: the check's name puts its file there.</p> : null}</> : <p className="note">The run did not record the command for this check.</p>}
       </>
     );
@@ -91,7 +100,8 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
   return (
     <>
       <b>{it.file ? it.plain.replace(/[.\s]+$/, "") : it.plain}{it.file ? <>: <span className="mono">{it.file}</span></> : null}</b>
-      <div className="do">{reading ? `${reading} ` : ""}{why(it)}</div>
+      <div className="do">{reading ? `${reading} ` : ""}{nextStep(it)}</div>
+      <NoRun it={it} />
       {full ? <Diff it={it} /> : null}
     </>
   );
@@ -127,11 +137,11 @@ export function HoldList({ items, full, fix = null, decideOff = null, primaryFix
               </div>
             </div>
           ))}
-          {g.kind === "finding" && fix ? (
+          {g.kind === "finding" && fix && g.items.some((it) => !noRunHelps(it)) ? (
             <div style={{ marginLeft: 38, marginBottom: 14 }}>
               <div className="btns">
                 <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
-                  {g.items.length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.items.length} findings`}
+                  {g.items.filter((it) => !noRunHelps(it)).length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.items.filter((it) => !noRunHelps(it)).length} findings`}
                 </button>
               </div>
               <p className="note">{fix.can ? fix.note : fix.whyNot}</p>
@@ -149,24 +159,14 @@ export function HoldList({ items, full, fix = null, decideOff = null, primaryFix
 export function ItemSections({ items, full, fix = null, decideOff = null, primaryFix = false, start = null }: {
   items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
 }) {
-  const g = itemGroups(dedupeByFile(items));
+  const g = advisedGroups(dedupeByFile(items)); // an item another run cannot help is under "Needs your decision", with its reason
   return (
     <>
       {g.fix.length > 0 ? (
         <div className="blk">
           <h4>Loki can fix <span>{g.fix.length}</span></h4>
           <HoldList items={g.fix} full={full} />
-          {fix ? (
-            <div style={{ marginLeft: 38, marginBottom: 14 }}>
-              <div className="btns">
-                <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
-                  {g.fix.length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.fix.length}`}
-                </button>
-              </div>
-              <p className="note">{fix.note}</p>
-              {start ? <p className={`msg${start.phase === "refused" || start.phase === "exited" ? " bad" : ""}`} role="status">{start.text}</p> : null}
-            </div>
-          ) : null}
+          <FixButton n={g.fix.length} fix={fix} primaryFix={primaryFix} start={start} />
         </div>
       ) : null}
       {g.decide.length > 0 ? (
@@ -179,6 +179,22 @@ export function ItemSections({ items, full, fix = null, decideOff = null, primar
         <details className="blk"><summary>Notes: {g.notes.length}</summary><HoldList items={g.notes} full={full} /></details>
       ) : null}
     </>
+  );
+}
+
+/** The one fix button under "Loki can fix", for the n items another run can help (lib/model.ts fixableItems). None when n is 0 or no action. */
+function FixButton({ n, fix, primaryFix, start }: { n: number; fix: FixAction | null; primaryFix: boolean; start: { phase: StartPhase; text: string } | null }) {
+  if (!fix || n === 0) return null;
+  return (
+    <div style={{ marginLeft: 38, marginBottom: 14 }}>
+      <div className="btns">
+        <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
+          {n === 1 ? "Have Loki fix this" : `Have Loki fix these ${n}`}
+        </button>
+      </div>
+      <p className="note">{fix.note}</p>
+      {start ? <p className={`msg${start.phase === "refused" || start.phase === "exited" ? " bad" : ""}`} role="status">{start.text}</p> : null}
+    </div>
   );
 }
 
@@ -203,36 +219,69 @@ export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[
 export interface DecisionsProps {
   dec: RunDecisions; checks: readonly CheckItem[]; busy: boolean; msg: { t: string; bad: boolean } | null;
   onDecide: (id: string, d: Decision) => void; onReady: () => void; onSendBack: (id: string) => void;
+  /** the one fix button under "Loki can fix" (optional: without it the groups draw no fix button) and its start's state */
+  fix?: FixAction | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
 }
 
-/** The To check list with a decision per item, pure in its props. Buttons render only while the server says the run is decidable. */
-export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack }: DecisionsProps) {
+/** The To check list with a decision per item, pure in its props, in the same three groups as every other run (lib/model.ts itemGroups): "Loki can
+ *  fix" (with the one fix button when given), "Needs your decision", and "Notes" (collapsed, opened while any note is undecided). Every item keeps its
+ *  decision buttons whichever group it is in, because marking the pull request ready needs every item decided fair. Buttons render only while the
+ *  server says the run is decidable. */
+export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack, fix = null, primaryFix = false, start = null }: DecisionsProps) {
   const diffOf = (it: DecisionItem): CheckItem | null => checks.find((c) => c.id === it.id) ?? (it.file ? checks.find((c) => c.file === it.file) ?? null : null);
   const fair = dec.items.filter((i) => i.decision === "fair").length;
   const canReady = dec.decidable && dec.all_fair && dec.ready === null;
+  // Each decision item as the check item it is (its class and edit from the checks route), keeping the decision route's id, raw line and advice.
+  const rows = dec.items.map((it) => {
+    const c = diffOf(it);
+    const ci: CheckItem = c ? { ...c, id: it.id, raw: it.raw, advice: it.advice ?? c.advice } : { id: it.id, kind: it.kind, plain: it.plain, file: it.file, raw: it.raw, holds: true, diff: null, advice: it.advice };
+    return { it, ci };
+  });
+  const g = advisedGroups(rows.map((r) => ({ ...r.ci, row: r })));
+  let n = 0;
+  const one = ({ row: { it, ci } }: { row: { it: DecisionItem; ci: CheckItem } }) => {
+    const line = decisionLine(it, dec.decisions);
+    return (
+      <div className="item" key={it.id}>
+        <span className="num">{++n}</span>
+        <div>
+          <ItemReading it={ci} full />
+          <p className={`dline ${line.tone}`}>{line.text}</p>
+          {dec.decidable ? (
+            <div className="btns">
+              <button className={`btn${it.decision === "fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</button>
+              <button className={`btn${it.decision === "not_fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "not_fair"} onClick={() => onDecide(it.id, "not_fair")}>Not fair</button>
+              {it.decision === "not_fair" ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
+            </div>
+          ) : null}
+          {it.decision === "not_fair" ? <p className="note">Send back starts this work again from its issue or task, and the note on this decision goes to the new run as a direction it reads before its next plan or build step.</p> : null}
+          <details><summary>Details</summary><div className="raw">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
+        </div>
+      </div>
+    );
+  };
+  const openNotes = g.notes.filter((x) => x.row.it.decision === null).length;
   return (
     <div className="dec">
-      {dec.items.map((it, i) => {
-        const c = diffOf(it), line = decisionLine(it, dec.decisions);
-        return (
-          <div className="item" key={it.id}>
-            <span className="num">{i + 1}</span>
-            <div>
-              <ItemReading it={c ? { ...c, id: it.id, raw: it.raw } : { id: it.id, kind: it.kind, plain: it.plain, file: it.file, raw: it.raw, holds: true, diff: null }} full />
-              <p className={`dline ${line.tone}`}>{line.text}</p>
-              {dec.decidable ? (
-                <div className="btns">
-                  <button className={`btn${it.decision === "fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</button>
-                  <button className={`btn${it.decision === "not_fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "not_fair"} onClick={() => onDecide(it.id, "not_fair")}>Not fair</button>
-                  {it.decision === "not_fair" ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
-                </div>
-              ) : null}
-              {it.decision === "not_fair" ? <p className="note">Send back starts this work again from its issue or task, and the note on this decision goes to the new run as a direction it reads before its next plan or build step.</p> : null}
-              <details><summary>Details</summary><div className="raw">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
-            </div>
-          </div>
-        );
-      })}
+      {g.fix.length > 0 ? (
+        <div className="blk">
+          <h4>Loki can fix <span>{g.fix.length}</span></h4>
+          {g.fix.map(one)}
+          <FixButton n={g.fix.length} fix={fix} primaryFix={primaryFix} start={start} />
+        </div>
+      ) : null}
+      {g.decide.length > 0 ? (
+        <div className="blk">
+          <h4>Needs your decision <span>{g.decide.length}</span></h4>
+          {g.decide.map(one)}
+        </div>
+      ) : null}
+      {g.notes.length > 0 ? (
+        <details className="blk" open={openNotes > 0}>
+          <summary>Notes: {g.notes.length}{openNotes > 0 ? `, ${openNotes} not decided yet` : ""}</summary>
+          {g.notes.map(one)}
+        </details>
+      ) : null}
       <div className="blk">
         {dec.ready ? <p className="plain"><b>Marked ready</b> by {whoWord(dec.ready.by)}, {when(dec.ready.at)}.{dec.ready.comment_posted ? " A comment on the pull request names who accepted which items." : " The comment on the pull request was not posted."}{dec.ready.status_set ? " The loki/receipt status says the items were accepted and it is ready to merge on your review." : ""}</p>
           : !dec.decidable ? <p className="plain">Only a finished run labelled READY FOR REVIEW with a sealed receipt takes decisions. This one reads {dec.display_label ?? "no label"}.</p>
@@ -246,7 +295,9 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
 
 /** The stateful To check decisions: reads GET decisions, posts each call, then reads the decisions again. null until the route answers; a route an
  *  older server does not serve (or any read failure) leaves the plain item list in place (onAbsent). */
-export function Decisions({ source, run, checks, initial, onAbsent }: { source: string; run: string; checks: readonly CheckItem[]; initial?: RunDecisions | null; onAbsent?: () => void }) {
+export function Decisions({ source, run, checks, initial, onAbsent, fix = null, primaryFix = false, start = null }: {
+  source: string; run: string; checks: readonly CheckItem[]; initial?: RunDecisions | null; onAbsent?: () => void; fix?: FixAction | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
+}) {
   const [dec, setDec] = useState<RunDecisions | null>(initial ?? null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
@@ -260,7 +311,7 @@ export function Decisions({ source, run, checks, initial, onAbsent }: { source: 
     try { await reload(); } catch { /* keep what is shown; the message says what happened */ }
     setBusy(false);
   };
-  return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg}
+  return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} start={start}
     onDecide={(id, d) => void act(async () => { const r = await postDecision(source, run, id, d); if (r.retry) setRetry((o) => ({ ...o, [id]: r.retry! })); return d === "fair" ? "Recorded: it is fair." : "Recorded: not fair. You can send the work back."; })}
     onReady={() => void act(async () => { const r = await markReady(source, run); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
     onSendBack={(id) => void act(async () => {
