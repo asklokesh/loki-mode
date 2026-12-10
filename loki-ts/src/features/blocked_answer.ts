@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { conflictReasonOf, DECIDE_ANSWER, questionOf, readEvents, type QuestionCard } from "../engine10/events.ts";
 import { clipWords } from "../util/term_width.ts";
-import { displayFactsOf, displayLabel, holdItemId } from "../engine10/hold_labels.ts";
+import { DISPLAY_READY, displayFactsOf, displayLabel, holdItemId } from "../engine10/hold_labels.ts";
 import { eventsPath, latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { tenancyOn } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -91,7 +91,7 @@ export function cardLines(runId: string, card: QuestionCard | null, question: st
 }
 /** The items of a finished PARTIAL run that are review questions, read from its local events as the Hub reads them (no receipt, outcome PARTIAL),
  *  with the receipt sha the Hub keys decisions on. A string says why the run takes no review answer. */
-export interface ReviewRun { runId: string; runDir: string; receipt: string; items: { id: string; kind: string; file: string | null; raw: string; what: string }[] }
+export interface ReviewRun { runId: string; runDir: string; receipt: string; items: { id: string; kind: string; file: string | null; raw: string; what: string }[]; /** the display label the Hub shows for the run (control-plane runs.ts displayFor reads it the same way) */ label: string; reason: string | null }
 export function readReviewQuestions(repoDir: string, runId: string): ReviewRun | string {
   if (!validId(runId)) return "invalid run id (letters, digits, . _ - only)";
   const p = eventsPath(runsRoot(process.env, repoDir), runId);
@@ -100,10 +100,10 @@ export function readReviewQuestions(repoDir: string, runId: string): ReviewRun |
   if (verdict !== "PARTIAL") return `run ${runId} is not a PARTIAL run waiting on a review question (verdict ${typeof verdict === "string" ? verdict : "none yet"})`;
   const sealed = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined, receipt = typeof sealed?.["receipt_sha256"] === "string" && /^[0-9a-f]{64}$/.test(sealed["receipt_sha256"] as string) ? sealed["receipt_sha256"] as string : "";
   if (!receipt) return `run ${runId} has no sealed receipt`;
-  let items: ReviewRun["items"] = [];
-  try { items = displayLabel(displayFactsOf(evs, null, "PARTIAL")).items.filter((i) => i.kind === "review question").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
+  let items: ReviewRun["items"] = [], label = "PARTIAL", reason: string | null = null;
+  try { const dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); label = dl.label; reason = dl.reason; items = dl.items.filter((i) => i.kind === "review question").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
   if (!items.length) return `run ${runId} holds no review question`;
-  return { runId, runDir: p.slice(0, -"/events.jsonl".length), receipt, items };
+  return { runId, runDir: p.slice(0, -"/events.jsonl".length), receipt, items, label, reason };
 }
 /** The Hub's "It is fair" record for each review question, written straight into the Hub database (control.db, table run_decisions) with the
  *  route's own idempotency (the same person, decision and note on the same receipt is not written twice). Only an existing database that already
@@ -135,6 +135,8 @@ export const REVIEW_ANSWER_FILE = "review-answer.json";
 /** `loki answer <run> --accept | --text "..."` for a run held by a review question. Never resumes the run. */
 async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string }, d: AnswerDeps): Promise<number> {
   if (o.accept) {
+    // the Hub's rule (control-plane routes/decisions.ts: only a run labelled READY FOR REVIEW takes decisions), read from the same display label
+    if (r.label !== DISPLAY_READY) { d.err(`loki answer: run ${r.runId} reads ${r.label}${r.reason ? ` (${r.reason})` : ""}, not ${DISPLAY_READY}, so --accept cannot decide it; finish or answer what else holds it first.`); return 2; }
     const res = await (d.recordFair ?? recordFair)(d.dbPath ?? (await import("../commands/control.ts")).controlDb(d.env), d.repoDir, r);
     if (typeof res === "string") {
       writeFileSync(join(r.runDir, "review-accept.json"), `${JSON.stringify({ decision: "fair", items: r.items.map((i) => i.id), receipt_sha256: r.receipt, at: new Date().toISOString() })}\n`);
