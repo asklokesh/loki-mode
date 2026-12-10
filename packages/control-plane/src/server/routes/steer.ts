@@ -35,6 +35,11 @@ import { sameOrigin } from "./session_control.ts";
 import type { RouteCtx } from "./index.ts";
 
 export const STEER_TEXT_MAX = 2000;
+/** The directive's source: hub:<id>@<run id>. The run id addresses it to one run: an engine that knows its run id discards a Hub directive for another
+ *  run (loki-ts/src/util/steer.ts dropForeign); an older engine reads the whole value as an opaque source (REV_HDR takes source=\S*) and applies it as before. */
+export const hubSource = (id: string, run: string): string => `hub:${id}@${run}`;
+/** True when a directive source names this Hub direction, with or without the run address (an older server wrote hub:<id>). */
+export const isHubSource = (source: unknown, id: string): boolean => typeof source === "string" && (source === `hub:${id}` || source.startsWith(`hub:${id}@`));
 export const STEER_BODY_MAX = 16_384;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -188,15 +193,15 @@ export function steerFeed(db: Db, r: Pick<Resolved, "source" | "run" | "target" 
     for (const e of evs) {
       if (e.type !== "intent.revised" || !Array.isArray((e.data as Rec).revisions)) continue;
       for (const rv of (e.data as Rec).revisions as Rec[]) {
-        if (rv && rv.unapplied !== true && rv.source === `hub:${d.id}` && rv.sha === d.sha256 && !applied) applied = { at: Number(rv.at), stage: e.stage };
+        if (rv && rv.unapplied !== true && isHubSource(rv.source, d.id) && rv.sha === d.sha256 && !applied) applied = { at: Number(rv.at), stage: e.stage };
         else if (rv && rv.unapplied === true && Number(rv.at) >= postedMs && !unapplied) unapplied = typeof rv.reason === "string" ? rv.reason : "the engine could not read it";
       }
     }
-    const inInbox = inbox.kind === "file" && inbox.sources.includes(`hub:${d.id}`);
+    const inInbox = inbox.kind === "file" && inbox.sources.some((s) => isHubSource(s, d.id));
     if (applied) out.push({ ...base, status: "applied", line: "direction applied", applied_at: Number.isFinite(applied.at) ? new Date(applied.at).toISOString() : undefined, stage: applied.stage });
     else if (unapplied) out.push({ ...base, status: "not_applied", why: unapplied, line: `direction not applied: ${unapplied}` });
     else if (completed || sealFail) {
-      const why = sealFail ? "it was read only at Seal, which refused the run" : inInbox ? "the run ended before a plan or implement session read it; it is still waiting in .loki/HUMAN_INPUT.md and the next run in this folder would read it" : "the run ended before a plan or implement session read it";
+      const why = sealFail ? "it was read only at Seal, which refused the run" : inInbox ? "the run ended before a plan or implement session read it; it is still in .loki/HUMAN_INPUT.md, addressed to this run only, and the next run in this folder removes it unread" : "the run ended before a plan or implement session read it";
       out.push({ ...base, status: "not_applied", why, line: `direction not applied: ${why}`, still_in_inbox: inInbox });
     } else out.push({ ...base, status: "received", line: "direction received", still_in_inbox: inInbox });
   }
@@ -236,7 +241,7 @@ export function registerSteer(ctx: RouteCtx): void {
     // A retry with the same request_id, or the same text while the first is still waiting, answers with the direction already sent.
     const prior = db.select().from(actions).where(and(eq(actions.kind, "run.steer"), eq(actions.target, r.target), eq(actions.result, "ok"))).all().map((a) => parseDetail(a.detail)).filter((d): d is Detail => d !== null);
     const inbox = inboxState(r.lokiDir);
-    const same = prior.find((d) => (typeof reqId === "string" && d.request_id === reqId) || (inbox.kind === "file" && inbox.sources.includes(`hub:${d.id}`) && d.sha256 === clean.sha256));
+    const same = prior.find((d) => (typeof reqId === "string" && d.request_id === reqId) || (inbox.kind === "file" && inbox.sources.some((s) => isHubSource(s, d.id)) && d.sha256 === clean.sha256));
     if (same) {
       audit(db, { kind: "run.steer", target: r.target, result: "deduped", detail: same.id });
       const item = steerFeed(db, r).find((f) => f.id === same.id);
@@ -249,12 +254,12 @@ export function registerSteer(ctx: RouteCtx): void {
     if (late) return done(409, "refused", { error: late.error, code: late.code });
     if (inbox.kind !== "absent") return done(409, "refused", { error: inbox.kind === "other" ? `.loki/HUMAN_INPUT.md is ${inbox.why}; remove it first` : "a direction is already waiting for this run; send the next one after the run has read it", code: inbox.kind === "other" ? "inbox_unusable" : "direction_pending" });
     const id = randomBytes(8).toString("hex"), actor = actorLabel("local");
-    const w = writeDirective(r.lokiDir, clean.body, actor, `hub:${id}`);
+    const w = writeDirective(r.lokiDir, clean.body, actor, hubSource(id, r.run));
     if (!w.ok) return done(w.code === "write_failed" ? 500 : 409, w.code === "write_failed" ? "error" : "refused", { error: w.error, code: w.code });
     const detail: Detail = { id, sha256: clean.sha256, chars: clean.chars, rev: w.rev, ...(typeof reqId === "string" ? { request_id: reqId } : {}), preview: redactSecrets(clean.text).slice(0, 200) };
     if (!audit(db, { kind: "run.steer", target: r.target, result: "ok", detail: JSON.stringify(detail) })) {
       // Fail closed: a direction the feed cannot show is not left for the run to read.
-      try { const st = inboxState(r.lokiDir); if (st.kind === "file" && st.sources.length === 1 && st.sources[0] === `hub:${id}`) unlinkSync(join(r.lokiDir, "HUMAN_INPUT.md")); } catch { /* the engine took it */ }
+      try { const st = inboxState(r.lokiDir); if (st.kind === "file" && st.sources.length === 1 && isHubSource(st.sources[0], id)) unlinkSync(join(r.lokiDir, "HUMAN_INPUT.md")); } catch { /* the engine took it */ }
       return c.json({ error: "the direction could not be recorded, so it was withdrawn", code: "audit_failed" }, 500);
     }
     return c.json({ ok: true, id, rev: w.rev, status: "received", chars: clean.chars, applies: "before the run's next plan or implement session", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 202);

@@ -3,6 +3,10 @@
 // byte-stable prefix and body, before the closing FINISH_LINE, like the time note), then archived so it applies once.
 // Each steer carries a header `## Operator directive rev N (ts) actor=A source=cli|chat|<url>` (written by cmd_steer); consuming it
 // appends one record per header to .loki/intent-revisions.jsonl (rev, ts, actor, source, chars, sha256 of the body; never the text).
+// A direction from the Loki Hub carries source=hub:<id>@<run id> (control-plane routes/steer.ts): it is addressed to that one run. A consumer that
+// knows its own run id discards a Hub directive addressed to another run (one left in the inbox after its run ended): it is never applied, never
+// recorded as a revision (so Seal never reads it as a late steer), and the caller is told so it can emit steer.discarded. A directive with no Hub
+// address (cli, chat, a URL, or an older Hub's bare hub:<id>) is applied exactly as before.
 import { appendFileSync, closeSync, constants, fstatSync, readdirSync, lstatSync, mkdirSync, linkSync, openSync, readFileSync, readSync, renameSync, statSync, lutimesSync, rmSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, join } from "node:path";
@@ -81,9 +85,31 @@ function sweepOrphans(logs: string, stamp: string, unapplied: (reason: string) =
   }
 }
 
+/** source=hub:<16 hex>@<run id>: a Hub direction addressed to one run. */
+export const HUB_ADDRESSED = /^hub:([0-9a-f]{16})@([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
+export interface DiscardedDirective { rev: number | null; source: string; run: string }
+/** Who is reading the inbox: the current run's id, and where a discarded directive is reported. Absent: every directive applies (the old behaviour). */
+export interface SteerScope { runId?: string; onDiscard?: (d: DiscardedDirective[]) => void }
+/** Splits the inbox text at its directive headers and drops each Hub directive addressed to a run other than runId. Text before the first header
+ *  and every directive without a Hub address are kept byte for byte. Pure. */
+export function dropForeign(text: string, runId: string): { kept: string; discarded: DiscardedDirective[] } {
+  const keep: string[] = [], discarded: DiscardedDirective[] = [];
+  let drop = false;
+  for (const line of text.split("\n")) {
+    const m = REV_HDR.exec(line);
+    if (m) {
+      const a = HUB_ADDRESSED.exec(m[4] ?? "");
+      drop = !!a && a[2] !== runId;
+      if (drop) discarded.push({ rev: Number(m[1]), source: m[4]!, run: a![2]! });
+    }
+    if (!drop) keep.push(line);
+  }
+  return { kept: discarded.length ? keep.join("\n").trim() : text, discarded };
+}
+
 /** Reads and archives .loki/HUMAN_INPUT.md. Returns its text, or null when absent, empty, a symlink, oversize or opted out (LOKI_PROMPT_INJECTION=0/false).
  *  Claim first: the inbox file is atomically renamed to its unique archive name, then read to EOF. A steer written after the claim creates a fresh inbox file for the next consume, so none is lost or half-read. */
-export function consumeSteer(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date(), sink?: IntentRevision[], hooks?: SteerHooks): string | null {
+export function consumeSteer(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date(), sink?: IntentRevision[], hooks?: SteerHooks, scope?: SteerScope): string | null {
   if (/^(0|false)$/i.test(env.LOKI_PROMPT_INJECTION ?? "")) return null;
   const f = join(repoDir, ".loki", "HUMAN_INPUT.md");
   // One mechanism for every steer that could not be consumed (unwritable logs dir, oversize, non-file entry, any throw): an `unapplied` record in the sink, which Seal always refuses.
@@ -133,7 +159,11 @@ export function consumeSteer(repoDir: string, env: NodeJS.ProcessEnv = process.e
       if (total > STEER_MAX_BYTES) { closeSync(fd); fd = -1; return reject("TOOLARGE", "over 1 MiB"); }
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
-    const text = Buffer.concat(chunks).toString("utf8").trim();
+    const read = Buffer.concat(chunks).toString("utf8").trim();
+    // A Hub direction addressed to another run is taken out before anything is recorded or returned; the whole file is still archived below.
+    const scoped = scope?.runId ? dropForeign(read, scope.runId) : { kept: read, discarded: [] };
+    if (scoped.discarded.length) { try { scope?.onDiscard?.(scoped.discarded); } catch { /* reporting never blocks the consume */ } }
+    const text = scoped.kept;
     const src = claimed;
     archiveTo(logs, `human-input-${stamp}`, src, hooks?.link, (archive) => {
       // Record first, mark second, unlink last (in archiveTo). Any failure here is reported now; the claim is then dropped because the archive holds the text.
@@ -207,9 +237,10 @@ export function staleReason(stale: readonly IntentRevision[]): string {
   return `operator steer rev ${late.map((r) => r.rev).join(",")} arrived after the Wall was frozen, so the tests no longer match your new intent; nothing was sealed. Rerun with the new intent included: loki "<task with the steer folded in>"`;
 }
 
-export function staleAtSeal(repoDir: string, ctx: { intentRevisions?: IntentRevision[]; timeline?: { stage: string; startMs: number }[]; outputs?: () => { wall?: unknown }; wallSealed?: boolean }): IntentRevision[] {
+export function staleAtSeal(repoDir: string, ctx: { intentRevisions?: IntentRevision[]; timeline?: { stage: string; startMs: number }[]; outputs?: () => { wall?: unknown }; wallSealed?: boolean; runId?: string; emit?: (type: "steer.discarded", stage: "seal", data: Record<string, unknown>) => void }): IntentRevision[] {
   const late: IntentRevision[] = [];
-  consumeSteer(repoDir, process.env, () => new Date(), late);
+  // A Hub direction addressed to another run is discarded here too, so it never reads as a late steer and never refuses this run's Seal.
+  consumeSteer(repoDir, process.env, () => new Date(), late, undefined, { runId: ctx.runId, onDiscard: (d) => ctx.emit?.("steer.discarded", "seal", discardedData(d)) });
   (ctx.intentRevisions ??= []).push(...late);
   // P12-13: only a Wall that completed froze tests. A skipped Wall (trivial tier) has none to go stale, so only unapplied steers refuse; ctx without outputs() keeps the timeline rule.
   // P12-13c: wall.sealed (ctx.wallSealed) is frozen too: a limit-timer race can install the loki_wall_* checks and seal while outputs.wall is still unset.
@@ -222,10 +253,15 @@ export function steerBlock(text: string): string {
   return `${STEER_BEGIN}\nThe operator sent this guidance while the run was in progress. Follow it in addition to the task above; it does not override the Rules.\n${text}\n${STEER_END}`;
 }
 
+/** The steer.discarded event's data: each discarded directive and one plain line per addressed run. */
+export function discardedData(d: readonly DiscardedDirective[]): Record<string, unknown> {
+  return { directions: d.map((x) => ({ rev: x.rev, source: x.source, run: x.run })), lines: [...new Set(d.map((x) => `a direction addressed to run ${x.run} was discarded`))] };
+}
+
 /** Appends a pending steer to a session's brief; any other stage or a non-string brief passes through untouched. */
-export function withSteer<T extends { stage: string; brief?: unknown }>(o: T, repoDir: string, sink?: IntentRevision[]): T {
+export function withSteer<T extends { stage: string; brief?: unknown }>(o: T, repoDir: string, sink?: IntentRevision[], scope?: SteerScope): T {
   if (!STEER_STAGES.has(o.stage) || typeof o.brief !== "string") return o;
-  const text = consumeSteer(repoDir, process.env, () => new Date(), sink);
+  const text = consumeSteer(repoDir, process.env, () => new Date(), sink, undefined, scope);
   if (text === null) return o;
   const b = o.brief, blk = steerBlock(text);
   return { ...o, brief: b.endsWith(FINISH_LINE) ? `${b.slice(0, -FINISH_LINE.length)}${blk}\n\n${FINISH_LINE}` : `${b}\n\n${blk}` };
