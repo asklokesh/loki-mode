@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.217.1 (2026-12-10)
+
+Fix for the Hub's New work box refusing an ordinary description.
+
+### Fixed
+- New work, and its "Show me the contract first" preview, take any description of the work: quotes, colons, parentheses, an ellipsis and several lines are all plain text. Before, anything outside a short list of characters was refused with "target must be owner/repo#N or a plain task". The limit is 10,000 characters (it was 500 for the preview).
+- Still refused, each with its own message: an empty description, one that starts with a dash, one with a control character, and one with a `..` path segment.
+
+### Limits
+- Checked with the test suite on the exact description that was refused, and with the command line's own preview on similar text. Not yet started from the Hub on this version by a person.
+- A Hub that is already running keeps the old rule until it is restarted on this version.
+
+### Truth meter
+- Truth meter: not measured on this candidate (294c1fa8c); no score exists on this machine.
+
 ## v11.217.0 (2026-12-10)
 
 Roadmap item 1, the truth meter: every release from this one on states its blind score in its own notes, or says plainly that it was not measured. Nothing in how Loki runs changes in this release.

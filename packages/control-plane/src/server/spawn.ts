@@ -11,9 +11,13 @@ import { HUB_URL_ENV, isLoopbackHttp } from "../shipper/discover.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 
 const ISSUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,8}$/;
-// A free-text task: letters, digits, spaces and a small punctuation set. No colon, quotes, backticks, $, ;, &, |, <, >, parens, braces, backslash or control chars.
-const TASK = /^[A-Za-z0-9][A-Za-z0-9 .,_/#@+=-]{0,499}$/;
-const hasDotDot = (t: string): boolean => t.split(/[\\/ ]/).some((seg) => seg.startsWith(".."));
+// A free-text task: whatever a person types to describe the work (quotes, colons, parentheses, "...", several lines). It reaches `loki start` as ONE
+// argv element with no shell, the same as the queue's instruction (KI1), so no character needs refusing for safety. Refused: control characters other
+// than tab and newline, a leading "-" (the CLI would read it as a flag), and more than TASK_MAX characters.
+export const TASK_MAX = 10000; // /v1/start and /v1/contract bodies are capped at 20,000 characters
+const TASK_BAD = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const taskRefusal = (t: string): string | null => t === "" ? "describe the work, or give an issue as owner/repo#N" : t.startsWith("-") ? "the description must not start with a dash" : t.length > TASK_MAX ? `the description is ${t.length} characters; the limit is ${TASK_MAX}` : TASK_BAD.test(t) ? "the description contains a control character; paste it as plain text" : null;
+const hasDotDot = (t: string): boolean => t.split(/[\\/\s]/).some((seg) => seg === "..");
 
 /** Child env: the server's own secrets and bind config never reach a spawned run. */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -59,7 +63,8 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (typeof b.target !== "string") return { ok: false, error: "target must be a string" };
   const target = b.target.trim();
   const issue = ISSUE.test(target);
-  if (!issue && !TASK.test(target)) return { ok: false, error: "target must be owner/repo#N or a plain task (letters, digits, spaces, . , _ / # @ + = -)" };
+  const bad = issue ? null : taskRefusal(target);
+  if (bad) return { ok: false, error: bad };
   if (hasDotDot(target)) return { ok: false, error: "target must not contain a .. path segment" };
   let cwd = process.cwd();
   if (b.repo !== undefined && b.repo !== "") {

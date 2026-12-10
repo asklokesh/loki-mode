@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
-import { childEnv, planStart, registryRepos } from "../spawn.ts";
+import { childEnv, planStart, registryRepos, TASK_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -25,11 +25,11 @@ export const DRY_RUN_TIMEOUT_MS = 120_000; // preflight, one bounded git fetch o
 export const MAX_PREVIEWS = 500;
 /** Dry runs at once: MAX_PREVIEWS counts stored previews only, so concurrent requests are capped here (each dry run may take DRY_RUN_TIMEOUT_MS). */
 export const MAX_DRY_RUNS = 2;
-export const MAX_INPUT = 500;
+export const MAX_INPUT = TASK_MAX; // the same free-text limit /v1/start applies
 const MAX_BODY = 20_000, MAX_STDOUT = 256 * 1024, MAX_STDERR = 16 * 1024, MAX_REPO = 4096;
 const OPTION_KEYS = ["provider", "model", "budget", "roles"] as const;
 const ID = /^ctr_[0-9a-f]{24}$/;
-const CONTROL = /[\u0000-\u001f\u007f]/;
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/; // tab and newline are text: a description may run over several lines
 const SOURCES = new Set(["issue", "task", "contract"]);
 
 export interface DryRunResult { exit: number | null; stdout: string; stderr: string; timedOut: boolean }
@@ -131,10 +131,10 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     const extraKey = Object.keys(b.v).find((k) => !["input", "repo", "options"].includes(k));
     if (extraKey !== undefined) return refuse(400, `unknown field '${text(extraKey, 40)}' (input, repo, options)`, "bad_body");
     const { input: rawInput, repo: rawRepo, options: rawOptions } = b.v;
-    if (typeof rawInput !== "string" || rawInput.trim() === "") return refuse(400, "input must be an issue ref (owner/repo#N) or a one-line task", "bad_input");
+    if (typeof rawInput !== "string" || rawInput.trim() === "") return refuse(400, "input must be an issue ref (owner/repo#N) or a description of the work", "bad_input");
     const input = rawInput.trim();
     if (input.length > MAX_INPUT) return refuse(400, `input must be at most ${MAX_INPUT} characters`, "bad_input");
-    if (CONTROL.test(input)) return refuse(400, "input must be one line with no control characters", "bad_input");
+    if (CONTROL.test(input)) return refuse(400, "input must have no control characters; paste it as plain text", "bad_input");
     if (rawRepo !== undefined && rawRepo !== null && (typeof rawRepo !== "string" || rawRepo.length > MAX_REPO || CONTROL.test(rawRepo))) return refuse(400, "repo must be a known project name or path", "bad_repo");
     const repoArg = typeof rawRepo === "string" && rawRepo !== "" ? rawRepo : undefined;
     if (rawOptions !== undefined && rawOptions !== null && !isObj(rawOptions)) return refuse(400, "options must be an object", "bad_options");
