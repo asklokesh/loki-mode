@@ -255,6 +255,9 @@ export async function listAllRuns(f: RunFilters = {}, maxPages = 10): Promise<Ru
   return { runs: all, total, next_cursor: cursor };
 }
 
+/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. */
+export interface ReposResponse { repos: string[]; default_repo: string | null }
+export const getRepos = (): Promise<ReposResponse> => get<ReposResponse>("/v1/repos");
 export interface Workspace { repos: string[] }
 export const getWorkspace = (): Promise<Workspace> => get<Workspace>("/v1/workspace");
 export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[] }

@@ -919,6 +919,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     spawnImpl: async (argv: string[], _cwd: string, onExit: () => void) => { cspawns.push(argv); onExit(); return { pid: 4343 }; } };
   mountStart(cctx);
   CT.registerContract(cctx, { runDryRun: async () => dryOut });
+  const { mountRepos } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
+  mountRepos(ch, cdb, auth.peerIsLoopback, ROOT, async () => ({ code: 1, stdout: "", stderr: "gh is not called here" }));
   const toRoute = async (s: Sent) => ch.fetch(new Request(`http://127.0.0.1${s.path}`, { method: s.method, headers: { host: "127.0.0.1", ...(s.ct ? { "content-type": s.ct } : {}) }, body: s.body === null ? undefined : JSON.stringify(s.body) }), { requestIP: () => ({ address: "127.0.0.1" }) });
   const contractJson = { ok: true, exit: 0, reason: null, acceptance: [{ line: "GET /health returns 200", source: "task" }], merges: { state: "yes", action: "keep", target: "origin/main", line: null }, estimate: { usd_low: 0.12, usd_high: 0.39, minutes: 4, source: "rough_prior" }, cannot: ["It cannot open a pull request: this checkout has no GitHub origin."] };
   await leg("hub wiring: Show me the contract first sends { input, repo, options } the contract route accepts, and Start with this contract starts that plan", async () => {
@@ -942,6 +944,25 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     let m = ""; await api.previewContract("add a health route", undefined, {}).catch((e: Error) => { m = e.message; });
     eq(m, "this folder is not a git repository", "reason");
     eq(sent[0]!.body, { input: "add a health route" }, "no empty repo or options keys");
+  });
+  await leg("hub wiring: New work's default repository, and the one Hand in work opens on, is a value both the start route and the contract route accept", async () => {
+    const dw = await import(join(ui, "lib/data.ts"));
+    const nwm = await import(join(ui, "components/NewWork.tsx"));
+    const sql = (cdb as unknown as { $client: { query: (q: string) => { run: (...a: unknown[]) => void } } }).$client;
+    sql.query("insert or ignore into local_repos (source_id, realpath, name, discovered_at) values (?, ?, ?, ?)").run("0123456789abcdef", ROOT, "api", "2026-12-09T00:00:00Z");
+    sent = []; answer = toRoute; dryOut = { exit: 0, stdout: `${JSON.stringify(contractJson)}\n`, stderr: "", timedOut: false };
+    const choices = dw.startChoices(await api.getRepos(), ["acme/api", "o/r"]);
+    const base = ROOT.replace(/\/+$/, "").split("/").pop()!;
+    eq(choices, [{ value: base, label: base }, { value: "api", label: "acme/api" }], "accepted values, origin names as labels, o/r (no checkout) left out");
+    const picks = [nwm.initialRepo(choices, null), nwm.initialRepo(choices, "acme/api"), nwm.initialRepo(choices, "o/r")];
+    eq(picks, [{ value: base, missing: null }, { value: "api", missing: null }, { value: base, missing: "o/r" }], "default, Hand in work on acme/api, Hand in work on a repository with no checkout");
+    for (const p of picks) {
+      const st = await toRoute({ method: "POST", path: "/v1/start", body: { target: "add a health route", repo: p.value }, ct: "application/json" });
+      if (st.status !== 200) throw new Error(`start refused ${p.value}: ${st.status} ${await st.text()}`);
+      await api.previewContract("add a health route", p.value, {});
+    }
+    const bad = await toRoute({ method: "POST", path: "/v1/start", body: { target: "add a health route", repo: "acme/api" }, ct: "application/json" });
+    eq(bad.status, 400, "an origin name is refused, which is why it is never sent");
   });
   await leg("hub wiring: Runners reads the registry's fields and Forget is a DELETE with a JSON content type, drawn only on a gone reported runner for the owner", async () => {
     sent = []; answer = () => json({ ok: true, forgotten: "rn_abcdefghijklmnop" });

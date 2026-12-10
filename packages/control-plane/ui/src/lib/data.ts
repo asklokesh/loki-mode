@@ -81,8 +81,22 @@ export function repoList(repos: string[], runs: RunRow[]): string[] {
   for (const r of runs) { const n = repoName(r); if (n !== "unknown") s.add(n); }
   return [...(s.size ? s : new Set(repos))].sort();
 }
-/** Repositories a new run can start in: the checkouts the workspace knows plus those the runs name. */
-export const startableRepos = (repos: string[], runs: RunRow[]): string[] => [...new Set([...repos, ...runs.map(repoName).filter((n) => n !== "unknown")])].sort();
+/** One repository a new run can start in. value is what POST /v1/start and POST /v1/contract accept as repo: the folder name of the service's own
+ *  directory (default_repo) or of a checkout this machine discovered (GET /v1/repos repos, the local_repos names that routes/start.ts and contract.ts
+ *  resolve through repoPathsByName). An origin name such as owner/name is never sent: it has a slash, so the routes read it as a path and refuse it.
+ *  label is the readable origin name when exactly one origin the runs name ends in that folder name, else the folder name. */
+export interface RepoChoice { value: string; label: string }
+export function startChoices(accepted: { repos: string[]; default_repo: string | null }, origins: readonly string[]): RepoChoice[] {
+  const names = [...new Set(accepted.repos.filter((n) => n && !n.includes("/")))].sort();
+  const first = accepted.default_repo && !accepted.default_repo.includes("/") ? [accepted.default_repo] : [];
+  const label = (v: string): string => { const o = [...new Set(origins.filter((x) => x.split("/").pop() === v && x.includes("/")))]; return o.length === 1 ? o[0]! : v; };
+  return [...new Set([...first, ...names])].map((value) => ({ value, label: label(value) }));
+}
+/** The choice a caller asked for (an origin name from the repository page or the sidebar, or a folder name), else null. */
+export function choiceFor(choices: readonly RepoChoice[], want: string | null): RepoChoice | null {
+  if (!want) return null;
+  return choices.find((c) => c.value === want || c.label === want) ?? null;
+}
 
 /** A set of run keys kept in localStorage (the runs the person dismissed from Needs you). Storage can be missing or blocked: then it lives for the page only. */
 export function useSeen(): [ReadonlySet<string>, (k: string) => void] {

@@ -4,7 +4,8 @@
 // to POST /v1/contract, which runs `loki start --dry-run --json` and keeps its contract for 24 hours: the acceptance lines, whether the branch merges,
 // the estimate and what it cannot do. "Start with this contract" starts exactly that plan (POST /v1/contract/:id/start); "Change something" goes back.
 import { useEffect, useRef, useState } from "react";
-import { getProviders, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels } from "../api";
+import { getProviders, getRepos, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels } from "../api";
+import { choiceFor, startChoices, type RepoChoice } from "../lib/data";
 import { Icon } from "./Icon";
 
 const ISSUE_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\/?$/;
@@ -17,10 +18,18 @@ const TIERS = ["haiku", "sonnet", "opus"];
 /** Only the roles that were set; an empty object is left out of the request so Loki keeps its own choice. */
 export const pickRoles = (r: RoleModels): RoleModels => Object.fromEntries(Object.entries(r).filter(([, v]) => typeof v === "string" && v.trim() !== "").map(([k, v]) => [k, (v as string).trim()])) as RoleModels;
 
-export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open: boolean; onClose: () => void; repos: string[]; defaultRepo: string | null; onStarted: () => void }) {
+/** The repository the dialog opens on: the one asked for when the server accepts it, else the first accepted one. missing names a request it could not honour. */
+export function initialRepo(choices: readonly RepoChoice[], want: string | null): { value: string; missing: string | null } {
+  const hit = choiceFor(choices, want);
+  return { value: hit?.value ?? choices[0]?.value ?? "", missing: want && !hit ? want : null };
+}
+
+export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { open: boolean; onClose: () => void; origins: string[]; defaultRepo: string | null; onStarted: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [target, setTarget] = useState("");
   const [repo, setRepo] = useState("");
+  const [choices, setChoices] = useState<RepoChoice[] | null>(null);
+  const [missing, setMissing] = useState<string | null>(null);
   const [provider, setProvider] = useState("");
   const [roles, setRoles] = useState<RoleModels>({});
   const [checking, setChecking] = useState(false);
@@ -34,9 +43,14 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) { setErr(null); setOk(null); setContract(null); setRepo((r) => (defaultRepo && repos.includes(defaultRepo) ? defaultRepo : r || defaultRepo || repos[0] || "")); d.showModal?.(); }
+    if (open && !d.open) {
+      setErr(null); setOk(null); setContract(null); setChoices(null); setMissing(null);
+      getRepos().then((r) => { const c = startChoices(r, origins), i = initialRepo(c, defaultRepo); setChoices(c); setRepo(i.value); setMissing(i.missing); })
+        .catch((e: unknown) => { setChoices([]); setRepo(""); setErr((e as Error).message); });
+      d.showModal?.();
+    }
     if (!open && d.open) d.close();
-  }, [open, defaultRepo, repos]);
+  }, [open, defaultRepo, origins]);
   const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}) }; };
   const showContract = async (): Promise<void> => {
     setChecking(true); setErr(null); setOk(null); setContract(null);
@@ -79,7 +93,7 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
         </div>
         <div className="fields">
           <label>Repository
-            <select value={repo} onChange={(e) => setRepo(e.target.value)}>{repos.length === 0 ? <option value="">No repository seen</option> : repos.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+            <select value={repo} onChange={(e) => { setRepo(e.target.value); setMissing(null); }}>{choices === null ? <option value="">Loading</option> : choices.length === 0 ? <option value="">No checkout on this machine</option> : choices.map((c) => <option key={c.value} value={c.value}>{c.label === c.value ? c.label : `${c.label} (${c.value})`}</option>)}</select>
           </label>
           <label>Stop at this cost (USD)<input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" /></label>
           <label>Model for the build{model("dev", "Model for the build")}</label>
@@ -98,6 +112,7 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
           <button type="submit" className="btn" disabled={!idle}>{busy ? "Starting" : "Start now"}</button>
         </div>
         </>}
+        {missing && !contract ? <p className="msg" role="status">{missing} has no checkout on this machine that Loki knows, so a run cannot start there from here. Pick a repository above, or run loki start in its folder once.</p> : null}
         {err ? <p className="msg bad" role="alert">{err}</p> : null}
         {ok ? (
           <div role="status">

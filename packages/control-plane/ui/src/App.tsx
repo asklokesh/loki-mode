@@ -16,7 +16,7 @@ import { GetStarted } from "./components/GetStarted";
 import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
 import { getWork, notServed, type WorkCounts, type WorkItem } from "./api";
-import { repoList, startableRepos, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
+import { repoList, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
 import { bucket, isRunning, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
@@ -94,7 +94,6 @@ export function App() {
   const workCounts = useWorkCounts(d.tick, repo, seen);
   const counts: Record<string, number> = workCounts ? { ...workCounts } : runCounts;
   const repos = useMemo(() => repoList(d.repos, d.runs), [d.repos, d.runs]);
-  const startable = useMemo(() => startableRepos(d.repos, d.runs), [d.repos, d.runs]);
 
   const view = route.view;
   const listView: ListView = route.run || !isListView(view) ? last : view;
@@ -136,7 +135,7 @@ export function App() {
     <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} runs={d.runs} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
-      <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} repos={startable} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
+      <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );
 }
