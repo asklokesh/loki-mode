@@ -2015,4 +2015,5 @@ Precedence: any opt-out flag wins; else any opt-in flag enables; else OFF in
 CI / non-interactive / enterprise / `LOKI_AIRGAP=true` contexts; else ON. See
 [PRIVACY.md](https://github.com/asklokesh/loki-mode/blob/main/docs/PRIVACY.md)
 for the exact data sent (os, arch, version, channel, anonymous distinct id; no
-code, prompts, paths, keys, repo names, emails, or IPs).
+code, prompts, paths, keys, repo names, or emails; the payload has no IP field,
+but the analytics service sees each request's source address).
