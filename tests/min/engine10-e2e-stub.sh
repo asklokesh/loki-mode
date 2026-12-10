@@ -4141,6 +4141,7 @@ for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 #   I5. issues_run.ts startMany: no per-run pool (runCapPool ignored): leg f fails (each child is capped at the $3 total, "3,3").
 #   I6. supervisor.ts runInManaged: do not claim loki.ownsStopSignals while the child runs: leg g fails (cli.ts exits the parent 143 at once, the
 #       child runs on orphaned, the lease stays and no end line is written: "1 0 - - 1 running"; found by this leg, then fixed).
+#   I7. issues_run.ts recordSession end: skip the end line and copy of a plain run: leg e plain arm fails ("1 user 0 - - False running 0 False").
 iso_state() { # the user's side of the checkout: nothing here may differ after an isolated run (loki/* branches are the run's own)
     (cd "$1" && printf 'head=%s ref=%s\n' "$(git rev-parse HEAD)" "$(git symbolic-ref -q --short HEAD || echo detached)" \
         && git for-each-ref --format='%(refname) %(objectname)' refs/heads | grep -v '^refs/heads/loki/' \

@@ -32,6 +32,7 @@
 #   MW7. issues_watch.ts ensureMirror: run without withMirrorLock; the MW lock leg fails (the two fetch spans overlap).
 #   MW8a. issues_run.ts runOne: drop the lease pre-check; the MW leased-issue leg fails (#51 starts beside its holder).
 #   MW8b. supervisor.ts runInManaged: drop the lease pre-check; the MW CLI leg fails (a worktree is made; the child's own takeLease still refuses, rc 2).
+#   MW10. issues_run.ts finishManaged: key "never started" on the run directory instead of events.jsonl; the MW CLI never-started leg fails (kept).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
