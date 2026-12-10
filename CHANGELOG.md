@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.218.0 (2026-12-10)
+
+Roadmap item 2, finish in one run: reviewer findings now go back to the builder inside the same run until they are resolved or the run stops making progress, instead of ending the run with "run loki start again".
+
+### Changed
+- Reviewer findings go back to the builder inside the run until none remain, each open one is a question for you, or two follow-up reads in a row do not lower the open count. There is no count limit unless you set one. A limit you set (`LOKI_E10_REVIEW_EXTRA_ROUNDS`, `LOKI_E10_REVIEW_FOLLOW_MAX`, `LOKI_E10_DEFAULT_BUDGETS=1`) still applies.
+- `LOKI_E10_REVIEW_EXTRA_ROUNDS` above 1 is now honoured. It used to read as 1.
+- On plan and PRD runs, earlier findings that a follow-up read still lists as open are handed back too.
+- A finding you were already asked about is not handed back again in a later round.
+
+### Corrections to earlier notes
+- 11.212.1 said reviewer findings were handed back "3 at most". The code allowed 1.
+
+### Limits
+- Shown with a stub reviewer in tests. Not yet measured on a real large issue, and no cost or time figure is claimed. Each extra round costs one more builder turn and one more review read.
+- Findings first raised at seal time (the final review, the final acceptance line check, the final proof rerun) still reach no builder turn unless you run with `--verified`. Those runs still end with "run loki start again". This needs its own change.
+- When the no-progress stop fires, the findings still open read as work left to do.
+- If a real reviewer rewords the same finding on each read, the no-progress stop is what ends the loop.
+
+### Truth meter
+- Truth meter: not measured on this candidate (1befba051); no score exists on this machine.
+
 ## v11.217.1 (2026-12-10)
 
 Fix for the Hub's New work box refusing an ordinary description.
