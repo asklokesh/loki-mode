@@ -173,12 +173,43 @@ await leg("S4 cleaning: a forged header, the END marker, controls and bidi stay 
   const sink: { rev: number; source: string | null; sha: string }[] = [];
   const text = steerLib.consumeSteer(s.repo, {}, () => new Date(), sink);
   const det = JSON.parse(s.audits().find((x) => x.kind === "run.steer" && x.result === "ok")!.detail!);
-  eq(sink.map((x) => [x.source, x.sha]), [[`hub:${r.body.id}`, det.sha256]], "engine revision = server record");
+  eq(sink.map((x) => [x.source, x.sha]), [[`hub:${r.body.id}@${s.run}`, det.sha256]], "engine revision = server record (the source addresses the run)");
   const blk = steerLib.steerBlock(text);
   eq(blk.split("\n").filter((l: string) => l === steerLib.STEER_END).length, 1, "one real END marker in the block");
   ok(!det.preview.includes("\u0000") && det.chars <= 2000, "preview cleaned");
 });
 
+await leg("S10 a Hub direction is addressed to its run: another run's reader discards it (not applied, not recorded, inbox emptied, reported); the run it names and an unaddressed CLI steer apply as before", async () => {
+  const s = await setup();
+  const r = await call(s.app, "POST", s.path(), { body: { text: "keep multiply() next to add()" } });
+  eq(r.status, 202, "accepted");
+  ok(readFileSync(s.inbox, "utf8").includes(`source=hub:${r.body.id}@${s.run} `) || readFileSync(s.inbox, "utf8").includes(`source=hub:${r.body.id}@${s.run}\n`), "the header names the run");
+  const sink: { source: string | null; unapplied?: boolean }[] = [], seen: unknown[] = [];
+  const got = steerLib.consumeSteer(s.repo, {}, () => new Date(), sink, undefined, { runId: "e10-other-run", onDiscard: (d: unknown[]) => seen.push(...d) });
+  eq([got, sink.length, existsSync(s.inbox), seen], [null, 0, false, [{ rev: 1, source: `hub:${r.body.id}@${s.run}`, run: s.run }]], "another run discards it");
+  eq(steerLib.discardedData(seen).lines, [`a direction addressed to run ${s.run} was discarded`], "the event line");
+  const t = await setup();
+  const r2 = await call(t.app, "POST", t.path(), { body: { text: "keep multiply() next to add()" } });
+  const sink2: { source: string | null }[] = [];
+  const own = steerLib.consumeSteer(t.repo, {}, () => new Date(), sink2, undefined, { runId: t.run, onDiscard: () => { throw new Error("discarded its own direction"); } });
+  ok(typeof own === "string" && own.includes("keep multiply() next to add()"), "the run it names applies it");
+  eq(sink2.map((x) => x.source), [`hub:${r2.body.id}@${t.run}`], "recorded for its run");
+  const c = await setup();
+  writeFileSync(c.inbox, "## Operator directive rev 1 (2026-12-09T12:00:00Z) actor=me source=cli\nprefer small functions\n");
+  const sink3: { source: string | null }[] = [];
+  const cli = steerLib.consumeSteer(c.repo, {}, () => new Date(), sink3, undefined, { runId: "e10-any-run", onDiscard: () => { throw new Error("discarded a CLI steer"); } });
+  eq([cli?.includes("prefer small functions"), sink3.map((x) => x.source)], [true, ["cli"]], "a CLI steer applies whatever run reads it");
+  const m = await setup();
+  writeFileSync(m.inbox, `## Operator directive rev 1 (2026-12-09T12:00:00Z) actor=me source=cli\nkeep this\n## Operator directive rev 2 (2026-12-09T12:00:01Z) actor=local source=hub:0123456789abcdef@e10-old-run\n> drop this\n`);
+  const kept = steerLib.consumeSteer(m.repo, {}, () => new Date(), [], undefined, { runId: "e10-new-run" });
+  eq([kept?.includes("keep this"), kept?.includes("drop this")], [true, false], "only the foreign directive is taken out of a mixed inbox");
+  // Seal reads the inbox one last time (staleAtSeal): a foreign Hub direction found there is discarded, never a late steer that refuses this run.
+  const z = await setup();
+  writeFileSync(z.inbox, "## Operator directive rev 1 (2026-12-09T12:00:00Z) actor=local source=hub:0123456789abcdef@e10-old-run\n> late\n");
+  const ev: unknown[][] = [];
+  const stale = steerLib.staleAtSeal(z.repo, { runId: "e10-new-run", intentRevisions: [], timeline: [], emit: (t: string, st: string, d: unknown) => ev.push([t, st, d]) });
+  eq([stale.length, existsSync(z.inbox), ev.map((e) => [e[0], e[1]])], [0, false, [["steer.discarded", "seal"]]], "Seal discards it and does not refuse");
+});
 await leg("S5 late runs are refused: implement started (409 too_late), a Wall that really runs (409 wall_frozen); a skipped Wall is not late", async () => {
   const a = await setup({ events: [["stage.started", "intake"], ["stage.started", "plan"], ["stage.started", "implement"]] });
   eq((await call(a.app, "POST", a.path(), { body: { text: "x" } })).body.code, "too_late", "implement");
