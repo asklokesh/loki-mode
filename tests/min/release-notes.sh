@@ -17,6 +17,7 @@
 #   8. ship_require_calibration: drop the valid-run check (CAL6 reads SHIP_CALIBRATION_WORSE).
 #   9. ship_require_calibration: drop the base resolve (CAL7 reads SHIP_NO_CALIBRATION).
 #  10. scripts/release.sh run_ship: drop the ship_require_calibration call (CAL5 fails).
+#  11. scripts/release.sh run_ship: drop the ship_truth_section call (TM6 fails).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$ROOT" || exit 2
@@ -122,5 +123,32 @@ printf 'seal 2\n' > "$c6/loki-ts/src/engine10/stages/seal.ts"; caljson "$c6/benc
 r="$(calrun "$c6" "$f6")"; [ "$r" = "4 SHIP_CALIBRATION_FEWER_RUNS" ] && ok "release calibration CAL6: fewer valid runs than the previous file refuses as FEWER_RUNS, not WORSE" || bad "release calibration CAL6: got '$r' (want 4 SHIP_CALIBRATION_FEWER_RUNS)"
 r="$(calrun "$c1" v0.0.0-missing)"; [ "$r" = "4 SHIP_CALIBRATION_NO_BASE" ] && ok "release calibration CAL7: a last tag that does not resolve refuses (SHIP_CALIBRATION_NO_BASE), never reads as no file" || bad "release calibration CAL7: got '$r' (want 4 SHIP_CALIBRATION_NO_BASE)"
 awk '/^run_ship\(\)/{f=1} f && /ship_require_calibration/{c=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release calibration CAL5: --ship runs the calibration check before its first write (the version bump)" || bad "release calibration CAL5: --ship does not run ship_require_calibration before the bump"
+
+# TRUTH METER (plan item 1, scripts/release.sh ship_truth_section via --truth-notes). A temp repo with two commits: A, then B
+# changing loki-ts/src (HEAD). Score files live in a temp LOKI_TRUTH_DIR; the notes gain a '### Truth meter' section.
+tr_repo="$T/truth-repo"; mkdir -p "$tr_repo/loki-ts/src"
+git -C "$tr_repo" init -q -b main; git -C "$tr_repo" config user.name t; git -C "$tr_repo" config user.email t@example.invalid; git -C "$tr_repo" config commit.gpgsign false
+printf '{"name": "x", "version": "1.0.0", "files": ["VERSION", "autonomy/"]}\n' > "$tr_repo/package.json"; printf 'a\n' > "$tr_repo/loki-ts/src/a.ts"
+git -C "$tr_repo" add -A; git -C "$tr_repo" commit -q -m A; tr_a="$(git -C "$tr_repo" rev-parse HEAD)"
+printf 'b\n' > "$tr_repo/loki-ts/src/a.ts"; git -C "$tr_repo" commit -q -am B; tr_b="$(git -C "$tr_repo" rev-parse HEAD)"
+tr_score() { printf '{"engine": {"sha": "%s", "frozen_utc": "%s"}, "line": "%s"}\n' "$2" "$3" "$4" > "$1"; }
+tr_notes="$T/truth-notes.md"; printf '## v9.9.9 (2026-01-01)\n\n### Fixed\n\n- A real fix.\n' > "$tr_notes"
+tr_run() { (cd "$ROOT" && LOKI_TRUTH_DIR="$1" LOKI_RELEASE_TRUTH_REPO="$tr_repo" bash scripts/release.sh --truth-notes "$2" 2>&1); }
+mkdir -p "$T/tm1"; tr_score "$T/tm1/a.json" "$tr_b" 2026-12-10T21:40:00Z "Truth meter (head score): Loki merge-ready 2/6."
+out="$(tr_run "$T/tm1" "$tr_notes")"
+has "release truth TM1: a score measured on HEAD appends its line" "$out" "- Truth meter (head score): Loki merge-ready 2/6. Runtime files identical to this release."
+has "release truth TM1: the section heading is appended" "$out" "### Truth meter"
+mkdir -p "$T/tm2"; tr_score "$T/tm2/a.json" "$tr_a" 2026-12-10T21:40:00Z "Truth meter (old score): Loki merge-ready 1/6."
+out="$(tr_run "$T/tm2" "$tr_notes")"
+has "release truth TM2: a score on a commit whose loki-ts/src differs reads not measured" "$out" "not measured on this candidate (${tr_b:0:9}). Last score: Truth meter (old score)"
+out="$(tr_run "$T/tm-missing" "$tr_notes")"
+has "release truth TM3: a missing score dir says no score exists" "$out" "no score exists on this machine."
+mkdir -p "$T/tm4"; cp "$T/tm1/a.json" "$T/tm4/a.json"; printf '{"engine": {"sha": "%s"' "$tr_b" > "$T/tm4/broken.json"
+out="$(tr_run "$T/tm4" "$tr_notes")"
+has "release truth TM4: a broken score file is ignored" "$out" "Truth meter (head score): Loki merge-ready 2/6. Runtime files identical"
+printf '## v9.9.9 (2026-01-01)\n\n### Fixed\n\n- A real fix.\n\n### Truth meter\n\n- Written by hand.\n' > "$T/tm5.md"
+out="$(tr_run "$T/tm1" "$T/tm5.md")"
+[ "$out" = "$(cat "$T/tm5.md")" ] && ok "release truth TM5: notes that already hold a Truth meter section are unchanged" || bad "release truth TM5: notes with a Truth meter section were changed: $out"
+awk '/^run_ship\(\)/{f=1} f && /ship_truth_section "\$notes"/{c=NR} f && /ship_check_notes_format "\$notes"/{k=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(c && k && b && c < k && k < b)}' "$ROOT/scripts/release.sh" && ok "release truth TM6: --ship adds the Truth meter section before the notes format check and the version bump" || bad "release truth TM6: run_ship does not call ship_truth_section before the notes check and the bump"
 
 finish
