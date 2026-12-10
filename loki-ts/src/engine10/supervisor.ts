@@ -372,11 +372,12 @@ export const WORDS_FLAG = "--words";
 /** #765: the display label of a finished run (hold_labels.ts displayLabel), one computation for the terminal, the handoff in the pull request body,
  *  HANDOFF.md and Slack, so they cannot disagree: only a receipt verdict of PARTIAL that is not tampered gets one, and a run that hit its cap is read as
  *  BUDGET_STOP whatever outcome the caller holds (as stages/pr.ts does). Display only: nothing that gates reads it. null when there is none. */
-export async function runDisplay(events: readonly EventEnvelope[], verdict: string, outcome: string, runDir: string, tampered = false): Promise<import("./hold_labels.ts").DisplayLabel | null> {
+export async function runDisplay(events: readonly EventEnvelope[], verdict: string, outcome: string, runDir: string, tampered = false, ask = false): Promise<import("./hold_labels.ts").DisplayLabel | null> { // ask: JUDGE, only the live end of a run may ask for the end-of-run advice; every other call reads what was recorded
   if (verdict !== "PARTIAL" || tampered) return null;
   try {
     const h = await import("./hold_labels.ts"), dl = h.displayLabel(h.displayFactsOf(events, h.readReceiptJson(events.findLast((e) => e.type === "receipt.sealed")?.data.path), events.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : outcome, h.readMergeState(runDir)));
     if (dl.items.some((i) => i.advice)) return dl; // JUDGE: the pull request stage already asked (its judge event carries the advice)
+    if (!ask) return h.applyAdvice(dl, h.readAdvice(runDir));
     const { endOfRunAdvice } = await import("../features/opus_consult.ts"); // JUDGE: a run with no pull request stage asks here, after seal (no event: the log is sealed); advice.json caches it
     return h.applyAdvice(dl, await endOfRunAdvice({ runDir, repoDir: dirname(dirname(dirname(runDir))) }, dl, dl.rest));
   } catch { return null; }
@@ -768,7 +769,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
   const sawCost = events.some((e) => e.type === "cost"), cli = process.env.LOKI_E10_INVOKER === "cli";
   const { usd, pc } = runSummaryCost(events, res.tampered, repoDir); // E-69: same tamper guard as costUsd elsewhere -- a TAMPERED run never prints a trusted dollar figure
-  const display = await runDisplay(events, res.verdict, res.outcome, runDir, res.tampered); // #760 F2: display only, never read by a gate
+  const display = await runDisplay(events, res.verdict, res.outcome, runDir, res.tampered, true); // #760 F2: display only, never read by a gate
   const mergeSaved = events.findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data.base_merge as { saved?: unknown } | undefined, mergeRes0 = json ? null : (await import("../util/base_guard.ts")).mergeResultLine(runDir), mergeRes = mergeRes0 && typeof mergeSaved?.saved === "string" && /^refs\/loki\/merge-attempt\/[A-Za-z0-9-]+$/.test(mergeSaved.saved) ? `${mergeRes0}\nyour session's attempt is saved at ${mergeSaved.saved}` : mergeRes0, mergeYes = !!mergeRes && mergeRes.endsWith(": yes"); // BASE-SYNC (#762)
   const out = json ? `${JSON.stringify({ ok: EXIT[res.outcome] === 0, outcome: res.outcome, stop: res.stop, run_id: runId, receipt_sha256: res.receiptSha, display_label: display?.label ?? res.outcome, display_reason: display?.reason ?? null })}\n` : renderMainOutput(events, {
     pr: res.prUrl ? { url: res.prUrl, draft: res.verdict !== "VERIFIED" } : null, prFailed: res.prUrl ? null : prFailureOf(res.notProven, runId), // DELIVER-ENG B: where the work is, why, and the publish command

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
-import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, judgedSizeOf, loadRepoMap, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge } from "../../features/opus_consult.ts";
+import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, judgedSizeOf, loadRepoMap, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge } from "../../features/opus_consult.ts";
 import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
@@ -81,7 +81,7 @@ export const planStage: Stage = {
 
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
     // JUDGE INTAKE: one judge call reads the task as advice on its size and on planning; the rule stands unless sizing.ts effectiveSize lets the judgment in
-    const judged = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-size", schema: judgedSizeOf, timeoutMs: 30_000, maxTokens: 400,
+    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
       question: "Size this coding task for an autonomous run. small: one focused change a single session finishes without a plan. normal: a few files or steps. large: several independent deliverables that should be split. " +
         'Also say whether a separate planning session would help. A list of file names is not size by itself: judge the work. Reply with one JSON object: {"size":"small"|"normal"|"large","plan_or_skip":"plan"|"skip","reason":"one sentence"}',
       evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The size rule says ${rule.size}: ${rule.reasons.join("; ")}`, `Files the task names that exist in the repository: ${namedFiles(task, loaded).slice(0, 30).join(", ") || "(none)"}`] });

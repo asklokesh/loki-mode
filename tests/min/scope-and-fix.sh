@@ -1426,8 +1426,8 @@ res("E5 caps: Sonnet, other stages, the policy off and LOKI_E10_SESSION_CAPS=off
   res("judge: an answer that fails the schema is null (the rule decides) and recorded as schema", j2 === null && oc.readJudgments(jd).some((r) => r.outcome === "schema"));
   const n0 = jcalls; const j3 = await oc.judge(jctx, ask, { LOKI_JUDGE: "off" }), j4 = await oc.judge({ ...jctx, runDir: jd + "-cli" }, ask, { LOKI_E10_INVOKER: "cli" });
   res("judge: LOKI_JUDGE=off and the CLI invoker without LOKI_JUDGE=on make no call", j3 === null && j4 === null && jcalls === n0);
-  const j5 = await oc.judge({ ...jctx, runDir: jd + "-cap" }, ask, { ...on, LOKI_JUDGE_MAX: "1" }), j6 = await oc.judge({ ...jctx, runDir: jd + "-cap" }, ask, { ...on, LOKI_JUDGE_MAX: "1" });
-  res("judge: past LOKI_JUDGE_MAX a call returns null without calling (a limit on judge calls, never a run stop)", j5 === null && j6 === null);
+  reply = '{"size":"normal","plan_or_skip":"plan","reason":"r"}'; const n1 = jcalls, j5 = await oc.judge({ ...jctx, runDir: jd + "-cap" }, ask, { ...on, LOKI_JUDGE_MAX: "1" }), j6 = await oc.judge({ ...jctx, runDir: jd + "-cap" }, ask, { ...on, LOKI_JUDGE_MAX: "1" });
+  res("judge: past LOKI_JUDGE_MAX a call returns null without calling (a limit on judge calls, never a run stop)", j5?.size === "normal" && j6 === null && jcalls === n1 + 1);
   res("judge model: one family above the builder, never below it, held at LOKI_MAX_TIER, pinned by LOKI_JUDGE_MODEL, null for a non-Claude opencode builder", /sonnet/.test(oc.judgeModel({ LOKI_SESSION_MODEL: "haiku" }) ?? "") && /opus/.test(oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }) ?? "") && /sonnet/.test(oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet", LOKI_MAX_TIER: "haiku" }) ?? "") && /haiku/.test(oc.judgeModel({ LOKI_JUDGE_MODEL: "haiku" }) ?? "") && oc.judgeModel({ LOKI_PROVIDER: "opencode", LOKI_OPENCODE_MODEL: "openrouter/deepseek/x" }) === null);
   oc.__setJudgeCallForTests(null);
   const adj = xr.adjudicationOf({ verdicts: [{ n: 1, kind: "decision", confidence: 0.9, evidence: ["a.ts:3"], reason: "r", question: "q?", choices: ["x", "y"] }, { n: 9, kind: "note", confidence: 1, evidence: [], reason: "r" }, { n: 2, kind: "bogus", confidence: 1, reason: "r" }] }, 2);
@@ -1437,7 +1437,7 @@ res("E5 caps: Sonnet, other stages, the policy off and LOKI_E10_SESSION_CAPS=off
   const item = { kind: "review open", class: "work" as const, what: "w", file: "f", todo: "Run loki start on this task again to finish it", raw: "r" }, keys = [hl.adviceKey(item)];
   const adv = hl.adviceOf({ items: [{ n: 1, can_another_run_help: false, next: "Fix the null check in a.ts before you merge.", why: "same inputs" }] }, keys), bad = hl.adviceOf({ items: [{ n: 1, can_another_run_help: false, next: "Run loki start on this task again.", why: "w" }] }, keys);
   const dl = hl.applyAdvice({ label: "PARTIAL", reason: "1 left to finish", items: [item], reviewerNotes: 0, disclosures: 0, rest: [] }, adv);
-  res("advice: it replaces the fixed todo of a work item, keeps the label, and a rerun sentence with can_another_run_help false is dropped", dl.items[0]!.todo === "Fix the null check in a.ts before you merge" && dl.items[0]!.advice?.can_another_run_help === false && dl.label === "PARTIAL" && bad !== null && Object.keys(bad).length === 0);
+  res("advice: it replaces the fixed todo of a work item, keeps the label, and a rerun sentence with can_another_run_help false becomes the no-rerun step", dl.items[0]!.todo === "Fix the null check in a.ts before you merge" && dl.items[0]!.advice?.can_another_run_help === false && dl.label === "PARTIAL" && bad?.[keys[0]!]?.next === hl.NO_RERUN_NEXT);
   res("advice: displayFactsOf reads it from the end-advice judge event", JSON.stringify(hl.displayFactsOf([{ type: "judge", data: { key: "end-advice", advice: adv } }], null, "PARTIAL").advice) === JSON.stringify(adv));
 }
 const { sessionCaps: sealCaps } = await import("$ROOT/loki-ts/src/engine10/stages/seal.ts");

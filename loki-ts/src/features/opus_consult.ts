@@ -171,9 +171,11 @@ export function lastJsonObject(text: string): unknown {
   return null;
 }
 /** Tokens of the call's own ledger line (measured by the provider), or null when it wrote none. */
-function ledgerTokens(lokiDir: string, phase: string): number | null {
+const ledgerPath = (lokiDir: string): string => join(lokiDir, "metrics", "child-sessions.jsonl");
+const ledgerSize = (lokiDir: string): number => { try { return readFileSync(ledgerPath(lokiDir)).length; } catch { return 0; } };
+function ledgerTokens(lokiDir: string, phase: string, from: number): number | null { // only lines written after the call started: never an earlier run's line of the same phase
   try {
-    const lines = readFileSync(join(lokiDir, "metrics", "child-sessions.jsonl"), "utf8").trimEnd().split("\n");
+    const lines = readFileSync(ledgerPath(lokiDir)).subarray(from).toString("utf8").trimEnd().split("\n").filter(Boolean);
     for (let i = lines.length - 1; i >= 0 && i >= lines.length - 50; i--) { const r = JSON.parse(lines[i]!) as { phase?: string; input_tokens?: number; output_tokens?: number; cache_creation_tokens?: number; cache_read_tokens?: number }; if (r.phase === phase) return (r.input_tokens ?? 0) + (r.output_tokens ?? 0) + (r.cache_creation_tokens ?? 0) + (r.cache_read_tokens ?? 0); }
   } catch { /* none */ }
   return null;
@@ -192,8 +194,8 @@ export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.Proc
     const lokiDir = join(ctx.repoDir, ".loki"), phase = `judge-${ask.key}`;
     const call = judgeOverride ?? consultCallFor(model, lokiDir, env, ask.timeoutMs ?? 120_000, { maxTokens: ask.maxTokens ?? 1500, thinking: /haiku/i.test(model) ? "off" : "low", role: "advisor" });
     const prompt = [`Question (${ask.key}):\n${ask.question}`, ...ask.evidence.map((e, i) => `Evidence ${i + 1}:\n${e}`)].join("\n\n");
-    const r = await call(JUDGE_SYSTEM, prompt, phase);
-    const value = r.text ? ask.schema(lastJsonObject(r.text)) : null, tokens = ledgerTokens(lokiDir, phase);
+    const before = ledgerSize(lokiDir), r = await call(JUDGE_SYSTEM, prompt, phase);
+    const value = r.text ? ask.schema(lastJsonObject(r.text)) : null, tokens = ledgerTokens(lokiDir, phase, before);
     const outcome = r.text && value === null ? "schema" : r.outcome;
     slot({ key: ask.key, model, outcome, usd: r.usd, tokens, used: value === null ? "rule" : "model" });
     try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens, usd: r.usd, outcome, used: value === null ? "rule" : "model", ...(value !== null && ask.eventData ? ask.eventData(value) : {}) }); } catch { /* display only */ }
@@ -211,12 +213,12 @@ export async function endOfRunAdvice(ctx: JudgeCtx, dl: import("../engine10/hold
     const held = dl.items.filter((i) => i.class === "work" || i.class === "decision");
     if (!held.length || judgeOff(env)) return null;
     const keys = held.map((i) => h.adviceKey(i));
-    const advice = await judge(ctx, { key: h.ADVICE_KEY, schema: (v) => h.adviceOf(v, keys), eventData: (a) => ({ advice: a }), timeoutMs: 60_000, maxTokens: 1200,
+    const advice = await judge(ctx, { key: h.ADVICE_KEY, schema: (v) => h.adviceOf(v, keys), eventData: (a) => ({ advice: a }), timeoutMs: 45_000, maxTokens: 1200,
       question: "A coding run ended and the items below still hold its result. For each item say whether another run of the same task with the same inputs can help, " +
         "the one next step for the person in one plain sentence, and why. Say \"run loki start again\" only when another run can help. " +
         'Reply with one JSON object: {"items":[{"n":1,"can_another_run_help":true|false,"next":"one sentence","why":"one sentence"}]}',
       evidence: [`Label: ${dl.label}${dl.reason ? ` (${dl.reason})` : ""}`, `Held items:\n${held.map((i, k) => `${k + 1}. [${i.class}] ${i.what}${i.file ? `: ${i.file}` : ""} (today's advice: ${i.todo})`).join("\n")}`, `Run facts:\n${facts.slice(0, 30).map((f) => `- ${f.slice(0, 300)}`).join("\n") || "(none)"}`] }, env);
-    if (advice) try { writeFileSync(join(ctx.runDir, h.ADVICE_FILE), JSON.stringify(advice), "utf8"); } catch { /* display only */ }
+    try { writeFileSync(join(ctx.runDir, h.ADVICE_FILE), JSON.stringify(advice ?? {}), "utf8"); } catch { /* display only */ } // an unjudged run is cached as {} so no later display retries the call
     return advice;
   } catch { return null; }
 }

@@ -703,7 +703,7 @@ export const implementStage: Stage = {
       const openNow = final.follow && Array.isArray(final.still_open) ? final.still_open.map((x) => fullOf.get(x) ?? x) : [], judgeIns = new Map<string, string>();
       let judgedRec: FindingVerdict[] | null = null;
       if (openNow.length && !signal.aborted && !session.killed) {
-        const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement", emit: (t, st, d) => ctx.emit(t as "judge", st as "implement" | null, d) }, { key: "review-adjudicate", question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, openNow.length), evidence: [
+        const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement", emit: (t, st, d) => ctx.emit(t as "judge", st as "implement" | null, d) }, { key: "review-adjudicate", timeoutMs: 60_000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, openNow.length), evidence: [
           `Issue (untrusted):\n${task.slice(0, 6000)}`, `Open findings:\n${openNow.map((f, i) => `${i + 1}. ${f.slice(0, 800)}`).join("\n")}`,
           ...(questions.length ? [`Findings the builder declined with a reason, already put to the person (context only):\n${questions.slice(0, 10).map((q) => `- ${q.finding.slice(0, 300)}${q.answer ? ` DECLINED: ${q.answer.slice(0, 300)}` : ""}`).join("\n")}`] : []),
           `Diff hunks (bounded):\n${currentDiff(ctx.repoDir, ctx.baseSha, 12000, true) ?? "(no diff)"}`,

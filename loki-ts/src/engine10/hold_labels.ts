@@ -133,7 +133,9 @@ export interface ItemAdvice { can_another_run_help: boolean; next: string; why: 
 export const ADVICE_FILE = "advice.json", ADVICE_KEY = "end-advice";
 /** The key an item's advice is filed under: its kind and the file or raw line it names. */
 export const adviceKey = (it: Pick<DisplayItem, "kind" | "file" | "raw">): string => `${it.kind}\n${it.file ?? it.raw}`;
-const RERUN_TEXT = /\b(run|start)\b[^.]*\bloki start\b|\bloki start\b[^.]*\bagain\b|\brun (it|this|the task) again\b/i;
+const RERUN_TEXT = /\bloki start\b|\bre-?run\b|\b(run|start|try)\b[^.]*\bagain\b|\brun loki\b/i;
+/** The next step an item gets when the judge says another run cannot help and its sentence still asked for one. */
+export const NO_RERUN_NEXT = "Fix or decide it in the pull request before you merge; another run with the same inputs will not change it";
 const cleanText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
 /** The advice schema check: {items: [{key, can_another_run_help, next, why}]} for the keys asked, or null. A next sentence that tells the person to run loki
  *  start again while can_another_run_help is false is dropped (that item keeps the fixed sentence). Pure. */
@@ -143,8 +145,7 @@ export function adviceOf(v: unknown, keys: readonly string[]): Record<string, It
   for (const x of xs as Record<string, unknown>[]) {
     const k = Number.isInteger(x?.["n"]) ? keys[(x["n"] as number) - 1] : undefined, can = x?.["can_another_run_help"], next = cleanText(x?.["next"], 300), why = cleanText(x?.["why"], 300);
     if (k === undefined || typeof can !== "boolean" || !next || !why) continue;
-    if (!can && RERUN_TEXT.test(next)) continue;
-    out[k] = { can_another_run_help: can, next, why };
+    out[k] = { can_another_run_help: can, next: !can && RERUN_TEXT.test(next) ? NO_RERUN_NEXT : next, why }; // never "run loki start again" when another run cannot help
   }
   return out;
 }
