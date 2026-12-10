@@ -2018,6 +2018,8 @@ def _remove_review_clone(path):
 # comment: one address per PR runs at a time (it answers every open comment), and Loki's own replies are never items.
 ADDRESS_POST_ENV = "LOKI_TRIGGER_ADDRESS_POST"
 LOKI_RUN_BRANCH_RE = re.compile(r"^loki/e10-[A-Za-z0-9-]+$")
+# A Loki pull request's head: a run branch, or an issue claim branch loki/issue-<n> (ADR-0007; the local run branch keeps loki/e10-<run>).
+LOKI_PR_BRANCH_RE = re.compile(r"^loki/(e10-[A-Za-z0-9-]+|issue-[0-9]+)$")
 REVIEW_ITEM_STATES = ("changes_requested", "commented")
 _ADDRESS_LIVE = set()
 _ADDRESS_LOCK = threading.Lock()
@@ -2132,7 +2134,7 @@ def _address_on_clone(payload, summary, dry_run=False):
     ref = str(head.get("ref") or "")
     if not REVIEW_REF_RE.match(ref) or ".." in ref:
         return None, "rejected (invalid head ref)"
-    if not LOKI_RUN_BRANCH_RE.match(ref):
+    if not LOKI_PR_BRANCH_RE.match(ref):
         return None, "skipped (not a Loki pull request branch)"
     sha = str(head.get("sha") or "")
     if not FULL_SHA_RE.match(sha):

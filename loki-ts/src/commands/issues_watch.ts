@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { lokiRunOfBranch } from "../util/pr_lessons.ts";
+import { isLokiPrBranch } from "../util/pr_lessons.ts";
 import { withMirrorLock } from "../util/repo_record.ts";
 
 const USAGE = "usage: loki issues watch owner/repo [--label L] [--interval SECONDS] [--parallel K] [--limit N] [--dir DIR] [--draft] [--no-follow-up] [--once]\n";
@@ -146,7 +146,7 @@ export function followUpRows(rows: readonly unknown[]): { work: FollowPr[]; stew
   const work: FollowPr[] = [], steward: number[] = [];
   for (const x of rows as Record<string, unknown>[]) {
     const n = x["number"], head = String(x["headRefName"] ?? ""), oid = String(x["headRefOid"] ?? "");
-    if (!Number.isInteger(n) || x["isCrossRepository"] === true || lokiRunOfBranch(head) === null || !/^[0-9a-f]{40}$/.test(oid)) continue;
+    if (!Number.isInteger(n) || x["isCrossRepository"] === true || !isLokiPrBranch(head) || !/^[0-9a-f]{40}$/.test(oid)) continue; // loki/e10-<run>, or a claim branch loki/issue-<n> (ADR-0007)
     const labels = Array.isArray(x["labels"]) ? (x["labels"] as { name?: unknown }[]).map((l) => String(l?.name ?? "")) : [];
     if (labels.includes(STEWARD_LABEL)) { steward.push(n as number); continue; }
     const checks = Array.isArray(x["statusCheckRollup"]) ? (x["statusCheckRollup"] as Record<string, unknown>[]).map((c) => `${String(c["name"] ?? c["context"] ?? "")}=${String(c["conclusion"] ?? c["state"] ?? c["status"] ?? "")}`).sort().join(";") : "";

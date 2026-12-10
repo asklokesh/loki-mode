@@ -663,7 +663,7 @@ c1_run issue-cardoff pg start acme/search#24 --no-pr --max-cost 5 -- LOKI_E10_EN
 c1_has "$C1P" "This issue lists several things to deliver." && ! c1_has "$C1P" "Available on this machine" && ! c1_has "$C1PATH" "$T/fake-opt" \
     && ok "candidate 1 card: LOKI_E10_ENV_CARD=0 turns off only the card" || bad "candidate 1 card: LOKI_E10_ENV_CARD=0 did not turn the card off"
 # The path a real user hits most: the session cannot do an item, writes LOKI_UNFINISHED, is resumed once, changes nothing. One PR, PARTIAL, the diff committed,
-# and the session's own what-is-left text on the receipt and in the PR body.
+# and the session's own what-is-left text on the receipt and in the PR body. The pushed branch is the issue's claim loki/issue-24 (ADR-0007).
 UF="$T/c1-unfinished"; make_repo "$UF" 0; git init -q --bare "$UF-origin.git"; git -C "$UF" remote add origin "$UF-origin.git"; git -C "$UF" push -q origin main
 run_loki_env "$UF" "$UF.stub.log" E2E_STUB_MODE=done E2E_STUB_NOFINISH=unfinished -- start acme/search#24 --max-cost 5
 UFRUN="$(dirname "$(ls "$UF"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
@@ -671,7 +671,7 @@ UFPR="$(grep -cE '^PR: +local:///.+#loki/' <<< "$OUT")"
 UFNP="$(python3 -I -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1])).get("not_proven") or []))' "$UFRUN/receipt.json" 2>/dev/null)"
 UFBODY="$(cat "$UFRUN/pr-body.md" 2>/dev/null)"
 [ "$UFPR" = 1 ] && grep -Eq '^Outcome: +PARTIAL' <<< "$OUT" && grep -qF "LOKI_UNFINISHED: the docs for multiply are not written" <<< "$UFNP" && grep -qF "LOKI_UNFINISHED: the docs for multiply are not written" <<< "$UFBODY" \
-    && [ -n "$(git --git-dir="$UF-origin.git" log --format=%H main..loki/"$(basename "$UFRUN")" 2>/dev/null)" ] \
+    && [ -n "$(git --git-dir="$UF-origin.git" log --format=%H main..loki/issue-24 2>/dev/null)" ] \
     && ok "candidate 1: an issue run whose session stays LOKI_UNFINISHED with an unchanged tree seals PARTIAL with one PR, the diff pushed, and its what-is-left text in the receipt and the PR body" \
     || { bad "candidate 1 LOKI_UNFINISHED issue run: PR lines $UFPR, outcome $(grep '^Outcome:' <<< "$OUT"), receipt line $(grep -c LOKI_UNFINISHED <<< "$UFNP"), PR body line $(grep -c LOKI_UNFINISHED <<< "$UFBODY")"; tail -8 <<< "$OUT" | sed 's/^/    | /'; }
 C1U="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '

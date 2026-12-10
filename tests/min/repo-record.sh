@@ -14,6 +14,12 @@
 #   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
 #             corrupt lease, two racing takers: exactly one wins, three rounds); I1-I6 limits, mirror lock, batch, no directory deletion,
 #             read-only doctorLines, otherLiveRuns
+#   claims    K1-K9 (ADR-0007 items 1 and 2, issues_run.ts CLAIM-FENCE, engine10-push.sh against a local bare origin): K1 two processes race to
+#             claim one issue, exactly one wins (three rounds); K2a a claimed run pushes loki/issue-<n> as a fast-forward and records its tip;
+#             K2b loki claim --takeover, then the paused holder's push is refused and makes no further side effect; K2c a takeover between the
+#             push and the side effects stops every side effect; K3 no rewrite (non fast-forward refused, no rebase, amend or force in the claim
+#             code); K4 continuing a draft is a leased takeover; K5 old loki/e10-* drafts and no-claim runs read as before; K6 rung L0 and runs
+#             with no claim; K7 stale claims released only when safe; K8 release at a run end with no pull request; K9 merges pass the head sha
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
@@ -25,6 +31,18 @@
 #   P7 listRecords: a record needs 3 path parts (skips local/<root>) -> F3 red
 #   P8 storeDir: always the legacy dir                             -> J2, J3 red
 #   P9 storeDir: the record dir even when no record exists        -> J1, J2 red
+# Claims (2026-12-10, each planted alone, run, restored with git checkout from the commit, rerun green):
+#   P10 takeClaim: a lost create read as rung L0                   -> K1, K7 red
+#   P11 engine10-push.sh _e10_local_push: no fast-forward check    -> K3 red
+#   P12 stages/pr.ts stillHeld: always true                        -> K2c red
+#   P13 stages/pr.ts: the claimed push carries no --lease          -> K2a, K2b, K2c red
+#   P14 continueClaim: a moved draft branch not checked            -> K4 red
+#   P15 bodyRunId: the AI marker line not read                     -> K5 red
+#   P16 takeClaim: no push access (exit 5) read as held            -> K6 red
+#   P17 staleClaim: the machine-local lease not required           -> K1, K7 red
+#   P18 releaseClaim: a lost claim still counted as held           -> K8 red
+#   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
+#   P20 pushedBranchOf: always the run branch                      -> K2a red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -33,7 +51,7 @@ need jq
 [ -d "$ROOT/loki-ts/node_modules" ] || { echo "repo-record: run 'bun install --cwd loki-ts --frozen-lockfile' first" >&2; exit 2; }
 umask 022 # a file written without an explicit mode would come out 0644 and fail the mode leg
 
-echo "TEST: repository record (identity, record, import, runs, issues, leases)"
+echo "TEST: repository record (identity, record, import, runs, issues, leases, claims)"
 res="$(bun "$ROOT/tests/min/fixtures/repo-record.ts" "$ROOT" "$T" 2>&1)"
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac
