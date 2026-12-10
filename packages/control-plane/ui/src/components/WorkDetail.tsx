@@ -152,7 +152,8 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   // The actions this page offers on a finished run, each with whether the server would take it (a disabled button says why).
   const label = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
   const findings = hg.find((g) => g.kind === "finding")?.items.length ?? 0;
-  const prNow = r.pr_url ?? pub.url;
+  // A later publish writes published-pr.json, not the signed log, so the run's own pr_url stays empty; the detail's delivery carries that link.
+  const prNow = r.pr_url ?? pub.url ?? d?.delivery?.pr_url ?? null;
   const pubWhyNot = running ? "The run is still running." : prNow ? null : !d?.receipt ? "This run ended without a sealed receipt, so there is nothing to publish."
     : !publishable(label, r.diff_stat ? files.length : 1) ? (r.diff_stat && files.length === 0 ? "The run changed no files, so there is nothing to publish." : `Loki opens a pull request only for work labelled VERIFIED, READY FOR REVIEW or PARTIAL; this run reads ${label || "no label"}.`) : null;
   const publish: PublishAction = {
@@ -208,7 +209,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
       </div>
       <div className="dwrap dbody">
         {err ? <div className="err">{err}</div> : null}
-        {!running && d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft} prState={pr?.state ?? null} checking={pr?.checking ?? false} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
+        {!running && d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={pr?.state ?? null} checking={pr?.checking ?? false} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
 
         {shown === "overview" && running ? (
           <>

@@ -98,10 +98,10 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   return { ok: true, argv: issue ? [bin, "start", target, ...flags] : [bin, "start", "--brief", target, ...flags], cwd, env: runEnv };
 }
 
-/** Hub: the command that publishes a finished run whose pull request was not opened (push its branch, open the pull request). The one place its
- *  argv is spelled: the publish route (routes/decisions.ts) runs it in the run's checkout and the run page shows it for a terminal. The engine
- *  lane owns the command; adjust this line if its name or arguments change. */
-export const PUBLISH_ARGV = (bin: string, runId: string): string[] => [bin, "pr", runId];
+/** Hub: the command that publishes a finished run whose pull request was not opened (push its branch, open the pull request): `loki start --resume
+ *  <run id>` in the run's checkout (loki-ts/src/util/run_outputs.ts publishFinished). The one place its argv is spelled: the publish route
+ *  (routes/decisions.ts) runs it and the run page shows it for a terminal. */
+export const PUBLISH_ARGV = (bin: string, runId: string): string[] => [bin, "start", "--resume", runId];
 
 /** Run a command to completion (no shell, the stripped child env) and keep its exit code, stdout and stderr apart, each capped at 64 KB. Never
  *  rejects: a command that cannot start or runs past timeoutMs gives exit null and says why in stderr. */

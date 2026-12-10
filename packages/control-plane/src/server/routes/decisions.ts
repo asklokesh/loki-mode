@@ -300,6 +300,9 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt, so there is nothing to publish", code: "no_receipt" });
     if (v.prUrl) return done(409, "refused", { error: "this run already has a pull request", code: "pr_exists", pr_url: v.prUrl });
+    // A pull request an earlier publish opened (published-pr.json; the signed log is never appended, so v.prUrl stays null) is answered as success.
+    const already = runDetail(db, k.source, k.run)?.delivery.published?.url ?? null;
+    if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
     if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or PARTIAL is published; this one reads ${v.label ?? "no label"}`, code: "not_publishable", display_label: v.label });
     const repoRow = sql.query("select realpath from local_repos where source_id = ?").get(k.source) as { realpath: string } | null;
     let repo = "";
@@ -312,7 +315,9 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       const argv = PUBLISH_ARGV(deps.bin ?? ctx.startBin ?? "loki", k.run), shown = argv.slice(1).join(" ");
       const r = await (deps.publish ?? ((a, cwd) => runCollect(a, cwd)))(argv, repo);
       if (r.exit !== 0) return done(502, "error", { error: `loki ${shown} did not open the pull request${r.exit === null ? "" : ` (exit ${r.exit})`}: ${tailWords(`${r.stdout}\n${r.stderr}`) || "it printed nothing"}`, code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
-      const url = prUrlIn(r.stdout);
+      // loki start --resume prints "published run <id>: PR <url>" (or "PR reused <url>") on a new pull request and "publish: run <id> already opened its
+      // pull request: <url>" when one exists; both exit 0 and both are success. Read both streams: the line goes to stdout today.
+      const url = prUrlIn(`${r.stdout}\n${r.stderr}`);
       const repoOf = url ? PR_URL.exec(url)![1]!.toLowerCase() : null;
       if (!url || (v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { error: `loki ${shown} finished but printed no pull request link for ${v.originRepo ?? "this repository"}, so the Hub cannot confirm one was opened`, code: "publish_unconfirmed" });
       return done(200, "ok", { ok: true, pr_url: url, command: shown }, `${shown} opened ${url}`);

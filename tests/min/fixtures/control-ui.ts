@@ -890,7 +890,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const over = page("overview");
     const top = over.indexOf("No pull request was opened."), lead = over.indexOf("Not verified yet.");
     if (top < 0 || top > lead) throw new Error("the delivery card is not above the lead card");
-    for (const want of ["Loki could not push the branch to GitHub: the push was refused or failed.", "engine10-push: push refused or failed (rc=1)", `loki/${fx.run_id}`, `loki pr ${fx.run_id}`]) if (!over.includes(want)) throw new Error(`delivery lacks: ${want}`);
+    for (const want of ["Loki could not push the branch to GitHub: the push was refused or failed.", "engine10-push: push refused or failed (rc=1)", `loki/${fx.run_id}`, `loki start --resume ${fx.run_id}`]) if (!over.includes(want)) throw new Error(`delivery lacks: ${want}`);
     if (!new RegExp(`<p class="plain">Branch <span class="mono">loki/${fx.run_id}</span> at commit <span class="mono">[0-9a-f]{7}</span>, in this machine`).test(over) && !over.includes(`<p class="plain">Branch <span class="mono">loki/${fx.run_id}</span>, in this machine`)) throw new Error("the branch (and commit) are not on one line");
     if (!/<details open=""><summary>What the run recorded<\/summary>/.test(over)) throw new Error("the generic push reason does not show the run's own line open");
     eq((over.match(/class="btn pri"/g) ?? []).length, 1, "one primary button");

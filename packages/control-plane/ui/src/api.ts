@@ -398,7 +398,7 @@ export interface MergeState { state: boolean | "unknown"; target: string; confli
 export interface RunDetail { merge?: MergeState | null; delivery?: Delivery | null; holds?: HoldRef[] | null }
 /** Where the work is and how it reaches a pull request: the run's branch, why no pull request was opened (the receipt's own words, null when it
  *  opened or the run did not say), and the command that publishes the run from a terminal. */
-export interface Delivery { branch: string | null; pr_url: string | null; not_opened: string | null; publish_command: string }
+export interface Delivery { branch: string | null; pr_url: string | null; not_opened: string | null; publish_command: string; published?: { url: string; draft: boolean; at: string | null } | null }
 /** POST /v1/runs/:source/:run/publish {}: runs the installed loki's publish command in the run's checkout (loopback, owner or approver). On success
  *  pr_url is the pull request it opened. Refusals: pr_exists, run_not_finished, no_receipt, repo_not_local, busy, publish_failed, publish_unconfirmed. */
 export const publishRun = (source: string, run: string): Promise<{ ok: true; pr_url: string; command: string }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/publish`, {});
