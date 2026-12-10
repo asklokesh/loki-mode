@@ -71,7 +71,7 @@ export interface IssuesRunDeps {
   status?: { start: (n: number, title: string, dir: string) => void; done: (n: number, line: string) => void; rowOf: (n: number) => { met: number; lines: number } | null };
   /** Builder 2: each issue in its own managed worktree under the record (worktree must then be makeWorktrees(.., { managed: base })): the issue lease is
    *  pre-checked before the worktree is made, the child gets the run id the worktree is named after, and its own cap from pool when one is set. */
-  managed?: { base: ManagedBase; pool: CapPool | null };
+  managed?: { base: ManagedBase; pool: CapPool | null; ident?: NodeJS.ProcessEnv };
 }
 
 export interface IssuesRunArgs {
@@ -499,7 +499,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
         if (held) return { rc: 2, output: `loki: ${held}\n` };
         if (m.pool) { cap = m.pool.take(); if (cap === null) return { rc: 2, output: `loki: #${n} was not started: the shared total of $${(m.pool.totalUsd ?? 0).toFixed(2)} is already reserved by the other runs\n` }; }
         name = freshRunId();
-        extra = { [PRESET_RUN_ENV]: name, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", ...(cap !== null ? { LOKI_BUDGET_LIMIT: cap.toFixed(2), LOKI_BUDGET_LEDGER: "" } : {}) };
+        extra = { ...(m.ident ?? {}), [PRESET_RUN_ENV]: name, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", ...(cap !== null ? { LOKI_BUDGET_LIMIT: cap.toFixed(2), LOKI_BUDGET_LEDGER: "" } : {}) };
       }
       let res: RunResult | null = null, wt: string | null = null;
       try {
@@ -901,6 +901,12 @@ export async function startMany(o: { repoDir: string; slug: string; numbers: num
   // Tests that inject their own worktrees keep them; managed: null keeps the old temp-dir worktrees.
   let base: ManagedBase | null = o.managed === undefined ? (o.inject?.worktree ? null : (() => { try { return checkoutBase(o.repoDir, env); } catch { return null; } })()) : o.managed;
   if (o.inject?.managed) base = o.inject.managed.base;
+  let ident: NodeJS.ProcessEnv | undefined;
+  if (base && !o.inject?.managed) { // the commit identity, before any issue is listed or run (lead ruling 2026-12-10)
+    const id = managedIdentity(base);
+    if (!id.ok) { process.stderr.write(`loki: ${id.error}. Nothing was run.\n`); return 2; }
+    ident = id.env;
+  }
   const pool = o.inject?.managed ? o.inject.managed.pool : base ? runCapPool(env, o.capUsd) : null;
   const inRecord = base?.kind === "mirror", lokiDir = inRecord ? join(base!.record, "batches") : env["LOKI_DIR"] ?? resolve(o.repoDir, ".loki");
   const named: NodeJS.ProcessEnv = { ...env, ...(o.provider ? { LOKI_PROVIDER: o.provider } : {}) };
@@ -914,7 +920,7 @@ export async function startMany(o: { repoDir: string; slug: string; numbers: num
   if (pool) status.print(`loki: each run capped at $${pool.perRunUsd.toFixed(2)}${pool.totalUsd !== null ? `, $${pool.totalUsd.toFixed(2)} in all` : ""}\n`);
   // on a terminal every other line (a notice, a queue position) goes through the status view, so nothing lands inside the redrawn rows
   const say = (s: string): void => status.print(s);
-  const d = issuesDeps(o.repoDir, lokiDir, userEnv, { out: say, ...(tty ? { err: say } : {}), status, ...(base ? { worktree: makeWorktrees(o.repoDir, { managed: base, say: (s) => void process.stderr.write(s) }), managed: { base, pool } } : {}), ...o.inject });
+  const d = issuesDeps(o.repoDir, lokiDir, userEnv, { out: say, ...(tty ? { err: say } : {}), status, ...(base ? { worktree: makeWorktrees(o.repoDir, { managed: base, say: (s) => void process.stderr.write(s) }), managed: { base, pool, ...(ident ? { ident } : {}) } } : {}), ...o.inject });
   // #743: each issue runs in a worktree, where the automatic dashboard start is refused, so this parent (in the person's repository) keeps it up; a start from the record has no repository folder to keep it for
   const stopKeeping = o.inject?.runner || inRecord ? () => {} : (await import("./control.ts")).startKeeping(env, o.repoDir, { write: (s) => d.err(s) });
   try {
@@ -997,7 +1003,7 @@ export const RUN_ID_RE = /^e10-\d{8}T\d{6}Z-[0-9a-f]{4}$/;
 export const freshRunId = (now: Date = new Date()): string => `e10-${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`;
 
 export interface ManagedBase { kind: "mirror" | "checkout"; git: string; record: string }
-export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed";
+export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown";
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } => {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -1063,6 +1069,24 @@ export function addManaged(b: ManagedBase, runId: string, sha: string, o: { prep
     if (prep.status !== 0 || made.path !== path) throw new Error(made.error ?? (String(prep.stderr).trim().split("\n").pop() || `worktree_prep exit ${prep.status}`));
     return { path, leftOut: b.kind === "checkout" ? made.left_out_changes ?? 0 : 0, note: String(prep.stderr ?? "").trim() };
   });
+}
+
+/** The commit identity of a managed run (lead ruling 2026-12-10): the base's effective user.name and user.email (a user checkout's own, through its
+ *  repo-local config and includeIf; for the mirror, the global identity, or one written there earlier), else the signed-in gh user (login and the
+ *  GitHub noreply address), else a refusal in one plain sentence, given before the issue fetch or any spend. It reaches the child as GIT_AUTHOR_* and
+ *  GIT_COMMITTER_*, never as config in the user's checkout or global config (a worktree-only config would need extensions.worktreeConfig written
+ *  into the user's .git/config). A gh identity is also written into mirror.git's own config (Loki's), so a kept mirror worktree can still commit. */
+export function managedIdentity(b: ManagedBase, gh: (args: string[]) => { code: number; out: string } = (a) => { const r = spawnSync("gh", a, { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }); return { code: r.status ?? 1, out: String(r.stdout ?? "").trim() }; }): { ok: true; name: string; email: string; source: "config" | "gh"; env: NodeJS.ProcessEnv } | { ok: false; error: string } {
+  const name = run1(b.git, ["config", "user.name"]).out, email = run1(b.git, ["config", "user.email"]).out;
+  const envOf = (n: string, e: string): NodeJS.ProcessEnv => ({ GIT_AUTHOR_NAME: n, GIT_AUTHOR_EMAIL: e, GIT_COMMITTER_NAME: n, GIT_COMMITTER_EMAIL: e });
+  if (name && email && !/[\n\0]/.test(name + email)) return { ok: true, name, email, source: "config", env: envOf(name, email) };
+  const r = gh(["api", "user", "--jq", '.login + "\t" + (.id | tostring)']), [login = "", id = ""] = r.code === 0 ? r.out.split("\t") : [];
+  if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login)) {
+    const em = /^\d{1,20}$/.test(id) ? `${id}+${login}@users.noreply.github.com` : `${login}@users.noreply.github.com`;
+    if (b.kind === "mirror") { run1(b.git, ["config", "user.name", login]); run1(b.git, ["config", "user.email", em]); }
+    return { ok: true, name: login, email: em, source: "gh", env: envOf(login, em) };
+  }
+  return { ok: false, error: "git has no user.name and user.email for this run's commits and gh is not signed in; set them with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then start again" };
 }
 
 /** A live lease on issue n in this record, in plain words naming the holder, or null (no lease, or a dead holder's: the run's own takeLease replaces it). */
@@ -1141,17 +1165,18 @@ export function recordSession(o: { repoDir: string; runId: string; runDir: strin
 }
 
 /** What the run directory says at its end: the verdict of run.completed and the pull request URL of pr.opened (or run.completed pr_url). */
-export function runEndFacts(runDir: string): { verdict: string | null; prUrl: string | null } {
-  let verdict: string | null = null, prUrl: string | null = null;
+export function runEndFacts(runDir: string): { verdict: string | null; prUrl: string | null; baseSha: string | null } {
+  let verdict: string | null = null, prUrl: string | null = null, baseSha: string | null = null;
   try {
     for (const l of readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n")) {
       if (!l.startsWith("{")) continue;
       let e: { type?: unknown; data?: Record<string, unknown> }; try { e = JSON.parse(l) as typeof e; } catch { continue; }
       if (e.type === "pr.opened" && typeof e.data?.["url"] === "string" && e.data["url"]) prUrl = e.data["url"] as string;
+      if (e.type === "stage.completed" && (e as { stage?: unknown }).stage === "intake" && typeof e.data?.["base_sha"] === "string") baseSha = e.data["base_sha"] as string;
       if (e.type === "run.completed") { if (typeof e.data?.["verdict"] === "string") verdict = e.data["verdict"] as string; if (typeof e.data?.["pr_url"] === "string" && e.data["pr_url"]) prUrl = e.data["pr_url"] as string; }
     }
   } catch { /* no events: nothing ran */ }
-  return { verdict, prUrl };
+  return { verdict, prUrl, baseSha };
 }
 
 /** The base a managed worktree may be removed through: the record's own mirror.git, or a user checkout registered in the record. Never whatever
@@ -1166,9 +1191,11 @@ function trustedBase(record: string, base: string): boolean {
 
 /** The five cleanup checks of plan section 5, in order, then `git worktree remove` WITHOUT --force and `git worktree prune`; the local branch stays.
  *  1. the worktree is not a symlink and its realpath is under <record>/worktrees/ (and the base is the record's mirror or a registered checkout);
- *  2. `git -C <base> worktree list --porcelain` names it; 3. the run recorded a pull request URL; 4. after a fetch of its branch under mirror.lock
- *  the remote branch tip equals the worktree HEAD; 5. `git status --porcelain` in it is empty. Any failure keeps it, with the reason. */
-export function managedCleanup(o: { record: string; base: string; wt: string; branch: string; prUrl: string | null }): { removed: true; pushed: true } | { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } {
+ *  2. `git -C <base> worktree list --porcelain` names it; 3. the run recorded a pull request URL; 4. after a fetch of the branch the run PUSHED (its
+ *  run branch, or a continued draft's own branch; null: unknown, kept) under mirror.lock, the remote tip equals the worktree HEAD; 5. `git status
+ *  --porcelain` in it is empty. Any failure keeps it, with the reason. satisfied (lead ruling 2026-12-10): an ALREADY_SATISFIED run with no pull
+ *  request replaces checks 3 and 4 with "HEAD is exactly the base commit": nothing unique is in it, so checks 1, 2 and 5 decide. */
+export function managedCleanup(o: { record: string; base: string; wt: string; branch: string | null; prUrl: string | null; satisfied?: string | null }): { removed: true; pushed: boolean | null } | { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } {
   const keep = (reason: KeptReason, detail: string, pushed: boolean | null = null): { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } => ({ removed: false, reason, pushed, detail });
   let st; try { st = lstatSync(o.wt); } catch { return keep("not_managed", `${o.wt} does not exist`); }
   if (st.isSymbolicLink() || !st.isDirectory()) return keep("not_managed", `${o.wt} is a symbolic link or not a directory`);
@@ -1177,36 +1204,48 @@ export function managedCleanup(o: { record: string; base: string; wt: string; br
   if (!trustedBase(o.record, o.base)) return keep("not_managed", `${o.base} is neither this record's mirror.git nor a checkout registered in it`);
   const listed = run1(o.base, ["worktree", "list", "--porcelain"]);
   if (listed.code !== 0 || !listed.out.split("\n").some((l) => l.startsWith("worktree ") && realOr(l.slice("worktree ".length)) === real)) return keep("not_managed", `git does not list ${o.wt} as a worktree of ${o.base}`);
+  const head = run1(o.wt, ["rev-parse", "--verify", "HEAD"]).out;
+  if (o.satisfied && !o.prUrl) {
+    if (!/^[0-9a-f]{40,64}$/.test(o.satisfied) || head !== o.satisfied) return keep("no_pr", `the run says ALREADY_SATISFIED but the worktree is at ${head.slice(0, 12)}, not its base ${o.satisfied.slice(0, 12)}`);
+    return cleanRemove(o, keep, null);
+  }
   if (!o.prUrl) return keep("no_pr", "the run opened no pull request");
+  if (o.branch === null) return keep("branch_unknown", "the run opened a pull request but the branch it pushed cannot be read from its run directory");
   if (!/^loki\/[A-Za-z0-9._\/-]{1,200}$/.test(o.branch) || o.branch.includes("..")) return keep("not_pushed", `the branch name ${JSON.stringify(o.branch)} is not a Loki run branch`);
+  const br = o.branch;
   const cred = credArgs(run1(o.base, ["config", "--get", "remote.origin.url"]).out);
   const fetched = withMirrorLock(o.record, () => {
-    const ls = gitSh("git", [...cred, "-C", o.base, "ls-remote", "origin", `refs/heads/${o.branch}`]);
+    const ls = gitSh("git", [...cred, "-C", o.base, "ls-remote", "origin", `refs/heads/${br}`]);
     if (ls.code !== 0) return { r: "fetch_failed" as const, detail: ls.out.slice(-200) };
-    if (!ls.out.trim()) return { r: "not_pushed" as const, detail: `origin has no branch ${o.branch}` };
-    const f = gitSh("git", [...cred, "-C", o.base, "fetch", "-q", "origin", `+refs/heads/${o.branch}:refs/remotes/origin/${o.branch}`]);
+    if (!ls.out.trim()) return { r: "not_pushed" as const, detail: `origin has no branch ${br}` };
+    const f = gitSh("git", [...cred, "-C", o.base, "fetch", "-q", "origin", `+refs/heads/${br}:refs/remotes/origin/${br}`]);
     return f.code === 0 ? { r: "ok" as const, detail: "" } : { r: "fetch_failed" as const, detail: f.out.slice(-200) };
   });
   if (fetched.r !== "ok") return keep(fetched.r, fetched.detail, fetched.r === "not_pushed" ? false : null);
-  const remote = run1(o.base, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${o.branch}`]).out, head = run1(o.wt, ["rev-parse", "--verify", "HEAD"]).out;
-  if (!remote || remote !== head) return keep("push_differs", `origin/${o.branch} is ${remote.slice(0, 12) || "missing"}, the worktree is at ${head.slice(0, 12)}`, false);
+  const remote = run1(o.base, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${br}`]).out;
+  if (!remote || remote !== head) return keep("push_differs", `origin/${br} is ${remote.slice(0, 12) || "missing"}, the worktree is at ${head.slice(0, 12)}`, false);
+  return cleanRemove(o, keep, true);
+}
+/** Check 5, then `git worktree remove` without --force (a tree git calls unclean stays) and `git worktree prune`. */
+function cleanRemove(o: { record: string; base: string; wt: string }, keep: (r: KeptReason, d: string, p?: boolean | null) => { removed: false; reason: KeptReason; pushed: boolean | null; detail: string }, pushed: boolean | null): { removed: true; pushed: boolean | null } | { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } {
   const dirty = run1(o.wt, ["status", "--porcelain"]);
-  if (dirty.code !== 0 || dirty.out !== "") return keep("dirty", dirty.code !== 0 ? "git status failed" : `uncommitted or untracked files: ${dirty.out.split("\n").slice(0, 3).join("; ")}`, true);
+  if (dirty.code !== 0 || dirty.out !== "") return keep("dirty", dirty.code !== 0 ? "git status failed" : `uncommitted or untracked files: ${dirty.out.split("\n").slice(0, 3).join("; ")}`, pushed);
   return withMirrorLock(o.record, () => {
-    const rm = run1(o.base, ["worktree", "remove", o.wt]); // never --force: a tree git calls unclean stays
-    if (rm.code !== 0) return keep("dirty", `git worktree remove refused: ${rm.out.slice(-200)}`, true);
+    const rm = run1(o.base, ["worktree", "remove", o.wt]);
+    if (rm.code !== 0) return keep("dirty", `git worktree remove refused: ${rm.out.slice(-200)}`, pushed);
     run1(o.base, ["worktree", "prune"]);
-    return { removed: true as const, pushed: true as const };
+    return { removed: true as const, pushed };
   });
 }
 
-const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push" };
+const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory" };
 export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused"; reason: KeptReason | null; detail: string; verdict: string | null; prUrl: string | null; copy: string | null; line: string };
 
 /** Run end for a managed worktree, by the parent that made it: copy the run directory to <record>/runs/<runId>, then the cleanup (or, while the run's
  *  detached deep verify still runs in it, a detached reaper that waits for it and does the same), then the run's one end line and its issue record.
- *  A worktree whose run never started (no events.jsonl: refused before the supervisor, so it has no start line) is removed only when git calls it
- *  clean (never --force) and gets no end line. */
+ *  THE ONE EXCEPTION to the five checks (lead ruling 2026-12-10): a worktree whose run never started (no events.jsonl: refused before the supervisor,
+ *  so it has no start line and nothing unique) is removed without them, only when git itself calls it clean (plain `worktree remove`, never --force),
+ *  and gets no end line. */
 export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { spawn?: (argv: string[]) => number | null; deepPids?: (wt: string) => number[] } = {}): ManagedEnd {
   const runDir = join(wt, ".loki", "runs", runId), branch = `loki/${runId}`;
   if (!existsSync(join(runDir, "events.jsonl"))) { // never started: no event was ever written (an issue fetch or a guard refused first); git still has to call it clean
@@ -1214,7 +1253,10 @@ export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { sp
     if (r.code === 0) run1(b.git, ["worktree", "prune"]);
     return { worktree: r.code === 0 ? "unused" : "kept", reason: r.code === 0 ? null : "dirty", detail: r.out, verdict: null, prUrl: null, copy: null, line: r.code === 0 ? `Worktree: removed ${wt} (the run did not start)` : `Worktree: kept at ${wt} (branch ${branch}); the run did not start and git calls it unclean` };
   }
-  const { verdict, prUrl } = runEndFacts(runDir);
+  const { verdict, prUrl, baseSha } = runEndFacts(runDir);
+  // the branch the run pushed: a continued draft pushes the draft's own branch (its continue.json, what stages/pr.ts pushes), else its run branch;
+  // a continue.json that cannot be read means the pushed branch is unknown, and the worktree is kept
+  const pushed = existsSync(join(runDir, CONTINUE_FILE)) ? readContinue(runDir)?.branch ?? null : branch;
   const copy = copyRun(b.record, runDir, runId);
   const receipt = copy ? join(b.record, copy, "receipt.json") : join(runDir, "receipt.json");
   const pids = (o.deepPids ?? deepPids)(wt);
@@ -1224,10 +1266,10 @@ export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { sp
       return { worktree: "deferred", reason: null, detail: "", verdict, prUrl, copy, line: `Worktree: ${wt} is checked and removed once the background deep verify ends; receipt kept at ${receipt}` };
     }
   }
-  const c = managedCleanup({ record: b.record, base: b.git, wt, branch, prUrl });
+  const c = managedCleanup({ record: b.record, base: b.git, wt, branch: pushed, prUrl, satisfied: verdict === "ALREADY_SATISFIED" ? baseSha : null });
   recordEnd(b.record, runId, { verdict, pr_url: prUrl, pushed: c.pushed, worktree: c.removed ? "removed" : "kept", kept_reason: c.removed ? null : c.reason, copy });
   return c.removed
-    ? { worktree: "removed", reason: null, detail: "", verdict, prUrl, copy, line: `Worktree: removed after the pull request opened; receipt kept at ${receipt}` }
+    ? { worktree: "removed", reason: null, detail: "", verdict, prUrl, copy, line: prUrl ? `Worktree: removed after the pull request opened; receipt kept at ${receipt}` : `Worktree: removed after an already-satisfied run (no change was made); receipt kept at ${receipt}` }
     : { worktree: "kept", reason: c.reason, detail: c.detail, verdict, prUrl, copy, line: `Worktree: kept at ${wt} (branch ${branch}): ${KEPT_WORDS[c.reason]} (${c.reason}); look at the work there, then remove it with: git -C ${b.git} worktree remove ${wt}` };
 }
 

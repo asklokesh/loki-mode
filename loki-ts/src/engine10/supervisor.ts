@@ -441,6 +441,7 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
   const ref = o.words ? null : (await import("../commands/queue.ts")).normalizeRef(o.task.trim()), n = ref && /#(\d+)$/.test(ref) ? Number(/#(\d+)$/.exec(ref)![1]) : null;
   if (n !== null) { const held = ir.leaseHolderLine(o.base.record, n); if (held) return fail(held); }
   const st = ir.freshStart(o.base); if (!st.ok) return fail(`could not refresh the run's base: ${st.error}`);
+  const idn = ir.managedIdentity(o.base); if (!idn.ok) return fail(idn.error); // the worktree must be able to commit: refused here, before the issue fetch or any spend
   const runId = ir.freshRunId();
   let made: { path: string; leftOut: number; note: string };
   try { made = ir.addManaged(o.base, runId, st.sha, { prep: true }); } catch (e) { return fail(`could not create the run's worktree: ${e instanceof Error ? e.message : String(e)}`); }
@@ -452,7 +453,7 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
     : `loki: working in Loki's own worktree ${wt} (from ${st.ref} at ${st.sha.slice(0, 7)}; run loki status, loki verify and loki address from that folder)\n`);
   if (made.leftOut > 0) process.stderr.write(`loki: ${made.leftOut} uncommitted or untracked change${made.leftOut === 1 ? "" : "s"} in your checkout stay there and are not part of this run\n`);
   const { spawn } = await import("node:child_process");
-  const child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, "engine10", ...o.args], { cwd: wt, stdio: "inherit", env: envWithPwd({ ...process.env, [ISOLATION_ENV]: "none", [ISOLATED_ENV]: wt, LOKI_KEEP_RUN_BRANCH: "1", LOKI_DIR: join(wt, ".loki"), [ir.PRESET_RUN_ENV]: runId, [ir.RECORD_END_ENV]: "parent" }, wt) }); // LOKI_KEEP_RUN_BRANCH: a kept worktree stays on the run's branch, its work in view
+  const child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, "engine10", ...o.args], { cwd: wt, stdio: "inherit", env: envWithPwd({ ...process.env, ...idn.env, [ISOLATION_ENV]: "none", [ISOLATED_ENV]: wt, LOKI_KEEP_RUN_BRANCH: "1", LOKI_DIR: join(wt, ".loki"), [ir.PRESET_RUN_ENV]: runId, [ir.RECORD_END_ENV]: "parent" }, wt) }); // LOKI_KEEP_RUN_BRANCH: a kept worktree stays on the run's branch, its work in view
   const fwd = (sig: NodeJS.Signals) => (): void => { try { child.kill(sig); } catch { /* gone */ } };
   // this parent owns the stop while its child runs (cli.ts stands down its immediate exit 143/130): the signal goes to the child, which cancels and
   // releases its issue lease, and this parent still writes the run's end line and applies the cleanup checks (ISOLATION g)

@@ -156,6 +156,9 @@
 #  CP3. seal.ts: drop "|| proofCap" from verdict3a (no cell of this build sees it: add the engine leg when the founder allows runs).
 #  MW1. issues_run.ts managedCleanup: `worktree remove --force`; the MW argv leg fails (a remove ran with --force).
 #  MW2. issues_run.ts managedCleanup: skip the pushed check (no ls-remote, no tip compare); the MW not_pushed and push_differs legs fail (both removed).
+#  MW14. issues_run.ts finishManaged: always compare loki/<run id> (ignore continue.json); the MW continue leg fails (not_pushed, kept).
+#  MW15. issues_run.ts managedCleanup: drop the satisfied path; the MW satisfied removal leg fails (no_pr, kept). Drop the HEAD-equals-base test: the
+#        with-a-commit leg fails (removed).
 #  MW6. issues_run.ts addManaged: put the worktree root outside <record>/worktrees (a temp-style dir); the MW removed leg fails (not_managed) and the
 #       fixture stops before its last line.
 
@@ -2402,7 +2405,8 @@ done
 # in <record>/runs; a pushed run with a pull request is removed and its end line says so; the issue records read failed and pr_open; a live deep
 # verify defers to the detached reaper, which waits and then writes the end line; the reaper refuses a record outside ~/.loki/repos; no git worktree
 # remove ever has --force and no branch is deleted (git argv log); a fetch keeps every local loki/* branch; worktree_prep.py makes ~/.loki/repos 0700
-# and takes a bare mirror as its source.
+# and takes a bare mirror as its source. Lead rulings 2026-12-10: a continued draft is checked against the draft branch it pushed (continue.json), an
+# unreadable one is kept (branch_unknown); an ALREADY_SATISFIED run at exactly its base with a clean tree is removed, one with a commit is kept.
 unit_managed() {
     local D="$T/mw" real_git
     real_git="$(command -v git)"; mkdir -p "$D/shim" "$D/home"

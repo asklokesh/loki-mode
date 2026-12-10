@@ -4133,6 +4133,7 @@ for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 #      checkout, with LOKI_START_RUN_CAP_USD=1.5: each issue runs in its own worktree of the mirror (named after its run id), each run is capped at
 #      $1.50 (its run.started max_cost_usd), each writes its start line, takes and releases its own lease, and gets one end line from the parent.
 #   g. SIGTERM to a managed issue run in its session: the run stops, the child releases the issue lease, and the parent writes the one end line (kept).
+#   h. no global git identity, gh signed in: the managed run commits as the gh login's noreply address and is VERIFIED; nothing is written globally.
 # Planted defects (each committed first, then reverted by file):
 #   I1. supervisor.ts ISOLATION_DEFAULT = "worktree": leg d fails (the default run is isolated).
 #   I2. supervisor.ts runIsolated: spawn the child with cwd o.repoDir: leg a fails (the run works in the user's checkout).
@@ -4141,6 +4142,7 @@ for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 #   I5. issues_run.ts startMany: no per-run pool (runCapPool ignored): leg f fails (each child is capped at the $3 total, "3,3").
 #   I6. supervisor.ts runInManaged: do not claim loki.ownsStopSignals while the child runs: leg g fails (cli.ts exits the parent 143 at once, the
 #       child runs on orphaned, the lease stays and no end line is written: "1 0 - - 1 running"; found by this leg, then fixed).
+#   I8. supervisor.ts runInManaged: drop ...idn.env from the child env: leg h fails (the commit has no identity: the run does not reach VERIFIED).
 #   I7. issues_run.ts recordSession end: skip the end line and copy of a plain run: leg e plain arm fails ("1 user 0 - - False running 0 False").
 iso_state() { # the user's side of the checkout: nothing here may differ after an isolated run (loki/* branches are the run's own)
     (cd "$1" && printf 'head=%s ref=%s\n' "$(git rev-parse HEAD)" "$(git symbolic-ref -q --short HEAD || echo detached)" \
@@ -4370,6 +4372,18 @@ PY
 [ "$ISOG_HELD" = held ] && [ "$ISOG_RC" != 0 ] && [ "$ISOG" = "1 1 kept no_pr 0 failed" ] \
     && ok "ISOLATION g: SIGTERM to a managed issue run mid-session: the run stops (rc $ISOG_RC), its lease is released, and the parent writes one end line (kept, no_pr)" \
     || { bad "ISOLATION g: lease at the signal '$ISOG_HELD', rc $ISOG_RC, record '$ISOG' (want '1 1 kept no_pr 0 failed')"; tail -6 "$ISOE/sig.out" | sed 's/^/    | /'; }
+# leg h (lead ruling 4): no global git identity, gh signed in: the managed run commits as the gh login's noreply address and is VERIFIED; no identity is
+# written to the global config
+git config --file "$ISOE/noid.gitconfig" "url.$ISOE/origin.git.insteadOf" https://github.com/acme/fixture.git; mkdir -p "$ISOE/home-id"
+ISOH_OUT="$(cd "$ISOE/nowhere" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
+    -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL HOME="$ISOE/home-id" GIT_CONFIG_GLOBAL="$ISOE/noid.gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" \
+    GH_CONFIG_DIR="$ISOE/ghcfg-id" ISOE_GH_LOG="$ISOE/gh-id.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_LINECHECK_FILE="$ISOE/linecheck.txt" E2E_STUB_MODE=done E2E_STUB_LOG="$ISOE/stub-id.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
+    ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree --no-pr </dev/null 2>&1)"; ISOH_RC=$?
+ISOH_REC="$ISOE/home-id/.loki/repos/github.com/acme/fixture"; ISOH_WT="$(ls -d "$ISOH_REC"/worktrees/e10-* 2>/dev/null | head -1)"
+ISOH_AUTH="$([ -n "$ISOH_WT" ] && git -C "$ISOH_WT" log -1 --format='%an <%ae>|%cn <%ce>')"
+[ "$ISOH_RC" = 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOH_OUT" && [ "$ISOH_AUTH" = "acme <acme@users.noreply.github.com>|acme <acme@users.noreply.github.com>" ] && [ -z "$(git config --file "$ISOE/noid.gitconfig" --get user.email)" ] \
+    && ok "ISOLATION h: with no global git identity and gh signed in, the managed run commits as the gh login's noreply address and is VERIFIED; the global config gets no identity" \
+    || { bad "ISOLATION h: rc $ISOH_RC, commit '$ISOH_AUTH'"; printf '%s\n' "$ISOH_OUT" | tail -6 | sed 's/^/    | /'; }
 # ISOLATION end
 
 # RM10 begin

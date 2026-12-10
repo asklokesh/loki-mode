@@ -18,6 +18,7 @@ import { isTestFile } from "./test_file_text.ts";
 import { currentBranch } from "../e10ext/stop_restore.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import { splitDirty } from "../e10ext/preexisting_dirty.ts";
+import { listRuns, recordDir, repoId } from "./repo_record.ts";
 
 function git(repoDir: string, args: string[], timeout = 20000, extraEnv: Record<string, string> = {}): string | null {
   try {
@@ -797,15 +798,21 @@ export function finishDeferredRun(repoDir: string, runId: string, env: NodeJS.Pr
 }
 
 /** Saves and removes loki/e10-* branches earlier runs left: never a branch checked out anywhere, a live run's, or the resumable run's. */
+/** Builder 2 (plan 2026-12-09 section 5): run ids whose branch the repository record still needs: started with no end line yet, or ended with its managed
+ *  worktree kept. Their run directory lives in a managed worktree (and <record>/runs), never in this checkout's .loki/runs, so the sweep would otherwise
+ *  bundle and delete their branch. Read only (never creates a record); empty when there is none. */
+function recordHeldRuns(repoDir: string): Set<string> {
+  try { return new Set(listRuns(recordDir(repoId(repoDir))).filter((r) => r.end === null || r.end.worktree === "kept").map((r) => r.start.run_id)); } catch { return new Set(); }
+}
 export function sweepRunBranches(repoDir: string, env: NodeJS.ProcessEnv = process.env, skipRunId?: string): string {
   if (keepRunBranch(env)) return "";
   const names = (git(repoDir, ["for-each-ref", "--format=%(refname:short)", "refs/heads/loki/"]) ?? "").split("\n").filter((b) => E10_BRANCH_RE.test(b));
   if (names.length === 0) return "";
-  const busy = checkedOut(repoDir).branches, runs = join(repoDir, ".loki", "runs"), resumable = findInterrupted(repoDir, undefined, true)?.runId;
+  const busy = checkedOut(repoDir).branches, runs = join(repoDir, ".loki", "runs"), resumable = findInterrupted(repoDir, undefined, true)?.runId, held = recordHeldRuns(repoDir);
   let removed = 0, saved = 0; const kept: string[] = [];
   for (const branch of names) {
     const id = E10_BRANCH_RE.exec(branch)![1]!, runDir = join(runs, id), own = existsSync(runDir);
-    if (id === skipRunId || id === resumable || busy.has(branch) || (own && runLive(runDir))) continue;
+    if (id === skipRunId || id === resumable || busy.has(branch) || held.has(id) || (own && runLive(runDir))) continue;
     const rec = own ? readRecord(join(runDir, "branch.json")) : null, tip = tipOf(repoDir, `refs/heads/${branch}`);
     const r = own ? settleBranch(repoDir, branch, runDir, "branch", rec?.pushed === true && rec.head_sha === tip) : settleBranch(repoDir, branch, join(runs, LEGACY_BRANCHES_DIR), id, false);
     if (r.deleted) { removed++; if (r.note) saved++; } else if (r.note) kept.push(r.note);

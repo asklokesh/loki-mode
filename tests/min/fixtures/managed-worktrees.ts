@@ -109,6 +109,26 @@ if (SET === "cleanup") {
   const rc = await ir.reapManaged([rec, base.git, fd.wt, fd.id, "999999"], { alive: () => polls++ < 2, sleep: async () => {} });
   check(rc === 0 && polls === 3 && !existsSync(fd.wt) && endOf(fd.id)?.worktree === "removed", "MW reaper: waits for the deep verify pid, then removes through the same checks and writes the end line", `rc ${rc} polls ${polls} ${JSON.stringify(endOf(fd.id))}`);
   check((await ir.reapManaged([join(T, "not-a-record"), base.git, fd.wt, fd.id])) === 2, "MW reaper: a record outside ~/.loki/repos is refused");
+  // lead ruling 2: a continued draft pushes the draft's own branch (continue.json); cleanup compares that branch's remote tip, and an unreadable one keeps
+  const cd = made(base, sha, false), draftBr = "loki/e10-20990101T000000Z-d0d0"; g(cd.wt, "push", "-q", "origin", `HEAD:refs/heads/${draftBr}`); startLine(cd, 44);
+  events(cd, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  writeFileSync(join(cd.wt, ".loki", "runs", cd.id, "continue.json"), JSON.stringify({ pr_url: PR, branch: draftBr, head_sha: sha, base_sha: sha, holds: [], holds_from: "e10-20990101T000000Z-d0d0" }));
+  const cdr = ir.finishManaged(base, cd.wt, cd.id, { deepPids: () => [] });
+  check(cdr.worktree === "removed" && !existsSync(cd.wt) && endOf(cd.id)?.worktree === "removed", "MW continue: a continued draft's worktree is checked against the draft branch it pushed (continue.json), not loki/<run id>, and removed", `${cdr.line} ${JSON.stringify(endOf(cd.id))}`);
+  const cu = made(base, sha, true); startLine(cu, 45); events(cu, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  writeFileSync(join(cu.wt, ".loki", "runs", cu.id, "continue.json"), "{not json");
+  const cur = ir.finishManaged(base, cu.wt, cu.id, { deepPids: () => [] });
+  check(cur.worktree === "kept" && existsSync(cu.wt) && endOf(cu.id)?.kept_reason === "branch_unknown", "MW continue: a pull request whose pushed branch cannot be read from the run directory keeps the worktree (branch_unknown)", `${cur.line} ${JSON.stringify(endOf(cu.id))}`);
+  // lead ruling 5: ALREADY_SATISFIED with HEAD exactly at the base and a clean tree is removed; with a commit beyond the base it is kept
+  const sat = (commit: boolean): { r: ReturnType<typeof ir.finishManaged>; w: { wt: string; id: string; branch: string } } => {
+    const id = ir.freshRunId(), wt = ir.addManaged(base, id, sha).path, w = { wt, id, branch: `loki/${id}` };
+    if (commit) { writeFileSync(join(wt, "calc.ts"), readFileSync(join(wt, "calc.ts"), "utf8") + "export const extra = 1;\n"); g(wt, "commit", "-qam", "beyond base"); }
+    startLine(w, 46); events(w, [{ type: "stage.completed", stage: "intake", data: { base_sha: sha } }, { type: "run.completed", data: { verdict: "ALREADY_SATISFIED" } }]);
+    return { r: ir.finishManaged(base, wt, id, { deepPids: () => [] }), w };
+  };
+  const s1 = sat(false), s2 = sat(true);
+  check(s1.r.worktree === "removed" && !existsSync(s1.w.wt) && endOf(s1.w.id)?.worktree === "removed" && endOf(s1.w.id)?.pushed === null && /already-satisfied/.test(s1.r.line), "MW satisfied: an ALREADY_SATISFIED run at exactly its base with a clean tree is removed (end line removed, pushed null)", `${s1.r.line} ${JSON.stringify(endOf(s1.w.id))}`);
+  check(s2.r.worktree === "kept" && existsSync(s2.w.wt) && endOf(s2.w.id)?.kept_reason === "no_pr", "MW satisfied: an ALREADY_SATISFIED run with a commit beyond its base is kept (no_pr)", `${s2.r.line} ${JSON.stringify(endOf(s2.w.id))}`);
   // never --force, never rm, never branch -D on a managed path
   const removes = gl().filter((l) => / worktree remove /.test(` ${l} `));
   check(removes.length >= 3 && removes.every((l) => !/(^| )(--force|-f)( |$)/.test(l)) && !gl().some((l) => / branch -D /.test(` ${l} `)), "MW cleanup: every git worktree remove ran without --force, and no branch was deleted", removes.join(" | "));
@@ -209,6 +229,36 @@ if (SET === "mirror") {
     "MW lease: an issue whose lease a live run holds is not started (no worktree, its holder's lease untouched); the other issue runs", JSON.stringify(l5.map((x) => x.ref)));
   check((ir.leaseHolderLine(rec, 51) ?? "").startsWith("issue #51 is already being worked on by run e10-20991231T000000Z-aaaa (pid ") && (ir.leaseHolderLine(rec, 51) ?? "").includes("nothing was run"), "MW lease: the refusal names the holder's run and pid in plain words", ir.leaseHolderLine(rec, 51) ?? "");
   rr.releaseLease(rec, 51, "e10-20991231T000000Z-aaaa");
+  // lead ruling 1: a later plain run's branch sweep in the user checkout never deletes a run branch the record still needs (started with no end line,
+  // or ended with its worktree kept); a pushed and removed run's branch is swept as before
+  const { sweepRunBranches } = await import(`${ROOT}/loki-ts/src/util/base_guard.ts`);
+  const urec = ir.checkoutBase(user).record, keepIds = ["e10-20990102T000000Z-aaa1", "e10-20990102T000000Z-aaa2"], goneId = "e10-20990102T000000Z-aaa3";
+  for (const id of [...keepIds, goneId]) { g(user, "branch", `loki/${id}`, mainSha); rr.appendRun(urec, { ev: "start", run_id: id, host_id: host, source_id: "0000000000000000", path: join(urec, "worktrees", id), kind: "managed", issue: null, branch: `loki/${id}`, started_at: new Date().toISOString() }); }
+  rr.appendRun(urec, { ev: "end", run_id: keepIds[0]!, host_id: host, ended_at: new Date().toISOString(), verdict: "FAILED", pr_url: null, pushed: null, worktree: "kept", kept_reason: "no_pr", copy: null });
+  rr.appendRun(urec, { ev: "end", run_id: goneId, host_id: host, ended_at: new Date().toISOString(), verdict: "VERIFIED", pr_url: PR, pushed: true, worktree: "removed", kept_reason: null, copy: null });
+  const swEnv = { ...env }; delete swEnv.LOKI_KEEP_RUN_BRANCH;
+  sweepRunBranches(user, swEnv);
+  const has = (id: string): boolean => { try { g(user, "rev-parse", "--verify", "-q", `refs/heads/loki/${id}`); return true; } catch { return false; } };
+  check(has(keepIds[0]!) && has(keepIds[1]!) && !has(goneId), "MW sweep: the branch sweep keeps a run branch whose record line is kept or has no end yet, and sweeps a pushed, removed run's branch as before", `${keepIds.map(has)} ${has(goneId)}`);
+  // lead ruling 4: the commit identity of a managed run
+  const ghStub = (out: string, code = 0) => () => ({ code, out });
+  const inc = join(T, "inc.gitconfig"); writeFileSync(inc, "[user]\n\tname = Work Me\n\temail = me@work.example\n");
+  const gcBefore = readFileSync(gitconfig, "utf8"); g(T, "config", "--file", gitconfig, `includeIf.gitdir:${user}/.path`, inc);
+  const gcWith = readFileSync(gitconfig, "utf8"), ucfg = readFileSync(join(user, ".git", "config"), "utf8");
+  const i1 = ir.managedIdentity(ir.checkoutBase(user), ghStub("", 1));
+  check(i1.ok && i1.name === "Work Me" && i1.email === "me@work.example" && i1.env.GIT_AUTHOR_EMAIL === "me@work.example" && i1.env.GIT_COMMITTER_NAME === "Work Me" && readFileSync(gitconfig, "utf8") === gcWith && readFileSync(join(user, ".git", "config"), "utf8") === ucfg,
+    "MW identity: a checkout-based run carries the checkout's effective identity (an includeIf for its folder) to the child as GIT_AUTHOR/COMMITTER, writing no config", JSON.stringify(i1));
+  writeFileSync(gitconfig, gcBefore);
+  const noId = join(T, "noid.gitconfig"); writeFileSync(noId, readFileSync(gitconfig, "utf8").replace(/\[user\][^[]*/, ""));
+  process.env.GIT_CONFIG_GLOBAL = noId; rewrite("acme/ident"); g(T, "config", "--file", noId, `url.${origin("acme-ident")}.insteadOf`, "https://github.com/acme/ident.git");
+  const mi = ir.mirrorBase("acme/ident"); if (!mi.ok) throw new Error(mi.error);
+  const noIdBefore = readFileSync(noId, "utf8");
+  const i3 = ir.managedIdentity(mi.base, ghStub("", 1));
+  const i2 = ir.managedIdentity(mi.base, ghStub("octo-cat\t42"));
+  check(!i3.ok && /set them with git config --global user.name/.test(i3.error), "MW identity: no identity anywhere and gh not signed in is refused in one plain sentence", JSON.stringify(i3));
+  check(i2.ok && i2.source === "gh" && i2.name === "octo-cat" && i2.email === "42+octo-cat@users.noreply.github.com" && g(mi.base.git, "config", "--local", "user.email") === i2.email && readFileSync(noId, "utf8") === noIdBefore,
+    "MW identity: a mirror run with no global identity takes the gh login and its noreply address, written only into Loki's mirror.git config", JSON.stringify(i2));
+  process.env.GIT_CONFIG_GLOBAL = gitconfig;
   // a dead holder's lease is taken over: same host, a pid that has exited
   const dead = spawn("true"); const dpid = dead.pid!; await new Promise((r) => dead.on("exit", r));
   writeFileSync(join(rec, "issues", "61.lease"), JSON.stringify({ v: 1, host_id: host, pid: dpid, pid_start: "Mon Jan  1 00:00:00 2024", run_id: "e10-20990101T000000Z-dead", run_dir: join(T, "gone"), heartbeat_at: new Date().toISOString(), expires_at: new Date(Date.now() + 600_000).toISOString() }) + "\n");

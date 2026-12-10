@@ -32,6 +32,9 @@
 #   MW7. issues_watch.ts ensureMirror: run without withMirrorLock; the MW lock leg fails (the two fetch spans overlap).
 #   MW8a. issues_run.ts runOne: drop the lease pre-check; the MW leased-issue leg fails (#51 starts beside its holder).
 #   MW8b. supervisor.ts runInManaged: drop the lease pre-check; the MW CLI leg fails (a worktree is made; the child's own takeLease still refuses, rc 2).
+#   MW11. supervisor.ts runInManaged: drop the managedIdentity refusal; the MW CLI identity leg fails (the run starts, fetches the issue).
+#   MW12. issues_run.ts managedIdentity: skip the gh login; the MW identity gh leg fails. Write the identity with git config --global: the includeIf leg fails.
+#   MW13. util/base_guard.ts sweepRunBranches: drop held.has(id); the MW sweep leg fails (the kept and the unfinished run branches are deleted).
 #   MW10. issues_run.ts finishManaged: key "never started" on the run directory instead of events.jsonl; the MW CLI never-started leg fails (kept).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -374,5 +377,13 @@ MWC_OUT2="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKE
     && [ -z "$(git -C "$MWC_REC/mirror.git" worktree list --porcelain | grep '^worktree .*/worktrees/e10-')" ] && [ ! -e "$MWC_REC/issues/7.lease" ] && [ ! -s "$MWC_REC/runs.jsonl" ] && [ ! -s "$MWC/stub.log" ] \
     && ok "MW CLI: a dead holder's lease is taken over; a run refused before its first event (issue fetch failed) leaves no worktree, no lease and no run line" \
     || { bad "MW CLI never started: rc $MWC_RC2"; printf '%s\n' "$MWC_OUT2" | tail -6 | sed 's/^/    | /'; ls -A "$MWC_REC/worktrees" "$MWC_REC/issues" 2>&1 | sed 's/^/    ls| /'; }
+# MW CLI identity (lead ruling 4): no git identity anywhere and gh not signed in: refused in one sentence before the issue fetch, no worktree, no session
+git config --file "$MWC/noid.gitconfig" "url.$MWC/origin.git.insteadOf" https://github.com/acme/fixture.git; : > "$MWC/gh.log"; mkdir -p "$MWC/home-noid"
+MWC_OUT3="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL HOME="$MWC/home-noid" GIT_CONFIG_GLOBAL="$MWC/noid.gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree </dev/null 2>&1)"; MWC_RC3=$?
+[ "$MWC_RC3" = 2 ] && grep -q '^loki: git has no user.name and user.email for this run.s commits and gh is not signed in; set them with git config --global user.name ".*Nothing was run\.$' <<< "$MWC_OUT3" \
+    && [ -z "$(ls -A "$MWC/home-noid/.loki/repos/github.com/acme/fixture/worktrees" 2>/dev/null)" ] && ! grep -q '^issue view' "$MWC/gh.log" && [ ! -s "$MWC/stub.log" ] && [ -z "$(git config --file "$MWC/noid.gitconfig" --get user.name)" ] \
+    && ok "MW CLI identity: no git identity and no gh sign-in: exit 2 with one plain sentence, before the issue fetch; no worktree, no session, no identity written" \
+    || { bad "MW CLI identity: rc $MWC_RC3"; printf '%s\n' "$MWC_OUT3" | tail -4 | sed 's/^/    | /'; }
 
 finish
