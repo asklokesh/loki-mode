@@ -354,7 +354,9 @@ export class StartRequests {
   }
   view(r: StartRequest): StartView {
     const tail = logTail(r.log), alive = r.exit === undefined;
-    const state: StartState = r.runs.length > 0 ? (alive ? "running" : "exited") : alive ? "starting" : r.exit === 0 ? "exited" : "refused";
+    // refused needs proof: a non-zero exit code or a signal. An exit that reports neither (a spawn seam's bare callback) is only "exited".
+    const failed = (typeof r.exit === "number" && r.exit !== 0) || !!r.signal;
+    const state: StartState = r.runs.length > 0 ? (alive ? "running" : "exited") : alive ? "starting" : failed ? "refused" : "exited";
     const reason = state === "refused" ? (cliReason(tail) ?? (r.signal ? `loki stopped on ${r.signal} before its run began` : `loki exited with code ${r.exit} before its run began`))
       : state === "exited" && r.runs.length === 0 ? cliReason(tail) : null;
     const first = r.runs[0];

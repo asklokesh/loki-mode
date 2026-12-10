@@ -75,7 +75,8 @@ await leg("L1 preview then start: the dry run and the started run use exactly th
   const s = await a.req("POST", `/v1/contract/${pj.id}/start`, {});
   const sj = await s.json() as { ok: boolean; pid: number; contract_id: string };
   eq([s.status, sj.ok, sj.pid, sj.contract_id], [200, true, 4242, pj.id], "start");
-  eq(a.spawns.map((x) => [x.argv, x.cwd, x.env]), [[want, R, a.dries[0]!.env]], "spawned once with the previewed argv, cwd and env");
+  // HUB-ACTIONS item 3: the started run also gets the Hub's own URL (LOKI_CONTROL_HUB_URL), so it reports to the Hub the click came from; the dry run ships nothing
+  eq(a.spawns.map((x) => [x.argv, x.cwd, x.env]), [[want, R, { ...a.dries[0]!.env, LOKI_CONTROL_HUB_URL: "http://127.0.0.1" }]], "spawned once with the previewed argv, cwd and env");
   eq(a.dries[0]?.env, { LOKI_SESSION_MODEL: "sonnet" }, "the model option reaches both as LOKI_SESSION_MODEL");
   eq(a.rows().map((r) => `${r.kind}:${r.result}`), ["contract.preview:ok", "run.start:started", "contract.start:started"], "audit rows");
   const g = await a.req("GET", `/v1/contract/${pj.id}`);

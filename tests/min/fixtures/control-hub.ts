@@ -633,9 +633,13 @@ await leg("B3 auth: the new route is declared machine (a scoped token never star
 //   A2 repos.ts openLokiPrs: every covered issue is "ready" again (no draft rule): "HUB start-issues draft".
 //   A3 spawn.ts startAnswer: answer ok for a refused view: "HUB true ack".
 //   A4 shipper/discover.ts discoverControlUrl: ignore LOKI_CONTROL_HUB_URL: "HUB reports here".
-//   A5 routes/control.ts carriedOpts: carry a run.started max_cost_usd of 0 as a budget: "HUB retry carries".
+//   A5 routes/control.ts retry: ignore the Hub's own record of the start (carriedOpts(null, ...)): "HUB retry carries".
 //   A6 routes/control.ts guarded: drop the repo_not_local code: "HUB coded".
 //   A7 routes/control.ts: never deliver the note (drop the found hook): "HUB send back".
+//   A8 routes/control.ts brief retry: drop LOKI_CHANGE_ID: "HUB retry carries".
+// Run 2026-12-10 after commit 358443623, each alone: every plant turned only the legs named red (A1 also "B3 retry (F3)", which pins the same
+// managed retry). Stays green, by design: carrying a recorded max_cost_usd of 0 (">= 0" for "> 0" in carriedOpts), because the start route's own
+// budget check (spawn.ts runFlags) drops a zero cap a second time; the "never a zero cap" assertion holds either way.
 await leg("HUB retry managed: a run in Loki's own copy, and one whose folder is gone while the record is here, retry the way the repository page starts the issue (record dir, worktree isolation, git ceiling), carrying the provider", async () => {
   const t = mkHub(), s0 = spawned.length;
   const WM = join(rec.dir, "worktrees", "wt-hm51"); mkdirSync(WM, { recursive: true }); git(WM, "init", "-q");
