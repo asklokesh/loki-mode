@@ -11,18 +11,28 @@ import { isEnvelope, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { kidOf } from "./receipt_signer.ts";
 import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
+import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
 
 
 const boolOf = (v: string | null): boolean | null => (v === null ? null : /^(true|yes|on)$/i.test(v) ? true : /^(false|no|off)$/i.test(v) ? false : null);
+/** The loki.yaml then loki.yml texts that govern a run: read from the run's base commit (readRef, the same commit the instruction files are read from,
+ *  e10ext/knowledge_facts.ts), so the run's own agent cannot switch a setting off by editing the file; the working tree only when there is no base
+ *  commit (none given, or not a commit of this repository). A file absent at the base is absent: the default applies. */
+export function lokiYamlTextsAt(repoDir: string, baseSha?: string | null): string[] {
+  const ref = baseSha ? readRef(repoDir, baseSha) : null;
+  if (!ref) return lokiYamlTexts(repoDir);
+  const at = filesAtRef(repoDir, ref, ["loki.yaml", "loki.yml"]);
+  return ["loki.yaml", "loki.yml"].flatMap((n) => at.filter((f) => f.path === n).map((f) => f.text));
+}
 /** First loki.yaml (then loki.yml) that sets the key wins; absent or unreadable gives the default. */
-function yamlBool(repoDir: string, parent: string, key: string, dflt: boolean): boolean {
-  for (const t of lokiYamlTexts(repoDir)) { const b = boolOf(yamlKey(t, parent, key)); if (b !== null) return b; }
+function yamlBool(repoDir: string, parent: string, key: string, dflt: boolean, baseSha?: string | null): boolean {
+  for (const t of lokiYamlTextsAt(repoDir, baseSha)) { const b = boolOf(yamlKey(t, parent, key)); if (b !== null) return b; }
   return dflt;
 }
-/** receipts.pr_comment: on unless loki.yaml says false. */
-export const receiptCommentOn = (repoDir: string): boolean => yamlBool(repoDir, "receipts", "pr_comment", true);
-/** pr.draft_early: on unless loki.yaml says false. */
-export const draftEarlyOn = (repoDir: string): boolean => yamlBool(repoDir, "pr", "draft_early", true);
+/** receipts.pr_comment: on unless loki.yaml at the run's base commit says false (the working tree when there is no base commit). */
+export const receiptCommentOn = (repoDir: string, baseSha?: string | null): boolean => yamlBool(repoDir, "receipts", "pr_comment", true, baseSha);
+/** pr.draft_early: on unless loki.yaml at the run's base commit says false (the working tree when there is no base commit). */
+export const draftEarlyOn = (repoDir: string, baseSha?: string | null): boolean => yamlBool(repoDir, "pr", "draft_early", true, baseSha);
 
 /** One JWK list item: JSON ('{"kty":"OKP",...}') or a one-line YAML flow map ({kty: OKP, crv: Ed25519, x: ...}). */
 export function parseJwkItem(item: string): Record<string, string> | null {

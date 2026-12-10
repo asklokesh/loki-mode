@@ -80,6 +80,9 @@ function _loki {
                 agent)
                     _loki_agent
                     ;;
+                claim)
+                    _loki_claim
+                    ;;
                 cost)
                     _arguments \
                         '--json[Output machine-readable JSON]' \
@@ -357,6 +360,15 @@ function _loki_spec_files {
     _alternative \
         'specs:spec file:_files -g "*.(md|json|txt|yaml|yml)"' \
         'dirs:directory:_files -/'
+}
+
+function _loki_claim {
+    _arguments \
+        '1:claim subcommand:((list\:"Issue claims on origin with tip, holder run, pull request and squat flags"))' \
+        '--json[With list: print the claims as a JSON array]' \
+        '--takeover[Take issue N over from a holder that stopped]:issue number:' \
+        '--yes[With --takeover: skip the confirmation]' \
+        '--help[Show help]'
 }
 
 function _loki_council {

@@ -265,6 +265,7 @@ case "$r" in MISSING*"LOKI_PR_PASSPORT=0"*) ok "passport: LOKI_PR_PASSPORT=0 tur
 # classification against receipts.trusted_keys, the loki.yaml switches, the remote run list with a fake gh, and anyVerdict passports.
 cat > "$PP/rr.ts" <<'TS'
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 const root = process.env.RT_ROOT!, pp = process.env.PP!;
 const s = await import(`${root}/loki-ts/src/util/receipt_surface.ts`), rr = await import(`${root}/loki-ts/src/util/receipt_record.ts`), b = await import(`${root}/loki-ts/src/util/receipt_bundle.ts`);
 const out: string[] = [], say = (k: string, v: unknown): void => { out.push(`${k}=${String(v)}`); };
@@ -289,6 +290,14 @@ const yd = `${pp}/yaml`; mkdirSync(yd, { recursive: true });
 say("defaults", `${rr.receiptCommentOn(yd)},${rr.draftEarlyOn(yd)}`);
 writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: false\npr:\n  draft_early: false\n");
 say("off", `${rr.receiptCommentOn(yd)},${rr.draftEarlyOn(yd)}`);
+// The switches are read at the run's base commit: an edit in the working tree (what the run's agent can make) does not count; no base reads the tree.
+const gy = (...a: string[]): string => String(spawnSync("git", ["-C", yd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).stdout ?? "").trim();
+gy("init", "-q"); writeFileSync(`${yd}/README`, "r\n"); gy("add", "README"); gy("commit", "-qm", "base"); const base0 = gy("rev-parse", "HEAD");
+say("atBaseTreeOff", `${rr.receiptCommentOn(yd, base0)},${rr.draftEarlyOn(yd, base0)}`);
+gy("add", "loki.yaml"); gy("commit", "-qm", "off"); const base1 = gy("rev-parse", "HEAD");
+writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: true\npr:\n  draft_early: true\n");
+say("atBaseOff", `${rr.receiptCommentOn(yd, base1)},${rr.draftEarlyOn(yd, base1)}`);
+say("noBaseTree", `${rr.receiptCommentOn(yd, null)},${rr.draftEarlyOn(yd)}`);
 const gh = (args: string[]): { ok: boolean; out: string } => args[1]!.startsWith("repos/o/r/pulls") ? { ok: true, out: "7\thttps://github.com/o/r/pull/7\topen\ttrue\t\tloki/issue-3\t2026-12-10T00:00:00Z\n8\thttps://github.com/o/r/pull/8\tclosed\tfalse\t2026-12-09T00:00:00Z\tloki/e10-x\t2026-12-09T00:00:00Z\n" }
   : args[1]!.startsWith("repos/o/r/issues/7/") ? { ok: true, out: `${JSON.stringify(good)}\n` } : { ok: true, out: "" };
 const lr = rr.listRemoteRuns("o/r", k1, gh);
@@ -298,6 +307,9 @@ say("down", "error" in down);
 const pa = await b.buildPassport(`${pp}/bad/.loki/runs/e10-fr08-r1`, process.env, { anyVerdict: true });
 say("anyVerdict", "missing" in pa ? `missing:${pa.missing}` : `ok:${pa.verdict}`);
 if (!("missing" in pa)) say("recordHead", s.renderReceiptComment({ ...base, verdict: "PARTIAL", passport: pa }).includes("## Signed run record"));
+// A public repository: the summary leaves cost out, the signed envelope keeps it, and the comment says so in one line naming receipts.pr_comment: false.
+if (!("missing" in pa)) say("envelopeCostNote", [true, false, null].map((pr) => s.renderReceiptComment({ ...base, costUsd: 1.5, publicRepo: pr, passport: pa }).includes("includes this run's cost figures")).join(","));
+say("noEnvelopeNoNote", c1.includes("cost figures"));
 console.log(out.join("\n"));
 TS
 r="$(cd "$ROOT/loki-ts" && env PP="$PP" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bun "$PP/rr.ts" 2>&1)"
@@ -317,10 +329,15 @@ flowKeys=1
 flowBad=2
 defaults=true,true
 off=false,false
+atBaseTreeOff=true,true
+atBaseOff=false,false
+noBaseTree=true,true
 remote=7:draft:e10-fr08-r1:verified,8:merged:null:unverified
 down=true
 anyVerdict=ok:PARTIAL
-recordHead=true'
+recordHead=true
+envelopeCostNote=true,false,false
+noEnvelopeNoNote=false'
 [ "$r" = "$want" ] && ok "receipt record: per-run marker, private-only cost, verified/unchecked/unverified, loki.yaml switches, remote list, signed record for PARTIAL" || bad "receipt record legs gave: $r"
 # The push script keys the receipt upsert on the run marker and has a pr-close mode (static: the gh calls need a network).
 grep -qF '_e10_key="$_e10_rk"' "$ROOT/autonomy/lib/engine10-push.sh" && grep -qF 'select(.body | contains(\"$_e10_key\"))' "$ROOT/autonomy/lib/engine10-push.sh" && grep -qE '^    pr-close\)$' "$ROOT/autonomy/lib/engine10-push.sh" \

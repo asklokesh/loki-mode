@@ -695,6 +695,12 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   { const cl = irm.claimForRun({ repoDir, runDir, runId, noPr: noPr || sealPatch !== null || !!trackerRef || !isIssue, leaseIssue: recS && !("refused" in recS) ? recS.issue : null }); // CLAIM-FENCE (ADR-0007): the issue's branch on origin, created only when absent, before any model spend
     if (cl?.kind === "held") { process.stdout.write(`${cl.line}\n`); noteRefusal("other"); return 2; } // the one deliberate stop: someone else holds the issue
     if (cl) (json ? process.stderr : process.stdout).write(`${cl.line}\n`); }
+  // CLAIM-FENCE release on every end: a run that opens no pull request releases its claim on a normal end, a thrown error (finally) and SIGINT or
+  // SIGTERM (cli.ts exits 130/143 outside the worker window, which skips finally; the exit listener runs the synchronous release). releaseClaim deletes
+  // the branch only while it is still at this run's bare claim commit, never once it holds pushed work.
+  let claimSettled = false; const releaseOnce = (timeoutMs?: number): void => { if (claimSettled) return; claimSettled = true; const rl = irm.releaseForRun({ repoDir, runDir, ...(timeoutMs ? { timeoutMs } : {}) }); if (rl) process.stderr.write(`${rl}\n`); };
+  const releaseOnExit = (): void => { releaseOnce(20_000); }; // a stopped run waits at most 20 s for origin process.once("exit", releaseOnExit);
+  try {
   const t0 = Date.now();
   const eventsPath = join(repoDir, eventsRelPath(runId));
   const cand = new CandidateView({ repoDir, columns: terminalWidth() }); // AWE-1: verbose mode shows the candidate diff and check ticks too
@@ -767,11 +773,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     },
   }).catch((e) => { if (!(e instanceof PreflightError)) throw e; process.stderr.write(`${e.message}\n`); refusedAs = e.blocker; return null; });
   clearInterval(tailTimer); stopPlan();
-  if (!res) { stopTail(); liveStop(); noteRefusal(refusedAs); recS?.end({ verdict: null, prUrl: null }); { const rl = irm.releaseForRun({ repoDir, runDir }); if (rl) process.stderr.write(`${rl}\n`); } return 2; } // preflight refused: exit 2 with the fatal line, before any run state; the claim is released
+  if (!res) { stopTail(); liveStop(); noteRefusal(refusedAs); recS?.end({ verdict: null, prUrl: null }); releaseOnce(); return 2; } // preflight refused: exit 2 with the fatal line, before any run state; the claim is released
   await new Promise((r) => setTimeout(r, 300)); // let the tail flush the last lines
   stopTail(); liveStop();
 
-  if (!res.prUrl) { const rl = irm.releaseForRun({ repoDir, runDir }); if (rl) process.stderr.write(`${rl}\n`); } // CLAIM-FENCE: no pull request, so the claim is released and a rerun is not stopped by it
+  if (!res.prUrl) releaseOnce(); else claimSettled = true; // CLAIM-FENCE: no pull request, so the claim is released and a rerun is not stopped by it
   const events = readEvents(eventsPath), f = fold(events); noteRefusalFromEvents(events); // AN-08: an intake refusal (dirty tracked tree) is named by the failed intake event
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
   const sawCost = events.some((e) => e.type === "cost"), cli = process.env.LOKI_E10_INVOKER === "cli";
@@ -801,4 +807,5 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   process.stdout.write(json ? `${JSON.stringify({ ...JSON.parse(out), summary: { ...summaryObject(ui), ...(riskLine ? { risk: riskLine } : {}) } })}\n` : quiet ? withRiskLine(formatRunSummary(ui, { color: useColor() }), riskLine, 99) + (handoffRef ? `${handoffRef}\n` : "") : verbose ? `${outM}\n${withRiskLine(formatRunSummary(ui, { color: useColor() }), riskLine, 99)}${handoffRef ? `${handoffRef}\n` : ""}` : withNextBlock(outM, ui, { review: handoffRef, readiness: typeof rdy === "string" ? rdy : "", risk: riskLine && outM.replace(/\n+$/, "").split("\n").length - (mergeYes ? 1 : 0) + 2 + (capLine ? 1 : 0) <= 7 ? riskLine : null, proof: card ? rs.renderAweProofLine(card) : null })); // #765: the summary block, then the dashboard, readiness and risk lines each on its own, then one Next: line (next, review, proof); the risk line shows when it did at v11.211.2 (a short summary: block plus Next plus it within 7 lines)
   if (card && verbose) process.stdout.write(`\n${rs.renderAweProofCard(card, useColor())}\n`); // AWE-2: the full proof card, after the summary, under --verbose
   return res.outcome === "CANCELLED" && res.notProven.some((n) => n.endsWith("SIGTERM")) ? 143 : exitCodeOf(res.outcome); // a SIGTERM cancel keeps the conventional 128+15
+  } finally { process.off("exit", releaseOnExit); releaseOnce(); } // CLAIM-FENCE: no-op once settled (pull request opened, or already released)
 }

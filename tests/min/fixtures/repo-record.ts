@@ -470,6 +470,33 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const l2 = ir.releaseClaim(rd2, ir.claimSh(d, o8)) ?? "";
     eq([tipOn(o8, "loki/issue-2"), ir.heldClaim(rd2), l2.includes("now belongs to another run"), l2.includes("--delete")], [moved, null, true, false], `moved: ${l2}`);
   });
+  await leg("K11 a bare claim from another machine past LOKI_CLAIM_STALE_MIN is stale; one with an open pull request, work, an unknown pull request or a fresh time is not", () => {
+    const now = new Date("2026-12-10T12:00:00Z"), ago = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
+    const h = { tip: "a".repeat(40), pr: null, prKnown: true, trailers: { run: "r-other", machine: "0000000000000000", base: "b", issue: 5 }, bare: true, kind: "claim", time: ago(61) };
+    const st = (x: Record<string, unknown>, min = 60) => ir.staleClaim({ ...h, ...x }, false, { now, staleMin: min });
+    const old = st({}) ?? "";
+    yes(old.includes("another machine") && old.includes("LOKI_CLAIM_STALE_MIN") && old.includes("61 minutes"), `old bare claim: ${old}`);
+    eq([st({ time: ago(59) }), st({ pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }), st({ bare: false }), st({ prKnown: false }), st({}, 0), st({ time: ago(-120) }), st({ time: "not a time" }), st({ trailers: { ...h.trailers, machine: ir.machineId() } })],
+      [null, null, null, null, null, null, null, null], "not stale: fresh, open pull request, work on it, unknown pull request, limit off, future time, bad time, this machine without the lease");
+    eq([ir.claimStaleMin({}), ir.claimStaleMin({ LOKI_CLAIM_STALE_MIN: "15" }), ir.claimStaleMin({ LOKI_CLAIM_STALE_MIN: "0" }), ir.claimStaleMin({ LOKI_CLAIM_STALE_MIN: "soon" })], [60, 15, 0, 60], "LOKI_CLAIM_STALE_MIN");
+    const o11 = mkOrigin("k11o"), d = cloneOf(o11, "k11"), head = g(d, "rev-parse", "HEAD");
+    const first = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000011Z-0001"), runId: "e10-20261210T000011Z-0001", issue: 11, parent: head, slug: null, sh: ir.claimSh(d, o11), leaseHeld: false });
+    const tip = tipOn(o11, "loki/issue-11");
+    const fresh = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000011Z-0002"), runId: "e10-20261210T000011Z-0002", issue: 11, parent: head, slug: null, sh: ir.claimSh(d, o11), leaseHeld: false, staleMin: 60 });
+    eq([first.kind, fresh.kind, tipOn(o11, "loki/issue-11")], ["claimed", "held", tip], "this machine's own bare claim without the lease is never taken by age");
+  });
+  await leg("K12 release deletes only the bare claim commit: a claim that holds this run's pushed work is kept and named; a run with no claim releases nothing", () => {
+    const o12 = mkOrigin("k12o"), d = cloneOf(o12, "k12"), head = g(d, "rev-parse", "HEAD"), rd = runDirOf(d, "e10-20261210T000012Z-0001");
+    const c = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000012Z-0001", issue: 12, parent: head, slug: null, sh: ir.claimSh(d, o12), leaseHeld: false });
+    eq([c.kind, ir.readClaim(rd)?.claim_sha === tipOn(o12, "loki/issue-12")], ["claimed", true], "claim_sha recorded");
+    g(d, "checkout", "-q", "-b", "work", tipOn(o12, "loki/issue-12")); const work = commit(d, "w.txt", "w\n"); g(d, "push", "-q", "origin", `${work}:refs/heads/loki/issue-12`);
+    ir.writeClaim(rd, { ...ir.readClaim(rd)!, tip: work }); // what stages/pr.ts does after its leased push
+    const l = ir.releaseClaim(rd, ir.claimSh(d, o12)) ?? "";
+    eq([tipOn(o12, "loki/issue-12"), ir.heldClaim(rd) !== null, l.includes("is kept"), l.includes("--takeover 12")], [work, true, true, true], `kept: ${l}`);
+    eq(ir.releaseForRun({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000012Z-0002") }), null, "no claim, nothing released");
+    const sup = readFileSync(join(ROOT, "loki-ts/src/engine10/supervisor.ts"), "utf8");
+    yes(/process\.once\("exit", releaseOnExit\)/.test(sup) && /\} finally \{ process\.off\("exit", releaseOnExit\); releaseOnce\(\); \}/.test(sup), "supervisor main releases on a throw (finally) and on SIGINT/SIGTERM exits (exit listener)");
+  });
   await leg("K10 loki undo plans no revert of the empty claim commit (git revert stops on an empty commit); the run's work commit is still planned", async () => {
     const { buildPlan } = await import(join(ROOT, "loki-ts/src/commands/undo.ts"));
     const d = mkRepo("k10"); g(d, "branch", "-M", "main"); const b0 = g(d, "rev-parse", "HEAD"), id = "e10-20261210T000010Z-0010";

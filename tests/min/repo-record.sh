@@ -43,6 +43,8 @@
 #   P18 releaseClaim: a lost claim still counted as held           -> K8 red
 #   P19 autonomy/loki: the merge call without --match-head-commit  -> K9 red
 #   P20 pushedBranchOf: always the run branch                      -> K2a red
+#   P21 staleClaim: no age limit for another machine's bare claim  -> K11 red (written 2026-12-10, not yet run)
+#   P22 releaseClaim: claim_sha not compared with the tip          -> K12 red (written 2026-12-10, not yet run)
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
