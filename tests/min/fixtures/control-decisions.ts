@@ -435,6 +435,8 @@ await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/
   mods.splice(decAt, 1);
   const d2 = join(T, "app2"); mkdirSync(join(d2, "repo"), { recursive: true });
   const t2 = createApp({ dbPath: join(d2, "control.db"), repoDir: join(d2, "repo"), answerDir: join(d2, "answers"), loopbackOnly: true, token: OWNER, tenancy: true });
+  // The same machine as the first app: srcH's folder is on it (local_repos), so local_repo (HUB-QUEUE) reads true in both and only the module differs.
+  t2.db.$client.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('srcH', ?, 'r', '2026-12-09T00:00:00Z')").run(REPO);
   const r = await call(t2.app, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcH", run_id: "hub-r2", events: runEvents("hub-r2", (e) => { if (e.type === "stage.completed" && e.stage === "seal") (e.data.issue_acceptance as { status: string }[])[3]!.status = "unmet"; }) } });
   ok(r.status === 200, "ingest");
   const without = (await call(t2.app, "GET", "/v1/runs/srcH/hub-r2", { tok: OWNER })).text;
