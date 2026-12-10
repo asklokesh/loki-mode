@@ -52,21 +52,22 @@ export function sizeTask(task: string, map: RepoMap | null, tests: TestMap | nul
 }
 
 /** JUDGE INTAKE (stages/plan.ts): the judge's advice on the task's size and whether to plan, recorded on the variant event as judged and in
- *  <runDir>/judged-size.json so plan, wall and implement read one size. Advice only: it replaces the rule's size only when the two disagree AND the run is a
- *  fix run or every reason the rule gave is the named-file count (the counts a judge reads better: one page that names 54 files is not large work). */
+ *  <runDir>/judged-size.json so plan, wall and implement read one size. It replaces the rule's size when it is LARGER (a short brief that asks for two broad
+ *  deliverables is not small work), and in either direction on a fix run or when every reason the rule gave is the named-file count (the counts a judge reads
+ *  better: one page that names 54 files is not large work). A smaller judgment is advice only otherwise, so a judge never talks a run out of a plan the rule kept. */
 export interface JudgedSize { size: TaskSize; plan_or_skip: "plan" | "skip"; reason: string }
 export const JUDGED_SIZE_FILE = "judged-size.json";
-const FILE_COUNT_REASON = /^task names \d+ (distinct )?files > \d+/;
+const FILE_COUNT_REASON = /^task names \d+ (distinct )?files > \d+/, SIZE_ORDER: readonly TaskSize[] = ["small", "normal", "large"];
 export function judgedSizeOf(v: unknown): JudgedSize | null {
   const o = v as Record<string, unknown> | null, size = o?.["size"], pos = o?.["plan_or_skip"], reason = o?.["reason"];
   if ((size !== "small" && size !== "normal" && size !== "large") || (pos !== "plan" && pos !== "skip") || typeof reason !== "string" || !reason.trim()) return null;
   return { size, plan_or_skip: pos, reason: reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) };
 }
-/** The size a run uses: the rule's, unless the judge disagrees on a fix run or on a size the rule set by the file count alone. Pure. */
+/** The size a run uses: the judge's when it is larger than the rule's, or when it differs on a fix run or on a size the rule set by the file count alone; else the rule's. Pure. */
 export function effectiveSize(rule: { size: TaskSize; reasons: string[] }, judged: JudgedSize | null, task: string): { size: TaskSize; reasons: string[] } {
   if (!judged || judged.size === rule.size) return rule;
-  const fixRun = fixRunScope(task) !== task, byCount = rule.reasons.length > 0 && rule.reasons.every((r) => FILE_COUNT_REASON.test(r));
-  return fixRun || byCount ? { size: judged.size, reasons: [...rule.reasons, `judged ${judged.size} instead: ${judged.reason}`] } : rule;
+  const fixRun = fixRunScope(task) !== task, byCount = rule.reasons.length > 0 && rule.reasons.every((r) => FILE_COUNT_REASON.test(r)), larger = SIZE_ORDER.indexOf(judged.size) > SIZE_ORDER.indexOf(rule.size);
+  return fixRun || byCount || larger ? { size: judged.size, reasons: [...rule.reasons, `judged ${judged.size} instead: ${judged.reason}`] } : rule;
 }
 export function readJudgedSize(runDir: string | undefined): JudgedSize | null {
   if (!runDir) return null;

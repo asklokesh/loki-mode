@@ -80,7 +80,7 @@ export const planStage: Stage = {
     const testMap = (prior.intake?.testmap as TestMap | undefined) ?? null;
 
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
-    // JUDGE INTAKE: one judge call reads the task as advice on its size and on planning; the rule stands unless sizing.ts effectiveSize lets the judgment in
+    // JUDGE INTAKE: one judge call reads the task's size and whether to plan; a larger judged size is used (a small rule becomes a planned large run), a smaller one only on a fix run or a file-count size (sizing.ts effectiveSize)
     const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
       question: "Size this coding task for an autonomous run. small: one focused change a single session finishes without a plan. normal: a few files or steps. large: several independent deliverables that should be split. " +
         'Also say whether a separate planning session would help. A list of file names is not size by itself: judge the work. Reply with one JSON object: {"size":"small"|"normal"|"large","plan_or_skip":"plan"|"skip","reason":"one sentence"}',
