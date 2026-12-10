@@ -9,6 +9,8 @@ export interface TimelineStageView {
   duration: string | null;
   /** Seconds, only to size the segment. Missing or null gives the segment a small fixed share. */
   seconds?: number | null;
+  /** The whole reason a skipped stage gave, shown on hover; the duration carries a short form. */
+  why?: string;
 }
 
 const WORD: Record<StageStatus, string> = { done: "done", running: "working", waiting: "next", skipped: "skipped", failed: "stopped here" };
@@ -29,7 +31,7 @@ export function Timeline({ stages, current = null, label = "Run timeline" }: { s
         return (
           <li key={`${s.name}-${i}`} className={cls} style={{ flex: grow }} aria-current={st === "running" ? "step" : undefined}>
             <b>{s.name}</b>
-            <span>{s.duration ?? WORD[st]}</span>
+            <span title={s.why}>{s.duration ?? WORD[st]}</span>
           </li>
         );
       })}

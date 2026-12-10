@@ -269,6 +269,16 @@ export function continuedFrom(intake: Record<string, unknown> | undefined | null
   for (const k of ["run_id", "lines_met", "lines_total", "findings", "fix_run", "proof_reused"]) if (k in o) pick[k] = o[k];
   return { continues: pick };
 }
+/** RELEASE B: the promise list the plan stage recorded (engine10/stages/plan.ts promiseFor), from the plan stage event (data.promise, or data.promise_none
+ *  with the reason), else the intake-promise judge event of a plan stage that was cut. Lines are text and a check kind; null when nothing was recorded. */
+const PROMISE_CHECKS = new Set(["test", "command", "read", "none", "unclassified"]);
+export function promiseView(evs: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): { source: string; lines: { line: string; check: string }[] } | { none: string } | null {
+  const pe = evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data;
+  const raw = (pe?.promise as { source?: unknown; lines?: unknown } | undefined) ?? (() => { const j = evs.findLast((e) => e.type === "judge" && e.data["key"] === "intake-promise")?.data["promise"]; return Array.isArray(j) ? { source: "judge", lines: j } : undefined; })();
+  const lines = Array.isArray(raw?.lines) ? (raw!.lines as { line?: unknown; check?: unknown }[]).filter((l) => typeof l?.line === "string" && l.line.trim() !== "").map((l) => ({ line: String(l.line).slice(0, 300), check: PROMISE_CHECKS.has(String(l.check)) ? String(l.check) : "unclassified" })).slice(0, 10) : [];
+  if (lines.length) return { source: raw?.source === "plan" ? "plan" : "judge", lines };
+  return typeof pe?.promise_none === "string" && pe.promise_none ? { none: pe.promise_none.slice(0, 300) } : null;
+}
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -298,6 +308,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const intakeAcc = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data as Record<string, unknown> | undefined;
   const accRows: Record<string, unknown>[] = Array.isArray(sealAcc?.issue_acceptance) ? (sealAcc!.issue_acceptance as Record<string, unknown>[]) : Array.isArray(proofEv?.statuses) ? (proofEv!.statuses as Record<string, unknown>[]) : Array.isArray(intakeAcc?.issue_acceptance) ? (intakeAcc!.issue_acceptance as unknown[]).map((l): Record<string, unknown> => ({ line: String(l), status: "waiting" })) : [];
   const acceptance = accRows.map((x) => ({ line: String(x.line ?? ""), status: x.status === "met" ? "met" : x.status === "unmet" ? "unmet" : "waiting", checks: typeof x.checks === "number" ? x.checks : 0, reason: typeof x.reason === "string" ? x.reason : null }));
+  const promise = promiseView(evs); // RELEASE B: a run with no acceptance list of its own: what a model promised before the build, never mixed into acceptance
   const proof = proofEv ? { round: Number(proofEv.round ?? 1), exit: typeof proofEv.exit === "number" ? proofEv.exit : null, proved: Number(proofEv.proved ?? 0), failed: Number(proofEv.failed ?? 0), seconds: Number(proofEv.seconds ?? 0) } : null;
   return {
     ...withLive(db, r),
@@ -308,7 +319,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     stages_completed: f.completed,
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
-    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
+    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
     delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),

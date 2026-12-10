@@ -162,10 +162,13 @@ export function foldStages(stages: readonly TimelineStage[], running: boolean, c
   return out;
 }
 /** The timeline's segments: what each shown stage took, or a word for it. */
+/** RELEASE B: why a shown stage was skipped, from the engine's own reason (stage.skipped data.reason); the plan's reason first, since the Contract column
+ *  also holds the Wall, whose skip reason is the same default on every run. Null when no member recorded one. */
+export const skippedWhy = (g: ShownStage): string | null => { const m = g.members.find((x) => x.stage === "plan" && x.reason) ?? g.members.find((x) => x.reason); return m?.reason ? String(m.reason) : null; };
 export function timelineOf(folded: readonly ShownStage[], running: boolean, prUrl: string | null): TimelineStageView[] {
   return folded.map((g, i) => ({
-    name: g.name, status: g.status, seconds: g.seconds,
-    duration: g.status === "skipped" ? "skipped" : g.status === "running" ? (g.seconds !== null ? `${duration(g.seconds)}, working` : "working")
+    name: g.name, status: g.status, seconds: g.seconds, ...(g.status === "skipped" && skippedWhy(g) ? { why: skippedWhy(g)! } : {}),
+    duration: g.status === "skipped" ? (skippedWhy(g) ? `skipped: ${clip(skippedWhy(g)!, 48)}` : "skipped") : g.status === "running" ? (g.seconds !== null ? `${duration(g.seconds)}, working` : "working")
       : g.status === "waiting" ? (running ? "next" : "not reached") : i === STAGES.length - 1 && prUrl ? "pull request opened" : g.seconds !== null ? duration(g.seconds) : null,
   }));
 }

@@ -30,6 +30,10 @@
 #   canForget ignores the gone state (H6).
 #   New work repository (after commit ebbca65aa): data.ts startChoices sends the origin name as the value (R1); NewWork.tsx initialRepo keeps a
 #   requested repository with no checkout (R2). Each turned the "New work's default repository" leg red.
+#   Release B promise list and stage reasons (legs written, not run; the founder deferred suites to the final pass): runs.ts promiseView: read only
+#   stage.completed for the plan (the skipped row reads null) (B-P1); drop the intake-promise judge-event fallback (the cut row reads null) (B-P2);
+#   detail.ts timelineOf: drop the why (the strip row reads "skipped") (B-P3); skippedWhy: take the first member's reason instead of the plan's (the
+#   strip row reads the Wall's default reason) (B-P4).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -356,5 +360,23 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "runners: ${l#PASS }" ;; FAIL\ *) bad "runners: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "runners driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+
+# RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
+# intake-promise judge event of a cut plan stage), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason
+# before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.
+PRV="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, r = await import(R + "/packages/control-plane/src/server/runs.ts"), d = await import(R + "/packages/control-plane/ui/src/lib/detail.ts"), j = JSON.stringify;
+const lines = [{ line: "The settings page lists every provider", check: "test" }, { line: "y", check: "weird" }];
+const st = [{ stage: "intake", started_at: "2026-12-10T00:00:00Z", ended_at: "2026-12-10T00:00:05Z", status: "completed", reason: null }, { stage: "wall", started_at: null, ended_at: null, status: "skipped", reason: "Wall session off (default; LOKI_E10_WALL=1 turns it on)" }, { stage: "plan", started_at: null, ended_at: null, status: "skipped", reason: "small task: implementer plans; 2 promised lines written before the build" }];
+const strip = d.timelineOf(d.foldStages(st, false, null, null), false, null)[1];
+console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise: { source: "judge", lines } } }])),
+  j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "intake-promise", promise: [lines[0]] } }])),
+  j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } }])),
+  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip.why, strip.duration].join("|"));
+' 2>&1)"
+[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised lin...' ] \
+    && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage, or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
+    || bad "Release B Hub gave: $PRV"
 
 finish
