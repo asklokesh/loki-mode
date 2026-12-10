@@ -48,6 +48,7 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["verify not proven"], plain: "Checking left something unproven." },
   { kinds: ["config in commit"], plain: "The change edits test, build or lint settings the task did not ask for." },
   { kinds: ["review open"], plain: "Review findings from the coding stage are still open." },
+  { kinds: ["review question"], plain: "The reviewer and the builder disagree on what the issue asks. Loki needs your answer." },
   { kinds: ["review note"], plain: "The reviewer left a note. It does not hold the label." },
   { kinds: ["one reviewer", "reviewer"], plain: "No second reviewer looked at this change." },
   { kinds: ["full suite"], plain: "The full test suite was not run." },
@@ -105,7 +106,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "app boot": "proof",
   "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
   "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
-  "conflict claimed, not measured": "disclosure", "disclosure": "disclosure",
+  "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision",
 };
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
 export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
@@ -135,7 +136,12 @@ const NAME_DETAIL = new Set(["check fails", "check not run", "weakened test", "W
  *  as the one review item, never as "the issue left a choice open". A finding still open names the finding itself. */
 const REVIEW_HOLD = /^(reviewer finding still open after the fix: |review block open: |the follow-up review did not say which earlier findings are closed|changed after the last review: )/;
 const FINDING_OPEN = "reviewer finding still open after the fix: ";
+/** REVIEW-CONVERGE: a finding the builder answered with a reason and the reviewer still disputes (implement.ts QUESTION_HOLD_LEAD on review_state.still_open).
+ *  Another run cannot settle what the issue means, so it is a question for the person (class decision), never "run loki start again". */
+export const QUESTION_OPEN = `${FINDING_OPEN}QUESTION: `;
+export const QUESTION_TODO = "Answer it: accept the change as it is (decide it fair on the Hub, or mark the pull request ready), or write what you want into the issue, then run loki start on it again";
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>): DisplayItem {
+  if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
   if (REVIEW_HOLD.test(detail)) return detail.startsWith(FINDING_OPEN)
     ? { kind: "review open", class: "work", what: "a reviewer finding is still open", file: detail.slice(FINDING_OPEN.length).trim().slice(0, 160), todo: "Fix it in the pull request before you merge, or run loki start on this task again", raw: detail }
     : { kind: "review open", class: "work", what: lower1(BY_KIND.get("review open")!.plain), file: null, todo: "Run loki start on this task again to finish it", raw: detail };

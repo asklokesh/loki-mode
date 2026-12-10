@@ -52,7 +52,7 @@ export class LiveConsole {
   private title = "Loki"; private model = ""; private url: string | null = null; private spent: string | null = null;
   private runId: string | null = null; private dashBusy = false; private dashNote = ""; private dashFail: string | null = null; private dashLink: string | null = null; private dashLinkNeeded = false;
   private readonly stage = new Map<string, { state: StageState; at: number; s?: number }>();
-  private lines: { text: string; state: LineState; checks: number; why?: string }[] = []; private lineSource = "the issue's own lines";
+  private lines: { text: string; state: LineState; checks: number; why?: string; disputed?: boolean }[] = []; private questioned = new Set<number>(); /* REVIEW-CONVERGE: acceptance lines the run put to the person as a question (review.early question_lines) */ private lineSource = "the issue's own lines";
   private readonly seen: EventEnvelope[] = []; private readonly recent: string[] = [];
   private diff = ""; private proof = ""; private tests = { pass: 0, fail: 0 }; private outcome = ""; private pr = "";
   private out: (s: string) => void; private unhook: (() => void)[] = []; private midLine = false;
@@ -167,6 +167,7 @@ export class LiveConsole {
     if (e.type === "pr.opened" && typeof d["url"] === "string") this.pr = String(d["url"]);
     if (e.type === "run.completed") { if (!this.outcome && typeof d["verdict"] === "string") this.outcome = String(d["verdict"]); if (!this.pr && typeof d["pr_url"] === "string") this.pr = String(d["pr_url"]); }
     if (e.type === "proof.base" && !d["cached"]) this.note(d["available"] ? `proof run against the base commit too: ${Number(d["also_pass_on_base"] ?? 0)} of ${Number(d["passing"] ?? 0)} passing checks also pass without the change` : `proof not compared with the base commit: ${String(d["why"] ?? "not available").slice(0, 160)}`);
+    if (e.type === "review.early" && Array.isArray(d["question_lines"])) for (const n of d["question_lines"] as unknown[]) if (typeof n === "number") this.questioned.add(n);
     if (e.type === "acceptance.round") this.note(`acceptance check, round ${Number(d["round"] ?? 1)}: ${Number(d["met"] ?? 0)} met, ${Number(d["unmet"] ?? 0)} handed back to the session`);
     this.render();
   }
@@ -177,7 +178,7 @@ export class LiveConsole {
   }
   private setLines(rows: Record<string, unknown>[], source: unknown): void {
     if (!rows.length) return;
-    this.lines = rows.map((r, i) => ({ text: String(r["line"] ?? this.lines[i]?.text ?? `line ${i + 1}`), state: (r["status"] === "met" ? "met" : r["status"] === "unmet" ? "unmet" : "waiting") as LineState, checks: Number(r["checks"] ?? 0), ...(typeof r["reason"] === "string" ? { why: r["reason"] as string } : {}) }));
+    this.lines = rows.map((r, i) => ({ text: String(r["line"] ?? this.lines[i]?.text ?? `line ${i + 1}`), state: (r["status"] === "met" ? "met" : r["status"] === "unmet" ? "unmet" : "waiting") as LineState, checks: Number(r["checks"] ?? 0), ...(typeof r["reason"] === "string" ? { why: r["reason"] as string } : {}), ...(r["disputed"] === true ? { disputed: true } : {}) }));
     if (source === "plan") this.lineSource = "written by Loki from the issue";
   }
 
@@ -197,7 +198,7 @@ export class LiveConsole {
     const items: string[][] = []; // one acceptance line each, with its reason under it when that is shown
     this.lines.forEach((l, i) => {
       const mark = l.state === "met" ? this.c("32", "[ ok ]") : l.state === "unmet" ? this.c("31", "[ no ]") : this.c("2", "[ .. ]");
-      const tail = l.state === "met" && l.checks ? `  ${l.checks} check${l.checks === 1 ? "" : "s"}` : "";
+      const said = this.questioned.has(i + 1) ? "met by the checks, questioned by the reviewer" : l.disputed ? "met by the checks, the reviewer says not met" : "", tail = l.state !== "met" ? "" : [l.checks ? `${l.checks} check${l.checks === 1 ? "" : "s"}` : "", said].filter(Boolean).map((x, k) => (k ? `, ${x}` : `  ${x}`)).join(""); // REVIEW-CONVERGE: a line the checks meet and the reviewer questions or disputes never reads as a plain ok
       items.push([`  ${mark} ${String(i + 1).padStart(2)}  ${this.safe(l.text, w - 16 - tail.length)}${this.c("2", tail)}`, ...(l.state === "unmet" && l.why && (final || this.details) ? [this.c("2", `             ${this.safe(l.why, w - 14)}`)] : [])]);
     });
     const met = this.lines.filter((l) => l.state === "met").length, recent = this.details && !final ? this.recent.slice(-8).map((x) => this.c("2", `  ${this.safe(x, w - 2)}`)) : [];

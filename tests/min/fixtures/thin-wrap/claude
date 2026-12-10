@@ -9,6 +9,9 @@
 #   prover_edit  the prover edits calc.ts and creates prover-made.txt in the repository (cell 8: both are put back)
 #   fix          the author's one fix turn: fixit (multiply returns a * b), break (renames multiply, adds the docs line), none (default: changes nothing)
 #   fix2         REVIEW-ROUNDS: the second fix turn (-pf-pf), same values plus note (appends a comment line); absent, the second turn does what fix says
+#   fix_reply    REVIEW-CONVERGE: the fix turns' reply text (before LOKI_DONE), e.g. "DECLINED 1: <why>"
+#   review_first, review_follow, review_seal   REVIEW-CONVERGE: the reply (result text) of the first in-run review, of every follow-up or closing read, and of the
+#                seal review (any whole-diff read after the first); each read is also logged as "<iteration> pass:review-<kind>" and its prompt kept as $TW_PROMPTS/review-<kind>.<n>. Absent: the e2e stub answers.
 #   timing       REVIEW-BESIDE-PROOF legs 14 to 17: the prover sleeps 4 s and the reviewer 2 s (or the seconds in review_sleep), and each writes
 #                "<who> start|end <epoch ms>" lines to $TW_LOG.t; the reviewer writes its own PID to $TW_LOG.rpid (leg 17 checks that PID only)
 # TW_LOG gets "<LOKI_ITERATION> <kind>" for every -p call this wrapper answers or passes on; TW_PROMPTS gets each prompt as <dir>/<LOKI_ITERATION>.
@@ -21,6 +24,12 @@ logit() { [ -n "${TW_LOG:-}" ] && echo "$it $1" >> "$TW_LOG"; return 0; }
 ms() { python3 -I -c 'import time; print(int(time.time() * 1000))'; }
 tlog() { [ -f "$cfg/timing" ] && [ -n "${TW_LOG:-}" ] && echo "$1 $2 $(ms)" >> "$TW_LOG.t"; return 0; }
 case "$prompt" in "You are an independent code reviewer."*)
+  rk=first; case "$prompt" in *"This is a follow-up review."*) rk=follow ;; *) if [ -n "${TW_LOG:-}" ] && [ -f "$TW_LOG.first" ]; then rk=seal; elif [ -n "${TW_LOG:-}" ]; then : > "$TW_LOG.first"; fi ;; esac # the first whole-diff read is the in-run one, any later one the seal's
+  if [ -f "$cfg/review_$rk" ]; then
+    [ -n "${TW_LOG:-}" ] && echo "$it pass:review-$rk" >> "$TW_LOG" # the pass: tag keeps reviews out of TWSESS, as the stub's own reviews are
+    if [ -n "${TW_PROMPTS:-}" ]; then mkdir -p "$TW_PROMPTS"; k=1; while [ -e "$TW_PROMPTS/review-$rk.$k" ]; do k=$((k + 1)); done; printf '%s\n' "$prompt" > "$TW_PROMPTS/review-$rk.$k"; fi
+    python3 -I -c 'import json,sys; print(json.dumps({"type": "result", "result": open(sys.argv[1]).read(), "total_cost_usd": 0.01}))' "$cfg/review_$rk"; exit 0
+  fi
   if [ -f "$cfg/timing" ]; then echo "$$" > "$TW_LOG.rpid"; tlog reviewer start; sleep "$(cat "$cfg/review_sleep" 2>/dev/null || echo 2)"; "$real" "$@"; rc=$?; tlog reviewer end; exit "$rc"; fi ;;
 esac
 mult() { printf '\nexport function multiply(a: number, b: number): number {\n  return a %s b;\n}\n' "$1" >> calc.ts; }
@@ -53,6 +62,7 @@ if [ "$st" = implement ]; then
         note) printf '// reviewed again\n' >> calc.ts ;;
         break) python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("export function multiply", "export function times") + "// multiply-docs\n")' ;;
       esac
+      [ -f "$cfg/fix_reply" ] && cat "$cfg/fix_reply"
       echo "LOKI_DONE"; exit 0 ;;
   esac
 fi
