@@ -261,6 +261,14 @@ if (SET === "mirror") {
   check(nocap.length === 2 && nocap.every((x) => x.cap === undefined && x.ledger === undefined && x.resolved === 0) && ir.runCapPool({}, 0) === null && ir.runCapPool({}, 5) === null
     && (await import(`${ROOT}/loki-ts/src/e10ext/budget_cap.ts`)).groupEnv({ HOME: "/h" }, 0, rec).LOKI_BUDGET_LIMIT === undefined, // the env every child gets: no cap, no ledger
     "MW NOCAP: no cap given: both issues run, no child gets LOKI_BUDGET_LIMIT or a ledger, resolveCap reads no cap, and no CapPool is made", JSON.stringify(nocap.map((x) => [x.ref, x.cap, x.ledger, x.resolved])));
+  { // NOCAP capMeter: with no cap (LOKI_E10_MAX_COST_USD 0) an inherited LOKI_BUDGET_LEDGER, usable or not, never reads as over; with a cap, an unusable one still fails closed
+    const bc = await import(`${ROOT}/loki-ts/src/e10ext/budget_cap.ts`), noop = () => {};
+    const good = join(T, "nocap-ledger.jsonl"); writeFileSync(good, JSON.stringify({ pid: 1, usd: 99 }) + "\n");
+    const bad = join(T, "nocap-not-a-dir", "x", "ledger"); writeFileSync(join(T, "nocap-not-a-dir"), "file");
+    const ov = (cap: string, ledger: string) => bc.capMeter(noop as never, { LOKI_E10_MAX_COST_USD: cap, LOKI_BUDGET_LEDGER: ledger }).over();
+    check([ov("0", good), ov("0", bad), ov("", bad), ov("5", bad), ov("5", good)].join() === "false,false,false,true,true",
+      "MW NOCAP capMeter: no cap never stops for an inherited ledger (usable or unusable); a cap still stops at the ledger total and fails closed on an unusable ledger", [ov("0", good), ov("0", bad), ov("", bad), ov("5", bad), ov("5", good)].join());
+  }
   // a live lease on an issue: that issue is not started and no worktree is made for it; the other issue runs
   const holder = rr.takeLease(rec, 51, "e10-20991231T000000Z-aaaa", join(T, "elsewhere"));
   const nWt = readdirSync(join(rec, "worktrees")).length;

@@ -71,7 +71,8 @@ export function capMeter<E extends (type: never, stage: never, data: Record<stri
     }
   }) as unknown as E;
   if (!ledger) return { emit, over: () => { sync(); return m.over(); }, remaining: () => { sync(); return m.remaining(); } };
-  const over = (): boolean => { if (broken) return true; const s = spent(); if (s === null) { broken = true; return true; } return capUsd > 0 && s >= capUsd; };
+  // no cap (0): nothing to compare, so an inherited ledger never stops the run, even an unusable one (founder rule: no cost stop unless the user set a cap)
+  const over = (): boolean => { if (!(capUsd > 0)) return false; if (broken) return true; const s = spent(); if (s === null) { broken = true; return true; } return capUsd > 0 && s >= capUsd; };
   const remaining = (): number | null => { if (capUsd <= 0) return null; const s = broken ? null : spent(); return s === null ? 0 : Math.max(capUsd - s, 0); };
   return { emit, over, remaining };
 }
