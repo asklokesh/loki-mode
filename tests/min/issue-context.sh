@@ -511,8 +511,10 @@ grep -q 'already covered: merged pull request #32' "$T/pf-merged.out" && ok "pre
 # another run only stops again. Plant: displayLabel ignores facts.preflightStop: the Outcome reads "(1 of 1 acceptance lines not met)" and this cell goes red.
 [ "$(cat "$T/pf-merged.rc")" = "6" ] && grep -qx 'verdict PARTIAL' <<< "$F" && grep -qx 'Outcome: *PARTIAL (already covered by merged pull request #32)' "$T/pf-merged.out" \
     && ok "preflight: the merged stop ends PARTIAL with exit code 6 and the Outcome line names the covering pull request" || bad "preflight: the merged stop ended rc $(cat "$T/pf-merged.rc"), $(grep '^verdict' <<< "$F"), $(grep '^Outcome:' "$T/pf-merged.out")"
+HO="$T/pf-merged/.loki/review/HANDOFF.md"
 grep -q '^Next: *Nothing to do: the merged pull request already covers this issue\. Reopen the issue with what is still missing if that is wrong\.  (' "$T/pf-merged.out" && ! grep -qi 'loki start\|no tests ran' "$T/pf-merged.out" \
-    && ok "preflight: the merged stop says there is nothing to do, with no work item and no run-again sentence" || bad "preflight: the merged stop output: $(grep -i '^Next:\|loki start\|no tests ran' "$T/pf-merged.out" | tr '\n' ';')"
+    && grep -qx '# Review handoff: PARTIAL (already covered by merged pull request #32) (draft)' "$HO" && ! grep -qi 'loki start\|again' "$HO" \
+    && ok "preflight: the merged stop says there is nothing to do, with no work item and no run-again sentence, in the terminal and HANDOFF.md" || bad "preflight: the merged stop output: $(grep -i '^Next:\|loki start\|no tests ran' "$T/pf-merged.out" | tr '\n' ';') handoff: $(grep -i '^# \|loki start\|again' "$HO" 2>&1 | head -3 | tr '\n' ';')"
 
 pf_run off PF_MODE=merged LOKI_ISSUE_PREFLIGHT=0
 F="$(cat "$T/pf-off.facts")"
