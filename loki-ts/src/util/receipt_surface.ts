@@ -18,7 +18,7 @@ export interface ReceiptCommentInput {
   runId: string;
   /** Wall-on-the-old-tree line from seal, when mutation proof ran. Absent on older callers. */
   mutationProof?: string | null;
-  /** Proof passport (DSSE envelope + public JWK) for a VERIFIED run; a `missing` reason is printed as one line. Absent: nothing is added. */
+  /** Proof passport (DSSE envelope + public JWK) for a VERIFIED run; a `missing` reason is printed as a plain "not signed" line. Absent: nothing is added. */
   passport?: Passport | null;
   /** ADR-0007 section 2: the run's cost in USD, printed only when publicRepo is false (a private repository); null or absent prints nothing. */
   costUsd?: number | null;
@@ -125,9 +125,13 @@ const DSSE_MARK = "<!-- loki-passport:dsse -->", JWK_MARK = "<!-- loki-passport:
 function passportBlock(mark: string, file: string, body: string): string[] {
   return [mark, `<details><summary>${file}</summary>`, "", "```json", body, "```", "", "</details>"];
 }
+/** The one not-proven line (and receipt.unsigned reason) of a receipt comment that carries no signed envelope; null when it carries one. */
+export function unsignedReceiptNote(p: Passport): string | null {
+  return "missing" in p ? `receipt comment not signed: ${p.missing}` : null;
+}
 function passportLines(p: Passport | null | undefined): string[] {
   if (!p) return [];
-  if ("missing" in p) return ["## Proof passport", `- Passport: ${p.missing}`];
+  if ("missing" in p) return ["## Not signed", `- This receipt is not signed, so anyone checking it reads it as unverified. Why: ${p.missing}`];
   const record = p.verdict !== undefined && p.verdict !== "VERIFIED" && p.verdict !== "ALREADY_SATISFIED";
   return [
     record ? "## Signed run record" : "## Proof passport",
