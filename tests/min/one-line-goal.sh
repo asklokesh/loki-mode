@@ -24,6 +24,13 @@
 #      gh_unauthenticated case (the run refuses again; the gh scenario must fail).
 #   2. loki-ts/src/engine10/supervisor.ts: put back the maybeAsk call after a VERIFIED run (the rating line
 #      appears and the run waits on stdin past the 5 s bound).
+#   MW3. issues_run.ts freshStart: start a checkout base from its HEAD; the MW base leg fails (and ISOLATION a in engine10-e2e-stub.sh).
+#   MW4. issues_run.ts recordSession end: drop the lease release; the MW batch leases-released leg and the dead-holder leg fail.
+#   MW5. issues_run.ts runOne: drop LOKI_BUDGET_LIMIT and LOKI_BUDGET_LEDGER from the child overlay; the MW batch cap leg and the caps leg fail.
+#   MW6. issues_run.ts addManaged: root outside <record>/worktrees; the MW base under-the-record leg, both batch legs and the leased-issue leg fail.
+#   MW7. issues_watch.ts ensureMirror: run without withMirrorLock; the MW lock leg fails (the two fetch spans overlap).
+#   MW8a. issues_run.ts runOne: drop the lease pre-check; the MW leased-issue leg fails (#51 starts beside its holder).
+#   MW8b. supervisor.ts runInManaged: drop the lease pre-check; the MW CLI leg fails (a worktree is made; the child's own takeLease still refuses, rc 2).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun

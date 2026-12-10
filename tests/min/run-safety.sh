@@ -154,6 +154,10 @@
 #  CP1. seal.ts proofTried: count a "yes" line as tried (the second tried value reads true: a change that only adds files would be held).
 #  CP2. proof_rerun.ts failsWithoutChange: drop the readersCount test (the CHANGE-PROOF cell reads ["doc","unit"] first).
 #  CP3. seal.ts: drop "|| proofCap" from verdict3a (no cell of this build sees it: add the engine leg when the founder allows runs).
+#  MW1. issues_run.ts managedCleanup: `worktree remove --force`; the MW argv leg fails (a remove ran with --force).
+#  MW2. issues_run.ts managedCleanup: skip the pushed check (no ls-remote, no tip compare); the MW not_pushed and push_differs legs fail (both removed).
+#  MW6. issues_run.ts addManaged: put the worktree root outside <record>/worktrees (a temp-style dir); the MW removed leg fails (not_managed) and the
+#       fixture stops before its last line.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
