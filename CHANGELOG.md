@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.216.1 (2026-12-10)
+
+Fix for a correct change being labelled PARTIAL, found on the first real run of 11.216.0. Not yet run through the full test suites; the full pass runs on this version.
+
+### Fixed
+- Example text in quotes inside an acceptance line is no longer mistaken for a product or service the change must add. Before, a line such as "returns the default message for `new Error('database exploded')`" could be marked unmet although its checks had run and passed, and the run was labelled PARTIAL and told to run again.
+- The end-of-run advice now sees the change, the checks that ran and the reason an item is held. When the change already does what a line asks and a passing check shows it, the advice says so and asks you to confirm, and no further run is suggested.
+- A requirement that has no check now reads "not checked". A failed step names what failed. A held line shows the reason it is held.
+
+### Limits
+- The label rules themselves are unchanged. A run whose only held lines came from the mistaken reading above is expected to be VERIFIED now; this has not yet been confirmed on a real run.
+
 ## v11.216.0 (2026-12-10)
 
 Knowledge on by default, model judgment on every route, and the gaps left by 11.215.0. This release has not yet been run through the full test suites or on a real repository; the full pass runs on this version.
