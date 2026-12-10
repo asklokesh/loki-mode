@@ -12,6 +12,7 @@
 //   text: RN8 (a first version OR-ed with the numeric rule stayed green and was replaced). P11 R a run report clears the worker's capacity: RN9.
 //   P12 H reports to a discovered Control Plane: RN11. P13 C id file written before the LOKI_CONTROL_URL gate: RN10. P14 Q LOKI_RUNNER_KIND set
 //   without LOKI_CONTROL_URL: RN14. P15 Q the worker reports holding 0: RN13. P16 C no prompt report when the held item changes: RN13.
+//   P17 C the name defaults to the hostname again (2026-12-09, after dfeafe97d): RN10 alone.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostname } from "node:os";

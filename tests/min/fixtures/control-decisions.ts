@@ -165,9 +165,11 @@ await leg("ready on a non-loopback peer is refused (403) before anything else", 
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {}, peer: "10.0.0.5" });
   eq([r.status, r.json.code], [403, "loopback_only"], "remote peer");
 });
-// Head drift. Planted defects (each applied alone to routes/decisions.ts after the fix commit, run through LOCAL_CI_ONLY=control-ui, restored by
-// re-editing): H1 the ready route skips headCovered (the later-push and unknown-head legs); H2 headCovered accepts any commit whose parent is the
-// sealed head (the later-push leg and the tampered-Wall-child leg); H3 sealedHeadOf skips the hash check (the edited-receipt leg).
+// Head drift. Planted defects (run 2026-12-09 on rel-hub2 after 8dbe103df through LOCAL_CI_ONLY=control-ui, routes/decisions.ts restored from
+// HEAD after each; the legs that went red): H1 the ready route skips headCovered: both head-drift route legs (and, by order, the edited-receipt
+// and ready legs). H2 headCovered answers true for any head: the same plus the Wall-child leg. H3 sealedHeadOf trusts the receipt's own
+// receipt_sha256 instead of hashing it: the edited-receipt leg alone. R1 any earlier ready row answers "unchanged": the comment-retry leg alone.
+// M1 quiet returns the text as is: the code-span leg.
 const readyRows = (run: string) => (t.db.$client.query("select count(*) n from run_ready where run_id = ?").get(run) as { n: number }).n;
 await leg("head drift: a pull request whose head is a later push on the sealed commit is refused (409 head_moved, both shas); nothing is marked, commented or given a status", async () => {
   const n = pushCalls().length;

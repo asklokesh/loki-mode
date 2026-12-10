@@ -10,7 +10,7 @@
 // 500: L4. commands/start.ts accepts --json without --dry-run: D1. bin/loki ignores LOKI_CONTRACT_PREVIEW: B1. The expiry check is skipped: L3.
 // Any option key is accepted: L6. A refused start leaves the preview "starting": L9. dry_run_contract.ts drops the issue's acceptance list: D2.
 // The preview owner is always "owner": L5. The acceptance-edit refusal is removed: L7. The re-plan at start is skipped: L8. The already-started
-// short-circuit is removed: L2. The concurrent dry-run cap is skipped (review SHOULD, 2026-12-09): L10.
+// short-circuit is removed: L2. The concurrent dry-run cap is skipped (2026-12-09, after dfeafe97d): L10 alone.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
