@@ -3208,14 +3208,15 @@ grep -q '^EXIT 0$' <<< "$O765" || bad "#765 output unit script crashed: $(printf
 while IFS= read -r line; do case "$line" in "OK "*) ok "#765 ${line#OK }" ;; "NO "*) bad "#765 ${line#NO }" ;; esac; done <<< "$O765"
 [ "$(grep -c '^OK ' <<< "$O765")" = 11 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 11 legs passed"
 # words: through bin/loki and route.sh on the stub, in a checkout whose origin is github.com/acme/x, with a gh that only logs (no network).
-o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>"
+o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
     local name="$1" d; shift; d="$(mktemp -d "$T/o765w.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main && git -C "$d/repo" config user.name e2e && git -C "$d/repo" config user.email e2e@example.invalid
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml && git -C "$d/repo" commit -q -m base && git -C "$d/repo" remote add origin https://github.com/acme/x.git
     mkdir -p "$d/bin" && printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/gh.log"\nexit 1\n' "$d" > "$d/bin/gh" && chmod +x "$d/bin/gh"
-    # LOKI_E10_RUNGS=0: the run-start rungs probe (e10ext/rungs.ts, 4cee83bdc) would git push --dry-run to github.com/acme/x over the network and ask
-    # gh for push rights (a gh call that is not an issue fetch); this leg counts issue fetches and stays off the network
-    (cd "$d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_CONTROL=0 LOKI_E10_RUNGS=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
+    # No LOKI_E10_RUNGS=0: a --no-pr run never pushes, so the run-start rungs probe (e10ext/rungs.ts noPrRungs) records L0 "no pull request was asked for"
+    # with no gh call and no git push --dry-run to github.com/acme/x. Plant: supervisor.ts probes on !opts.pr too: gh logs "api repos/acme/x", the gh
+    # count of the --brief runs is 1 and the rungs field below is not "0:no pull request was asked for:quiet"
+    (cd "$d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_RUNGS LOKI_CONTROL=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
         PATH="$d/bin:$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$@" --no-pr > "$d/out.log" 2>&1)
     python3 -I -c 'import json, sys, glob
@@ -3226,10 +3227,12 @@ except OSError: gh = 0
 out = open(sys.argv[1] + "/out.log").read()
 issue = "issue" if "as issue acme/x#" in out else "words"
 outcome = next((l.split()[1] for l in out.splitlines() if l.startswith("Outcome:") and len(l.split()) > 1), "none")
-print("%s|%s|%d|%s|%s" % (st.get("task_source", "none"), st.get("issue_ref"), gh, issue, outcome))' "$d"
+rg = next((e["data"] for e in ev if e["type"] == "rungs"), {})
+rung = "%s:%s:%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for n in rg.get("not_reached", [])))), "loud" if "push" in out and "this run can" in out else "quiet")
+print("%s|%s|%d|%s|%s|%s" % (st.get("task_source", "none"), st.get("issue_ref"), gh, issue, outcome, rung))' "$d"
 }
 W1="$(o765_words ref start --brief 'acme/x#5')"; W2="$(o765_words fix start --brief 'fix #12')"; W3="$(o765_words typed start 'fix #12')"
-[ "$W1" = "text|None|0|words|VERIFIED" ] && [ "$W2" = "text|None|0|words|VERIFIED" ] && ok "#765 words: --brief \"acme/x#5\" and --brief \"fix #12\" run as text in the engine too (no issue fetched) and end VERIFIED on the stub" || bad "#765 words: --brief runs gave '$W1' and '$W2'"
+[ "$W1" = "text|None|0|words|VERIFIED|0:no pull request was asked for:quiet" ] && [ "$W2" = "text|None|0|words|VERIFIED|0:no pull request was asked for:quiet" ] && ok "#765 words: --brief \"acme/x#5\" and --brief \"fix #12\" run as text in the engine too (no issue fetched) and end VERIFIED on the stub, with no push probe (rungs L0, no pull request was asked for, nothing printed)" || bad "#765 words: --brief runs gave '$W1' and '$W2'"
 case "$W3" in *"|"[1-9]*"|issue|"*) ok "#765 words: a typed \"fix #12\" is still read as an issue of the checkout (read as acme/x#12, gh asked for it: $W3)" ;; *) bad "#765 words: the typed fix #12 gave '$W3'" ;; esac
 # ---- end #765 OUTPUT ----
 

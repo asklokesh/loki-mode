@@ -77,6 +77,14 @@ export async function probeRungs(repoDir: string, env: NodeJS.ProcessEnv = proce
   return { v: 1, level, host: remote.kind, host_name: remote.host, reached: ["L0", ...(l1 ? ["L1"] : []), ...(l2 ? ["L2"] : [])], not_reached: notReached, ms: Date.now() - t0 };
 }
 
+/** A run that opens no pull request (--no-pr, or no pull request was asked for) never pushes, so it asks nothing of the network: L0, with the host read from
+ *  the local origin URL only. No start line is printed for it. */
+export const NO_PR_RUNG_REASON = "no pull request was asked for";
+export function noPrRungs(originUrl: string | null | undefined, ghHost?: string | null): Rungs {
+  const remote = hostKind(originUrl ?? "", ghHost);
+  return { v: 1, level: 0, host: remote.kind, host_name: remote.host, reached: ["L0"], not_reached: [{ rung: "L1", reason: NO_PR_RUNG_REASON }, { rung: "L2", reason: NO_PR_RUNG_REASON }], ms: 0 };
+}
+
 /** The one plain start line: null at L2. Non-GitHub hosts get the one line that pull request features are not used on this host. */
 export function rungsStartLine(r: Rungs): string | null {
   if (r.level === 2) return null;
