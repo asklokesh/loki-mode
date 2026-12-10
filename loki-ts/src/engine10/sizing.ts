@@ -34,7 +34,12 @@ export type TaskSize = "small" | "normal" | "large"; export const LARGE_NAMED_FI
 const noted = new Set<string>(); // one stderr note per name=value; a setting that was not honored must be visible, the returned number never changes
 const noteOnce = (name: string, raw: string | undefined, why: string): void => { if (raw === undefined || !raw.trim() || noted.has(name + raw)) return; noted.add(name + raw); process.stderr.write(`loki: ${name}="${raw}" ${why}\n`); };
 export const smallMaxChars = (env = process.env): number => { const n = Number(env.LOKI_E10_SMALL_MAX_CHARS); if (n > 0) return n; noteOnce("LOKI_E10_SMALL_MAX_CHARS", env.LOKI_E10_SMALL_MAX_CHARS, "is not a positive number; using 600"); return 600; };
+/** CONTINUE-FIX: the heading of the block a fix run's task ends with (commands/issues_run.ts continueTaskBlock). A fix run is sized by its findings, not by
+ *  the issue text above them (a two-finding fix of an issue that names 19 files sized "large" and paid for a full plan). */
+export const FIX_RUN_HEAD = "Fix the open reviewer findings";
+export const fixRunScope = (task: string): string => { const i = task.lastIndexOf(`\n## ${FIX_RUN_HEAD}\n`); return i < 0 ? task : task.slice(i + 1); };
 export function sizeTask(task: string, map: RepoMap | null, tests: TestMap | null): { size: TaskSize; reasons: string[] } {
+  task = fixRunScope(task);
   const named = namedFiles(task, map).length, distinct = namedDistinct(task, map);
   if (distinct > LARGE_NAMED_FILES) return { size: "large", reasons: [`task names ${distinct} distinct files > ${LARGE_NAMED_FILES}: decompose`] }; const st = deliverables(task); if (st.large) return { size: "large", reasons: [`${st.reason}: decompose`] };
   const why = [
