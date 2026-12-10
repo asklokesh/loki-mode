@@ -225,3 +225,7 @@ d04fd96fbebba805a617bea1e2f31c3673a4c2d2:CHANGELOG.md:generic-api-key:12
 1e098ee504e5470ee20889d1c52b5134c6e4daf7:wiki/Enterprise.md:generic-api-key:10
 96264b29954ab5bb8fdc2a5669bace22a30d1061:src/policies/engine.js:generic-api-key:84
 7ca4db2bb8f941ba96667ce81b815907dd2677eb:tests/min/adapters.sh:generic-api-key:97
+# tests/min/docker-and-zip-sources.sh: the Hub image probe starts a throwaway local server with LOKI_CONTROL_TOKEN=hub-probe-token and calls it with
+# "Authorization: Bearer hub-probe-token". A literal test value for a server the test itself starts on loopback; not a credential.
+a80af46a4e5564dd28fe64418229bd37311922f0:tests/min/docker-and-zip-sources.sh:curl-auth-header:348
+896075c6abdee80c2ca4e9ebe8128c12e132db8c:tests/min/docker-and-zip-sources.sh:curl-auth-header:347
