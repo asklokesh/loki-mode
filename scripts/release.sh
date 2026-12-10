@@ -584,6 +584,7 @@ ship_generator_dirty() {
 
 ship_refuse() {
     log_error "$1: $2"
+    [ -z "${SHIP_TRUTH_TMP:-}" ] || rm -f "$SHIP_TRUTH_TMP"
     if [ -n "$SHIP_COMMITTED" ]; then
         log_error "The local release commit $SHIP_COMMITTED was NOT pushed and is left in place."
     fi
@@ -794,7 +795,7 @@ TRUTHPY
 )" || true
     [ -n "$bullet" ] || bullet="- Truth meter: not measured on this candidate ($(git -C "$ROOT_DIR" rev-parse --short=9 HEAD 2>/dev/null)); no score exists on this machine."
     tmp="$(mktemp "${TMPDIR:-/tmp}/loki-ship-truth.XXXXXX")" || { printf '%s\n' "$notes"; return 0; }
-    if ! { cat "$notes"; echo; echo "### Truth meter"; echo; echo "$bullet"; } > "$tmp"; then
+    if ! { cat "$notes"; echo; echo "### Truth meter"; echo "$bullet"; } > "$tmp"; then
         rm -f "$tmp"
         printf '%s\n' "$notes"
         return 0
@@ -873,6 +874,7 @@ run_ship() {
     ship_header_is "$notes" 1 "$new" \
         || ship_refuse SHIP_NOTES_HEADER "the first line of $notes must be '## v$new ...'"
     notes="$(ship_truth_section "$notes" "$new")"
+    [ "$notes" = "$SHIP_NOTES" ] || SHIP_TRUTH_TMP="$notes"
     # FC-RELEASE-NOTES-FORMAT-UNCHECKED-LOCALLY: CI's release-notes.sh rejects a section
     # with no '### ' subsection AFTER npm has published, skipping the tag and GitHub
     # release. Run the same validator on the notes before any write. Not bypassable.
@@ -920,7 +922,7 @@ run_ship() {
 
     ship_phase "write CHANGELOG section"
     ship_write_changelog "$notes" || ship_refuse SHIP_CHANGELOG_WRITE "could not write CHANGELOG.md"
-    [ "$notes" = "$SHIP_NOTES" ] || rm -f "$notes"
+    [ "$notes" = "$SHIP_NOTES" ] || { rm -f "$notes"; SHIP_TRUTH_TMP=""; }
     cl_top="$(ship_changelog_top_line "$ROOT_DIR/CHANGELOG.md")" \
         || ship_refuse SHIP_CHANGELOG_NO_HEADER "CHANGELOG.md has no '## v' section header after the insert"
     ship_header_is "$ROOT_DIR/CHANGELOG.md" "$cl_top" "$new" \
