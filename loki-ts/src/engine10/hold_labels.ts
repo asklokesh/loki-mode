@@ -110,7 +110,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
 export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
 /** One item that holds the label, for a person: what it is, the file or check it names (null when it names none), and the one thing to do. */
-export interface DisplayItem { kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */ }
+export interface DisplayItem { kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */ }
 export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[] }
 /** What the receipt and the run already hold. heldBy is receipt.json held_by (null when the receipt could not be read or predates it: then notProven
  *  is classified line by line). baselineLine is verify's baseline_line, which seal lists whole and never holds. prScopeOk false: the pull request
@@ -148,7 +148,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   const d = unruledNote ? undefined : DO_DECIDE[kind], row = unruledNote ? undefined : BY_KIND.get(kind);
   const what = d ? d[0] : row ? lower1(row.plain) : lower1(firstSentence(detail, 160));
   const todo = d ? d[1] : cls === "proof" ? "Run this check yourself before you merge" : cls === "decision" ? "Check it in the pull request" : "Run loki start on this task again to finish it";
-  return { kind, class: cls, what, file, todo, raw: detail };
+  return { kind, class: cls, what, file, todo, raw: detail, ...(name && file !== name ? { name } : {}) };
 }
 const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
 /** One item per kind and file; a check that did not run is one item by its name, with or without its reason in parentheses (held_by names the check, a
@@ -158,8 +158,9 @@ const keyOf = (it: DisplayItem): string => `${it.kind}\n${it.kind === "check not
 export function displayLabel(f: DisplayFacts): DisplayLabel {
   const base = String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
   const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
-  const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons;
+  const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
   const add = (it: DisplayItem): void => { // DELIVER-ENG C: one item per kind and file, and one per printed line (a repeat is counted on it, never printed twice)
+    if (it.class !== "disclosure") labelKeys.add(`${it.kind}\n${it.name ?? it.file ?? it.raw}`);
     const k = keyOf(it); if (it.class === "disclosure" || seen.has(k)) return; seen.add(k);
     const same = items.find((x) => lineOf(x) === lineOf(it)); if (same) same.n = (same.n ?? 1) + 1; else items.push(it);
   };
@@ -179,8 +180,8 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     : failing.length ? `${failing.length} check${failing.length === 1 ? " fails" : "s fail"} on the change`
     : f.prExists && f.branchMerges === false ? `does not merge into ${(f.target || "its target").replace(/^origin\//, "")}`
     : typeof f.proofExit === "number" && f.proofExit !== 0 ? "Loki's own proof did not pass"
-    : work ? `${items.length} item${items.length === 1 ? "" : "s"} left to finish` // DELIVER-ENG C: the count is the lines printed under it, every one of them
-    : items.length > MAX_READY_ITEMS ? `${items.length} items to check, more than ${MAX_READY_ITEMS}`
+    : work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` // DELIVER-ENG C: both classes named, so the counts total the item lines printed under it (the work count still decides the label)
+    : labelKeys.size > MAX_READY_ITEMS ? `${labelKeys.size} items to check, more than ${MAX_READY_ITEMS}`
     : items.length === 0 ? "the receipt does not say what held the label"
     : null;
   return why ? { label: "PARTIAL", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest };

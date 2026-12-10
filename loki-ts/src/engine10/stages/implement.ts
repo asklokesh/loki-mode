@@ -78,9 +78,10 @@ export const needsLineCheck = (reader: "review" | "follow" | "line-check", revie
 /** LOKI_E10_REVIEW_FOLLOW_MAX: how many times review findings are handed back to the session (default 1; 0 means they are never handed back). Every fix made in answer to one is read again. */
 export const followMax = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_E10_REVIEW_FOLLOW_MAX"] ?? "").trim()); return (env["LOKI_E10_REVIEW_FOLLOW_MAX"] ?? "").trim() !== "" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 1; };
 /** REVIEW-ROUNDS (FireLater#102, DELIVER-ENG D): on the thin route, how many more author turns a fix turn gets while the follow-up review of it still names DEFECT or
- *  UNMET findings (new ones, or earlier ones it lists as still open). LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1 (the fix of the first review is read and, when
- *  findings remain, handed back once more; the closing read then reads that turn); 0 gives the one-turn route. LOKI_E10_REVIEW_FOLLOW_MAX=0 turns it off too. */
-export const reviewExtraRounds = (env: NodeJS.ProcessEnv = process.env): number => { const v = (env["LOKI_E10_REVIEW_EXTRA_ROUNDS"] ?? "").trim(), n = Number(v); return followMax(env) === 0 ? 0 : v !== "" && Number.isFinite(n) ? Math.min(3, Math.max(0, Math.floor(n))) : 1; };
+ *  UNMET findings (new ones, or earlier ones it lists as still open). LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1 and at most 1 (the fix of the first review is
+ *  read and, when findings remain, handed back once more; the closing read then reads that turn); 0 gives the one-turn route. LOKI_E10_REVIEW_FOLLOW_MAX=0
+ *  turns it off too. The turn starts only while the run's dollar cap is not reached (ctx.overCap) and the implement window has room. */
+export const reviewExtraRounds = (env: NodeJS.ProcessEnv = process.env): number => { const v = (env["LOKI_E10_REVIEW_EXTRA_ROUNDS"] ?? "").trim(), n = Number(v); return followMax(env) === 0 ? 0 : v !== "" && Number.isFinite(n) ? Math.min(1, Math.max(0, Math.floor(n))) : 1; }; // lead decision 2026-12-10: at most one extra turn (two author turns in all), never a loop
 /** True while the review findings may still be handed back: handBacks counts the hand-backs that carried review findings. An unmet acceptance line is handed back whatever this says. Pure. */
 export const mayHandBack = (s: { handBacks: number; max: number }): boolean => s.handBacks < s.max;
 /** SEAL-REUSE: the fields of a model read that seal needs to rebuild the review (notes already capped by xreview). */
@@ -307,9 +308,9 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   // while the follow-up review of the last author turn still names findings, up to extraRounds more author turns, each measured and undone like T6 when a
   // check that passed before it fails after it. Bounded by the count and by the run's own room (an author turn that cannot resume ends it).
   const revRounds: NonNullable<ThinProofResult["review_rounds"]> = [];
-  for (let k = 0; k < (d.extraRounds ?? 0) && d.follow && d.author && fix && !fix.undone && !signal.aborted; k++) {
+  for (let k = 0; k < (d.extraRounds ?? 0) && d.follow && d.author && fix && !fix.undone && !signal.aborted && ctx.overCap?.() !== true; k++) {
     const t = await worktreeTree(ctx.repoDir); if (!t || signal.aborted) break;
-    const again = await d.follow(t); if (!again.length || signal.aborted) break;
+    const again = await d.follow(t); if (!again.length || signal.aborted || ctx.overCap?.() === true) break; // the follow-up read itself costs: check the cap again before the author turn
     const text = thinHandBack(again, ""), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), before = pr2 ?? pr1;
     if (!text || !(await d.author(again, "", text))) break;
     const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = [...wrong, ...checkWrongLines(d.reply())];
@@ -545,7 +546,8 @@ export const implementStage: Stage = {
     };
     const earlyDeps: EarlyReviewDeps | undefined = reviewBesideProofOn() && reviewFixOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => reviewRecord(xr, tree, true), discard: (xr) => { if (xr?.cost_iteration) discardedCosts.push(xr.cost_iteration); } } : undefined;
     // A follow-up review of what the last fix turn changed (reviewedTree..tree); the earlier findings are named so the reviewer says which are still open. It ends when it finds nothing (lastFound is then empty).
-    const noteFollow = (xr: CrossReview, earlier: string[], found: string[], tree: string): void => { // the follow-up read's record for review_state: which earlier findings it listed as open (null: it gave no STILL OPEN line; [] when there was nothing earlier to list)
+    const fullOf = new Map<string, string>(), keepFull = (xs: readonly string[]): void => { for (const x of xs) fullOf.set(x.slice(0, 300), x); }; // DELIVER-ENG: review_state.still_open keeps 300 characters (what seal reads); the whole finding is kept beside it
+    const noteFollow = (xr: CrossReview, earlier: string[], found: string[], tree: string): void => { keepFull(earlier); // the follow-up read's record for review_state: which earlier findings it listed as open (null: it gave no STILL OPEN line; [] when there was nothing earlier to list)
       reviewedTree = tree; lastReadFound = found; pendingFollow = false;
       addDisclosed(disclosed, xr); lastRead = { level: xr.level, findings: rawFindings(xr), follow: true, still_open: earlier.length === 0 ? [] : xr.still_open == null ? null : xr.still_open.map((k) => earlier[k - 1]!.slice(0, 300)), tree, read: readOf(xr) };
     };
@@ -562,7 +564,7 @@ export const implementStage: Stage = {
     const followOpen = async (tree: string): Promise<string[]> => {
       if (!lastRead || !reviewedTree) return [];
       const found = await followFound(tree, proofRounds.length), r = lastRead as { follow: boolean; still_open: string[] | null } | null;
-      const open = r?.follow && Array.isArray(r.still_open) ? r.still_open : [], all = [...found, ...open.filter((x) => !found.some((f) => f.slice(0, 300) === x))];
+      const open = r?.follow && Array.isArray(r.still_open) ? r.still_open.map((x) => fullOf.get(x) ?? x) : [], all = [...found, ...open.filter((x) => !found.some((f) => f.slice(0, 300) === x.slice(0, 300)))];
       if (lastReviewRan) { lastReadFound = all; lastFound = all; }
       return all;
     };
@@ -577,7 +579,7 @@ export const implementStage: Stage = {
     };
     // The one hand-back resume: the review's findings and any unmet acceptance lines together; true when the session was resumed and the proof must run again.
     const handBackTurn = async (found: string[], unmetText: string, round: number, given?: string): Promise<boolean> => { // given: the thin route's own text (thinHandBack)
-      const text = given ?? combinedHandBack(found, unmetText); if (!text) return false;
+      const text = given ?? combinedHandBack(found, unmetText); if (!text) return false; keepFull(found);
       const r3 = await resumeForProofScript(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, text);
       if (r3.iterationId !== ids[ids.length - 1]) ids.push(r3.iterationId); else return false;
       if (found.length) { handBacks++; pendingFollow = true; }
@@ -653,6 +655,7 @@ export const implementStage: Stage = {
       const final = lastRead as { level: string; findings: number; follow: boolean; still_open: string[] | null; tree: string; read: ReviewRead };
       reviewState = { level: final.level, findings: final.findings, follow: final.follow, still_open: final.still_open, changed_unread: !!endTree && endTree !== reviewedTree, tree: final.tree, read: final.read, disclosed }; // SEAL-REUSE (#702, #691): the tree the last read saw and what it said, so seal can reuse a block read of the sealed tree
       if (thinRec?.still_open) reviewState = { ...reviewState, still_open: thinRec.still_open, changed_unread: false }; // THIN-WRAP T6: the fix turn was undone, so every finding handed back to it is still open (closure.ts reviewHolds)
+      const so = reviewState["still_open"]; if (Array.isArray(so) && so.length) reviewState = { ...reviewState, still_open_full: (so as string[]).map((x) => fullOf.get(x) ?? x) }; // DELIVER-ENG: each open finding uncut, for the Hub and a rerun (seal reads still_open only)
     }
     const iterationId = ids[ids.length - 1]!;
     // E-68 classifies exit codes; a non-killed, marker-less non-zero exit is an error, never "done".

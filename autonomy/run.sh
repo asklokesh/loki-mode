@@ -6133,53 +6133,60 @@ _loki_trusted_push() {
         _partial=1
         _up="/usr/bin/env -i PATH=/usr/bin:/bin GIT_NO_LAZY_FETCH=1 $(printf '%q' "$(command -v git)") upload-pack"
     fi
-    # PUSH-RETRY: a failed attempt (a network or server error in a fetch or in
-    # the push; every refusal above returned 2 before this point) is made once
-    # more, from a fresh temporary repository, after a pause.
-    local _try _wait="${LOKI_PUSH_RETRY_S:-5}"
+    # PUSH-RETRY: a failed fetch or push (a network or server error; every
+    # refusal above returned 2 before this point) is made once more, from a
+    # fresh temporary repository, after a pause. A failed mktemp or init, or a
+    # branch the local fetch did not bring, is not retried: a second try meets
+    # the same thing. PUSH-REASON: _LOKI_PUSH_ERR names the step that failed
+    # (mktemp, init, origin fetch, local fetch, branch missing after fetch,
+    # push) with git's own words, cleaned of credentials.
+    local _try _step _wait="${LOKI_PUSH_RETRY_S:-5}"
     case "$_wait" in '' | *[!0-9]*) _wait=5 ;; esac
     [ "$_wait" -le 60 ] || _wait=60
     for _try in 1 2; do
-        _rc=1
-        _tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || { _LOKI_PUSH_ERR="could not create a temporary directory for the push"; return 1; }
-        # PUSH-REASON: every git step below writes its stderr here (a file in
-        # the fresh repo's work tree, never committed or pushed), so a failure
-        # carries git's own words, cleaned of credentials, to the caller.
+        _rc=1 _step=""
+        _tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || { _LOKI_PUSH_ERR="mktemp failed: could not create a temporary directory for the push"; log_warn "Not pushing branch '$_branch': $_LOKI_PUSH_ERR"; return 1; }
+        # every git step writes its stderr here (a file in the fresh repo's
+        # work tree, never committed or pushed)
         _errf="$_tmp/.loki-push-stderr"
         : >"$_errf"
         # --update-shallow: a shallow agent repo's history ends in shallow roots,
         # which a plain fetch rejects while still exiting 0. The rev-parse makes a
         # silently empty fetch fail here instead of at the push.
-        if git init -q --template= "$_tmp" >/dev/null 2>&1 \
-            && { [ -z "$_partial" ] || {
+        if ! git init -q --template= "$_tmp" >/dev/null 2>>"$_errf"; then
+            _step=init
+        elif [ -n "$_partial" ] && ! {
                 git -C "$_tmp" config core.repositoryformatversion 1 \
                 && git -C "$_tmp" config extensions.partialclone loki-base \
                 && git -C "$_tmp" config remote.loki-base.url "$_origin_url" \
                 && git -C "$_tmp" config remote.loki-base.promisor true \
                 && git -C "$_tmp" config remote.loki-base.partialclonefilter blob:none \
-                && GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --filter=blob:none loki-base "+refs/heads/*:refs/remotes/loki-base/*" >/dev/null 2>>"$_errf"; }; } \
-            && { if [ -n "$_partial" ]; then
+                && GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --filter=blob:none loki-base "+refs/heads/*:refs/remotes/loki-base/*" >/dev/null 2>>"$_errf"; }; then
+            _step="origin fetch"
+        elif ! { if [ -n "$_partial" ]; then
                 GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --update-shallow --upload-pack "$_up" "$_dir" "+refs/heads/$_branch:refs/heads/$_branch" >/dev/null 2>>"$_errf"
             else
                 git -C "$_tmp" fetch -q --no-tags --update-shallow "$_dir" "+refs/heads/$_branch:refs/heads/$_branch" >/dev/null 2>>"$_errf"
-            fi; } \
-            && git -C "$_tmp" rev-parse -q --verify "refs/heads/$_branch" >/dev/null 2>&1; then
+            fi; }; then
+            _step="local fetch"
+        elif ! git -C "$_tmp" rev-parse -q --verify "refs/heads/$_branch" >/dev/null 2>&1; then
+            _step="branch missing after fetch"
+        else
             _rc=0
             # `-C "$_tmp"`: git starts repository discovery in the fresh repo, so
             # the agent repo is never found, whatever the caller's cwd.
-            "$_runner" git -C "$_tmp" push -q "$_url" "refs/heads/$_branch:refs/heads/$_branch" 2>>"$_errf" || _rc=$?
-            [ "$_rc" -eq 0 ] || _LOKI_PUSH_ERR="git push failed: $(_loki_push_err_clean <"$_errf")"
-        else
-            _LOKI_PUSH_ERR="could not copy branch '$_branch' into a clean repository for the push: $(_loki_push_err_clean <"$_errf")"
+            "$_runner" git -C "$_tmp" push -q "$_url" "refs/heads/$_branch:refs/heads/$_branch" 2>>"$_errf" || { _rc=$?; _step=push; }
         fi
+        [ -z "$_step" ] || _LOKI_PUSH_ERR="$_step failed: $(_loki_push_err_clean <"$_errf")"
         rm -rf "$_tmp"
-        if [ "$_rc" -eq 0 ]; then _LOKI_PUSH_ERR=""; return 0; fi
+        if [ -z "$_step" ]; then _LOKI_PUSH_ERR=""; return 0; fi
+        case "$_step" in "origin fetch" | "local fetch" | push) ;; *) break ;; esac
         if [ "$_try" = 1 ]; then
             log_warn "Push of branch '$_branch' failed ($_LOKI_PUSH_ERR). Trying once more in ${_wait}s."
             sleep "$_wait"
         fi
     done
-    log_warn "Push of branch '$_branch' failed after 2 attempts: $_LOKI_PUSH_ERR"
+    log_warn "Push of branch '$_branch' failed: $_LOKI_PUSH_ERR"
     return "$_rc"
 }
 

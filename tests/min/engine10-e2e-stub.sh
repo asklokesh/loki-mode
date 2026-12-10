@@ -3027,8 +3027,8 @@ TERM_WANT="$(printf '%s\n' \
 case "$F2" in *"TERM<<$TERM_WANT"*) ok "F2: the FireLater#101 run prints Outcome READY FOR REVIEW, its one item with the file and the one thing to do, then one count line" ;; *) bad "F2: terminal block of the FireLater#101 run gave: $F2" ;; esac
 has "F2: the FireLater#101 run reads READY FOR REVIEW with one item" "$F2" "real=READY FOR REVIEW|1 item to check|1"
 has "F2: an unmet acceptance line, a check failing on the change and more than five items each stay PARTIAL with the reason" "$F2" "unmet=PARTIAL|1 of 17 acceptance lines not met|1 fails=PARTIAL|1 check fails on the change|1 six=PARTIAL|6 items to check, more than 5|6"
-has "F2: a branch that does not merge stays PARTIAL; unknown (no F1 fact) does not demote; a post-seal scope difference stays PARTIAL" "$F2" "merge=PARTIAL|does not merge into main|1 unknown=READY FOR REVIEW|1 item to check|1 scope=PARTIAL|2 items left to finish|2"
-has "F2 (#760 f): a not-proven line no rule knows that holds the label is listed with the holding items, never on the count line" "$F2" "open=PARTIAL|2 items left to finish|2 listed=true notOnCount=true"
+has "F2: a branch that does not merge stays PARTIAL; unknown (no F1 fact) does not demote; a post-seal scope difference stays PARTIAL" "$F2" "merge=PARTIAL|does not merge into main|1 unknown=READY FOR REVIEW|1 item to check|1 scope=PARTIAL|1 left to finish, 1 to check|2"
+has "F2 (#760 f): a not-proven line no rule knows that holds the label is listed with the holding items, never on the count line" "$F2" "open=PARTIAL|1 left to finish, 1 to check|2 listed=true notOnCount=true"
 has "F2: a VERIFIED summary, title and label are unchanged whatever display label is passed" "$F2" "verified=true title=add search label=loki: safe to merge"
 has "F2: a FAILED run counts its reviewer notes and keeps every other line" "$F2" 'failed=["NOT PROVEN: not run: vitest:a.test.ts","            also: 1 reviewer note: see .loki/review/HANDOFF.md"]'
 has "F2: loki/receipt is pending for READY FOR REVIEW, failure for PARTIAL and FAILED and a VERIFIED draft, success only for a VERIFIED non-draft" "$F2" "status=pending:ready for review: 1 item(s) to check | failure:Loki run PARTIAL, receipt sha256:abababababab | success:Loki run VERIFIED, receipt sha256:abababababab | failure:Loki run VERIFIED, receipt sha256:abababababab | failure:Loki run FAILED, receipt sha256:abababababab"
@@ -3037,7 +3037,7 @@ has "F2: the pull request body opens with the label, the reason and the item" "$
 has "F2 (#760 b): a draft with no reason reads (draft), never (draft: draft)" "$F2" "draft=PR:         https://github.com/o/r/pull/106 (draft)"
 has "F2 (F1 fact): merge-state.json says false: PARTIAL, does not merge into main" "$F2" "mfile=PARTIAL|does not merge into main|1"
 has "F2 (F1 fact): the receipt pr_base.branch_merges says false and there is no file: PARTIAL; a file saying true wins over the receipt; unknown never demotes" "$F2" "mreceipt=PARTIAL|does not merge into main|1 mfilewins=READY FOR REVIEW|1 item to check|1 munknown=READY FOR REVIEW|1 item to check|1"
-has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomplete and keeps PARTIAL; the same file held twice is one item" "$F2" "mnote=PARTIAL|2 items left to finish|2 class=work dedupe=1:2"
+has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomplete and keeps PARTIAL; the same file held twice is one item" "$F2" "mnote=PARTIAL|1 left to finish, 1 to check|2 class=work dedupe=1:2"
 # No gate reads the display label: every tracked file that names it is a display-layer file (a new reader in a merge, trust, policy or auto-merge path fails here).
 # Loki Hub: routes/work.ts shows it as a piece of work's label (its bucket reads the effective verdict); WorkList, detail.ts and pages.ts colour chips.
 # #765: run_summary.ts (HANDOFF.md, handoff.json display_label) and slack_events.ts (the finished message) are display surfaces too.
@@ -4525,6 +4525,8 @@ de_frunner() { # the partial path: the loki-base fetch fails once (a server erro
 }
 rc=0; _loki_trusted_push de_frunner "$DE/prepo" loki/e10-dp 2>/dev/null || rc=$?
 printf "fetch|%s|%s|%s\n" "$rc" "$(cat "$DE/fetches" 2>/dev/null)" "$_LOKI_PUSH_ERR"
+rc=0; _loki_trusted_push de_runner "$DE/repo" loki/e10-gone 2>/dev/null || rc=$?
+printf "gone|%s|%s\n" "$rc" "$_LOKI_PUSH_ERR"
 rm -f "$DE/attempts"; rc=0; _loki_trusted_push de_runner "$DE/repo" main 2>/dev/null || rc=$?
 printf "refuse|%s|%s|%s\n" "$rc" "$( [ -f "$DE/attempts" ] && cat "$DE/attempts" || echo 0)" "$_LOKI_PUSH_ERR"
 ' _ "$de_region" 2>&1)"
@@ -4533,7 +4535,7 @@ DE_T="$(grep '^transient|' <<< "$DE_A")"; DE_P="$(grep '^always|' <<< "$DE_A")";
     && ok "DELIVER-ENG A: a push that fails once is tried again and lands (2 attempts, rc 0, the branch is on the origin)" \
     || bad "DELIVER-ENG A: transient push: $DE_T"
 case "$DE_P" in
-    "always|128|2|git push failed: "*"The requested URL returned error: 500"*) ok "DELIVER-ENG A: a push that keeps failing returns git's own words after 2 attempts (rc 128)" ;;
+    "always|128|2|push failed: "*"The requested URL returned error: 500"*) ok "DELIVER-ENG A: a push that keeps failing returns git's own words after 2 attempts (rc 128)" ;;
     *) bad "DELIVER-ENG A: permanent failure: $DE_P" ;;
 esac
 case "$DE_P" in *ghs_*|*x-access-token:*|*abcdefABCDEF*) bad "DELIVER-ENG A: the push error text carries a credential: $DE_P" ;;
@@ -4541,12 +4543,14 @@ case "$DE_P" in *ghs_*|*x-access-token:*|*abcdefABCDEF*) bad "DELIVER-ENG A: the
 DE_F="$(grep '^fetch|' <<< "$DE_A")"
 [ "$DE_F" = "fetch|0|2|" ] && [ "$(git -C "$DE/bare.git" rev-parse -q --verify refs/heads/loki/e10-dp)" = "$(git -C "$DE/prepo" rev-parse loki/e10-dp)" ] \
     && ok "DELIVER-ENG A: a partial clone whose origin fetch fails once is retried from a fresh repository and lands" || bad "DELIVER-ENG A: partial fetch retry: $DE_F"
+case "$(grep '^gone|' <<< "$DE_A")" in "gone|1|local fetch failed: "*"loki/e10-gone"*) ok "DELIVER-ENG A: a branch the local fetch cannot find names the step that failed (local fetch) with git's words" ;;
+    *) bad "DELIVER-ENG A: missing branch: $(grep '^gone|' <<< "$DE_A")" ;; esac
 case "$DE_R" in "refuse|2|0|Not pushing branch 'main': "*) ok "DELIVER-ENG A: a refusal (rc 2) is never retried and its reason is kept" ;; *) bad "DELIVER-ENG A: refusal: $DE_R" ;; esac
 git init -q --bare "$DE/hook.git" && git --git-dir="$DE/hook.git" symbolic-ref HEAD refs/heads/main
 printf '#!/bin/sh\necho "rejected by the test hook: branch protection" >&2\nexit 1\n' > "$DE/hook.git/hooks/pre-receive"; chmod +x "$DE/hook.git/hooks/pre-receive"
 printf 'body\n' > "$DE/body.md"
 DE_DIE="$(_LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN="$DE/hook.git" bash "$ROOT/autonomy/lib/engine10-push.sh" push-pr "$DE/repo" loki/e10-de title "$DE/body.md" 2>&1 >/dev/null; echo "rc=$?")"
-case "$DE_DIE" in *"engine10-push: push refused or failed (rc=1): git push failed: "*"rejected by the test hook: branch protection"*"rc=2") ok "DELIVER-ENG A: engine10-push.sh puts git's words on its die line (local origin, a hook that rejects)" ;;
+case "$DE_DIE" in *"engine10-push: push refused or failed (rc=1): push failed: "*"rejected by the test hook: branch protection"*"rc=2") ok "DELIVER-ENG A: engine10-push.sh puts git's words on its die line (local origin, a hook that rejects)" ;;
     *) bad "DELIVER-ENG A: die line: $DE_DIE" ;; esac
 # ---- DELIVER-ENG A end ----
 # B and C (units, from source): the FireLater#102 holds. seal.ts lists each reviewHolds line twice in held_by ("open note" and "review open"),
@@ -4555,7 +4559,7 @@ case "$DE_DIE" in *"engine10-push: push refused or failed (rc=1): git push faile
 #    the lines printed, identical lines print once with "x2", and a pull request that could not be opened is its own PR line (branch, git's words,
 #    the publish command), never one of the items.
 # Planted defects (each turned its leg red on this commit, then restored): itemOf without the REVIEW_HOLD branch (choice leg); the reason count
-#    back to work items (count leg); add() without the line merge (x2 leg); itemOf without the recorded reason (reason leg); keyOf without the
+#    to all items in one count (count leg); add() without the line merge (x2 leg); itemOf without the recorded reason (reason leg); keyOf without the
 #    name-only key for a check that did not run (one-item leg); formatSummary without the PR_NOT_OPENED filter (the VERIFIED leg lists it under
 #    NOT PROVEN); prFailureOf without publishableNote (policy-deny leg).
 DE_U="$(cd "$ROOT/loki-ts" && bun -e '
@@ -4569,12 +4573,12 @@ const receipt = { verdict: "PARTIAL", not_proven: np, issue_acceptance: Array.fr
 const dl = h.displayLabel(h.displayFactsOf([], receipt, "PARTIAL"));
 const lines = dl.items.map(h.itemLine);
 say(!lines.some((l) => /choice open/.test(l)) && lines.filter((l) => l.startsWith("a reviewer finding is still open: ")).length === 2 && lines.some((l) => l.includes(f1)) && lines.some((l) => l.includes(f2)), "DELIVER-ENG C: each open reviewer finding is one named line, never \"the issue left a choice open\"", lines.join(" ; "));
-say(dl.label === "PARTIAL" && dl.reason === `${dl.items.length} items left to finish` && dl.items.length === 3, "DELIVER-ENG C: the count in \"N items left to finish\" is the number of item lines (3)", `${dl.reason} / ${dl.items.length}`);
+say(dl.label === "PARTIAL" && dl.reason === "2 left to finish, 1 to check" && dl.items.length === 3, "DELIVER-ENG C: the reason names both classes (2 left to finish, 1 to check) and they total the item lines (3)", `${dl.reason} / ${dl.items.length}`);
 say(lines.some((l) => l === `a check did not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL)). Run this check yourself before you merge`), "DELIVER-ENG C: a check that did not run says why, from its recorded reason", lines.join(" ; "));
 say(lines.every((l) => /\. (Fix|Run|Check|Confirm|Bring)[^.]*$/.test(l)), "DELIVER-ENG C: every item line ends with the one thing to do", lines.join(" ; "));
 const dup = h.displayLabel(h.displayFactsOf([], { ...receipt, held_by: [{ kind: "review open", detail: "review block open: the last review of this change in the run was a block" }, { kind: "review open", detail: "the follow-up review did not say which earlier findings are closed" }] }, "PARTIAL"));
 const dl2 = dup.items.map(h.itemLine);
-say(dup.items.length === 1 && dl2[0] === "review findings from the coding stage are still open (x2). Run loki start on this task again to finish it" && dup.reason === "1 item left to finish", "DELIVER-ENG C: two holds that read as the same line print once, with x2, and count once", `${dl2.join(" ; ")} / ${dup.reason}`);
+say(dup.items.length === 1 && dl2[0] === "review findings from the coding stage are still open (x2). Run loki start on this task again to finish it" && dup.reason === "1 left to finish", "DELIVER-ENG C: two holds that read as the same line print once, with x2, and count once", `${dl2.join(" ; ")} / ${dup.reason}`);
 const pnp = "PR not opened: engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1): git push failed: remote: Internal Server Error | error: failed to push some refs";
 const sum = o.formatSummary({ pr: null, prFailed: o.prFailureOf([...np, pnp], "e10-x1"), verdict: "PARTIAL", outcome: "PARTIAL", receipt: { sha: "ab".repeat(32), signed: true }, notProven: [...np, pnp], flaky: [], display: dl, cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
 const sl = sum.split("\n"), at = sl.findIndex((l) => l.startsWith("PR:"));
@@ -4609,7 +4613,7 @@ de_loki() { (cd "$DEP/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODE
 DEP_OUT="$(de_loki "$TASK")"
 DEP_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DEP/repo/.loki/engine.json" 2>/dev/null)"
 DEP_PR="$(grep -A2 '^PR:' <<< "$DEP_OUT")"
-case "$DEP_PR" in "PR:"*"not opened; the work is safe on branch loki/$DEP_ID"*"why: push refused or failed (rc=1): git push failed: remote: the test origin rejects loki branches today"*"publish it: loki start --resume $DEP_ID")
+case "$DEP_PR" in "PR:"*"not opened; the work is safe on branch loki/$DEP_ID"*"why: push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"publish it: loki start --resume $DEP_ID")
     ok "DELIVER-ENG B e2e: a run whose push the origin rejects prints the branch, git's words and the publish command on its PR line" ;;
     *) bad "DELIVER-ENG B e2e: PR line: $DEP_PR"; printf '%s\n' "$DEP_OUT" | tail -15 | sed 's/^/    | /' ;; esac
 [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref refs/heads/loki/)" ] && ok "DELIVER-ENG B e2e: nothing reached the origin while it rejected" || bad "DELIVER-ENG B e2e: the origin holds a loki branch after a rejected push"
@@ -4646,7 +4650,8 @@ case "$DEP_NOPR" in *"publish: refused: run $DEP_ID2 did not fail to open its pu
     *) bad "DELIVER-ENG B e2e: --no-pr publish: $DEP_NOPR" ;; esac
 # D. REVIEW-ROUNDS (FireLater#102: the implement stage ended with two concrete reviewer findings open after the thin route's one fix turn, and the
 #    closing read hands nothing back). On the thin route a fix turn whose follow-up review still names findings gets one more author turn
-#    (LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1), measured and undone like T6 when a passing check breaks; the closing read reads it. The stub reviewer
+#    (LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1, at most 1, never past the dollar cap), measured and undone like T6 when a passing check breaks; the
+#    closing read reads it. The stub reviewer
 #    FLAGs every read, so every follow-up still names its finding.
 de_rr() { python3 -I - "$TWRUN" <<'DEPY'
 import json, os, sys
@@ -4654,7 +4659,9 @@ ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
 impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "implement"), {})
 rr = impl.get("review_rounds") or []
 reads = [e["data"] for e in ev if e["type"] == "review.early"]
-print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(r.get("undone")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower()))
+rs = impl.get("review_state") or {}
+print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(r.get("undone")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower())
+      + ("" if not rs.get("still_open") else " open=%s full=%s" % (rs.get("still_open"), rs.get("still_open_full"))))
 DEPY
 }
 tw_cfg; echo note > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
@@ -4668,8 +4675,17 @@ rm -f "$TWD/cfg/fix2"; tw_engine rounds0 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAU
     && ok "DELIVER-ENG D: LOKI_E10_REVIEW_EXTRA_ROUNDS=0 is the one-turn route (one fix turn, the closing read hands nothing back)" || bad "DELIVER-ENG D: rounds=0: $DE_RR0 sessions '$TWSESS'"
 echo break > "$TWD/cfg/fix2"
 tw_engine rounds2 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; DE_RR2="$(de_rr)"; DE_LEAK="$(git -C "$TWDIR/repo" log --all -p --format= | grep -c 'multiply-docs\|function times')"
-[ "$DE_RR2" = "rounds=1 undone=true reads=2 follows=1 closing=0 fix_undone=false" ] && [ "$DE_LEAK" = 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$TWRUN/receipt.json")" = PARTIAL ] \
+[ "$DE_RR2" = "rounds=1 undone=true reads=2 follows=1 closing=0 fix_undone=false open=['stub reviewer concern'] full=['stub reviewer concern']" ] && [ "$DE_LEAK" = 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$TWRUN/receipt.json")" = PARTIAL ] \
     && ok "DELIVER-ENG D: an extra turn that breaks a passing check is undone (nothing of it is committed) and its findings stay open (PARTIAL)" || bad "DELIVER-ENG D: undone extra round: $DE_RR2 leak $DE_LEAK verdict $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$TWRUN/receipt.json" 2>&1)"
+DE_KN="$(cd "$ROOT/loki-ts" && bun -e 'const i = await import("./src/engine10/stages/implement.ts"); console.log([i.reviewExtraRounds({}), i.reviewExtraRounds({ LOKI_E10_REVIEW_EXTRA_ROUNDS: "5" }), i.reviewExtraRounds({ LOKI_E10_REVIEW_EXTRA_ROUNDS: "0" }), i.reviewExtraRounds({ LOKI_E10_REVIEW_FOLLOW_MAX: "0" })].join(","))' 2>&1)"
+DE_DH="$(cd "$ROOT/loki-ts" && T="$T" bun -e '
+const fs = require("node:fs"), ir = await import("./src/commands/issues_run.ts"), R = process.env.T + "/dh", id = "e10-20261210T000000Z-dh01", rd = R + "/.loki/runs/" + id; fs.mkdirSync(rd, { recursive: true });
+const full = "DEFECT: GET /sla/:id does not validate :id; " + "a long explanation ".repeat(30) + "END-OF-FINDING", cut = full.slice(0, 300);
+fs.writeFileSync(rd + "/receipt.json", JSON.stringify({ verdict: "PARTIAL", not_proven: ["reviewer finding still open after the fix: " + cut, "not run: x"] }));
+fs.writeFileSync(rd + "/events.jsonl", JSON.stringify({ type: "stage.completed", stage: "implement", data: { review_state: { still_open: [cut], still_open_full: [full] } } }) + "\n");
+const h = ir.draftHolds(R, { runId: id, body: "" }); console.log(h.holds[0] === "reviewer finding still open after the fix: " + full && h.holds[1] === "not run: x" ? "ok" : JSON.stringify(h.holds).slice(0, 300));' 2>&1)"
+[ "$DE_DH" = ok ] && ok "DELIVER-ENG: continuing a draft hands its open reviewer findings to the run uncut (still_open_full from the prior implement event), other holds unchanged" || bad "DELIVER-ENG: draftHolds uncut findings: $DE_DH"
+[ "$DE_KN" = "1,1,0,0" ] && ok "DELIVER-ENG D: one extra turn by default, never more than one (=5 reads 1), and =0 or LOKI_E10_REVIEW_FOLLOW_MAX=0 turn it off" || bad "DELIVER-ENG D: reviewExtraRounds gave $DE_KN"
 # Planted defects (each red on this commit, then restored): reviewExtraRounds returns 0 (the extra-round leg reads rounds=0); the T6b undo branch
 #    removed (the undone leg finds the break committed).
 # ---- DELIVER-ENG end ----
