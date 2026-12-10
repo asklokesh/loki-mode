@@ -2856,6 +2856,7 @@ done <<< "$out"
 #   e. receipt_surface.ts postDeepResults: drop "--update" (the second deep verify posts a second comment).
 #   f. engine10-push.sh comment --update: post on a failed lookup instead of dying (a lookup failure creates a comment).
 #   g. deep.ts deepPost: drop facts from postDeepResults (the poster's comment reads "Already failing on the base" and names no label).
+#   h. deep.ts runSecretScan: path scan on fresh only, as before the review fix (the "secret-named file the base had" leg reads pass).
 [ -x "$T/bsy-ghbin/gh" ] || bad "DEEP-765: the BASE-SYNC gh stub is missing (its block did not run before this one)"
 mkdir -p "$T/d765-ghbin"
 cat > "$T/d765-ghbin/gh" <<'SH'
@@ -2913,6 +2914,20 @@ res("DEEP-765 runDeep: the deep scan reads added lines only, so a base-only secr
 writeFileSync(join(R, "conf/app.yaml"), `name: demo\ntoken: ${V}\nport: 2\napi_token: ${V2}\n`); g("commit", "-qam", "change: adds a secret");
 const s2 = await scan({ scanAddedSince: base, attributeBase: true });
 res("DEEP-765 scan: a secret line the change adds still fails, located at its head line, with the base line kept apart", s2.result === "fail" && JSON.stringify(s2.secret_matches) === '["conf/app.yaml:4"]' && JSON.stringify(s2.base_matches) === '["conf/app.yaml:2"]', JSON.stringify(s2));
+// Review of #765: text added to a secret-named file the base already had (the content matcher misses a short value) still fails deep through the
+// path check; verify's call keeps its rule (path check on new files only); a secret-named base file the change only deleted from passes.
+mkdirSync(join(R, "secrets"), { recursive: true }); writeFileSync(join(R, "secrets/credentials.json"), "{}\n"); g("add", "."); g("commit", "-qm", "base: creds file");
+const base3 = g("rev-parse", "HEAD").stdout.trim(), ctx3 = { ...(ctx as object), baseSha: base3 } as never;
+writeFileSync(join(R, "secrets/credentials.json"), '{"key":"sk-secret","db_password":"hunter2hunter2"}\n'); g("commit", "-qam", "change: fills the creds file");
+const scan3 = async (opts: Record<string, unknown>) => { const c: { result: string; secret_matches?: string[] }[] = []; await dp.runSecretScan(ctx3, ["secrets/credentials.json"], opts as never, c as never, new Set()); return c[0]!; };
+const s3 = await scan3({ scanAddedSince: base3, attributeBase: true });
+res("DEEP-765 review: text added to a secret-named file the base had fails the deep scan by its name", s3.result === "fail" && (s3.secret_matches ?? []).some((m) => m.startsWith("secrets/credentials.json")), JSON.stringify(s3));
+const s3v = await scan3({ scanAddedSince: base3 });
+res("DEEP-765 review: verify's call keeps its rule (the name check covers new files only)", s3v.result === "pass", JSON.stringify(s3v));
+writeFileSync(join(R, "secrets/credentials.json"), "{}\n"); g("commit", "-qam", "base: back to empty"); const base4 = g("rev-parse", "HEAD").stdout.trim();
+writeFileSync(join(R, "secrets/credentials.json"), ""); g("commit", "-qam", "change: only deletes");
+const s4c: { result: string }[] = []; await dp.runSecretScan({ ...(ctx as object), baseSha: base4 } as never, ["secrets/credentials.json"], { scanAddedSince: base4, attributeBase: true } as never, s4c as never, new Set());
+res("DEEP-765 review: a secret-named base file the change only deleted from is not a secret match (no line added, no name check)", s4c[0]?.result !== "fail" && !("secret_matches" in (s4c[0] ?? {})), JSON.stringify(s4c[0]));
 // 3. The comment is edited in place through its marker: the real push script, the BASE-SYNC gh stub behind the comment wrapper.
 const log = join(T, "d765-gh.log"), state = join(T, "d765-comment.md"), run = join(T, "d765run"); rmSync(state, { force: true }); writeFileSync(log, ""); mkdirSync(run, { recursive: true });
 const ghEnv = { PATH: `${T}/d765-ghbin:${process.env.PATH}`, GH_CONFIG_DIR: join(T, "d765-ghcfg"), D765_GH_LOG: log, D765_STATE: state, D765_BSY_GH: `${T}/bsy-ghbin/gh`, GH_TOKEN: "", GITHUB_TOKEN: "" };
@@ -2945,7 +2960,7 @@ rmSync(P, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/d765.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-765 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 17 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 17"
+[ "$(grep -c '^OK ' <<< "$out")" = 20 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 20"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

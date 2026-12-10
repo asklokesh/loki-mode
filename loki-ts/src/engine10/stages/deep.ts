@@ -39,7 +39,7 @@ export interface DeepOptions {
   appProbe?: (repoDir: string, lokiDir: string) => Promise<AppProbeResult>; // TEN-GATES-06: defaults to util/app_probe.ts appProbe (boots via app-runner.sh, always stops)
   secureScanPath?: string; // secure-scan.py override, tests only
   changed?: string[]; symbols?: readonly string[]; proofFiles?: string[]; wallBaseRed?: boolean; targetPassed?: boolean; /* a Wall or task-named check already passed with n>0 */ // FC-SEAL-NA-AS-UNPROVEN: the diff and the Wall verdict decide whether a package without tests is N/A
-  attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure)
+  attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure); the secret-name path check also covers each base file the change added text to
   scanAddedSince?: string; // PR-FIRST-4 (verify only): scan just the lines added since this commit, and the path of a file new since it, so a match already on base never fails the run
   fullSuiteTimeoutMs?: number;
   ownedOnly?: boolean; // NTF (verify only): run only the package suites that own a changed file
@@ -144,7 +144,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
   };
   let sec: Awaited<ReturnType<typeof secureScanChanged>>;
   if (opts.scanAddedSince) {
-    const base = opts.scanAddedSince, root = mkdtempSync(join(tmpdir(), "loki-verify-secscan-")), fresh: string[] = [], copied: string[] = [], unread: string[] = [], headLines = new Map<string, number[]>(), hadBase: string[] = [];
+    const base = opts.scanAddedSince, root = mkdtempSync(join(tmpdir(), "loki-verify-secscan-")), fresh: string[] = [], copied: string[] = [], unread: string[] = [], headLines = new Map<string, number[]>(), hadBase: string[] = [], addedTo: string[] = [];
     try {
       for (const f of changed) {
         if (!existsSync(join(ctx.repoDir, f))) continue; // deleted: nothing added
@@ -157,6 +157,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
           hadBase.push(f);
           added = d.stdout.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n");
           if (!added) continue; // nothing added to this file
+          addedTo.push(f);
           headLines.set(f, addedLineNumbers(d.stdout));
         } else fresh.push(f);
         mkdirSync(dirname(join(root, f)), { recursive: true });
@@ -165,7 +166,10 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
       }
       if (unread.length > 0) gaps.push(`added lines could not be read: ${unread.join(", ")}`);
       await scan("content", root, copied);
-      await scan("path", ctx.repoDir, fresh);
+      // The path heuristic is the primary guard for a secret-named file whatever its value looks like (secret-scan.sh). Verify checks only the
+      // paths new since base; deep (attributeBase) also checks every base file the change added text to, so text added to an existing
+      // secrets/credentials.json still fails. A base file the change only deleted from adds nothing and is not checked.
+      await scan("path", ctx.repoDir, opts.attributeBase ? [...fresh, ...addedTo] : fresh);
       await locate(root, (f, i) => { const m = headLines.get(f); return m ? (m[i] ?? null) : i + 1; }); // a fresh file was copied whole
       sec = await secureScanChanged(root, copied, opts.secureScanPath);
       if (opts.attributeBase && hadBase.length > 0) { // #765: the lines the base already had are attributed to it; a scan that cannot finish here leaves no disclosure and changes nothing
