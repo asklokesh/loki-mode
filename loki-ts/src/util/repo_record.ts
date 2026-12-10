@@ -519,6 +519,32 @@ export function writeBatch(dir: string, b: { id: string; numbers: number[]; per_
   return path;
 }
 
+// ---------- per-repository stores (repo card, improve data) ----------
+
+const idCache = new Map<string, RepoId>();
+/** repoId per folder, cached for the process (a no-commit id is not cached: its first commit changes it). */
+function cachedId(repoDir: string): RepoId {
+  const k = realOr(repoDir), hit = idCache.get(k);
+  if (hit) return hit;
+  const id = repoId(repoDir);
+  if (!id.segments[0]!.startsWith("path-")) idCache.set(k, id);
+  return id;
+}
+/** Where a per-repository store (the repo card, the improve data) lives: <record>/<name> when this folder's repository has a record and the record
+ *  holds the copy or there is no legacy directory (created 0700 then, so writes land in the record and every clone shares it); otherwise the legacy
+ *  directory, so a machine with only the legacy store still reads and writes it. Never creates a record. Never throws. */
+export function storeDir(repoDir: string, name: "card" | "improve", legacy: string): string {
+  try {
+    const id = cachedId(repoDir), dir = recordDir(id);
+    if (!existsSync(join(dir, "record.json"))) return legacy;
+    const p = join(dir, name);
+    if (existsSync(p)) return p;
+    if (existsSync(legacy)) return legacy;
+    mkOwned(p, false);
+    return p;
+  } catch { return legacy; }
+}
+
 // ---------- read-only views: doctor and status (never create a record) ----------
 
 const inGitTree = (repoDir: string): boolean => git(repoDir, ["rev-parse", "--is-inside-work-tree"]) === "true";

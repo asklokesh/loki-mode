@@ -12,7 +12,8 @@ const rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
 const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
 const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
 const { sourceId } = await import(join(ROOT, "packages/control-plane/src/shipper/ship.ts"));
-const { repoName } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
+const { repoName, cardDir, readLocalCard } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
+const { improveDir } = await import(join(ROOT, "loki-ts/src/metrics/improve.ts"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (f: string) => { for (let i = 0; i < 400 && !existsSync(f); i++) await sleep(10); };
 
@@ -150,6 +151,31 @@ await leg("D1 import once: legacy card and improve data copied, legacy left in p
   const r2 = rr.repoRecord(d);
   yes(!r2.imported, "second call imported again");
   eq(readFileSync(join(r.dir, "card", "card.json"), "utf8"), '{"v":1,"repo":"x","facts":[]}\n', "copy changed by a second call");
+});
+
+// ---- stores: the repo card and improve data read the record first, the legacy dir as fallback ----
+const cardJson = (repo: string) => JSON.stringify({ v: 1, repo, facts: [{ kind: "quirk", key: "k", text: "t", sha: "s", lock: "", commit_time: 1, run: "r" }] }) + "\n";
+await leg("J1 a machine with only the legacy card (no record) still reads it", () => {
+  const d = mkRepo("legacyonly", true, "https://ghe.example.com/team/legacyonly.git"), sha = createHash("sha256").update(repoName(d)).digest("hex");
+  const legacy = join(HOME, ".loki/repo-cards", sha); mkdirSync(legacy, { recursive: true }); writeFileSync(join(legacy, "card.json"), cardJson("legacy-only"));
+  eq([cardDir(d), readLocalCard(d)?.repo], [legacy, "legacy-only"], "legacy read");
+  yes(!existsSync(join(HOME, ".loki/repos/ghe.example.com/team/legacyonly")), "reading the card created a record");
+});
+await leg("J2 two clones of one repository (no remote) share one card and one improve dir through the record", () => {
+  const src = mkRepo("shared-src"), cA = join(T, "shared-a"), cB = join(T, "shared-b");
+  g(T, "clone", "-q", src, cA); g(T, "clone", "-q", src, cB); g(cA, "remote", "remove", "origin"); g(cB, "remote", "remove", "origin");
+  yes(cardDir(cA) !== cardDir(cB), "without a record the legacy dirs are per folder");
+  const ra = rr.repoRecord(cA); rr.repoRecord(cB);
+  eq([cardDir(cA), cardDir(cB)], [join(ra.dir, "card"), join(ra.dir, "card")], "card dirs");
+  writeFileSync(join(cardDir(cA), "card.json"), cardJson("from-a"));
+  eq(readLocalCard(cB)?.repo, "from-a", "clone B reads clone A's card");
+  eq([improveDir(cA), improveDir(cB)], [join(ra.dir, "improve"), join(ra.dir, "improve")], "improve dirs");
+  eq([mode(join(ra.dir, "card")), mode(join(ra.dir, "improve"))], ["700", "700"], "store modes");
+});
+await leg("J3 after the import the record copy is read first, not the legacy card", () => {
+  const d = join(T, "legacy"), sha = createHash("sha256").update(repoName(d)).digest("hex"), r = rr.repoRecord(d);
+  eq([cardDir(d), readLocalCard(d)?.repo, improveDir(d)], [join(r.dir, "card"), "x", join(r.dir, "improve")], "record first");
+  yes(readFileSync(join(HOME, ".loki/repo-cards", sha, "card.json"), "utf8").includes("changed"), "legacy card touched");
 });
 
 // ---- runs ----

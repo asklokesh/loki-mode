@@ -7,6 +7,8 @@
 #   local     B1-B2 clones with no remote unify by root commit; no-commit local/path-* links to local/<root> after the first commit
 #   record    C1-C6 fields, no token in record.json, upstream remote, checkout registered, modes 0700/0600, corrupt record rebuilt, gh node_id alias
 #   import    D1 legacy card and improve copied once (binary safe), legacy left in place, import.done makes a second call a no-op
+#   stores    J1-J3 repomemory cardDir and improve improveDir: legacy-only machine still reads; two clones share one card and improve dir
+#             through the record; after the import the record copy is read first
 #   runs      E1-E2 start/end pairing, corrupt line skipped, two processes appending 300 lines each keep all 600 intact
 #   findRun   F1-F3 checkout, managed worktree and no-remote (local/<root>) runs found; unregistered folder and forged source refused
 #   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
@@ -21,6 +23,8 @@
 #   P5 repoRecord: remote stored with its userinfo                 -> C1 red
 #   P6 findRun: the registered-or-worktree folder check dropped    -> F2 red
 #   P7 listRecords: a record needs 3 path parts (skips local/<root>) -> F3 red
+#   P8 storeDir: always the legacy dir                             -> J2, J3 red
+#   P9 storeDir: the record dir even when no record exists        -> J1, J2 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
