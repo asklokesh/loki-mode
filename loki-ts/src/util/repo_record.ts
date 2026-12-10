@@ -144,8 +144,9 @@ function mkOwned(p: string, follow: boolean): void {
   try { mkdirSync(p, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") return mkOwned(p, follow); throw e; }
   chmodSync(p, 0o700);
 }
-/** ~/.loki and ~/.loki/repos may be symlinks the user made; every directory below them must be a real directory. */
-function ensureRecordTree(env: NodeJS.ProcessEnv, key: string): string {
+/** ~/.loki and ~/.loki/repos may be symlinks the user made; every directory below them must be a real directory. Exported for Builder 2: a run
+ *  started outside any checkout (the Hub, `loki start owner/repo#N` from elsewhere) needs the record directory before mirror.git exists. */
+export function ensureRecordTree(env: NodeJS.ProcessEnv, key: string): string {
   const home = lokiHome(env);
   mkOwned(home, true);
   let cur = join(home, "repos");
@@ -219,8 +220,9 @@ export function registerCheckout(dir: string, repoDir: string, kind: "user" | "m
 }
 
 /** Copies regular files and directories (never symlinks), 0700 and 0600, temp then rename. The source is only read. Never throws: returns
- *  "none" when there is no source directory, "ok" when every entry copied, "partial" when any entry failed (the import is then retried next call). */
-function copyTree(src: string, dst: string, depth = 0): "none" | "ok" | "partial" {
+ *  "none" when there is no source directory, "ok" when every entry copied, "partial" when any entry failed (the import is then retried next call).
+ *  Exported for Builder 2: the sealed run directory is copied to <record>/runs/<run_id> at run end with the same rules. */
+export function copyTree(src: string, dst: string, depth = 0): "none" | "ok" | "partial" {
   let st; try { st = lstatSync(src); } catch { return "none"; }
   if (!st.isDirectory()) return "none";
   if (depth > 8) return "partial";

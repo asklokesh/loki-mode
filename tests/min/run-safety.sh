@@ -2390,6 +2390,31 @@ wait
 for ver in ${RV_VERSIONS:-2.1.9 5.1.0}; do
     if [ -x "$RVROOT/$ver/node_modules/.bin/vitest" ]; then RV_LIST="$RV_LIST $ver"; elif [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "real vitest $ver: npm could not install it (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else printf '  SKIP: real vitest %s: npm could not install it (offline?)\n' "$ver"; fi
 done
+# ---- MW (Builder 2, plan 2026-12-09 section 5): managed worktree cleanup, on real git with a local bare origin (tests/min/fixtures/managed-worktrees.ts) ----
+# Legs: mirror.git is bare with the heads-to-remotes refspec and no userinfo; a pushed, clean run with a pull request is removed (excluded .loki/ and
+# ignored node_modules/ present), git stops listing it, the local branch stays; the cleanup refuses, keeps and names the reason for: a worktree outside
+# <record>/worktrees, a user checkout (as the worktree and as the base), a symlink, a folder git does not list, no pull request, a branch not on origin,
+# a worktree ahead of origin's copy, a dirty tracked file, an untracked file; a FAILED run keeps its worktree with one end line (kept, no_pr) and a copy
+# in <record>/runs; a pushed run with a pull request is removed and its end line says so; the issue records read failed and pr_open; a live deep
+# verify defers to the detached reaper, which waits and then writes the end line; the reaper refuses a record outside ~/.loki/repos; no git worktree
+# remove ever has --force and no branch is deleted (git argv log); a fetch keeps every local loki/* branch; worktree_prep.py makes ~/.loki/repos 0700
+# and takes a bare mirror as its source.
+unit_managed() {
+    local D="$T/mw" real_git
+    real_git="$(command -v git)"; mkdir -p "$D/shim" "$D/home"
+    cat > "$D/shim/git" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$D/git.log"
+exec "$real_git" "\$@"
+SH
+    chmod +x "$D/shim/git"
+    git config --file "$D/gitconfig" user.name mw; git config --file "$D/gitconfig" user.email mw@example.invalid
+    (cd "$ROOT/loki-ts" && env -u GIT_CONFIG_SYSTEM HOME="$D/home" GIT_CONFIG_GLOBAL="$D/gitconfig" PATH="$D/shim:$PATH" MW_T="$D" MW_SET=cleanup MW_GITLOG="$D/git.log" ROOT="$ROOT" LOKI_RECORD_LOOKUP=0 \
+        ${TOM[@]+"${TOM[@]}"} bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/managed-worktrees.ts" 2>&1) > "$D/out"
+    grep -E '^  (PASS|FAIL): ' "$D/out"
+    grep -qx 'MW-DONE' "$D/out" || { bad "MW: the managed-worktree fixture did not finish"; tail -15 "$D/out" | sed 's/^/    | /'; }
+}
+unit_start managed unit_managed
 unit_start monorepo unit_monorepo
 unit_start scope unit_scope
 unit_start envchg unit_envchg

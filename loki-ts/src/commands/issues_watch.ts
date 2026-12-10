@@ -7,13 +7,14 @@
 // Safe by default: the checkout lives in a directory this command created and marked, and only a marked directory is ever reset; credentials come from
 // the environment (GH_TOKEN, ANTHROPIC_API_KEY or a Claude sign-in) and are never placed in a command line; a failed pass is logged and the loop goes on.
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { lokiRunOfBranch } from "../util/pr_lessons.ts";
+import { withMirrorLock } from "../util/repo_record.ts";
 
 const USAGE = "usage: loki issues watch owner/repo [--label L] [--interval SECONDS] [--parallel K] [--limit N] [--dir DIR] [--draft] [--no-follow-up] [--once]\n";
 const SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, MARK = ".loki-watch-owned";
@@ -59,6 +60,56 @@ export function prepareCheckout(a: Pick<WatchArgs, "slug" | "dir">, run: Sh = sh
   const co = run("git", ["-C", dir, "checkout", "-q", "-B", branch, `origin/${branch}`]); if (co.code !== 0) return { ok: false, error: `could not check out ${branch}: ${co.out.slice(-300)}` };
   run("git", ["-C", dir, "reset", "-q", "--hard", `origin/${branch}`]);
   return { ok: true, dir };
+}
+
+/** git with no terminal prompt (a credential that is missing fails, never waits) and, for github.com over https, gh's helper added AFTER the
+ *  user's own helpers on the command line only (`gh auth git-credential`, what `gh repo clone` itself uses): nothing is written to any config
+ *  file and no URL ever carries a credential. */
+const onPath = (cmd: string): boolean => (process.env["PATH"] ?? "").split(":").some((d) => { try { return !!d && existsSync(join(d, cmd)); } catch { return false; } });
+export const gitSh: Sh = (cmd, argv, cwd) => {
+  const r = spawnSync(cmd, argv, { cwd, encoding: "utf8", timeout: 600_000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  return { code: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+};
+const credArgs = (url: string): string[] => /^https:\/\/github\.com\//i.test(url) && onPath("gh") ? ["-c", "credential.https://github.com.helper=!gh auth git-credential"] : [];
+export const MIRROR_REFSPEC = "+refs/heads/*:refs/remotes/origin/*";
+
+/** origin's default branch as this base sees it after a fetch: `remote set-head --auto` asks the remote, else the existing origin/HEAD, else main or
+ *  master when exactly that remote branch exists. null: origin names no default branch this base can see. */
+export function originDefault(gitDir: string, run: Sh = gitSh): { branch: string; sha: string } | null {
+  run("git", ["-C", gitDir, "remote", "set-head", "origin", "--auto"]);
+  const h = run("git", ["-C", gitDir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  const cands = h.code === 0 && h.out.startsWith("origin/") ? [h.out.slice("origin/".length)] : ["main", "master"];
+  for (const b of cands) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,200}$/.test(b) || b.includes("..")) continue;
+    const r = run("git", ["-C", gitDir, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${b}^{commit}`]);
+    if (r.code === 0 && /^[0-9a-f]{40,64}$/.test(r.out)) return { branch: b, sha: r.out };
+  }
+  return null;
+}
+
+/** Plan 2026-12-09 section 5: the repository's Loki-owned bare base <record>/mirror.git, the base of every run started outside a checkout of its
+ *  repository (it replaces prepareCheckout there; prepareCheckout stays the `issues watch` service checkout, and ~/.loki/checkouts is only read).
+ *  Created once: `git init --bare` into a temp name, origin added with the heads-to-remotes refspec (NEVER --mirror: a mirror fetch maps refs/*
+ *  with prune and would delete the loki/<run id> branches the worktrees use), .loki/ excluded for every worktree, then renamed into place. Fetched
+ *  (with --prune, which with this refspec only ever prunes refs/remotes/origin/*) on every call. All of it under <record>/mirror.lock. */
+export function ensureMirror(record: string, url: string, run: Sh = gitSh): { ok: true; mirror: string; branch: string; sha: string } | { ok: false; error: string } {
+  const mirror = join(record, "mirror.git");
+  return withMirrorLock(record, () => {
+    if (!existsSync(mirror)) {
+      const tmp = join(record, `mirror.git.tmp-${process.pid}-${randomBytes(3).toString("hex")}`);
+      const steps: string[][] = [["init", "-q", "--bare", tmp], ["-C", tmp, "remote", "add", "origin", url], ["-C", tmp, "config", "remote.origin.fetch", MIRROR_REFSPEC]];
+      for (const st of steps) { const r = run("git", st); if (r.code !== 0) { rmSync(tmp, { recursive: true, force: true }); return { ok: false as const, error: `could not create ${mirror}: ${r.out.slice(-300)}` }; } }
+      try { mkdirSync(join(tmp, "info"), { recursive: true }); writeFileSync(join(tmp, "info", "exclude"), ".loki/\n", { flag: "a" }); renameSync(tmp, mirror); } catch (e) {
+        rmSync(tmp, { recursive: true, force: true }); return { ok: false as const, error: `could not create ${mirror}: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    }
+    const spec = run("git", ["-C", mirror, "config", "--get-all", "remote.origin.fetch"]);
+    if (spec.out.trim() !== MIRROR_REFSPEC) return { ok: false as const, error: `${mirror} does not fetch with ${MIRROR_REFSPEC} (it has ${JSON.stringify(spec.out.trim())}); Loki leaves it alone` };
+    const f = run("git", [...credArgs(url), "-C", mirror, "fetch", "-q", "--prune", "origin"]);
+    if (f.code !== 0) return { ok: false as const, error: `git fetch failed: ${f.out.slice(-300)}` };
+    const d = originDefault(mirror, run);
+    return d ? { ok: true as const, mirror, ...d } : { ok: false as const, error: `origin of ${mirror} names no default branch` };
+  });
 }
 
 /** How many passes may try one issue before it is held back (LOKI_WATCH_ATTEMPTS, default 2). An issue with a Loki pull request is skipped by the pass

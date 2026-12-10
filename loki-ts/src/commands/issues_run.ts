@@ -9,11 +9,11 @@
 // MASS-2: a too-large issue is split by the model into stacked slices (commands/issues_epic.ts) unless --no-split.
 // MANY: `loki start owner/repo#12 owner/repo#15` and `loki start owner/repo --label L` (startMany) run several whole issues at once through steps 4 and 5.
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
-import { groupEnv } from "../e10ext/budget_cap.ts";
+import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { partialCostText } from "../engine10/output.ts";
@@ -21,12 +21,17 @@ import { estimateFor, startText, type EstimateResult } from "../runner/router/co
 import { clearOutcome, epicOutcome, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
-import { safeGit } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { spawnDetached } from "../runner/worker_proc.ts";
+import { safeGit } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveModel } from "../engine10/session.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
+import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote, readLease, releaseLease, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
+import { rawHostId } from "../util/outbox.ts";
+import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
+import { ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
+import { REPO_ROOT } from "../util/paths.ts";
 
 export interface GhIssue {
   number: number;
@@ -64,6 +69,9 @@ export interface IssuesRunDeps {
   err: (s: string) => void;
   /** The one status view across the issues (e10ext/console.ts ManyStatus): told where each issue's run works and when it ends. */
   status?: { start: (n: number, title: string, dir: string) => void; done: (n: number, line: string) => void; rowOf: (n: number) => { met: number; lines: number } | null };
+  /** Builder 2: each issue in its own managed worktree under the record (worktree must then be makeWorktrees(.., { managed: base })): the issue lease is
+   *  pre-checked before the worktree is made, the child gets the run id the worktree is named after, and its own cap from pool when one is set. */
+  managed?: { base: ManagedBase; pool: CapPool | null };
 }
 
 export interface IssuesRunArgs {
@@ -483,14 +491,29 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   if (actionable.length > 0) {
     queueAdd([...byRef.keys()], { lokiDir: runDir, runner: d.runner, governor: noGovernor, now: d.now, out: sink, err: d.err });
     const runOne = async (ref: string, opts: RunOpts): Promise<RunResult> => {
-      const i = byRef.get(ref)!, n = i.number;
-      // `loki start` on several issues: every issue gets its own worktree, also when they run one at a time, so no run ever starts on another's branch
-      const wt = par > 1 || a.fromStart ? d.worktree.create(`issue-${n}`, "HEAD") : null;
-      d.status?.start(n, clip(i.title, 60), wt ?? d.repoDir);
+      const i = byRef.get(ref)!, n = i.number, inWt = par > 1 || a.fromStart, m = inWt ? d.managed ?? null : null;
+      // Builder 2: a managed worktree is named after the run id its child is told to use; a live lease on the issue, or a spent shared total, starts nothing
+      let name = `issue-${n}`, extra: NodeJS.ProcessEnv | null = null, cap: number | null = null;
+      if (m) {
+        const held = leaseHolderLine(m.base.record, n);
+        if (held) return { rc: 2, output: `loki: ${held}\n` };
+        if (m.pool) { cap = m.pool.take(); if (cap === null) return { rc: 2, output: `loki: #${n} was not started: the shared total of $${(m.pool.totalUsd ?? 0).toFixed(2)} is already reserved by the other runs\n` }; }
+        name = freshRunId();
+        extra = { [PRESET_RUN_ENV]: name, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", ...(cap !== null ? { LOKI_BUDGET_LIMIT: cap.toFixed(2), LOKI_BUDGET_LEDGER: "" } : {}) };
+      }
+      let res: RunResult | null = null, wt: string | null = null;
       try {
-        return await runWithRetry(d, runDir, `#${n}`, ref, opts, wt);
+        // `loki start` on several issues: every issue gets its own worktree, also when they run one at a time, so no run ever starts on another's branch
+        wt = inWt ? d.worktree.create(name, "HEAD") : null;
+        d.status?.start(n, clip(i.title, 60), wt ?? d.repoDir);
+        res = await runWithRetry(d, runDir, `#${n}`, ref, extra ? { ...opts, env: extra } : opts, wt, m ? 0 : RATE_LIMIT_RETRIES); // a managed run is never rerun under the same run id
+        return res;
+      } catch (e) {
+        if (!m) throw e;
+        return { rc: 1, output: `loki: #${n} could not start: ${e instanceof Error ? e.message : String(e)}\n` };
       } finally {
-        if (wt) { met.set(n, d.status?.rowOf(n) ?? null); d.worktree.remove(`issue-${n}`, wt, runDir); } // the acceptance count is read before the worktree (and its events) goes
+        if (wt) { met.set(n, d.status?.rowOf(n) ?? null); d.worktree.remove(name, wt, runDir); } // the acceptance count is read before the worktree (and its events) goes
+        if (m?.pool && cap !== null) m.pool.settle(cap, res?.costUsd);
       }
     };
     const wholeFailed: GhIssue[] = [], met = new Map<number, { met: number; lines: number } | null>();
@@ -573,13 +596,13 @@ export async function splitWithReask(d: Pick<IssuesRunDeps, "decompose" | "out">
 /** One run with the rate-limit backoff; a worktree run keeps its receipt under `receiptsDir` before the worktree goes. */
 /** The `Reason:` line a slice run printed (a SPEC_CONFLICT carries the question there), or undefined. */
 const slicePrintedReason = (out: string): string | undefined => /^Reason:\s+(.+)$/m.exec(out)?.[1]?.trim() || undefined;
-async function runWithRetry(d: Pick<IssuesRunDeps, "runner" | "sleep" | "out" | "err">, receiptsDir: string, label: string, ref: string, opts: RunOpts, wt: string | null): Promise<RunResult> {
+async function runWithRetry(d: Pick<IssuesRunDeps, "runner" | "sleep" | "out" | "err">, receiptsDir: string, label: string, ref: string, opts: RunOpts, wt: string | null, retries = RATE_LIMIT_RETRIES): Promise<RunResult> {
   for (let attempt = 0; ; attempt++) {
     const res = await d.runner(ref, { ...opts, ...(wt ? { cwd: wt } : {}) });
     if (wt && res.runId) keepReceipt(wt, res.runId, receiptsDir, d.err);
     // A run that sealed a receipt (any verdict) or opened a pull request is finished: its log holds the repository's own test and review text, where
     // the words "rate limit" are ordinary (FireLater#17 sealed PARTIAL with a pull request, then FAILED, and was run three times in all).
-    if (res.rc === 0 || attempt >= RATE_LIMIT_RETRIES || !!res.verdict || PR_URL_RE.test(res.output) || !isRateLimited(res.output)) return res;
+    if (res.rc === 0 || attempt >= retries || !!res.verdict || PR_URL_RE.test(res.output) || !isRateLimited(res.output)) return res;
     const wait = calculateRateLimitBackoff(parseRetryAfter(res.output));
     d.out(`${label} provider rate limit, retrying in ${wait}s\n`);
     await d.sleep(wait * 1000);
@@ -789,7 +812,19 @@ export const REAPER_SH = 'repo="$1"; wt="$2"; br="$3"; keep="$4"; root="$5"; shi
   'if [ -n "$keep" ] && [ -d "$wt/.loki/runs" ]; then for r in "$wt"/.loki/runs/*/; do [ -d "$r" ] || continue; id="$(basename "$r")"; mkdir -p "$keep/receipts/$id" && cp -R "$r". "$keep/receipts/$id/"; done; fi; ' +
   'git -C "$repo" worktree remove --force "$wt" 2>/dev/null || { case "$wt" in "$root"/*) rm -rf -- "$wt"; git -C "$repo" worktree prune;; esac; }; git -C "$repo" branch -D "$br" >/dev/null 2>&1; rmdir "$root" 2>/dev/null; exit 0';
 /** `root`: a durable parent for the worktrees (an isolated run keeps its worktree there when it fails); by default a new temp dir on the first create. */
-export function makeWorktrees(repoDir: string, o: { root?: string } = {}): IssuesRunDeps["worktree"] {
+export function makeWorktrees(repoDir: string, o: { root?: string; managed?: ManagedBase; say?: (s: string) => void } = {}): IssuesRunDeps["worktree"] {
+  const mb = o.managed;
+  // Builder 2: under <record>/worktrees/<run id> on loki/<run id>, based on origin's default branch after a fetch ("HEAD" means that here, never the
+  // checkout's HEAD), removed only through the five cleanup checks (finishManaged), never --force, never rm, never branch -D.
+  if (mb) return {
+    create: (name, base) => {
+      let sha: string;
+      if (base === "HEAD") { const st = freshStart(mb); if (!st.ok) throw new Error(st.error); if (st.note) o.say?.(`loki: ${st.note}\n`); sha = st.sha; }
+      else sha = run1(mb.git, ["rev-parse", "--verify", `${base}^{commit}`]).out;
+      return addManaged(mb, name, sha).path;
+    },
+    remove: (name, p) => { const f = finishManaged(mb, p, name); o.say?.(`${f.line}\n`); },
+  };
   let root: string | null = o.root ?? null;
   const removeNow = (name: string, p: string): void => {
     try {
@@ -860,21 +895,35 @@ export function startParallel(env: NodeJS.ProcessEnv = process.env): number {
  * (the `loki issues run` bounds; LOKI_START_PARALLEL is the default for K). The runs share one thing: the spend ledger (groupEnv), so a dollar cap is one total for
  * all of them. One status line per issue is drawn from each run's events (e10ext/console.ts ManyStatus). Exit 0 only when every issue is safe to merge.
  */
-export async function startMany(o: { repoDir: string; slug: string; numbers: number[] | null; label: string | null; noPr: boolean; capUsd: number; provider?: string | null; limit?: number; parallel?: number; env?: NodeJS.ProcessEnv; inject?: Partial<IssuesRunDeps> }): Promise<number> {
+export async function startMany(o: { repoDir: string; slug: string; numbers: number[] | null; label: string | null; noPr: boolean; capUsd: number; provider?: string | null; limit?: number; parallel?: number; env?: NodeJS.ProcessEnv; inject?: Partial<IssuesRunDeps>; managed?: ManagedBase | null }): Promise<number> {
   const env = o.env ?? process.env, { ManyStatus, consoleOn } = await import("../e10ext/console.ts");
-  const userEnv = groupEnv({ ...env, ...(o.provider ? { LOKI_PROVIDER: o.provider } : {}) }, o.capUsd, o.repoDir); // one cap and one ledger for all the issues, never a cap each
+  // Builder 2: every issue in a managed worktree under the record: the mirror's (started outside a checkout) or this checkout's (where=checkout).
+  // Tests that inject their own worktrees keep them; managed: null keeps the old temp-dir worktrees.
+  let base: ManagedBase | null = o.managed === undefined ? (o.inject?.worktree ? null : (() => { try { return checkoutBase(o.repoDir, env); } catch { return null; } })()) : o.managed;
+  if (o.inject?.managed) base = o.inject.managed.base;
+  const pool = o.inject?.managed ? o.inject.managed.pool : base ? runCapPool(env, o.capUsd) : null;
+  const inRecord = base?.kind === "mirror", lokiDir = inRecord ? join(base!.record, "batches") : env["LOKI_DIR"] ?? resolve(o.repoDir, ".loki");
+  const named: NodeJS.ProcessEnv = { ...env, ...(o.provider ? { LOKI_PROVIDER: o.provider } : {}) };
+  delete named["LOKI_START_RUN_CAP_USD"]; delete named["LOKI_START_PARALLEL"]; // read here, never by a child
+  // A cap per run (the Hub's LOKI_START_RUN_CAP_USD): no shared ledger, each child its own cap, the total kept by reservation (CapPool). Else, as
+  // before, one cap and one ledger for all the issues (the ledger file beside the batch state when there is no checkout to hold it).
+  if (pool) { delete named["LOKI_BUDGET_LEDGER"]; delete named["LOKI_BUDGET_LIMIT"]; }
+  else if (inRecord && o.capUsd > 0 && !named["LOKI_BUDGET_LEDGER"]) { mkdirSync(lokiDir, { recursive: true, mode: 0o700 }); named["LOKI_BUDGET_LEDGER"] = join(lokiDir, `group-${process.pid}-${Date.now()}.ledger`); }
+  const userEnv = pool ? named : groupEnv(named, o.capUsd, o.repoDir);
   const tty = consoleOn(env), status = new ManyStatus({ write: (s) => void process.stdout.write(s), tty });
+  if (pool) status.print(`loki: each run capped at $${pool.perRunUsd.toFixed(2)}${pool.totalUsd !== null ? `, $${pool.totalUsd.toFixed(2)} in all` : ""}\n`);
   // on a terminal every other line (a notice, a queue position) goes through the status view, so nothing lands inside the redrawn rows
-  const d = issuesDeps(o.repoDir, env["LOKI_DIR"] ?? resolve(o.repoDir, ".loki"), userEnv, { out: (s) => status.print(s), ...(tty ? { err: (s: string) => status.print(s) } : {}), status, ...o.inject });
-  // #743: each issue runs in a temp worktree, where the automatic dashboard start is refused, so this parent (in the person's repository) keeps it up
-  const stopKeeping = o.inject?.runner ? () => {} : (await import("./control.ts")).startKeeping(env, o.repoDir, { write: (s) => d.err(s) });
+  const say = (s: string): void => status.print(s);
+  const d = issuesDeps(o.repoDir, lokiDir, userEnv, { out: say, ...(tty ? { err: say } : {}), status, ...(base ? { worktree: makeWorktrees(o.repoDir, { managed: base, say: (s) => void process.stderr.write(s) }), managed: { base, pool } } : {}), ...o.inject });
+  // #743: each issue runs in a worktree, where the automatic dashboard start is refused, so this parent (in the person's repository) keeps it up; a start from the record has no repository folder to keep it for
+  const stopKeeping = o.inject?.runner || inRecord ? () => {} : (await import("./control.ts")).startKeeping(env, o.repoDir, { write: (s) => d.err(s) });
   try {
     // --limit N and --parallel K on `loki start owner/repo --label L` win over the defaults
     return await issuesRun({ slug: o.slug, label: o.label, milestone: null, limit: o.limit ?? DEFAULT_LIMIT, parallel: o.parallel ?? startParallel(env), draft: false, dryRun: false, yes: false, comment: false, split: false, triage: false, json: false, fromStart: true, noPr: o.noPr, ...(o.numbers ? { numbers: o.numbers } : {}) }, d);
   } finally {
     stopKeeping();
     status.stop();
-    if (!o.inject?.runner) d.err((await import("../util/base_guard.ts")).sweepRunBranches(o.repoDir, userEnv));
+    if (!o.inject?.runner && !base) d.err((await import("../util/base_guard.ts")).sweepRunBranches(o.repoDir, userEnv)); // managed runs keep loki/<run id> (plan section 5)
   }
 }
 
@@ -894,8 +943,9 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
     }),
     triage: inject?.triage ?? makeSessionTriage(repoDir, lokiDir, provider),
     decompose: inject?.decompose ?? makeSessionDecompose(repoDir, lokiDir, provider),
-    // A worktree slice keeps its run branch: a dependent slice stacks on it. The sweep after the batch saves and removes them.
-    runner: inject?.runner ?? ((ref, opts) => base(ref, { ...opts, env: opts.cwd ? { ...userEnv, LOKI_KEEP_RUN_BRANCH: "1" } : userEnv })),
+    // A worktree slice keeps its run branch: a dependent slice stacks on it. The sweep after the batch saves and removes them. opts.env is an overlay
+    // (a managed run's id, record and cap settings); a value "" there unsets that variable for the child.
+    runner: inject?.runner ?? ((ref, opts) => { const e: NodeJS.ProcessEnv = { ...userEnv, ...(opts.env ?? {}), ...(opts.cwd ? { LOKI_KEEP_RUN_BRANCH: "1" } : {}) }; for (const k of Object.keys(opts.env ?? {})) if (e[k] === "") delete e[k]; return base(ref, { ...opts, env: e }); }),
     estimate: inject?.estimate ?? (() => estimateFor(repoDir, undefined, { model: resolveModel(provider), env: process.env })), // F2: rough prior when no history
     confirm: inject?.confirm ?? askYesNo,
     isTTY: inject?.isTTY ?? (!!process.stdin.isTTY && !!process.stdout.isTTY),
@@ -905,11 +955,13 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
     out: inject?.out ?? ((s) => void process.stdout.write(s)),
     err: inject?.err ?? ((s) => void process.stderr.write(s)),
     ...(inject?.status ? { status: inject.status } : {}),
+    ...(inject?.managed ? { managed: inject.managed } : {}),
   };
 }
 
 export async function runIssues(args: readonly string[], inject?: Partial<IssuesRunDeps>): Promise<number> {
   const sub = args[0];
+  if (sub === "reap-managed") return reapManaged(args.slice(1)); // hidden: the detached reaper finishManaged starts while a deep verify runs
   if (sub !== "run") {
     (inject?.err ?? ((s: string) => void process.stderr.write(s)))(USAGE);
     return 2;
@@ -925,3 +977,262 @@ export async function runIssues(args: readonly string[], inject?: Partial<Issues
   if (!inject?.runner) d.err((await import("../util/base_guard.ts")).sweepRunBranches(repoDir, userEnv));
   return rc;
 }
+
+// ---------- MANAGED WORKTREES (plan 2026-12-09 sections 5, 8 and 9; Builder 2) ----------
+// A run Loki starts on its own (the Hub, `loki start owner/repo#N` from outside a checkout, `--isolation worktree`, several issues at once) works in a
+// git worktree at <record>/worktrees/<run id>, on branch loki/<run id>, based on origin's default branch after a fetch, never on a user's HEAD or
+// uncommitted edits. The base is the repository's Loki-owned bare mirror.git (issues_watch.ts ensureMirror) or, started from a user checkout, that
+// checkout's own object store (the user's folder: files, HEAD, branch, index and stash, is never touched). Fetch, worktree add and worktree remove
+// happen only under <record>/mirror.lock. The parent that made the worktree passes the run id to its child (PRESET_RUN_ENV), pre-checks the issue
+// lease, and at the end copies the run directory to <record>/runs/<run id>, applies the five cleanup checks, then writes the run's ONE end line. The
+// child that runs the supervisor holds the lease (take, beat, release) and writes the start line (recordSession).
+
+/** Set by a managed parent on its child only, read and deleted by engine10 main(): the run id the parent named the worktree and branch after. */
+export const PRESET_RUN_ENV = "LOKI_E10_PRESET_RUN_ID";
+/** Set by a managed parent: the parent writes the run's end line after the cleanup (the child still takes, beats and releases the lease). */
+export const RECORD_END_ENV = "LOKI_RECORD_END";
+/** engine10/supervisor.ts ISOLATED_ENV (the literal, so this module does not load the supervisor): a child already in its own worktree never nests. */
+const ISOLATED = "LOKI_ISOLATED_WORKTREE";
+export const RUN_ID_RE = /^e10-\d{8}T\d{6}Z-[0-9a-f]{4}$/;
+export const freshRunId = (now: Date = new Date()): string => `e10-${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`;
+
+export interface ManagedBase { kind: "mirror" | "checkout"; git: string; record: string }
+export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed";
+const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } => {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  return { code: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+};
+const ghKey = (slug: string): string | null => parseRemote(`https://github.com/${slug}`)?.key ?? null;
+/** The run directory copied to <record>/runs/<runId> (0700/0600, repo_record.ts copyTree); "runs/<runId>" when anything was copied, else null. */
+function copyRun(record: string, runDir: string, runId: string): string | null {
+  try { mkdirSync(join(record, "runs"), { recursive: true, mode: 0o700 }); const r = copyTree(runDir, join(record, "runs", runId)); return r === "none" || !existsSync(join(record, "runs", runId)) ? null : `runs/${runId}`; } catch { return null; }
+}
+
+/** Started from a user checkout (where=checkout): the record of that checkout's repository; worktrees come from its own object store. */
+export function checkoutBase(repoDir: string, env: NodeJS.ProcessEnv = process.env): ManagedBase {
+  const top = realOr(safeGit(repoDir, ["rev-parse", "--show-toplevel"]).trim());
+  return { kind: "checkout", git: top, record: repoRecord(top, { env }).dir };
+}
+/** Started from the record directory or from anywhere that is not a checkout of owner/name: the record (created when absent) and its mirror.git. */
+export function mirrorBase(slug: string, env: NodeJS.ProcessEnv = process.env): { ok: true; base: ManagedBase; branch: string; sha: string } | { ok: false; error: string } {
+  const key = ghKey(slug);
+  if (!key) return { ok: false, error: `${slug} is not a repository name Loki can keep a record for` };
+  let record: string; try { record = ensureRecordTree(env, key); } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  const m = ensureMirror(record, `https://github.com/${slug}.git`);
+  return m.ok ? { ok: true, base: { kind: "mirror", git: m.mirror, record }, branch: m.branch, sha: m.sha } : m;
+}
+/** The commit a new worktree starts from: origin's default branch after a fetch (under mirror.lock). A checkout with no origin remote starts from
+ *  its HEAD commit, said in `note`. Never the checkout's working tree. */
+export function freshStart(b: ManagedBase): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
+  if (b.kind === "mirror") { const m = ensureMirror(b.record, run1(b.git, ["config", "--get", "remote.origin.url"]).out); return m.ok ? { ok: true, sha: m.sha, ref: `origin/${m.branch}`, note: null } : m; }
+  return withMirrorLock(b.record, () => {
+    if (run1(b.git, ["remote", "get-url", "origin"]).code !== 0) {
+      const h = run1(b.git, ["rev-parse", "--verify", "HEAD^{commit}"]);
+      return h.code === 0 ? { ok: true as const, sha: h.out, ref: "HEAD", note: "this checkout has no origin remote, so the run starts from its HEAD commit (its uncommitted edits are not part of it)" } : { ok: false as const, error: "this repository has no commit to start from" };
+    }
+    const f = gitSh("git", ["-C", b.git, "fetch", "-q", "origin"]); // the user's remote-tracking refs only; no --prune, nothing else in the folder moves
+    const d = originDefault(b.git);
+    if (d) return { ok: true as const, sha: d.sha, ref: `origin/${d.branch}`, note: f.code === 0 ? null : `could not refresh origin (${f.out.slice(-160)}); starting from the last fetched origin/${d.branch}` };
+    return { ok: false as const, error: f.code === 0 ? "origin names no default branch" : `git fetch failed: ${f.out.slice(-300)}` };
+  });
+}
+/** Adds <record>/worktrees/<runId> on a new branch loki/<runId> at sha, under mirror.lock. prep: through autonomy/lib/worktree_prep.py, which also copies
+ *  the dependency directories a user checkout ignores (never from a bare mirror, which has none). */
+export function addManaged(b: ManagedBase, runId: string, sha: string, o: { prep?: boolean } = {}): { path: string; leftOut: number; note: string } {
+  if (!RUN_ID_RE.test(runId) || !/^[0-9a-f]{40,64}$/.test(sha)) throw new Error(`invalid managed worktree ${runId} at ${sha}`);
+  const root = join(b.record, "worktrees"), path = join(root, runId);
+  return withMirrorLock(b.record, () => {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (!o.prep) { const r = run1(b.git, ["worktree", "add", "-q", "-b", `loki/${runId}`, path, sha]); if (r.code !== 0) throw new Error(r.out.slice(-300) || "git worktree add failed"); return { path, leftOut: 0, note: "" }; }
+    const prep = spawnSync("python3", ["-I", join(REPO_ROOT, "autonomy", "lib", "worktree_prep.py"), b.git, path, `loki/${runId}`, "--base", sha], { cwd: b.record, encoding: "utf8", env: process.env, timeout: 600_000 });
+    let made: { path?: string; left_out_changes?: number; error?: string } = {}; try { made = JSON.parse(String(prep.stdout).trim().split("\n").pop() ?? "{}") as typeof made; } catch { /* reported below */ }
+    if (prep.status !== 0 || made.path !== path) throw new Error(made.error ?? (String(prep.stderr).trim().split("\n").pop() || `worktree_prep exit ${prep.status}`));
+    return { path, leftOut: b.kind === "checkout" ? made.left_out_changes ?? 0 : 0, note: String(prep.stderr ?? "").trim() };
+  });
+}
+
+/** A live lease on issue n in this record, in plain words naming the holder, or null (no lease, or a dead holder's: the run's own takeLease replaces it). */
+export function leaseHolderLine(record: string, n: number, now: Date = new Date()): string | null {
+  const l = readLease(record, n, now);
+  return l && l.live ? holderWords(n, l.lease) : null;
+}
+const holderWords = (n: number, h: Lease): string => `issue #${n} is already being worked on by run ${h.run_id} (pid ${h.pid}${h.host_id === rawHostId() ? " on this machine" : ` on host ${h.host_id}`}, in ${h.run_dir}, last seen ${h.heartbeat_at}); nothing was run. Stop that run, or wait for it to end`;
+
+/** The issue a task names, when it is a GitHub issue of the record's own repository (the key or one of its aliases): its number, else null. */
+function issueOfRecord(task: string, rec: { id: string; aliases: string[] }): number | null {
+  const ref = normalizeRef(task.trim()), m = ref ? /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/.exec(ref) : null, key = m ? ghKey(m[1]!) : null;
+  return m && key && (key === rec.id || rec.aliases.includes(key)) ? Number(m[2]) : null;
+}
+const issueStatus = (verdict: string | null, prUrl: string | null): IssueRecord["status"] => prUrl ? "pr_open" : verdict === "ALREADY_SATISFIED" ? "done" : verdict === null ? "open" : "failed";
+
+/** The run's one end line (only when its start line is there and it has no end line yet) and its issue record. Never throws. */
+export function recordEnd(record: string, runId: string, e: Omit<RunEnd, "ev" | "run_id" | "host_id" | "ended_at">): void {
+  try {
+    const host = rawHostId(), p = listRuns(record).find((x) => x.start.run_id === runId && x.start.host_id === host);
+    if (!p || p.end) return;
+    appendRun(record, { ev: "end", run_id: runId, host_id: host, ended_at: new Date().toISOString(), ...e });
+    const n = p.start.issue;
+    if (n !== null) updateIssue(record, n, (r) => ({ ...r, attempts: r.attempts.map((a) => a.run_id === runId && a.host_id === host ? { ...a, ended_at: new Date().toISOString(), verdict: e.verdict, pr_url: e.pr_url } : a), status: issueStatus(e.verdict, e.pr_url), pr_url: e.pr_url ?? r.pr_url, last_run: runId }));
+  } catch { /* the record is an index; the run's own directory still holds everything */ }
+}
+
+/** The supervisor side (engine10 main(), the process that runs runSupervisor): the record of repoDir (created when absent), the issue lease taken
+ *  before any spend (a live holder: refused, named), beaten every 60 seconds, released at the end, on every early return and on exit. start() writes
+ *  the start line and marks the issue running; end() writes the end line (worktree "none") and copies the run directory, unless a managed parent
+ *  writes it after its cleanup (parentEnds). null: no record could be made; the run goes on without one (it fails open). */
+export interface RecordSession { record: string; issue: number | null; start(branch: string): void; end(o: { verdict: string | null; prUrl: string | null }): void; release(): void }
+export function recordSession(o: { repoDir: string; runId: string; runDir: string; task: string; isIssue: boolean; parentEnds: boolean; env?: NodeJS.ProcessEnv }): RecordSession | { refused: string } | null {
+  let rec: ReturnType<typeof repoRecord>;
+  try { rec = repoRecord(o.repoDir, { env: o.env ?? process.env }); } catch { return null; }
+  const record = rec.dir, n = o.isIssue ? issueOfRecord(o.task, rec.record) : null;
+  let held = false, started = false, beat: ReturnType<typeof setInterval> | null = null;
+  if (n !== null) {
+    let t: ReturnType<typeof takeLease>;
+    try { t = takeLease(record, n, o.runId, o.runDir); } catch { t = { ok: true, lease: null as unknown as Lease }; } // an unwritable record never stops a run
+    if (!t.ok) return { refused: holderWords(n, t.holder) };
+    held = t.lease !== null;
+    if (held) { beat = setInterval(() => { try { beatLease(record, n, o.runId); } catch { /* the next beat retries */ } }, 60_000); beat.unref(); }
+  }
+  const release = (): void => { if (beat) clearInterval(beat); beat = null; if (held && n !== null) { held = false; try { releaseLease(record, n, o.runId); } catch { /* left to expire */ } } };
+  process.once("exit", release);
+  return {
+    record, issue: n, release,
+    start: (branch) => {
+      try {
+        const path = realOr(o.repoDir), wt = realOr(join(record, "worktrees")) + sep, host = rawHostId(), at = new Date().toISOString();
+        appendRun(record, { ev: "start", run_id: o.runId, host_id: host, source_id: shipSourceId(o.repoDir), path, kind: (path + sep).startsWith(wt) ? "managed" : "user", issue: n, branch, started_at: at });
+        started = true;
+        if (n !== null) updateIssue(record, n, (r) => ({ ...r, attempts: [...r.attempts, { run_id: o.runId, host_id: host, started_at: at, ended_at: null, verdict: null, pr_url: null }], status: "running", branch, last_run: o.runId }));
+      } catch { /* fails open */ }
+    },
+    end: ({ verdict, prUrl }) => {
+      if (started && !o.parentEnds) {
+        const copy = copyRun(record, o.runDir, o.runId);
+        recordEnd(record, o.runId, { verdict, pr_url: prUrl, pushed: prUrl ? true : null, worktree: "none", kept_reason: null, copy });
+      }
+      release();
+    },
+  };
+}
+
+/** What the run directory says at its end: the verdict of run.completed and the pull request URL of pr.opened (or run.completed pr_url). */
+export function runEndFacts(runDir: string): { verdict: string | null; prUrl: string | null } {
+  let verdict: string | null = null, prUrl: string | null = null;
+  try {
+    for (const l of readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n")) {
+      if (!l.startsWith("{")) continue;
+      let e: { type?: unknown; data?: Record<string, unknown> }; try { e = JSON.parse(l) as typeof e; } catch { continue; }
+      if (e.type === "pr.opened" && typeof e.data?.["url"] === "string" && e.data["url"]) prUrl = e.data["url"] as string;
+      if (e.type === "run.completed") { if (typeof e.data?.["verdict"] === "string") verdict = e.data["verdict"] as string; if (typeof e.data?.["pr_url"] === "string" && e.data["pr_url"]) prUrl = e.data["pr_url"] as string; }
+    }
+  } catch { /* no events: nothing ran */ }
+  return { verdict, prUrl };
+}
+
+/** The base a managed worktree may be removed through: the record's own mirror.git, or a user checkout registered in the record. Never whatever
+ *  the worktree's own .git file or common dir claims. */
+function trustedBase(record: string, base: string): boolean {
+  const b = realOr(base);
+  if (b === realOr(join(record, "mirror.git"))) return true;
+  try {
+    return readdirSync(join(record, "checkouts")).some((f) => { try { const j = JSON.parse(readFileSync(join(record, "checkouts", f), "utf8")) as { path?: unknown; kind?: unknown }; return j.kind === "user" && typeof j.path === "string" && realOr(j.path) === b; } catch { return false; } });
+  } catch { return false; }
+}
+
+/** The five cleanup checks of plan section 5, in order, then `git worktree remove` WITHOUT --force and `git worktree prune`; the local branch stays.
+ *  1. the worktree is not a symlink and its realpath is under <record>/worktrees/ (and the base is the record's mirror or a registered checkout);
+ *  2. `git -C <base> worktree list --porcelain` names it; 3. the run recorded a pull request URL; 4. after a fetch of its branch under mirror.lock
+ *  the remote branch tip equals the worktree HEAD; 5. `git status --porcelain` in it is empty. Any failure keeps it, with the reason. */
+export function managedCleanup(o: { record: string; base: string; wt: string; branch: string; prUrl: string | null }): { removed: true; pushed: true } | { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } {
+  const keep = (reason: KeptReason, detail: string, pushed: boolean | null = null): { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } => ({ removed: false, reason, pushed, detail });
+  let st; try { st = lstatSync(o.wt); } catch { return keep("not_managed", `${o.wt} does not exist`); }
+  if (st.isSymbolicLink() || !st.isDirectory()) return keep("not_managed", `${o.wt} is a symbolic link or not a directory`);
+  const real = realOr(o.wt), root = realOr(join(o.record, "worktrees")) + sep;
+  if (!real.startsWith(root) || real.slice(root.length).includes(sep)) return keep("not_managed", `${o.wt} is not a worktree Loki made under ${root}`);
+  if (!trustedBase(o.record, o.base)) return keep("not_managed", `${o.base} is neither this record's mirror.git nor a checkout registered in it`);
+  const listed = run1(o.base, ["worktree", "list", "--porcelain"]);
+  if (listed.code !== 0 || !listed.out.split("\n").some((l) => l.startsWith("worktree ") && realOr(l.slice("worktree ".length)) === real)) return keep("not_managed", `git does not list ${o.wt} as a worktree of ${o.base}`);
+  if (!o.prUrl) return keep("no_pr", "the run opened no pull request");
+  if (!/^loki\/[A-Za-z0-9._\/-]{1,200}$/.test(o.branch) || o.branch.includes("..")) return keep("not_pushed", `the branch name ${JSON.stringify(o.branch)} is not a Loki run branch`);
+  const fetched = withMirrorLock(o.record, () => {
+    const ls = run1(o.base, ["ls-remote", "origin", `refs/heads/${o.branch}`]);
+    if (ls.code !== 0) return { r: "fetch_failed" as const, detail: ls.out.slice(-200) };
+    if (!ls.out.trim()) return { r: "not_pushed" as const, detail: `origin has no branch ${o.branch}` };
+    const f = run1(o.base, ["fetch", "-q", "origin", `+refs/heads/${o.branch}:refs/remotes/origin/${o.branch}`]);
+    return f.code === 0 ? { r: "ok" as const, detail: "" } : { r: "fetch_failed" as const, detail: f.out.slice(-200) };
+  });
+  if (fetched.r !== "ok") return keep(fetched.r, fetched.detail, fetched.r === "not_pushed" ? false : null);
+  const remote = run1(o.base, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${o.branch}`]).out, head = run1(o.wt, ["rev-parse", "--verify", "HEAD"]).out;
+  if (!remote || remote !== head) return keep("push_differs", `origin/${o.branch} is ${remote.slice(0, 12) || "missing"}, the worktree is at ${head.slice(0, 12)}`, false);
+  const dirty = run1(o.wt, ["status", "--porcelain"]);
+  if (dirty.code !== 0 || dirty.out !== "") return keep("dirty", dirty.code !== 0 ? "git status failed" : `uncommitted or untracked files: ${dirty.out.split("\n").slice(0, 3).join("; ")}`, true);
+  return withMirrorLock(o.record, () => {
+    const rm = run1(o.base, ["worktree", "remove", o.wt]); // never --force: a tree git calls unclean stays
+    if (rm.code !== 0) return keep("dirty", `git worktree remove refused: ${rm.out.slice(-200)}`, true);
+    run1(o.base, ["worktree", "prune"]);
+    return { removed: true as const, pushed: true as const };
+  });
+}
+
+const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push" };
+export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused"; reason: KeptReason | null; detail: string; verdict: string | null; prUrl: string | null; copy: string | null; line: string };
+
+/** Run end for a managed worktree, by the parent that made it: copy the run directory to <record>/runs/<runId>, then the cleanup (or, while the run's
+ *  detached deep verify still runs in it, a detached reaper that waits for it and does the same), then the run's one end line and its issue record.
+ *  A worktree whose run never started (no run directory) is removed only when git calls it clean (never --force) and gets no end line. */
+export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { spawn?: (argv: string[]) => number | null; deepPids?: (wt: string) => number[] } = {}): ManagedEnd {
+  const runDir = join(wt, ".loki", "runs", runId), branch = `loki/${runId}`;
+  if (!existsSync(runDir)) {
+    const r = withMirrorLock(b.record, () => run1(b.git, ["worktree", "remove", wt]));
+    if (r.code === 0) run1(b.git, ["worktree", "prune"]);
+    return { worktree: r.code === 0 ? "unused" : "kept", reason: r.code === 0 ? null : "dirty", detail: r.out, verdict: null, prUrl: null, copy: null, line: r.code === 0 ? `Worktree: removed ${wt} (the run did not start)` : `Worktree: kept at ${wt} (branch ${branch}); the run did not start and git calls it unclean` };
+  }
+  const { verdict, prUrl } = runEndFacts(runDir);
+  const copy = copyRun(b.record, runDir, runId);
+  const receipt = copy ? join(b.record, copy, "receipt.json") : join(runDir, "receipt.json");
+  const pids = (o.deepPids ?? deepPids)(wt);
+  if (pids.length && prUrl) {
+    const argv = [process.execPath, ...SAFE_BUN_FLAGS, process.argv[1] ?? "", "issues", "reap-managed", b.record, b.git, wt, runId, ...pids.map(String)];
+    if ((o.spawn ?? ((a: string[]) => spawnDetached(a[0]!, a.slice(1), { cwd: b.record, env: process.env })))(argv)) {
+      return { worktree: "deferred", reason: null, detail: "", verdict, prUrl, copy, line: `Worktree: ${wt} is checked and removed once the background deep verify ends; receipt kept at ${receipt}` };
+    }
+  }
+  const c = managedCleanup({ record: b.record, base: b.git, wt, branch, prUrl });
+  recordEnd(b.record, runId, { verdict, pr_url: prUrl, pushed: c.pushed, worktree: c.removed ? "removed" : "kept", kept_reason: c.removed ? null : c.reason, copy });
+  return c.removed
+    ? { worktree: "removed", reason: null, detail: "", verdict, prUrl, copy, line: `Worktree: removed after the pull request opened; receipt kept at ${receipt}` }
+    : { worktree: "kept", reason: c.reason, detail: c.detail, verdict, prUrl, copy, line: `Worktree: kept at ${wt} (branch ${branch}): ${KEPT_WORDS[c.reason]} (${c.reason}); look at the work there, then remove it with: git -C ${b.git} worktree remove ${wt}` };
+}
+
+/** `loki issues reap-managed <record> <base> <worktree> <run id> <pid...>` (hidden; spawned detached by finishManaged): waits for the deep verify
+ *  pids, copies the run directory again (the deep addendum is written last), then the same cleanup and the run's one end line. Refuses a record
+ *  outside ~/.loki/repos; the cleanup checks refuse everything else. */
+export async function reapManaged(args: readonly string[], o: { sleep?: (ms: number) => Promise<void>; alive?: (pid: number) => boolean } = {}): Promise<number> {
+  const [record, base, wt, runId, ...pidArgs] = args;
+  const reposRoot = realOr(join(process.env["HOME"] || homedir(), ".loki", "repos")) + sep;
+  if (!record || !base || !wt || !runId || !RUN_ID_RE.test(runId) || !(realOr(record) + sep).startsWith(reposRoot) || !pidArgs.every((p) => /^\d+$/.test(p))) { process.stderr.write("loki issues reap-managed: refused (arguments)\n"); return 2; }
+  const alive = o.alive ?? ((pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } });
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (const p of pidArgs.map(Number)) while (alive(p)) await sleep(2000);
+  const b: ManagedBase = { kind: realOr(base) === realOr(join(record, "mirror.git")) ? "mirror" : "checkout", git: base, record };
+  const f = finishManaged(b, wt, runId, { deepPids: () => [] });
+  process.stderr.write(`${f.line}\n`);
+  return 0;
+}
+
+/** Per-run caps for a several-issue start (LOKI_START_RUN_CAP_USD from the Hub): each child gets its own cap, never a shared ledger (a shared ledger
+ *  is compared with each child's own cap, so a sibling's spend would stop it). The total, when given, is kept by reservation: a child is started
+ *  only with min(per-run, total - reserved), where a running child reserves its cap and a finished one counts what it spent (its cap when unknown). */
+export class CapPool {
+  private committed = 0; // cents
+  constructor(readonly perRunUsd: number, readonly totalUsd: number | null) {}
+  take(): number | null {
+    const per = Math.round(this.perRunUsd * 100), room = this.totalUsd === null ? per : Math.min(per, Math.round(this.totalUsd * 100) - this.committed);
+    if (!(room >= 1)) return null;
+    this.committed += room;
+    return room / 100;
+  }
+  settle(capUsd: number, spentUsd: number | null | undefined): void { const cap = Math.round(capUsd * 100), spent = typeof spentUsd === "number" && Number.isFinite(spentUsd) && spentUsd >= 0 ? Math.round(spentUsd * 100) : cap; this.committed += spent - cap; }
+}
+export const runCapPool = (env: NodeJS.ProcessEnv, totalUsd: number): CapPool | null => { const per = parseCapUsd(env["LOKI_START_RUN_CAP_USD"]); return per !== null && per > 0 ? new CapPool(per, totalUsd > 0 ? totalUsd : null) : null; };

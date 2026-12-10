@@ -28,10 +28,28 @@ def _slug(repo):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", real).strip("-")[-120:] or "repo"
 
 
+def _private_dir(d):
+    """Create d (and a missing parent) with mode 0700; an existing directory keeps its mode."""
+    parent = os.path.dirname(d)
+    if not os.path.isdir(parent):
+        _private_dir(parent)
+    try:
+        os.mkdir(d, 0o700)
+        os.chmod(d, 0o700)
+    except FileExistsError:
+        pass
+
+
 def _lock_path(repo):
+    # ~/.loki/repos also holds every repository record (plan 2026-12-09 section 5): private to the user, never the default umask
     d = os.path.join(os.path.expanduser("~"), ".loki", "repos")
-    os.makedirs(d, exist_ok=True)
+    _private_dir(d)
     return os.path.join(d, _slug(repo) + ".lock")
+
+
+def _is_bare(repo):
+    r = _git(repo, "rev-parse", "--is-bare-repository", check=False)
+    return r.returncode == 0 and r.stdout.strip() == "true"
 
 
 def _start_point(repo, base):
@@ -39,6 +57,8 @@ def _start_point(repo, base):
         return base
     if _git(repo, "remote", check=False).stdout.strip():
         _git(repo, "fetch", "--quiet", check=False)
+        if _is_bare(repo):  # a bare base's HEAD is unborn: origin's default branch, asked of the remote
+            _git(repo, "remote", "set-head", "origin", "--auto", check=False)
     for ref in ("origin/HEAD", "HEAD"):
         probe = _git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False)
         if probe.returncode == 0:
@@ -47,6 +67,8 @@ def _start_point(repo, base):
 
 
 def _left_out_changes(repo):
+    if _is_bare(repo):
+        return 0  # a bare base (Loki's own mirror.git) has no working tree, so nothing is left out
     out = _git(repo, "status", "--porcelain", check=False).stdout
     return len([line for line in out.splitlines() if line.strip()])
 
@@ -129,6 +151,8 @@ def _acquire_lock(lock):
 def _copy_deps(source, dest, start, skipped):
     """Copy ignored dep dirs; a dir left out is recorded in skipped as name -> reason."""
     copied = 0
+    if _is_bare(source):
+        return 0  # a bare base has no dependency directories to copy; the session installs them
     for name in DEP_DIRS:
         s = os.path.join(source, name)
         if not os.path.isdir(s) or os.path.islink(s):

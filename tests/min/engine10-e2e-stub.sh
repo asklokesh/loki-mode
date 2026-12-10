@@ -4115,18 +4115,25 @@ RM2N="$(rm2_race)"; [ "$RM2N" = 1 ] && ok "RM2 m2: six starts at once over a dea
 for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 # RM2 end
 # ---- ISOLATION (#232): --isolation worktree runs the whole run in its own git worktree, so the user's checkout is never touched ----
-# Stub provider, local bare origin, HOME=$T/home (lib.sh), so every worktree lands under $T/home/.loki/worktrees. Legs:
+# Stub provider, local bare origin, HOME=$T/home (lib.sh), so every worktree lands under the repository's record, $T/home/.loki/repos/<key>/worktrees
+# (Builder 2, plan 2026-12-09 section 5: based on origin's default branch, removed only through the five cleanup checks). Legs:
 #   a. a run with a pull request, started on a feature branch with a dirty tracked file and an untracked file: VERIFIED, the pull request opens,
-#      the worktree is removed (once the detached deep verify ends), the receipt is kept and verifies, and the user's HEAD, checked-out ref,
-#      branches, every file's bytes, the status (ignored files included) and the stash are identical before and after.
+#      the worktree is removed (once the detached deep verify ends, by the reaper through the cleanup checks), the receipt is kept in <record>/runs
+#      and verifies, the record holds one end line saying removed, the run branch stays, the run is based on origin's main (not feature/x), and the
+#      user's HEAD, checked-out ref, branches, every file's bytes, the status (ignored files included) and the stash are identical before and after.
 #   b. two isolated runs on one repository at once (one by the flag, one by the setting LOKI_ISOLATION=worktree): neither is refused as a second
 #      run in the folder, both are VERIFIED on two distinct loki/e10-* branches, each kept in its own worktree (--no-pr publishes nothing).
 #   c. a run that does not reach VERIFIED keeps its worktree, the summary names it, and the worktree stays on the run's branch with the work.
 #   d. default off: no isolation line, the run works in the checkout (its run dir is there) and git worktree list has one entry.
+#   e. parity (Builder 2): the same issue on the same fixture run twice, each under its own HOME: in a plain checkout, and as the Hub starts it from a
+#      folder that is not a checkout (Loki's own mirror.git, a worktree under the record): same verdict, display label, acceptance lines and holds,
+#      from the same base commit; the managed run's worktree, record lines, issue record and lease are where the plan puts them, and its pushed
+#      worktree is removed through the checks once its deep verify ends.
 # Planted defects (each committed first, then reverted by file):
 #   I1. supervisor.ts ISOLATION_DEFAULT = "worktree": leg d fails (the default run is isolated).
 #   I2. supervisor.ts runIsolated: spawn the child with cwd o.repoDir: leg a fails (the run works in the user's checkout).
 #   I3. supervisor.ts runIsolated: remove the worktree on every outcome: leg c fails (the worktree is gone).
+#   I4. issues_run.ts freshStart: return the checkout's HEAD for a checkout base: leg a fails (the run is based on feature/x, not origin's main).
 iso_state() { # the user's side of the checkout: nothing here may differ after an isolated run (loki/* branches are the run's own)
     (cd "$1" && printf 'head=%s ref=%s\n' "$(git rev-parse HEAD)" "$(git symbolic-ref -q --short HEAD || echo detached)" \
         && git for-each-ref --format='%(refname) %(objectname)' refs/heads | grep -v '^refs/heads/loki/' \
@@ -4157,16 +4164,23 @@ git -C "$ISOA/repo" checkout -q -b feature/x; printf 'feature work\n' > "$ISOA/r
 printf '// my uncommitted edit\n' >> "$ISOA/repo/calc.test.ts"; printf 'mine, untracked\n' > "$ISOA/repo/scratch-note.txt"
 ISOA_BEFORE="$(iso_state "$ISOA/repo")"
 ISOA_OUT="$(iso_run "$ISOA" done -- --isolation worktree)"; ISOA_WT="$(iso_wt "$ISOA_OUT")"
-ISOA_REC="$(sed -n 's/^Worktree: removed after the pull request opened; receipt kept at \(.*receipt\.json\)$/\1/p' <<< "$ISOA_OUT")"
-for i in $(seq 1 120); do [ -n "$ISOA_WT" ] && [ ! -e "$ISOA_WT" ] && break; sleep 1; done # the reaper removes it once the detached deep verify ends
+ISOA_REC="$(sed -n -e 's/^Worktree: removed after the pull request opened; receipt kept at \(.*receipt\.json\)$/\1/p' -e 's/^Worktree: .* is checked and removed once the background deep verify ends; receipt kept at \(.*receipt\.json\)$/\1/p' <<< "$ISOA_OUT")"
+ISOA_ID="$(basename "$ISOA_WT")"; ISOA_RD="${ISOA_WT%/worktrees/*}"
+for i in $(seq 1 120); do [ -n "$ISOA_WT" ] && [ ! -e "$ISOA_WT" ] && grep -q "\"ev\":\"end\",\"run_id\":\"$ISOA_ID\"" "$ISOA_RD/runs.jsonl" 2>/dev/null && break; sleep 1; done # the reaper removes it once the detached deep verify ends
 ISOA_AFTER="$(iso_state "$ISOA/repo")"
 [[ "$ISOA_OUT" == *$'\nrc=0' ]] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOA_OUT" && [ "$(git -C "$ISOA/origin.git" for-each-ref refs/heads/loki/ | grep -c 'refs/heads/loki/e10-')" = 1 ] \
     && ok "ISOLATION a: an isolated run is VERIFIED and pushes its run branch for the pull request" || { bad "ISOLATION a: the run did not finish VERIFIED with a pushed branch"; printf '%s\n' "$ISOA_OUT" | tail -12 | sed 's/^/    | /'; }
 [ "$ISOA_BEFORE" = "$ISOA_AFTER" ] && ok "ISOLATION a: the user's HEAD, branch, branches, every file's bytes, status and stash are identical before and after" \
     || { bad "ISOLATION a: the user's checkout changed"; diff <(printf '%s\n' "$ISOA_BEFORE") <(printf '%s\n' "$ISOA_AFTER") | sed 's/^/    | /'; }
-case "$ISOA_WT" in "$HOME/.loki/worktrees/"*) [ ! -e "$ISOA_WT" ] && [ "$(iso_wtn "$ISOA/repo")" = 1 ] && [ -z "$(git -C "$ISOA/repo" for-each-ref refs/heads/loki/iso-)" ] \
-    && ok "ISOLATION a: the run worked in its own worktree under ~/.loki/worktrees, removed after the pull request opened (with its throwaway branch)" || bad "ISOLATION a: worktree '$ISOA_WT' still there or still listed ($(iso_wtn "$ISOA/repo") worktrees)" ;;
-    *) bad "ISOLATION a: the run named no worktree under ~/.loki/worktrees: '$ISOA_WT'" ;; esac
+case "$ISOA_WT" in "$HOME/.loki/repos/local/"*"/worktrees/e10-"*) [ ! -e "$ISOA_WT" ] && [ "$(iso_wtn "$ISOA/repo")" = 1 ] && git -C "$ISOA/repo" rev-parse -q --verify "refs/heads/loki/$ISOA_ID" >/dev/null \
+    && ok "ISOLATION a: the run worked in its own worktree under the record's worktrees/, removed after the pull request opened; its run branch stays" || bad "ISOLATION a: worktree '$ISOA_WT' still there or still listed ($(iso_wtn "$ISOA/repo") worktrees), or loki/$ISOA_ID gone" ;;
+    *) bad "ISOLATION a: the run named no worktree under ~/.loki/repos/<key>/worktrees: '$ISOA_WT'" ;; esac
+ISOA_BASE="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_sha",""))' "$ISOA_REC" 2>/dev/null)"
+[ -n "$ISOA_BASE" ] && [ "$ISOA_BASE" = "$(git -C "$ISOA/origin.git" rev-parse main)" ] && [ "$ISOA_BASE" != "$(git -C "$ISOA/repo" rev-parse HEAD)" ] \
+    && ok "ISOLATION a: the run is based on origin's default branch, not the checkout's feature/x HEAD" || bad "ISOLATION a: receipt base '$ISOA_BASE', origin main $(git -C "$ISOA/origin.git" rev-parse main), HEAD $(git -C "$ISOA/repo" rev-parse HEAD)"
+ISOA_END="$(grep "\"ev\":\"end\",\"run_id\":\"$ISOA_ID\"" "$ISOA_RD/runs.jsonl" 2>/dev/null)"
+[ "$(grep -c "\"run_id\":\"$ISOA_ID\"" "$ISOA_RD/runs.jsonl" 2>/dev/null)" = 2 ] && grep -q '"worktree":"removed"' <<< "$ISOA_END" && grep -q '"pushed":true' <<< "$ISOA_END" && grep -q "\"copy\":\"runs/$ISOA_ID\"" <<< "$ISOA_END" && [ -z "$(ls "$ISOA_RD/issues" 2>/dev/null | grep '\.lease$')" ] \
+    && ok "ISOLATION a: the record holds one start and one end line for the run (removed, pushed, copied to runs/<run id>), and no lease is left" || bad "ISOLATION a: record lines: $(grep -c "$ISOA_ID" "$ISOA_RD/runs.jsonl" 2>/dev/null) / $ISOA_END"
 grep -q '^loki: 1 uncommitted or untracked change\|^loki: 2 uncommitted or untracked changes in your checkout stay there' <<< "$ISOA_OUT" \
     && ok "ISOLATION a: one line says the uncommitted and untracked changes stay in the checkout and are not part of the run" || bad "ISOLATION a: no left-out changes line"
 [ -n "$ISOA_REC" ] && [ "$(LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOA/k.pem" bash "$ROOT/bin/loki" verify "$ISOA_REC" 2>&1 | sed -n 's/^verdict: //p' | head -1)" = VERIFIED ] \
@@ -4198,6 +4212,80 @@ ISOD="$T/iso-d"; iso_repo "$ISOD"
 ISOD_OUT="$(iso_run "$ISOD" done -- --no-pr)"
 ! grep -q '^loki: isolated run\|^Worktree:' <<< "$ISOD_OUT" && [ "$(iso_wtn "$ISOD/repo")" = 1 ] && ls -d "$ISOD/repo/.loki/runs/"e10-* >/dev/null 2>&1 && [[ "$ISOD_OUT" == *$'\nrc=0' ]] \
     && ok "ISOLATION d: by default a run works in the checkout as before (no worktree, no isolation line, its run dir in the checkout)" || { bad "ISOLATION d: the default run changed"; printf '%s\n' "$ISOD_OUT" | tail -6 | sed 's/^/    | /'; }
+# leg e: parity, the same issue run in a plain checkout and from a folder that is not a checkout (mirror.git), each under its own HOME
+ISOE="$T/iso-e"; mkdir -p "$ISOE/ghbin" "$ISOE/nowhere"
+cat > "$ISOE/ghbin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$ISOE_GH_LOG"
+url="https://github.com/acme/fixture/pull/9"
+[ "$1" = "--version" ] && { echo "gh version 2.60.0 (stub)"; exit 0; }
+[ "$1 $2" = "auth status" ] && { echo "Logged in to github.com account acme (stub)"; exit 0; }
+[ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
+case "$1 $2" in
+  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
+  "pr list") case " $* " in *" --head "*) printf '%s\n' "$url" ;; *) echo '[]' ;; esac; exit 0 ;;
+  "repo view") echo main; exit 0 ;;
+  "pr edit"|"pr ready"|"pr create") printf '%s\n' "$url"; exit 0 ;;
+  "pr view") printf '{"url":"%s","isDraft":false,"state":"OPEN","number":9}\n' "$url"; exit 0 ;;
+esac
+case "$*" in
+  "api repos/acme/fixture --jq .permissions.push") echo true; exit 0 ;;
+  "api user"*) echo acme; exit 0 ;;
+  *statuses*) echo '{}'; exit 0 ;;
+esac
+exit 1
+SH
+chmod +x "$ISOE/ghbin/gh"
+git init -q --bare -b main "$ISOE/origin.git"; cp -R "$FIX/repo" "$ISOE/seed"
+git -C "$ISOE/seed" init -q -b main; git -C "$ISOE/seed" -c user.name=s -c user.email=s@example.invalid add calc.ts calc.test.ts bunfig.toml; git -C "$ISOE/seed" -c user.name=s -c user.email=s@example.invalid commit -q -m base
+git -C "$ISOE/seed" remote add origin "$ISOE/origin.git"; git -C "$ISOE/seed" push -q origin main
+git config --file "$ISOE/gitconfig" "url.$ISOE/origin.git.insteadOf" https://github.com/acme/fixture.git; git config --file "$ISOE/gitconfig" user.name e2e; git config --file "$ISOE/gitconfig" user.email e2e@example.invalid
+GIT_CONFIG_GLOBAL="$ISOE/gitconfig" git clone -q https://github.com/acme/fixture.git "$ISOE/repo"
+printf 'MET 1: multiply is defined and tested\n' > "$ISOE/linecheck.txt"
+iso_e_run() { # iso_e_run <arm> <cwd> [loki flags...]: stdout to $ISOE/<arm>.out, stderr to $ISOE/<arm>.err, rc to $ISOE/<arm>.rc
+    local arm="$1" cwd="$2"; shift 2; mkdir -p "$ISOE/home-$arm"
+    (cd "$cwd" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER \
+        -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE -u LOKI_ISOLATION \
+        HOME="$ISOE/home-$arm" GIT_CONFIG_GLOBAL="$ISOE/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$ISOE/ghcfg-$arm" \
+        ISOE_GH_LOG="$ISOE/gh-$arm.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_LINECHECK_FILE="$ISOE/linecheck.txt" E2E_STUB_MODE=done E2E_STUB_LOG="$ISOE/stub-$arm.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --json "$@" > "$ISOE/$arm.out" 2> "$ISOE/$arm.err"); echo "$?" > "$ISOE/$arm.rc"
+}
+iso_e_run plain "$ISOE/repo"
+iso_e_run managed "$ISOE/nowhere" --isolation worktree --max-cost 5
+iso_e_facts() { # iso_e_facts <arm> <runs dir>: verdict | display label | acceptance | holds | base
+    python3 -I - "$ISOE/$1.out" "$2" <<'PY'
+import json, os, sys
+out, runs = sys.argv[1:3]
+j = {}
+for l in open(out):
+    l = l.strip()
+    if l.startswith("{"):
+        try: j = json.loads(l)
+        except Exception: pass
+rid = j.get("run_id", "")
+try: r = json.load(open(os.path.join(runs, rid, "receipt.json")))
+except Exception: r = {}
+acc = ";".join("%s=%s" % (a.get("line"), a.get("status")) for a in r.get("issue_acceptance", []) or [])
+print("|".join([str(r.get("verdict")), str(j.get("display_label")), acc, json.dumps(r.get("held_by"), sort_keys=True), str(r.get("base_sha"))]))
+PY
+}
+ISOE_REC="$ISOE/home-managed/.loki/repos/github.com/acme/fixture"
+ISOE_MID="$(python3 -I -c 'import json,sys; print([json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")][-1].get("run_id",""))' "$ISOE/managed.out" 2>/dev/null)"
+ISOE_P="$(iso_e_facts plain "$ISOE/repo/.loki/runs")"; ISOE_M="$(iso_e_facts managed "$ISOE_REC/runs")"
+[ "$(cat "$ISOE/plain.rc")" = 0 ] && [ "$(cat "$ISOE/managed.rc")" = 0 ] && [ "$ISOE_P" = "$ISOE_M" ] && [[ "$ISOE_P" == VERIFIED\|* ]] && [[ "$ISOE_P" == *"=met"* ]] \
+    && ok "ISOLATION e: parity: the same issue in a plain checkout and from Loki's own mirror gives the same verdict, display label, acceptance lines, holds and base ($ISOE_P)" \
+    || { bad "ISOLATION e: parity: plain rc $(cat "$ISOE/plain.rc") '$ISOE_P' vs managed rc $(cat "$ISOE/managed.rc") '$ISOE_M'"; tail -5 "$ISOE/managed.err" | sed 's/^/    | /'; }
+[ -n "$ISOE_MID" ] && [ -d "$ISOE_REC/mirror.git" ] && [ "$(git -C "$ISOE_REC/mirror.git" rev-parse --is-bare-repository)" = true ] && grep -q "^loki: working in Loki's own worktree $ISOE_REC/worktrees/$ISOE_MID " "$ISOE/managed.err" \
+    && [ "$(grep -c "\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null)" -ge 1 ] && grep -q '"kind":"managed","issue":7' "$ISOE_REC/runs.jsonl" && [ ! -e "$ISOE_REC/issues/7.lease" ] \
+    && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["status"] in ("running","pr_open") and r["attempts"][-1]["run_id"]==sys.argv[2] else 1)' "$ISOE_REC/issues/7.json" "$ISOE_MID" \
+    && [ ! -e "$ISOE/home-managed/.loki/checkouts" ] \
+    && ok "ISOLATION e: the managed run worked in <record>/worktrees/<run id> of a bare mirror.git, wrote its start line (kind managed, issue 7) and issue record, released its lease, and made no ~/.loki/checkouts clone" \
+    || { bad "ISOLATION e: managed record: run '$ISOE_MID'"; cat "$ISOE_REC/runs.jsonl" 2>&1 | sed 's/^/    | /'; tail -4 "$ISOE/managed.err" | sed 's/^/    | /'; }
+for i in $(seq 1 120); do grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null && [ ! -e "$ISOE_REC/worktrees/$ISOE_MID" ] && break; sleep 1; done
+grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\".*\"worktree\":\"removed\"" "$ISOE_REC/runs.jsonl" 2>/dev/null && [ ! -e "$ISOE_REC/worktrees/$ISOE_MID" ] && git -C "$ISOE_REC/mirror.git" rev-parse -q --verify "refs/heads/loki/$ISOE_MID" >/dev/null \
+    && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["status"]=="pr_open" else 1)' "$ISOE_REC/issues/7.json" \
+    && ok "ISOLATION e: once its deep verify ends, the managed run's pushed worktree is removed through the checks (one end line: removed), issue 7 reads pr_open, and loki/<run id> stays in the mirror" \
+    || bad "ISOLATION e: managed worktree $([ -e "$ISOE_REC/worktrees/$ISOE_MID" ] && echo still there || echo gone), end line: $(grep "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null)"
 # ISOLATION end
 
 # RM10 begin

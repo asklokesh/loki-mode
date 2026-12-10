@@ -1,0 +1,220 @@
+// Builder 2 (plan 2026-12-09 sections 5, 8 and 9): managed worktrees, the bare mirror, the cleanup checks, the issue lease and per-run caps, on real
+// git with local bare origins (a GitHub URL rewritten by this run's own GIT_CONFIG_GLOBAL), a git argv log (a PATH shim) and a throwaway HOME.
+// Driven by tests/min/run-safety.sh (MW_SET=cleanup) and tests/min/one-line-goal.sh (MW_SET=mirror). Prints PASS/FAIL lines in the lib.sh format.
+// New file: no fixture owns the managed-worktree legs (repo-record.ts owns the record API, control-hub.ts the Hub routes).
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const ROOT = process.env.ROOT!, T = process.env.MW_T!, SET = process.env.MW_SET ?? "cleanup", GITLOG = process.env.MW_GITLOG!;
+const ir = await import(`${ROOT}/loki-ts/src/commands/issues_run.ts`);
+const rr = await import(`${ROOT}/loki-ts/src/util/repo_record.ts`);
+const watch = await import(`${ROOT}/loki-ts/src/commands/issues_watch.ts`);
+const ok = (d: string): void => { process.stdout.write(`  PASS: ${d}\n`); };
+const bad = (d: string): void => { process.stdout.write(`  FAIL: ${d}\n`); };
+const check = (c: boolean, d: string, why = ""): void => (c ? ok(d) : bad(why ? `${d} (${why})` : d));
+const g = (cwd: string, ...a: string[]): string => execFileSync("git", ["-C", cwd, "-c", "user.name=mw", "-c", "user.email=mw@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const gl = (): string[] => (existsSync(GITLOG) ? readFileSync(GITLOG, "utf8").split("\n").filter(Boolean) : []);
+const mode = (p: string): string => (statSync(p).mode & 0o777).toString(8);
+
+// one origin per repository name, with main and a .gitignore that ignores node_modules/
+function origin(name: string): string {
+  const o = join(T, `${name}.git`), seed = join(T, `${name}-seed`);
+  if (existsSync(o)) return o;
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", o]);
+  mkdirSync(seed, { recursive: true }); g(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "calc.ts"), "export const add = (a: number, b: number): number => a + b;\n"); writeFileSync(join(seed, ".gitignore"), "node_modules/\n");
+  g(seed, "add", "-A"); g(seed, "commit", "-q", "-m", "base"); g(seed, "remote", "add", "origin", o); g(seed, "push", "-q", "origin", "main");
+  return o;
+}
+const gitconfig = process.env.GIT_CONFIG_GLOBAL!;
+function rewrite(slug: string): string { const o = origin(slug.replace("/", "-")); g(T, "config", "--file", gitconfig, `url.${o}.insteadOf`, `https://github.com/${slug}.git`); return o; }
+function mirror(slug: string): { base: { kind: "mirror"; git: string; record: string }; sha: string } {
+  rewrite(slug);
+  const m = ir.mirrorBase(slug);
+  if (!m.ok) throw new Error(m.error);
+  return { base: m.base, sha: m.sha };
+}
+// a managed worktree with one committed change; push: put its branch on origin
+function made(b: { kind: "mirror" | "checkout"; git: string; record: string }, sha: string, push: boolean): { wt: string; id: string; branch: string } {
+  const id = ir.freshRunId(), wt = ir.addManaged(b, id, sha).path, branch = `loki/${id}`;
+  writeFileSync(join(wt, "calc.ts"), readFileSync(join(wt, "calc.ts"), "utf8") + `export const mul${id.slice(-4)} = 1;\n`);
+  g(wt, "commit", "-qam", "change");
+  if (push) g(wt, "push", "-q", "origin", branch);
+  return { wt, id, branch };
+}
+const PR = "https://github.com/acme/fixture/pull/1";
+
+if (SET === "cleanup") {
+  const { base, sha } = mirror("acme/fixture");
+  const rec = base.record;
+  check(existsSync(join(rec, "mirror.git")) && g(join(rec, "mirror.git"), "config", "--get-all", "remote.origin.fetch") === "+refs/heads/*:refs/remotes/origin/*" && g(join(rec, "mirror.git"), "rev-parse", "--is-bare-repository") === "true",
+    "MW mirror: mirror.git is a bare clone fetching +refs/heads/*:refs/remotes/origin/* (never --mirror)");
+  check(!JSON.stringify(g(join(rec, "mirror.git"), "config", "--get", "remote.origin.url")).includes("@"), "MW mirror: the mirror's origin URL carries no userinfo or token");
+  // removed: pushed, PR, clean (an excluded .loki/ and an ignored node_modules/ are present: a plain worktree remove still takes them)
+  const a = made(base, sha, true);
+  mkdirSync(join(a.wt, ".loki", "runs", a.id), { recursive: true }); writeFileSync(join(a.wt, ".loki", "runs", a.id, "x.json"), "{}\n");
+  mkdirSync(join(a.wt, "node_modules", "dep"), { recursive: true }); writeFileSync(join(a.wt, "node_modules", "dep", "i.js"), "1\n");
+  const ca = ir.managedCleanup({ record: rec, base: base.git, wt: a.wt, branch: a.branch, prUrl: PR });
+  check(ca.removed === true && !existsSync(a.wt) && !g(base.git, "worktree", "list", "--porcelain").includes(a.wt) && g(base.git, "rev-parse", "--verify", `refs/heads/${a.branch}`).length === 40,
+    "MW cleanup: a pushed, clean run with a pull request is removed (with its excluded .loki/ and ignored node_modules/), git no longer lists it, the local branch stays", JSON.stringify(ca));
+  // refusals, each with its reason, each leaving the folder in place
+  const leg = (label: string, o: Parameters<typeof ir.managedCleanup>[0], want: string, stays: string): void => {
+    const r = ir.managedCleanup(o);
+    check(r.removed === false && "reason" in r && r.reason === want && existsSync(stays), `MW cleanup refuses ${label}: kept, reason ${want}`, JSON.stringify(r));
+  };
+  const outside = join(T, "outside-wt"); g(base.git, "worktree", "add", "-q", "-b", "loki/outside", outside, sha);
+  leg("a worktree outside <record>/worktrees", { record: rec, base: base.git, wt: outside, branch: "loki/outside", prUrl: PR }, "not_managed", outside);
+  const user = join(T, "user-checkout"); execFileSync("git", ["clone", "-q", origin("acme-fixture"), user]);
+  leg("a user checkout", { record: rec, base: base.git, wt: user, branch: "main", prUrl: PR }, "not_managed", join(user, "calc.ts"));
+  leg("a user checkout named as the base", { record: rec, base: user, wt: user, branch: "main", prUrl: PR }, "not_managed", join(user, "calc.ts"));
+  const target = made(base, sha, true), link = join(rec, "worktrees", "e10-20990101T000000Z-1111"); symlinkSync(target.wt, link);
+  leg("a symbolic link under <record>/worktrees", { record: rec, base: base.git, wt: link, branch: target.branch, prUrl: PR }, "not_managed", target.wt);
+  const plain = join(rec, "worktrees", "e10-20990101T000000Z-2222"); mkdirSync(plain); writeFileSync(join(plain, "keep.txt"), "mine\n");
+  leg("a folder git does not list as a worktree", { record: rec, base: base.git, wt: plain, branch: "loki/x", prUrl: PR }, "not_managed", join(plain, "keep.txt"));
+  const np = made(base, sha, true);
+  leg("a run with no pull request", { record: rec, base: base.git, wt: np.wt, branch: np.branch, prUrl: null }, "no_pr", np.wt);
+  const up = made(base, sha, false);
+  leg("a branch not on origin", { record: rec, base: base.git, wt: up.wt, branch: up.branch, prUrl: PR }, "not_pushed", up.wt);
+  const df = made(base, sha, true); writeFileSync(join(df.wt, "calc.ts"), readFileSync(join(df.wt, "calc.ts"), "utf8") + "export const late = 2;\n"); g(df.wt, "commit", "-qam", "after push");
+  leg("a worktree ahead of origin's copy of its branch", { record: rec, base: base.git, wt: df.wt, branch: df.branch, prUrl: PR }, "push_differs", df.wt);
+  const dt = made(base, sha, true); writeFileSync(join(dt.wt, "calc.ts"), "// edited, not committed\n");
+  leg("a dirty tracked file", { record: rec, base: base.git, wt: dt.wt, branch: dt.branch, prUrl: PR }, "dirty", join(dt.wt, "calc.ts"));
+  const du = made(base, sha, true); writeFileSync(join(du.wt, "notes.txt"), "untracked\n");
+  leg("an untracked file", { record: rec, base: base.git, wt: du.wt, branch: du.branch, prUrl: PR }, "dirty", join(du.wt, "notes.txt"));
+  // finishManaged: a FAILED run keeps its worktree and says why; a pushed run with a pull request is removed; both get one end line and a copy
+  const host = (await import(`${ROOT}/loki-ts/src/util/outbox.ts`)).rawHostId();
+  const startLine = (w: { wt: string; id: string; branch: string }, n: number): void => rr.appendRun(rec, { ev: "start", run_id: w.id, host_id: host, source_id: "0000000000000000", path: w.wt, kind: "managed", issue: n, branch: w.branch, started_at: new Date().toISOString() });
+  const events = (w: { wt: string; id: string }, ev: object[]): void => { const d = join(w.wt, ".loki", "runs", w.id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), ev.map((e) => JSON.stringify(e)).join("\n") + "\n"); writeFileSync(join(d, "receipt.json"), "{}\n"); };
+  const fl = made(base, sha, false); startLine(fl, 41); events(fl, [{ type: "run.started", data: {} }, { type: "run.completed", data: { verdict: "FAILED" } }]);
+  const ff = ir.finishManaged(base, fl.wt, fl.id, { deepPids: () => [] });
+  const endOf = (id: string) => rr.listRuns(rec).find((x: { start: { run_id: string } }) => x.start.run_id === id)?.end ?? null;
+  const fe = endOf(fl.id);
+  check(ff.worktree === "kept" && existsSync(fl.wt) && /^Worktree: kept at .* \(branch loki\/e10-[^)]+\): no pull request was opened \(no_pr\)/.test(ff.line) && fe?.worktree === "kept" && fe?.kept_reason === "no_pr" && fe?.verdict === "FAILED"
+    && existsSync(join(rec, "runs", fl.id, "events.jsonl")) && g(fl.wt, "symbolic-ref", "--short", "HEAD") === fl.branch,
+    "MW finish: a FAILED run keeps its worktree on its branch, says why, and its one end line records kept / no_pr; the run dir is copied to <record>/runs", `${ff.line} ${JSON.stringify(fe)}`);
+  const fp = made(base, sha, true); startLine(fp, 42); events(fp, [{ type: "run.started", data: {} }, { type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  const fpr = ir.finishManaged(base, fp.wt, fp.id, { deepPids: () => [] }), fpe = endOf(fp.id);
+  check(fpr.worktree === "removed" && !existsSync(fp.wt) && fpe?.worktree === "removed" && fpe?.kept_reason === null && fpe?.pushed === true && fpe?.pr_url === PR && fpe?.copy === `runs/${fp.id}` && existsSync(join(rec, "runs", fp.id, "receipt.json")),
+    "MW finish: a pushed run with a pull request is removed, its receipt is in <record>/runs/<run id>, its end line says removed and pushed", `${fpr.line} ${JSON.stringify(fpe)}`);
+  check(rr.readIssue(rec, 41)?.status === "failed" && rr.readIssue(rec, 42)?.status === "pr_open" && rr.readIssue(rec, 42)?.pr_url === PR, "MW finish: the issue records read failed (no pull request) and pr_open (with its URL)", `${rr.readIssue(rec, 41)?.status} ${rr.readIssue(rec, 42)?.status}`);
+  check(rr.listRuns(rec).filter((x: { start: { run_id: string } }) => x.start.run_id === fp.id).length === 1 && readFileSync(join(rec, "runs.jsonl"), "utf8").split("\n").filter((l) => l.includes(`"end"`) && l.includes(fp.id)).length === 1, "MW finish: exactly one end line per run");
+  // a live deep verify defers removal to the detached reaper, which waits for it, then writes the end line
+  const fd = made(base, sha, true); startLine(fd, 43); events(fd, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  let spawned: string[] = [];
+  const fdr = ir.finishManaged(base, fd.wt, fd.id, { deepPids: () => [999999], spawn: (a: string[]) => { spawned = a; return 4242; } });
+  check(fdr.worktree === "deferred" && existsSync(fd.wt) && endOf(fd.id) === null && spawned.includes("reap-managed") && spawned.includes(fd.wt) && spawned.at(-1) === "999999",
+    "MW finish: a live deep verify defers the removal to a detached reaper (no end line yet)", `${fdr.line} ${spawned.join(" ")}`);
+  let polls = 0;
+  const rc = await ir.reapManaged([rec, base.git, fd.wt, fd.id, "999999"], { alive: () => polls++ < 2, sleep: async () => {} });
+  check(rc === 0 && polls === 3 && !existsSync(fd.wt) && endOf(fd.id)?.worktree === "removed", "MW reaper: waits for the deep verify pid, then removes through the same checks and writes the end line", `rc ${rc} polls ${polls} ${JSON.stringify(endOf(fd.id))}`);
+  check((await ir.reapManaged([join(T, "not-a-record"), base.git, fd.wt, fd.id])) === 2, "MW reaper: a record outside ~/.loki/repos is refused");
+  // never --force, never rm, never branch -D on a managed path
+  const removes = gl().filter((l) => / worktree remove /.test(` ${l} `));
+  check(removes.length >= 3 && removes.every((l) => !/(^| )(--force|-f)( |$)/.test(l)) && !gl().some((l) => / branch -D /.test(` ${l} `)), "MW cleanup: every git worktree remove ran without --force, and no branch was deleted", removes.join(" | "));
+  // a fetch keeps every local loki/* branch (also one deleted on origin)
+  const before = g(base.git, "for-each-ref", "--format=%(refname)", "refs/heads/loki/").split("\n").filter(Boolean);
+  g(origin("acme-fixture"), "branch", "-D", np.branch);
+  const again = watch.ensureMirror(rec, "https://github.com/acme/fixture.git");
+  const after = g(base.git, "for-each-ref", "--format=%(refname)", "refs/heads/loki/").split("\n").filter(Boolean);
+  check(again.ok && before.length >= 5 && JSON.stringify(after) === JSON.stringify(before) && !g(base.git, "for-each-ref", "refs/remotes/origin/").includes(np.branch), "MW mirror: a fetch with prune keeps every local loki/* branch (also one deleted on origin), pruning only origin's copies", `${before.length} -> ${after.length}`);
+  // worktree_prep.py: ~/.loki/repos is 0700 and a bare base works as the source
+  const wp = join(ROOT, "autonomy", "lib", "worktree_prep.py"), home2 = join(T, "wp-home"), dest = join(T, "wp-wt");
+  mkdirSync(home2);
+  const out = execFileSync("python3", ["-I", wp, base.git, dest, "loki/wp-test", "--base", sha], { encoding: "utf8", env: { ...process.env, HOME: home2 } });
+  const made2 = JSON.parse(out.trim().split("\n").pop()!) as { path?: string; left_out_changes?: number; deps?: string };
+  check(mode(join(home2, ".loki", "repos")) === "700" && mode(join(home2, ".loki")) === "700", "MW worktree_prep: creates ~/.loki and ~/.loki/repos with mode 0700", `${mode(join(home2, ".loki"))} ${mode(join(home2, ".loki", "repos"))}`);
+  check(made2.path === dest && made2.left_out_changes === 0 && made2.deps === "none" && g(dest, "rev-parse", "HEAD") === sha, "MW worktree_prep: a bare mirror as the source gives a worktree at the base, nothing left out, no deps to copy", out.trim());
+}
+if (SET === "serialize-child") { // one of two starters at once: a fetch of the shared mirror (the git shim sleeps inside fetch and logs its span)
+  const r = watch.ensureMirror(process.env.MW_REC!, "https://github.com/acme/fixture.git");
+  process.stdout.write(r.ok ? "SER-OK\n" : `SER-ERR ${r.error}\n`);
+  process.exit(0);
+}
+
+if (SET === "mirror") {
+  rewrite("acme/fixture");
+  const env = process.env, host = (await import(`${ROOT}/loki-ts/src/util/outbox.ts`)).rawHostId();
+  const { processStartTime } = await import(`${ROOT}/loki-ts/src/util/run_pid.ts`);
+  // where=checkout: the user's checkout is on a feature branch with an unpushed commit, an uncommitted edit and an untracked file
+  const user = join(T, "user"); execFileSync("git", ["clone", "-q", "https://github.com/acme/fixture.git", user], { env });
+  const mainSha = g(user, "rev-parse", "origin/main");
+  g(user, "checkout", "-q", "-b", "feature/x"); writeFileSync(join(user, "feature.txt"), "mine\n"); g(user, "add", "feature.txt"); g(user, "commit", "-q", "-m", "unpushed");
+  writeFileSync(join(user, "calc.ts"), readFileSync(join(user, "calc.ts"), "utf8") + "// my uncommitted edit\n"); writeFileSync(join(user, "scratch.txt"), "untracked\n");
+  const state = (): string => [g(user, "rev-parse", "HEAD"), g(user, "symbolic-ref", "--short", "HEAD"), g(user, "status", "--porcelain=v1", "--untracked-files=all"), g(user, "stash", "list"), readFileSync(join(user, "calc.ts"), "utf8"), readFileSync(join(user, "scratch.txt"), "utf8"),
+    g(user, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/").split("\n").filter((l) => !l.startsWith("refs/heads/loki/")).join(",")].join("|");
+  const before = state();
+  const cb = ir.checkoutBase(user), st = ir.freshStart(cb);
+  const made = st.ok ? ir.addManaged(cb, ir.freshRunId(), st.sha, { prep: true }) : null;
+  check(st.ok && st.sha === mainSha && st.ref === "origin/main" && !!made && g(made.path, "rev-parse", "HEAD") === mainSha && !existsSync(join(made.path, "feature.txt")) && !readFileSync(join(made.path, "calc.ts"), "utf8").includes("uncommitted"),
+    "MW base: a worktree started from a user checkout on a feature branch is based on origin's default branch, never its HEAD, unpushed commit or edits", JSON.stringify({ st, made }));
+  check(state() === before && made!.leftOut === 2, "MW base: the user's HEAD, branch, branches, status, stash and file bytes are unchanged, and the 2 left-out changes are counted", `${made?.leftOut}`);
+  check(!!made && made.path.startsWith(join(cb.record, "worktrees") + "/") && !made.path.startsWith((await import("node:os")).tmpdir()), "MW base: the worktree is under <record>/worktrees, not the OS temp dir", made?.path ?? "");
+  // two starters on one base serialize on mirror.lock: their fetches never overlap
+  const m = ir.mirrorBase("acme/fixture"); if (!m.ok) throw new Error(m.error);
+  const rec = m.base.record, spans = join(T, "fetch-spans.log");
+  writeFileSync(spans, "");
+  const kid = (): Promise<string> => new Promise((res) => { let o = ""; const c = spawn(process.execPath, ["--no-env-file", "--config=/dev/null", join(ROOT, "tests", "min", "fixtures", "managed-worktrees.ts")], { env: { ...env, MW_SET: "serialize-child", MW_REC: rec, MW_FETCH_SLEEP: "1", MW_SPANS: spans }, stdio: ["ignore", "pipe", "pipe"] }); c.stdout.on("data", (d) => { o += d; }); c.stderr.on("data", (d) => { o += d; }); c.on("exit", () => res(o.trim())); });
+  const outs = await Promise.all([kid(), kid()]);
+  const sp = readFileSync(spans, "utf8").split("\n").filter(Boolean).map((l) => l.split(" ").map(Number)).filter((x) => x.length === 2).sort((x, y) => x[0]! - y[0]!);
+  check(outs.every((o) => o === "SER-OK") && sp.length === 2 && sp[0]![1]! <= sp[1]![0]!, "MW lock: two starters on one mirror serialize on mirror.lock (the second fetch starts after the first ends)", `${outs.join(",")} ${JSON.stringify(sp)}`);
+  // a batch: two issues each get their own worktree, the lease (held by the child for its run), and their own cap
+  const gh = (a: string[]) => { const j = (o: unknown) => ({ rc: 0, stdout: JSON.stringify(o), stderr: "" }); return a[0] === "issue" && a[1] === "view" ? j({ number: Number(a[2]), title: `t${a[2]}`, body: "", labels: [] }) : j([]); };
+  const seen: { ref: string; cwd: string; id: string; cap: string | undefined; ledger: string | undefined; end: string | undefined; iso: string | undefined; leaseLive: boolean; resolved: number }[] = [];
+  const { resolveCap } = await import(`${ROOT}/loki-ts/src/e10ext/budget_cap.ts`);
+  let live = 0, peak = 0;
+  const runner = async (ref: string, opts: { cwd?: string; env?: NodeJS.ProcessEnv }) => {
+    live++; peak = Math.max(peak, live);
+    const cwd = opts.cwd!, id = opts.env?.[ir.PRESET_RUN_ENV] ?? "", runDir = join(cwd, ".loki", "runs", id);
+    mkdirSync(runDir, { recursive: true });
+    const sess = ir.recordSession({ repoDir: cwd, runId: id, runDir, task: ref, isIssue: true, parentEnds: opts.env?.[ir.RECORD_END_ENV] === "parent" });
+    if (sess && !("refused" in sess)) sess.start(`loki/${id}`);
+    const n = Number(ref.split("#")[1]), childCap = resolveCap(null, cwd, { ...env, ...opts.env });
+    await new Promise((r) => setTimeout(r, 150));
+    seen.push({ ref, cwd, id, cap: opts.env?.LOKI_BUDGET_LIMIT, ledger: opts.env?.LOKI_BUDGET_LEDGER, end: opts.env?.[ir.RECORD_END_ENV], iso: opts.env?.LOKI_ISOLATED_WORKTREE, leaseLive: rr.readLease(rec, n)?.live === true && rr.readLease(rec, n)?.lease.run_id === id, resolved: "usd" in childCap ? childCap.usd : -1 });
+    writeFileSync(join(runDir, "events.jsonl"), JSON.stringify({ type: "run.completed", data: { verdict: "FAILED" } }) + "\n");
+    if (sess && !("refused" in sess)) sess.end({ verdict: "FAILED", prUrl: null });
+    live--;
+    return { rc: 1, output: "stub run", verdict: "FAILED", costUsd: 1.5, runId: id };
+  };
+  const quiet = { out: () => {}, err: () => {}, sleep: async () => {}, estimate: () => ({ ok: false, reason: "stub" }) };
+  const startOne = async (numbers: number[], parallel: number, capUsd: number, extraEnv: NodeJS.ProcessEnv) => ir.startMany({ repoDir: rec, slug: "acme/fixture", numbers, label: null, noPr: true, capUsd, parallel, env: { ...env, ...extraEnv }, managed: m.base, inject: { gh, runner, ...quiet } });
+  await startOne([11, 12], 2, 4, { LOKI_START_RUN_CAP_USD: "2" });
+  const b2 = seen.splice(0);
+  const wts = b2.map((x) => x.cwd);
+  check(b2.length === 2 && new Set(wts).size === 2 && b2.every((x) => x.cwd === join(rec, "worktrees", x.id) && ir.RUN_ID_RE.test(x.id) && x.iso === "1" && x.end === "parent") && peak === 2,
+    "MW batch: two issues run at once, each in its own worktree <record>/worktrees/<run id> named after the run id its child is told", JSON.stringify(b2));
+  check(b2.every((x) => x.leaseLive), "MW batch: each child holds its own issue's lease while it runs", JSON.stringify(b2.map((x) => x.leaseLive)));
+  check(b2.every((x) => x.cap === "2.00" && x.ledger === "" && x.resolved === 2), "MW batch: LOKI_START_RUN_CAP_USD reaches each child as its own cap (resolveCap reads $2 from the child env) and no child shares a ledger", JSON.stringify(b2.map((x) => [x.cap, x.ledger, x.resolved])));
+  const runs = rr.listRuns(rec).filter((x: { start: { issue: number | null } }) => x.start.issue === 11 || x.start.issue === 12);
+  check(runs.length === 2 && runs.every((x: { end: { worktree: string; kept_reason: string | null } | null }) => x.end?.worktree === "kept" && x.end?.kept_reason === "no_pr") && rr.readLease(rec, 11) === null && rr.readLease(rec, 12) === null
+    && wts.every((w) => existsSync(w)) && readdirSync(join(rec, "runs")).filter((d) => b2.some((x) => x.id === d)).length === 2,
+    "MW batch: each run has one start and one end line (kept, no_pr: a failed run keeps its worktree), its run dir copied, and both leases released", JSON.stringify(runs.map((x: { end: unknown }) => x.end)));
+  // the shared total, kept by reservation: per run $2, $5 in all, three at once: caps 2, 2 and 1; one at a time after $1.50 each: 2, 2, 2
+  await startOne([21, 22, 23], 3, 5, { LOKI_START_RUN_CAP_USD: "2" });
+  const c3 = seen.splice(0).map((x) => x.cap).sort();
+  await startOne([31, 32, 33], 1, 5, { LOKI_START_RUN_CAP_USD: "2" });
+  const c1 = seen.splice(0).map((x) => x.cap);
+  check(JSON.stringify(c3) === JSON.stringify(["1.00", "2.00", "2.00"]) && JSON.stringify(c1) === JSON.stringify(["2.00", "2.00", "2.00"]), "MW caps: the total is kept by reservation (2, 2, 1 at once; 2, 2, 2 one at a time after $1.50 each), never by a shared ledger a sibling's spend could exhaust", `${c3} / ${c1}`);
+  // without LOKI_START_RUN_CAP_USD: the old shared ledger and one total cap
+  await startOne([41, 42], 2, 4, {});
+  const old = seen.splice(0);
+  check(old.length === 2 && old.every((x) => x.cap === undefined && x.ledger === undefined), "MW caps: with no per-run cap no child gets a cap or ledger of its own (the batch keeps its one shared total, as before)", JSON.stringify(old.map((x) => [x.cap, x.ledger])));
+  // a live lease on an issue: that issue is not started and no worktree is made for it; the other issue runs
+  const holder = rr.takeLease(rec, 51, "e10-20991231T000000Z-aaaa", join(T, "elsewhere"));
+  const nWt = readdirSync(join(rec, "worktrees")).length;
+  await startOne([51, 52], 2, 0, {});
+  const l5 = seen.splice(0);
+  check(holder.ok && l5.length === 1 && l5[0]!.ref.endsWith("#52") && readdirSync(join(rec, "worktrees")).length === nWt + 1 && rr.readLease(rec, 51)?.lease.run_id === "e10-20991231T000000Z-aaaa",
+    "MW lease: an issue whose lease a live run holds is not started (no worktree, its holder's lease untouched); the other issue runs", JSON.stringify(l5.map((x) => x.ref)));
+  check((ir.leaseHolderLine(rec, 51) ?? "").startsWith("issue #51 is already being worked on by run e10-20991231T000000Z-aaaa (pid ") && (ir.leaseHolderLine(rec, 51) ?? "").includes("nothing was run"), "MW lease: the refusal names the holder's run and pid in plain words", ir.leaseHolderLine(rec, 51) ?? "");
+  rr.releaseLease(rec, 51, "e10-20991231T000000Z-aaaa");
+  // a dead holder's lease is taken over: same host, a pid that has exited
+  const dead = spawn("true"); const dpid = dead.pid!; await new Promise((r) => dead.on("exit", r));
+  writeFileSync(join(rec, "issues", "61.lease"), JSON.stringify({ v: 1, host_id: host, pid: dpid, pid_start: "Mon Jan  1 00:00:00 2024", run_id: "e10-20990101T000000Z-dead", run_dir: join(T, "gone"), heartbeat_at: new Date().toISOString(), expires_at: new Date(Date.now() + 600_000).toISOString() }) + "\n");
+  await startOne([61], 1, 0, {});
+  const d6 = seen.splice(0);
+  check(ir.leaseHolderLine(rec, 61) === null && d6.length === 1 && d6[0]!.leaseLive && rr.readLease(rec, 61) === null, "MW lease: a dead holder's lease (same host, its process gone) is taken over by the next start, which then releases it", JSON.stringify(d6));
+  void processStartTime;
+}
+process.stdout.write("MW-DONE\n");
