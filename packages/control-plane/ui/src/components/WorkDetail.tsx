@@ -223,9 +223,12 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   // carries continued_from too, so a long run whose intake event is no longer among the events on screen still shows it. A line once checked is
   // a measured fact and is shown as measured.
   const cont = continuesOf(events, d);
-  const contLine = cont && proven === 0 && acc.every((a) => a.status === "waiting") ? continuesLine(cont) : null;
-  // The one calm status sentence on the header, from the item groups (never a count that mixes notes in).
-  const status = statusSentence({ items, running, loaded: d !== null, label, cut });
+  const contLine = cont && proven === 0 && (running || acc.every((a) => a.status === "waiting")) ? continuesLine(cont) : null;
+  // The one calm status sentence on the header, from the item groups (never a count that mixes notes in). "Ready to merge" needs an open pull
+  // request whose branch is not known to conflict.
+  const prOpen = !!prNow && pr?.state?.state !== "merged" && pr?.state?.state !== "closed";
+  const pinned = !workPage && !!work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id);
+  const status = statusSentence({ items, running, loaded: d !== null, label, cut, allFair: !!decisions?.all_fair, mergeable: prOpen && d?.merge?.state !== false, pinned });
   const tabs: RunTab[] = [
     { key: "overview", label: "Overview", href: to("overview") },
     ...(has.open ? [{ key: "open", label: "To check", count: holding, hot: holding > 0, href: to("open") }] : []),

@@ -310,7 +310,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
-    continued_from: continuedFrom(intakeAcc), // Hub: what a continued attempt carries over, so the page never depends on keeping the intake event
+    ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
     delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
   };

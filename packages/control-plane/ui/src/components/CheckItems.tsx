@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RetryRequest, type RunDecisions } from "../api";
 import { diffReading } from "../lib/detail";
-import { adviceOf, ago, findingOf, groupHolding, holdKindOf, itemGroups, noRunHelps, noRunLine, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
+import { adviceOf, advisedGroups, ago, findingOf, groupHolding, holdKindOf, noRunHelps, noRunLine, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
 
 /** Why an item matters, in one sentence, by kind. Only a person can judge intent, so a sentence asks for a read, never for a verdict. */
 function why(it: { kind: string; raw?: string; plain?: string }): string {
@@ -159,14 +159,14 @@ export function HoldList({ items, full, fix = null, decideOff = null, primaryFix
 export function ItemSections({ items, full, fix = null, decideOff = null, primaryFix = false, start = null }: {
   items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
 }) {
-  const g = itemGroups(dedupeByFile(items));
+  const g = advisedGroups(dedupeByFile(items)); // an item another run cannot help is under "Needs your decision", with its reason
   return (
     <>
       {g.fix.length > 0 ? (
         <div className="blk">
           <h4>Loki can fix <span>{g.fix.length}</span></h4>
           <HoldList items={g.fix} full={full} />
-          <FixButton n={g.fix.filter((it) => !noRunHelps(it)).length} fix={fix} primaryFix={primaryFix} start={start} />
+          <FixButton n={g.fix.length} fix={fix} primaryFix={primaryFix} start={start} />
         </div>
       ) : null}
       {g.decide.length > 0 ? (
@@ -237,7 +237,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
     const ci: CheckItem = c ? { ...c, id: it.id, raw: it.raw, advice: it.advice ?? c.advice } : { id: it.id, kind: it.kind, plain: it.plain, file: it.file, raw: it.raw, holds: true, diff: null, advice: it.advice };
     return { it, ci };
   });
-  const g = itemGroups(rows.map((r) => ({ ...r.ci, row: r })));
+  const g = advisedGroups(rows.map((r) => ({ ...r.ci, row: r })));
   let n = 0;
   const one = ({ row: { it, ci } }: { row: { it: DecisionItem; ci: CheckItem } }) => {
     const line = decisionLine(it, dec.decisions);
@@ -267,7 +267,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
         <div className="blk">
           <h4>Loki can fix <span>{g.fix.length}</span></h4>
           {g.fix.map(one)}
-          <FixButton n={g.fix.filter((x) => !noRunHelps(x)).length} fix={fix} primaryFix={primaryFix} start={start} />
+          <FixButton n={g.fix.length} fix={fix} primaryFix={primaryFix} start={start} />
         </div>
       ) : null}
       {g.decide.length > 0 ? (

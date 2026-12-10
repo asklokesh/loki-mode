@@ -1313,15 +1313,18 @@ await leg("HUB work cost and earlier attempts; the older-server list buckets by 
     eq(ci.nextStep(finding({ advice: { next: "Recount the rows." } })), "Recount the rows.", "advice next");
     if (!ci.nextStep(finding()).startsWith("The reviewer says")) throw new Error("no advice must fall back to the fixed sentence");
   });
-  await leg("GAP status sentence: from the groups, never counting notes; null while running, unloaded, cut, or on a failed run with nothing open", () => {
-    const s = (items: unknown[], o: Record<string, unknown> = {}) => model.statusSentence({ items, running: false, loaded: true, label: "PARTIAL", ...o });
+  await leg("GAP status sentence: from the advised groups, never counting notes; Ready to merge only with an open, mergeable pull request on VERIFIED or READY FOR REVIEW", () => {
+    const s = (items: unknown[], o: Record<string, unknown> = {}) => model.statusSentence({ items, running: false, loaded: true, label: "READY FOR REVIEW", mergeable: true, ...o });
     eq(s([]), "Ready to merge", "nothing open");
     eq(s([note()]), "Ready to merge", "notes are not counted");
     eq(s([question(), note()]), "Ready for your review: 1 question", "only decisions");
     eq(s([question(), question({ id: "q2" }), note()]), "Ready for your review: 2 questions", "two decisions");
     eq(s([finding(), finding({ id: "f2" }), question(), note()]), "2 things Loki can still fix", "fixable items win");
     eq(s([finding({ advice: { can_another_run_help: false } }), question()]), "Ready for your review: 2 questions", "an item another run cannot help is a question");
-    eq([s([], { running: true }), s([], { loaded: false }), s([], { cut: 3 }), s([], { label: "FAILED" })], [null, null, null, null], "no sentence");
+    eq(s([question()], { allFair: true }), "Ready to merge", "every item decided fair leaves nothing open");
+    eq([s([], { running: true }), s([], { loaded: false }), s([], { cut: 3 }), s([], { label: "FAILED" }), s([], { label: "PARTIAL" }), s([], { mergeable: false }), s([], { pinned: true })], [null, null, null, null, null, null, null], "no sentence");
+    const g = model.advisedGroups([finding(), finding({ id: "f2", advice: { can_another_run_help: false } }), question(), note()]);
+    eq([g.fix.map((i: { id: string }) => i.id), g.decide.map((i: { id: string }) => i.id), g.notes.length], [["f1"], ["q1", "f2"], 1], "the list and the header group the same way");
   });
   await leg("GAP READY FOR REVIEW: the decisions list draws the three groups, every item keeps its posting buttons, and the fix button counts only helpable items", () => {
     const dec = { source_id: "s", run_id: "r", display_label: "READY FOR REVIEW", decidable: true, receipt_sha256: "f".repeat(64), pr_url: null, all_fair: false, decisions: [], ready: null,
@@ -1329,8 +1332,9 @@ await leg("HUB work cost and earlier attempts; the older-server list buckets by 
     const checks = [finding(), finding({ id: "f2", raw: dec.items[1].raw }), question(), note()];
     const fix = { can: true, whyNot: null, busy: false, onFix: () => {}, note: "This continues the draft." };
     const h = renderToStaticMarkup(createElement(ci.DecisionsView, { dec, checks, busy: false, msg: null, onDecide: () => {}, onReady: () => {}, onSendBack: () => {}, fix }));
-    const t = text(h), a = t.indexOf("Loki can fix"), b = t.indexOf("Needs your decision"), c = t.indexOf("Notes: 1, 1 not decided yet");
-    if (!(a >= 0 && b > a && c > b)) throw new Error("the three groups are not drawn in order");
+    const t = text(h), a = t.indexOf("Loki can fix 1"), b = t.indexOf("Needs your decision 2"), c = t.indexOf("Notes: 1, 1 not decided yet");
+    if (!(a >= 0 && b > a && c > b)) throw new Error("the three groups are not drawn in order with the unhelpable finding under Needs your decision");
+    if (t.indexOf("Add the key.") < b) throw new Error("the finding another run cannot help is not under Needs your decision");
     eq((h.match(/>It is fair<\/button>/g) ?? []).length, 4, "every item keeps its decision buttons");
     if (!h.includes(">Have Loki fix this</button>")) throw new Error("the fix button does not count only the one helpable finding");
     if (!t.includes("Add the key.") || !t.includes("Another run cannot fix this: it needs a secret. It needs your decision.")) throw new Error("the advice is not shown under its item");

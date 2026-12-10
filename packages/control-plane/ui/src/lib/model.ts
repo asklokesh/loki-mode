@@ -559,19 +559,26 @@ export function itemGroups<T extends { kind: string; class?: string; raw?: strin
   for (const it of items) { const c = itemClass(it); (c === "decision" ? g.decide : c === "disclosure" ? g.notes : g.fix).push(it); }
   return g;
 }
+/** The three groups with the model's advice applied: a "Loki can fix" item whose advice says another run cannot help moves to "Needs your decision",
+ *  so the list, the fix button and the header count the same items. */
+export function advisedGroups<T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(items: readonly T[]): { fix: T[]; decide: T[]; notes: T[] } {
+  const g = itemGroups(items);
+  return { fix: g.fix.filter((it) => !noRunHelps(it)), decide: [...g.decide, ...g.fix.filter(noRunHelps)], notes: g.notes };
+}
 /** The "Loki can fix" items a new attempt can help: the advice did not say another run cannot. These are what the fix button and its count use. */
-export const fixableItems = <T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(items: readonly T[]): T[] => itemGroups(items).fix.filter((it) => !noRunHelps(it));
+export const fixableItems = <T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(items: readonly T[]): T[] => advisedGroups(items).fix;
 
-/** The one calm status sentence of a finished run, from its item groups. Notes are never counted. A fix item another run cannot help counts as a
- *  question for the person. Null while the run is running, before its detail loads, when items are cut from the list, or when nothing is open but the
- *  label is not one a person merges (so a failed run with no items never reads "Ready to merge"). */
-export function statusSentence<T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(o: { items: readonly T[]; running: boolean; loaded: boolean; label: string | null | undefined; cut?: number }): string | null {
-  if (o.running || !o.loaded || (o.cut ?? 0) > 0) return null;
-  const g = itemGroups(o.items), fix = g.fix.filter((it) => !noRunHelps(it)).length, ask = g.decide.length + (g.fix.length - fix);
+/** The one calm status sentence of a finished run, from its item groups (advisedGroups). Notes are never counted; every item decided fair (allFair)
+ *  leaves nothing open. Null while the run is running, before its detail loads, when items are cut from the list, or on an earlier attempt
+ *  (pinned). "Ready to merge" only when nothing is open, the label is VERIFIED or READY FOR REVIEW, and there is an open pull request whose branch is
+ *  not known to conflict (mergeable); otherwise nothing is said rather than a sentence that could be false. */
+export function statusSentence<T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(o: { items: readonly T[]; running: boolean; loaded: boolean; label: string | null | undefined; cut?: number; allFair?: boolean; mergeable?: boolean; pinned?: boolean }): string | null {
+  if (o.running || !o.loaded || o.pinned || (o.cut ?? 0) > 0) return null;
+  const g = advisedGroups(o.items), fix = o.allFair ? 0 : g.fix.length, ask = o.allFair ? 0 : g.decide.length;
   if (fix > 0) return `${fix} thing${fix === 1 ? "" : "s"} Loki can still fix`;
   if (ask > 0) return `Ready for your review: ${ask} question${ask === 1 ? "" : "s"}`;
   const l = String(o.label ?? "").toUpperCase().replace(/_/g, " ");
-  return l === "VERIFIED" || l === "READY FOR REVIEW" || l === "PARTIAL" ? "Ready to merge" : null;
+  return (l === "VERIFIED" || l === "READY FOR REVIEW") && o.mergeable === true ? "Ready to merge" : null;
 }
 
 /** The note under the fix button, worded from the real pull request state. */
