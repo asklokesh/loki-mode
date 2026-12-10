@@ -208,13 +208,32 @@ export function draftHolds(repoDir: string, pr: Pick<OpenLokiPr, "runId" | "body
   if (pr.runId) {
     try {
       const r = JSON.parse(readFileSync(join(repoDir, ".loki", "runs", pr.runId, "receipt.json"), "utf8")) as { verdict?: unknown; not_proven?: unknown };
-      const np = Array.isArray(r.not_proven) ? keep(r.not_proven.filter((x): x is string => typeof x === "string")) : [];
+      const np = Array.isArray(r.not_proven) ? keep(r.not_proven.filter((x): x is string => typeof x === "string").map(uncutFinding(repoDir, pr.runId))) : [];
       return { holds: np, from: `the receipt of ${pr.runId}`, verdict: typeof r.verdict === "string" ? r.verdict : null };
     } catch { /* no local receipt (a fresh clone): the pull request body below */ }
   }
   const out: string[] = []; let on = false;
   for (const l of pr.body.split(/\r?\n/)) { if (/^## /.test(l)) on = HELD_HEADS.test(l); else if (on && /^- /.test(l)) out.push(l.slice(2)); }
   return { holds: keep(out), from: "the pull request body", verdict: null };
+}
+/** DELIVER-ENG: a receipt's "reviewer finding still open after the fix: " line carries 300 characters of the finding (review_state.still_open, which seal
+ *  reads); the run's implement event keeps each one whole beside it (still_open_full). Maps a cut line to the whole finding; any other line is unchanged. */
+const FINDING_LEAD = "reviewer finding still open after the fix: ";
+function uncutFinding(repoDir: string, runId: string): (line: string) => string {
+  let full: Map<string, string> | null = null;
+  const load = (): Map<string, string> => {
+    const m = new Map<string, string>();
+    try {
+      for (const l of readFileSync(join(repoDir, ".loki", "runs", runId, "events.jsonl"), "utf8").split("\n")) {
+        if (!l.includes('"review_state"')) continue;
+        const e = JSON.parse(l) as { type?: unknown; stage?: unknown; data?: { review_state?: { still_open?: unknown; still_open_full?: unknown } } }, rs = e.data?.review_state;
+        if (e.type !== "stage.completed" || e.stage !== "implement" || !Array.isArray(rs?.still_open) || !Array.isArray(rs?.still_open_full)) continue;
+        (rs.still_open as unknown[]).forEach((c, i) => { const f = (rs.still_open_full as unknown[])[i]; if (typeof c === "string" && typeof f === "string") m.set(c, f); });
+      }
+    } catch { /* no events: the cut text stays */ }
+    return m;
+  };
+  return (line) => { if (!line.startsWith(FINDING_LEAD)) return line; full ??= load(); const f = full.get(line.slice(FINDING_LEAD.length)); return f ? FINDING_LEAD + f : line; };
 }
 export function openLokiPrGuard(o: { repoDir: string; slug: string; number: number; noPr: boolean; fresh?: boolean; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult }): RerunDecision | null {
   const env = o.env ?? process.env;

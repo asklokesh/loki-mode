@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.212.1 (2026-12-10)
+
+Fixes from a real run that met 17 of 17 acceptance lines, ended PARTIAL and opened no pull request.
+
+### Delivery
+- A failed push now says which step failed and keeps git's own words, with credentials stripped. It is tried once more before the run gives up. Before, the error was discarded and the run said only "push refused or failed".
+- A run that could not open its pull request prints its own "PR:" block: the branch the work is on, why the push failed, and the command that publishes it.
+- `loki start --resume <run id>` publishes a finished run whose pull request was never opened, without rebuilding. It checks the signed receipt and that the branch is still at the sealed commit.
+- The Hub shows the pull request at the top of every run: the link and state, or the reason, the branch, the command and an "Open the pull request" button.
+
+### Review
+- When the closing review still reports a defect or an unmet line, the builder gets one more turn and the review reads it again. Before, a run stopped there and told the user to start again. `LOKI_E10_REVIEW_EXTRA_ROUNDS` sets the number of extra turns (default 1, 0 turns it off, 3 at most).
+
+### What holds a label
+- The terminal names both counts, for example "2 left to finish, 1 to check", and they total the lines printed under it. A reviewer finding is printed once and names the finding. Before, each finding appeared twice, once as "the issue left a choice open".
+- A check that did not run says why when the run recorded it.
+- The Hub counts the same items everywhere, numbers them, and gives each one its own reading and controls: the command to run a check, "Have Loki fix these findings", and the decision buttons with the reason when they are not available. A missing pull request is never counted as an item.
+
+### New work
+- Starting work from the Hub no longer refuses a repository as "ambiguous" when the Hub was started inside a folder that is also a registered project.
+
+### Limits
+- The cause of the original push failure is not known: the released push step succeeded when rerun on a scratch repository. This release makes the next failure name its cause.
+- "Have Loki fix these findings" continues an open draft pull request with its findings in full. When no pull request was ever opened, it starts the issue again and is not told the findings.
+- Decision buttons stay disabled on a PARTIAL run.
+- The publish button was tested with a stubbed command, not against a real run.
+- Not run on a real repository after these changes.
+- Three older legs in the decompose-and-intake suite fail the same way before and after this release; they are not from it.
+
 ## v11.212.0 (2026-12-09)
 
 Loki Hub: the local dashboard rebuilt as one place to hand in work, watch it, decide on it and see what it cost, whether it runs on your laptop (`loki control serve`) or as a shared service that many CLIs, queue workers and CI jobs report to.

@@ -41,7 +41,7 @@ export function parseNumstat(out: string): DiffStat["files"] {
 }
 
 /** One JSON object file of a run directory, read through one descriptor and capped; null when absent, too large, not a file or not an object. */
-export function readRunJson(runDir: string, name: "receipt.json" | "merge-state.json"): Record<string, unknown> | null {
+export function readRunJson(runDir: string, name: "receipt.json" | "merge-state.json" | "published-pr.json"): Record<string, unknown> | null {
   let fd: number;
   try { fd = openSync(join(runDir, name), "r"); } catch { return null; }
   try {

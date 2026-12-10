@@ -859,7 +859,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
   await leg("hub actions: one count everywhere: the list row, the headline, the tab badge, the To check tile and tab all count 3 items, grouped by kind (2 reviewer findings, 1 check did not run); PR not opened is never an item", () => {
-    eq([d.display_reason, checks.items.length], ["2 items left to finish", 3], "the run's own reason and the server's three items");
+    eq([d.display_reason, checks.items.length], ["2 left to finish, 1 to check", 3], "the run's own reason and the server's three items");
     const line = "3 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run.";
     eq(model.workReason(work.work[0]), line, "the work list row");
     const over = page("overview"), open = page("open");
@@ -890,7 +890,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const over = page("overview");
     const top = over.indexOf("No pull request was opened."), lead = over.indexOf("Not verified yet.");
     if (top < 0 || top > lead) throw new Error("the delivery card is not above the lead card");
-    for (const want of ["Loki could not push the branch to GitHub: the push was refused or failed.", "engine10-push: push refused or failed (rc=1)", `loki/${fx.run_id}`, `loki pr ${fx.run_id}`]) if (!over.includes(want)) throw new Error(`delivery lacks: ${want}`);
+    for (const want of ["Loki could not push the branch to GitHub: the push was refused or failed.", "engine10-push: push refused or failed (rc=1)", `loki/${fx.run_id}`, `loki start --resume ${fx.run_id}`]) if (!over.includes(want)) throw new Error(`delivery lacks: ${want}`);
     if (!new RegExp(`<p class="plain">Branch <span class="mono">loki/${fx.run_id}</span> at commit <span class="mono">[0-9a-f]{7}</span>, in this machine`).test(over) && !over.includes(`<p class="plain">Branch <span class="mono">loki/${fx.run_id}</span>, in this machine`)) throw new Error("the branch (and commit) are not on one line");
     if (!/<details open=""><summary>What the run recorded<\/summary>/.test(over)) throw new Error("the generic push reason does not show the run's own line open");
     eq((over.match(/class="btn pri"/g) ?? []).length, 1, "one primary button");

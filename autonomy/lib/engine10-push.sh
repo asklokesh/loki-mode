@@ -125,9 +125,9 @@ _e10_local_push() {
         rc=0
         : >"$errf"
         _e10_git -C "$tmp" push -q "$origin" "refs/heads/$branch:refs/heads/$branch" 2>>"$errf" || rc=$?
-        [ "$rc" -eq 0 ] || _LOKI_PUSH_ERR="git push failed: $(_loki_push_err_clean <"$errf")"
+        [ "$rc" -eq 0 ] || _LOKI_PUSH_ERR="push failed: $(_loki_push_err_clean <"$errf")"
     else
-        _LOKI_PUSH_ERR="could not copy branch '$branch' into a clean repository for the push: $(_loki_push_err_clean <"$errf")"
+        _LOKI_PUSH_ERR="local fetch failed: $(_loki_push_err_clean <"$errf")" # the same step names as _loki_trusted_push
     fi
     rm -rf "$tmp"
     return "$rc"

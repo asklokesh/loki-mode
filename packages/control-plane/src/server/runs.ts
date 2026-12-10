@@ -6,7 +6,7 @@ import { events, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { createHash } from "node:crypto";
 import { displayFactsOf, displayLabel, plainHold, type DisplayItem, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
-import { diffStatFor, mergeFor } from "./diffstat.ts";
+import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
@@ -249,12 +249,16 @@ export function stopReason(evs: EventEnvelope[], verdict: string | null): { reas
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 /** The receipt line seal writes when the pull request was not opened ("PR not opened: <why>"). Not an item that holds the label: a delivery fact. */
 export const PR_NOT_OPENED = "PR not opened: ";
+const GITHUB_PR = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
 /** Hub delivery: the branch the work is on (run.started data.branch), why no pull request was opened (the receipt's PR not opened line, prefix
- *  dropped), and the command that publishes the run (PUBLISH_ARGV, the one place it is spelled). Nothing here is guessed: absent is null. */
-export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly string[], runId: string, prUrl: string | null) {
+ *  dropped), the command that publishes the run (PUBLISH_ARGV, the one place it is spelled), and the pull request a later publish opened:
+ *  `loki start --resume` writes published-pr.json in the run directory and never appends to the signed log, so the run's own pr_url stays null and
+ *  pr_url here is that record's link (a github.com pull request URL only). Nothing here is guessed: absent is null. */
+export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly string[], runId: string, prUrl: string | null, published: Record<string, unknown> | null = null) {
   const b = str(evs.find((e) => e.type === "run.started")?.data?.["branch"]);
   const line = notProven.find((l) => l.startsWith(PR_NOT_OPENED));
-  return { branch: b && BRANCH_NAME.test(b) && !b.includes("..") ? b : null, pr_url: prUrl, not_opened: line ? line.slice(PR_NOT_OPENED.length).trim().slice(0, 1000) || null : null, publish_command: PUBLISH_ARGV("loki", runId).join(" ") };
+  const pub = published && published["run_id"] === runId && typeof published["url"] === "string" && GITHUB_PR.test(published["url"] as string) ? { url: published["url"] as string, draft: published["draft"] === true, at: str(published["at"]) } : null;
+  return { branch: b && BRANCH_NAME.test(b) && !b.includes("..") ? b : null, pr_url: prUrl ?? pub?.url ?? null, published: pub, not_opened: line ? line.slice(PR_NOT_OPENED.length).trim().slice(0, 1000) || null : null, publish_command: PUBLISH_ARGV("loki", runId).join(" ") };
 }
 
 export function runDetail(db: Db, sourceId: string, runId: string) {
@@ -298,6 +302,6 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
-    delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null),
+    delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
   };
 }
