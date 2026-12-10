@@ -6,13 +6,13 @@
     "url": "https://github.com/asklokesh/loki-mode",
     "source": "github"
   },
-  "version": "11.212.1",
+  "version": "11.213.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "loki-mode",
-      "version": "11.212.1",
+      "version": "11.213.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
