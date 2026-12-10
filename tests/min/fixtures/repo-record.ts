@@ -409,7 +409,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     for (const w of ['"rebase"', '"--amend"', '"--force"', '"-f"', "reset --hard"]) yes(!part.includes(w), `issues_run.ts claim code holds ${w}`);
     yes(!/push -q "\$origin" "\+|push[^\n]*--force[ "]/.test(sh), "engine10-push.sh holds a plain force push");
   });
-  await leg("K4 continuing a draft is a takeover of its branch leased on the head it read: it is said in the output, a moved branch stops the run before any spend, and the push is leased", async () => {
+  await leg("K4 continuing a draft is a takeover of its branch leased on the head it read: it is said in the output, a moved branch stops the run before any spend, and the push is leased (a commit on the remote tip lands on the retried lease, one beside it is refused)", async () => {
     const o4 = mkOrigin("k4o"), D = cloneOf(o4, "k4d"), id = "e10-20261210T000003Z-dddd", rd = runDirOf(D, id), b0 = g(D, "rev-parse", "HEAD");
     g(D, "checkout", "-q", "-b", "loki/e10-20261201T000000Z-abcd"); const h = commit(D, "d.txt", "draft\n"); g(D, "push", "-q", "origin", "loki/e10-20261201T000000Z-abcd");
     const cont = { pr_url: "https://github.com/acme/fixture/pull/3", branch: "loki/e10-20261201T000000Z-abcd", head_sha: h, base_sha: b0, holds: ["x"], holds_from: "the pull request body" };
@@ -419,8 +419,12 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const next = commit(D, "d2.txt", "more\n"), r = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
     eq([r.status, tipOn(o4, cont.branch)], [0, next], `leased continue push: ${r.stderr}`);
     const stale = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
-    commit(D, "d3.txt", "again\n"); const stale2 = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
-    eq([stale.status, stale2.status], [0, 6], "same tip again is a no-op; a newer commit leased on the old head is refused");
+    // 5dd9687e2: a lease on this run's own older push (h) is retried once on the remote tip when h is under that tip and the tip under the new
+    // commit (the process died before it recorded the tip), so it lands; a commit that does not hold the remote tip (built on h beside it) is refused.
+    const again = commit(D, "d3.txt", "again\n"), stale2 = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
+    g(D, "checkout", "-q", "-b", "k4-side", h); commit(D, "side.txt", "side\n"); const side = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h, "--src", "refs/heads/k4-side"]);
+    eq([stale.status, stale2.status, side.status, tipOn(o4, cont.branch)], [0, 0, 6, again], "same tip again is a no-op; a newer commit on the remote tip lands on the retried lease; a commit beside the remote tip leased on the old head is refused");
+    g(D, "checkout", "-q", cont.branch);
     const moved = ir.continueClaim({ runDir: runDirOf(D, id + "x"), runId: id + "x", issue: 3, cont, sh: ir.claimSh(D, o4) });
     yes(moved.kind === "held" && moved.line.includes("moved to") && moved.line.includes("Nothing was run"), `moved: ${moved.line}`);
   });
@@ -506,9 +510,9 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const p = buildPlan(id, "VERIFIED", { base: b0, head }, d, null, (_r: string, a: readonly string[]) => run([...a]));
     eq(p.commits.map((c: any) => c.sha), [head], "planned commits");
   });
-  await leg("K11 pr.draft_early: the draft opens right after the claim from the claim branch with no push; a refusal, draft_early false, a bot author or a stacked slice open nothing; the end of a run with nothing to deliver closes it before the release (plant: release before pr-close)", async () => {
+  await leg("K13 pr.draft_early: the draft opens right after the claim from the claim branch with no push; a refusal, draft_early false, a bot author or a stacked slice open nothing; the end of a run with nothing to deliver closes it before the release (plant: release before pr-close)", async () => {
     const rr = await import(join(ROOT, "loki-ts/src/util/receipt_record.ts"));
-    const d = mkRepo("k11", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000011Z-0011"); mkdirSync(rd, { recursive: true });
+    const d = mkRepo("k13", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000011Z-0011"); // not "k11": the stale-claim leg K11 clones into T/k11 mkdirSync(rd, { recursive: true });
     const calls: string[][] = [], sh = (status: number, stdout: string) => (a: readonly string[]) => { calls.push([...a]); return { status, stdout, stderr: "" }; };
     const o = { repoDir: d, runDir: rd, runId: "e10-20261210T000011Z-0011", branch: "loki/issue-11", issue: 11, title: "Fix the thing", env: {} as NodeJS.ProcessEnv, now: new Date("2026-12-10T00:00:00Z") };
     const opened = rr.openEarlyDraft({ ...o, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/31\n") });
@@ -519,12 +523,12 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq([rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(4, "skipped: local origin\n") }), existsSync(join(rd2, "early-draft.json")), rr.openEarlyDraft({ ...o, runDir: rd2, env: { LOKI_PR_AUTHOR: "bot" }, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/32\n") }), rr.openEarlyDraft({ ...o, runDir: rd2, env: { LOKI_PR_BASE: "loki/e10-parent" }, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/33\n") })], [null, false, null, null], "refused, bot, stacked");
     writeFileSync(join(d, "loki.yaml"), "pr:\n  draft_early: false\n");
     eq(rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/34\n") }), null, "draft_early false");
-    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
+    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), claim_sha: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" })); // claim_sha: releaseClaim keeps a claim whose record does not name its claim commit (K12)
     const byMode = (tip: string) => (a: readonly string[]) => { calls.push([...a]); return { status: 0, stdout: a[0] === "ref-tip" ? `tip ${tip}\n` : "released\n", stderr: "" }; };
     calls.length = 0; const rl = ir.releaseClaim(rd, byMode("b".repeat(40))) ?? "";
     eq([calls.map((c) => c[0]), calls[1]?.[1], rl.includes("released the claim")], [["ref-tip", "pr-close", "release"], "31", true], `close then release: ${JSON.stringify(calls)}`);
     yes(readFileSync(join(rd, "draft-close.md"), "utf8").startsWith("Loki closed this draft: no work from this run reached its branch"), "one plain sentence");
-    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
+    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), claim_sha: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
     calls.length = 0; ir.releaseClaim(rd, byMode("d".repeat(40)));
     eq(calls.map((c) => c[0]), ["ref-tip", "release"], "a branch that holds pushed work: its draft is never closed as empty (plant: drop the ref-tip check)");
     const list = [{ headRefName: "loki/issue-11", body: `Loki is working on this.\n\n${rr.EARLY_DRAFT_MARK}\n`, url: "https://github.com/acme/fixture/pull/31", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }];
