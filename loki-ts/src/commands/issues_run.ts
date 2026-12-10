@@ -11,7 +11,7 @@
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
 import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -1022,16 +1022,23 @@ export const RUN_ID_RE = /^e10-\d{8}T\d{6}Z-[0-9a-f]{4}$/;
 export const freshRunId = (now: Date = new Date()): string => `e10-${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`;
 
 export interface ManagedBase { kind: "mirror" | "checkout"; git: string; record: string }
-export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown";
+export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown" | "copy_failed";
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } => {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   return { code: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
 };
 const ghKey = (slug: string): string | null => parseRemote(`https://github.com/${slug}`)?.key ?? null;
-/** The run directory copied to <record>/runs/<runId> (0700/0600, repo_record.ts copyTree); "runs/<runId>" when anything was copied, else null. */
-function copyRun(record: string, runDir: string, runId: string): string | null {
-  try { mkdirSync(join(record, "runs"), { recursive: true, mode: 0o700 }); const r = copyTree(runDir, join(record, "runs", runId)); return r === "none" || !existsSync(join(record, "runs", runId)) ? null : `runs/${runId}`; } catch { return null; }
+/** The run directory copied to <record>/runs/<runId> (0700/0600, repo_record.ts copyTree): "runs/<runId>" only when the copy can be read back, at
+ *  least its events.jsonl present at the destination with the source's byte size (lead ruling 6); else null, and a managed worktree is then kept. */
+export function copyRun(record: string, runDir: string, runId: string): string | null {
+  try {
+    mkdirSync(join(record, "runs"), { recursive: true, mode: 0o700 });
+    const r = copyTree(runDir, join(record, "runs", runId)), src = join(runDir, "events.jsonl"), dst = join(record, "runs", runId, "events.jsonl");
+    if (r === "none" || !existsSync(join(record, "runs", runId))) return null;
+    if (existsSync(src) && (!existsSync(dst) || statSync(dst).size !== statSync(src).size)) return null;
+    return `runs/${runId}`;
+  } catch { return null; }
 }
 
 /** The env for a record a run creates: its one optional `gh api` lookup (node_id, fork parent) only on a GitHub issue run, which talks to gh anyway; a
@@ -1257,7 +1264,7 @@ function cleanRemove(o: { record: string; base: string; wt: string }, keep: (r: 
   });
 }
 
-const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory" };
+const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory", copy_failed: "its run directory could not be copied to the record, so the worktree still holds the only receipt and events" };
 export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused"; reason: KeptReason | null; detail: string; verdict: string | null; prUrl: string | null; copy: string | null; line: string };
 
 /** Run end for a managed worktree, by the parent that made it: copy the run directory to <record>/runs/<runId>, then the cleanup (or, while the run's
@@ -1285,7 +1292,10 @@ export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { sp
       return { worktree: "deferred", reason: null, detail: "", verdict, prUrl, copy, line: `Worktree: ${wt} is checked and removed once the background deep verify ends; receipt kept at ${receipt}` };
     }
   }
-  const c = managedCleanup({ record: b.record, base: b.git, wt, branch: pushed, prUrl, satisfied: verdict === "ALREADY_SATISFIED" ? baseSha : null });
+  // lead ruling 6: `git worktree remove` takes the ignored .loki/ with it, so a run whose copy in <record>/runs cannot be read back keeps its worktree
+  // (every removal below, the reaper's and the ALREADY_SATISFIED one included, goes through this point)
+  const c: ReturnType<typeof managedCleanup> = copy ? managedCleanup({ record: b.record, base: b.git, wt, branch: pushed, prUrl, satisfied: verdict === "ALREADY_SATISFIED" ? baseSha : null })
+    : { removed: false, reason: "copy_failed", pushed: null, detail: `could not copy ${runDir} to ${join(b.record, "runs", runId)}` };
   recordEnd(b.record, runId, { verdict, pr_url: prUrl, pushed: c.pushed, worktree: c.removed ? "removed" : "kept", kept_reason: c.removed ? null : c.reason, copy });
   return c.removed
     ? { worktree: "removed", reason: null, detail: "", verdict, prUrl, copy, line: prUrl ? `Worktree: removed after the pull request opened; receipt kept at ${receipt}` : `Worktree: removed after an already-satisfied run (no change was made); receipt kept at ${receipt}` }

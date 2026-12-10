@@ -129,6 +129,23 @@ if (SET === "cleanup") {
   const s1 = sat(false), s2 = sat(true);
   check(s1.r.worktree === "removed" && !existsSync(s1.w.wt) && endOf(s1.w.id)?.worktree === "removed" && endOf(s1.w.id)?.pushed === null && /already-satisfied/.test(s1.r.line), "MW satisfied: an ALREADY_SATISFIED run at exactly its base with a clean tree is removed (end line removed, pushed null)", `${s1.r.line} ${JSON.stringify(endOf(s1.w.id))}`);
   check(s2.r.worktree === "kept" && existsSync(s2.w.wt) && endOf(s2.w.id)?.kept_reason === "no_pr", "MW satisfied: an ALREADY_SATISFIED run with a commit beyond its base is kept (no_pr)", `${s2.r.line} ${JSON.stringify(endOf(s2.w.id))}`);
+  // lead ruling 6: a run whose copy in <record>/runs cannot be made keeps its worktree (copy_failed) on every removal path: a pushed run with a pull
+  // request, an ALREADY_SATISFIED run at its base, and the detached reaper; the end line is still written
+  const cfPr = made(base, sha, true); startLine(cfPr, 47); events(cfPr, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  const cfSatId = ir.freshRunId(), cfSat = { wt: ir.addManaged(base, cfSatId, sha).path, id: cfSatId, branch: `loki/${cfSatId}` }; startLine(cfSat, 48);
+  events(cfSat, [{ type: "stage.completed", stage: "intake", data: { base_sha: sha } }, { type: "run.completed", data: { verdict: "ALREADY_SATISFIED" } }]);
+  const cfRp = made(base, sha, true); startLine(cfRp, 49); events(cfRp, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  chmodSync(join(rec, "runs"), 0o500);
+  let cfOut: string[] = [];
+  try {
+    const r1 = ir.finishManaged(base, cfPr.wt, cfPr.id, { deepPids: () => [] }), r2 = ir.finishManaged(base, cfSat.wt, cfSat.id, { deepPids: () => [] });
+    await ir.reapManaged([rec, base.git, cfRp.wt, cfRp.id], { alive: () => false, sleep: async () => {} });
+    cfOut = [r1.worktree, String(r1.reason), r2.worktree, String(r2.reason), /could not be copied/.test(r1.line) ? "words" : "nowords"];
+  } finally { chmodSync(join(rec, "runs"), 0o700); }
+  const survived = (w: { wt: string; id: string }): boolean => existsSync(join(w.wt, ".loki", "runs", w.id, "events.jsonl")) && existsSync(join(w.wt, ".loki", "runs", w.id, "receipt.json"));
+  const cfEnds = [cfPr, cfSat, cfRp].map((w) => `${endOf(w.id)?.worktree}/${endOf(w.id)?.kept_reason}/${endOf(w.id)?.copy}`);
+  check(cfOut.join(",") === "kept,copy_failed,kept,copy_failed,words" && [cfPr, cfSat, cfRp].every(survived) && cfEnds.every((e) => e === "kept/copy_failed/null"),
+    "MW copy: with <record>/runs unwritable, a pushed run, an ALREADY_SATISFIED run and the reaper's run all keep their worktree and .loki/runs/<id> (copy_failed), each with its end line", `${cfOut} ${cfEnds}`);
   // never --force, never rm, never branch -D on a managed path
   const removes = gl().filter((l) => / worktree remove /.test(` ${l} `));
   check(removes.length >= 3 && removes.every((l) => !/(^| )(--force|-f)( |$)/.test(l)) && !gl().some((l) => / branch -D /.test(` ${l} `)), "MW cleanup: every git worktree remove ran without --force, and no branch was deleted", removes.join(" | "));

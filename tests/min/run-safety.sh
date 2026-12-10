@@ -159,6 +159,9 @@
 #  MW14. issues_run.ts finishManaged: always compare loki/<run id> (ignore continue.json); the MW continue leg fails (not_pushed, kept).
 #  MW15. issues_run.ts managedCleanup: drop the satisfied path; the MW satisfied removal leg fails (no_pr, kept). Drop the HEAD-equals-base test: the
 #        with-a-commit leg fails (removed).
+#  MW16. issues_run.ts finishManaged: call managedCleanup whatever copyRun returned (drop the copy gate); the MW copy leg fails (the pushed and the
+#        satisfied worktrees are removed with their .loki/runs/<id>). Make copyRun skip the read-back (events.jsonl size) check: the same leg still holds
+#        through the unwritable dir, so the read-back is covered only by reading the code.
 #  MW6. issues_run.ts addManaged: put the worktree root outside <record>/worktrees (a temp-style dir); the MW removed leg fails (not_managed) and the
 #       fixture stops before its last line.
 
@@ -2407,6 +2410,7 @@ done
 # remove ever has --force and no branch is deleted (git argv log); a fetch keeps every local loki/* branch; worktree_prep.py makes ~/.loki/repos 0700
 # and takes a bare mirror as its source. Lead rulings 2026-12-10: a continued draft is checked against the draft branch it pushed (continue.json), an
 # unreadable one is kept (branch_unknown); an ALREADY_SATISFIED run at exactly its base with a clean tree is removed, one with a commit is kept.
+# Ruling 6: with <record>/runs unwritable the pushed, the satisfied and the reaper's runs keep their worktree and run dir (copy_failed), end line written.
 unit_managed() {
     local D="$T/mw" real_git
     real_git="$(command -v git)"; mkdir -p "$D/shim" "$D/home"
