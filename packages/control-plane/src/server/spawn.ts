@@ -102,7 +102,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
 
 export const MANY_MAX = 20, PARALLEL_MAX = 4, PARALLEL_DEFAULT = 3;
 /** A start-issues request with its numbers and options checked. Order of the refusals: numbers, per_run_usd, parallel, where, checkout. */
-export type ManyBody = { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout: string | null; per_run_usd: number; parallel: number };
+export type ManyBody = { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout: string | null; per_run_usd: number | null; parallel: number };
 export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: false; error: string } {
   const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
   if (typeof b.repo !== "string" || b.repo === "") return { ok: false, error: "repo must be owner/name of a known repository" };
@@ -111,8 +111,10 @@ export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: fals
   if (n.length > MANY_MAX) return { ok: false, error: `numbers lists at most ${MANY_MAX} issues at once` };
   if (!n.every((x) => typeof x === "number" && Number.isSafeInteger(x) && x > 0 && x < 1e9)) return { ok: false, error: "numbers must be positive whole issue numbers" };
   if (new Set(n).size !== n.length) return { ok: false, error: "numbers must not repeat an issue" };
-  const usd = typeof b.per_run_usd === "number" && Number.isFinite(b.per_run_usd) ? String(b.per_run_usd) : typeof b.per_run_usd === "string" ? b.per_run_usd : "";
-  if (!BUDGET.test(usd) || !(Number(usd) > 0)) return { ok: false, error: "per_run_usd is required: a positive USD amount per run such as 5 or 5.50" };
+  // per_run_usd is optional: absent, null or empty means no cost cap (each run continues until it is done); given, it must be a positive amount
+  const raw = b.per_run_usd, noCap = raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "");
+  const usd = noCap ? "" : typeof raw === "number" && Number.isFinite(raw) ? String(raw) : typeof raw === "string" ? raw.trim() : "\u0000";
+  if (!noCap && (!BUDGET.test(usd) || !(Number(usd) > 0))) return { ok: false, error: "per_run_usd must be a positive USD amount per run such as 5 or 5.50, or left empty for no cost cap" };
   const par = b.parallel === undefined || b.parallel === null ? PARALLEL_DEFAULT : b.parallel;
   if (typeof par !== "number" || !Number.isInteger(par) || par < 1 || par > PARALLEL_MAX) return { ok: false, error: `parallel must be a whole number from 1 to ${PARALLEL_MAX}` };
   const where = b.where === undefined ? "managed" : b.where;
@@ -120,7 +122,7 @@ export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: fals
   const checkout = b.checkout === undefined || b.checkout === null || b.checkout === "" ? null : b.checkout;
   if (where === "checkout" && (typeof checkout !== "string" || !/^[0-9a-f]{16}$/.test(checkout))) return { ok: false, error: "checkout must be the id of a folder that has run Loki on this repository" };
   if (where === "managed" && checkout !== null) return { ok: false, error: "checkout is only for where: checkout" };
-  return { ok: true, b: { repo: b.repo, numbers: n as number[], where, checkout: checkout as string | null, per_run_usd: Number(usd), parallel: par } };
+  return { ok: true, b: { repo: b.repo, numbers: n as number[], where, checkout: checkout as string | null, per_run_usd: noCap ? null : Number(usd), parallel: par } };
 }
 
 /** The shared total a several-issue start is held to: the per-run cap times the count, in whole cents (5.55 x 3 is 16.65, never 16.649999). */
@@ -128,7 +130,8 @@ export const manyTotalUsd = (perRun: number, count: number): string => { const c
 /** Plans the one detached `loki start` of a Hub multi-issue start (plan 2026-12-09 section 10). recordDirs are the record directories of the
  *  repository the route resolved (the first that holds record.json is used). Two or more issues: `loki start <ref...> --parallel K --max-cost <total>`.
  *  --max-cost carries the total (per-run cap times the count) and LOKI_START_RUN_CAP_USD the cap per run: the CLI reads it (issues_run.ts
- *  runCapPool) and gives each child its own cap, reserved against the total. One issue: `loki start <ref> --isolation worktree --max-cost <usd>`. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
+ *  runCapPool) and gives each child its own cap, reserved against the total. One issue: `loki start <ref> --isolation worktree --max-cost <usd>`.
+ *  With no per_run_usd neither --max-cost nor LOKI_START_RUN_CAP_USD is passed: no cost cap, each run continues until it is done. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
  *  folder the record registered under that id (kind user, still a git repository, its source id unchanged). argv only, no shell. */
 export function planMany(body: unknown, recordDirs: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): { ok: true; argv: string[]; cwd: string; env: Record<string, string> } | { ok: false; error: string } {
   const m = checkMany(body);
@@ -161,10 +164,12 @@ export function planMany(body: unknown, recordDirs: string[], bin = "loki", env:
     if (key !== recKey) return { ok: false, error: "the chosen folder is not a clone of this repository any more; pick another folder or Loki's own copy" };
     cwd = real;
   }
-  const refs = m.b.numbers.map((n) => `${slug}#${n}`), usd = String(m.b.per_run_usd);
-  const argv = refs.length === 1 ? [bin, "start", refs[0]!, "--isolation", "worktree", "--max-cost", usd] : [bin, "start", ...refs, "--parallel", String(m.b.parallel), "--max-cost", manyTotalUsd(m.b.per_run_usd, refs.length)];
+  const refs = m.b.numbers.map((n) => `${slug}#${n}`), cap = m.b.per_run_usd;
+  // no cap given: no --max-cost and no LOKI_START_RUN_CAP_USD, so nothing stops a run for cost (founder rule: complete end to end unless the user set a cap)
+  const capArgs = cap === null ? [] : ["--max-cost", refs.length === 1 ? String(cap) : manyTotalUsd(cap, refs.length)];
+  const argv = refs.length === 1 ? [bin, "start", refs[0]!, "--isolation", "worktree", ...capArgs] : [bin, "start", ...refs, "--parallel", String(m.b.parallel), ...capArgs];
   // a managed start's cwd is the record directory: git must never find an enclosing work tree above it (a HOME that is itself a repository)
-  return { ok: true, argv, cwd, env: { LOKI_START_RUN_CAP_USD: usd, LOKI_START_PARALLEL: String(m.b.parallel), ...(m.b.where === "managed" ? { GIT_CEILING_DIRECTORIES: cwd } : {}) } };
+  return { ok: true, argv, cwd, env: { ...(cap === null ? {} : { LOKI_START_RUN_CAP_USD: String(cap) }), LOKI_START_PARALLEL: String(m.b.parallel), ...(m.b.where === "managed" ? { GIT_CEILING_DIRECTORIES: cwd } : {}) } };
 }
 
 /** Hub: the command that publishes a finished run whose pull request was not opened (push its branch, open the pull request): `loki start --resume

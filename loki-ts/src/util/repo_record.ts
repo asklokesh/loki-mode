@@ -527,7 +527,7 @@ export function withMirrorLock<T>(dir: string, f: () => T): T {
   }
 }
 
-export function writeBatch(dir: string, b: { id: string; numbers: number[]; per_run_usd: number; parallel: number; pid: number; pid_start: string; created_at: string; where: "managed" | "checkout"; checkout: string | null }): string {
+export function writeBatch(dir: string, b: { id: string; numbers: number[]; per_run_usd: number | null; parallel: number; pid: number; pid_start: string; created_at: string; where: "managed" | "checkout"; checkout: string | null }): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(b.id) || !b.numbers.every(issueNum)) throw new Error(`repo_record: invalid batch ${JSON.stringify(b.id)}`);
   const path = join(ensureSub(dir, "batches"), `${b.id}.json`);
   writeAtomic(path, JSON.stringify({ v: 1, ...b }, null, 2) + "\n");

@@ -15,7 +15,7 @@ export function issueBlock(i: Pick<IssueRow, "covered_by_pr" | "live" | "leased_
   return null;
 }
 
-/** The cap the person typed, as a number, or null when the server would refuse it (empty, not a USD amount, or zero). */
+/** The cap the person typed, as a number, or null when it is empty (no cap) or the server would refuse it (not a USD amount, or zero). */
 export function capOf(text: string): number | null {
   const t = text.trim().replace(/^\$/, "");
   return BUDGET.test(t) && Number(t) > 0 ? Number(t) : null;
@@ -36,8 +36,7 @@ export function startBar(f: StartForm, prsChecked = true, blocked: string | null
   const why = blocked ? blocked
     : count === 0 ? "Select at least one issue."
     : count > ISSUES_AT_ONCE ? `Select ${ISSUES_AT_ONCE} issues or fewer; this is the most Loki starts at once.`
-    : f.cap.trim() === "" ? "Set a cost cap per run in USD."
-    : cap === null ? "The cost cap must be a USD amount above 0, such as 5 or 5.50."
+    : f.cap.trim() !== "" && cap === null ? "The cost cap must be a USD amount above 0, such as 5 or 5.50."
     : !Number.isInteger(f.parallel) || f.parallel < 1 || f.parallel > PARALLEL_MAX ? `Run 1 to ${PARALLEL_MAX} at once.`
     : f.where === "checkout" && !f.checkout ? "Choose the folder to run in."
     : !prsChecked ? "Loki could not read the open pull requests, so a start could repeat work already in review. Refresh to try again."
@@ -48,16 +47,20 @@ export function startBar(f: StartForm, prsChecked = true, blocked: string | null
 /** The cost line under the bar. One run: its own cap. Several: the engine holds them to one shared total (cap times count) today, so the line says
  *  exactly that and never promises a cap on each run. */
 export function costLine(b: Pick<StartBar, "count" | "cap" | "total">, usd: (n: number) => string): string {
-  if (b.cap === null || b.total === null) return `${b.count} ${b.count === 1 ? "run" : "runs"} selected; set a cap to see the total.`;
+  if (b.cap === null || b.total === null) return `${b.count} ${b.count === 1 ? "run" : "runs"}, no cost cap: each run continues until it is done.`;
   if (b.count === 1) return `1 run, stopped when it reaches ${usd(b.cap)}.`;
   return `${b.count} runs share one cost cap of ${usd(b.total)} (${usd(b.cap)} times ${b.count}). Loki stops them when together they reach it, so one run may use more than ${usd(b.cap)}.`;
 }
 
+/** The cap a start was sent with, in words for the answer line: "no cost cap" or "cost cap $5.00 per run". */
+export const capWords = (cap: number | undefined, usd: (n: number) => string): string => cap === undefined ? "no cost cap" : `cost cap ${usd(cap)} per run`;
+
 /** The exact body of POST /v1/repos/start-issues: checkout only with where checkout (the server refuses it with managed). Null when Start is off. */
 export function startBody(repo: string, f: StartForm, prsChecked = true, blocked: string | null = null): StartIssuesBody | null {
   const b = startBar(f, prsChecked, blocked);
-  if (!b.canStart || b.cap === null) return null;
-  const base = { repo, numbers: [...f.selected], where: f.where, per_run_usd: b.cap, parallel: b.parallel };
+  if (!b.canStart) return null;
+  // no cap typed: per_run_usd is left out, so the server passes no --max-cost and each run continues until it is done
+  const base = { repo, numbers: [...f.selected], where: f.where, ...(b.cap === null ? {} : { per_run_usd: b.cap }), parallel: b.parallel };
   return f.where === "checkout" ? { ...base, checkout: f.checkout! } : base;
 }
 
@@ -81,9 +84,9 @@ export function answerText(a: IssueAnswer): string {
 }
 
 /** The sentence above the per-issue results. */
-export function outcomeText(ok: boolean, issues: readonly IssueAnswer[], error?: string): string {
+export function outcomeText(ok: boolean, issues: readonly IssueAnswer[], error?: string, capLine?: string): string {
   const n = issues.filter((a) => a.status === "started").length;
-  if (ok) return `Started ${n} ${n === 1 ? "run" : "runs"}. They show under All work as they begin.`;
+  if (ok) return `Started ${n} ${n === 1 ? "run" : "runs"}${capLine ? `, ${capLine}` : ""}. They show under All work as they begin.`;
   if (issues.length > 0 && issues.every((a) => a.status === "skipped" && a.code === "covered_by_pr")) return "Nothing new to start: open Loki pull requests already cover these issues.";
   return `Nothing was started${error && error !== "nothing was started" ? `: ${error}` : "."}`;
 }

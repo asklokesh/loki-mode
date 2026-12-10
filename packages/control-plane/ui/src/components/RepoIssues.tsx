@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getRepoIssues, startIssues, type IssueAnswer, type IssuesResponse } from "../api";
 import { ago } from "../lib/model";
 import { usd } from "../lib/pages";
-import { answerText, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
+import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
 
 export interface IssuesState { data: IssuesResponse | null; err: string | null; loading: boolean }
 export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[] }
@@ -80,7 +80,7 @@ export function IssuesView(p: IssuesViewProps) {
               ) : null}
           </fieldset>
           <div className="fields">
-            <label>Cost cap per run (USD, required)<input inputMode="decimal" placeholder="5.00" value={form.cap} onChange={(e) => p.onForm({ cap: e.target.value })} aria-invalid={form.cap.trim() !== "" && bar.cap === null} /></label>
+            <label>Cost cap per run (USD, optional). Leave empty and each run continues until it is done.<input inputMode="decimal" placeholder="No cap" value={form.cap} onChange={(e) => p.onForm({ cap: e.target.value })} aria-invalid={form.cap.trim() !== "" && bar.cap === null} /></label>
             {bar.count > 1 ? (
               <label>How many at once<select value={bar.parallel} onChange={(e) => p.onForm({ parallel: Number(e.target.value) })}>
                 {Array.from({ length: Math.min(bar.count, PARALLEL_MAX) }, (_, k) => k + 1).map((n) => <option key={n} value={n}>{n}</option>)}
@@ -128,7 +128,7 @@ export function IssuesCard({ repo }: { repo: string }) {
     if (!body || busy) return;
     setBusy(true); setOutcome(null);
     startIssues(body)
-      .then((r) => { if (!alive.current) return; setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error), issues: r.issues }); if (r.ok) setForm((f) => ({ ...f, selected: [] })); })
+      .then((r) => { if (!alive.current) return; setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, capWords(body.per_run_usd, usd)), issues: r.issues }); if (r.ok) setForm((f) => ({ ...f, selected: [] })); })
       .catch((e: unknown) => { if (alive.current) setOutcome({ ok: false, text: (e as Error).message || "The start failed.", issues: [] }); }) // a lost answer says runs may have started (api.ts)
       .finally(() => { if (!alive.current) return; setBusy(false); load(); });
   };

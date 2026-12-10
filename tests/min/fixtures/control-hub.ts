@@ -33,6 +33,9 @@
 //   F3 "B3 retry": retry ignored start-issues' in-flight issue key and the live lease, and retried a managed worktree in place.
 //   F4 "B3 checkout": a checkout that is no longer a git repository answered with its path; one of another repository was accepted.
 //   F5 "B3 issues list" (fields): no starting mark, no truncated flag, no can_start for a repository with no record, no checkout list, raw gh error.
+// NOCAP legs (2026-12-10, founder rule: never stop for cost unless the user set a cap). Plant N1: checkMany requires per_run_usd again (the old
+//   `!BUDGET.test(usd)` refusal for an absent cap) turns "NOCAP" and the guard-order leg's audit count red. Plant N2: planMany always adds
+//   --max-cost (String(cap)) turns "NOCAP" red.
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -351,10 +354,10 @@ await leg("B3 start-issues: each guard refuses in order (peer, origin, size, JSO
     ["numbers fraction", { body: { repo: "acme/api", numbers: [1.5], per_run_usd: 0, parallel: 9 } }, 400, "positive whole"],
     ["numbers string", { body: { repo: "acme/api", numbers: ["3"], per_run_usd: 0, parallel: 9 } }, 400, "positive whole"],
     ["numbers repeat", { body: { repo: "acme/api", numbers: [4, 4], per_run_usd: 0, parallel: 9 } }, 400, "must not repeat"],
-    ["cap missing", { body: { repo: "acme/api", numbers: [4], parallel: 9 } }, 400, "per_run_usd is required"],
-    ["cap zero", { body: { repo: "acme/api", numbers: [4], per_run_usd: 0, parallel: 9 } }, 400, "per_run_usd is required"],
-    ["cap words", { body: { repo: "acme/api", numbers: [4], per_run_usd: "5; rm", parallel: 9 } }, 400, "per_run_usd is required"],
-    ["cap huge", { body: { repo: "acme/api", numbers: [4], per_run_usd: 1_000_000, parallel: 9 } }, 400, "per_run_usd is required"],
+    ["cap zero", { body: { repo: "acme/api", numbers: [4], per_run_usd: 0, parallel: 9 } }, 400, "per_run_usd must be a positive"],
+    ["cap words", { body: { repo: "acme/api", numbers: [4], per_run_usd: "5; rm", parallel: 9 } }, 400, "per_run_usd must be a positive"],
+    ["cap huge", { body: { repo: "acme/api", numbers: [4], per_run_usd: 1_000_000, parallel: 9 } }, 400, "per_run_usd must be a positive"],
+    ["cap boolean", { body: { repo: "acme/api", numbers: [4], per_run_usd: true, parallel: 9 } }, 400, "per_run_usd must be a positive"],
     ["parallel 0", { body: { repo: "acme/api", numbers: [4], per_run_usd: 2, parallel: 0 } }, 400, "parallel must be"],
     ["parallel 5", { body: { repo: "acme/api", numbers: [4], per_run_usd: 2, parallel: 5 } }, 400, "parallel must be"],
     ["parallel fraction", { body: { repo: "acme/api", numbers: [4], per_run_usd: 2, parallel: 2.5 } }, 400, "parallel must be"],
@@ -523,6 +526,29 @@ await leg("B3 cap (F1): a several-issue start's --max-cost reaches the engine's 
   const one = sp.planMany({ repo: "acme/api", numbers: [24], per_run_usd: 5.55 }, [rec.dir], BIN);
   eq(one.ok && capOf(one.argv), "5.55", "one issue: its own cap");
   eq([sp.manyTotalUsd(5, 3), sp.manyTotalUsd(5.55, 3), sp.manyTotalUsd(0.1, 3), sp.manyTotalUsd(2.5, 2)], ["15", "16.65", "0.30", "5"], "totals");
+});
+
+await leg("NOCAP: no per_run_usd (absent, null or empty) starts with no cost cap: no --max-cost and no LOKI_START_RUN_CAP_USD, one issue and several; a cap given is passed as before; an invalid cap is still refused", async () => {
+  const has = (r: any) => [r.argv.includes("--max-cost"), "LOKI_START_RUN_CAP_USD" in r.env];
+  for (const [name, extra] of [["absent", {}], ["null", { per_run_usd: null }], ["empty", { per_run_usd: "" }], ["blank", { per_run_usd: "  " }]] as const) {
+    const one = sp.planMany({ repo: "acme/api", numbers: [31], ...extra }, [rec.dir], BIN), many = sp.planMany({ repo: "acme/api", numbers: [32, 33], parallel: 2, ...extra }, [rec.dir], BIN);
+    ok(one.ok && many.ok, `${name}: planMany refused ${JSON.stringify([one, many])}`);
+    eq([one.argv, has(one)], [[BIN, "start", "Acme/API#31", "--isolation", "worktree"], [false, false]], `${name}: one issue, no cap`);
+    eq([many.argv, has(many), many.env.LOKI_START_PARALLEL], [[BIN, "start", "Acme/API#32", "Acme/API#33", "--parallel", "2"], [false, false], "2"], `${name}: several issues, no cap`);
+  }
+  const capped = sp.planMany({ repo: "acme/api", numbers: [34, 35], per_run_usd: "2.50", parallel: 2 }, [rec.dir], BIN);
+  eq(capped.ok && [capped.argv.slice(-2), capped.env.LOKI_START_RUN_CAP_USD], [["--max-cost", "5"], "2.5"], "a cap given: --max-cost carries the total and the env the per-run cap, as before");
+  for (const bad of ["abc", "0", "-1", "5.555", "1e3"]) { const m = sp.checkMany({ repo: "acme/api", numbers: [36], per_run_usd: bad }); ok(!m.ok && m.error.includes("per_run_usd must be a positive"), `invalid cap ${bad} accepted: ${JSON.stringify(m)}`); }
+  // the route end to end: a start with no cap spawns with no cap and writes the batch with per_run_usd null
+  const t = mkHub(), s0 = spawned.length;
+  const many = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [37, 38], where: "managed", parallel: 2 } });
+  eq([many.status, many.json.command], [200, "start Acme/API#37 Acme/API#38 --parallel 2"], `route, no cap ${many.text.slice(0, 200)}`);
+  const b = spawned.at(-1)!;
+  eq([spawned.length - s0, b.argv.includes("--max-cost"), "LOKI_START_RUN_CAP_USD" in b.env], [1, false, false], "route spawns once with no --max-cost and no per-run cap variable");
+  const batch = JSON.parse(readFileSync(join(rec.dir, "batches", `${many.json.batch}.json`), "utf8"));
+  eq(batch.per_run_usd, null, "batch file records no cap as null");
+  for (const x of spawned.slice(s0)) x.exit();
+  t.close();
 });
 
 await leg("B3 retry (F3): an issue retry holds the issue key start-issues checks (both ways), is refused under a live lease, and a run in Loki's own copy is not retried in place", async () => {

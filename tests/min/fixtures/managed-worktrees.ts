@@ -255,6 +255,12 @@ if (SET === "mirror") {
   await startOne([41, 42], 2, 4, {});
   const old = seen.splice(0);
   check(old.length === 2 && old.every((x) => x.cap === undefined && x.ledger === undefined), "MW caps: with no per-run cap no child gets a cap or ledger of its own (the batch keeps its one shared total, as before)", JSON.stringify(old.map((x) => [x.cap, x.ledger])));
+  // NOCAP: `loki start <ref...> --parallel K` with no --max-cost (capUsd 0) and no LOKI_START_RUN_CAP_USD: no pool, no shared total, no ledger, every issue runs
+  await startOne([43, 44], 2, 0, {});
+  const nocap = seen.splice(0);
+  check(nocap.length === 2 && nocap.every((x) => x.cap === undefined && x.ledger === undefined && x.resolved === 0) && ir.runCapPool({}, 0) === null && ir.runCapPool({}, 5) === null
+    && (await import(`${ROOT}/loki-ts/src/e10ext/budget_cap.ts`)).groupEnv({ HOME: "/h" }, 0, rec).LOKI_BUDGET_LIMIT === undefined, // the env every child gets: no cap, no ledger
+    "MW NOCAP: no cap given: both issues run, no child gets LOKI_BUDGET_LIMIT or a ledger, resolveCap reads no cap, and no CapPool is made", JSON.stringify(nocap.map((x) => [x.ref, x.cap, x.ledger, x.resolved])));
   // a live lease on an issue: that issue is not started and no worktree is made for it; the other issue runs
   const holder = rr.takeLease(rec, 51, "e10-20991231T000000Z-aaaa", join(T, "elsewhere"));
   const nWt = readdirSync(join(rec, "worktrees")).length;

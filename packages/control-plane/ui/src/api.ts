@@ -495,8 +495,8 @@ export interface IssuesResponse { repo: string; key: string; prs_checked: boolea
 /** The browser's own text for a request that never reached the service ("Failed to fetch", "Load failed") becomes a sentence a person can act on. */
 const unreachable = (e: unknown, what: string): unknown => (e instanceof TypeError ? new Error(`Could not reach the Loki service. Check that it is running (loki dashboard). ${what}`) : e);
 export const getRepoIssues = (repo: string): Promise<IssuesResponse> => get<IssuesResponse>(`/v1/repos/issues?repo=${encodeURIComponent(repo)}`).catch((e: unknown) => { throw unreachable(e, "Then refresh."); });
-/** POST /v1/repos/start-issues body. checkout (a 16-hex source id) only with where "checkout". per_run_usd is each run's own cap. */
-export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd: number; parallel: number }
+/** POST /v1/repos/start-issues body. checkout (a 16-hex source id) only with where "checkout". per_run_usd is each run's own cap; absent means no cost cap. */
+export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd?: number; parallel: number }
 /** One issue's answer; a leased issue also names the run that holds it (run_id) and its lease's end (until). */
 export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string; run_id?: string; until?: string }
 /** ok true (200): at least one issue started. ok false (409): nothing started, and issues says why for each. */

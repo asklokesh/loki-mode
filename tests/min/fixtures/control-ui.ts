@@ -1077,6 +1077,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   //   I2 lib/issues.ts issueBlock ignores covered_by_pr: the "disabled rows say why" leg turns red.
   //   I3 lib/issues.ts startBar total ignores the count (cap only): the "selection bar maths" leg turns red.
   //   I4 api.ts startIssues throws on every 409: the "each result state" leg turns red.
+  //   N3 (NOCAP, 2026-12-10) lib/issues.ts startBar requires a cap again ("Set a cost cap per run in USD." when empty): the "selection bar maths"
+  //   leg turns red; N4 startBody returns null without a cap: the "sends exactly the route's fields" leg turns red.
   // Fixer legs (2026-12-10, review findings on 0b351cd34; each written first and seen red on that commit with a throwaway HOME):
   //   U1 "repo change": the card was not keyed by repository, so a start in flight filled the next repository's page with the old one's issues.
   //   U2 "list state": no starting mark, no can_start, no truncated note, Select all past 20, the start bar live under a failed list.
@@ -1129,19 +1131,21 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       eq([three.count, three.cap, three.total, three.canStart, three.why], [3, 5.5, 16.5, true, null], "three at 5.50");
       eq(b({ selected: [11], cap: "$2" }).total, 2, "one at $2");
       eq(b({ selected: [], cap: "5" }).why, "Select at least one issue.", "nothing selected");
-      eq(b({ selected: [11, 12], cap: "" }).why, "Set a cost cap per run in USD.", "no cap");
+      const nc = b({ selected: [11, 12], cap: "" });
+      eq([nc.canStart, nc.why, nc.cap, nc.total], [true, null, null, null], "no cap: Start is on (NOCAP: the cap is optional)");
       for (const bad of ["0", "abc", "5.555", "-1"]) if (b({ selected: [11], cap: bad }).canStart) throw new Error(`cap ${bad} was accepted`);
       eq(b({ selected: Array.from({ length: 21 }, (_, k) => k + 1), cap: "5" }).why, "Select 20 issues or fewer; this is the most Loki starts at once.", "over 20");
       eq(b({ selected: Array.from({ length: 20 }, (_, k) => k + 1), cap: "5" }).canStart, true, "20 is allowed");
       eq(b({ selected: [11], cap: "5", where: "checkout", checkout: null }).why, "Choose the folder to run in.", "checkout with no folder");
       if (b({ selected: [11], cap: "5" }, false).canStart) throw new Error("Start is on while pull requests are unread");
       const h = view({ form: form({ selected: [11, 12, 15], cap: "5" }) });
-      for (const t of ["Where to run", "In Loki&#x27;s own copy of the repository on this machine", "Cost cap per run (USD, required)", "How many at once", ">Start 3 runs</button>"])
+      for (const t of ["Where to run", "In Loki&#x27;s own copy of the repository on this machine", "Cost cap per run (USD, optional). Leave empty and each run continues until it is done.", "How many at once", ">Start 3 runs</button>"])
         if (!h.includes(t)) throw new Error(`the bar lacks: ${t}`);
       eq([...h.matchAll(/<option value="(\d)"/g)].map((m) => m[1]), ["1", "2", "3"], "1 to 3 at once for 3 issues");
       if (/disabled=""[^>]*>Start 3 runs/.test(h)) throw new Error("Start is disabled with a cap and three selected");
       const nocap = view({ form: form({ selected: [11, 12, 15] }) });
-      if (!/<button class="btn pri"[^>]*disabled=""[^>]*>Start 3 runs<\/button><span id="iss-why" class="hint isel">Set a cost cap per run in USD.<\/span>/.test(nocap)) throw new Error("no cap does not disable Start with its reason");
+      if (/disabled=""[^>]*>Start 3 runs/.test(nocap) || nocap.includes("iss-why")) throw new Error("NOCAP: Start is disabled or gives a reason with no cap typed");
+      if (!nocap.includes("3 runs, no cost cap: each run continues until it is done.")) throw new Error("NOCAP: the cost line does not say there is no cost cap");
       if (!view({ form: form({ selected: [11], cap: "5" }) }).includes("<span class=\"hint\">No folder on this machine has run Loki")) throw new Error("the folder choice with no folder does not say why");
     });
     await leg("repo issues: Start sends exactly the route's fields, checkout only with a chosen folder, and the server's own check accepts it", async () => {
@@ -1149,7 +1153,10 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       eq(m, { repo: "acme/api", numbers: [11, 15], where: "managed", per_run_usd: 5, parallel: 2 }, "managed body");
       const c = li.startBody("acme/api", form({ selected: [12], cap: "2.50", where: "checkout", checkout: "0123456789abcdef" }));
       eq(c, { repo: "acme/api", numbers: [12], where: "checkout", per_run_usd: 2.5, parallel: 1, checkout: "0123456789abcdef" }, "checkout body (one issue runs one at once)");
-      eq(li.startBody("acme/api", form({ selected: [11] })), null, "no body without a cap");
+      const nb = li.startBody("acme/api", form({ selected: [11, 12] }));
+      eq(nb, { repo: "acme/api", numbers: [11, 12], where: "managed", parallel: 2 }, "NOCAP: no cap typed sends no per_run_usd");
+      const nr = checkMany(nb); if (!nr.ok || nr.b.per_run_usd !== null) throw new Error(`NOCAP: the server does not take the UI's capless body as no cap: ${JSON.stringify(nr)}`);
+      eq(li.startBody("acme/api", form({ selected: [11], cap: "abc" })), null, "no body with an invalid cap");
       eq(li.startBody("acme/api", form({ selected: [11, 12], cap: "5" }), true, "The issue list did not load"), null, "no body while the list blocks it");
       for (const x of [m, c]) { const r = checkMany(x); if (!r.ok) throw new Error(`the server refuses the UI's body: ${r.error}`); }
       sent = []; answer = (s) => json(s.method === "GET" ? data : { ok: true, pid: 4242, command: "start acme/api#11 acme/api#15 --parallel 2 --max-cost 10", batch: "hub-1", issues: [{ number: 11, status: "started", reason: null, code: null }, { number: 15, status: "started", reason: null, code: null }] });
@@ -1169,6 +1176,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const none = await api.startIssues({ repo: "acme/api", numbers: [13, 14], where: "managed", per_run_usd: 5, parallel: 3 });
       eq([none.ok, none.issues.map((a: { status: string }) => a.status)], [false, ["skipped", "refused"]], "a 409 with issues is an answer, not a throw");
       eq(li.outcomeText(false, none.issues, (none as { error: string }).error), "Nothing was started.", "nothing started");
+      eq([li.outcomeText(true, mixed, undefined, li.capWords(undefined, (n: number) => `$${n.toFixed(2)}`)), li.outcomeText(true, mixed, undefined, li.capWords(5, (n: number) => `$${n.toFixed(2)}`))],
+        ["Started 1 run, no cost cap. They show under All work as they begin.", "Started 1 run, cost cap $5.00 per run. They show under All work as they begin."], "NOCAP: the answer says no cost cap or the cap");
       answer = () => json({ error: "per_run_usd is required: a positive USD amount per run such as 5 or 5.50" }, 400);
       let m = ""; await api.startIssues({ repo: "acme/api", numbers: [11], where: "managed", per_run_usd: 0, parallel: 3 }).catch((e: Error) => { m = e.message; });
       eq(m, "per_run_usd is required: a positive USD amount per run such as 5 or 5.50", "a 400 throws the server's sentence");
