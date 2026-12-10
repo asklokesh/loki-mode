@@ -7,11 +7,11 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 ## Counts
 
 - KEEP: 12
-- HIDE: 52
+- HIDE: 53
 - FOLD: 58
 - REMOVED: 29
-- Total rows: 151
-- Registry paths (commands and nested subcommands): 246
+- Total rows: 152
+- Registry paths (commands and nested subcommands): 249
 
 ## Commands
 
@@ -46,6 +46,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | queue | loki-ts/src/cli.ts | FOLD | Governor-aware batch of issue-mode runs | loki start owner/repo#1 owner/repo#2 |
 | outbox | loki-ts/src/cli.ts | HIDE | Operator view of ticket and change-record deliveries |  |
 | issues | loki-ts/src/cli.ts | FOLD | Mass issue pickup on the T7 queue | loki start owner/repo --label L --limit N --parallel K |
+| claim | loki-ts/src/cli.ts | HIDE | ADR-0007 branch claim and fence |  |
 | undo | loki-ts/src/cli.ts | KEEP | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
 | verify-pr | loki-ts/src/cli.ts | FOLD | VPR-2: fail-to-pass check, LOKI_VERIFY_PR=1 | loki verify <PR url> |
 | address | loki-ts/src/cli.ts | HIDE | R1 PR review loop: one verified run per comment; --post pushes and replies |  |
@@ -94,7 +95,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | try | autonomy/loki | REMOVED | Onboarding: never touches your checkout | Use: loki start <repo url> --no-pr from a fresh clone |
 | factory | autonomy/loki | FOLD | propose, execute, operate unchanged | loki start -v |
 | welcome | autonomy/loki | FOLD | Onboarding | loki doctor |
-| onboard | autonomy/loki | FOLD | Overlaps wiki | loki chat |
+| onboard | bun route, bash fallthrough | FOLD | Overlaps wiki; ADR-0007 onboarding pull request | loki chat |
 | setup-skill | autonomy/loki | FOLD | Setup | loki doctor --fix |
 | self-update | autonomy/loki | HIDE | Maintenance |  |
 | self_update | autonomy/loki | HIDE | Alias of self-update |  |

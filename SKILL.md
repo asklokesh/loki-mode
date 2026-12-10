@@ -3,7 +3,7 @@ name: loki-mode
 description: Runs an autonomous software factory that knows what it is supposed to deliver and proves it did, with a signed receipt. Use when the user says Loki Mode or asks to build, fix or verify software autonomously.
 ---
 
-# Loki Mode v11.214.0
+# Loki Mode v11.215.0
 
 **What this skill does.** It hands the user's task to the Loki 10 engine, follows the run until it ends, and tells the user the outcome, the pull request (if any) and the signed receipt in plain words. The engine does the work: it derives a delivery contract from the task, writes checks from the task alone before touching code, implements, verifies, and seals a signed receipt at `.loki/runs/<run-id>/receipt.json`. This session does not plan, write code for the task, or run its own build loop; the engine owns the run. Guide: `docs/v10/GUIDE.md`.
 
@@ -111,4 +111,4 @@ Commands (generated from `loki-ts/src/cli/registry.ts`; full reference in `docs/
 
 ---
 
-**v11.214.0 | [Autonomi](https://www.autonomi.dev/) flagship product | core skill**
+**v11.215.0 | [Autonomi](https://www.autonomi.dev/) flagship product | core skill**

@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.215.0 (2026-12-10)
+
+Work shared across machines and pods, and a Hub whose buttons tell the truth. This release has not yet been run through the full test suites or on a real repository; one full pass follows.
+
+### One issue, one worker, across machines
+- For an issue run, the work branch on the remote is now the claim: `loki/issue-<n>`, created only if it does not exist. A second person or pod that starts the same issue is stopped at once and shown who holds it. Before, two machines could both work on one issue until one opened its pull request.
+- Every later push must build on the run's own last push, so a run that was taken over cannot overwrite the newer work.
+- When the remote refuses the branch (a rule, a read-only token, a fork), the run continues with this machine's lease only. `loki start --fresh` still opens a new pull request on its own branch.
+- `loki claim list` and `loki claim --takeover <n>` show and take over claims (not yet listed in help).
+- Limit: a claim left by a crashed run on another machine has to be taken over by hand for now.
+
+### Run records that survive anywhere
+- The signed receipt is posted as one comment on the pull request, edited in place on later pushes. It survives squash merges and branch deletion. Cost and machine names are left out on public repositories. `receipts.pr_comment: false` turns it off.
+- `receipts.trusted_keys` in `loki.yaml` lists the keys a receipt must be signed with to count as verified; an unknown key reads "unchecked".
+- `loki runs --remote` lists this repository's Loki pull requests and their receipts from any machine or pod and refreshes the local record.
+- The signed receipt comment is now posted for every sealed outcome, not only for verified runs.
+- `loki onboard pr` prepares one pull request that turns on shared knowledge and writes the defaults, a CODEOWNERS line for `.loki-knowledge/` and guidance on protecting `loki/` branches.
+
+### Safer reading of instruction files
+- AGENTS.md and CLAUDE.md are given to the model from the default branch at the run's base commit; copies on the work branch are marked as unreviewed data.
+- Hidden and direction-changing Unicode characters are stripped from instruction files and knowledge.
+- A run records which capabilities it has (push, pull request API) at its end and says so in plain words. Non-GitHub hosts keep everything that worked before.
+
+### Hub
+- One page per piece of work (`#work/...`): always the latest attempt, earlier attempts folded underneath, one pull request, total cost and the latest attempt's cost. Old run links still work and point to the newer attempt.
+- After Fix, Continue, Start again, the issue list's Start or New work, the page shows what really happened: starting, then the new attempt in place, or the reason it was refused. It no longer says "started" when nothing began.
+- Open items are shown in three groups: what Loki can fix (with the fix button), what needs your decision (the question and the decision buttons, no fix button), and notes. A fix run shows what it continues instead of an empty list. A run labelled ready for review still uses the earlier decisions list.
+- A button that cannot work is drawn off with the reason. Work started from the Hub in Loki's own copy can be retried from the Hub.
+- Runs in pods: with the queue on, Start, Retry, Fix, Stop and Answer in the Hub become queue items that a worker runs, so they work when the run's folder is not on the Hub's machine and on a Hub reached over the network (owner token required). The deploy guide has a "Runs in pods" section.
+
+### Model judgment
+- When a reviewer finding stays open after the builder's turn, a model reads the issue, the finding, the builder's reason and the change, and says whether Loki can fix it, whether it needs your decision (with the question and choices), or whether it is a note. A low-confidence or failed answer changes nothing.
+- The next step shown for each open item is written by a model from the run's facts, and never says to run again when that cannot help.
+- Task size is judged by a model where counting the files an issue names used to mislead.
+- These calls run on the SDK path by default. On the Claude CLI path they are off unless `LOKI_JUDGE=on`. `LOKI_JUDGE=off` turns them off everywhere. Test results, labels, signatures and caps are never decided by a model.
+
+### Also
+- The "Why runs fail" page counts the new question kind.
+
+### Limits
+- Not yet run through the full suites or on a real repository. The claim, the receipt comment, the queue path and the model judgment have not been exercised on a real run.
+- The draft pull request still opens at the end of a run, not at the first push.
+- Runs in pods: the shipped Helm chart does not take Hub work until `LOKI_QUEUE_BACKEND` and `LOKI_QUEUE` are set to `control` on the worker; only issue starts are queued, and a worker serves the repository of its own checkout.
+- A fix the model judges possible is handed to the next run, not to a further turn in the same run. The Hub does not show the model's advice yet.
+- The instruction-file rule covers the default engine route; the model can still open files on the work branch with its own tools.
+- GitHub Enterprise Server, GitLab, Bitbucket and Azure DevOps do not get the claim or the receipt comment yet.
+- A queue worker passes its own environment, including its Hub token, to the run it starts.
+
 ## v11.214.0 (2026-12-10)
 
 Fixes for a run that kept ending "1 left to finish", and shared knowledge kept in the repository. This release has not yet been run through the full test suites; one full pass follows the current set of releases.
