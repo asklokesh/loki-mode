@@ -205,10 +205,12 @@ await leg("L10 at most MAX_DRY_RUNS dry runs at once: a third concurrent preview
   const a = mk({ dry: (() => gate.then(okDry)) as never });
   const first = [a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }), a.req("POST", "/v1/contract", { input: "acme/api#8", repo: R })];
   for (let i = 0; i < 50 && a.dries.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
-  const third = await a.req("POST", "/v1/contract", { input: "acme/api#9", repo: R });
-  const tj = await third.json() as { code: string };
-  eq([C.MAX_DRY_RUNS, third.status, tj.code, a.dries.length], [2, 429, "dry_runs_busy", 2], "third while two run");
+  // Bounded wait: without the cap the third dry run would hold on the same gate, so it is released before the leg fails (never a hang).
+  const third = await Promise.race([a.req("POST", "/v1/contract", { input: "acme/api#9", repo: R }), new Promise<null>((r) => setTimeout(() => r(null), 3000))]);
   release();
+  yes(third !== null, "the third preview was not refused: it waited on a dry run (no cap)");
+  const tj = await third!.json() as { code: string };
+  eq([C.MAX_DRY_RUNS, third!.status, tj.code, a.dries.length], [2, 429, "dry_runs_busy", 2], "third while two run");
   eq((await Promise.all(first)).map((r) => r.status), [200, 200], "the two held previews finish");
   eq((await a.req("POST", "/v1/contract", { input: "acme/api#10", repo: R })).status, 200, "a new preview runs after they end");
   yes(a.rows().some((r) => r.kind === "contract.preview" && r.result === "refused"), "the busy refusal is audited");
