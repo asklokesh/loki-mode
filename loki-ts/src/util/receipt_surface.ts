@@ -116,7 +116,7 @@ export function renderReceiptComment(i: ReceiptCommentInput): string {
     "## NOT PROVEN",
     ...items,
     ...passportLines(i.passport),
-    ...(i.publicRepo === true && i.passport && !("missing" in i.passport) ? ["- Note: the signed envelope above is the whole receipt, so it includes this run's cost figures (the summary above leaves them out). To keep them off this public repository, set `receipts.pr_comment: false` in loki.yaml."] : []), // ADR-0007 section 2: the summary omits cost on a public repository; the signed payload is never changed
+    ...(i.publicRepo === true && i.passport && !("missing" in i.passport) ? ["- Note: the signed envelope above is the whole receipt, so it includes this run's cost figures (the summary above leaves them out). To keep them off this public repository, set `receipts.pr_comment: false` in loki.yaml on the default branch."] : []), // ADR-0007 section 2: the summary omits cost on a public repository; the signed payload is never changed
     "",
   ].join("\n");
 }

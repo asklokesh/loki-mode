@@ -15,8 +15,8 @@ import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
 
 
 const boolOf = (v: string | null): boolean | null => (v === null ? null : /^(true|yes|on)$/i.test(v) ? true : /^(false|no|off)$/i.test(v) ? false : null);
-/** The loki.yaml then loki.yml texts that govern a run: read from the run's base commit (readRef, the same commit the instruction files are read from,
- *  e10ext/knowledge_facts.ts), so the run's own agent cannot switch a setting off by editing the file; the working tree only when there is no base
+/** The loki.yaml then loki.yml texts that govern a run: read at readRef of the run's base commit (its merge base with the default branch when origin/HEAD
+ *  exists, else the base itself: the same commit the instruction files are read from, e10ext/knowledge_facts.ts), so the run's own agent cannot switch a setting off by editing the file; the working tree only when there is no base
  *  commit (none given, or not a commit of this repository). A file absent at the base is absent: the default applies. */
 export function lokiYamlTextsAt(repoDir: string, baseSha?: string | null): string[] {
   const ref = baseSha ? readRef(repoDir, baseSha) : null;

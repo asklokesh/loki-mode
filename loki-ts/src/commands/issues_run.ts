@@ -568,6 +568,7 @@ export function continueClaim(o: { runDir: string; runId: string; issue: number;
 export function releaseClaim(runDir: string, sh: ClaimSh): string | null {
   const c = heldClaim(runDir);
   if (!c || c.mode === "continue") return null;
+  if (!c.claim_sha) return `loki: the claim ${c.branch} is kept: its record is from an older Loki and does not name the claim commit, so Loki cannot tell it holds no work; once you are sure no run holds it, remove it with: git push origin --delete ${c.branch}`;
   if (c.claim_sha !== c.tip) return `loki: the claim ${c.branch} is kept: it holds work this run pushed (at ${c.tip.slice(0, 12)}), so it is not deleted; continue it, or take it over with: loki claim --takeover ${c.issue}`;
   const r = sh(["release", c.branch, c.tip]);
   if (r.status === 0) { writeClaim(runDir, { ...c, released: true }); return `loki: released the claim ${c.branch} (no pull request was opened)`; }
