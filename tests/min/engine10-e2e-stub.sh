@@ -2976,7 +2976,7 @@ done <<< "$out"
 #   a. deep.ts suiteBlame: return { attributed: true } when base is null (no base run blames the change: legs 3, 5 and 6 fail).
 #   b. deep.ts blameDeepChecks: status failure for any fail not base_red (the old rule: legs 3, 4 and 5 fail).
 #   c. receipt_surface.ts blamed: drop the attributed test (an unmeasured fail reads "because of this change": legs 3, 4, 5 and 6 fail).
-#   d. deep.ts suiteBlame: return differs when a failing id passed on base (a base-pass suite is not blamed: legs 2 and 6 fail).
+#   d. deep.ts suiteBlame: blame only a base run that passed, not a failing id it passed (leg 7 fails).
 cat > "$T/dblame.ts" <<'TS'
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -3024,11 +3024,14 @@ res("DEEP-BLAME 5: the poster posts the unmeasured frontend failure with a succe
 // 6. Mixed: the measured failure is blamed, the unmeasured one is not; the advice appears once.
 const l6 = leg([fail("web", ["w1"]), fail("frontend", ["f1"], { names_changed: true }), scan]);
 res("DEEP-BLAME 6: with one measured and one unmeasured failure only the measured one is blamed and the advice appears once", l6.st === "failure" && l6.body.split(LOKI).length === 2 && l6.body.includes("- full suite: web fails on this change.") && l6.body.includes("- full suite: frontend fails here; Loki could not check") && l6.body.includes("Its failure output names a file this change edits.") && l6.desc === "Loki deep verify: 1 check fails on this change", `${l6.st} ${l6.desc} ${l6.body}`);
+// 7. A suite red on base with a failing id the base run passed: that id is the change's (measured), status failure.
+const l7 = leg([fail("api", ["a1", "a3"]), scan]);
+res("DEEP-BLAME 7: a failing id that passed on base is blamed on the change even in a suite red on base", l7.st === "failure" && l7.body.includes("- full suite: api fails on this change."), `${l7.st} ${l7.body}`);
 rmSync(R, { recursive: true, force: true }); rmSync(P, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/dblame.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-BLAME unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 6 ] || bad "DEEP-BLAME unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 6"
+[ "$(grep -c '^OK ' <<< "$out")" = 7 ] || bad "DEEP-BLAME unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 7"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
