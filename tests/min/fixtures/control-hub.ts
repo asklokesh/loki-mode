@@ -697,6 +697,16 @@ const mode = readFileSync(${JSON.stringify(MODE)}, "utf8").trim();
 appendFileSync(${JSON.stringify(SEEN)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), hub: process.env.LOKI_CONTROL_HUB_URL ?? null, change: process.env.LOKI_CHANGE_ID ?? null, token: process.env.LOKI_CONTROL_TOKEN ?? null }) + "\\n");
 if (process.env.LOKI_CONTROL_TOKEN) console.log("token " + process.env.LOKI_CONTROL_TOKEN);
 if (mode === "refuse") { console.log("loki: checking the open pull requests"); console.error("loki: Acme/API#71 already has an open Loki pull request: https://github.com/Acme/API/pull/40 (ready for review); not starting a second one. Either review it there, or start over with loki start Acme/API#71 --fresh"); process.exit(2); }
+if (mode === "managed") { // cwd is the record dir: make a worktree under it, the run folder with run.started and run.pid, and the record's start line
+  const RR = await import(${JSON.stringify(join(ROOT, "loki-ts/src/util/repo_record.ts"))}), SH = await import(${JSON.stringify(join(ROOT, "packages/control-plane/src/shipper/ship.ts"))});
+  const id = "e10-fakem-" + Date.now().toString(36), wt = join(process.cwd(), "worktrees", "wt-" + id), dir = join(wt, ".loki", "runs", id);
+  mkdirSync(dir, { recursive: true });
+  const issue = Number(/#(\\d+)/.exec(process.argv.slice(2).join(" "))?.[1] ?? 0) || null;
+  RR.appendRun(process.cwd(), { ev: "start", run_id: id, host_id: "h-fake", source_id: SH.sourceId(wt), path: wt, kind: "managed", issue, branch: "loki/" + id, started_at: new Date().toISOString() });
+  writeFileSync(join(dir, "events.jsonl"), JSON.stringify({ v: 1, seq: 0, ts: new Date().toISOString(), run: id, type: "run.started", stage: null, data: {} }) + "\\n");
+  writeRunPid(dir, id, process.pid, ["loki", "start"]);
+  console.log("run " + id);
+}
 if (mode === "run") {
   const id = "e10-fake-" + Date.now().toString(36), dir = join(process.cwd(), ".loki", "runs", id);
   mkdirSync(dir, { recursive: true });
@@ -725,8 +735,12 @@ await leg("HUB true ack: a start the CLI refuses at once answers 409 cli_refused
     eq([statSync(log).mode & 0o777, statSync(join(T, "ack-hub", "requests")).mode & 0o777], [0o600, 0o700], "log 0600 in a 0700 folder");
     ok(readFileSync(log, "utf8").includes("already has an open Loki pull request") && !readFileSync(log, "utf8").includes("secret-env-token-hub"), "the output is kept and holds no token");
     eq(seen().at(-1).token, null, "the child has no LOKI_CONTROL_TOKEN");
+    // an old run folder touched just now (ship.json, a steer) is not the new run: its run.started is older than the click
+    const old = join(T, "ack-hub", "repo", ".loki", "runs", "e10-old-run"); mkdirSync(old, { recursive: true });
+    writeFileSync(join(old, "events.jsonl"), JSON.stringify({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "e10-old-run", type: "run.started", stage: null, data: {} }) + "\n");
     mode("quiet");
     const q = await post(t, "/v1/start", { body: { target: "tidy the readme", repo: "repo" } }); tracked(q);
+    writeFileSync(join(old, "ship.json"), "{}\n");
     eq([q.status, q.json.ok, q.json.state, q.json.run_id], [200, true, "starting", null], `quiet ${q.text.slice(0, 200)}`);
     mode("run");
     for (let i = 0; i < 100 && (await getJ(t, `/v1/start-requests/${q.json.request_id}`)).state === "starting"; i++) await Bun.sleep(100); // the quiet one ends with no run
@@ -756,6 +770,12 @@ await leg("HUB reports here: the spawned run gets this Hub's own loopback URL; d
   eq(await disc.discoverControlUrl({ HOME: home, LOKI_CONTROL_HUB_URL: "http://10.0.0.5:47999" }, { fetchImpl: f }), null, "off loopback is ignored (no instance.json here)");
   eq(await disc.discoverControlUrl({ HOME: home, LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999" }, { fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), null, "a Hub that does not answer as loki-control is not used");
   eq(asked, ["http://127.0.0.1:47999/health"], "only the loopback URL was asked");
+  // a live instance.json naming another local Hub: the parent Hub still wins; without the parent, instance.json is used as before
+  const ihome = join(T, "instance-home"); mkdirSync(join(ihome, ".loki", "control"), { recursive: true });
+  writeFileSync(join(ihome, ".loki", "control", "instance.json"), JSON.stringify({ pid: 4_242_424, url: "http://127.0.0.1:47998" }));
+  const alive = () => true;
+  eq(await disc.discoverControlUrl({ HOME: ihome, LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999" }, { fetchImpl: f, alive }), "http://127.0.0.1:47999", "the parent Hub over instance.json");
+  eq(await disc.discoverControlUrl({ HOME: ihome }, { fetchImpl: f, alive }), "http://127.0.0.1:47998", "no parent: instance.json as before");
   const rr = await import(join(ROOT, "loki-ts/src/e10ext/runner_report.ts"));
   eq(rr.runnerReportsOn({ LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999" }), null, "no runner identity for a Hub-spawned run");
 });
@@ -790,6 +810,11 @@ await leg("HUB coded: stop, retry and resume of a run whose folder is not on thi
     eq([r.status, r.json.code], [404, "repo_not_local"], `${k} ${r.text.slice(0, 200)}`);
     ok(String(r.json.error).includes("ran on another machine"), `${k} says where: ${r.json.error}`);
   }
+  // a run another machine shipped for a repository that does have a record here: no start line here, so never a local start
+  const s0 = spawned.length;
+  await put(t, "srcForeign", "w-for1", { repo: "Acme/API", issue: "Acme/API#97", verdict: "FAILED" });
+  const fr = await post(t, "/v1/runs/srcForeign/w-for1/retry");
+  eq([fr.status, fr.json.code, spawned.length - s0], [404, "repo_not_local", 0], `foreign run of a recorded repository ${fr.text.slice(0, 200)}`);
   const nf = await post(t, "/v1/runs/srcElse/w-nothing/retry");
   eq([nf.status, nf.json.code], [404, "run_not_found"], "a run this Hub never saw is named as missing, not as elsewhere");
   t.close();
@@ -811,6 +836,27 @@ await leg("HUB send back: a retry with {note} delivers the note to the new run a
   eq(audits(t, "run.steer").at(-1)?.target, `${r.json.source_id}/${r.json.run_id}`, "audited as a direction to that run");
   const bad = await post(t, "/v1/runs/srcNote/w-n1/retry", { body: { note: "x".repeat(2001) } });
   eq([bad.status, bad.json.code], [400, "note_text_too_long"], "an over-long note is refused, nothing started");
+  t.close();
+});
+
+await leg("HUB send back managed: a retry of a run in Loki's own copy finds the new run through the record's start line (run id, source id), remembers the options it carried, and delivers the note into the new worktree", async () => {
+  const t = realHub("note-mhub");
+  const WO = join(rec.dir, "worktrees", "wt-old95"); mkdirSync(WO, { recursive: true }); git(WO, "init", "-q");
+  const SO = ship.sourceId(WO);
+  startLine("hub-old95", SO, WO, "managed", 95);
+  await put(t, SO, "hub-old95", { repo: "Acme/API", issue: "Acme/API#95", verdict: "PARTIAL" });
+  mode("managed");
+  const r = await post(t, `/v1/runs/${SO}/hub-old95/retry`, { body: { note: "Restore the original test and rerun." } }); tracked(r);
+  eq([r.status, r.json.state, r.json.where, /^e10-fakem-/.test(String(r.json.run_id))], [200, "running", "managed", true], `managed retry ${r.text.slice(0, 300)}`);
+  const wt = join(rec.dir, "worktrees", `wt-${r.json.run_id}`);
+  eq(r.json.source_id, ship.sourceId(wt), "the source id of the new worktree");
+  eq(seen().at(-1).cwd, realpathSync(RR.recordDir(KEY)), "the CLI ran in the record dir");
+  const remembered = JSON.parse(readFileSync(join(T, "note-mhub", "requests", "runs", `${r.json.run_id}.json`), "utf8"));
+  eq(remembered.opts, { provider: "claude" }, "the options it carried are kept for the next retry");
+  let v: any = null;
+  for (let i = 0; i < 60; i++) { v = await getJ(t, `/v1/start-requests/${r.json.request_id}`); if (v.note?.status !== "pending") break; await Bun.sleep(100); }
+  eq(v.note, { status: "delivered", reason: null }, `note ${JSON.stringify(v)}`);
+  ok(readFileSync(join(wt, ".loki", "HUMAN_INPUT.md"), "utf8").includes(`@${r.json.run_id}`), "addressed to the new run, in its worktree");
   t.close();
 });
 

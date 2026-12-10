@@ -265,17 +265,25 @@ export function cliReason(tail: string[]): string | null {
   return t.length > 600 ? `${t.slice(0, 597)}...` : t;
 }
 
-const startedIn = (folder: string, run: string): boolean => {
+/** True when the run's own events.jsonl holds one of the begin events (run.started; run.resumed for a resume) stamped at or after `after`: a run
+ *  folder touched since the click (its ship.json, a steer) is not a new run. Reads at most 8 MB. */
+const beganIn = (folder: string, run: string, after: number, types: readonly string[]): boolean => {
   try {
-    const f = join(folder, ".loki", "runs", run, "events.jsonl"), fd = openSync(f, "r"), buf = Buffer.alloc(65_536);
-    try { const n = readSync(fd, buf, 0, buf.length, 0); return buf.subarray(0, n).toString("utf8").split("\n").some((l) => l.includes('"run.started"') && /"type"\s*:\s*"run\.started"/.test(l)); } finally { closeSync(fd); }
+    const f = join(folder, ".loki", "runs", run, "events.jsonl"), fd = openSync(f, "r"), size = Math.min(statSync(f).size, 8 << 20), buf = Buffer.alloc(size);
+    try { readSync(fd, buf, 0, size, 0); } finally { closeSync(fd); }
+    for (const l of buf.toString("utf8").split("\n")) {
+      if (!l.includes('"run.')) continue;
+      try { const e = JSON.parse(l) as { type?: unknown; ts?: unknown }; if (typeof e.type === "string" && types.includes(e.type) && typeof e.ts === "string" && Date.parse(e.ts) >= after) return true; } catch { /* torn line */ }
+    }
+    return false;
   } catch { return false; }
 };
 /** The runs a start began: a start line in the record (any issue of the request, started after the click) or a new run folder in the folder it ran
- *  in, each counted only once that run's own events.jsonl holds run.started (a start line alone is written before the rerun guard). */
-export function findStartedRuns(r: Pick<StartRequest, "created_ms" | "cwd" | "recordDir" | "issues">): FoundRun[] {
-  const after = r.created_ms - 2000, out: FoundRun[] = [], seen = new Set<string>();
-  const add = (folder: string, run: string): void => { if (seen.has(run) || !startedIn(folder, run)) return; seen.add(run); out.push({ run_id: run, source_id: shipSourceId(folder), folder }); };
+ *  in, each counted only once that run's own events.jsonl holds run.started stamped after the click (a start line alone is written before the rerun
+ *  guard; a folder's mtime moves for other reasons). A resume counts its run.resumed. */
+export function findStartedRuns(r: Pick<StartRequest, "created_ms" | "cwd" | "recordDir" | "issues" | "kind">): FoundRun[] {
+  const after = r.created_ms - 2000, out: FoundRun[] = [], seen = new Set<string>(), types = r.kind === "run.resume" ? ["run.resumed"] : ["run.started"];
+  const add = (folder: string, run: string): void => { if (seen.has(run) || !beganIn(folder, run, after, types)) return; seen.add(run); out.push({ run_id: run, source_id: shipSourceId(folder), folder }); };
   if (r.recordDir) {
     for (const { start } of listRecordRuns(r.recordDir)) {
       const at = Date.parse(start.started_at);

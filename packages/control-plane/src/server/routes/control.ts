@@ -16,7 +16,7 @@ import { runs } from "../../db/schema.ts";
 import { issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runFolderOf } from "../repos.ts";
 import { hubEnv, planMany, planStart, runFlags, spawnStart, spawnWatched, startAnswer, StartRequests, type FoundRun, type RunOpts, type StartRequest } from "../spawn.ts";
 import { startClash, startKeys } from "./start.ts";
-import { parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { listRuns as listRecordRuns, parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
@@ -68,6 +68,7 @@ export function mount(ctx: RouteCtx): void {
     const lokiDir = join(f.folder, ".loki"), runDir = join(lokiDir, "runs", f.run_id), target = `${f.source_id}/${f.run_id}`;
     const t0 = Date.now();
     const attempt = (): boolean => {
+      if (note.status !== "pending") return true;
       const d = deliverDirection(db, { run: f.run_id, target, lokiDir, runDir }, clean, actorLabel("local"), r.id.slice(0, 64));
       if (d.ok) { note.status = "delivered"; note.reason = null; note.run_id = f.run_id; return true; }
       const transient = d.code === "run_not_running" || d.code === "direction_pending";
@@ -143,10 +144,12 @@ export function mount(ctx: RouteCtx): void {
       const key = parseRemote(`https://github.com/${ref[1]}`)?.key ?? null, n = Number(ref[2]);
       const lease = key ? liveLease(recordOf(key), n) : null;
       if (lease) return done(409, "refused", { error: `run ${lease.run_id} is working on this issue now; wait for it to end or stop it first`, code: "leased", run_id: lease.run_id });
-      // A run in Loki's own copy, or one whose folder is gone: start the issue the way the repository page does, in a new copy made from the record.
+      // A run in Loki's own copy, or a run of this machine whose folder is gone (its start line is in the record here): start the issue the way the
+      // repository page does, in a new copy made from the record. A run another machine shipped has no start line here: repo_not_local.
       if (!a.repo || managedWorktree(a.repo)) {
         const rec = key ? recordOf(key) : null;
-        if (!key || !rec) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
+        const ranHere = !!rec && (!!a.repo || listRecordRuns(rec).some((x) => x.start.run_id === a.run && x.start.source_id === a.source));
+        if (!key || !rec || !ranHere) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
         const plan = planMany({ repo: ref[1], numbers: [n], where: "managed", per_run_usd: carry.opts.budget ?? null }, [rec], bin);
         if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
         if (!fl.ok) return done(400, "refused", { error: fl.error, code: "retry_unplannable" });
