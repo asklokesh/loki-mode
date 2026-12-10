@@ -3,7 +3,7 @@
 // A native modal dialog keeps focus inside it; arrow keys move, Enter opens, Escape closes.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getWork, notServed, type RunRow } from "../api";
-import { groupRuns, repoName, runTitle } from "../lib/model";
+import { groupRuns, repoName, runTitle, workHref } from "../lib/model";
 import { href } from "../lib/router";
 
 export interface PaletteAction { group: string; label: string; cli: string; go: () => void; words?: string }
@@ -12,8 +12,8 @@ export interface PaletteAction { group: string; label: string; cli: string; go: 
 export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
-    { group: "Do", label: "Start new work from an issue, a PRD or one line", cli: "loki start <input>", go: o.onNew, words: "new start build fix" },
-    { group: "Do", label: "See the contract before spending (opens New work: Show me the contract first)", cli: "loki start <input> --dry-run --json", go: o.onNew, words: "dry run preflight check contract estimate" },
+    // One row for New work: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
+    { group: "Do", label: "Start new work from an issue, a PRD or one line (it can show the contract before spending)", cli: "loki start <input>", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
     { group: "Do", label: "Switch between light and dark", cli: "", go: o.onToggleTheme, words: "theme dark light" },
     { group: "Go to", label: "Needs you", cli: "loki status", go: to(href.view("needs")), words: "inbox waiting" },
     { group: "Go to", label: "Running", cli: "loki status", go: to(href.view("running")) },
@@ -47,7 +47,7 @@ function useWorkHits(q: string, runs: readonly RunRow[]): Hit[] {
     let alive = true;
     const t = setTimeout(() => {
       getWork({ bucket: "all", q: s }).then((w) => {
-        if (alive) setServer(w.work.slice(0, MAX_HITS).map((x) => ({ label: x.title, sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: href.run(x.latest.source_id, x.latest.run_id) })));
+        if (alive) setServer(w.work.slice(0, MAX_HITS).map((x) => ({ label: x.title, sub: [x.issue_ref, `${x.attempts} attempt${x.attempts === 1 ? "" : "s"}`].filter(Boolean).join(" · "), open: workHref(x) })));
       }).catch((e: unknown) => { if (!alive) return; if (notServed(e)) setServed(false); setServer(null); });
     }, 150);
     return () => { alive = false; clearTimeout(t); };

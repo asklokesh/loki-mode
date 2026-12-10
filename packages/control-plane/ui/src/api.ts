@@ -19,6 +19,7 @@ export interface RunRow {
   run_id: string;
   origin_repo: string | null;
   issue_ref: string | null;
+  change_id?: string; // the piece of work this run belongs to (#work/<change_id>); absent on an older server
   title?: string | null; // intake task title (or issue title); null until intake completes
   task_source: string | null;
   provider: string | null;
@@ -225,7 +226,7 @@ export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown
 /** Start a run: target is owner/repo#N or a plain task. */
 export type RoleModels = Partial<Record<"plan" | "dev" | "test" | "review" | "advisor", string>>;
 export interface StartOptions { repo: string; provider?: string; model?: string; budget?: string; roles?: RoleModels }
-export const startRun = (target: string, o: StartOptions): Promise<{ ok: true; pid: number; command: string }> => postJson("/v1/start", { target, ...o });
+export const startRun = (target: string, o: StartOptions): Promise<StartAck & { ok: true; pid: number; command: string }> => postJson("/v1/start", { target, ...o });
 
 /** Remove one run and its events. Resolves with what the server says was removed; rejects with the server's own error text. */
 export async function deleteRun(source: string, run: string): Promise<{ ok: true; removed: { runs: number; events: number; sources: number }; remaining_runs: number }> {
@@ -287,7 +288,18 @@ export const getPrState = (): Promise<PrStates> => get<PrStates>("/v1/pr-state")
 /** Stop a run: signals only the pid the run recorded (loopback POST route). */
 export const stopRun = (source: string, run: string): Promise<{ ok?: boolean }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/stop`, {});
 /** #687: continue a run's open draft. The retry route starts `loki start <issue>` again, which continues that issue's open Loki draft on its branch and pull request. */
-export const continueRun = (source: string, run: string): Promise<{ ok?: boolean; command?: string }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, {});
+export const continueRun = (source: string, run: string): Promise<StartAck> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, {});
+
+/** What every Hub start click answers once the CLI has had a moment (HUB-ACTIONS): starting or running with the new run, or exited. A refusal is a
+ *  409 (code cli_refused) and throws HttpError with the CLI's own sentence, so it never reads as started. poll: GET it for the state later. */
+export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string }
+/** GET /v1/start-requests/:id: one start's state now. reason: why it was refused or exited, in the CLI's words when it said one. */
+export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; exit: number | null; tail: string[] }
+/** Reads a start's state from the poll path the click answered with (only a /v1/start-requests/ path is read). */
+export function getStartRequest(poll: string): Promise<StartRequestState> {
+  if (!/^\/v1\/start-requests\/[A-Za-z0-9._-]{1,128}$/.test(poll)) return Promise.reject(new Error("The start did not name where to read its state."));
+  return get<StartRequestState>(poll);
+}
 
 /** #746: a BLOCKED run's question in plain words (loki-ts/src/engine10/events.ts QuestionCard), and each not-proven line with its plain sentence. */
 export interface QuestionCard { summary: string; choices: string[]; details: string; source: "model" | "harness" | "fallback"; decidable: boolean }
@@ -356,18 +368,23 @@ export const listAudit = (cursor: string | null, limit = 50): Promise<{ actions:
 // Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
 // "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.
 export type WorkBucket = "needs" | "running" | "delivered" | "all";
-export interface WorkAttempt { source_id: string; run_id: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
+export interface WorkAttempt { source_id: string; run_id: string; change_id?: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
 export interface WorkLatest { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null; pr_draft: boolean | null }
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
 export interface WorkItem {
-  id: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
+  id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
   /** The items that hold a PARTIAL latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
   holds?: HoldRef[] | null;
   bucket: Exclude<WorkBucket, "all">; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
 }
 export interface WorkCounts { needs: number; running: number; delivered: number; all: number }
 /** hidden: rows that are not work (a Loki command line recorded as a run); never a run with an issue_ref, a pull request or a receipt. */
-export interface WorkResponse { work: WorkItem[]; counts: WorkCounts; hidden: { count: number; examples: string[] } }
+/** What this Hub can do from this page (routes/work.ts WorkCaps): act routes registered and the caller on this machine, the queue on, and for one
+ *  attempt whether its repository folder is on this machine (null: not asked). Absent on an older server: every control is drawn as before. */
+export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
+export interface WorkResponse { work: WorkItem[]; counts: WorkCounts; hidden: { count: number; examples: string[] }; caps?: WorkCaps }
+/** GET /v1/work/:id: one piece of work by any attempt's change id, with every attempt and the caps. */
+export const getWorkItem = (id: string): Promise<{ work: WorkItem; caps?: WorkCaps }> => get(`/v1/work/${encodeURIComponent(id)}`);
 export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean }
 /** GET /v1/work. */
 export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
@@ -386,7 +403,7 @@ export interface CheckDiff { added: number; removed: number; truncated: boolean;
 export interface HoldRef { kind: string; raw: string }
 /** id and raw: the decisions route's item id and the receipt's own line (absent from an older server). A check that did not run carries what the run
  *  recorded: cmd (the command), cwd (the folder it runs in, when its name pins one) and why (why it did not run); null when not recorded. */
-export interface CheckItem { id?: string; kind: string; plain: string; file: string | null; raw?: string; holds: true; diff: CheckDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
+export interface CheckItem { id?: string; kind: string; class?: string; plain: string; file: string | null; raw?: string; holds: true; diff: CheckDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
 /** items_cut: items past the route's cap of 200 that also hold the label but are not listed. Only the first 20 named files carry a diff. */
 export interface RunChecks { items: CheckItem[]; items_cut?: number; disclosed: { count: number; groups: { kind: string; plain: string; count: number }[] } }
 /** GET /v1/runs/:source/:run/checks. */

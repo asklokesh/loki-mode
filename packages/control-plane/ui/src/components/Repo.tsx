@@ -5,7 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getWork, HttpError, notServed, type RepoKnowledge, type WorkItem } from "../api";
 import { href } from "../lib/router";
-import { ago } from "../lib/model";
+import { ago, workHref } from "../lib/model";
 import { labelClass, labelText, piecesCaption, spentCaption, usd, workMoney, workTotals } from "../lib/pages";
 import { Icon } from "./Icon";
 import { IssuesCard } from "./RepoIssues";
@@ -47,7 +47,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: stri
                   <thead><tr><th>Work</th><th>Now</th><th className="num">Attempts</th><th className="num">Spent</th><th>Last attempt</th></tr></thead>
                   <tbody>{d.work!.map((w) => (
                     <tr key={w.id}>
-                      <td><a className="lnk" href={href.run(w.latest.source_id, w.latest.run_id)} style={{ fontWeight: 500 }}>{w.title}</a>{w.issue_ref ? <div className="sub">{w.issue_ref}</div> : null}</td>
+                      <td><a className="lnk" href={workHref(w)} style={{ fontWeight: 500 }}>{w.title}</a>{w.issue_ref ? <div className="sub">{w.issue_ref}</div> : null}</td>
                       <td><span className={labelClass(w.label)}>{labelText(w.label)}</span></td>
                       <td className="num">{w.attempts}</td>
                       <td className="num">{workMoney(w)}</td>

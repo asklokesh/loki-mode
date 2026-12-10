@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getPrState, getRunDetail, getWork, getWorkspace, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type WhoAmI, type WorkQuery, type WorkResponse } from "../api";
-import { isRunning, runKey, repoName, tenancyFrom, type PrView } from "./model";
+import { getPrState, getRunDetail, getStartRequest, getWork, getWorkspace, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type StartAck, type WhoAmI, type WorkQuery, type WorkResponse } from "../api";
+import { isRunning, runKey, repoName, startView, tenancyFrom, type PrView } from "./model";
 
 export interface Data { runs: RunRow[]; repos: string[]; blocked: ReadonlySet<string>; error: string | null; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
 
@@ -134,4 +134,31 @@ export function useTenancy(): { on: boolean; who: WhoAmI | null } {
     return () => { alive = false; };
   }, []);
   return t;
+}
+
+/** A start click's state on the same screen (Fix, Continue, Start again, New work): starting, then the run once it began, or the refusal in the CLI's
+ *  words. A start still starting is read again from its poll path every 1.5 seconds for up to 90 seconds; a refusal never reads as started. */
+export type StartWatch = { view: ReturnType<typeof startView> | null; busy: boolean; run: (f: () => Promise<StartAck>) => Promise<ReturnType<typeof startView>>; clear: () => void };
+export function useStartWatch(): StartWatch {
+  const [view, setView] = useState<ReturnType<typeof startView> | null>(null);
+  const alive = useRef(true), gen = useRef(0);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const run = useCallback(async (f: () => Promise<StartAck>) => {
+    const my = ++gen.current, live = (): boolean => alive.current && my === gen.current;
+    setView(startView({ state: "starting" }));
+    let v: ReturnType<typeof startView>;
+    try {
+      const ack = await f();
+      v = startView(ack);
+      if (live()) setView(v);
+      for (let i = 0; v.phase === "starting" && ack.poll && i < 60 && live(); i++) {
+        await new Promise((ok) => setTimeout(ok, 1500));
+        if (!live()) break;
+        try { v = startView(await getStartRequest(ack.poll)); } catch { break; } // a lost request record (the Hub restarted) keeps "starting"; the list refreshes on its own
+        if (live()) setView(v);
+      }
+    } catch (e) { v = startView(null, (e as Error).message || "The start failed."); if (live()) setView(v); }
+    return v;
+  }, []);
+  return { view, busy: view?.phase === "starting", run, clear: useCallback(() => { gen.current++; setView(null); }, []) };
 }

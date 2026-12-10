@@ -1231,5 +1231,62 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   globalThis.fetch = realFetch;
 }
 
+// ---- HUB work page (model level; the work route's legs are in control-hub.ts) ----
+const hubRouter = await import(join(ui, "lib/hubRouter.ts"));
+const must = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+await leg("HUB work page: #work/<id> parses and round-trips; #run keeps working", () => {
+  eq(hubRouter.parse("#work/chg-1").work, { id: "chg-1", section: "overview" }, "work route");
+  eq(hubRouter.parse("#work/chg-1/open").work.section, "open", "work section");
+  eq(hubRouter.parse(hubRouter.href.work("a b/c", "cost")).work, { id: "a b/c", section: "cost" }, "round trip");
+  eq(hubRouter.parse("#run/s/r").run, { source: "s", run: "r", section: "overview" }, "pinned run page unchanged");
+  eq(model.workHref({ change_id: "c 1", latest: { source_id: "s", run_id: "r" } }), "#work/c%201", "a row with a change id opens the work page");
+  eq(model.workHref({ latest: { source_id: "s", run_id: "r" } }), "#run/s/r", "an older server's row opens the run page");
+});
+await leg("HUB canDo: a control that cannot succeed is disabled with a plain reason; no caps draws everything as before", () => {
+  const on = { act: true, queue: false, repo_local: true };
+  eq(model.canDo("fix", null).ok, true, "no caps");
+  eq(model.canDo("fix", on, { running: true }).ok, false, "running");
+  must(/Cannot do this because this Hub/.test(model.canDo("stop", { ...on, act: false }).why), "no act routes says why");
+  eq(model.canDo("fix", { ...on, repo_local: false }, { issue: true }).ok, true, "an issue retries in Loki's own copy without the folder");
+  eq(model.canDo("again", { ...on, repo_local: false }, { issue: false }).ok, false, "a brief needs its folder");
+  eq([model.canDo("stop", { ...on, repo_local: false }).ok, model.canDo("publish", { ...on, repo_local: false }).ok], [false, false], "stop and publish need the folder");
+  eq([model.canDo("start", { act: false, queue: true, repo_local: null }).ok, model.canDo("start", { act: false, queue: false, repo_local: null }).ok], [true, false], "start: act or queue");
+});
+await leg("HUB item groups: Loki can fix, Needs your decision (review question included), Notes; class first, kind as fallback", () => {
+  const g = model.itemGroups([
+    { kind: "review open", plain: "a" }, { kind: "check not run", plain: "b" }, { kind: "weakened test", plain: "c" }, { kind: "review question", plain: "d", class: "work" },
+    { kind: "x", class: "disclosure", plain: "e" }, { kind: "config in commit", class: "decision", plain: "f" }, { kind: "app boot", class: "proof", plain: "g" },
+  ]);
+  eq([g.fix.map((i: any) => i.plain), g.decide.map((i: any) => i.plain), g.notes.map((i: any) => i.plain)], [["a", "b", "g"], ["c", "d", "f"], ["e"]], "groups");
+});
+await leg("HUB fix note follows the real pull request state", () => {
+  const b = { can: true, whyNot: null, prUrl: "https://github.com/o/r/pull/1", prDraft: true, prState: "open", issue: true, n: 2 };
+  must(model.fixNote(b).startsWith("This continues the draft pull request with these 2 items"), "draft open continues");
+  must(/starts fresh from the issue, because the pull request is merged/.test(model.fixNote({ ...b, prState: "merged" })), "merged starts fresh");
+  must(/there is no draft pull request/.test(model.fixNote({ ...b, prUrl: null })), "no pull request starts fresh");
+  eq(model.fixNote({ ...b, can: false, whyNot: "Cannot do this because x." }), "Cannot do this because x.", "cannot start says why");
+});
+await leg("HUB start view: only a run that began reads as running; a refusal or an early exit never reads as started", () => {
+  eq(model.startView({ state: "starting" }).phase, "starting", "starting");
+  eq(model.startView({ state: "running", run_id: "r2", source_id: "s" }).run, { source_id: "s", run_id: "r2" }, "running names the run");
+  eq(model.startView({ state: "refused", reason: "issue is leased" }), { phase: "refused", text: "issue is leased", run: null }, "refused");
+  eq(model.startView({ state: "exited", run_id: null, tail: ["", "no such issue"] }).text, "The start ended before a run began: no such issue", "exited before a run");
+  eq(model.startView(null, "The CLI said no.").phase, "refused", "a thrown 409 is a refusal");
+});
+await leg("HUB continued attempt: the intake's continued_from.continues replaces an empty 0 of Y", () => {
+  const evs = [{ type: "stage.completed", stage: "intake", data: { continued_from: { pr_url: "u", continues: { run_id: "r-1", lines_met: 3, lines_total: 5, findings: 2, fix_run: null } } } }];
+  eq(model.continuesLine(model.continuesOf(evs)), "Continues attempt r-1: 2 findings to fix; 3 of 5 lines were met there and are checked again at the end.", "line");
+  eq(model.continuesOf([{ type: "stage.completed", stage: "intake", data: { continued_from: { pr_url: "u" } } }]), null, "an older continue carries none");
+  eq(model.continuesOf([{ type: "stage.completed", stage: "intake", data: { continued_from: { continues: { run_id: "r", lines_met: "3" } } } }]), null, "a malformed one is ignored");
+});
+await leg("HUB work cost and earlier attempts; the older-server list buckets by the latest attempt", () => {
+  const w = { attempts: 2, cost_usd_total: 3.5, latest: { source_id: "s", run_id: "r2", cost_usd: 1 }, runs: [{ source_id: "s", run_id: "r2" }, { source_id: "s", run_id: "r1" }] };
+  eq(model.workCostLine(w), "$3.50 across 2 attempts; the latest attempt $1.00.", "cost line");
+  eq(model.earlierAttempts(w).map((r: any) => r.run_id), ["r1"], "earlier attempts");
+  const old = row({ run_id: "r1", issue_ref: "o/r#1", verdict: "FAILED", started_at: "2026-11-24T09:00:00Z" }), cur = row({ run_id: "r2", issue_ref: "o/r#1", status: "running", started_at: "2026-11-24T10:00:00Z" });
+  const m = model.bucketByLatest([cur, old], (r: any) => model.bucket(r, none, none));
+  eq([m.get("s/r1"), m.get("s/r2")], ["running", "running"], "the earlier attempt follows the latest");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);
