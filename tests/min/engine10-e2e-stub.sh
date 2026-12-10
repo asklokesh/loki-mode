@@ -574,7 +574,7 @@ echo "TEST: engine10 end to end on the stub provider"
 FIX="$ROOT/tests/min/fixtures/e2e"
 CANARY="ghp_E2ECANARYnotarealtoken0000000000000"
 TASK="add a multiply(a, b) function to calc.ts"
-export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
+export LOKI_TS_ENTRY="${E2E_TS_ENTRY:-$ROOT/loki-ts/dist/loki.js}" # E2E_TS_ENTRY=<path to loki-ts/src/cli.ts>: run the suite from source (lib.sh unsets LOKI_TS_ENTRY)
 TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 120)
 
 # run_engine <mode> -> sets REPO, RC, OUT, RUNDIR, STUBENV, KEY
@@ -4883,5 +4883,35 @@ const h = ir.draftHolds(R, { runId: id, body: "" }); console.log(h.holds[0] === 
 # Planted defects (each red on this commit, then restored): reviewExtraRounds returns 0 (the extra-round leg reads rounds=0); the T6b undo branch
 #    removed (the undone leg finds the break committed).
 # ---- DELIVER-ENG end ----
+
+# ---- KNOW-PROBE ----
+# KNOW-PROBE (architecture release 2 gate, probe A): committed repository knowledge under .github/loki/ is non-source to the engine. The same stub run twice,
+# once plain and once with the implement session also writing .github/loki/README.md and .github/loki/facts/20261210-e10-x.facts (E2E_STUB_KNOW=1, so verify
+# sees them too: the strictest write point). Verdict, Outcome line, verify's checks (names and results, the selected tests), the risk tier and its selected
+# checks, the commit's scope notes and the receipt's NOT PROVEN lines must be identical; both knowledge files must be in the run's own commit (not dropped by
+# the commit filter) and the receipt must still verify. Planted defects (each turned this leg red, then reverted): commit_filter.ts dropSet drops a path
+# starting ".github/loki/" (files not in the commit); scope.ts outsideScope stops exempting added files (an "outside stated scope" note appears).
+know_facts() { python3 -I - "$RUNDIR" "$REPO" <<'KNPY'
+import json, os, sys
+rd, repo = sys.argv[1], sys.argv[2]
+ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl")) if l.strip().startswith("{")]
+done = lambda st: [e.get("data", {}) for e in ev if e.get("type") == "stage.completed" and e.get("stage") == st]
+v = (done("verify") or [{}])[-1]; c = (done("commit") or [{}])[-1]
+r = json.load(open(os.path.join(rd, "receipt.json")))
+try: risk = json.load(open(os.path.join(repo, ".loki", "state", "risk-tier.json")))
+except Exception: risk = {}
+print("verdict=%s checks=%s tier=%s selected=%s scope=%s not_proven=%s" % (r.get("verdict"), sorted("%s:%s" % (x.get("name"), x.get("result")) for x in v.get("checks", [])),
+      risk.get("tier"), risk.get("checks_selected"), sorted(c.get("scope_notes", [])), sorted(r.get("not_proven", []))))
+KNPY
+}
+run_engine done; KN_A="$(know_facts) outcome=$(outcome)"; KN_RA="$(verify_run)"
+E2E_STUB_KNOW=1 run_engine done; KN_B="$(know_facts) outcome=$(outcome)"; KN_RB="$(verify_run)"
+KN_TREE="$(git -C "$REPO" ls-tree -r --name-only HEAD -- .github/loki | tr '\n' ' ')"; KN_RANGE="$(git -C "$REPO" diff --name-only main HEAD | tr '\n' ' ')"
+[ "$KN_A" = "$KN_B" ] && [ "$KN_RA" = "$KN_RB" ] && ok "KNOW-PROBE: .github/loki knowledge files in the diff leave verdict, Outcome, verify checks, risk tier, scope notes and NOT PROVEN unchanged ($KN_B; loki verify: $KN_RB)" \
+    || { bad "KNOW-PROBE: the run with knowledge files differs"; printf '    | without %s (%s)\n    | with    %s (%s)\n' "$KN_A" "$KN_RA" "$KN_B" "$KN_RB"; }
+[ "$KN_TREE" = ".github/loki/README.md .github/loki/facts/20261210-e10-x.facts " ] && case " $KN_RANGE" in *" .github/loki/facts/20261210-e10-x.facts "*) true ;; *) false ;; esac \
+    && ok "KNOW-PROBE: both knowledge files are in the run's own commit, beside calc.ts (commit filter keeps them; changed: $KN_RANGE)" \
+    || bad "KNOW-PROBE: knowledge files not committed: tree '$KN_TREE' changed '$KN_RANGE'"
+# ---- KNOW-PROBE end ----
 
 finish
