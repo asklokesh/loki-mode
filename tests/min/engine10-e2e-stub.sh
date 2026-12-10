@@ -4630,6 +4630,34 @@ DEP_NOPR="$(de_loki start --resume "$DEP_ID2"; echo "rc=$?")"
 case "$DEP_NOPR" in *"publish: refused: run $DEP_ID2 did not fail to open its pull request"*"rc=2") [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref "refs/heads/loki/$DEP_ID2")" ] \
     && ok "DELIVER-ENG B e2e: a --no-pr run is never published by loki start --resume (refused, nothing pushed)" || bad "DELIVER-ENG B e2e: the --no-pr run's branch reached the origin" ;;
     *) bad "DELIVER-ENG B e2e: --no-pr publish: $DEP_NOPR" ;; esac
+# D. REVIEW-ROUNDS (FireLater#102: the implement stage ended with two concrete reviewer findings open after the thin route's one fix turn, and the
+#    closing read hands nothing back). On the thin route a fix turn whose follow-up review still names findings gets one more author turn
+#    (LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1), measured and undone like T6 when a passing check breaks; the closing read reads it. The stub reviewer
+#    FLAGs every read, so every follow-up still names its finding.
+de_rr() { python3 -I - "$TWRUN" <<'DEPY'
+import json, os, sys
+ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
+impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "implement"), {})
+rr = impl.get("review_rounds") or []
+reads = [e["data"] for e in ev if e["type"] == "review.early"]
+print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(r.get("undone")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower()))
+DEPY
+}
+tw_cfg; echo note > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
+tw_engine rounds LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; DE_RR="$(de_rr)"; DE_FIX2="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf-pf$' | head -1)"
+[ "$DE_RR" = "rounds=1 undone=false reads=3 follows=2 closing=1 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix author-fix prover-resume " ] \
+    && [ -n "$DE_FIX2" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$DE_FIX2" && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$DE_FIX2" \
+    && ok "DELIVER-ENG D: a fix turn the follow-up review still flags gets one more author turn with the finding; the closing read reads that turn ($DE_RR)" \
+    || bad "DELIVER-ENG D: extra round: $DE_RR sessions '$TWSESS' fix2 '$DE_FIX2'"
+rm -f "$TWD/cfg/fix2"; tw_engine rounds0 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_E10_REVIEW_EXTRA_ROUNDS=0; DE_RR0="$(de_rr)"
+[ "$DE_RR0" = "rounds=0 undone=- reads=2 follows=1 closing=1 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix prover-resume " ] \
+    && ok "DELIVER-ENG D: LOKI_E10_REVIEW_EXTRA_ROUNDS=0 is the one-turn route (one fix turn, the closing read hands nothing back)" || bad "DELIVER-ENG D: rounds=0: $DE_RR0 sessions '$TWSESS'"
+echo break > "$TWD/cfg/fix2"
+tw_engine rounds2 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; DE_RR2="$(de_rr)"; DE_LEAK="$(git -C "$TWDIR/repo" log --all -p --format= | grep -c 'multiply-docs\|function times')"
+[ "$DE_RR2" = "rounds=1 undone=true reads=2 follows=1 closing=0 fix_undone=false" ] && [ "$DE_LEAK" = 0 ] && [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$TWRUN/receipt.json")" = PARTIAL ] \
+    && ok "DELIVER-ENG D: an extra turn that breaks a passing check is undone (nothing of it is committed) and its findings stay open (PARTIAL)" || bad "DELIVER-ENG D: undone extra round: $DE_RR2 leak $DE_LEAK verdict $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$TWRUN/receipt.json" 2>&1)"
+# Planted defects (each red on this commit, then restored): reviewExtraRounds returns 0 (the extra-round leg reads rounds=0); the T6b undo branch
+#    removed (the undone leg finds the break committed).
 # ---- DELIVER-ENG end ----
 
 finish
