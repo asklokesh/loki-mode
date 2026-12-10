@@ -23,6 +23,8 @@ export const CONTRACT_TTL_MS = 24 * 60 * 60 * 1000;
 export const CONTRACT_GRACE_MS = 60 * 60 * 1000;
 export const DRY_RUN_TIMEOUT_MS = 120_000; // preflight, one bounded git fetch of the target (10 s) and, for an issue, the issue read (60 s)
 export const MAX_PREVIEWS = 500;
+/** Dry runs at once: MAX_PREVIEWS counts stored previews only, so concurrent requests are capped here (each dry run may take DRY_RUN_TIMEOUT_MS). */
+export const MAX_DRY_RUNS = 2;
 export const MAX_INPUT = 500;
 const MAX_BODY = 20_000, MAX_STDOUT = 256 * 1024, MAX_STDERR = 16 * 1024, MAX_REPO = 4096;
 const OPTION_KEYS = ["provider", "model", "budget", "roles"] as const;
@@ -85,6 +87,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
   const { act, app, db, repoDir } = ctx;
   const bin = ctx.startBin ?? "loki", now = seams.now ?? Date.now, dry = seams.runDryRun ?? runDryRun;
   const store = new Map<string, Preview>();
+  let dryRunning = 0;
   const sweep = (): void => { const t = now(); for (const [k, p] of store) if (t > p.expires + CONTRACT_GRACE_MS) store.delete(k); };
 
   // The plan /v1/start would make for this input: the repository resolved as start.ts resolves it (a known path, a unique known folder name, or a
@@ -145,7 +148,10 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     sweep();
     if (store.size >= MAX_PREVIEWS) return refuse(429, "too many open contract previews; start one or wait for them to expire", "too_many");
     const { plan } = planned;
-    const r = await dry([...plan.argv, "--dry-run", "--json"], plan.cwd, plan.env, DRY_RUN_TIMEOUT_MS);
+    if (dryRunning >= MAX_DRY_RUNS) return refuse(429, `${MAX_DRY_RUNS} contract previews are already being prepared; try again when one finishes`, "dry_runs_busy");
+    dryRunning++;
+    let r: DryRunResult;
+    try { r = await dry([...plan.argv, "--dry-run", "--json"], plan.cwd, plan.env, DRY_RUN_TIMEOUT_MS); } finally { dryRunning--; }
     const parsed = readDryRun(r.stdout);
     if (r.timedOut || !parsed || !parsed.ok || r.exit !== 0) {
       const reason = r.timedOut ? `the dry run took longer than ${DRY_RUN_TIMEOUT_MS / 1000} seconds and was stopped`

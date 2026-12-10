@@ -2,7 +2,7 @@
 // Payload mirrors autonomy/notify.sh _notify_slack. The webhook URL comes from the env var named by LOKI_SLACK_WEBHOOK_ENV (default LOKI_SLACK_WEBHOOK_URL) and is never logged.
 import { createHmac } from "node:crypto";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
-export interface SlackFields { /** #765: the display label and its reason ("READY FOR REVIEW (1 item to check)"), for the Slack message only; never sent to the webhook. */ shown?: string; repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
+export interface SlackFields { /** #765: the display label and its reason ("READY FOR REVIEW (1 item to check)"), shown as the finished message's Outcome field in place of the raw outcome (set only for a PARTIAL run, so other runs send the outcome as before); display only, the verdict and receipt are unchanged. */ shown?: string; repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
 const COLORS: Record<SlackEvent, string> = { finished: "#36a64f", budget: "#ff9800", pr_opened: "#2eb886", blocked: "#ff9800", stuck: "#ff9800" };
 
 export function slackPayload(event: SlackEvent, f: SlackFields): { text: string; attachments: unknown[] } {
