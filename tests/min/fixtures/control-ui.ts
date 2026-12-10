@@ -855,19 +855,19 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const page = (section: string, over: Record<string, unknown> = {}): string => renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...over }, d: { ...d, ...over }, err: null, section, back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {}, checks, decisions, events: [] }));
   const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
-  await leg("hub actions: one count everywhere: the list row, the headline, the tab badge, the To check tile and tab all read 2 kinds (2 reviewer findings, 1 check did not run); PR not opened is never an item", () => {
+  await leg("hub actions: one count everywhere: the list row, the headline, the tab badge, the To check tile and tab all count 3 items, grouped by kind (2 reviewer findings, 1 check did not run); PR not opened is never an item", () => {
     eq([d.display_reason, checks.items.length], ["2 items left to finish", 3], "the run's own reason and the server's three items");
-    const line = "2 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run.";
+    const line = "3 things hold the label: 2 reviewer findings are still open, and 1 check did not run.";
     eq(model.workReason(work.work[0]), line, "the work list row");
     const over = page("overview"), open = page("open");
     if (!text(over).includes(line) || !text(open).includes(line)) throw new Error("the Overview or To check does not name the two kinds");
-    if (!/To check<i class="hot">2<\/i>/.test(over)) throw new Error("the tab badge is not 2");
-    if (!/<div class="k">To check<\/div><div class="v warn">2<\/div>/.test(over)) throw new Error("the To check tile is not 2");
-    if (!text(open).includes("2 things to check.")) throw new Error("the To check tab does not say 2 things");
-    eq((open.match(/<span class="num">/g) ?? []).length, 2, "two numbered entries on To check");
+    if (!/To check<i class="hot">3<\/i>/.test(over)) throw new Error("the tab badge is not 3");
+    if (!/<div class="k">To check<\/div><div class="v warn">3<\/div>/.test(over)) throw new Error("the To check tile is not 3");
+    if (!text(open).includes("3 things to check.") || !text(over).includes("Check the 3 things") || !text(over).includes("3 things need your eyes")) throw new Error("To check, the button or the headline does not say 3 things");
+    eq((open.match(/<span class="num">/g) ?? []).length, 2, "two numbered kinds on To check (the display groups the 3 items)");
     const g = model.groupHolding([...checks.items, { kind: "other", plain: "PR not opened: x", raw: "PR not opened: push failed" }]);
     eq(g.map((x: { kind: string; items: unknown[] }) => [x.kind, x.items.length]), [["finding", 2], ["notrun", 1]], "groups, the delivery line left out");
-    eq(model.holdingLine(model.groupHolding([checks.items[0], checks.items[1]].filter((i: { kind: string }) => i.kind !== "other").concat(checks.items.filter((i: { kind: string }) => i.kind === "other").slice(0, 1)))), "2 things keep it from verified: 1 reviewer finding is still open, and 1 check did not run.", "1 finding and 1 check that did not run are 2 things (the engine's reason would say 1 item left to finish)");
+    eq(model.holdingLine(model.groupHolding([checks.items[0], checks.items[1]].filter((i: { kind: string }) => i.kind !== "other").concat(checks.items.filter((i: { kind: string }) => i.kind === "other").slice(0, 1)))), "2 things hold the label: 1 reviewer finding is still open, and 1 check did not run.", "1 finding and 1 check that did not run are 2 things");
     for (const h of [over, open]) if (h.includes("Read it and decide whether it should keep the label where it is.")) throw new Error("the old sentence is still drawn");
   });
   await leg("hub actions: each kind reads plainly with its controls: findings as text with their tag and a fix action, the check with why and its command, decisions off with the reason on a PARTIAL run", () => {

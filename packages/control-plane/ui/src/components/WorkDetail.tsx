@@ -4,7 +4,7 @@
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWork, publishRun, stopRun, type CheckItem, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, canContinue, duration, groupHolding, groupHolds, holdingLine, hostOf, isRunning, labelOf, money, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, canContinue, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
@@ -136,9 +136,10 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
     ? [...checks.items, ...(bad && !partial ? open.filter((h) => h.holds === "unknown" && !delivery(h)).map(asItem) : [])]
     : d?.holds ? d.holds.map((h) => asItem(open.find((o) => o.raw === h.raw) ?? { kind: h.kind, plain: h.raw, raw: h.raw }))
     : open.filter((h) => (h.holds === "yes" || (h.holds === "unknown" && bad)) && !delivery(h)).map(asItem);
-  // One number for what needs a person, on every part of the page: the kinds of item (lib/model.ts groupHolding), as the work list row counts them.
+  // One number for what needs a person, on every part of the page: the holding items (lib/model.ts holdingCount), grouped by kind for display, as
+  // the work list row counts them.
   const cut = typeof checks?.items_cut === "number" && checks.items_cut > 0 ? checks.items_cut : 0;
-  const hg = groupHolding(items), holding = hg.length + cut;
+  const hg = groupHolding(items), holding = holdingCount(hg) + cut;
   const itemRaws = new Set(items.map((i) => i.raw ?? i.plain));
   // What holds nothing: every line that is not an item and not the delivery line, grouped as before.
   const rest = groupHolds(open.filter((h) => !itemRaws.has(h.raw) && !delivery(h) && (h.holds === "no" || (h.holds === "unknown" && (!bad || partial)))));

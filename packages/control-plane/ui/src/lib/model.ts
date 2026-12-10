@@ -231,7 +231,7 @@ export function holdKindOf(h: { kind: string; raw?: string; plain?: string }): {
   return { key: h.kind && h.kind !== "other" && h.kind !== "disclosure" ? `kind:${h.kind}` : `line:${raw}`, kind: "other" };
 }
 /** The items that hold the label, grouped by kind: reviewer findings first, then checks that did not run, then every other kind in the run's own
- *  order. "PR not opened" is never an item (it is shown as delivery). The number of groups is the one count the Hub shows for a run. */
+ *  order. "PR not opened" is never an item (it is shown as delivery). The count is the items (holdingCount), the groups are only the display. */
 export function groupHolding<T extends { kind: string; raw?: string; plain?: string }>(items: readonly T[]): HoldKindGroup<T>[] {
   const groups = new Map<string, HoldKindGroup<T>>();
   for (const it of items) {
@@ -246,12 +246,15 @@ export function groupHolding<T extends { kind: string; raw?: string; plain?: str
   for (const g of out) { const w = kindWords(g.kind, g.items.length, g.items[0]!); g.title = w.charAt(0).toUpperCase() + w.slice(1); }
   return out;
 }
-/** One sentence that names every group: "2 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run." */
+/** The one count the Hub shows for a run: the holding items (the server's holdingItems), never the kinds they are grouped under. */
+export const holdingCount = (groups: readonly HoldKindGroup<unknown>[]): number => groups.reduce((n, g) => n + g.items.length, 0);
+/** One sentence that counts the items and names every kind: "3 things hold the label: 2 reviewer findings are still open, and 1 check did not run." */
 export function holdingLine(groups: readonly HoldKindGroup<{ kind: string; raw?: string; plain?: string }>[]): string {
   if (groups.length === 0) return "";
+  const n = holdingCount(groups);
   const parts = groups.map((g) => kindWords(g.kind, g.items.length, g.items[0]!));
   const list = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
-  return groups.length === 1 ? `One thing keeps it from verified: ${list}.` : `${groups.length} things keep it from verified: ${list}.`;
+  return n === 1 ? `One thing holds the label: ${list}.` : `${n} things hold the label: ${list}.`;
 }
 /** The work list row's sentence: the latest attempt's holding items named by kind (the same reading as its run page), else the server's reason. */
 export const workReason = (i: Pick<WorkItem, "reason" | "holds">): string | null => { const g = groupHolding(i.holds ?? []); return g.length ? holdingLine(g) : i.reason; };
