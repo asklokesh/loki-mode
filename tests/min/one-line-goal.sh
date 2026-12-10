@@ -17,7 +17,8 @@
 #                          no shared ledger), one start and one end line each, leases released; the total is kept by reservation; a leased issue is not
 #                          started and its holder is named; a dead holder's lease is taken over; and through bin/loki: `loki start owner/repo#N` from a
 #                          folder that is not a checkout, while a live process holds the issue's lease, exits 2, names the holder, makes no worktree and
-#                          runs no session.
+#                          runs no session; once the holder is gone, a start whose issue fetch fails before any event leaves no worktree, lease
+#                          or run line.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. loki-ts/src/util/one_line_goal.ts publishPlan: return { noPr: false, reason: null } for the
@@ -364,5 +365,13 @@ MWC_REC="$MWC/home/.loki/repos/github.com/acme/fixture"
     && [ -z "$(ls -A "$MWC_REC/worktrees" 2>/dev/null)" ] && [ ! -s "$MWC/stub.log" ] && [ ! -e "$MWC_REC/runs.jsonl" ] \
     && ok "MW CLI: a start on an issue a live run holds exits 2, names the holder's run and pid, makes no worktree, writes no run line and runs no session" \
     || { bad "MW CLI: rc $MWC_RC"; printf '%s\n' "$MWC_OUT" | tail -6 | sed 's/^/    | /'; ls -A "$MWC_REC/worktrees" 2>&1 | sed 's/^/    wt| /'; }
+# MW CLI never started: the holder is gone, so the child takes the lease over, then its issue fetch fails (gh answers nothing) before any event: exit 2,
+# the parent removes the unused worktree without --force (the run's .loki/ is excluded), no run line is written, and no lease is left
+MWC_OUT2="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN HOME="$MWC/home" GIT_CONFIG_GLOBAL="$MWC/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree --max-cost 3 </dev/null 2>&1)"; MWC_RC2=$?
+[ "$MWC_RC2" = 2 ] && grep -q 'issue fetch failed' <<< "$MWC_OUT2" && grep -q '^Worktree: removed .*/worktrees/e10-.* (the run did not start)$' <<< "$MWC_OUT2" && [ -z "$(ls -A "$MWC_REC/worktrees" 2>/dev/null)" ] \
+    && [ -z "$(git -C "$MWC_REC/mirror.git" worktree list --porcelain | grep '^worktree .*/worktrees/e10-')" ] && [ ! -e "$MWC_REC/issues/7.lease" ] && [ ! -s "$MWC_REC/runs.jsonl" ] && [ ! -s "$MWC/stub.log" ] \
+    && ok "MW CLI: a dead holder's lease is taken over; a run refused before its first event (issue fetch failed) leaves no worktree, no lease and no run line" \
+    || { bad "MW CLI never started: rc $MWC_RC2"; printf '%s\n' "$MWC_OUT2" | tail -6 | sed 's/^/    | /'; ls -A "$MWC_REC/worktrees" "$MWC_REC/issues" 2>&1 | sed 's/^/    ls| /'; }
 
 finish

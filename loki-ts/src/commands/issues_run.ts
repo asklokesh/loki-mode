@@ -30,7 +30,7 @@ import { escapeRegex } from "../util/regex_escape.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote, readLease, releaseLease, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
+import { credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 
 export interface GhIssue {
@@ -1040,6 +1040,15 @@ export function freshStart(b: ManagedBase): { ok: true; sha: string; ref: string
     return { ok: false as const, error: f.code === 0 ? "origin names no default branch" : `git fetch failed: ${f.out.slice(-300)}` };
   });
 }
+/** ".loki/" in the base's shared info/exclude (what intake writes on every run, intake.ts excludeLokiDir), before the worktree exists: the run's own
+ *  .loki/ is then never an untracked file, also for a run that stops before intake, so the cleanup's status check and a plain `worktree remove` hold. */
+function excludeLoki(gitDir: string): void {
+  try {
+    const common = resolve(gitDir, run1(gitDir, ["rev-parse", "--git-common-dir"]).out || ".git"), p = join(common, "info", "exclude");
+    const cur = existsSync(p) ? readFileSync(p, "utf8") : "";
+    if (!cur.split("\n").some((l) => l.trim() === ".loki/")) { mkdirSync(join(common, "info"), { recursive: true }); writeFileSync(p, `${cur}${cur && !cur.endsWith("\n") ? "\n" : ""}.loki/\n`); }
+  } catch { /* intake writes it again */ }
+}
 /** Adds <record>/worktrees/<runId> on a new branch loki/<runId> at sha, under mirror.lock. prep: through autonomy/lib/worktree_prep.py, which also copies
  *  the dependency directories a user checkout ignores (never from a bare mirror, which has none). */
 export function addManaged(b: ManagedBase, runId: string, sha: string, o: { prep?: boolean } = {}): { path: string; leftOut: number; note: string } {
@@ -1047,6 +1056,7 @@ export function addManaged(b: ManagedBase, runId: string, sha: string, o: { prep
   const root = join(b.record, "worktrees"), path = join(root, runId);
   return withMirrorLock(b.record, () => {
     mkdirSync(root, { recursive: true, mode: 0o700 });
+    excludeLoki(b.git);
     if (!o.prep) { const r = run1(b.git, ["worktree", "add", "-q", "-b", `loki/${runId}`, path, sha]); if (r.code !== 0) throw new Error(r.out.slice(-300) || "git worktree add failed"); return { path, leftOut: 0, note: "" }; }
     const prep = spawnSync("python3", ["-I", join(REPO_ROOT, "autonomy", "lib", "worktree_prep.py"), b.git, path, `loki/${runId}`, "--base", sha], { cwd: b.record, encoding: "utf8", env: process.env, timeout: 600_000 });
     let made: { path?: string; left_out_changes?: number; error?: string } = {}; try { made = JSON.parse(String(prep.stdout).trim().split("\n").pop() ?? "{}") as typeof made; } catch { /* reported below */ }
@@ -1084,10 +1094,21 @@ export function recordEnd(record: string, runId: string, e: Omit<RunEnd, "ev" | 
  *  before any spend (a live holder: refused, named), beaten every 60 seconds, released at the end, on every early return and on exit. start() writes
  *  the start line and marks the issue running; end() writes the end line (worktree "none") and copies the run directory, unless a managed parent
  *  writes it after its cleanup (parentEnds). null: no record could be made; the run goes on without one (it fails open). */
+/** A sub-run of another run: a unit (LOKI_UNIT_ID), or a linked git worktree under the OS temp dir that is not one of a record's worktrees (an epic
+ *  slice, an attempt: their parent records the run). Such a folder is never registered as a user checkout of the repository. */
+function subRun(repoDir: string, env: NodeJS.ProcessEnv): boolean {
+  if ((env["LOKI_UNIT_ID"] ?? "") !== "") return true;
+  const real = realOr(repoDir), tmp = realOr(tmpdir()) + sep;
+  if (!(real + sep).startsWith(tmp)) return false;
+  const gd = run1(real, ["rev-parse", "--absolute-git-dir"]).out, cd = realOr(resolve(real, run1(real, ["rev-parse", "--git-common-dir"]).out || ".git"));
+  return gd !== "" && realOr(gd) !== cd && !/\/\.loki\/repos\/.+\/worktrees\/[^/]+$/.test(real);
+}
 export interface RecordSession { record: string; issue: number | null; start(branch: string): void; end(o: { verdict: string | null; prUrl: string | null }): void; release(): void }
 export function recordSession(o: { repoDir: string; runId: string; runDir: string; task: string; isIssue: boolean; parentEnds: boolean; env?: NodeJS.ProcessEnv }): RecordSession | { refused: string } | null {
+  const env = o.env ?? process.env;
+  if (subRun(o.repoDir, env)) return null; // a unit, attempt or slice of a parent run: the parent's run is the one recorded
   let rec: ReturnType<typeof repoRecord>;
-  try { rec = repoRecord(o.repoDir, { env: recordEnv(o.isIssue, o.env ?? process.env) }); } catch { return null; }
+  try { rec = repoRecord(o.repoDir, { env: recordEnv(o.isIssue, env) }); } catch { return null; }
   const record = rec.dir, n = o.isIssue ? issueOfRecord(o.task, rec.record) : null;
   let held = false, started = false, beat: ReturnType<typeof setInterval> | null = null;
   if (n !== null) {
@@ -1158,11 +1179,12 @@ export function managedCleanup(o: { record: string; base: string; wt: string; br
   if (listed.code !== 0 || !listed.out.split("\n").some((l) => l.startsWith("worktree ") && realOr(l.slice("worktree ".length)) === real)) return keep("not_managed", `git does not list ${o.wt} as a worktree of ${o.base}`);
   if (!o.prUrl) return keep("no_pr", "the run opened no pull request");
   if (!/^loki\/[A-Za-z0-9._\/-]{1,200}$/.test(o.branch) || o.branch.includes("..")) return keep("not_pushed", `the branch name ${JSON.stringify(o.branch)} is not a Loki run branch`);
+  const cred = credArgs(run1(o.base, ["config", "--get", "remote.origin.url"]).out);
   const fetched = withMirrorLock(o.record, () => {
-    const ls = run1(o.base, ["ls-remote", "origin", `refs/heads/${o.branch}`]);
+    const ls = gitSh("git", [...cred, "-C", o.base, "ls-remote", "origin", `refs/heads/${o.branch}`]);
     if (ls.code !== 0) return { r: "fetch_failed" as const, detail: ls.out.slice(-200) };
     if (!ls.out.trim()) return { r: "not_pushed" as const, detail: `origin has no branch ${o.branch}` };
-    const f = run1(o.base, ["fetch", "-q", "origin", `+refs/heads/${o.branch}:refs/remotes/origin/${o.branch}`]);
+    const f = gitSh("git", [...cred, "-C", o.base, "fetch", "-q", "origin", `+refs/heads/${o.branch}:refs/remotes/origin/${o.branch}`]);
     return f.code === 0 ? { r: "ok" as const, detail: "" } : { r: "fetch_failed" as const, detail: f.out.slice(-200) };
   });
   if (fetched.r !== "ok") return keep(fetched.r, fetched.detail, fetched.r === "not_pushed" ? false : null);
@@ -1183,10 +1205,11 @@ export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused";
 
 /** Run end for a managed worktree, by the parent that made it: copy the run directory to <record>/runs/<runId>, then the cleanup (or, while the run's
  *  detached deep verify still runs in it, a detached reaper that waits for it and does the same), then the run's one end line and its issue record.
- *  A worktree whose run never started (no run directory) is removed only when git calls it clean (never --force) and gets no end line. */
+ *  A worktree whose run never started (no events.jsonl: refused before the supervisor, so it has no start line) is removed only when git calls it
+ *  clean (never --force) and gets no end line. */
 export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { spawn?: (argv: string[]) => number | null; deepPids?: (wt: string) => number[] } = {}): ManagedEnd {
   const runDir = join(wt, ".loki", "runs", runId), branch = `loki/${runId}`;
-  if (!existsSync(runDir)) {
+  if (!existsSync(join(runDir, "events.jsonl"))) { // never started: no event was ever written (an issue fetch or a guard refused first); git still has to call it clean
     const r = withMirrorLock(b.record, () => run1(b.git, ["worktree", "remove", wt]));
     if (r.code === 0) run1(b.git, ["worktree", "prune"]);
     return { worktree: r.code === 0 ? "unused" : "kept", reason: r.code === 0 ? null : "dirty", detail: r.out, verdict: null, prUrl: null, copy: null, line: r.code === 0 ? `Worktree: removed ${wt} (the run did not start)` : `Worktree: kept at ${wt} (branch ${branch}); the run did not start and git calls it unclean` };

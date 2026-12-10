@@ -454,8 +454,12 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
   const { spawn } = await import("node:child_process");
   const child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, "engine10", ...o.args], { cwd: wt, stdio: "inherit", env: envWithPwd({ ...process.env, [ISOLATION_ENV]: "none", [ISOLATED_ENV]: wt, LOKI_KEEP_RUN_BRANCH: "1", LOKI_DIR: join(wt, ".loki"), [ir.PRESET_RUN_ENV]: runId, [ir.RECORD_END_ENV]: "parent" }, wt) }); // LOKI_KEEP_RUN_BRANCH: a kept worktree stays on the run's branch, its work in view
   const fwd = (sig: NodeJS.Signals) => (): void => { try { child.kill(sig); } catch { /* gone */ } };
+  // this parent owns the stop while its child runs (cli.ts stands down its immediate exit 143/130): the signal goes to the child, which cancels and
+  // releases its issue lease, and this parent still writes the run's end line and applies the cleanup checks (ISOLATION g)
+  const owns = Symbol.for("loki.ownsStopSignals"), gl = globalThis as Record<symbol, unknown>, prevOwn = gl[owns]; gl[owns] = true;
   process.on("SIGTERM", fwd("SIGTERM")); process.on("SIGHUP", fwd("SIGHUP")); process.on("SIGINT", () => { if (!process.stdin.isTTY) fwd("SIGINT")(); }); // on a terminal Ctrl-C reaches the child itself
   const rc = await new Promise<number>((done) => { child.on("error", () => done(1)); child.on("exit", (c, s) => done(c ?? (s === "SIGTERM" ? 143 : 1))); });
+  gl[owns] = prevOwn;
   say(ir.finishManaged(o.base, wt, runId).line);
   return rc;
 }
@@ -527,6 +531,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         if (!live && existsSync(join(dir, ".git")) && findInterrupted(dir, undefined, true) !== null) {
           process.stderr.write(`loki: an interrupted run waits in Loki's earlier clone at ${dir}; continuing there (run loki status, loki verify and loki address from that folder)\n`);
           const child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, "engine10", ...args], { cwd: dir, stdio: "inherit", env: envWithPwd(process.env, dir) });
+          (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // the child gets the signal and ends its run; this parent waits for it, never exits first
           process.on("SIGTERM", () => { try { child.kill("SIGTERM"); } catch { /* gone */ } }); process.on("SIGHUP", () => { try { child.kill("SIGHUP"); } catch { /* gone */ } });
           process.on("SIGINT", () => { if (!process.stdin.isTTY) try { child.kill("SIGINT"); } catch { /* gone */ } }); // on a terminal Ctrl-C reaches the child by itself; sending it again would count as a second interrupt
           return await new Promise<number>((done) => { child.on("error", () => done(1)); child.on("exit", (c) => done(c ?? 1)); });

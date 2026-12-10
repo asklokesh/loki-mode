@@ -4132,12 +4132,15 @@ for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 #   f. the Hub's several-issue start (Builder 2): `loki start acme/fixture#7 acme/fixture#8 --parallel 2 --max-cost 3` from a folder that is not a
 #      checkout, with LOKI_START_RUN_CAP_USD=1.5: each issue runs in its own worktree of the mirror (named after its run id), each run is capped at
 #      $1.50 (its run.started max_cost_usd), each writes its start line, takes and releases its own lease, and gets one end line from the parent.
+#   g. SIGTERM to a managed issue run in its session: the run stops, the child releases the issue lease, and the parent writes the one end line (kept).
 # Planted defects (each committed first, then reverted by file):
 #   I1. supervisor.ts ISOLATION_DEFAULT = "worktree": leg d fails (the default run is isolated).
 #   I2. supervisor.ts runIsolated: spawn the child with cwd o.repoDir: leg a fails (the run works in the user's checkout).
 #   I3. supervisor.ts runIsolated: remove the worktree on every outcome: leg c fails (the worktree is gone).
 #   I4. issues_run.ts freshStart: return the checkout's HEAD for a checkout base: leg a fails (the run is based on feature/x, not origin's main).
 #   I5. issues_run.ts startMany: no per-run pool (runCapPool ignored): leg f fails (each child is capped at the $3 total, "3,3").
+#   I6. supervisor.ts runInManaged: do not claim loki.ownsStopSignals while the child runs: leg g fails (cli.ts exits the parent 143 at once, the
+#       child runs on orphaned, the lease stays and no end line is written: "1 0 - - 1 running"; found by this leg, then fixed).
 iso_state() { # the user's side of the checkout: nothing here may differ after an isolated run (loki/* branches are the run's own)
     (cd "$1" && printf 'head=%s ref=%s\n' "$(git rev-parse HEAD)" "$(git symbolic-ref -q --short HEAD || echo detached)" \
         && git for-each-ref --format='%(refname) %(objectname)' refs/heads | grep -v '^refs/heads/loki/' \
@@ -4319,6 +4322,53 @@ PY
 [ "$ISOF" = "7,8 1.5,1.5 True 2 0" ] && grep -q '^loki: each run capped at \$1.50, \$3.00 in all' <<< "$ISOF_OUT" \
     && ok "ISOLATION f: the Hub's two-issue start from outside a checkout runs each issue in its own mirror worktree capped at \$1.50 (LOKI_START_RUN_CAP_USD), with its own start and end line and no lease left" \
     || { bad "ISOLATION f: '$ISOF' (want '7,8 1.5,1.5 True 2 0')"; printf '%s\n' "$ISOF_OUT" | tail -8 | sed 's/^/    | /'; }
+# leg e (plain arm): a run in a plain checkout records itself too: one start line (kind user) and one end line (worktree none, its run dir copied),
+# issue 7 reads pr_open, and no lease is left
+ISOE_PREC="$ISOE/home-plain/.loki/repos/github.com/acme/fixture"
+ISOE_PID="$(python3 -I -c 'import json,sys; print([json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")][-1].get("run_id",""))' "$ISOE/plain.out" 2>/dev/null)"
+ISOE_PLN="$(python3 -I - "$ISOE_PREC" "$ISOE_PID" <<'PY'
+import json, os, sys
+rec, rid = sys.argv[1:3]
+try: lines = [json.loads(l) for l in open(os.path.join(rec, "runs.jsonl")) if l.strip()]
+except Exception: lines = []
+st = [l for l in lines if l["ev"] == "start" and l["run_id"] == rid]; en = [l for l in lines if l["ev"] == "end" and l["run_id"] == rid]
+try: iss = json.load(open(os.path.join(rec, "issues", "7.json")))["status"]
+except Exception: iss = "none"
+leases = [f for f in os.listdir(os.path.join(rec, "issues")) if f.endswith(".lease")] if os.path.isdir(os.path.join(rec, "issues")) else ["?"]
+print(len(st), st[0]["kind"] if st else "-", len(en), en[0]["worktree"] if en else "-", en[0]["copy"] if en else "-", bool(en and en[0]["pr_url"]), iss, len(leases), os.path.exists(os.path.join(rec, "runs", rid, "receipt.json")))
+PY
+)"
+[ -n "$ISOE_PID" ] && [ "$ISOE_PLN" = "1 user 1 none runs/$ISOE_PID True pr_open 0 True" ] \
+    && ok "ISOLATION e: the plain-checkout run records one start line (kind user) and one end line (worktree none, copied to runs/<run id>, its pull request), issue 7 reads pr_open, no lease is left" \
+    || bad "ISOLATION e: plain record: '$ISOE_PLN' for run '$ISOE_PID'"
+# leg g: SIGTERM to a managed issue run in its session: the child cancels, its lease is released, and the parent writes the one end line (kept)
+mkdir -p "$ISOE/home-sig"
+(cd "$ISOE/nowhere" && exec env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
+    HOME="$ISOE/home-sig" GIT_CONFIG_GLOBAL="$ISOE/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$ISOE/ghcfg-sig" \
+    ISOE_GH_LOG="$ISOE/gh-sig.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_MODE=done E2E_STUB_SLEEP=30 E2E_STUB_LOG="$ISOE/stub-sig.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
+    bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree </dev/null > "$ISOE/sig.out" 2>&1) &
+ISOG_P=$!; ISOG_REC="$ISOE/home-sig/.loki/repos/github.com/acme/fixture"
+for i in $(seq 1 600); do [ -e "$ISOG_REC/issues/7.lease" ] && grep -qs 'export function multiply' "$ISOG_REC"/worktrees/e10-*/calc.ts && break; sleep 0.1; done
+ISOG_HELD="$([ -e "$ISOG_REC/issues/7.lease" ] && echo held || echo none)"; sleep 0.5
+kill -TERM "$ISOG_P" 2>/dev/null
+for i in $(seq 1 300); do kill -0 "$ISOG_P" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$ISOG_P" 2>/dev/null && { kill -KILL "$ISOG_P" 2>/dev/null; bad "ISOLATION g: the run did not exit within 30s of SIGTERM"; }
+wait "$ISOG_P"; ISOG_RC=$?
+ISOG="$(python3 -I - "$ISOG_REC" <<'PY'
+import json, os, sys
+rec = sys.argv[1]
+try: lines = [json.loads(l) for l in open(os.path.join(rec, "runs.jsonl")) if l.strip()]
+except Exception: lines = []
+en = [l for l in lines if l["ev"] == "end"]
+leases = [f for f in os.listdir(os.path.join(rec, "issues")) if f.endswith(".lease")] if os.path.isdir(os.path.join(rec, "issues")) else ["?"]
+try: iss = json.load(open(os.path.join(rec, "issues", "7.json")))["status"]
+except Exception: iss = "none"
+print(sum(1 for l in lines if l["ev"] == "start"), len(en), en[0]["worktree"] if en else "-", en[0]["kept_reason"] if en else "-", len(leases), iss)
+PY
+)"
+[ "$ISOG_HELD" = held ] && [ "$ISOG_RC" != 0 ] && [ "$ISOG" = "1 1 kept no_pr 0 failed" ] \
+    && ok "ISOLATION g: SIGTERM to a managed issue run mid-session: the run stops (rc $ISOG_RC), its lease is released, and the parent writes one end line (kept, no_pr)" \
+    || { bad "ISOLATION g: lease at the signal '$ISOG_HELD', rc $ISOG_RC, record '$ISOG' (want '1 1 kept no_pr 0 failed')"; tail -6 "$ISOE/sig.out" | sed 's/^/    | /'; }
 # ISOLATION end
 
 # RM10 begin

@@ -70,7 +70,7 @@ export const gitSh: Sh = (cmd, argv, cwd) => {
   const r = spawnSync(cmd, argv, { cwd, encoding: "utf8", timeout: 600_000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   return { code: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
 };
-const credArgs = (url: string): string[] => /^https:\/\/github\.com\//i.test(url) && onPath("gh") ? ["-c", "credential.https://github.com.helper=!gh auth git-credential"] : [];
+export const credArgs = (url: string): string[] => /^https:\/\/github\.com\//i.test(url) && onPath("gh") ? ["-c", "credential.https://github.com.helper=!gh auth git-credential"] : [];
 export const MIRROR_REFSPEC = "+refs/heads/*:refs/remotes/origin/*";
 
 /** origin's default branch as this base sees it after a fetch: `remote set-head --auto` asks the remote, else the existing origin/HEAD, else main or
