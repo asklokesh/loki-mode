@@ -336,7 +336,7 @@ await leg("hub actions: the checks route and the decisions route list the same i
   eq(ci.map((i) => i.id).sort(), di.map((i) => i.id).sort(), "same ids");
   ok(![...ci, ...di].some((i) => i.raw.startsWith("PR not opened")), "PR not opened is not an item");
   const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });
-  eq([d.json.display_reason, (d.json.holds as unknown[]).length], ["2 items left to finish", 3], "the detail carries the same three items");
+  eq([d.json.display_reason, (d.json.holds as unknown[]).length], ["3 items left to finish", 3], "the detail carries the same three items");
 });
 await leg("hub actions: publish guards: a remote peer, a cross-site origin, a member token, an unknown run, a run with a pull request and a FAILED run are refused, nothing runs, each is audited", async () => {
   const n0 = pubCalls.length, a0 = audits("run.publish").length;
