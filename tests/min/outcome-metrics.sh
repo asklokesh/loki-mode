@@ -755,9 +755,9 @@ has "#760 (e): a run that never sizes prints the carried estimate once; nothing 
 has "#760 (d): loki improve reads a finished run's recorded total, not the stage events alone" "$F2M" "improve=2.05"
 
 
-# COST-SIZE: the quote before a run is sized by the issue (cost_preview.ts sizeForIssue, applySize, issueEstimate; issues_run.ts sums each issue's own quote).
+# COST-SIZE: the quote before a run is sized by the issue (cost_preview.ts sizeForIssue, applySize, issueEstimate, issuesEstimate; issues_run.ts passes the issues).
 # Measured case: a large issue quoted about $2.03 unsized cost $9.95. Planted defects, each turns a leg red: applySize returns r as is (hist, prior, run);
-# sizedText scales nothing (late); sizeForIssue ignores labels (size epic); issuesRun multiplies one quote by the count (run total).
+# sizedText scales nothing (late); sizeForIssue ignores labels (size epic); issuesEstimate returns the unsized quote (run total).
 CSZ="$(cd "$ROOT/loki-ts" && bun -e 'const cp = await import("./src/runner/router/cost_preview.ts"), ir = await import("./src/commands/issues_run.ts");
 const big = { title: "SLA timers", body: "## Acceptance criteria\n- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n\nAdd an API endpoint and a dashboard page.", labels: [] };
 const small = { title: "fix typo", body: "The README says teh.", labels: [] };
@@ -776,9 +776,10 @@ console.log("latenormal=" + cp.sizedText([{ usd: 1, wallS: 60, size: "normal" }]
 console.log("enc=" + JSON.parse(cp.encodeEstimate({ LOKI_COST_PREVIEW: "1" }, "/nonexistent-cost-size", "/nonexistent-cost-size", "claude-sonnet-5-5", undefined, big)).sized?.basis);
 let out = "";
 const gh = (a) => ({ rc: 0, stdout: JSON.stringify(a[2] === "1" ? { number: 1, title: big.title, body: big.body, labels: [] } : { number: 2, title: small.title, body: small.body, labels: [] }), stderr: "" });
-const d = { repoDir: "/nonexistent-cost-size", lokiDir: "/nonexistent-cost-size/.loki", gh, triage: async () => ({ decision: "actionable", reason: "" }), decompose: async () => "", runner: async () => ({ rc: 0, output: "" }), estimate: (i) => cp.issueEstimate(hist, "/nonexistent-cost-size", i), confirm: async () => false, isTTY: false, worktree: { create: () => "", remove: () => {} }, sleep: async () => {}, now: () => new Date(0), out: (s) => { out += s; }, err: (s) => { out += s; } };
+const d = { repoDir: "/nonexistent-cost-size", lokiDir: "/nonexistent-cost-size/.loki", gh, triage: async () => ({ decision: "actionable", reason: "" }), decompose: async () => "", runner: async () => ({ rc: 0, output: "" }), estimate: (is) => cp.issuesEstimate(hist, "/nonexistent-cost-size", is), confirm: async () => false, isTTY: false, worktree: { create: () => "", remove: () => {} }, sleep: async () => {}, now: () => new Date(0), out: (s) => { out += s; }, err: (s) => { out += s; } };
 await ir.issuesRun({ slug: "o/r", label: null, milestone: null, limit: 10, parallel: 1, draft: false, dryRun: true, yes: false, comment: false, split: false, triage: false, json: false, fromStart: false, noPr: true, numbers: [1, 2] }, d);
 console.log("run=" + out.split("\n").filter((l) => l.includes("estimate")).join(" || "));
+console.log("one=" + cp.startText(cp.issuesEstimate(hist, "/nonexistent-cost-size", [big])) + " | none=" + (cp.issuesEstimate(hist, "/nonexistent-cost-size", [small, small]) === hist));
 ' 2>&1)"
 has "COST-SIZE: an issue that deliverables() sizes large is large (structure or an epic label); a small one is not" "$CSZ" 'size={"size":"large","why":"structure: 0 solution part(s), 4 acceptance criteria, backend and frontend"} small=null epic={"size":"large","why":"label epic"}'
 has "COST-SIZE: a large issue with no large runs here is quoted 4.5x-7.5x the usual quote (\$2.03 becomes \$9.13-\$15.22), says large issue and keeps the usual line" "$CSZ" 'hist=estimate for a large issue: about $12.18 (range $9.13-$15.22), 4.5x-7.5x the quote for a usual run here, time not estimated; usual run: about $2.03 (range $1.20-$3.10)'
@@ -789,7 +790,9 @@ has "COST-SIZE: NOT AVAILABLE for a large issue says so" "$CSZ" 'na=estimate for
 has "COST-SIZE: a run the engine sizes large after an unsized start quote is quoted large on its sized line; a normal one is unchanged" "$CSZ" 'late=estimate for a large issue: about $12.18 (range $9.13-$15.22)'
 has "COST-SIZE: the sized line of a normal run is byte for byte as before" "$CSZ" 'latenormal=estimate: about $2.03 (range $1.20-$3.10), about 15 min (range 10-25 min), from 5 finished runs of this pipeline (issue: author + proof writer) and shape ts; 1 finished normal run in this repository, 3 needed for a normal estimate'
 has "COST-SIZE: the supervisor's carried estimate (encodeEstimate) is sized by the fetched issue" "$CSZ" 'enc=factor'
-has "COST-SIZE: loki issues run sums each issue's own quote (one large, one usual: \$10.33-\$18.32) and prints the large one on its own line" "$CSZ" 'run=estimated total: $10.33-$18.32 for 2 issues ('
-has "COST-SIZE: the large issue's own line names its size" "$CSZ" '  #1: estimate for a large issue: about $12.18 (range $9.13-$15.22)'
+has "COST-SIZE: loki issues run quotes the batch as the sum of each issue's own quote (one large, one usual: \$10.33-\$18.32)" "$CSZ" 'run=estimated total: $10.33-$18.32 for 2 issues ('
+has "COST-SIZE: the batch line names how many issues are large and how each large one was quoted" "$CSZ" 'per issue, 1 of 2 issues large (each large one quoted at 4.5x-7.5x the usual quote): about $7.10 (range $5.17-$9.16), time not estimated; usual run: about $2.03'
+has "COST-SIZE: a batch of one large issue is that issue's own quote" "$CSZ" 'one=estimate for a large issue: about $12.18 (range $9.13-$15.22)'
+has "COST-SIZE: a batch with no large issue keeps its quote object" "$CSZ" '| none=true'
 
 finish

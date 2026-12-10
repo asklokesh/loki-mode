@@ -36,7 +36,7 @@ export interface Prior { usd: [number, number]; usd_mid: number; wall_s: [number
 /** RM9: what the finished runs of a shape cost when fewer than MIN_RUNS of them ran this pipeline. thin = rows of this pipeline (matched 1 or 2); other = rows of the shape that ran other steps (matched 0). Neither carries a median. */
 export interface PipelineBand { pipeline: string; matched: number; runs: number; shape: string; usd: [number, number]; wall_s: [number, number] | null }
 /** COST-SIZE: the size the quote assumed. history: from `runs` finished runs of that size here; factor: the unsized quote times LARGE_ISSUE_FACTOR. */
-export interface SizedAs { size: "large"; why: string; basis: "history" | "factor"; runs?: number; factor?: [number, number]; usual?: string }
+export interface SizedAs { size: "large"; why: string; basis: "history" | "factor"; runs?: number; factor?: [number, number]; usual?: string; of?: [number, number] /* a batch quote: [large issues, issues] */ }
 export type EstimateResult = ({ ok: true; est: Estimate } | { ok: false; reason: string; prior?: Prior; thin?: PipelineBand; other?: PipelineBand }) & { sized?: SizedAs };
 export type Env = Record<string, string | undefined>;
 
@@ -174,6 +174,7 @@ export function applySize(r: EstimateResult, sz: IssueSize | null, rows: readonl
 const UNSIZED_LEAD = "estimate: ";
 /** COST-SIZE: the start line of a sized quote names the size in plain words, and a multiplied quote says by how much and what it multiplied. */
 function sizedBase(r: EstimateResult, s: SizedAs): string {
+  if (s.of && s.of[1] > 1) { const u = r.ok ? r.est : r.prior; if (u) return `estimate per issue, ${s.of[0]} of ${s.of[1]} issues large (each large one quoted ${s.basis === "history" ? "from finished large runs here" : `at ${s.factor?.[0]}x-${s.factor?.[1]}x the usual quote`}): about ${fmtUsd(u.usd_mid ?? u.usd[0])} (range ${fmtUsd(u.usd[0])}-${fmtUsd(u.usd[1])}), time not estimated; usual run: ${s.usual ?? "NOT RECORDED"}`; }
   if (s.basis === "history" && r.ok) { const e = r.est; return `estimate for a ${s.size} issue: about ${fmtUsd(e.usd_mid ?? e.usd[0])} (range ${fmtUsd(e.usd[0])}-${fmtUsd(e.usd[1])}), ${e.wall_s ? timeClause(e.wall_mid_s ?? e.wall_s[0], e.wall_s[0], e.wall_s[1]) : "time NOT RECORDED"}, from ${s.runs} finished ${s.size} runs in this repository`; }
   const usual = s.usual ?? "NOT RECORDED", f = `${s.factor?.[0]}x-${s.factor?.[1]}x`;
   const usd = r.ok ? r.est : r.prior ? r.prior : null, band = !r.ok ? r.thin ?? r.other : undefined;
@@ -207,6 +208,22 @@ export function encodeEstimate(env: Env, repoDir: string, cacheRoot?: string, mo
   const pipeline = run ? pipelineKey(run.road, run.provider, model, env) : undefined; // RM9: the road travels with the estimate so seal can record the row's key
   const est = estimateFor(repoDir, cacheRoot, { model, env, ...(pipeline !== undefined ? { pipeline } : {}) });
   return JSON.stringify({ ...issueEstimate(est, repoDir, issue), ...(run ? { road: run.road } : {}) });
+}
+/** COST-SIZE: the per-issue quote of a batch (loki issues run): each issue quoted at its own size, then the per-issue mean, so the caller's per-issue quote
+ *  times the count is the sum of the issues' own quotes. No issue sized large: the estimate as is; one issue: its own quote. A quote with no dollar band
+ *  (thin, other, NOT AVAILABLE) is the first large issue's own quote, whose text still names the size. */
+export function issuesEstimate(est: EstimateResult, repoDir: string, issues?: readonly { title: string; body: string; labels: readonly string[] }[]): EstimateResult {
+  if (!issues || issues.length === 0) return est;
+  const each = issues.map((i) => issueEstimate(est, repoDir, i)), large = each.filter((e) => e.sized);
+  if (large.length === 0) return est;
+  if (each.length === 1) return each[0]!;
+  const band = (e: EstimateResult): { usd: [number, number]; usd_mid: number } | null => e.ok ? { usd: e.est.usd, usd_mid: e.est.usd_mid ?? (e.est.usd[0] + e.est.usd[1]) / 2 } : e.prior ? { usd: e.prior.usd, usd_mid: e.prior.usd_mid } : null;
+  const bands = each.map(band), first = large[0]!;
+  if (bands.some((b) => b === null) || !(est.ok || est.prior)) return first;
+  const mean = (f: (b: { usd: [number, number]; usd_mid: number }) => number): number => bands.reduce((t, b) => t + f(b!), 0) / bands.length;
+  const avg = { usd: [mean((b) => b.usd[0]), mean((b) => b.usd[1])] as [number, number], usd_mid: mean((b) => b.usd_mid) };
+  const sized: SizedAs = { ...first.sized!, why: `${large.length} of ${each.length} issues sized large`, of: [large.length, each.length], usual: startBase(est).slice(UNSIZED_LEAD.length) };
+  return est.ok ? { ok: true, est: { ...est.est, ...avg }, sized } : { ...est, prior: { ...est.prior!, ...avg }, sized };
 }
 /** COST-SIZE: an estimate sized by the issue it is for (sizeForIssue, then applySize over this repository's finished runs); no issue, the estimate as is. */
 export function issueEstimate(est: EstimateResult, repoDir: string, issue?: { title: string; body: string; labels: readonly string[] }): EstimateResult {
