@@ -25,7 +25,7 @@ import { appliedTests, buildPatchBrief, patchCallFor, patchEnabled, runPatchProt
 import { isTestFile } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import type { ProofBase, ProofCheck, ProofRerun } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import type { ProofBase, ProofCheck, ProofRerun } from "../proof_rerun.ts"; import { reusePriorProof, reusedProofDidNotStart } from "../proof_rerun.ts"; // THIN-WRAP (#712)
 
 /** A reviewer's gap on a line that already has a passing check is handed back once per line: `handed` holds the numbers already handed back (and is added to here); a line seen again is a dispute, recorded and not handed back. */
 export function gapOnce(handed: Set<number>, gaps: { n: number; line: string; reason: string }[], round: number): { handBack: { n: number; line: string; reason: string }[]; disputes: { line: string; reason: string; round: number }[] } {
@@ -248,7 +248,7 @@ export interface ThinProofDeps {
   follow?: (tree: string) => Promise<string[]>; extraRounds?: number;
 }
 export interface ThinProofResult {
-  proof_author: { status: "script" | "no script" | "not run"; reason?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number };
+  proof_author: { status: "script" | "no script" | "not run"; reason?: string; reused_from?: string; reuse_failed?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number };
   fix_turn: { undone: boolean; regressed?: string[]; paths: string[] } | null; still_open: string[] | null;
   review_rounds?: { handed: number; undone: boolean; regressed?: string[]; paths: string[] }[]; // REVIEW-ROUNDS: each extra author turn, in order
   review_discarded?: number; // REVIEW-BESIDE-PROOF: the early read was thrown away and the first review ran again in today's order
@@ -284,16 +284,18 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   let discarded = 0;
   try {
   // T1: a fresh prover session; it never sees the author's reply and anything it changes in the repository is put back
-  const pa1 = await runProofAuthor(ctx, { ...base, extra: "" }); note(pa1); let rounds = 1;
+  // CONTINUE-FIX: a fix run runs the previous attempt's proof script (its recorded hash checked) in place of a new prover session; one that cannot start falls back
+  let reused = reusePriorProof(ctx.runDir, sd.dir), reuseFailed: string | null = null, pr1: ProofRerun | null = null, pb1: ProofBase | null = null;
+  if (reused && !signal.aborted) { ({ pr: pr1, pb: pb1 } = await measure()); if (reusedProofDidNotStart(pr1)) { for (const f of [join(sd.dir, PROOF_SCRIPT), join(ctx.runDir, PROOF_SCRIPT)]) rmSync(f, { force: true }); reuseFailed = reused.from; reused = null; pr1 = null; pb1 = null; } }
+  const pa1: ProofAuthorRun | null = reused ? null : await runProofAuthor(ctx, { ...base, extra: "" }); if (pa1) note(pa1); let rounds = pa1 ? 1 : 0;
   // T2: Loki keeps its own copy of the prover's script and runs it; the base comparison when it passes in full
-  let pr1: ProofRerun | null = null, pb1: ProofBase | null = null;
-  if (pa1.script && !signal.aborted && keepProofScript(sd.dir, ctx.runDir)) ({ pr: pr1, pb: pb1 } = await measure());
+  if (pa1?.script && !signal.aborted && keepProofScript(sd.dir, ctx.runDir)) ({ pr: pr1, pb: pb1 } = await measure());
   // T3: the first review, whether or not the proof passed. Beside the proof: the early read is recorded here, so review.early still follows proof.rerun round 1;
   // when the prover or Loki's run touched the repository, or the tree moved, it is thrown away (its cost kept) and the review runs again in today's order.
   const tree = await worktreeTree(ctx.repoDir); let found: string[];
   if (early) {
     const xr = await early;
-    if (!signal.aborted && earlyReadUsable({ tree0, tree, restored: pa1.restored, created: pa1.created, runRestored: pr1?.restored ?? [] })) found = d.early!.use(xr, tree0!);
+    if (!signal.aborted && earlyReadUsable({ tree0, tree, restored: pa1?.restored ?? [], created: pa1?.created ?? [], runRestored: pr1?.restored ?? [] })) found = d.early!.use(xr, tree0!);
     else { d.early!.discard(xr); discarded = 1; found = tree && !signal.aborted ? await d.review(tree, "-2") : []; }
   } else found = tree && !signal.aborted ? await d.review(tree) : [];
   // T4: what the author hears: the review findings (while they may be handed back) and each failing check. A line with no check, and a line whose every
@@ -343,11 +345,11 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
         ...facts, fault,
       ].filter(Boolean).join("\n\n");
       try { copyFileSync(join(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT)); } catch { /* the prover rewrites it */ } // Loki's own copy back in place of whatever the author left
-      const pa2 = await runProofAuthor(ctx, { ...base, extra, prior: { opts: pa1.opts, session: pa1.session } });
+      const pa2 = await runProofAuthor(ctx, { ...base, extra, ...(pa1 ? { prior: { opts: pa1.opts, session: pa1.session } } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
       if (pa2.ran) { note(pa2); rounds++; if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) await measure(); }
     }
   }
-  return { proof_author: { status: pa1.script ? "script" : "no script", iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds }, fix_turn: fix, still_open: stillOpen, ...(revRounds.length ? { review_rounds: revRounds } : {}), ...(discarded ? { review_discarded: discarded } : {}) };
+  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds }, fix_turn: fix, still_open: stillOpen, ...(revRounds.length ? { review_rounds: revRounds } : {}), ...(discarded ? { review_discarded: discarded } : {}) };
   } finally { if (early) await early; }
 }
 

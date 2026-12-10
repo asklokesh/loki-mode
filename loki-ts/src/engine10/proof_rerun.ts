@@ -428,6 +428,27 @@ export const proofLoopMax = (env: NodeJS.ProcessEnv = process.env): number => { 
 /** On by default; LOKI_E10_PROOF_RERUN=0 opts out (the label then rests on the session's own description again). */
 export const proofRerunOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_RERUN"] ?? "").trim());
 
+/** CONTINUE-FIX (a two-finding fix run paid a fresh 16-minute proof session to write the same proof again): a fix run (continue.json `continues.fix_run`)
+ *  puts the previous attempt's kept proof script, with the setup files kept beside it, in this run's folder and the prover's scratch, but only when the
+ *  script's bytes still hash to the sha256 that attempt's own proof re-run recorded (proof-rerun.json `script`). Loki then runs it against the new head
+ *  exactly as it runs a script a prover wrote; seal runs it again as it always does. Returns the attempt it came from, or null (the prover writes anew).
+ *  LOKI_CONTINUE_FIX=0 turns fix runs off. */
+export function reusePriorProof(runDir: string, scratchDir: string): { from: string; sha256: string } | null {
+  try {
+    const c = (JSON.parse(readFileSync(join(runDir, "continue.json"), "utf8")) as { continues?: { run_id?: unknown; fix_run?: unknown; proof?: { path?: unknown; sha256?: unknown } } }).continues;
+    if (/^(0|off|false|no)$/i.test((process.env["LOKI_CONTINUE_FIX"] ?? "").trim())) return null;
+    const from = c?.run_id, path = c?.proof?.path, sha = c?.proof?.sha256;
+    if (c?.fix_run !== true || typeof from !== "string" || typeof path !== "string" || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha)) return null;
+    if (!path.endsWith(`/${from}/${PROOF_SCRIPT}`)) return null; // only the kept script of the attempt it names
+    const bytes = readFileSync(path); if (bytes.length === 0 || bytes.length > MAX_SCRIPT_BYTES || createHash("sha256").update(bytes).digest("hex") !== sha) return null;
+    for (const d of [runDir, scratchDir]) writeFileSync(join(d, PROOF_SCRIPT), bytes, { mode: 0o700 });
+    for (const f of HANDED) { try { const su = join(dirname(path), f); if (existsSync(su)) for (const d of [runDir, scratchDir]) copyFileSync(su, join(d, f)); } catch { /* a script that needs it says so */ } }
+    return { from, sha256: sha };
+  } catch { return null; }
+}
+/** A reused script that could not be run at all (refused, or no check line and no exit 0): the run writes its proof anew. A failing check is a real result. */
+export const reusedProofDidNotStart = (pr: ProofRerun | null): boolean => !pr || !!pr.refused || (pr.proved + pr.failed === 0 && pr.exit !== 0);
+
 /** Copies the session's proof script out of its scratch directory before the scratch is removed. True when a script was kept. */
 export function keepProofScript(scratchDir: string, runDir: string): boolean {
   try {
