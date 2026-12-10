@@ -100,8 +100,21 @@ await leg("start: an issue ref spawns a fixed argv in the repo", async () => {
   eq(calls.at(-1)?.argv, ["loki", "start", "acme/api#42"], "argv");
 });
 await leg("start: free text goes as an explicit brief, never a shell string", async () => {
-  const r = await post({ target: "fix the typo; rm -rf /", repo: ROOT });
-  eq(r.status, 400, "metacharacters refused");
+  // The Hub's New work box takes whatever a person types. It refused the founder's own description on 2026-12-10 (quotes, "...", a colon-free but long
+  // sentence) with "target must be owner/repo#N or a plain task". Plant: restore the old TASK character rule in spawn.ts and these cells go red.
+  const meta = "fix the typo; rm -rf / && echo $(id) `x` | tee <a >b";
+  eq((await post({ target: meta, repo: ROOT })).status, 200, "shell metacharacters are plain text");
+  eq(calls.at(-1)?.argv, ["loki", "start", "--brief", meta], "and reach the CLI as one argument, byte for byte");
+  const long = "modernize application interface with glossy ios 26/27 like design and update colors and everything to match something like modern web design UI/UX which is super reactive and fast and appealing for users and amazing feel and integrate well with backend perfectly, add an AI chat option for users to integrate with either anthropic or openai or openrouter api keys so they can use whatever a user can do manually with chat... it should be able to handle any api or calls or status updates, getting info, creating incidents or requests or changes, updates to on call, what not, everything";
+  eq((await post({ target: ` "${long}: it's (really) needed"\nsecond line `, repo: ROOT })).status, 200, "a long description with quotes, a colon, parentheses, an apostrophe and two lines");
+  eq(calls.at(-1)?.argv, ["loki", "start", "--brief", `"${long}: it's (really) needed"\nsecond line`], "trimmed, otherwise unchanged");
+  const n0 = calls.length;
+  eq((await post({ target: "--provider opencode", repo: ROOT })).status, 400, "a leading dash is refused (the CLI would read a flag)");
+  eq((await post({ target: "fix\u0000it", repo: ROOT })).status, 400, "a control character is refused");
+  eq((await post({ target: "x".repeat(10001), repo: ROOT })).status, 400, "over the length limit is refused");
+  eq((await post({ target: "   ", repo: ROOT })).status, 400, "an empty description is refused");
+  eq((await post({ target: "read ../secrets", repo: ROOT })).status, 400, "a .. path segment is still refused");
+  eq(calls.length, n0, "the refusals spawn nothing");
   const ok = await post({ target: "fix the typo in the readme", repo: ROOT, budget: "5" });
   eq(ok.status, 200, "plain brief");
   eq(calls.at(-1)?.argv, ["loki", "start", "--brief", "fix the typo in the readme", "--budget", "5"], "argv");

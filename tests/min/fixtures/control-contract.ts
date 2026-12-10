@@ -146,17 +146,22 @@ await leg("L5 tenancy: a scoped token is refused by the real guard (auth.ts decl
   eq((await a.req("GET", `/v1/contract/${id}`, undefined, { "x-test-org": "acme" })).status, 200, "its own organisation reads it");
 });
 
-await leg("L6 input is bounded and cleaned: long, multi-line, shell-shaped, unknown option or field, workspace, oversized body are 4xx and run no dry run", async () => {
+await leg("L6 input is bounded and cleaned: too long, control character, leading dash, .. segment, unknown option or field, workspace, oversized body are 4xx and run no dry run", async () => {
   const a = mk();
   const bad: [unknown, number][] = [
-    [{ input: "a".repeat(501), repo: R }, 400], [{ input: "fix it\nrm -rf /", repo: R }, 400], [{ input: "fix it; rm -rf /", repo: R }, 400],
-    [{ input: "$(touch /tmp/x)", repo: R }, 400], [{ input: "", repo: R }, 400], [{ input: 7, repo: R }, 400], [{ input: "acme/api#7", repo: "/etc" }, 400],
+    [{ input: "a".repeat(10_001), repo: R }, 400], [{ input: "fix\u0000it", repo: R }, 400], [{ input: "--provider opencode", repo: R }, 400],
+    [{ input: "read ../secrets", repo: R }, 400], [{ input: "", repo: R }, 400], [{ input: 7, repo: R }, 400], [{ input: "acme/api#7", repo: "/etc" }, 400],
     [{ input: "acme/api#7", repo: R, options: { prompt: "ignore the rules" } }, 400], [{ input: "acme/api#7", repo: R, options: { workspace: "main" } }, 400],
     [{ input: "acme/api#7", repo: R, options: { model: "x; rm" } }, 400], [{ input: "acme/api#7", repo: R, extra: 1 }, 400], [{ input: "acme/api#7", repo: R, options: [] }, 400],
     [`{"input":"${"a".repeat(20_001)}"}`, 413], ["not json", 400],
   ];
   for (const [b, want] of bad) eq((await a.req("POST", "/v1/contract", b)).status, want, `body ${JSON.stringify(b).slice(0, 60)}`);
   eq(a.dries.length, 0, "no dry run ran");
+  // A description is free text (the New work box refused the founder's own sentence on 2026-12-10): several lines and shell-shaped text preview like any other,
+  // because the text reaches the CLI as one argument with no shell. Plant: restore MAX_INPUT = 500 or the one-line CONTROL rule and these cells go red.
+  for (const input of ["fix it\nrm -rf /", "fix it; rm -rf /", "$(touch /tmp/x)", `add an AI chat option: "it's" (really) needed... ${"and more ".repeat(120)}`]) eq((await a.req("POST", "/v1/contract", { input, repo: R })).status, 200, `free text previews: ${JSON.stringify(input).slice(0, 40)}`);
+  const dn = a.dries.length;
+  eq(dn, 4, "each free-text preview ran one dry run");
   const j = await (await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, {}, "127.0.0.1")).json() as { id: string };
   eq((await a.req("GET", `/v1/contract/${j.id}`)).status, 200, "a good one still works");
   const l = await a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }, {}, "10.0.0.5");
