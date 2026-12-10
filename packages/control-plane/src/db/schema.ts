@@ -380,7 +380,7 @@ export const campaignItems = sqliteTable("campaign_items", {
   index("campaign_items_change").on(t.campaignId, t.changeId),
 ]);
 
-// HUB DECISIONS (migration 0015, routes/decisions.ts): a person's fair / not fair decision on one item that holds a READY FOR REVIEW run, keyed by
+// HUB DECISIONS (migration 0015, routes/decisions.ts): a person's fair / not fair decision on one item that holds a run awaiting review, keyed by
 // the receipt it was made on (a newer receipt makes it stale), and the record that the run's pull request was marked ready. Never read by a gate.
 export const runDecisions = sqliteTable("run_decisions", {
   id: integer("id").primaryKey({ autoIncrement: true }),

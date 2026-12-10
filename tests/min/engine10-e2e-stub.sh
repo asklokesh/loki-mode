@@ -2635,7 +2635,8 @@ except Exception: print("none")' "$RUNDIR/receipt.json"; }
 prb_run bsy-up main
 f="$(prb_facts)"; set -- $f
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "BASE-SYNC up: VERIFIED and a ready pull request, as before" || { bad "BASE-SYNC up: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -cF 'Merges into main: yes' <<< "$OUT")" = 1 ] && grep -qE '^Next: .*; Merges into main: yes' <<< "$OUT" && ok "BASE-SYNC up: the result says once, folded into the Next line: Merges into main: yes" || bad "BASE-SYNC up: 'Merges into main: yes' is not said once on the last line"
+# #765: the result is its own line right under the PR line (engine10/output.ts), no longer folded into the Next line.
+[ "$(grep -cF 'Merges into main: yes' <<< "$OUT")" = 1 ] && [ "$(awk 'p { print; exit } /^PR:/ { p = 1 }' <<< "$OUT")" = "Merges into main: yes" ] && ok "BASE-SYNC up: the result says once, on its own line under the PR line: Merges into main: yes" || bad "BASE-SYNC up: 'Merges into main: yes' is not said once on the line under the PR line"
 grep -qE '^(base: |conflicts with )' <<< "$OUT" && bad "BASE-SYNC up: a sync start line printed for an up-to-date run" || ok "BASE-SYNC up: no sync start line"
 [ "$(bsy_merge) $(bsy_rec)" = "True pr True" ] && ok "BASE-SYNC up: merge-state.json reads true at the pull request, the receipt's pr_base.branch_merges reads true" || bad "BASE-SYNC up: fact $(bsy_merge), receipt $(bsy_rec)"
 ! grep -q 'does not merge into\|Merges into main: no' "$RUNDIR/pr-body.md" && ok "BASE-SYNC up: the pull request body has no merge line" || bad "BASE-SYNC up: the body carries a merge line"
@@ -2916,8 +2917,10 @@ has "F2 (F1 fact): the receipt pr_base.branch_merges says false and there is no 
 has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomplete and keeps PARTIAL; the same file held twice is one item" "$F2" "mnote=PARTIAL|1 item left to finish|2 class=work dedupe=1:2"
 # No gate reads the display label: every tracked file that names it is a display-layer file (a new reader in a merge, trust, policy or auto-merge path fails here).
 # #765: run_summary.ts (HANDOFF.md, handoff.json display_label) and slack_events.ts (the finished message) are display surfaces too.
+# Hub decisions: routes/decisions.ts reads the label only to decide whether a person may record fair / not fair and mark the PR ready; it never
+# sets a verdict, the receipt or the exit code, and loki/receipt stays pending (its legs in control-decisions.ts prove success is never posted).
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|labelOf\(|receiptStatusOf|READY FOR REVIEW' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/util/receipt_surface.ts loki-ts/src/util/run_summary.ts loki-ts/src/util/slack_events.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/util/receipt_surface.ts loki-ts/src/util/run_summary.ts loki-ts/src/util/slack_events.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
     && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
