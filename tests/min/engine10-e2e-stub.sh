@@ -3445,6 +3445,13 @@ rw_engine fnwrapped "$RWD/list.md"; FN_W="$(rw_facts) $(fn_own)"
 rm -f "$RWD/cfg/proof.sh"
 case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" hidden_start=2 hidden_line=1") ;; *) bad "HIDDEN-START stub run: the direct leg's receipt does not carry hidden_start 2 and its NOT PROVEN line ($FN_D)" ;; esac
 case "$FN_D" in *" own=none"*|"no "*) ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
+# COST-REPORT unit: reviewUsd reads the reviewer's own result-cost file onto its review.early event; no figure, no file, no cost id or an unreadable file
+# gives no usd key (never 0). Plant: return { usd: 0 } on a miss (the "none" cases go red).
+mkdir -p "$T/ru/.loki/metrics"; printf '{"stage":"review","total_cost_usd":0.4123}' > "$T/ru/.loki/metrics/result-cost-r1-xreview-claude-early.json"; printf '{"stage":"review"}' > "$T/ru/.loki/metrics/result-cost-r1-xreview-claude-follow1.json"; printf 'torn' > "$T/ru/.loki/metrics/result-cost-r1-bad.json"
+RU="$(cd "$ROOT/loki-ts" && RU="$T/ru" bun --no-env-file -e '
+const { reviewUsd } = await import("./src/engine10/stages/implement.ts"), d = process.env.RU;
+console.log(JSON.stringify([reviewUsd(d, { cost_iteration: "r1-xreview-claude-early" }), reviewUsd(d, { cost_iteration: "r1-xreview-claude-follow1" }), reviewUsd(d, { cost_iteration: "r1-missing" }), reviewUsd(d, { cost_iteration: "r1-bad" }), reviewUsd(d, {}), reviewUsd(d, null)]));' 2>&1)"
+[ "$RU" = '[{"usd":0.4123},{},{},{},{},{}]' ] && ok "COST-REPORT unit: review.early carries the reviewer's usd from its result-cost file; no figure, no file, a torn file or no cost id adds no key" || bad "COST-REPORT unit gave: $RU"
 # REVIEW-FIRST stub-run leg (written, not run by its author; the lead runs it after the bundle is rebuilt on the merged tree): with a review that flags something, the independent review
 # finishes (review.early) before the first hand-back session (an iteration id ending in -pf) starts, and no -pf session ran before it.
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
