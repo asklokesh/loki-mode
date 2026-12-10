@@ -16,7 +16,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { yamlKey } from "../util/yaml_key.ts";
@@ -438,10 +438,10 @@ export interface SeparateKnowledge { path: string; saved: string; base: string }
 function holdOut(repoDir: string, runDir: string, rel: string, baseSha: string): SeparateKnowledge | null {
   try {
     if (!/^[0-9a-f]{40,64}$/.test(baseSha)) return null;
-    const dir = join(runDir, "knowledge-pr"), saved = join(dir, rel.slice(KNOW_DIR.length + 1));
-    mkdirSync(dir, { recursive: true }); writeFileSync(saved, readFileSync(join(repoDir, rel)), { mode: 0o600 });
+    const saved = join(runDir, "knowledge-pr", rel.slice(KNOW_DIR.length + 1)); // rel is .loki-knowledge/runs/<file>: the saved copy keeps runs/
+    mkdirSync(dirname(saved), { recursive: true }); writeFileSync(saved, readFileSync(join(repoDir, rel)), { mode: 0o600 });
     rmSync(join(repoDir, rel), { force: true });
-    try { rmdirSync(join(repoDir, KNOW_DIR)); } catch { /* the folder holds other files: it stays */ }
+    for (const d of [KNOW_RUNS, KNOW_DIR]) try { rmdirSync(join(repoDir, d)); } catch { /* the folder holds other files: it stays */ }
     return { path: rel, saved, base: baseSha };
   } catch { return null; }
 }
