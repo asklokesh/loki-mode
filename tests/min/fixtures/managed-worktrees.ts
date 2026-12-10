@@ -158,7 +158,7 @@ if (SET === "cleanup") {
   // lead ruling 10: a partial copy (one file that cannot be read) is a failed copy: the worktree is kept (copy_failed)
   const pc = made(base, sha, true); startLine(pc, 50); events(pc, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
   const locked = join(pc.wt, ".loki", "runs", pc.id, "locked.txt"); writeFileSync(locked, "x\n"); chmodSync(locked, 0o000);
-  let pcr: ReturnType<typeof ir.finishManaged>; try { pcr = ir.finishManaged(base, pc.wt, pc.id, { deepPids: () => [] }); } finally { chmodSync(locked, 0o600); }
+  let pcr: ReturnType<typeof ir.finishManaged>; try { pcr = ir.finishManaged(base, pc.wt, pc.id, { deepPids: () => [] }); } finally { try { chmodSync(locked, 0o600); } catch { /* removed with the worktree */ } }
   check(pcr.worktree === "kept" && pcr.reason === "copy_failed" && existsSync(pc.wt) && endOf(pc.id)?.kept_reason === "copy_failed", "MW copy: a partial copy of the run directory (one unreadable file) keeps the worktree (copy_failed)", `${pcr.line}`);
   // lead ruling 12: a live deep verify whose reaper cannot be started keeps the worktree (verify_running), never removed under it
   const vr = made(base, sha, true); startLine(vr, 51); events(vr, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
