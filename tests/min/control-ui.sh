@@ -28,6 +28,8 @@
 #   api.ts postDecision drops the note (H1); CheckItems.tsx canReady ignores all_fair (H2); api.ts postSteer sends { message } (H3); api.ts
 #   previewContract spreads options into the body, which the contract route refuses (H4); previewContract always sends repo (H5); Runners.tsx
 #   canForget ignores the gone state (H6).
+#   New work repository (after commit ebbca65aa): data.ts startChoices sends the origin name as the value (R1); NewWork.tsx initialRepo keeps a
+#   requested repository with no checkout (R2). Each turned the "New work's default repository" leg red.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
