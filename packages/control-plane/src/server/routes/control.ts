@@ -1,89 +1,183 @@
 // CPE-09 run control: POST /v1/runs/:source/:run/stop | retry | resume. Loopback-only (registered on `act`, real peer checked by ctx.local), every action audited.
 // stop signals only the pid recorded in <run dir>/run.pid after three checks (see verifyRunPid); it never kills by name or pattern.
-// retry and resume spawn `loki` through the same argv-only, stripped-env path as /v1/start (spawnStart).
+// retry and resume spawn `loki` through the same argv-only, stripped-env path as /v1/start, watched (spawn.ts spawnWatched): the answer is the CLI's
+// own refusal when it stops at once, else the start request the page polls (GET /v1/start-requests/:id) until the new run's id is known.
+// HUB-ACTIONS: a retry carries what the user gave the run it retries (spawn.ts StartRequests.optsOf: provider, model, budget, roles of a Hub start;
+// else the provider and the dollar cap the run recorded on run.started, never a cap it did not have), and a brief's retry joins the same change
+// (LOKI_CHANGE_ID). A run that lived in Loki's own copy (a managed worktree), or whose folder is gone while its repository's record is here, is
+// retried the way the repository page starts an issue (planMany, where: managed): the CLI then continues an open draft or starts fresh by its own
+// rerun rule. An optional {note} is delivered to the new run as a Hub direction once its run has begun (routes/steer.ts deliverDirection).
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
+import type { Context } from "hono";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { runs } from "../../db/schema.ts";
-import { liveLease, managedWorktree, recordOf, runFolderOf } from "../repos.ts";
-import { planStart, spawnStart } from "../spawn.ts";
+import { issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runFolderOf } from "../repos.ts";
+import { hubEnv, planMany, planStart, runFlags, spawnStart, spawnWatched, startAnswer, StartRequests, type FoundRun, type RunOpts, type StartRequest } from "../spawn.ts";
 import { startClash, startKeys } from "./start.ts";
 import { parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
+import { actorLabel } from "../actor.ts";
 import { loadEvents } from "../runs.ts";
+import { cleanSteerText, deliverDirection } from "./steer.ts";
 import type { RouteCtx } from "./index.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
+const CHANGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const ISSUE_REF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+/** How long a send-back note keeps trying to reach the new run (it waits for the run's process and an empty inbox), every 500 ms. */
+export const NOTE_TRY_MS = 120_000;
+
+/** The options a retry carries: the Hub's own record of the start (every field the user gave), else what the run recorded on run.started (the
+ *  provider, and the dollar cap only when it was a positive cap). Each value is kept only when it passes the start route's own checks, so a value
+ *  the CLI resolved by itself (a sentinel model, a removed provider) never turns a retry that works into a refused one. */
+export function carriedOpts(hub: RunOpts | null, started: Record<string, unknown> | undefined): { opts: RunOpts; from: "hub" | "run" | "none" } {
+  const keep = (o: RunOpts): RunOpts => {
+    const out: RunOpts = {};
+    if (o.provider !== undefined && runFlags({ provider: o.provider }).ok) out.provider = o.provider;
+    if (o.model !== undefined && runFlags({ provider: out.provider, model: o.model }).ok) out.model = o.model;
+    if (o.budget !== undefined && o.budget !== null && runFlags({ budget: o.budget }).ok) out.budget = o.budget;
+    if (o.roles !== undefined && o.roles !== null && runFlags({ provider: out.provider, roles: o.roles }).ok) out.roles = o.roles;
+    return out;
+  };
+  if (hub) return { opts: keep(hub), from: "hub" };
+  if (!started) return { opts: {}, from: "none" };
+  const cap = typeof started.max_cost_usd === "number" && started.max_cost_usd > 0 ? String(Math.round(started.max_cost_usd * 100) / 100) : undefined;
+  const o = keep({ provider: typeof started.provider === "string" ? started.provider : undefined, budget: cap });
+  return { opts: o, from: Object.keys(o).length ? "run" : "none" };
+}
 
 export function mount(ctx: RouteCtx): void {
   const { act, db } = ctx;
   // the same in-flight registry as /v1/start and start-issues (routes/index.ts), so a retry and a start of one folder or one issue never both spawn
   const busy = ctx.inflight ?? new Set<string>();
-  const bin = ctx.startBin ?? "loki", spawnIt = ctx.spawnImpl ?? spawnStart, answerDir = ctx.answerDir ?? defaultAnswerDir();
+  const bin = ctx.startBin ?? "loki", answerDir = ctx.answerDir ?? defaultAnswerDir();
+  const requests = ctx.requests ?? new StartRequests(null), watch = { requests, spawnImpl: ctx.spawnImpl ?? spawnStart, watchMs: ctx.startWatchMs ?? 0 };
   type Done = (status: 200 | 400 | 404 | 409 | 500 | 501, result: string, body: Record<string, unknown>, detail?: string) => Response;
+  type Kind = "stop" | "retry" | "resume";
 
-  const guarded = (kind: "stop" | "retry" | "resume", handler: (a: { source: string; run: string; repo: string; runDir: string }, done: Done) => Promise<Response> | Response) =>
+  // A send-back note reaches the new run as a Hub direction once that run has begun; it keeps trying while the run is not live yet or another
+  // direction waits, and gives up with the reason on anything else (too late, the inbox unusable), which the start request then shows.
+  requests.found.push((r: StartRequest, found: FoundRun[]) => {
+    const note = r.note, f = found[0];
+    if (!note || note.status !== "pending" || !f) return;
+    const clean = cleanSteerText(note.text);
+    if (!clean.ok) { note.status = "not_delivered"; note.reason = clean.error; return; }
+    const lokiDir = join(f.folder, ".loki"), runDir = join(lokiDir, "runs", f.run_id), target = `${f.source_id}/${f.run_id}`;
+    const t0 = Date.now();
+    const attempt = (): boolean => {
+      const d = deliverDirection(db, { run: f.run_id, target, lokiDir, runDir }, clean, actorLabel("local"), r.id.slice(0, 64));
+      if (d.ok) { note.status = "delivered"; note.reason = null; note.run_id = f.run_id; return true; }
+      const transient = d.code === "run_not_running" || d.code === "direction_pending";
+      if (!transient || Date.now() - t0 > NOTE_TRY_MS) { note.status = "not_delivered"; note.reason = d.error; return true; }
+      return false;
+    };
+    if (attempt()) return;
+    const iv = setInterval(() => { if (attempt()) clearInterval(iv); }, 500);
+    iv.unref();
+  });
+
+  const guarded = (kind: Kind, handler: (a: { source: string; run: string; repo: string; runDir: string; c: Context }, done: Done) => Promise<Response> | Response, o: { folderOptional?: boolean } = {}) =>
     act.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
-      if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+      if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only", code: "loopback_only" }, 403);
       const source = c.req.param("source"), id = c.req.param("run"), target = `${source}/${id}`;
-      const done: Done = (status, result, body, detail) => { audit(db, { kind: `run.${kind}`, target, result, detail }); return c.json(body, status); };
-      if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id" }, "invalid id");
+      const done: Done = (status, result, body, detail) => { audit(db, { kind: `run.${kind}`, target, result, detail: detail ?? (typeof body.code === "string" ? `${body.code}: ${String(body.error ?? "")}`.slice(0, 500) : undefined) }); return c.json(body, status); };
+      if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "invalid id");
       // local_repos, else the record index (a run in a Loki-managed worktree): repos.ts runFolderOf
       const repo = runFolderOf(db, source, id) ?? "";
-      if (!repo) return done(404, "refused", { error: "this run's repo is not known on this machine" });
-      const runsRoot = join(repo, ".loki", "runs"), runDir = resolve(runsRoot, id);
-      if (!runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id" }, "path escape");
-      return handler({ source, run: id, repo, runDir }, done);
+      if (!repo && !o.folderOptional) return done(404, "refused", { error: notLocalSentence(kind, id), code: "repo_not_local" });
+      const runsRoot = join(repo, ".loki", "runs"), runDir = repo ? resolve(runsRoot, id) : "";
+      if (repo && !runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "path escape");
+      return handler({ source, run: id, repo, runDir, c }, done);
     });
 
   guarded("stop", (a, done) => {
     const v = verifyRunPid(a.runDir, a.run);
-    if (!v.ok) return done(409, "refused", { error: v.reason }, v.reason);
-    try { process.kill(v.pid, "SIGTERM"); } catch (e) { return done(500, "error", { error: `could not signal the run: ${(e as Error).message}` }); }
+    if (!v.ok) return done(409, "refused", { error: v.reason, code: "not_running" }, v.reason);
+    try { process.kill(v.pid, "SIGTERM"); } catch (e) { return done(500, "error", { error: `could not signal the run: ${(e as Error).message}`, code: "signal_failed" }); }
     return done(200, "ok", { ok: true, pid: v.pid }, `SIGTERM pid ${v.pid}`);
   });
 
-  const launch = async (a: { repo: string }, argv: string[], done: Done, env: Record<string, string> = {}, keys: string[] = [`cwd:${a.repo}`]): Promise<Response> => {
-    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub" });
+  /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
+  const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}): Promise<Response> => {
+    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub", code: "in_flight" });
     const free = (): void => { for (const k of keys) busy.delete(k); };
     for (const k of keys) busy.add(k);
-    const r = await spawnIt(argv, a.repo, free, env);
-    if ("error" in r) { free(); return done(500, "error", { error: r.error }); }
-    return done(200, "ok", { ok: true, pid: r.pid, command: argv.slice(1).join(" ") }, argv.slice(1).join(" "));
+    const res = await spawnWatched(watch, r, argv, cwd, env, free);
+    if ("error" in res) { free(); return done(500, "error", { error: res.error, code: "spawn_failed" }); }
+    const x = startAnswer(res.view, extra);
+    return done(x.status, res.view.state === "refused" ? "refused" : "ok", x.body, `request ${r.id}; ${res.view.command}${res.view.state === "refused" ? `; ${res.view.reason ?? ""}` : ""}`.slice(0, 2000));
   };
 
   // loki has no `retry` command: retry is a fresh `loki start` of the same issue ref (or the recorded task text), never the original argv.
-  guarded("retry", (a, done) => {
-    if (verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running; stop it first" });
-    const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
-    if (!row) return done(404, "refused", { error: "run not found" });
-    const task = loadEvents(db, a.source, a.run).find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.task;
-    const target = row.issueRef || (typeof task === "string" ? task : "");
-    // A run in Loki's own copy (a managed worktree under the record) is not retried in place: that folder is on the old run's branch, so a fresh run
-    // there would start from the previous attempt. Start the issue again from the repository page, which makes a new copy.
-    if (managedWorktree(a.repo)) return done(501, "unsupported", { error: "retry is not supported for a run in Loki's own copy of the repository; start the issue again from the repository page" });
-    const plan = target ? planStart({ target, repo: a.repo }, [a.repo], bin) : null;
-    if (!plan || !plan.ok) return done(501, "unsupported", { error: `retry is not supported for this run: ${plan ? plan.error : "no issue ref or task text was recorded"}` });
-    // an issue retry also holds the issue's own key (start-issues and /v1/start check it) and is refused while a live lease in the record holds it
-    const ref = ISSUE_REF.exec(target.trim()), key = ref ? parseRemote(`https://github.com/${ref[1]}`)?.key ?? null : null;
-    if (key) {
-      const lease = liveLease(recordOf(key), Number(ref![2]));
-      if (lease) return done(409, "refused", { error: `run ${lease.run_id} is working on this issue now; wait for it to end or stop it first` });
+  guarded("retry", async (a, done) => {
+    if (a.repo && verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running; stop it first", code: "still_running" });
+    // body: empty, or {note}: what the person wants the new run to do differently (send back), delivered as a Hub direction (routes/steer.ts)
+    let note: string | null = null;
+    const text = await a.c.req.text();
+    if (text.length > 20_000) return done(400, "refused", { error: "body too large", code: "body_too_large" });
+    if (text.trim() !== "") {
+      let b: unknown;
+      try { b = JSON.parse(text); } catch { return done(400, "refused", { error: "invalid JSON", code: "invalid_json" }); }
+      if (b !== null && (typeof b !== "object" || Array.isArray(b))) return done(400, "refused", { error: "the body must be a JSON object or empty", code: "bad_body" });
+      const n = (b as { note?: unknown } | null)?.note;
+      if (n !== undefined && n !== null && n !== "") {
+        const cl = cleanSteerText(n);
+        if (!cl.ok) return done(cl.status === 422 ? 400 : cl.status, "refused", { error: `note: ${cl.error}`, code: `note_${cl.code}` });
+        note = cl.text;
+      }
     }
-    return launch(a, plan.argv, done, plan.env, startKeys(target, a.repo));
-  });
+    const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
+    if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
+    const ev = loadEvents(db, a.source, a.run);
+    const started = ev.find((e) => e.type === "run.started")?.data as Record<string, unknown> | undefined;
+    const task = ev.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.task;
+    const ref = row.issueRef ? ISSUE_REF.exec(row.issueRef.trim()) : null;
+    const carry = carriedOpts(requests.optsOf(a.run), started);
+    const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles });
+    const shownCarry = { from: carry.from, ...carry.opts };
+    const hub = hubEnv(a.c.req.url);
+    if (ref) {
+      const key = parseRemote(`https://github.com/${ref[1]}`)?.key ?? null, n = Number(ref[2]);
+      const lease = key ? liveLease(recordOf(key), n) : null;
+      if (lease) return done(409, "refused", { error: `run ${lease.run_id} is working on this issue now; wait for it to end or stop it first`, code: "leased", run_id: lease.run_id });
+      // A run in Loki's own copy, or one whose folder is gone: start the issue the way the repository page does, in a new copy made from the record.
+      if (!a.repo || managedWorktree(a.repo)) {
+        const rec = key ? recordOf(key) : null;
+        if (!key || !rec) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
+        const plan = planMany({ repo: ref[1], numbers: [n], where: "managed", per_run_usd: carry.opts.budget ?? null }, [rec], bin);
+        if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
+        if (!fl.ok) return done(400, "refused", { error: fl.error, code: "retry_unplannable" });
+        const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: rec, issues: [n], opts: carry.opts, note });
+        return launch(r, [...plan.argv, ...fl.flags], plan.cwd, done, { ...plan.env, ...fl.env, ...hub }, [issueKey(key, n)], { where: "managed", carried: shownCarry, note_carried: note !== null, from_run: a.run });
+      }
+      const plan = planStart({ target: row.issueRef!.trim(), repo: a.repo, ...carry.opts }, [a.repo], bin);
+      if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
+      const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: key ? recordOf(key) : null, issues: [n], opts: carry.opts, note });
+      return launch(r, plan.argv, plan.cwd, done, { ...plan.env, ...hub }, startKeys(row.issueRef!, a.repo), { where: "checkout", carried: shownCarry, note_carried: note !== null, from_run: a.run });
+    }
+    const brief = typeof task === "string" ? task : "";
+    if (!brief) return done(400, "refused", { error: "retry is not possible for this run: no issue ref or task text was recorded", code: "retry_unplannable" });
+    if (!a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
+    if (managedWorktree(a.repo)) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, which is still on that run's branch; start the task again from New work", code: "retry_unplannable" });
+    // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
+    const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
+    const plan = planStart({ target: brief, repo: a.repo, ...carry.opts }, [a.repo], bin);
+    if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
+    const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });
+    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, a.repo), { where: "checkout", carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
+  }, { folderOptional: true });
 
   // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts).
   guarded("resume", (a, done) => {
-    if (verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running" });
+    if (verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running", code: "still_running" });
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
-    if (!row) return done(404, "refused", { error: "run not found" });
-    if (!blockedQuestion(loadEvents(db, a.source, a.run), row.verdict)) return done(409, "refused", { error: "run is not BLOCKED, so there is nothing to resume" });
-    if (!existsSync(join(answerDir, a.source, `${a.run}.answer.txt`))) return done(409, "refused", { error: "no answer recorded for this run; answer it first" });
-    return launch(a, [bin, "answer", a.run], done);
+    if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
+    if (!blockedQuestion(loadEvents(db, a.source, a.run), row.verdict)) return done(409, "refused", { error: "run is not BLOCKED, so there is nothing to resume", code: "not_blocked" });
+    if (!existsSync(join(answerDir, a.source, `${a.run}.answer.txt`))) return done(409, "refused", { error: "no answer recorded for this run; answer it first", code: "no_answer" });
+    const r = requests.open({ kind: "run.resume", target: a.run, cwd: a.repo });
+    return launch(r, [bin, "answer", a.run], a.repo, done, hubEnv(a.c.req.url), [`cwd:${a.repo}`]);
   });
 }
