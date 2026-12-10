@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.216.2 (2026-12-10)
+
+Fixes found by the first full test pass and the first real runs of 11.213.0 to 11.216.1, and corrections to statements in those release notes that a real run contradicted. No new features.
+
+### Corrections to earlier notes
+- 11.214.0 said a rerun on an issue with an open Loki draft reads the open items of the latest attempt. On a real run of 11.214.0 to 11.216.1 the rerun could be refused with "a draft with no open holds" although the pull request listed holds. Fixed below.
+- 11.215.0 said the receipt comment on the pull request is signed. On the real runs so far the comment was posted without its signed envelope and read "passport not issued", including on a VERIFIED run. The receipt on the machine that ran it was signed. Fixed below.
+- 11.215.0 said the next step never tells you to run again when that cannot help. On 11.216.0 the advice told the user to run `loki start` again on a draft where that rerun was then refused. This is fixed by the rerun fix below.
+- 11.216.0 said the first knowledge page fills in setup and test commands. On a real run it listed build and lint commands but no test command, and the setup entry was the full text of a script on one line. Layout entries were correct. Not fixed in this release.
+- 11.216.0 said a signed envelope on a public repository carries a note about cost. Because the envelope was missing, the note did not appear on the real runs. It appears again with the envelope fix below.
+- The 11.214.0 line "a repository that has not opted in is unchanged" stopped being true in 11.216.0, where the knowledge pages became on by default.
+
+### Fixed
+- A draft pull request can be continued from any checkout or machine. Loki finds the earlier run from the receipt comment on the pull request, and trusts that comment only when it comes from the pull request author, the signed-in user, or a key in `receipts.trusted_keys`.
+- The receipt comment on a pull request carries its signed envelope again. The "not signed" line appears only when a comment is actually posted.
+- Deep verify no longer marks a change as failing for tests that were already failing before it. A red suite is measured on the base commit first, and the change is blamed only for a failure the base run passed.
+- A reviewer finding that a follow-up read kept open is no longer dropped when findings are renumbered.
+- The instructions Loki reads from `CLAUDE.md` and `AGENTS.md` in the shell route come from the base commit, the same as everywhere else, not from the work branch.
+- `knowledge.delivery: separate-pr` keeps the run pages out of the work pull request again.
+- A token limited to reading runs can open a work page in the Hub (`GET /v1/work/:id`).
+- A run the issue preflight stops because a merged pull request already covers the issue says "Nothing to do" and names the pull request. It no longer suggests running again.
+- `loki answer <run> --accept` accepts only a run that reads READY FOR REVIEW, the same rule the Hub applies.
+- A run that opens no pull request no longer checks push access.
+- PRIVACY.md now matches what the telemetry code does.
+
+### Limits
+- A run where Loki itself turned pull requests off because `gh` is not signed in still records the reason as "no pull request was asked for".
+- Continuing a draft from a fresh folder, the signed comment and the deep verify base measurement pass their tests. None has yet been confirmed on a real run of this version.
+- On the first blind comparison task (one task, Sonnet), neither Loki 11.216.1 nor plain Claude Code fixed the issue. Loki labelled its run FAILED, which matched the hidden tests, and cost about eight times as much. One task is not a score.
+
 ## v11.216.1 (2026-12-10)
 
 Fix for a correct change being labelled PARTIAL, found on the first real run of 11.216.0. Not yet run through the full test suites; the full pass runs on this version.
