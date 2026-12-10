@@ -4,11 +4,13 @@
 // --auto auto-approves permissions, -m takes "provider/model". Claude stays the
 // default provider; this is an additive route. Cost is not measured and kill
 // blocking is not enforced (the engine10 seal records both as NOT PROVEN).
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
+import { stripInvisible } from "../util/redact.ts";
 import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
-import { PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
+import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import type { ProviderInvocation, ProviderInvoker, ProviderResult } from "./types.ts";
 
 export const OPENCODE_CAPABILITIES = {
@@ -36,10 +38,24 @@ export function buildOpencodeArgv(prompt: string, env: Record<string, string | u
   return argv;
 }
 
+/** READ PATH (ADR-0007 section 5): opencode reads AGENTS.md and CLAUDE.md from its working folder itself, which Loki does not control. When the work
+ *  branch's copy differs from the default branch's at the run's base (added, changed or removed there), the base copies ride at the front of the prompt
+ *  as the authoritative text, with one line saying the work branch's files are unreviewed data. "" when they match or outside a repository: no change. */
+export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+  try {
+    const ref = instructionRef(cwd, env); if (!ref) return "";
+    const names = ["AGENTS.md", "CLAUDE.md"], base = new Map(filesAtRef(cwd, ref, names).map((f) => [f.path, f.text]));
+    const tree = (n: string): string | undefined => { try { const p = resolve(cwd, n); return lstatSync(p).isFile() ? stripInvisible(readFileSync(p, "utf8")) : undefined; } catch { return undefined; } };
+    if (names.every((n) => (base.get(n) ?? "").trim() === (tree(n) ?? "").trim())) return "";
+    const parts = names.flatMap((n) => { const t = base.get(n); if (t === undefined || !t.trim()) return []; const c = t.slice(0, GUIDANCE_FILE_CAP).replace(/<\/repository-instructions/gi, "</repository-instructions_"); return [`<repository-instructions file="${n}">\n${c}${t.length > GUIDANCE_FILE_CAP ? `\n[cut at ${GUIDANCE_FILE_CAP} characters]` : ""}\n</repository-instructions>`]; });
+    return `${GUIDANCE_LEAD}\n${GUIDANCE_BASE_NOTE}${parts.length ? "" : " The default branch has none of these files at the base commit."}\n${parts.join("\n")}\n\n`;
+  } catch { return ""; }
+}
+
 export function opencodeProvider(): ProviderInvoker {
   return {
     async invoke(call: ProviderInvocation): Promise<ProviderResult> {
-      const r = await shellRun(buildOpencodeArgv(call.prompt), { cwd: call.cwd });
+      const r = await shellRun(buildOpencodeArgv(opencodeBaseGuidance(call.cwd) + call.prompt), { cwd: call.cwd });
       mkdirSync(dirname(call.iterationOutputPath), { recursive: true });
       await Bun.write(call.iterationOutputPath, r.stderr.length > 0 ? `${r.stderr}\n${r.stdout}` : r.stdout);
       return { exitCode: r.exitCode, capturedOutputPath: call.iterationOutputPath };

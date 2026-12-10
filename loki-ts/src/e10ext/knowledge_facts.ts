@@ -26,9 +26,7 @@ export interface Fact { id: string; kind: Kind; scope: string; text: string; cit
 export type NewFact = Omit<Fact, "id" | "supersedes"> & { supersedes?: string[] };
 export interface Dropped { id: string; file: string; text: string; reason: string }
 
-/** Unicode format and bidirectional controls (ADR trust section), plus the BOM and soft hyphen: stripped on read and on write, before any other check. */
-const INVISIBLE = /[­؜᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
-export const stripInvisible = (s: string): string => s.replace(INVISIBLE, "");
+import { stripInvisible } from "../util/redact.ts"; export { stripInvisible }; // Unicode format and bidirectional controls (ADR trust section): one shared function
 const squash = (t: string): string => stripInvisible(t).replace(/\s+/g, " ").trim();
 export function factId(f: Pick<NewFact, "kind" | "scope" | "text" | "citation">): string {
   return createHash("sha256").update([f.kind, f.scope, squash(f.text), f.citation.path, f.citation.symbol].join("\0")).digest("hex").slice(0, 12);
@@ -80,6 +78,25 @@ export function readRef(repoDir: string, baseSha: string): string | null {
   const def = gitOut(repoDir, ["rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD^{commit}"])?.trim();
   if (!def) return base;
   return gitOut(repoDir, ["merge-base", base, def])?.trim() || base;
+}
+/** READ PATH (ADR-0007 section 5): the commit instruction files (CLAUDE.md, AGENTS.md, .claude/rules) are read from for a session working in `dir`.
+ *  LOKI_E10_BASE_SHA (the worker sets it to the run's base) when that commit is in `dir`'s repository, else HEAD; then readRef, so a continued draft
+ *  reads the default branch, never its own run branch, whenever origin/HEAD exists. Null outside a repository or before its first commit: callers
+ *  then read the working tree as before. */
+export function instructionRef(dir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const b = (env["LOKI_E10_BASE_SHA"] ?? "").trim();
+  if (b && SHA_OK.test(b)) { const r = readRef(dir, b); if (r) return r; }
+  const head = gitOut(dir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"])?.trim();
+  return head ? readRef(dir, head) : null;
+}
+/** Regular files (mode 100644 or 100755: never a symlink, submodule or folder) among `specs` at `ref`, paths relative to `dir` (a spec ending in "/"
+ *  lists that folder's direct files), text with Unicode format and bidirectional controls stripped. [] when none or git fails. */
+export function filesAtRef(dir: string, ref: string, specs: readonly string[]): { path: string; text: string }[] {
+  const out = gitOut(dir, ["ls-tree", "-z", ref, "--", ...specs]); if (!out) return [];
+  return out.split("\0").flatMap((e) => {
+    const m = /^(100644|100755) blob ([0-9a-f]+)\t(.+)$/.exec(e); if (!m) return [];
+    const t = gitOut(dir, ["cat-file", "blob", m[2]!]); return t === null ? [] : [{ path: m[3]!, text: stripInvisible(t) }];
+  });
 }
 function knowEntries(repoDir: string, ref: string): { path: string; blob: string; size: number }[] {
   const out = gitOut(repoDir, ["ls-tree", "-l", "-z", "--full-tree", ref, "--", `${KNOW_DIR}/`]);

@@ -148,7 +148,8 @@ const GENERIC_RUNNER = /^(?:python3?\s+-m\s+)?(?:pytest|unittest|jest|vitest|moc
 const FULL_SUITE_BAN = /\b(?:never|do not|don't|must not|avoid)\s+(?:run(?:ning)?\s+)?the\s+(?:full|whole|entire)\s+(?:test\s+)?suite\b/i;
 
 /** The pure extractor: reads the guides, justfile and scripts/ of `dir` and nothing else; never writes, never runs a guide's command. */
-export function readGuides(dir: string): GuideFacts {
+/** `guideText`: the guide files' text by name (READ PATH: snapshotGuides passes the base-commit copies); absent, the files in `dir` are read. */
+export function readGuides(dir: string, guideText?: ReadonlyMap<string, string>): GuideFacts {
   const facts: GuideFacts = { tests: [], setup: [], bans: [], ignored: [] };
   let tables: Parameters<typeof resolveCandidate>[3];
   try { tables = { just: justRecipes(dir), make: makeRecipes(dir), scripts: pkgScripts(dir) }; } catch { return EMPTY; }
@@ -171,7 +172,7 @@ export function readGuides(dir: string): GuideFacts {
     if (r.kind === "test") facts.tests.push(g); else if (facts.setup.length < MAX_SETUP) facts.setup.push(g);
   };
   for (const file of GUIDE_FILES) {
-    const text = read(join(dir, file)); if (!text) continue;
+    const text = guideText ? (guideText.get(file) ?? "").slice(0, MAX_TEXT) : read(join(dir, file)); if (!text) continue;
     const lines = text.split("\n"); let fence: string | null = null, fenceCtx = "", heading = "";
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i]!, f = /^\s*(```+|~~~+)/.exec(l);
@@ -210,10 +211,12 @@ const statePath = (repoDir: string): string => join(repoDir, ".loki", "state", "
 const headOf = (repoDir: string): string => { try { const r = spawnSync("git", ["-C", repoDir, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }); return r.status === 0 ? r.stdout.trim() : ""; } catch { return ""; } };
 /** Intake: read the guides of the repository root and of each directory in `dirs` (repo-relative package dirs), keep the reading for this process and
  *  write it to .loki/state/repo-guides.json (Loki's own state, excluded from every diff) for a later process of the same run. Never throws. */
-export function snapshotGuides(repoDir: string, dirs: readonly string[] = []): GuideFacts {
+/** `atBase`: READ PATH (ADR-0007 section 5), the guide texts of one repo-relative folder at the run's base on the default branch (intake builds it
+ *  with knowledge_facts.ts filesAtRef; this module stays free of imports); absent or undefined for a folder: the working tree. */
+export function snapshotGuides(repoDir: string, dirs: readonly string[] = [], atBase?: (rel: string) => ReadonlyMap<string, string> | undefined): GuideFacts {
   const root = real(repoDir), rec: Record<string, GuideFacts> = {};
   try {
-    for (const d of [...new Set([".", ...dirs])].slice(0, 200)) { const abs = d === "." ? root : real(join(root, d)); if (abs !== root && !abs.startsWith(`${root}/`)) continue; const f = guidesOn() ? readGuides(abs) : EMPTY; snap.set(abs, f); rec[relative(root, abs) || "."] = f; }
+    for (const d of [...new Set([".", ...dirs])].slice(0, 200)) { const abs = d === "." ? root : real(join(root, d)); if (abs !== root && !abs.startsWith(`${root}/`)) continue; const f = guidesOn() ? readGuides(abs, atBase?.(relative(root, abs) || ".")) : EMPTY; snap.set(abs, f); rec[relative(root, abs) || "."] = f; }
     roots.add(root); used.delete(root); noState.delete(root);
     mkdirSync(join(root, ".loki", "state"), { recursive: true });
     const tmp = `${statePath(root)}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify({ version: 1, head: headOf(root), dirs: rec }, null, 2) + "\n"); renameSync(tmp, statePath(root));
