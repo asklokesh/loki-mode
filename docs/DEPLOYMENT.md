@@ -513,40 +513,51 @@ On the Hub (the Control Plane):
 - `LOKI_HUB_WORK=queue` (optional) sends every start to the queue even on a loopback Hub. Without it, a loopback Hub queues a start only when the repository's folder is not on its machine.
 - `LOKI_HUB_RUNNER_QUIET_MIN` (optional, default 10): after this many minutes with no worker report, `GET /v1/queue/stats` says no runner has reported.
 
-On each worker:
+On each worker (a pod needs these three things):
 
-- `LOKI_QUEUE=control`, `LOKI_CONTROL_URL` (the Hub's address) and `LOKI_CONTROL_TOKEN` (the Hub's owner token).
-- A git credential that can push and open pull requests (`GITHUB_TOKEN`, or `gh auth login`).
+- The Hub: `LOKI_QUEUE=control`, `LOKI_CONTROL_URL` (the Hub's address) and `LOKI_CONTROL_TOKEN` (the Hub's owner token).
+- A git credential that can read, push and open pull requests on every repository the worker serves (`GITHUB_TOKEN`, or `gh auth login`).
 - A model credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, or the provider you use).
-- The working folder must be a clone of the repository: a worker takes only the items of its own checkout's GitHub repository, so run one worker per repository.
 
-The worker command, run in that clone:
+The worker command:
 
 ```bash
-loki queue work          # keeps taking items until stopped
-loki queue work --once   # takes one item and exits (one Job per item)
+loki queue work                # keeps taking items until stopped
+loki queue work --once         # takes one item and exits (one Job per item)
+loki queue work --any-repo     # takes items of every repository, not only this folder's
 ```
 
-A worker runs `loki start owner/repo#N` with the options the user set (provider, model, cost cap, role models; never a cap the user did not set), and `loki answer <run>` for an answer saved on the Hub. Stop on the Hub cancels the item; the worker stops that run at its next heartbeat and keeps its branch. An answer reaches only a worker whose checkout holds that run's folder; another worker hands it back.
+Without `--any-repo` a worker takes only the items of its own checkout's GitHub repository, so you run it in a clone, one worker per repository. With `--any-repo` (or `LOKI_QUEUE_ANY_REPO=1`) it serves any repository its git credential can read, from any folder, even an empty one. An item of another repository runs from a new empty folder under `.loki/queue-items/<item>`: an issue runs in Loki's own copy of that repository (as any `loki start owner/repo#N` outside a checkout does), and a brief runs in a fresh clone of the repository named on the item.
 
-With the Helm chart (`deploy/helm/autonomi`), the default worker reads a Redis or file queue, not the Hub. To use the Hub queue:
+A worker runs `loki start owner/repo#N` (or `loki start "<brief>"`) with the options the user set (provider, model, cost cap, role models; never a cap the user did not set), and `loki answer <run>` for an answer saved on the Hub. Stop on the Hub cancels the item; the worker stops that run at its next heartbeat and keeps its branch. An answer reaches only a worker whose checkout holds that run's folder; another worker hands it back.
+
+A brief (text) start from the Hub is queued too, when the start names a GitHub repository (`owner/name`, or a folder the Hub knows by its GitHub name). A brief with no GitHub repository still runs on a loopback Hub's own machine and is refused by any other Hub.
+
+The run keeps the owner token, because its event shipper posts to the Hub's ingest route, which takes only the owner token. No model session gets it: Loki removes `LOKI_CONTROL_TOKEN` from the environment of every session it starts, so the agent's shell cannot print it. On Linux an agent running as the same user could still read the run process's environment from `/proc`; run workers in pods that hold nothing else.
+
+With the Helm chart (`deploy/helm/autonomi`), one value switches all of it on:
 
 ```yaml
 worker:
-  mode: deployment            # or serverless with keda triggers you supply
-controlplane:
-  extraEnv:
-    - name: LOKI_QUEUE
-      value: control
-queue:
-  extraEnv:
-    - name: LOKI_QUEUE
-      value: control
-    - name: LOKI_QUEUE_BACKEND
-      value: control
+  mode: serverless           # one Job per queued item (KEDA), or deployment
+  hubQueue:
+    enabled: true
+    anyRepo: true            # serve every repository the git credential can read
+    tokenSecret:
+      name: ""               # empty: the chart's own control token secret
+      key: ""                # empty: secrets.controlTokenKey
+    scaleOnQueued: true      # KEDA scales on the Hub's queued count
+    queuedPerWorker: "1"
 ```
 
-The chart already gives the worker `LOKI_CONTROL_URL` (the in-cluster Hub service) and `LOKI_CONTROL_TOKEN` (from the chart's token secret). Put the git and model credentials in the worker secret, and make `/workspace` a clone of the repository (an init container or a prepared volume); the chart does not clone it for you. The KEDA objects ship with no trigger, so they never scale on the Hub queue until you add one.
+With `worker.hubQueue.enabled=true`:
+
+- The Hub gets `LOKI_QUEUE=control`.
+- The worker Deployment and the KEDA ScaledJob get `LOKI_QUEUE=control`, `LOKI_QUEUE_BACKEND=control`, `LOKI_QUEUE_ANY_REPO=1` (with `anyRepo`), `LOKI_CONTROL_URL` (the in-cluster Hub service) and `LOKI_CONTROL_TOKEN` from `tokenSecret`, and run `loki queue work` (`--once` in a ScaledJob).
+- With `scaleOnQueued`, KEDA gets a `metrics-api` trigger on the Hub's `GET /v1/queue/stats` (the `states.queued` count, `queuedPerWorker` items per worker), and a TriggerAuthentication that gives it the same owner token. The ScaledJob always has it; a Deployment has it when `keda.enabled=true`. Your own `keda.triggers` are kept and come first.
+- Put the git and model credentials in the worker secret (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`). `/workspace` no longer needs to be a clone.
+
+The default `job` mode ignores `worker.hubQueue`.
 
 ## Single node (Docker Compose)
 

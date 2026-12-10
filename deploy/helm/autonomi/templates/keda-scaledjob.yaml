@@ -68,7 +68,11 @@ spec:
             env:
               - name: LOKI_CONTROL_URL
                 value: "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}"
-              {{- include "autonomi.controlTokenEnv" . | nindent 14 }}
+              {{- include "autonomi.workerControlTokenEnv" . | nindent 14 }}
+              {{- with include "autonomi.hubQueueEnv" . }}
+              # worker.hubQueue: take one item from the Hub's queue (loki queue work --once)
+              {{- . | nindent 14 }}
+              {{- end }}
               # Serverless ScaledJob = ONE work item per Job. Force the reference
               # consumer into one-shot mode so it pulls a single item and exits,
               # instead of draining the whole queue in a single Job (which would
@@ -129,9 +133,9 @@ spec:
         tolerations:
           {{- toYaml . | nindent 10 }}
         {{- end }}
-  {{- if .Values.keda.triggers }}
+  {{- with include "autonomi.kedaTriggers" . }}
   triggers:
-    {{- toYaml .Values.keda.triggers | nindent 4 }}
+    {{- . | nindent 4 }}
   {{- else }}
   # HONESTY: no keda.triggers supplied. This ScaledJob is inert and never scales
   # until you add at least one trigger (see keda.triggers in values.yaml).
