@@ -1,7 +1,7 @@
 // The On GitHub card: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
 // records only open, merged or closed). New file: the card reads two sources the rest of the detail does not, and draws nothing it was not told.
 import type { Delivery, MergeState, PrStateEntry } from "../api";
-import { ago, hostOf, notOpenedPlain, safeHttpsHref } from "../lib/model";
+import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
 import { prNumber, shortSha } from "../lib/detail";
 import { CopyCommand } from "./CheckItems";
 
@@ -50,13 +50,15 @@ export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head
   prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; primary: boolean;
 }) {
   if (prUrl) return <div className="card"><h3>Pull request</h3><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}</div>;
-  const why = delivery?.not_opened ?? null;
+  const why = delivery?.not_opened ?? null, plain = notOpenedPlain(why);
+  // The generic reason says little on its own, so the run's own line is shown open beside it.
+  const generic = plain === PUSH_FAILED;
   return (
     <div className="card">
       <h3>Pull request</h3>
-      <div className="gh"><span className="dot b" /><span><b>No pull request was opened.</b> {why ? notOpenedPlain(why) : "The run did not say why."}</span><span className="dim">{delivery?.branch ? <span className="mono">{delivery.branch}</span> : "branch not recorded"}</span></div>
-      {why ? <details><summary>What the run recorded</summary><div className="raw">{why}</div></details> : null}
-      <p className="plain">{delivery?.branch ? <>The work is on the branch <span className="mono">{delivery.branch}</span>{head ? <> at commit <span className="mono">{shortSha(head)}</span></> : null} in this machine's checkout.</> : "The run did not record its branch."}</p>
+      <div className="gh"><span className="dot b" /><span><b>No pull request was opened.</b> {why ? plain : "The run did not say why."}</span><span /></div>
+      <p className="plain">{delivery?.branch ? <>Branch <span className="mono">{delivery.branch}</span>{head ? <> at commit <span className="mono">{shortSha(head)}</span></> : null}, in this machine's checkout.</> : "The run did not record its branch."}</p>
+      {why ? <details open={generic}><summary>What the run recorded</summary><div className="raw">{why}</div></details> : null}
       <div className="btns">
         <button className={`btn${primary ? " pri" : ""}`} disabled={!publish.can || publish.busy} title={publish.can ? undefined : publish.whyNot ?? undefined} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</button>
       </div>

@@ -100,22 +100,23 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
 /** Have Loki fix the open findings: one action for every open reviewer finding of the run, with whether the server would take it. */
 export interface FixAction { can: boolean; whyNot: string | null; busy: boolean; onFix: () => void; note: string }
 
-/** What holds the label, one numbered entry per kind (the count the whole Hub shows), each item with its reading and its controls. full: the To check
+/** What holds the label, one numbered entry per item (the count the whole Hub shows), grouped by kind, each with its reading and its controls. full: the To check
  *  tab (edits, every finding whole, the decision buttons). Otherwise the short form for the Overview's lead card. */
 /** decideOff: the decisions route refuses this run (it takes decisions only on READY FOR REVIEW), so each item's decision buttons are drawn off with
  *  this reason. A run that takes decisions draws DecisionsView instead, whose buttons post. */
 export function HoldList({ items, full, fix = null, decideOff = null, primaryFix = false }: { items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean }) {
   const groups: HoldKindGroup<CheckItem>[] = groupHolding(dedupeByFile(items));
+  let n = 0; // every item has its own number (the count the Hub shows); items of one kind stay together under the kind's title
   return (
     <>
       {full && decideOff ? <p className="note">{decideOff}</p> : null}
-      {groups.map((g, gi) => (
-        <div className="item" key={g.key}>
-          <span className="num">{gi + 1}</span>
-          <div>
-            {g.items.length > 1 ? <div className="verdict" style={{ fontSize: 16 }}>{g.title}</div> : null}
-            {g.items.map((it, i) => (
-              <div key={`${it.id ?? it.raw ?? it.plain}-${i}`} style={g.items.length > 1 ? { marginTop: 12 } : undefined}>
+      {groups.map((g) => (
+        <div key={g.key}>
+          {g.items.length > 1 ? <div className="verdict" style={{ fontSize: 16, marginTop: 14 }}>{g.title}</div> : null}
+          {g.items.map((it, i) => (
+            <div className="item" key={`${it.id ?? it.raw ?? it.plain}-${i}`}>
+              <span className="num">{++n}</span>
+              <div>
                 <ItemReading it={it} full={full} />
                 {full && decideOff ? (
                   <div className="btns">
@@ -124,18 +125,18 @@ export function HoldList({ items, full, fix = null, decideOff = null, primaryFix
                   </div>
                 ) : null}
               </div>
-            ))}
-            {g.kind === "finding" && fix ? (
-              <>
-                <div className="btns">
-                  <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
-                    {g.items.length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.items.length} findings`}
-                  </button>
-                </div>
-                <p className="note">{fix.can ? fix.note : fix.whyNot}</p>
-              </>
-            ) : null}
-          </div>
+            </div>
+          ))}
+          {g.kind === "finding" && fix ? (
+            <div style={{ marginLeft: 38, marginBottom: 14 }}>
+              <div className="btns">
+                <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
+                  {g.items.length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.items.length} findings`}
+                </button>
+              </div>
+              <p className="note">{fix.can ? fix.note : fix.whyNot}</p>
+            </div>
+          ) : null}
         </div>
       ))}
     </>

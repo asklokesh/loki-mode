@@ -248,13 +248,13 @@ export function groupHolding<T extends { kind: string; raw?: string; plain?: str
 }
 /** The one count the Hub shows for a run: the holding items (the server's holdingItems), never the kinds they are grouped under. */
 export const holdingCount = (groups: readonly HoldKindGroup<unknown>[]): number => groups.reduce((n, g) => n + g.items.length, 0);
-/** One sentence that counts the items and names every kind: "3 things hold the label: 2 reviewer findings are still open, and 1 check did not run." */
+/** One sentence that counts the items and names every kind: "3 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run." */
 export function holdingLine(groups: readonly HoldKindGroup<{ kind: string; raw?: string; plain?: string }>[]): string {
   if (groups.length === 0) return "";
   const n = holdingCount(groups);
   const parts = groups.map((g) => kindWords(g.kind, g.items.length, g.items[0]!));
   const list = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
-  return n === 1 ? `One thing holds the label: ${list}.` : `${n} things hold the label: ${list}.`;
+  return n === 1 ? `One thing keeps it from verified: ${list}.` : `${n} things keep it from verified: ${list}.`;
 }
 /** The work list row's sentence: the latest attempt's holding items named by kind (the same reading as its run page), else the server's reason. */
 export const workReason = (i: Pick<WorkItem, "reason" | "holds">): string | null => { const g = groupHolding(i.holds ?? []); return g.length ? holdingLine(g) : i.reason; };
@@ -277,12 +277,14 @@ export function notRunWhy(why: string | null | undefined): string | null {
   if (/timed? ?out|time limit/i.test(w)) return `It was stopped before it finished (${w}).`;
   return `Loki recorded: ${w}`;
 }
+/** The generic reading of a failed push: the run's own line says no more, so the page shows that line open beside it. */
+export const PUSH_FAILED = "Loki could not push the branch to GitHub: the push was refused or failed.";
 /** Why the pull request was not opened, in plain words, from the receipt's own line (the words themselves are shown beside it). */
 export function notOpenedPlain(line: string | null | undefined): string {
   const w = (line ?? "").toLowerCase();
   if (!w) return "The run did not say why.";
   if (w.includes("secret")) return "The branch was not pushed because something in it looks like a secret.";
-  if (w.includes("push refused or failed") || w.includes("push failed") || w.includes("rejected")) return "Loki could not push the branch to GitHub: the push was refused or failed.";
+  if (w.includes("push refused or failed") || w.includes("push failed") || w.includes("rejected")) return PUSH_FAILED;
   if (w.includes("gh ") || w.includes("auth")) return "Loki could not reach GitHub with this machine's login.";
   return "Loki could not open it.";
 }
