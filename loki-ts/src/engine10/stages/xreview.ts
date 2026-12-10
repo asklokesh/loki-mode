@@ -109,14 +109,14 @@ export function reviewItems(text: string): string[] {
 const PROTOCOL_LINE = /^[\s>*_-]*(?:\*\*|__)?\s*(?:STILL OPEN\s*(?:\*\*|__)?\s*:|QUESTION\s+#?\d{1,3}\s*(?:\*\*|__)?\s*:)/i;
 /** First line `VERDICT: PASS|FLAG|BLOCK`, then `- reason` lines. Anything else is not_run (never PASS). */
 const replyText = (p: ReviewProvider, out: string): string => { if (p !== "claude") return out; try { const j = JSON.parse(out) as { result?: unknown }; return typeof j?.result === "string" ? j.result : ""; } catch { return ""; } }; // claude runs with --output-format json: the reply is the result text; anything else is not_run
-export function parseReview(p: ReviewProvider, out: string): CrossReview {
+export function parseReview(p: ReviewProvider, out: string, follow = false): CrossReview { // follow: a follow-up or closing read, whose STILL OPEN and QUESTION <n> lines answer its protocol
   out = replyText(p, out);
   const m = /^\s*VERDICT:\s*(PASS|FLAG|BLOCK)\b/im.exec(out);
   if (!m) return { provider: p, level: "not_run", notes: [`cross-review not run: ${p} returned no VERDICT line`] };
   const level = m[1]!.toLowerCase() as ReviewLevel;
-  const body0 = out.slice(m.index + m[0].length).split("\n"), protocolOnly = body0.some((l) => PROTOCOL_LINE.test(l)) && body0.every((l) => PROTOCOL_LINE.test(l) || l.trim() === "");
+  const body0 = out.slice(m.index + m[0].length).split("\n"), protocolOnly = follow && body0.some((l) => PROTOCOL_LINE.test(l)) && body0.every((l) => PROTOCOL_LINE.test(l) || l.trim() === "");
   if (protocolOnly) return { provider: p, level, notes: [] }; // a follow-up that only says which earlier findings stay open (and asks its questions) names no new finding: never "no reason given"
-  out = out.slice(0, m.index + m[0].length) + body0.filter((l) => !PROTOCOL_LINE.test(l)).join("\n"); // REVIEW-CONVERGE: the follow-up's STILL OPEN and QUESTION <n> lines answer the protocol, they are never findings (stillOpen and questionLines read them from the raw reply)
+  if (follow) out = out.slice(0, m.index + m[0].length) + body0.filter((l) => !PROTOCOL_LINE.test(l)).join("\n"); // a whole-diff read keeps every line as before // REVIEW-CONVERGE: the follow-up's STILL OPEN and QUESTION <n> lines answer the protocol, they are never findings (stillOpen and questionLines read them from the raw reply)
   const all = reviewFlagLines(out.slice(m.index + m[0].length)).map(clean).filter(Boolean), unmet = (r: string): boolean => UNMET_REASON_RE.test(r);
   const reasons = [...all.filter(unmet), ...all.filter((r) => !unmet(r))].slice(0, MAX_NOTES); // F3: UNMET reasons first, so the cap of 5 never cuts one
   const notes = level === "pass" ? [] : (reasons.length ? reasons : ["no reason given"]).map((r) => `cross-review ${level} (${p}): ${r}`), kinds = level === "pass" ? [] : (reasons.length ? reasons : ["no reason given"]).map(reviewKindOf);
@@ -312,7 +312,7 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
     const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
     writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: r.stdout, stderr: r.stderr });
     if (r.exitCode !== 0) return { ...tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}`] }), cost_iteration: costId };
-    const parsed = { ...tag(parseReview(p, r.stdout)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
+    const parsed = { ...tag(parseReview(p, r.stdout, !!follow)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
     if (qs.size) (parsed as CrossReview).questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
     return asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
   } catch { return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] }); }

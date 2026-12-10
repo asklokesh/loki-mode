@@ -67,8 +67,8 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   // environment (6)
   "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "runner config": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
-  // task (2)
-  "open choice the issue does not decide": "task", "spec conflict": "task",
+  // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
+  "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
   // unknown (3): each is a mixed bag in seal.ts; the detail is resolved first, and what is left names no owner
   "open note": "unknown", "verify not proven": "unknown", "secret match": "unknown",
 };

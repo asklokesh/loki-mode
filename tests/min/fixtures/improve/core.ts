@@ -61,12 +61,12 @@ await leg("A1 a pre-red failing check gives no failing-check step", () => ok(!st
 await leg("A1 the cascade run keeps the failing-check step after the routing step", () => ok(steps("implement cascade then a failing check").some((s: { rule: string }) => s.rule === "B07"), "no B07 step"));
 await leg("A1 every HOLD_LABELS kind has a layer, and the layer counts match the plan", () => {
   const kinds: string[] = HOLD_LABELS.flatMap((r: { kinds: string[] }) => r.kinds);
-  eq(kinds.length, 59, "HOLD_LABELS kind names");
+  eq(kinds.length, 60, "HOLD_LABELS kind names");
   const missing = kinds.filter((k) => !(k in blame.LAYER_BY_KIND) && !blame.NO_STEP_KINDS.has(k));
   eq(missing, [], "kinds with no entry");
   const counts: Record<string, number> = { harness: 0, tool: 0, model: 0, environment: 0, routing: 0, task: 0, unknown: 0 };
   for (const k of kinds) if (k in blame.LAYER_BY_KIND) counts[blame.LAYER_BY_KIND[k]]! += 1;
-  eq(counts, { harness: 13, tool: 3, model: 25, environment: 6, routing: 0, task: 2, unknown: 3 }, "layer counts");
+  eq(counts, { harness: 13, tool: 3, model: 25, environment: 6, routing: 0, task: 3, unknown: 3 }, "layer counts");
   eq([...blame.NO_STEP_KINDS].filter((k: string) => kinds.includes(k)).length, 7, "no-step kinds");
 });
 
