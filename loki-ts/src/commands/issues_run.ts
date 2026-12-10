@@ -320,6 +320,10 @@ function uncutFinding(runDir: string): (line: string) => string {
   return (line) => { if (!line.startsWith(FINDING_LEAD)) return line; full ??= load(); const f = full.get(line.slice(FINDING_LEAD.length)); return f ? FINDING_LEAD + f : line; };
 }
 export function openLokiPrGuard(o: { repoDir: string; slug: string; number: number; noPr: boolean; fresh?: boolean; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult }): RerunDecision | null {
+  const ignored: string[] = [], d = rerunDecision(o, ignored); // CONTINUE-ANYWHERE: each receipt comment left out for its author is said once, after the decision
+  return d && ignored.length ? { ...d, line: `${d.line}\n${[...new Set(ignored)].join("\n")}` } : d;
+}
+function rerunDecision(o: Parameters<typeof openLokiPrGuard>[0], ignored: string[]): RerunDecision | null {
   const env = o.env ?? process.env;
   if (o.noPr || !rerunGuardOn(env)) return null;
   const origin = originSlug(o.repoDir);
@@ -332,13 +336,26 @@ export function openLokiPrGuard(o: { repoDir: string; slug: string; number: numb
   const owner = origin.split("/")[0]!.toLowerCase();
   const hit = list.find((p) => (p.headRepositoryOwner?.login ?? "").toLowerCase() === owner && coveredIssues(o.slug, [p]).has(o.number));
   if (!hit) return null;
-  // CONTINUE-ANYWHERE: the receipt comments, read once and only when needed (a fresh checkout or another machine has no run folder to read)
+  // CONTINUE-ANYWHERE: the receipt comments, read once and only when needed (a fresh checkout or another machine has no run folder to read). Anyone can
+  // post a comment with the run marker, and its holds become the next run's task, so a comment counts only when the pull request's author or the
+  // signed-in gh user wrote it, or its envelope is verified against receipts.trusted_keys; any other is left out and said so.
   let bodies: string[] | null = null;
   const comments = (): string[] => {
     if (bodies) return bodies; bodies = [];
     if (!Number.isInteger(hit.number)) return bodies;
-    const c = gh(["api", `repos/${o.slug}/issues/${hit.number}/comments?per_page=100`, "--paginate", "--jq", '.[] | select(.body | contains("<!-- loki-receipt-run: ")) | .body | @json']);
-    if (c.rc === 0) for (const l of c.stdout.split("\n")) { try { const b: unknown = JSON.parse(l); if (typeof b === "string") bodies.push(b); } catch { /* not a comment line */ } }
+    const v = gh(["pr", "view", String(hit.number), "--repo", o.slug, "--json", "author,comments"]);
+    const j = v.rc === 0 ? parseJson<{ author?: { login?: unknown }; comments?: { author?: { login?: unknown }; body?: unknown }[] }>(v.stdout) : null;
+    if (!j || typeof j !== "object" || Array.isArray(j) || !Array.isArray(j.comments)) return bodies;
+    const login = (x: unknown): string => (typeof x === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(x.trim()) ? x.trim().toLowerCase() : "");
+    const author = login(j.author?.login); let me: string | null = null;
+    const signedIn = (): string => { if (me === null) { const u = gh(["api", "user", "--jq", ".login"]); me = u.rc === 0 ? login(u.stdout) : ""; } return me ?? ""; };
+    let keys: ReturnType<typeof trustedKeys>["keys"] = new Map(); try { keys = trustedKeys(o.repoDir).keys; } catch { /* none listed: no comment verifies */ }
+    for (const c of j.comments) {
+      const b = typeof c?.body === "string" ? c.body : "", by = login(c?.author?.login);
+      if (!runIdOfComment(b)) continue;
+      if ((by !== "" && (by === author || by === signedIn())) || receiptOfComment(b, keys).cls.trust === "verified") bodies.push(b);
+      else ignored.push(`loki: a receipt comment by ${by || "an unknown login"} was ignored: not written by this pull request's author and not signed by a trusted key`);
+    }
     return bodies;
   };
   const headSha = typeof hit.headRefOid === "string" && /^[0-9a-f]{40}$/.test(hit.headRefOid) ? hit.headRefOid : null;
