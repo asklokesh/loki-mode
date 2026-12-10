@@ -1,4 +1,4 @@
-// loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite (minus failures already red on base) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
+// loki-ts/src/engine10/stages/deep.ts -- E-23 Deep verify (ENGINE.md section 4). Runs after Seal + PR: full suite, app-boot probe, secret scan; reports via engine10-push.sh (comment + addendum + status). A refused or unavailable check is NOT PROVEN, never red; only a failing full suite measured against a base run of the same suite (DEEP-BLAME suiteBlame; already red on base or never measured on base is never red) or a secret match on a line the change added or modified is failure (#765). Rule of Two: assertWorkerEnv asserts no real GitHub token, since the deep worker runs repo code. L003: no model session here; the run's one review is seal's pre-seal xreview, whose verdict and cost reach the receipt.
 import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
 import { changedFiles } from "./verify.ts";
 import { NA_PREFIX, naNote, naText, runPackageSuites, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
-import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { attributeFullSuite, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase } from "../../runner/repo_profile.ts";
+import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { attributeFullSuite, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase } from "../../runner/repo_profile.ts";
 import { defaultBudgetsOn, cmdSilenceS, deepCapS, type ReceiptCheck, type RunContext, type RunnerName, type SessionRunner, type Stage, type StageResult, STAGE_BUDGETS } from "../types.ts";
 import { safeGitRun } from "../../util/safe_git.ts"; import { REPO_ROOT } from "../../util/paths.ts";
 import { addedLineNumbers } from "../../features/self_review.ts";
@@ -31,6 +31,8 @@ export interface DeepCheck extends ReceiptCheck {
   load_note?: string; // UNRUNNABLE-EXTERNAL: the exact NOT PROVEN line that load error produced, so verify can list it as a could-not-run note
   reused?: boolean; // FULL-SUITE-REUSE: this result is the previous verify's run of the same suite on the same key (verify.ts reusableRun), not a new run
   reused_key?: string; // FULL-SUITE-REUSE: the key both runs share (verify.ts fullSuiteKey)
+  attributed?: boolean; // DEEP-BLAME (deep only): set true only when a fail was measured as caused by the change (a failing id the base run passed, a base run that passed, a secret line the change added); a fail without it is never called a failure of the change
+  base_compare?: "not_measured" | "differs"; // DEEP-BLAME: why an unattributed full-suite fail could not be tied to the change: no comparable base run of the suite, or every failing id also failed on base with other errors
   reason?: string; exit?: number | null; shape?: string; executed?: number; load_errors?: string[]; start?: StartFacts; names_changed?: boolean; change_lines?: string[] | null; failed?: number | null; ids?: string[]; errors?: Record<string, string[]>; unhandled?: string[]; first_error?: string; excerpt?: string; unstarted?: string; base_red?: boolean; // first_error: the suite's first failing line (L005 stall signature); base_red: a full-suite fail whose every failing id already failed on base (repo-profile suites), never a red status; excerpt: redacted failure text for the fix brief; ids: failing test ids of the real run (failIds), read by verify's baseline attribution
 }
 export interface DeepOptions {
@@ -207,6 +209,25 @@ export function deepCommentFacts(runDir: string, baseSha: string | null): DeepCo
   try { label = /^## Loki: ([A-Z][A-Z _]{2,30})$/m.exec(readFileSync(join(runDir, "pr-body.md"), "utf8").slice(0, 4000))?.[1] ?? null; } catch { /* no body: the label is not named */ }
   return { base: target && sha ? `${target} (${sha})` : target ?? (sha ? `base ${sha}` : null), label };
 }
+/** DEEP-BLAME (FireLater PRs 112, 114, 115 on 11.216.1): deep verify ran every package suite, the frontend suite was red on this machine, verify had never
+ *  measured it on base (scoped verify ran only the backend suite, so baseline.json kept it "deferred"), attributeFullSuite could not compare it, and deep
+ *  called it "fails on this change" with a red loki/deep-verify on backend-only pull requests whose own Frontend CI passed. A full-suite fail that the base
+ *  comparison did not excuse is the change's only when the base run of the same command was measured (baseRedIds, the record verify writes) and passed, or
+ *  a failing id passed there. No comparable base run: not_measured; every failing id also red on base (other errors): differs. Neither is a red status. */
+export function suiteBlame(repoDir: string, baseSha: string, c: Pick<DeepCheck, "cmd" | "ids">): Pick<DeepCheck, "attributed" | "base_compare"> {
+  const base = baseRedIds(repoDir, baseSha, c.cmd);
+  if (base === null) return { base_compare: "not_measured" };
+  if (base.size === 0 || (c.ids ?? []).some((i) => !base.has(i))) return { attributed: true };
+  return { base_compare: "differs" };
+}
+/** DEEP-BLAME: marks each failing check with what was measured and returns the commit status state. A full-suite fail not already red on base goes through
+ *  suiteBlame; any other fail (the secret scan reads only lines the change added; app boot) is measured on the change itself. Only an attributed fail is
+ *  "failure": a fail whose cause is not known is success with a description that names it (GitHub statuses have no neutral, "error" is a red X too, and a
+ *  "pending" nothing resolves is the DEEP-POST bug). */
+export function blameDeepChecks(repoDir: string, baseSha: string, checks: DeepCheck[], suiteNames: ReadonlySet<string>): "success" | "failure" {
+  for (const c of checks) if (c.result === "fail" && !c.base_red) Object.assign(c, suiteNames.has(c.name) ? suiteBlame(repoDir, baseSha, c) : { attributed: true });
+  return checks.some((c) => c.result === "fail" && c.attributed === true) ? "failure" : "success";
+}
 export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before deep verify started" };
   try { assertWorkerEnv(opts.env ?? process.env); } catch (err) { return { status: "failed", data: {}, reason: (err as Error).message }; }
@@ -217,9 +238,10 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   await runFullSuite(ctx, signal, { ...opts, changed }, checks, notProven);
   const fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, checks, [], changed); // L003: the same base attribution verify uses, so a suite already red on base never marks the PR red
   for (const c of checks) if (fa.preExistingChecks.includes(c.name)) Object.assign(c, { base_red: true, reason: `every failing test id already failed on base ${ctx.baseSha.slice(0, 12)}` });
+  const suiteNames = new Set(checks.map((c) => c.name)); // the full-suite checks: the only ones compared with a base run
   await runAppBoot(ctx, opts, checks, notProven);
   await runSecretScan(ctx, changed, { ...opts, scanAddedSince: ctx.baseSha, attributeBase: true }, checks, notProven); // #765: only lines the change added or modified can fail; a match already on the base is base_matches
-  const statusState: "success" | "failure" = checks.some((c) => c.result === "fail" && !c.base_red) ? "failure" : "success";
+  const statusState = blameDeepChecks(ctx.repoDir, ctx.baseSha, checks, suiteNames);
   const notProvenList = [...notProven].filter((n) => !naNote(n)), notApplicable = [...notProven].filter(naNote).map(naText);
   const seal = ctx.outputs().seal as { receipt_sha256?: string } | undefined;
   const addendumBody = {
@@ -304,7 +326,7 @@ export async function deepPost(args: string[], deps: { pushScriptPath?: string; 
   try { for (const l of readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n")) { if (!l.includes('"pr.opened"')) continue; const u = (JSON.parse(l) as { data?: { url?: unknown } }).data?.url; if (typeof u === "string") prUrl = u; } } catch { /* no events: no comment */ }
   const add = read("receipt-addendum-1.json"), ok = add !== null && add.run_id === runId && (add.status_state === "success" || add.status_state === "failure");
   const still = alive(), state: "success" | "failure" | "error" = ok ? (add!.status_state as "success" | "failure") : "error";
-  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string }[]) : [];
+  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string; attributed?: boolean; base_compare?: "not_measured" | "differs"; names_changed?: boolean }[]) : [];
   const notProven = ok && Array.isArray(add!.not_proven) ? (add!.not_proven as unknown[]).map(String) : [still ? "deep verify still running after its time limit; no result recorded" : "deep verify ended without writing its addendum; no result recorded"];
   const out = await postDeepResults({ scriptPath: deps.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: deps.pushExtraEnv, pinnedOrigin: origin || undefined, prUrl, headSha, repoDir, runDir, checks, notProven, statusState: state, facts: deepCommentFacts(runDir, null) });
   for (const n of out) process.stderr.write(`engine10 deep-post: ${n}\n`);

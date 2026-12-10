@@ -2888,11 +2888,11 @@ const np = ["not run: app boot (no start command)", "not run: http probe (app di
 const body = rs.buildDeepCommentBody(checks, np, "success", { base: "main (d00e244)", label: "READY FOR REVIEW" }), L = body.split("\n");
 res("DEEP-765 comment: the headline is success and no line calls a base-red suite or a base-only secret line a failure of the change", L[0] === "## Loki deep verify: success" && !/fail(s|ure)? (on|because of) this change|^- fail:|Fails on this change/m.test(body), body);
 res("DEEP-765 comment: one plain sentence first, saying what deep verify found for this change", L[1] === "" && L[2]!.startsWith("Deep verify found no new failure from this change, and 2 things could not be checked. 2 checks were already failing on main (d00e244)"), L[2] ?? "");
-res("DEEP-765 comment: the base-red suites and the base secret lines are listed as already failing on main (d00e244)", body.includes("### Already failing on main (d00e244)\nNot caused by this change; nothing to do for this pull request.\n- full suite: firelater-api: every failing test also failed on main (d00e244), before this change.\n- full suite: frontend:") && body.includes("that this change did not add: .github/workflows/ci.yml:70, .github/workflows/ci.yml:72, .github/workflows/ci.yml:73."), body);
+res("DEEP-765 comment: the base-red suites and the base secret lines are listed as already failing on main (d00e244)", body.includes("### Already failing on main (d00e244)\nNot caused by this change; nothing to do for this pull request.\n- full suite: firelater-api: already failing before this change (not caused by it); every failing test also failed on main (d00e244).\n- full suite: frontend:") && body.includes("that this change did not add: .github/workflows/ci.yml:70, .github/workflows/ci.yml:72, .github/workflows/ci.yml:73."), body);
 res("DEEP-765 comment: each not-run check is printed once, with what to do", L.filter((l) => l.includes("app boot")).length === 1 && L.filter((l) => l.includes("http probe")).length === 1 && body.includes("- app boot could not run (no start command). Run it yourself before you merge."), body);
 res("DEEP-765 comment: technical lines sit in a collapsed Details section and the marker is the last line", body.includes("<details><summary>Details</summary>") && !body.includes("<details open") && L.indexOf("<details><summary>Details</summary>") > L.findIndex((l) => l.startsWith("### Already")) && L.at(-2) === rs.DEEP_COMMENT_MARK);
 res("DEEP-765 status: the description of a run red only on the base says no new failure", rs.deepStatusDescription(checks, "success") === "Loki deep verify: no new failure from this change (2 already failing on the base)", rs.deepStatusDescription(checks, "success"));
-const nf = rs.buildDeepCommentBody([{ name: "full suite: api", result: "fail" }, { name: "security scan", result: "fail", secret_matches: ["calc.ts:5"] }], [], "failure", { base: "main (d00e244)", label: "READY FOR REVIEW" });
+const nf = rs.buildDeepCommentBody([{ name: "full suite: api", result: "fail", attributed: true }, { name: "security scan", result: "fail", attributed: true, secret_matches: ["calc.ts:5"] }], [], "failure", { base: "main (d00e244)", label: "READY FOR REVIEW" });
 res("DEEP-765 comment: a real new failure is said plainly, with what to do, and says it came after the label", nf.startsWith("## Loki deep verify: failure\n\nDeep verify found 2 checks that fail because of this change; it ran after the pull request was labelled READY FOR REVIEW, so that label does not include them.") && nf.includes("- A possible secret was added at calc.ts:5. Remove it, or confirm it is not a secret, before you merge."), nf);
 res("DEEP-765 comment: repository text cannot carry a comment marker or a mention", !rs.buildDeepCommentBody([{ name: "x", result: "fail", reason: "<!-- loki-receipt --> @someone" }], [], "failure").includes("<!-- loki-receipt -->") && !/@someone/.test(rs.buildDeepCommentBody([{ name: "x", result: "fail", reason: "@someone" }], [], "failure")));
 // 2. The security scan: a match only on a line the base had passes and is attributed to the base; a line the change adds still fails.
@@ -2953,7 +2953,7 @@ const dead = spawnSync("bash", ["-c", "sleep 0 & echo $!"], { encoding: "utf8" }
 let prc = -1; try { prc = await dp.deepPost([id, dead, "https://github.com/acme/fixture.git"], { pushScriptPath: pstub, pushExtraEnv: { STUB_LOG: plog }, pollMs: 20, addendumGraceMs: 0 }); } finally { process.chdir(cwd0); }
 const pc = existsSync(join(prun, "deep-comment.md")) ? readFileSync(join(prun, "deep-comment.md"), "utf8") : "", pl = existsSync(plog) ? readFileSync(plog, "utf8") : "";
 res("DEEP-765 poster: deepPost names the base from the receipt (main and its sha) and posts through comment --update with a success status", prc === 0 && pc.startsWith("## Loki deep verify: success\n") && pc.includes("### Already failing on main (d00e244)") && pl.includes("comment|--update|9|") && pl.includes(`status|${sha}|success|Loki deep verify: no new failure from this change`), `${prc} ${pl} ${pc}`);
-const pnf = { ...JSON.parse(readFileSync(join(prun, "receipt-addendum-1.json"), "utf8")), status_state: "failure", checks: [{ name: "full suite: api", result: "fail" }] }; writeFileSync(join(prun, "receipt-addendum-1.json"), JSON.stringify(pnf));
+const pnf = { ...JSON.parse(readFileSync(join(prun, "receipt-addendum-1.json"), "utf8")), status_state: "failure", checks: [{ name: "full suite: api", result: "fail", attributed: true }] }; writeFileSync(join(prun, "receipt-addendum-1.json"), JSON.stringify(pnf));
 process.chdir(P); try { await dp.deepPost([id, dead, "https://github.com/acme/fixture.git"], { pushScriptPath: pstub, pushExtraEnv: { STUB_LOG: plog }, pollMs: 20, addendumGraceMs: 0 }); } finally { process.chdir(cwd0); }
 res("DEEP-765 poster: the label is read from the pull request body the real displayHead wrote", readFileSync(join(prun, "deep-comment.md"), "utf8").includes("it ran after the pull request was labelled READY FOR REVIEW"), readFileSync(join(prun, "deep-comment.md"), "utf8"));
 rmSync(P, { recursive: true, force: true });
@@ -2965,6 +2965,74 @@ while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
 # ---------------------------------------------------------------- DEEP-765 end
+
+# ---------------------------------------------------------------- DEEP-BLAME begin (FireLater PRs 112, 114, 115 on 11.216.1): deep verify posted
+# "full suite: frontend fails on this change" and a red loki/deep-verify on three backend-only pull requests whose own Frontend CI passed. Verify had never
+# run the frontend suite on base (baseline.json: deferred), attributeFullSuite could not compare it, and deep blamed the change for every fail not excused.
+# Now a full-suite fail is the change's only when the base run of that command was measured and passed, or a failing id passed there (suiteBlame); the
+# other cases are named for what was measured, with a success status whose description names the failure. Units from source; the poster leg goes through
+# deepPost (the production path) with a logging push stub.
+# Planted defects (each fails a leg here; run 2026-12-10):
+#   a. deep.ts suiteBlame: return { attributed: true } when base is null (no base run blames the change: legs 3, 5 and 6 fail).
+#   b. deep.ts blameDeepChecks: status failure for any fail not base_red (the old rule: legs 3, 4 and 5 fail).
+#   c. receipt_surface.ts blamed: drop the attributed test (an unmeasured fail reads "because of this change": legs 3, 4, 5 and 6 fail).
+#   d. deep.ts suiteBlame: return differs when a failing id passed on base (a base-pass suite is not blamed: legs 2 and 6 fail).
+cat > "$T/dblame.ts" <<'TS'
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = process.argv[2]!, T = process.argv[3]!;
+const rs = await import(root + "/loki-ts/src/util/receipt_surface.ts"), dp = await import(root + "/loki-ts/src/engine10/stages/deep.ts");
+const res = (name: string, pass: boolean, got = "") => console.log((pass ? "OK " : "NO ") + name + (pass || !got ? "" : ` (got: ${got.slice(0, 300).replace(/\n/g, " | ")})`));
+const R = join(T, "dblame-repo"); rmSync(R, { recursive: true, force: true }); mkdirSync(R, { recursive: true });
+const g = (...a: string[]) => spawnSync("git", ["-C", R, "-c", "user.name=s", "-c", "user.email=s@example.invalid", "-c", "commit.gpgSign=false", ...a], { encoding: "utf8" });
+g("init", "-q", "-b", "main"); writeFileSync(join(R, "a.txt"), "a\n"); g("add", "."); g("commit", "-qm", "base");
+const base = g("rev-parse", "HEAD").stdout.trim();
+const rec = (name: string, command: string, ran: boolean, exit: number | null, ids: string[]) => ({ name, command, ran, exit_code: exit, duration_s: ran ? 1 : null, timed_out: false, failing_ids: ids, attributable: ran, ...(ran ? {} : { reason: "deferred: measured on base on demand, after implement" }) });
+mkdirSync(join(R, ".loki/state"), { recursive: true });
+writeFileSync(join(R, ".loki/state/repo-profile.json"), JSON.stringify({ version: 1, revision: base, manifest_hash: "x", created_at: "2026-12-10T00:00:00Z", commands: [],
+  baseline: { ...rec("", "npm test", false, null, []), name: undefined },
+  suites: [rec("full suite: api", "(cd api && npm test)", true, 1, ["a1", "a2"]), rec("full suite: web", "(cd web && npm test)", true, 0, []), rec("full suite: frontend", "(cd frontend && npm test)", false, null, []), rec("full suite: ui", "(cd ui && npm test)", true, 1, ["u1"])] }));
+const fail = (n: string, ids: string[], extra: Record<string, unknown> = {}) => ({ name: `full suite: ${n}`, cmd: `(cd ${n} && npm test)`, result: "fail", duration_s: 1, ids, ...extra });
+const scan = { name: "security scan", cmd: "secret-scan.sh", result: "pass", duration_s: 0 };
+const facts = { base: "main (d00e244)" }, LOKI = "run loki start on this task again";
+const leg = (checks: Record<string, unknown>[]) => { const names = new Set(checks.filter((c) => String(c.name).startsWith("full suite: ")).map((c) => String(c.name))); const st = dp.blameDeepChecks(R, base, checks as never, names); return { st, body: rs.buildDeepCommentBody(checks as never, [], st, facts), desc: rs.deepStatusDescription(checks as never, st) }; };
+// 1. Failing on base and head (attributeFullSuite excused every id: base_red): a note, status success.
+const l1 = leg([fail("api", ["a1", "a2"], { base_red: true }), scan]);
+res("DEEP-BLAME 1: a suite failing on base and head reads already failing before this change, status success, no loki start advice", l1.st === "success" && l1.body.includes("- full suite: api: already failing before this change (not caused by it)") && !l1.body.includes(LOKI) && !/because of this change/.test(l1.body) && l1.desc === "Loki deep verify: no new failure from this change (1 already failing on the base)", `${l1.st} ${l1.desc} ${l1.body}`);
+// 2. Passing on base, failing on head: the one attributed case.
+const l2 = leg([fail("web", ["w1"]), scan]);
+res("DEEP-BLAME 2: a suite passing on base and failing on head fails because of this change, status failure, with the loki start advice", l2.st === "failure" && l2.body.startsWith("## Loki deep verify: failure\n\nDeep verify found 1 check that fails because of this change.") && l2.body.includes(`- full suite: web fails on this change. Fix the failing tests listed under Details, or ${LOKI}.`) && l2.desc === "Loki deep verify: 1 check fails on this change", `${l2.st} ${l2.desc} ${l2.body}`);
+// 3. No base result (the FireLater frontend case): could not check, success status naming the failure, no loki start advice.
+const l3 = leg([fail("frontend", ["highlights active tab"]), scan]);
+res("DEEP-BLAME 3: a suite with no base run reads could not check, status success with a description naming it, no loki start advice", l3.st === "success" && l3.body.startsWith("## Loki deep verify: success\n\nDeep verify found no failure caused by this change. 1 check fails here, and Loki could not check whether it fails without this change too.") && l3.body.includes("- full suite: frontend fails here; Loki could not check whether it also fails without this change (it was not run on main (d00e244)).") && !l3.body.includes(LOKI) && !/because of this change|fails on this change/.test(l3.body) && l3.desc.includes("not compared with the base") && l3.desc.length <= 140, `${l3.st} ${l3.desc} ${l3.body}`);
+// 4. Every failing id also red on base but not excused (other errors): cause not known, status success.
+const l4 = leg([fail("ui", ["u1"]), scan]);
+res("DEEP-BLAME 4: a suite red on base with other errors on head reads cause not known, status success, no loki start advice", l4.st === "success" && l4.body.includes("- full suite: ui also failed on main (d00e244) before this change, with other errors here; Loki could not tell whether this change is the cause.") && !l4.body.includes(LOKI), `${l4.st} ${l4.body}`);
+// 5. The poster (production path): the addendum the worker writes carries the measurement; deepPost posts a success status and no loki start advice.
+const id = "e10-20261210T000000Z-dblm", P = join(T, "dblame-post"), prun = join(P, ".loki/runs", id), sha = "c1be166dcccfd3cf1f425a54f8115599a837a24a";
+rmSync(P, { recursive: true, force: true }); mkdirSync(prun, { recursive: true });
+const plog = join(P, "push.log"), pstub = join(P, "push.sh"); writeFileSync(pstub, '#!/bin/bash\nprintf "%s|" "$@" >> "$STUB_LOG"; printf "\\n" >> "$STUB_LOG"\n');
+const c5 = [fail("frontend", ["highlights active tab"]), scan], st5 = dp.blameDeepChecks(R, base, c5 as never, new Set(["full suite: frontend"]));
+writeFileSync(join(prun, "receipt.json"), JSON.stringify({ run_id: id, head_sha: sha, base_sha: "d00e244" + "a".repeat(33), pr_base: { target: "main" } }));
+writeFileSync(join(prun, "events.jsonl"), JSON.stringify({ type: "pr.opened", data: { url: "https://github.com/acme/fixture/pull/9" } }) + "\n");
+writeFileSync(join(prun, "receipt-addendum-1.json"), JSON.stringify({ run_id: id, status_state: st5, checks: c5, not_proven: [] }));
+const dead = spawnSync("bash", ["-c", "sleep 0 & echo $!"], { encoding: "utf8" }).stdout.trim(), cwd0 = process.cwd(); process.chdir(P);
+let prc = -1; try { prc = await dp.deepPost([id, dead, "https://github.com/acme/fixture.git"], { pushScriptPath: pstub, pushExtraEnv: { STUB_LOG: plog }, pollMs: 20, addendumGraceMs: 0 }); } finally { process.chdir(cwd0); }
+const pc = existsSync(join(prun, "deep-comment.md")) ? readFileSync(join(prun, "deep-comment.md"), "utf8") : "", pl = existsSync(plog) ? readFileSync(plog, "utf8") : "";
+res("DEEP-BLAME 5: the poster posts the unmeasured frontend failure with a success status and no loki start advice", prc === 0 && pl.includes(`status|${sha}|success|Loki deep verify: none caused by this change; 1 check fails here, not compared with the base`) && pc.includes("### Fails here, cause not known") && !pc.includes(LOKI) && !pc.includes("### Fails on this change"), `${prc} ${pl} ${pc}`);
+// 6. Mixed: the measured failure is blamed, the unmeasured one is not; the advice appears once.
+const l6 = leg([fail("web", ["w1"]), fail("frontend", ["f1"], { names_changed: true }), scan]);
+res("DEEP-BLAME 6: with one measured and one unmeasured failure only the measured one is blamed and the advice appears once", l6.st === "failure" && l6.body.split(LOKI).length === 2 && l6.body.includes("- full suite: web fails on this change.") && l6.body.includes("- full suite: frontend fails here; Loki could not check") && l6.body.includes("Its failure output names a file this change edits.") && l6.desc === "Loki deep verify: 1 check fails on this change", `${l6.st} ${l6.desc} ${l6.body}`);
+rmSync(R, { recursive: true, force: true }); rmSync(P, { recursive: true, force: true });
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/dblame.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-BLAME unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$out")" = 6 ] || bad "DEEP-BLAME unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 6"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+# ---------------------------------------------------------------- DEEP-BLAME end
 
 # --- RECEIPT-STATUS: the sealed verdict is the commit status loki/receipt on the pull request head (no network: argument shapes and wiring) ---
 # Planted defects: pushArgv drops the context (2nd field false); runPr sets it green for a draft (3rd false); the push script accepts any context (4th false).

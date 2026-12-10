@@ -200,7 +200,9 @@ export function postReceiptComment(a: {
 
 /** PR number at the end of a push-pr URL (any host). Looser than prNumberFromUrl on purpose: the deep-verify comment accepts a non-github URL. */
 const PR_NUMBER_RE = /\/pull\/(\d+)$/;
-type CommentCheck = { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string };
+type CommentCheck = { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string; attributed?: boolean; base_compare?: "not_measured" | "differs"; names_changed?: boolean };
+/** DEEP-BLAME: a fail is the change's only when deep verify measured it so (attributed); a fail with no measured cause is listed for a person to look at, never as a failure of the change. */
+const blamed = (c: CommentCheck): boolean => c.result === "fail" && c.base_red !== true && c.attributed === true, unknownCause = (c: CommentCheck): boolean => c.result === "fail" && c.base_red !== true && c.attributed !== true;
 
 /** The first line and the marker of the deep verify comment. The marker lets Loki's own comment (posted under the user's login) never be read as a request (pr_lessons.ts also leaves out comments earlier releases posted without it, by DEEP_COMMENT_LEAD). */
 export const DEEP_COMMENT_LEAD = "## Loki deep verify: ", DEEP_COMMENT_MARK = "<!-- loki-deep-verify -->";
@@ -227,11 +229,12 @@ export function deepNotProvenOnce(checks: readonly CommentCheck[], notProven: re
  *  printed once (its item carries the reason; Details leaves it out). The first line stays DEEP_COMMENT_LEAD plus the commit status state, and the marker is the last line (the push script keys on it). */
 export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[], statusState: "success" | "failure" | "error", facts: DeepCommentFacts = {}): string {
   const base = facts.base && facts.base.trim() ? deepSafe(facts.base) : "the base";
-  const newFail = checks.filter((c) => c.result === "fail" && c.base_red !== true), preRed = checks.filter((c) => c.result === "fail" && c.base_red === true);
+  const newFail = checks.filter(blamed), unknown = checks.filter(unknownCause), preRed = checks.filter((c) => c.result === "fail" && c.base_red === true);
   const notRun = checks.filter((c) => c.result === "not_run"), onBase = checks.filter((c) => Array.isArray(c.base_matches) && c.base_matches.length > 0);
   const npOnce = deepNotProvenOnce(checks, notProven), unchecked = notRun.length + npOnce.length, already = preRed.length + onBase.length;
   const sentence = statusState === "error" ? "Deep verify did not record a result for this change."
     : newFail.length ? `Deep verify found ${plural(newFail.length, "check that fails", "checks that fail")} because of this change${facts.label ? `; it ran after the pull request was labelled ${deepSafe(facts.label)}, so that label does not include ${newFail.length === 1 ? "it" : "them"}` : ""}.`
+    : unknown.length ? `Deep verify found no failure caused by this change${unchecked ? `, and ${plural(unchecked, "thing", "things")} could not be checked` : ""}. ${plural(unknown.length, "check fails", "checks fail")} here, and Loki could not check whether ${unknown.length === 1 ? "it fails" : "they fail"} without this change too.`
     : `Deep verify found no new failure from this change${unchecked ? `, and ${plural(unchecked, "thing", "things")} could not be checked` : ""}.`;
   const baseLines = onBase.reduce((n, c) => n + c.base_matches!.length, 0);
   const pre = [preRed.length ? `${plural(preRed.length, "check was", "checks were")} already failing on ${base} before this change` : "", baseLines ? `${plural(baseLines, "secret-like line was", "secret-like lines were")} already on ${base}` : ""].filter(Boolean);
@@ -244,6 +247,13 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
       else lines.push(`- ${deepSafe(c.name)} fails on this change. Fix the failing tests listed under Details, or run loki start on this task again.`);
     }
   }
+  if (unknown.length) {
+    lines.push("", "### Fails here, cause not known");
+    for (const c of unknown) {
+      const why = c.base_compare === "differs" ? `${deepSafe(c.name)} also failed on ${base} before this change, with other errors here; Loki could not tell whether this change is the cause` : `${deepSafe(c.name)} fails here; Loki could not check whether it also fails without this change (it was not run on ${base})`;
+      lines.push(`- ${why}.${c.names_changed === true ? " Its failure output names a file this change edits." : ""} Look at the failing tests under Details before you merge.`);
+    }
+  }
   if (unchecked) {
     lines.push("", "### Not checked");
     for (const c of notRun) lines.push(`- ${deepSafe(c.name)} could not run${c.reason ? ` (${deepSafe(c.reason)})` : ""}. Run it yourself before you merge.`);
@@ -251,19 +261,21 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
   }
   if (already) {
     lines.push("", `### Already failing on ${base}`, "Not caused by this change; nothing to do for this pull request.");
-    for (const c of preRed) lines.push(`- ${deepSafe(c.name)}: every failing test also failed on ${base}, before this change.`);
+    for (const c of preRed) lines.push(`- ${deepSafe(c.name)}: already failing before this change (not caused by it); every failing test also failed on ${base}.`);
     for (const c of onBase) lines.push(`- security scan: secret-like lines that were already on ${base} and that this change did not add: ${deepSafe(listOf(c.base_matches!))}.`);
   }
   // A not-run check is printed once, as its item under Not checked.
-  const raw = checks.filter((c) => c.result !== "not_run").map((c) => `- ${c.result === "fail" && c.base_red === true ? "already failing on base" : deepSafe(c.result)}: ${deepSafe(c.name)}${c.reason ? ` (${deepSafe(c.reason)})` : ""}`);
+  const raw = checks.filter((c) => c.result !== "not_run").map((c) => `- ${c.result === "fail" && c.base_red === true ? "already failing on base" : unknownCause(c) ? "fail, cause not known" : deepSafe(c.result)}: ${deepSafe(c.name)}${c.reason ? ` (${deepSafe(c.reason)})` : ""}`);
   lines.push("", "<details><summary>Details</summary>", "", "Checks:", ...(raw.length ? raw : ["- none"]), "", "Not proven:", ...(npOnce.length ? npOnce.map((n) => `- ${deepSafe(n)}`) : ["- none"]), "", "</details>");
   return `${lines.join("\n")}\n${DEEP_COMMENT_MARK}\n`;
 }
 
 /** The loki/deep-verify status description in plain words (GitHub keeps 140 characters). Checks already failing on the base are named as such, never as failures. */
 export function deepStatusDescription(checks: readonly CommentCheck[], statusState: "success" | "failure" | "error"): string {
-  const nf = checks.filter((c) => c.result === "fail" && c.base_red !== true).length, pre = checks.filter((c) => c.result === "fail" && c.base_red === true).length;
-  const d = statusState === "error" ? "Loki deep verify: no result recorded" : nf ? `Loki deep verify: ${plural(nf, "check fails", "checks fail")} on this change` : `Loki deep verify: no new failure from this change${pre ? ` (${pre} already failing on the base)` : ""}`;
+  const nf = checks.filter(blamed).length, unk = checks.filter(unknownCause).length, pre = checks.filter((c) => c.result === "fail" && c.base_red === true).length;
+  const d = statusState === "error" ? "Loki deep verify: no result recorded" : nf ? `Loki deep verify: ${plural(nf, "check fails", "checks fail")} on this change`
+    : unk ? `Loki deep verify: none caused by this change; ${plural(unk, "check fails", "checks fail")} here, not compared with the base (see comment)`
+    : `Loki deep verify: no new failure from this change${pre ? ` (${pre} already failing on the base)` : ""}`;
   return d.slice(0, 140);
 }
 
