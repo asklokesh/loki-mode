@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.216.0 (2026-12-10)
+
+Knowledge on by default, model judgment on every route, and the gaps left by 11.215.0. This release has not yet been run through the full test suites or on a real repository; the full pass runs on this version.
+
+### Knowledge, on by default
+- A run that opens a pull request now writes what it learned with no setup. It is off only with `knowledge: {write: false}` in `loki.yaml`, with `LOKI_KNOWLEDGE=off`, or when the run opens no pull request.
+- `.loki-knowledge/KNOWLEDGE.md` is one readable page: how to set up, how to build and test, layout, conventions, gotchas and one line per change that taught something. It is rebuilt from small per-run files under `.loki-knowledge/runs/`, so two pull requests do not fight over it.
+- The first run in a repository writes the initial page from what it measured: the setup and test commands that worked and where the code lives.
+- AGENTS.md gets one "Project knowledge" pointer (the file is created if missing) and CLAUDE.md gets the same line when it exists, so other coding agents find the page. Facts are never copied into those files. `knowledge: {pointer: false}` turns the pointer off.
+- Nothing is written to the default branch directly: the files ride in the run's pull request, which says so in one line.
+- `knowledge.delivery: separate-pr` opens what a run learned as its own pull request instead.
+- `loki knowledge show`, `loki knowledge on` and `loki knowledge off`.
+
+### Model judgment
+- The model judge now runs on the Claude CLI route too, by default. `LOKI_JUDGE=off` turns it off.
+- A reviewer finding the judge calls fixable gets one more builder turn in the same run.
+- The Hub shows the judge's next step under each open item, and offers no fix button when another run cannot help.
+
+### Working across machines
+- The draft pull request opens as soon as Loki claims an issue, so teammates see the work in progress. A run that ends with nothing to deliver closes it.
+- A run that fails or is interrupted frees its claim. A claim left by another machine with no work and no pull request is taken over after a day (`LOKI_CLAIM_STALE_MIN`).
+- `loki answer <run> --accept` or `--text "..."` answers a review question on a partial run from the terminal.
+- The receipt and draft switches in `loki.yaml` count only once committed on the default branch, so a run cannot switch them off. On public repositories the receipt comment says the signed envelope includes cost figures.
+
+### Runs in pods
+- One Helm setting lets worker pods take work from the Hub and scale on its queue.
+- A worker can serve any repository its git credential can read, and text briefs started from the Hub are queued too.
+- Model sessions no longer receive the Hub token.
+
+### Hub
+- A run ready for review shows the same three groups: what Loki can fix, what needs your decision, and notes.
+- The work page header shows one plain status sentence. Start buttons say why they cannot start, or that a runner will pick the work up.
+- A fix run in progress shows what it continues instead of an empty list.
+
+### Limits
+- Not yet run through the full suites or on a real repository. The Helm templates have not been rendered, and the judge call on the CLI route has not been run live.
+- `loki claim` works but is not in the main help list.
+- A long run on another machine has no heartbeat on its claim; the one-day limit is the guard.
+- The early draft is not opened for forks, stacked slices, bot authors or non-GitHub hosts.
+- With `separate-pr`, the knowledge page and the AGENTS.md pointer are not updated; only the per-run file is delivered.
+- The run in a pod keeps the Hub token for sending its events, since that route needs it.
+
 ## v11.215.0 (2026-12-10)
 
 Work shared across machines and pods, and a Hub whose buttons tell the truth. This release has not yet been run through the full test suites or on a real repository; one full pass follows.

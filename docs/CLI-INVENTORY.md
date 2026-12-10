@@ -11,7 +11,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 - FOLD: 58
 - REMOVED: 29
 - Total rows: 152
-- Registry paths (commands and nested subcommands): 249
+- Registry paths (commands and nested subcommands): 251
 
 ## Commands
 
@@ -50,7 +50,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 | undo | loki-ts/src/cli.ts | KEEP | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
 | verify-pr | loki-ts/src/cli.ts | FOLD | VPR-2: fail-to-pass check, LOKI_VERIFY_PR=1 | loki verify <PR url> |
 | address | loki-ts/src/cli.ts | HIDE | R1 PR review loop: one verified run per comment; --post pushes and replies |  |
-| answer | loki-ts/src/cli.ts | FOLD | v10 blocked-run flow | loki start --answer "<text>" |
+| answer | loki-ts/src/cli.ts | FOLD | v10 blocked-run flow; review questions on PARTIAL runs | loki start --answer "<text>" |
 | engine10 | loki-ts/src/cli.ts | HIDE | The v10 engine |  |
 | internal | loki-ts/src/cli.ts | HIDE | Hidden plumbing |  |
 | completion | loki-ts/src/cli.ts | HIDE | Hidden plumbing; completions install themselves |  |
