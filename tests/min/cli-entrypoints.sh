@@ -55,6 +55,13 @@
 #   C4. docker-run.sh: pass -e LOKI_CONTROL_TOKEN=<value>: the loki docker argv leg fails.
 #   C5. containerToken from e7d6bb799 (reads an unreadable file and throws): container-token-file fails ("an unreadable token file was not replaced").
 #   C6. serve: start the run watcher with `env` instead of childEnv (no token): the "a run in the workspace reaches the published dashboard" leg fails.
+#   hub-port (one Hub per database on one fixed port; legs in fixtures/control-open.js, the default port a free test port via LOKI_CONTROL_DEFAULT_PORT):
+#   H1. claimHubPort: drop the `usable` return: a-second-serve-uses-the-running-one fails (the second serve exits 1 instead of naming the first).
+#   H2. claimHubPort: `continue` before stopStale (never retire): another-version-is-replaced-for-real fails (the old Hub keeps the port).
+#   H3. claimHubPort: return bind instead of the not-a-Loki-Hub sentence: a-port-held-by-something-else-is-one-sentence fails.
+#   H4. claimHubPort: do not probe the record's port: one-hub-per-database fails (a second Hub starts on the default port).
+#   H5. hubIsOurs: a Hub that reports no database counts as ours: unproven-hub-is-named-and-left-alone fails (it is signalled).
+#   H6. claimHubPort: do not probe the ports serve.log names: three-hubs-after-upgrade-end-as-one fails (the logged old Hub stays up).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -236,7 +243,8 @@ r_out="$(cd "$T" && LOKI_CONTROL=0 LOKI_LEGACY_DASHBOARD=1 run bash "$ROOT/bin/l
 
 # ---- The dashboard: `loki control open`, `loki dashboard` and the live console's o key share one path ----
 # Which running Control Plane may be reused, and what replaces a stale one (driver: tests/min/fixtures/control-open.js, stand-in
-# servers on free ports under this test's HOME, LOKI_CONTROL_PORT=0 so the default port 47821 is never probed, nothing real started):
+# servers on free ports under this test's HOME, LOKI_CONTROL_PORT=0 or a free test port as LOKI_CONTROL_DEFAULT_PORT so the default port 47821 is
+# never probed; the hub-port legs start real `loki control serve` wrappers from this checkout on those test ports and stop them by recorded PID):
 co="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/control-open.js" "$ROOT" 2>&1)"
 for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-matching-is-reused missing-page-is-replaced explicit-url-and-off-switch-stop-nothing no-record-is-never-signalled throwaway-install-leaves-the-real-dashboard-alone server-answers-a-missing-install-in-plain-words none-running-so-one-is-started stale-one-is-stopped-and-a-new-one-started cannot-start-gives-one-short-reason browser-rules \
     keeper-respawns-a-crashed-child backoff-doubles-and-the-6th-crash-gives-up a-day-allows-20-crashes exit-0-and-exit-2-are-never-respawned \
@@ -246,7 +254,9 @@ for leg in stale-install-gone-is-replaced version-mismatch-is-replaced healthy-m
     keep-refuses-tests-temp-and-throwaway start-clears-a-stop-and-a-tick-honours-it a-stop-between-a-ticks-decision-and-its-spawn-wins \
     another-installs-dashboard-is-used-and-never-signalled this-installs-stale-one-is-replaced-on-start-only two-concurrent-starts-start-one \
     a-dead-lock-holder-is-taken-over a-tick-starts-at-most-three-times a-failed-automatic-start-is-one-line \
-    container-bind-decision container-token-file publish-notice-never-holds-the-token; do
+    container-bind-decision container-token-file publish-notice-never-holds-the-token \
+    hub-port-a-second-serve-uses-the-running-one hub-port-another-version-is-replaced-for-real hub-port-a-port-held-by-something-else-is-one-sentence \
+    hub-port-one-hub-per-database hub-port-unproven-hub-is-named-and-left-alone hub-port-three-hubs-after-upgrade-end-as-one; do
     grep -qx "PASS $leg" <<< "$co" && ok "dashboard, $leg" || bad "dashboard, $leg: $(grep "^FAIL $leg" <<< "$co" | cut -c1-300)"
 done
 # The commands themselves, against a real server from this checkout on a free port (never 47821), in this test's HOME.
