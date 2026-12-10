@@ -4,7 +4,8 @@
 // to POST /v1/contract, which runs `loki start --dry-run --json` and keeps its contract for 24 hours: the acceptance lines, whether the branch merges,
 // the estimate and what it cannot do. "Start with this contract" starts exactly that plan (POST /v1/contract/:id/start); "Change something" goes back.
 import { useEffect, useRef, useState } from "react";
-import { getProviders, getRepos, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels } from "../api";
+import { getProviders, getRepos, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels, type StartAck } from "../api";
+import { useStartWatch } from "../lib/data";
 import { choiceFor, startChoices, type RepoChoice } from "../lib/data";
 import { Icon } from "./Icon";
 
@@ -39,6 +40,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState<{ command: string } | null>(null);
+  const sw = useStartWatch(); // after the click answers: starting, then running, or the CLI's refusal on this screen (never "started" for a refusal)
   useEffect(() => { getProviders().then((p) => setProviders(p.providers.filter((x) => x.installed))).catch(() => setProviders([])); }, []);
   useEffect(() => {
     const d = ref.current;
@@ -64,14 +66,14 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     setBusy(true); setErr(null); setOk(null);
     try {
       const r = await startContract(contract.id);
-      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setContract(null); setTarget(""); onStarted();
+      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setContract(null); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r as StartAck));
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const submit = async (): Promise<void> => {
     setBusy(true); setErr(null); setOk(null); setContract(null);
     try {
       const r = await startRun(normalizeTarget(target), options());
-      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setTarget(""); onStarted();
+      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r));
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const opencode = provider === "opencode";
@@ -116,7 +118,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
         {err ? <p className="msg bad" role="alert">{err}</p> : null}
         {ok ? (
           <div role="status">
-            <p className="msg">Started. It shows under Running in a few seconds.</p>
+            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
             <details><summary>Details</summary><pre className="checkout">{ok.command}</pre></details>
           </div>
         ) : null}

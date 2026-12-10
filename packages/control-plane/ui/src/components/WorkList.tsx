@@ -1,13 +1,14 @@
 // The list pane. On a Control Plane that serves GET /v1/work it shows one row per piece of work (title, label, issue, attempts, total spend and
 // the one-line ask), with the search, the repository filter and the rows that are not work all asked of the server. On an older Control Plane
-// (the route answers 404) it shows the per-run list built from the rows App loaded, as before. Rows are links to #run/<source>/<run>: App's
+// (the route answers 404) it shows the per-run list built from the rows App loaded, as before. A work row links to #work/<change_id> (its latest
+// attempt in full), an earlier attempt and an older server's row to #run/<source>/<run>: App's
 // keyboard handler steps J and K or the arrows over `.list a.row` by aria-selected, and Enter follows the focused link.
 import type { RunRow, WorkItem } from "../api";
 import { href } from "../lib/router";
 import { useEffect, useMemo, useState } from "react";
 import { useWork } from "../lib/data";
 import {
-  ago, attemptsText, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, repoName, rowsSignature, runKey, runTitle, tone,
+  ago, attemptsText, workHref, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, repoName, rowsSignature, runKey, runTitle, tone,
   workBucketSeen, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
@@ -38,6 +39,8 @@ type Props = {
   bucket?: "needs" | "running" | "delivered" | "all";
   /** Changes whenever the runs change (App's event-stream tick). Absent: a signature of the rows App passes. */
   tick?: number;
+  /** The work page open now (#work/<id>): the row whose change id or item id it names is marked selected. */
+  selectedWork?: string | null;
   /** Runs the person marked seen (App's useSeen): a Needs you item whose latest run is in it shows under Delivered instead. */
   seen?: ReadonlySet<string>;
 };
@@ -70,7 +73,7 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
   );
 }
 
-function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen }: Props & {
+function Work({ title, sub, selected, selectedWork = null, filter, onClearFilter, prs, bucket, q, setQ, hidden, setHidden, w, seen }: Props & {
   bucket: "needs" | "running" | "delivered" | "all"; q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; w: ReturnType<typeof useWork>;
 }) {
   const [f, setF] = useState<WorkFilter>("all");
@@ -96,7 +99,7 @@ function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, set
     const where = i.issue_ref ?? (i.origin_repo ? `${i.origin_repo} · brief` : "brief");
     return (
       <div key={i.id} className="wg">
-        <a className="row" href={href.run(i.latest.source_id, i.latest.run_id)} aria-selected={selected === lk} data-run={lk}>
+        <a className="row" href={workHref(i)} aria-selected={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id))} data-run={lk}>
           <span className="ic"><Dot t={dotTone(i.label)} /></span>
           <span className="t">{i.title || i.issue_ref || i.latest.run_id}</span>
           <span className="r"><WorkChip label={i.label} /><small>{workMoney(i.cost_usd_total)}</small></span>

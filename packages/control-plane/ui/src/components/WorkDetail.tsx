@@ -108,6 +108,31 @@ export function WorkDetail({ row, source, run, section, tick, bucket, onDismiss,
     caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} />;
 }
 
+/** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
+ *  so a new attempt replaces the old one in place and the attempts list stays current. */
+export function WorkPage({ id, section, tick, rows, bucketOf, onDismiss, onGone, onBack, backLabel, backHref }: {
+  id: string; section: RunSection; tick: number; rows: readonly RunRow[]; bucketOf: (r: RunRow) => Bucket; onDismiss: (k: string) => void; onGone: () => void; onBack: () => void; backLabel: string; backHref: string;
+}) {
+  const [w, setW] = useState<{ work: WorkItem; caps: WorkCaps | null } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [again, setAgain] = useState(0);
+  useEffect(() => { setW(null); setErr(null); }, [id]);
+  useEffect(() => {
+    let live = true;
+    getWorkItem(id).then((x) => { if (live) { setW({ work: x.work, caps: x.caps ?? null }); setErr(null); } }).catch((e: Error) => { if (live) setErr(e.message); });
+    return () => { live = false; };
+  }, [id, tick, again]);
+  // A start that began a run: read the work again now and twice more while the new run reaches this Hub (the event stream's tick also does).
+  const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
+  if (!w) {
+    const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
+    return <section className="detail" aria-live="polite"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+  }
+  const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
+  return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} bucket={row ? bucketOf(row) : null} onDismiss={onDismiss} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
+    workView={w} onStartedRun={onStartedRun} />;
+}
+
 /** A named file in a holding line ("weakened test: backend/x.test.ts"), when the plain sentence does not already name it. */
 function fileOfRaw(raw: string, plain: string): string | null {
   const m = /^[^:]{1,60}:\s*([^\s:]+(?:\/[^\s]*)?)$/.exec(raw.trim());
