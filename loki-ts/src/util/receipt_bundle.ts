@@ -27,7 +27,8 @@ const PASSPORT_MAX = 60000; // a GitHub comment holds 65536 characters
  *  Same policy as `loki verify --export-dsse`: only a locally VERIFIED receipt of a VERIFIED or ALREADY_SATISFIED run. Never throws; a refusal is a one-line reason. */
 /** anyVerdict (ADR-0007 section 2, the PR receipt comment): every sealed verdict gets its signed envelope as the run record; the comment
  *  heads a non-VERIFIED one "Signed run record", never "Proof passport". Without it the policy above holds. */
-export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = process.env, opts: { anyVerdict?: boolean } = {}): Promise<Passport> {
+/** inFlight (the PR stage): the comment is built while the run is still publishing, before run.completed, so the receipt is checked up to its signed seal checkpoint (VerifyDeps.inFlight). */
+export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = process.env, opts: { anyVerdict?: boolean; inFlight?: boolean } = {}): Promise<Passport> {
   try {
     if (env["LOKI_PR_PASSPORT"] === "0") return { missing: "passport disabled (LOKI_PR_PASSPORT=0)" };
     const receiptPath = join(runDir, "receipt.json");
@@ -38,8 +39,8 @@ export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = pro
     const priv = loadSigningKey(false);
     if (!priv) return { missing: "no receipt signing key on this machine; passport not issued" };
     const pub = createPublicKey(priv), kid = kidOf(pub);
-    const v = await verifyReceipt(receiptPath, { pubkey: pub, read: () => text });
-    if (v.verdict !== "VERIFIED") return { missing: `receipt is ${v.verdict} locally; passport not issued` };
+    const v = await verifyReceipt(receiptPath, { pubkey: pub, read: () => text, inFlight: opts.inFlight === true });
+    if (v.verdict !== "VERIFIED") return { missing: `receipt is ${v.verdict} locally${v.reasons[0] ? ` (${v.reasons[0]})` : ""}; passport not issued` };
     const repoDir = dirname(dirname(dirname(runDir))), home = homedir();
     if ((repoDir.length > 1 && text.includes(repoDir)) || (home.length > 1 && text.includes(home)) || text.includes("/Users/") || text.includes("/home/")) return { missing: "receipt holds local paths; passport not published (run loki proof bundle)" };
     const envelope = JSON.stringify(signEnvelope(parsed, priv, kid)), jwk = publicJwk(pub);

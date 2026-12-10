@@ -18,7 +18,7 @@ export interface ReceiptCommentInput {
   runId: string;
   /** Wall-on-the-old-tree line from seal, when mutation proof ran. Absent on older callers. */
   mutationProof?: string | null;
-  /** Proof passport (DSSE envelope + public JWK) for a VERIFIED run; a `missing` reason is printed as one line. Absent: nothing is added. */
+  /** Proof passport (DSSE envelope + public JWK) for a VERIFIED run; a `missing` reason is printed as a plain "not signed" line. Absent: nothing is added. */
   passport?: Passport | null;
   /** ADR-0007 section 2: the run's cost in USD, printed only when publicRepo is false (a private repository); null or absent prints nothing. */
   costUsd?: number | null;
@@ -127,7 +127,7 @@ function passportBlock(mark: string, file: string, body: string): string[] {
 }
 function passportLines(p: Passport | null | undefined): string[] {
   if (!p) return [];
-  if ("missing" in p) return ["## Proof passport", `- Passport: ${p.missing}`];
+  if ("missing" in p) return ["## Not signed", `- This receipt is not signed, so anyone checking it reads it as unverified. Why: ${p.missing}`];
   const record = p.verdict !== undefined && p.verdict !== "VERIFIED" && p.verdict !== "ALREADY_SATISFIED";
   return [
     record ? "## Signed run record" : "## Proof passport",

@@ -353,6 +353,61 @@ r="$(verdict --pubkey "$PP/canary/pubkey.jwk" "$PP/canary/receipt.dsse.json")"
 r="$(cd "$ROOT/loki-ts" && RC_DIR="$PP/canary" bun -e 'const { readFileSync } = await import("node:fs"); const v = await import("./src/engine10/verify_cmd.ts"); const d = process.env.RC_DIR!, text = readFileSync(d + "/.loki/runs/e10-fr08-r1/receipt.json", "utf8"), r = JSON.parse(text); const { verification, receipt_sha256, ...rest } = r; const env = JSON.parse(readFileSync(d + "/receipt.dsse.json", "utf8")), pl = JSON.parse(Buffer.from(env.payload, "base64").toString("utf8")); const can = ["JhbGciOiJIUzI1NiIs", "A1b2C3d4E5"]; console.log([can.filter((c) => JSON.stringify(rest).includes(c)).length, v.computeReceiptHash({ ...rest }) === receipt_sha256, String(verification.jwt).startsWith("eyJ"), JSON.stringify(pl.predicate) === JSON.stringify(r), r.issue_acceptance.length, r.own_proof.before[0].lines.length].join(","));' 2>&1 | tail -1)"
 [ "$r" = "0,true,true,true,2,1" ] && ok "R1 canary: no token in the receipt outside its signature, receipt_sha256 recomputes, verification.jwt is a JWT, the passport payload is the receipt ($r)" || bad "R1 canary receipt check gave: $r"
 
+# IF1 (PR receipt comment, 11.215.0 to 11.216.1): the pr stage builds the comment while the run is still publishing. Its log ends
+# receipt.sealed, the signed checkpoint log.sealed, stage.started pr, pr.opened, with no run.completed yet. The FR08 legs above copy
+# the demo log and delete log_seal, so the seal check never ran and the real runs' crash ("undefined is not an object (evaluating
+# '$.type')", verify_cmd.ts checkLogSeal reading events[-1]) and the UNCHECKED that followed it were never seen. Here each verdict gets
+# a run directory in that exact state, signed with a throwaway key; the comment must carry an envelope that verifyEnvelopeWith accepts and
+# that classifyReceiptComment reads as unchecked (key not listed) and verified (key listed). Plain verify of that log stays UNCHECKED.
+#   IF1a verify_cmd.ts checkLogSeal: drop the `done >= 0 &&` guard; every IF1 verdict reads "passport not issued: undefined is not an object".
+#   IF1b verify_cmd.ts checkLogSeal: drop the in-flight return; every IF1 verdict reads "receipt is UNCHECKED locally".
+#   IF1c receipt_surface.ts passportLines: print the missing reason under "## Proof passport" again; the IF1 not-signed leg fails.
+cat > "$PP/inflight.ts" <<'TS'
+// inflight.ts <out> <verdict>: a run directory as the pr stage sees it, then the comment built from it, checked as a reader would.
+import { createHash, createPublicKey, sign } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, pp = process.env.PP!, [out, verdict] = process.argv.slice(2) as [string, string];
+const v = await import(`${root}/loki-ts/src/engine10/verify_cmd.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`);
+const b = await import(`${root}/loki-ts/src/util/receipt_bundle.ts`), s = await import(`${root}/loki-ts/src/util/receipt_surface.ts`), rr = await import(`${root}/loki-ts/src/util/receipt_record.ts`);
+const fx = `${root}/skills/fixtures/demo-receipt`, runId = `e10-if1-${verdict.toLowerCase()}`, dir = `${out}/.loki/runs/${runId}`;
+mkdirSync(dir, { recursive: true });
+const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
+r.run_id = runId; r.verdict = verdict; r.log_seal = true; delete r.verification; delete r.receipt_sha256;
+r.receipt_sha256 = v.computeReceiptHash(r);
+const sig = sg.signReceipt(runId, r.receipt_sha256); r.verification = { jwt: sig.jwt, kid: sig.kid };
+writeFileSync(`${dir}/receipt.json`, JSON.stringify(r, null, 2));
+const key = sg.loadSigningKey(false)!, kid = sg.kidOf(createPublicKey(key)), h = createHash("sha256"), lines: string[] = [];
+const add = (e: Record<string, unknown>): void => { const l = JSON.stringify(e); lines.push(l); h.update(`${l}\n`); };
+const demo = readFileSync(`${fx}/events.jsonl`, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Record<string, unknown>);
+let seq = 0;
+const ev = (type: string, stage: string | null, data: Record<string, unknown>): Record<string, unknown> => ({ v: 1, seq: seq++, ts: "2026-12-10T00:00:00.000Z", run: runId, type, stage, data });
+const checkpoint = (): void => { const sha = h.copy().digest("hex"); add(ev("log.sealed", null, { kid, events_sha256: sha, tampered: false, sig: sign(null, Buffer.from(`${sha}:false`), key).toString("base64url") })); };
+for (const e of demo) { // the demo log up to the end of seal, with this receipt's hash on its receipt.sealed and the supervisor's signed checkpoint right after it (Supervisor.checkpoint)
+  if (e["type"] === "run.completed") break;
+  add({ ...e, seq: seq++, ...(e["type"] === "receipt.sealed" ? { data: { ...(e["data"] as object), receipt_sha256: r.receipt_sha256 } } : {}) });
+  if (e["type"] === "receipt.sealed") checkpoint();
+}
+add(ev("stage.started", "pr", {})); add(ev("pr.opened", "pr", { url: "https://github.com/o/r/pull/1", draft: verdict !== "VERIFIED", existing: false }));
+writeFileSync(`${dir}/events.jsonl`, `${lines.join("\n")}\n`);
+const pub = createPublicKey(key), k1 = new Map([[kid, pub]]), k2 = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - '${readFileSync(`${pp}/pub2.jwk`, "utf8").trim()}'\n`]).keys;
+let plain: string; try { plain = (await v.verifyReceipt(`${dir}/receipt.json`, { pubkey: pub })).verdict; } catch (e) { plain = `threw ${(e as Error).message}`; }
+const p = await b.buildPassport(dir, process.env, { anyVerdict: true, inFlight: true });
+if ("missing" in p) { console.log(`plain=${plain} MISSING ${p.missing}`); process.exit(0); }
+const body = s.renderReceiptComment({ verdict, draft: verdict !== "VERIFIED", draftReason: null, notProven: [], receiptSha256: r.receipt_sha256, runId, passport: p });
+const found = s.passportsIn(body);
+const env = found.length === 1 ? v.verifyEnvelopeWith(JSON.parse(found[0]!.envelope), pub).verdict : `blocks=${found.length}`;
+console.log(`plain=${plain} envelope=${env} unlisted=${rr.classifyReceiptComment(body, k2).trust} listed=${rr.classifyReceiptComment(body, k1).trust} verdict=${p.verdict}`);
+TS
+for V in VERIFIED PARTIAL FAILED; do
+    mkdir -p "$PP/if1-$V"
+    r="$(cd "$ROOT/loki-ts" && env PP="$PP" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bun "$PP/inflight.ts" "$PP/if1-$V" "$V" 2>&1 | tail -1)"
+    [ "$r" = "plain=UNCHECKED envelope=VERIFIED unlisted=unchecked listed=verified verdict=$V" ] \
+        && ok "IF1 $V run at the pr stage (checkpoint sealed, no run.completed yet): the comment carries an envelope that verifies; unchecked unlisted, verified listed" \
+        || bad "IF1 $V in-flight comment gave: $r"
+done
+r="$(cd "$ROOT/loki-ts" && bun -e 'const s = await import("./src/util/receipt_surface.ts"); const c = s.renderReceiptComment({ verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: "e10-if1", passport: { missing: "no receipt signing key on this machine; passport not issued" } }); console.log([c.includes("## Not signed"), c.includes("This receipt is not signed, so anyone checking it reads it as unverified. Why: no receipt signing key"), c.includes("Proof passport")].join(","));' 2>&1 | tail -1)"
+[ "$r" = "true,true,false" ] && ok "IF1 not signed: the comment says in plain words that the receipt is not signed and why" || bad "IF1 not-signed comment gave: $r"
+
 # Review queue: a fake gh serves 7 loki/* PRs and 1 other PR; the real CLI (from source) judges them.
 cat > "$PP/bin/gh" <<'GH'
 #!/usr/bin/env bash

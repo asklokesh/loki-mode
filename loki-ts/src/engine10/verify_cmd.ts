@@ -13,7 +13,7 @@ import { kidOf, loadSigningKey, receiptSha256, signReceipt } from "./stages/seal
 import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
 import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { receiptScreensProblem } from "../features/visual_evidence.ts";
 export type Verdict = "VERIFIED" | "UNSIGNED" | "TAMPERED" | "UNCHECKED";
-export interface VerifyResult { verdict: Verdict; reasons: string[]; receiptSha256?: string }
+export interface VerifyResult { verdict: Verdict; reasons: string[]; receiptSha256?: string; inFlight?: true } // inFlight: VERIFIED only up to the signed seal checkpoint (VerifyDeps.inFlight)
 /** The hash seal writes into receipt.json; receiptSha256 strips `verification` and `receipt_sha256` itself. */
 export const computeReceiptHash = (receipt: Record<string, unknown>): string => receiptSha256(receipt as never);
 export interface VerifyDeps {
@@ -21,6 +21,7 @@ export interface VerifyDeps {
   pubkey?: KeyObject; // --pubkey: check against this key only, never the local JWKS
   now?: () => number; // --max-age clock in ms, for tests; default Date.now
   read?: (path: string) => string; // reads the receipt file (tests count reads); default readFileSync utf8
+  inFlight?: boolean; // the PR receipt comment only: the run is publishing, so its log ends at the signed checkpoint right after this receipt's receipt.sealed and has no run.completed yet; that state is VERIFIED with inFlight set on the result. Plain `loki verify` never sets it and keeps UNCHECKED.
 }
 interface AttestationOutcome { status: "verified" | "tampered" | "unchecked"; reason: string | null }
 /** Native EdDSA check against the local key's public half plus LOKI_RECEIPT_RETIRED_PUBKEYS (colon-separated PEM paths). Selection is by kid; an unknown kid is refused, never tried against every key. */
@@ -91,7 +92,7 @@ function resumeCheckpointOk(events: readonly EventEnvelope[], done: number, i: n
 }
 /** A-117: after run.completed the supervisor appends a log.sealed line, signed over the sha256 of every earlier byte plus a tampered flag. A signed receipt needs it
  *  right after run.completed (deep verify may append later events: lines after log.sealed are unauthenticated and no reader may trust them). A sealed receipt with no run.completed is an interrupted run: UNCHECKED, not TAMPERED. */
-function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: KeyObject): { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null {
+function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: KeyObject, inFlight = false): { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | "in-flight" | null {
   const path = join(dirname(receiptPath), "events.jsonl"), events = readEvents(path), done = events.findLastIndex((e) => e.type === "run.completed"); // a cancelled-then-resumed run holds several pairs: the LAST one, after this receipt's seal, is the run's end
   const rs = events.findIndex((e) => e.type === "receipt.sealed" && e.data["receipt_sha256"] === hash);
   if (rs < 0) return { verdict: "TAMPERED", reason: "events.jsonl has no receipt.sealed event for this receipt" };
@@ -102,7 +103,9 @@ function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: K
   if (chain) return { verdict: "TAMPERED", reason: chain };
   // sealLog only ever runs right after a run.completed, so the last log.sealed of an honest log sits at done+1; a later one means the final run.completed was retyped or deleted
   // The extra log.sealed lines an honest log holds beyond done+1 are checkpoints the supervisor writes right after a run.resumed (resume) or a receipt.sealed (seal); each was already hashed and signature-checked by verifyLogSeals above, and anything else there still reads as a retyped run.completed.
-  if (events.some((e, i) => e.type === "log.sealed" && i > done + 1 && (!resumeCheckpointOk(events, done, i) || (events[i - 1]!.type !== "run.resumed" && events[i - 1]!.type !== "receipt.sealed")))) return { verdict: "TAMPERED", reason: "events.jsonl holds a log.sealed line that does not follow the last run.completed; the final run.completed was retyped or removed" };
+  // With no run.completed yet (done < 0: a run still publishing, or one cut after its checkpoint) there is no completion to resume from, so only the checkpoint placement is checked; resumeCheckpointOk reads events[done] and must never see -1.
+  if (events.some((e, i) => e.type === "log.sealed" && i > done + 1 && ((done >= 0 && !resumeCheckpointOk(events, done, i)) || (events[i - 1]!.type !== "run.resumed" && events[i - 1]!.type !== "receipt.sealed")))) return { verdict: "TAMPERED", reason: "events.jsonl holds a log.sealed line that does not follow the last run.completed; the final run.completed was retyped or removed" };
+  if (done < 0 && inFlight && events[rs + 1]?.type === "log.sealed") return "in-flight"; // the checkpoint right after this receipt's seal was hash- and kid-checked by verifyLogSeals above
   if (done < 0) return { verdict: "UNCHECKED", reason: "run did not complete, or the log was truncated (no run.completed in events.jsonl)" };
   const seal = events[done + 1], d = seal?.type === "log.sealed" ? seal.data : null;
   if (!d) return { verdict: "TAMPERED", reason: "events.jsonl has no signed log.sealed line after run.completed" };
@@ -153,10 +156,10 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   // verification.kid is shown to readers but sits outside receipt_sha256; the signed JWT header kid is the truth, so a forged display kid is TAMPERED.
   const shownKid = (verification as { kid?: unknown }).kid, signedKid = (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid;
   if (shownKid !== undefined && shownKid !== signedKid) return { verdict: "TAMPERED", reasons: ["verification.kid differs from the signing kid in the attestation header (metadata outside the signed digest was edited)"] };
-  const seal = receipt["log_seal"] !== true ? null : checkLogSeal(receiptPath, computed, (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid, deps.pubkey);
-  if (seal) return { verdict: seal.verdict, reasons: [seal.reason] };
+  const seal = receipt["log_seal"] !== true ? null : checkLogSeal(receiptPath, computed, (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid, deps.pubkey, deps.inFlight === true);
+  if (seal && seal !== "in-flight") return { verdict: seal.verdict, reasons: [seal.reason] };
   if (gp) return { verdict: gp.verdict, reasons: [gp.reason] };
-  return { verdict: "VERIFIED", reasons: [], receiptSha256: computed };
+  return { verdict: "VERIFIED", reasons: [], receiptSha256: computed, ...(seal === "in-flight" ? { inFlight: true } : {}) };
 }
 /** composite.json: recompute composite_sha256, check every child against disk (TAMPERED first), then the composite signature. Unsigned or unchecked children under a signed composite make it UNCHECKED. */
 async function verifyCompositeFile(receiptPath: string, receipt: Record<string, unknown>, deps: VerifyDeps): Promise<VerifyResult> {

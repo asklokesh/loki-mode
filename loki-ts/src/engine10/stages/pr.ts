@@ -388,10 +388,15 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     const st = receiptStatusOf(verdict, draft, dl, seal.receipt_sha256 ?? null);
     if (!runReceiptStatus({ repoDir: ctx.repoDir, sha: headSha, state: st.state, description: st.description, pinnedOrigin, scriptPath, env })) notProvenOut.push("commit status loki/receipt not set"); // non-fatal, as the deep-verify status above
   }
+  const passport = await buildPassport(ctx.runDir, process.env, { anyVerdict: true, inFlight: true }); // the run is still publishing: no run.completed yet
+  if ("missing" in passport) { // an unsigned comment is never silent: the run's not-proven list and its events carry the reason too
+    notProvenOut.push(`receipt comment not signed: ${passport.missing}`);
+    ctx.emit("receipt.unsigned", "pr", { reason: passport.missing });
+  }
   const receiptComment = renderReceiptComment({
     verdict, draft, draftReason: draftReason(verdict, capHit), notProven: [...notProven, ...notProvenOut],
     receiptSha256: seal.receipt_sha256 ?? null, runId: ctx.runId, mutationProof: seal.mutation_line ?? null, display: dl ? `${dl.label}${dl.reason ? ` (${dl.reason})` : ""}` : null,
-    passport: await buildPassport(ctx.runDir, process.env, { anyVerdict: true }),
+    passport,
     costUsd: typeof (sealedReceipt?.["cost"] as { usd?: unknown } | undefined)?.usd === "number" ? (sealedReceipt!["cost"] as { usd: number }).usd : null,
     publicRepo: localOk || isGitlabOrigin(pinnedOrigin) ? null : repoIsPublic(pinnedOrigin, env, prChildTimeoutMs()),
   }); // the same items as the PR body (no new exposure), plus this stage's own commit-status misses
