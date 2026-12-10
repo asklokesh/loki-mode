@@ -88,6 +88,17 @@ export function classifyReceiptComment(body: string, keys: ReadonlyMap<string, K
   return v.verdict === "VERIFIED" ? { trust: "verified", runId: runId ?? ownRun, verdict, head, reason: "" } : { trust: "unverified", runId: runId ?? ownRun, verdict, head, reason: v.reasons[0] ?? "the signature does not check" };
 }
 
+/** CONTINUE-ANYWHERE: the receipt a comment carries, for a continue on a machine with no copy of the run: the envelope's predicate (the receipt body)
+ *  when the comment classifies verified or unchecked; null for an unverified one, which is never trusted for holds. */
+export function receiptOfComment(body: string, keys: ReadonlyMap<string, KeyObject>): { cls: ReceiptClass; receipt: Record<string, unknown> | null } {
+  const cls = classifyReceiptComment(body, keys);
+  if (cls.trust === "unverified") return { cls, receipt: null };
+  try {
+    const env = JSON.parse(passportsIn(body)[0]!.envelope) as DsseEnvelope, pred = (JSON.parse(Buffer.from(env.payload, "base64").toString("utf8")) as { predicate?: unknown }).predicate;
+    return { cls, receipt: pred && typeof pred === "object" && !Array.isArray(pred) ? pred as Record<string, unknown> : null };
+  } catch { return { cls, receipt: null }; }
+}
+
 /** One remote Loki run: a pull request whose head branch starts with loki/, and its receipt comment when there is one. */
 export interface RemoteRun { pr: number; url: string; state: "open" | "draft" | "merged" | "closed"; branch: string; runId: string | null; verdict: string | null; trust: ReceiptTrust; reason: string; updatedAt: string }
 type Gh = (args: string[]) => { ok: boolean; out: string };
