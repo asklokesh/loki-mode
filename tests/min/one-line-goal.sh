@@ -398,6 +398,6 @@ MWC_OUT4="$(cd "$MWH/.loki/repos/github.com/acme/fixture" && env -u LOKI_PROVIDE
 grep -q "^loki: this folder is not a checkout of acme/fixture; the run works in a worktree of Loki's own copy under $MWH/.loki/repos/github.com/acme/fixture\$" <<< "$MWC_OUT4" \
     && [ "$(git -C "$MWH" worktree list --porcelain | grep -c '^worktree ')" = 1 ] && [ ! -e "$MWH/.loki/repos/local" ] && [ -z "$(git -C "$MWH" for-each-ref refs/heads/loki/)" ] && [ -d "$MWH/.loki/repos/github.com/acme/fixture/mirror.git" ] \
     && ok "MW CLI records: a start from inside a record under a HOME that is a git repository uses Loki's mirror, never the HOME repository (no worktree, record or branch there)" \
-    || { bad "MW CLI records: rc $MWC_RC4"; printf '%s\n' "$MWC_OUT4" | head -4 | sed 's/^/    | /'; git -C "$MWH" worktree list | sed 's/^/    wt| /'; }
+    || { bad "MW CLI records: rc $MWC_RC4"; printf '%s\n' "$MWC_OUT4" | sed -n '1,4s/^/    | /p'; git -C "$MWH" worktree list | sed 's/^/    wt| /'; }
 
 finish
