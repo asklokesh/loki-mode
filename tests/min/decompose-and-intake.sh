@@ -817,6 +817,30 @@ console.log([text.length < sz.smallMaxChars() ? "short" : "long",
 [ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|planned:small:false:false:false|skipped:small:true:false:false|planned:large:false:false:false" ] \
     && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the judge says large, with the judged reason on the size, and is planned at its own size when the judge says plan; a judged-small answer does not lower a task the rule sized large by structure" \
     || bad "JUDGE INTAKE up gave: $JUP"
+# --- RELEASE B promise list (written, not run: the founder deferred suites to the final pass). A run with no acceptance list of its own gets one before
+# implement, written by a model: planStage.run on the skip path with a stubbed judge records it on the stage data and says so in the skip reason; promiseFor
+# keeps an issue's own list (no promise), reads a plan card's lines with their check tags (an untagged line is unclassified), and records why when the
+# judge is off. Plants: (B-E1) plan.ts promiseFor: drop the issueAcceptanceOf early return (the issue row reads a promise); (B-E2) intent_card.ts
+# promiseLineOf: ignore the check tag (the card row reads unclassified); (B-E3) plan.ts skip: drop "...pm" from the skipped data (the skip row reads none).
+PRM="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process"), j = JSON.stringify;
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "on";
+const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts"), sz = await import(R + "/loki-ts/src/engine10/sizing.ts");
+oc.__setJudgeCallForTests(async () => ({ text: j({ lines: [{ line: "The settings page lists every provider", check: "test" }, { line: "The redesign feels coherent", check: "none" }] }), usd: 0, outcome: "ok" }));
+const d = T + "/prm-skip", rd = d + "/.loki/runs/r"; fs.mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
+fs.writeFileSync(d + "/repomap.json", j({ files: ["src/app.ts"], entries: [], truncated: false })); fs.writeFileSync(rd + "/" + sz.JUDGED_SIZE_FILE, j({ size: "small", plan_or_skip: "skip", reason: "one change" }));
+const intake = { source: "text", task: "Add a settings page that lists the AI providers.", repomap_ref: d + "/repomap.json", testmap: { runners: ["bun"], tests: [] } };
+const ctx = { provider: "claude", repoDir: d, runDir: rd, outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
+const r = await pl.planStage.run(ctx, new AbortController().signal), p = r.data.promise;
+const mk = (n) => { const x = T + "/prm-" + n; fs.mkdirSync(x, { recursive: true }); return { runDir: x, repoDir: x, emit: () => {} }; };
+const issue = await pl.promiseFor(mk("issue"), { source: "issue", issue_acceptance: ["z"] }, "t", null, null, null, true);
+const card = await pl.promiseFor(mk("card"), { source: "text" }, "t", null, null, ["Acceptance: x works (check: command)", "Acceptance: y"], true);
+process.env.LOKI_JUDGE = "off"; const off = await pl.promiseFor(mk("off"), { source: "text" }, "t", null, null, null, true);
+console.log([r.status, r.reason, p ? p.source + ":" + p.lines.map((l) => l.check).join(",") : "none", j(issue), card.promise?.lines.map((l) => l.check + "=" + l.line).join(","), off.promise_none].join("|"));
+' 2>&1)"
+[ "$PRM" = "skipped|small task: implementer plans; 2 promised lines written before the build|judge:test,none|{}|command=x works,unclassified=y|LOKI_JUDGE is off, so no model wrote the list" ] \
+    && ok "Release B promise list: a skipped plan still records a model-written promise list with what checks each line, and says so; an issue's own list stands; plan card lines keep their check tags; judge off records why" \
+    || bad "Release B promise list gave: $PRM"
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
 # with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
