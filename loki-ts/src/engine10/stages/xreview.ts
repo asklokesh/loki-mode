@@ -241,7 +241,7 @@ export function followBlock(earlier: string[], answers: ReadonlyMap<number, stri
     "End your reply with exactly one line: `STILL OPEN: <the numbers of the earlier problems that are still open or only partly fixed, separated by commas>`, or `STILL OPEN: none`."];
 }
 /** REVIEW-CONVERGE: what the implement loop recorded as questions for the person (review_state.questions), as the seal review reads them. */
-export interface ReviewQuestion { finding: string; answer: string | null; question: string; lines: number[] }
+export interface ReviewQuestion { finding: string; answer: string | null; question: string; lines: number[]; choices?: string[]; judged?: true } // JUDGE: choices and judged when the adjudicator (implement.ts) made the question
 export const reviewQuestionsOf = (rs: unknown): ReviewQuestion[] => { const q = (rs as { questions?: unknown } | null | undefined)?.questions; return Array.isArray(q) ? q.filter((x): x is ReviewQuestion => !!x && typeof (x as ReviewQuestion).finding === "string" && typeof (x as ReviewQuestion).question === "string").map((x) => ({ ...x, lines: Array.isArray(x.lines) ? x.lines.filter((n) => Number.isInteger(n)) : [] })) : []; };
 /** The acceptance lines (1-based) a text names, by the rule seal's TWO READERS uses: the line's first 60 characters, case folded, appear in the text. Pure. */
 export const linesNamed = (text: string, asks: readonly string[]): number[] => { const t = text.toLowerCase(); return asks.flatMap((l, i) => { const k = l.toLowerCase().slice(0, 60).trim(); return k && t.includes(k) ? [i + 1] : []; }); };
@@ -317,3 +317,29 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
     return asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
   } catch { return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] }); }
 }
+
+/** JUDGE ADJUDICATOR (implement.ts): one verdict per finding still open after the builder's turn. "decision" at confidence 0.7 or more becomes a question for
+ *  the person; "fixable" keeps the finding and carries its instruction to the next builder; "note" keeps the finding and adds its reason to the disclosure.
+ *  Nothing here removes a DEFECT or UNMET finding: only the QUESTION path the run already has turns one into a question. */
+export interface FindingVerdict { n: number; kind: "fixable" | "decision" | "note"; confidence: number; evidence: string[]; reason: string; question?: string; choices?: string[]; instruction?: string }
+export const ADJUDICATE_MIN_CONFIDENCE = 0.7;
+const str = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
+/** The adjudicator's schema check: {verdicts: FindingVerdict[]} with each n in 1..count, or null (the rule stands). Pure. */
+export function adjudicationOf(v: unknown, count: number): FindingVerdict[] | null {
+  const xs = (v as { verdicts?: unknown } | null)?.verdicts;
+  if (!Array.isArray(xs)) return null;
+  const out: FindingVerdict[] = [];
+  for (const x of xs as Record<string, unknown>[]) {
+    const n = x?.["n"], kind = x?.["kind"], c = x?.["confidence"], reason = str(x?.["reason"], 400);
+    if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > count || (kind !== "fixable" && kind !== "decision" && kind !== "note") || typeof c !== "number" || !(c >= 0 && c <= 1) || !reason) continue;
+    const ev = Array.isArray(x["evidence"]) ? (x["evidence"] as unknown[]).map((e) => str(e, 200)).filter((e): e is string => !!e).slice(0, 5) : [];
+    const ch = Array.isArray(x["choices"]) ? (x["choices"] as unknown[]).map((e) => str(e, 200)).filter((e): e is string => !!e).slice(0, 4) : [];
+    const q = str(x["question"], 600), ins = str(x["instruction"], 600);
+    out.push({ n: n as number, kind, confidence: c, evidence: ev, reason, ...(q ? { question: q } : {}), ...(ch.length ? { choices: ch } : {}), ...(ins ? { instruction: ins } : {}) });
+  }
+  return out;
+}
+export const ADJUDICATE_QUESTION = "An independent reviewer read a code change and filed the findings below; the builder had a turn to fix or answer them and they are still open. For each finding decide: " +
+  "\"fixable\" (the code can be changed to close it; give a concrete instruction for the builder), \"decision\" (it turns on what the issue means or a choice only the person who filed it can make; give one plain question and its choices), " +
+  "or \"note\" (it states no defect in this change). Cite evidence as file:line or a quoted issue line. Reply with one JSON object: " +
+  '{"verdicts":[{"n":1,"kind":"fixable"|"decision"|"note","confidence":0.0-1.0,"evidence":["file:line"],"reason":"one sentence","question":"only for decision","choices":["only for decision"],"instruction":"only for fixable"}]}';
