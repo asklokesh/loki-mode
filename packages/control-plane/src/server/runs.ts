@@ -4,12 +4,14 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { displayFactsOf, displayLabel, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
-import { diffStatFor, mergeFor } from "./diffstat.ts";
+import { createHash } from "node:crypto";
+import { displayFactsOf, displayLabel, plainHold, type DisplayItem, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
 import { namedChangeIds, refoldSafely } from "./changes.ts";
+import { PUBLISH_ARGV } from "./spawn.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 
@@ -109,19 +111,38 @@ export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed"
 /** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a PARTIAL
  *  verdict is looked at: one indexed query per PARTIAL row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
  *  gate reads it. A failure gives the verdict itself, never an error. */
-export function displayFor(db: Db, sourceId: string, runId: string, verdict: string | null, evs?: EventEnvelope[]): { display_label: string | null; display_reason: string | null } {
-  if (verdict !== "PARTIAL") return { display_label: verdict, display_reason: null };
+export function displayFor(db: Db, sourceId: string, runId: string, verdict: string | null, evs?: EventEnvelope[]): { display_label: string | null; display_reason: string | null; holds: { kind: string; raw: string }[] | null } {
+  if (verdict !== "PARTIAL") return { display_label: verdict, display_reason: null, holds: null };
   try {
     const list = evs ?? db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, DISPLAY_TYPES))).orderBy(asc(events.seq)).all()
       .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
-    const d = displayLabel(displayFactsOf(list, null, "PARTIAL"));
-    return { display_label: d.label, display_reason: d.reason };
-  } catch (e) { process.stderr.write(`control-plane: display label for ${runId} not computed: ${(e as Error).message}\n`); return { display_label: verdict, display_reason: null }; }
+    const facts = displayFactsOf(list, null, "PARTIAL"), d = displayLabel(facts);
+    // Hub: the items that hold the label, read the way the decisions and checks routes read them (holdingItems), so the work list and the run page
+    // group and count the same items. Kind and raw line only (the raw line capped), the list needs nothing else.
+    const sealed = list.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
+    const plain = facts.notProven.map((l) => plainHold(l, { verdict: "PARTIAL", heldByKinds: heldByKindsOf(sealed) }));
+    return { display_label: d.label, display_reason: d.reason, holds: holdingItems(plain, d.items).map((i) => ({ kind: i.kind, raw: i.raw.slice(0, 400) })) };
+  } catch (e) { process.stderr.write(`control-plane: display label for ${runId} not computed: ${(e as Error).message}\n`); return { display_label: verdict, display_reason: null, holds: null }; }
+}
+/** The held_by kinds a receipt.sealed (or run.completed) event names. */
+export const heldByKindsOf = (d: Record<string, unknown> | undefined | null): string[] => (Array.isArray(d?.["held_by"]) ? (d!["held_by"] as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
+/** The id of a holding item: the first 16 hex of the sha256 of its raw receipt line (what the decisions table keys on). */
+export const holdItemId = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
+export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string }
+/** The items that hold a finished run's label: every plain line whose holds is "yes", then the display label's own items (what "N items to check" and
+ *  "N items left to finish" count), each raw line once. One reader for GET /v1/work, the checks route and the decisions routes, so they cannot
+ *  disagree. A line no rule knows (holds "unknown") that the display label does not hold, such as "PR not opened: ...", is not an item. */
+export function holdingItems(plain: readonly PlainHold[], dlItems: readonly DisplayItem[]): HoldingItem[] {
+  const items: HoldingItem[] = [], seen = new Set<string>();
+  const fileOf = (raw: string): string | null => dlItems.find((i) => i.raw === raw)?.file ?? null;
+  for (const p of plain) if (p.holds === "yes" && !seen.has(p.raw)) { seen.add(p.raw); items.push({ id: holdItemId(p.raw), kind: p.kind, plain: p.plain, file: fileOf(p.raw), raw: p.raw }); }
+  for (const i of dlItems) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: holdItemId(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw }); }
+  return items;
 }
 const withLive = (db: Db, r: typeof runs.$inferSelect) => {
   const p = { ...parseRun(r), title: taskTitle(db, r.sourceId, r.runId) };
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
-  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null };
+  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
 };
 
 /** Live view of one run from its events so far: current stage, files touched. Elapsed is computed per request. */
@@ -225,6 +246,21 @@ export function stopReason(evs: EventEnvelope[], verdict: string | null): { reas
 }
 
 /** Summary row plus the folded detail: stage timeline, receipt, not_proven. Null when the run is unknown. */
+const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
+/** The receipt line seal writes when the pull request was not opened ("PR not opened: <why>"). Not an item that holds the label: a delivery fact. */
+export const PR_NOT_OPENED = "PR not opened: ";
+const GITHUB_PR = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
+/** Hub delivery: the branch the work is on (run.started data.branch), why no pull request was opened (the receipt's PR not opened line, prefix
+ *  dropped), the command that publishes the run (PUBLISH_ARGV, the one place it is spelled), and the pull request a later publish opened:
+ *  `loki start --resume` writes published-pr.json in the run directory and never appends to the signed log, so the run's own pr_url stays null and
+ *  pr_url here is that record's link (a github.com pull request URL only). Nothing here is guessed: absent is null. */
+export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly string[], runId: string, prUrl: string | null, published: Record<string, unknown> | null = null) {
+  const b = str(evs.find((e) => e.type === "run.started")?.data?.["branch"]);
+  const line = notProven.find((l) => l.startsWith(PR_NOT_OPENED));
+  const pub = published && published["run_id"] === runId && typeof published["url"] === "string" && GITHUB_PR.test(published["url"] as string) ? { url: published["url"] as string, draft: published["draft"] === true, at: str(published["at"]) } : null;
+  return { branch: b && BRANCH_NAME.test(b) && !b.includes("..") ? b : null, pr_url: prUrl ?? pub?.url ?? null, published: pub, not_opened: line ? line.slice(PR_NOT_OPENED.length).trim().slice(0, 1000) || null : null, publish_command: PUBLISH_ARGV("loki", runId).join(" ") };
+}
+
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -266,5 +302,6 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof,
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
+    delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),
   };
 }

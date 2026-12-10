@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useWork } from "../lib/data";
 import {
   ago, attemptsText, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, repoName, rowsSignature, runKey, runTitle, tone,
-  workBucketSeen, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
+  workBucketSeen, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
@@ -104,7 +104,7 @@ function Work({ title, sub, selected, filter, onClearFilter, prs, bucket, q, set
             {where} · {attemptsText(i.attempts)}{t === "run" && i.latest.current_stage ? ` · ${i.latest.current_stage.replace(/_/g, " ")}` : ""} · {ago(i.latest.started_at)}
             {pk !== "none" ? <> · <span className={`prmark ${pk}`}>{PR_WORDS[pk]}</span></> : null}
           </span>
-          {i.reason ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{i.reason}</span> : null}
+          {workReason(i) ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{workReason(i)}</span> : null}
         </a>
         {earlier.length > 0 ? <button className="attempts" aria-expanded={open} onClick={() => setOpenId(open ? null : i.id)}>{open ? "Hide" : "Show"} {earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</button> : null}
         {open ? earlier.map((r) => (

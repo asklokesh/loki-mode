@@ -65,7 +65,10 @@ let prState = { url: PR, number: 106, state: "OPEN", isDraft: true, headRefName:
 const gh = async (argv: string[]) => { ghCalls.push(argv); return { code: 0, stdout: JSON.stringify(prState), stderr: "" }; };
 let policyMode: "allow" | "approval" | "deny" = "allow";
 const policy = () => (policyMode === "allow" ? { decision: "allow", reason: "no policy file" } : policyMode === "deny" ? { decision: "deny", reason: "pr denied by rule r1" } : { decision: "approval", reason: "needs approval", record: { id: "b".repeat(64) } });
-const deps = { pushScript: SCRIPT, gh, policy, originOf: () => "https://github.com/o/r.git" };
+// The publish route's runner: records argv and cwd, answers what pubOut says. No loki binary is ever run here.
+let pubOut: { exit: number | null; stdout: string; stderr: string } = { exit: 0, stdout: "", stderr: "" };
+const pubCalls: [string[], string][] = [];
+const deps = { pushScript: SCRIPT, gh, policy, originOf: () => "https://github.com/o/r.git", bin: "loki-test-bin", publish: async (argv: string[], cwd: string) => { pubCalls.push([argv, cwd]); return pubOut; } };
 // routes/index.ts registers registerDecisions in routeModules; the legs put the stubbed push script, gh and policy gate in its place.
 const mods = routeModules as unknown as Array<(ctx: unknown) => void>, decAt = mods.indexOf(dec.registerDecisions as never);
 if (decAt < 0) throw new Error("routes/index.ts does not register registerDecisions");
@@ -314,6 +317,81 @@ await leg("removing a run removes its decisions and ready record, so the same ru
   await ingest("hub-r3", runEvents("hub-r3"));
   const g = await call(t.app, "GET", D3, { tok: OWNER });
   eq([g.status, (g.json.items as { decision: unknown }[]).map((i) => i.decision), g.json.all_fair], [200, [null], false], "undecided again");
+});
+// Hub actions: POST /v1/runs/:source/:run/publish on a trimmed copy of a real PARTIAL run whose pull request was not opened (hub-actions-run.json).
+// Planted defects (run 2026-12-09, each applied alone to routes/decisions.ts, this driver run, the file restored from a copy; each turned only the
+// leg named red): U1 drop the loopback and origin checks (guards leg); U2 skip the pr_exists check (guards leg); U3 drop the parsed-link check so
+// any exit 0 is success (failed-publish leg); U4 answer success without the audit row (argv leg). After the argv became loki start --resume
+// (2026-12-10, same method): U5 runs.ts deliveryOf takes a published-pr.json naming another run; U6 publish ignores the published record and runs
+// again (each turned the already-opened leg red).
+const hubFx = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/hub-actions-run.json"), "utf8")) as { run_id: string; events: { type: string; stage: string | null; ts: string; data: Record<string, unknown> }[] };
+const HUB = hubFx.run_id, PUB = `/v1/runs/srcH/${HUB}/publish`;
+const hubEvents = (run: string, edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => hubFx.events.map((e, seq) => { const c = structuredClone(e); edit?.(c); return { v: 1, seq, ts: c.ts, run, type: c.type, stage: c.stage, data: c.data }; });
+await ingest(HUB, hubEvents(HUB));
+await ingest("hub-failed", hubEvents("hub-failed", (e) => { if (e.type === "receipt.sealed" || e.type === "run.completed" || (e.type === "stage.completed" && e.stage === "seal")) e.data.verdict = "FAILED"; }));
+await leg("hub actions: the checks route and the decisions route list the same items of the real run, by the same ids, and PR not opened is neither", async () => {
+  const c = await call(t.app, "GET", `/v1/runs/srcH/${HUB}/checks`, { tok: OWNER }), g = await call(t.app, "GET", `/v1/runs/srcH/${HUB}/decisions`, { tok: OWNER });
+  const ci = c.json.items as { id: string; kind: string; raw: string }[], di = g.json.items as { id: string; raw: string }[];
+  eq([ci.length, di.length, g.json.decidable], [3, 3, false], "three items, PARTIAL takes no decisions");
+  eq(ci.map((i) => i.id).sort(), di.map((i) => i.id).sort(), "same ids");
+  ok(![...ci, ...di].some((i) => i.raw.startsWith("PR not opened")), "PR not opened is not an item");
+  const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });
+  eq([d.json.display_reason, (d.json.holds as unknown[]).length], ["2 items left to finish", 3], "the detail carries the same three items");
+});
+await leg("hub actions: publish guards: a remote peer, a cross-site origin, a member token, an unknown run, a run with a pull request and a FAILED run are refused, nothing runs, each is audited", async () => {
+  const n0 = pubCalls.length, a0 = audits("run.publish").length;
+  const remote = await call(t.app, "POST", PUB, { tok: OWNER, body: {}, peer: "10.0.0.5" });
+  const cross = await call(t.app, "POST", PUB, { tok: OWNER, body: {}, headers: { origin: "https://evil.example" } });
+  const m = ten.createToken(t.db, { orgId: "acme", name: "pub-alice", userId: "alice" });
+  const member = await call(t.app, "POST", PUB, { tok: m.token, body: {} });
+  const unknown = await call(t.app, "POST", "/v1/runs/srcH/nope/publish", { tok: OWNER, body: {} });
+  const hasPr = await call(t.app, "POST", "/v1/runs/srcH/hub-r1/publish", { tok: OWNER, body: {} });
+  const failed = await call(t.app, "POST", "/v1/runs/srcH/hub-failed/publish", { tok: OWNER, body: {} });
+  eq([[remote.status, remote.json.code], [cross.status, cross.json.code], [member.status, member.json.code], [unknown.status, unknown.json.code], [hasPr.status, hasPr.json.code, hasPr.json.pr_url], [failed.status, failed.json.code]],
+    [[403, "loopback_only"], [403, "origin_not_allowed"], [403, "scope_missing"], [404, "run_not_found"], [409, "pr_exists", PR], [409, "not_publishable"]], "refusals");
+  eq(pubCalls.length - n0, 0, "nothing ran");
+  ok(audits("run.publish").length - a0 >= 5 && audits("run.publish").slice(a0).every((x) => x.result === "refused"), "each handler refusal is audited as refused");
+});
+await leg("hub actions: publish runs the one argv constant (PUBLISH_ARGV) in the run's checkout; the run page shows the same command", async () => {
+  const sp = await import(join(CP, "server/spawn.ts"));
+  eq(sp.PUBLISH_ARGV("loki", "r1"), ["loki", "start", "--resume", "r1"], "the constant");
+  // What loki start --resume prints on a new pull request (run_outputs.ts publishFinished).
+  pubOut = { exit: 0, stdout: `published run ${HUB}: PR https://github.com/asklokesh/FireLater/pull/120\n`, stderr: "" };
+  const r = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq([r.status, r.json.pr_url, r.json.command], [200, "https://github.com/asklokesh/FireLater/pull/120", `start --resume ${HUB}`], `success ${r.text.slice(0, 200)}`);
+  eq(pubCalls.at(-1), [["loki-test-bin", "start", "--resume", HUB], realpathSync(REPO)], "argv and cwd");
+  const a = audits("run.publish").at(-1)!;
+  eq([a.result, a.target, a.detail], ["ok", `srcH/${HUB}`, `start --resume ${HUB} opened https://github.com/asklokesh/FireLater/pull/120`], "audited");
+  const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });
+  eq(d.json.delivery, { branch: `loki/${HUB}`, pr_url: null, published: null, not_opened: "engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1)", publish_command: `loki start --resume ${HUB}` }, "delivery on the detail");
+});
+await leg("hub actions: a failed publish answers 502 in git's own words; one that prints no link, or a link to another repository, is not reported as opened", async () => {
+  pubOut = { exit: 1, stdout: "", stderr: "To github.com:asklokesh/FireLater.git\n ! [remote rejected] loki/x -> loki/x (permission denied)\nerror: failed to push some refs\n" };
+  const f = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq([f.status, f.json.code], [502, "publish_failed"], "failed");
+  ok(String(f.json.error).includes("[remote rejected] loki/x -> loki/x (permission denied)") && String(f.json.error).includes("(exit 1)"), `git's words: ${f.json.error}`);
+  pubOut = { exit: 0, stdout: "done\n", stderr: "" };
+  const u = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  pubOut = { exit: 0, stdout: "https://github.com/someone/else/pull/9\n", stderr: "" };
+  const o = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq([u.status, u.json.code, o.status, o.json.code], [502, "publish_unconfirmed", 502, "publish_unconfirmed"], "unconfirmed");
+  eq([dec.prUrlIn("see https://github.com/a/b/pull/12."), dec.prUrlIn("https://github.com/a/b/pull/12x"), dec.prUrlIn("none")], ["https://github.com/a/b/pull/12", null, null], "link parsing");
+  pubOut = { exit: 0, stdout: "", stderr: "" };
+});
+await leg("hub actions: \"already opened\" is success with its link; published-pr.json (the signed log is never appended) puts the link on the detail and a second publish answers it without running", async () => {
+  pubOut = { exit: 0, stdout: `publish: run ${HUB} already opened its pull request: https://github.com/asklokesh/FireLater/pull/121\n`, stderr: "" };
+  const a = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq([a.status, a.json.pr_url], [200, "https://github.com/asklokesh/FireLater/pull/121"], "already opened");
+  const runDir = join(REPO, ".loki", "runs", HUB); mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "published-pr.json"), JSON.stringify({ run_id: HUB, url: "https://github.com/asklokesh/FireLater/pull/121", draft: true, existing: false, at: "2026-12-10T00:00:00.000Z" }) + "\n");
+  const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });
+  eq([d.json.pr_url, (d.json.delivery as { pr_url: string }).pr_url, (d.json.delivery as { published: unknown }).published], [null, "https://github.com/asklokesh/FireLater/pull/121", { url: "https://github.com/asklokesh/FireLater/pull/121", draft: true, at: "2026-12-10T00:00:00.000Z" }], "the run's own pr_url stays null; delivery carries the published link");
+  const n0 = pubCalls.length;
+  const again = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq([again.status, again.json.existing, again.json.pr_url, pubCalls.length - n0], [200, true, "https://github.com/asklokesh/FireLater/pull/121", 0], "answered from the record, nothing run");
+  writeFileSync(join(runDir, "published-pr.json"), JSON.stringify({ run_id: "another-run", url: "https://github.com/asklokesh/FireLater/pull/9" }) + "\n");
+  eq((await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER })).json.delivery && ((await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER })).json.delivery as { pr_url: unknown }).pr_url, null, "a record naming another run is ignored");
+  rmSync(join(runDir, "published-pr.json"));
 });
 await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/:run is identical with and without the module registered", async () => {
   const with1 = (await call(t.app, "GET", "/v1/runs/srcH/hub-r2", { tok: OWNER })).text;

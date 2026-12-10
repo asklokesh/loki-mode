@@ -6,22 +6,24 @@
 import { useEffect, useState } from "react";
 import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RetryRequest, type RunDecisions } from "../api";
 import { diffReading } from "../lib/detail";
-import { ago } from "../lib/model";
+import { ago, findingOf, groupHolding, holdKindOf, notRunWhy, type HoldKindGroup } from "../lib/model";
 
-/** What to do with an item, in one sentence, by kind. Only a person can judge intent, so every sentence asks for a read, never for a verdict. */
-function todo(it: CheckItem): string {
-  const k = it.kind.toLowerCase();
-  if (k.includes("weaken") || k.includes("changed test")) return "Read the edit. If the test still checks what it used to, this is fine.";
-  if (k.includes("scope")) return "Read the edit and decide whether it belongs in this change.";
-  if (k.includes("fail")) return "Read why it failed before sending the work back.";
-  return "Read it and decide whether it should keep the label where it is.";
+/** Why an item matters, in one sentence, by kind. Only a person can judge intent, so a sentence asks for a read, never for a verdict. */
+function why(it: { kind: string; raw?: string; plain?: string }): string {
+  const k = holdKindOf(it).kind, kind = it.kind.toLowerCase();
+  if (k === "finding") return "The reviewer says this is still wrong after Loki's fix round, so the work is not verified until it is fixed or you accept it.";
+  if (k === "notrun") return "Nothing has proven what this check covers, so the work is not verified until it runs and passes.";
+  if (kind.includes("weaken") || kind.includes("changed test")) return "Read the edit. If the test still checks what it used to, this is fine.";
+  if (kind.includes("scope")) return "Read the edit and decide whether it belongs in this change.";
+  if (kind.includes("fail")) return "Read why it failed before sending the work back.";
+  return "Loki counts this as a reason the work is not verified.";
 }
 
 /** Items that name the same file are one item: the server de-duplicates by file, and this keeps an older answer from showing a file twice. */
 export function dedupeByFile(items: readonly CheckItem[]): CheckItem[] {
   const seen = new Set<string>(), out: CheckItem[] = [];
   for (const it of items) {
-    const key = it.file ? `f:${it.file}` : `p:${it.kind}:${it.plain}`;
+    const key = it.file ? `f:${it.file}` : `p:${it.kind}:${it.raw ?? it.plain}`;
     if (seen.has(key)) continue;
     seen.add(key); out.push(it);
   }
@@ -39,26 +41,111 @@ function Diff({ it }: { it: CheckItem }) {
   );
 }
 
-/** full: the To check tab (the reading, the edit, Details). Otherwise the short form for the overview's lead card. */
-export function CheckItems({ items, full }: { items: readonly CheckItem[]; full: boolean }) {
+/** A command to run in a terminal, with a copy button. The command is shown whole; copying never changes it. */
+export function CopyCommand({ cmd, cwd = null, label = "Copy the command" }: { cmd: string; cwd?: string | null; label?: string }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const text = cwd ? `cd ${/^[A-Za-z0-9._/-]+$/.test(cwd) ? cwd : `'${cwd.replace(/'/g, "'\\''")}'`} && ${cmd}` : cmd;
+  const copy = (): void => {
+    const done = (ok: boolean): void => setSaid(ok ? "Copied." : "Your browser did not allow copying. Select the command and copy it.");
+    try { void navigator.clipboard.writeText(text).then(() => done(true), () => done(false)); } catch { done(false); }
+  };
+  return (
+    <div>
+      <div className="raw" aria-label="Command">{text}</div>
+      <div className="btns"><button type="button" className="btn" onClick={copy}>{label}</button></div>
+      {said ? <p className="msg" role="status">{said}</p> : null}
+    </div>
+  );
+}
+
+/** What one item is, in plain words, by kind: a reviewer finding as readable text with its tag, a check that did not run with why and the command
+ *  that runs it, anything else with its plain sentence and (full) its edit. */
+export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
+  const k = holdKindOf(it).kind;
+  if (k === "finding") {
+    const f = findingOf(it.raw ?? it.plain);
+    return (
+      <>
+        <b>{f.tag ? <><span className={`k ${f.tag}`}>{f.tag}</span> </> : null}{f.short}</b>
+        <div className="do">{why(it)}</div>
+        {f.more || f.cut ? (
+          <details><summary>Read the whole finding</summary>
+            <div className="raw">{f.text}</div>
+            {f.cut ? <p className="note">The run recorded only this much of the finding; it ends here in the run's own record.</p> : null}
+          </details>
+        ) : null}
+      </>
+    );
+  }
+  if (k === "notrun") {
+    const w = notRunWhy(it.why);
+    return (
+      <>
+        <b>A check did not run{it.file ? <>: <span className="mono">{it.file}</span></> : null}</b>
+        <div className="do">{w ? `${w} ` : ""}{why(it)}</div>
+        {it.cmd ? <><CopyCommand cmd={it.cmd} cwd={it.cwd ?? null} />{it.cwd ? <p className="note">It runs from the <span className="mono">{it.cwd}</span> folder: the check's name puts its file there.</p> : null}</> : <p className="note">The run did not record the command for this check.</p>}
+      </>
+    );
+  }
+  const reading = diffReading(it.diff);
   return (
     <>
-      {dedupeByFile(items).map((it, i) => {
-        const reading = diffReading(it.diff);
-        return (
-          <div className="item" key={`${it.file ?? it.plain}-${i}`}>
-            <span className="num">{i + 1}</span>
-            <div>
-              <b>{it.file ? it.plain.replace(/[.\s]+$/, "") : it.plain}{it.file ? <>: <span className="mono">{it.file}</span></> : null}</b>
-              <div className="do">{reading ? `${reading} ` : ""}{todo(it)}</div>
-              {full ? <Diff it={it} /> : null}
-              {full ? <details><summary>Details</summary><div className="raw">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nholds the label: yes`}</div></details> : null}
-            </div>
-          </div>
-        );
-      })}
+      <b>{it.file ? it.plain.replace(/[.\s]+$/, "") : it.plain}{it.file ? <>: <span className="mono">{it.file}</span></> : null}</b>
+      <div className="do">{reading ? `${reading} ` : ""}{why(it)}</div>
+      {full ? <Diff it={it} /> : null}
     </>
   );
+}
+
+/** Have Loki fix the open findings: one action for every open reviewer finding of the run, with whether the server would take it. */
+export interface FixAction { can: boolean; whyNot: string | null; busy: boolean; onFix: () => void; note: string }
+
+/** What holds the label, one numbered entry per item (the count the whole Hub shows), grouped by kind, each with its reading and its controls. full: the To check
+ *  tab (edits, every finding whole, the decision buttons). Otherwise the short form for the Overview's lead card. */
+/** decideOff: the decisions route refuses this run (it takes decisions only on READY FOR REVIEW), so each item's decision buttons are drawn off with
+ *  this reason. A run that takes decisions draws DecisionsView instead, whose buttons post. */
+export function HoldList({ items, full, fix = null, decideOff = null, primaryFix = false }: { items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean }) {
+  const groups: HoldKindGroup<CheckItem>[] = groupHolding(dedupeByFile(items));
+  let n = 0; // every item has its own number (the count the Hub shows); items of one kind stay together under the kind's title
+  return (
+    <>
+      {full && decideOff ? <p className="note">{decideOff}</p> : null}
+      {groups.map((g) => (
+        <div key={g.key}>
+          {g.items.length > 1 ? <div className="verdict" style={{ fontSize: 16, marginTop: 14 }}>{g.title}</div> : null}
+          {g.items.map((it, i) => (
+            <div className="item" key={`${it.id ?? it.raw ?? it.plain}-${i}`}>
+              <span className="num">{++n}</span>
+              <div>
+                <ItemReading it={it} full={full} />
+                {full && decideOff ? (
+                  <div className="btns">
+                    <button className="btn" disabled title={decideOff}>{g.kind === "finding" ? "It is fair as it is" : "It is fair"}</button>
+                    <button className="btn" disabled title={decideOff}>Not fair</button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ))}
+          {g.kind === "finding" && fix ? (
+            <div style={{ marginLeft: 38, marginBottom: 14 }}>
+              <div className="btns">
+                <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
+                  {g.items.length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.items.length} findings`}
+                </button>
+              </div>
+              <p className="note">{fix.can ? fix.note : fix.whyNot}</p>
+            </div>
+          ) : null}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** The short list the Overview's lead card used before the Hub actions: kept for callers that draw items without controls. */
+export function CheckItems({ items, full }: { items: readonly CheckItem[]; full: boolean }) {
+  return <HoldList items={items} full={full} />;
 }
 
 /** Who decided, in words: the server records "local" for the owner of this Control Plane, as its ready route words it. */
@@ -81,7 +168,7 @@ export interface DecisionsProps {
 
 /** The To check list with a decision per item, pure in its props. Buttons render only while the server says the run is decidable. */
 export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack }: DecisionsProps) {
-  const diffOf = (it: DecisionItem): CheckItem | null => (it.file ? checks.find((c) => c.file === it.file) ?? null : null);
+  const diffOf = (it: DecisionItem): CheckItem | null => checks.find((c) => c.id === it.id) ?? (it.file ? checks.find((c) => c.file === it.file) ?? null : null);
   const fair = dec.items.filter((i) => i.decision === "fair").length;
   const canReady = dec.decidable && dec.all_fair && dec.ready === null;
   return (
@@ -92,9 +179,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
           <div className="item" key={it.id}>
             <span className="num">{i + 1}</span>
             <div>
-              <b>{it.file ? it.plain.replace(/[.\s]+$/, "") : it.plain}{it.file ? <>: <span className="mono">{it.file}</span></> : null}</b>
-              <div className="do">{c && diffReading(c.diff) ? `${diffReading(c.diff)} ` : ""}{todo({ kind: it.kind, plain: it.plain, file: it.file, holds: true, diff: null })}</div>
-              {c ? <Diff it={c} /> : null}
+              <ItemReading it={c ? { ...c, id: it.id, raw: it.raw } : { id: it.id, kind: it.kind, plain: it.plain, file: it.file, raw: it.raw, holds: true, diff: null }} full />
               <p className={`dline ${line.tone}`}>{line.text}</p>
               {dec.decidable ? (
                 <div className="btns">

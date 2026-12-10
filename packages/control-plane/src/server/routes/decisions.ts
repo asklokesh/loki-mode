@@ -16,7 +16,6 @@
 // anyone else emits no receipt.sealed, so without this check the decisions would stay current and be applied to code the receipt never covered.
 // Storage: tables run_decisions and run_ready (migration 0015, declared in schema.ts too), read and written through the raw SQLite handle.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { closeSync, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -32,7 +31,8 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, type GhRunner } from "../repos.ts";
-import { loadEvents, runDetail } from "../runs.ts";
+import { holdingItems, loadEvents, runDetail, type HoldingItem } from "../runs.ts";
+import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 
@@ -54,14 +54,26 @@ export interface DecisionDeps {
   gh?: GhRunner;
   policy?: (repoDir: string, runId: string) => PolicyGate;
   originOf?: (repoDir: string) => string | null;
+  /** The loki binary the publish route runs (default ctx.startBin, else "loki" on PATH). */
+  bin?: string;
   now?: () => Date;
+  /** The publish route's runner: argv in the run's checkout, exit code and output back. Absent: runCollect (spawn.ts), which runs the real binary. */
+  publish?: (argv: string[], cwd: string) => Promise<{ exit: number | null; stdout: string; stderr: string }>;
 }
+/** The labels whose run the publish route will publish: a sealed result Loki stands behind. FAILED, TAMPERED and the rest are never published. */
+export const PUBLISHABLE: readonly string[] = ["VERIFIED", DISPLAY_READY, "PARTIAL"];
+/** A pull request link in what the publish command printed: the last github.com pull request URL on its own, else null. */
+export function prUrlIn(text: string): string | null {
+  const all = [...text.matchAll(/https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}(?![0-9A-Za-z/])/g)].map((m) => m[0]);
+  const last = all.length ? all[all.length - 1]! : null;
+  return last && PR_URL.test(last) ? last : null;
+}
+/** The last few non-empty lines of a command's output, cleaned: git's and the command's own words for why it failed. */
+export const tailWords = (text: string, lines = 4): string => clean(text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-lines).join(" / "), 600);
 
 /** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
 export const clean = (s: string, max: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
-const itemIdOf = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
-
-export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string }
+export type { HoldingItem };
 type RunView = { source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
 
 /** The run as this server records it: its display label, its CURRENT receipt sha (the last receipt.sealed), its pull request, and the items that
@@ -73,12 +85,9 @@ export function runView(db: RouteCtx["db"], source: string, run: string): RunVie
   const evs = loadEvents(db, source, run);
   const lastSeal = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
   const receipt = typeof lastSeal?.["receipt_sha256"] === "string" && SHA256.test(lastSeal["receipt_sha256"] as string) ? (lastSeal["receipt_sha256"] as string) : null;
-  const items: HoldingItem[] = [], seen = new Set<string>();
   let dl: ReturnType<typeof displayLabel> | null = null;
   try { dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); } catch { dl = null; }
-  const fileOf = (raw: string): string | null => dl?.items.find((i) => i.raw === raw)?.file ?? null;
-  for (const p of d.not_proven_plain) if (p.holds === "yes" && !seen.has(p.raw)) { seen.add(p.raw); items.push({ id: itemIdOf(p.raw), kind: p.kind, plain: p.plain, file: fileOf(p.raw), raw: p.raw }); }
-  for (const i of dl?.items ?? []) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: itemIdOf(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw }); }
+  const items = holdingItems(d.not_proven_plain, dl?.items ?? []);
   return { source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
 }
 
@@ -269,6 +278,50 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256 }, all_fair: st.all_fair };
     if (decision === "not_fair") body.retry = retryPayload(k.source, k.run, it, note);
     return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
+  });
+
+  // publish: a finished, sealed run whose pull request was not opened is published by the installed loki (PUBLISH_ARGV in spawn.ts, the one
+  // place its argv is spelled) in the run's own checkout. Same guards as ready: loopback only, same origin, a scoped token needs runs:write and an
+  // approver role, audited. Success is a pull request link for the run's own repository parsed from what the command printed, nothing less.
+  act.post("/v1/runs/:source/:run/publish", async (c) => {
+    const k = ids(c);
+    const target = k ? `${k.source}/${k.run}` : "invalid";
+    type S = 200 | 400 | 403 | 404 | 409 | 413 | 502;
+    const done = (status: S, result: string, body: Record<string, unknown>, detail?: string) => { audit(db, { kind: "run.publish", target, result, detail: detail ?? String(body.code ?? body.error ?? "") }); return c.json(body, status); };
+    if (!ctx.local(c)) return done(403, "refused", { error: "loopback JSON requests only", code: "loopback_only" });
+    if (!sameOrigin(c)) return done(403, "refused", { error: "origin not allowed", code: "origin_not_allowed" });
+    if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
+    const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.publish", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
+    const actor = currentActor();
+    if (actor && actor.kind !== "owner" && !APPROVER_ROLES.includes(actor.role)) return done(403, "refused", { error: `a ${actor.role} may not open a pull request for a run; ask an admin`, code: "role_cannot_approve" });
+    const b = await readBody(c); if (b instanceof Response) return b;
+    const v = runView(db, k.source, k.run);
+    if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
+    if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
+    if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt, so there is nothing to publish", code: "no_receipt" });
+    if (v.prUrl) return done(409, "refused", { error: "this run already has a pull request", code: "pr_exists", pr_url: v.prUrl });
+    // A pull request an earlier publish opened (published-pr.json; the signed log is never appended, so v.prUrl stays null) is answered as success.
+    const already = runDetail(db, k.source, k.run)?.delivery.published?.url ?? null;
+    if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
+    if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or PARTIAL is published; this one reads ${v.label ?? "no label"}`, code: "not_publishable", display_label: v.label });
+    const repoRow = sql.query("select realpath from local_repos where source_id = ?").get(k.source) as { realpath: string } | null;
+    let repo = "";
+    try { repo = repoRow ? realpathSync(repoRow.realpath) : ""; } catch { repo = ""; }
+    if (!repo) return done(404, "refused", { error: "this run's repository is not known on this machine", code: "repo_not_local" });
+    const key = `publish:${k.source}/${k.run}`;
+    if (busy.has(key)) return done(409, "refused", { error: "this run is already being published", code: "busy" });
+    busy.add(key);
+    try {
+      const argv = PUBLISH_ARGV(deps.bin ?? ctx.startBin ?? "loki", k.run), shown = argv.slice(1).join(" ");
+      const r = await (deps.publish ?? ((a, cwd) => runCollect(a, cwd)))(argv, repo);
+      if (r.exit !== 0) return done(502, "error", { error: `loki ${shown} did not open the pull request${r.exit === null ? "" : ` (exit ${r.exit})`}: ${tailWords(`${r.stdout}\n${r.stderr}`) || "it printed nothing"}`, code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
+      // loki start --resume prints "published run <id>: PR <url>" (or "PR reused <url>") on a new pull request and "publish: run <id> already opened its
+      // pull request: <url>" when one exists; both exit 0 and both are success. Read both streams: the line goes to stdout today.
+      const url = prUrlIn(`${r.stdout}\n${r.stderr}`);
+      const repoOf = url ? PR_URL.exec(url)![1]!.toLowerCase() : null;
+      if (!url || (v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { error: `loki ${shown} finished but printed no pull request link for ${v.originRepo ?? "this repository"}, so the Hub cannot confirm one was opened`, code: "publish_unconfirmed" });
+      return done(200, "ok", { ok: true, pr_url: url, command: shown }, `${shown} opened ${url}`);
+    } finally { busy.delete(key); }
   });
 
   // ready touches GitHub with this machine's gh login, so it lives on the loopback-only router, as stop, retry and resume do.
