@@ -190,12 +190,14 @@ await leg("merge: read from merge-state.json, else the receipt's pr_base.branch_
   t.close();
 });
 
-await leg("runners: one per reporting source, counted from the runs it recorded", async () => {
+// GET /v1/runners is the runner registry (routes/runners.ts, legs in fixtures/control-runners.ts): runs no runner report claimed are one unnamed row per source.
+await leg("runners: runs no runner claimed are one unnamed row per source, counted from the runs it recorded", async () => {
   const t = mk();
   await put(t, "s1", "w-u1", { repo: "acme/api" }); await put(t, "s1", "w-u2", { repo: "acme/api", running: true }); await put(t, "s2", "w-u3", { repo: "beta/web" });
   const r = await call(t, "/v1/runners");
-  const by = Object.fromEntries([...r.json.runners].sort((x: any, y: any) => x.id.localeCompare(y.id)).map((x: any) => [x.id, [x.name, x.version, x.running, x.runs_total, typeof x.last_event_at]]));
-  eq(by, { s1: ["s1", null, 1, 2, "string"], s2: ["s2", null, 0, 1, "string"] }, "runners");
+  const by = Object.fromEntries([...r.json.runners].sort((x: any, y: any) => x.id.localeCompare(y.id)).map((x: any) => [x.id, [x.name, x.version, x.running, x.identity, typeof x.last_heard_at]]));
+  const U = "unnamed runner (older Loki)";
+  eq(by, { "source:s1": [U, null, 1, "none", "string"], "source:s2": [U, null, 0, "none", "string"] }, "runners");
   t.close();
 });
 
@@ -212,7 +214,7 @@ await leg("tenancy: a scoped token sees only its organisation's work and runners
   eq([w.status, w.json.work.map((x: any) => x.issue_ref), w.json.counts.all], [200, ["acme/api#1"], 1], "scoped work");
   eq((await call(t, "/v1/work?repo=beta/web", alice)).json.work, [], "repo filter cannot widen the scope");
   const ru = await call(t, "/v1/runners", alice);
-  eq(ru.json.runners.map((x: any) => [x.id, x.name, x.runs_total]), [["sa", "sa", 1]], "scoped runners");
+  eq(ru.json.runners.map((x: any) => [x.id, x.name, x.identity]), [["source:sa", "unnamed runner (older Loki)", "none"]], "scoped runners");
   eq((await call(t, "/v1/runs/sb/w-y1/checks", alice)).status, 404, "another organisation's checks");
   const own = await call(t, "/v1/runs/sa/w-x1/checks", alice);
   eq([own.status, own.json.items.every((i: any) => i.diff === null)], [200, true], "own checks without a diff");

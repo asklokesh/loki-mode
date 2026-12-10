@@ -13,7 +13,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     { group: "Do", label: "Start new work from an issue, a PRD or one line", cli: "loki start <input>", go: o.onNew, words: "new start build fix" },
-    { group: "Do", label: "Check the contract before spending (opens New work: press Check first)", cli: "loki start <input> --dry-run", go: o.onNew, words: "dry run preflight check" },
+    { group: "Do", label: "See the contract before spending (opens New work: Show me the contract first)", cli: "loki start <input> --dry-run --json", go: o.onNew, words: "dry run preflight check contract estimate" },
     { group: "Do", label: "Switch between light and dark", cli: "", go: o.onToggleTheme, words: "theme dark light" },
     { group: "Go to", label: "Needs you", cli: "loki status", go: to(href.view("needs")), words: "inbox waiting" },
     { group: "Go to", label: "Running", cli: "loki status", go: to(href.view("running")) },

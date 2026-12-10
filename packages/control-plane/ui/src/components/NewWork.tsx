@@ -1,16 +1,16 @@
 // New work: what to build (owner/repo#N, an issue link or one line), the repository, a spend cap and the model for the build, with the provider and
 // the other roles' models under More options. These are exactly the fields POST /v1/start takes (packages/control-plane/src/server/spawn.ts planStart).
-// Start now posts to POST /v1/start (the run then appears through the event stream); Check first posts the same request to POST /v1/start/check,
-// which runs `loki start --dry-run`: flags, preflight, provider, model and cap, with nothing run and nothing spent.
+// Start now posts to POST /v1/start (the run then appears through the event stream). "Show me the contract first" posts the same input and options
+// to POST /v1/contract, which runs `loki start --dry-run --json` and keeps its contract for 24 hours: the acceptance lines, whether the branch merges,
+// the estimate and what it cannot do. "Start with this contract" starts exactly that plan (POST /v1/contract/:id/start); "Change something" goes back.
 import { useEffect, useRef, useState } from "react";
-import { checkRun, getProviders, startRun, type ProviderRow, type RoleModels } from "../api";
+import { getProviders, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels } from "../api";
 import { Icon } from "./Icon";
 
 const ISSUE_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\/?$/;
 /** A GitHub issue URL becomes the owner/repo#N form the server accepts; anything else is sent as typed. */
 export const normalizeTarget = (s: string): string => { const m = ISSUE_URL.exec(s.trim()); return m ? `${m[1]}#${m[2]}` : s.trim(); };
 
-const ISSUE_REF = /^[^/\s]+\/[^/\s#]+#\d+$/;
 /** The five roles `loki start` takes a model for (--plan-model ... --advisor-model), in the order a run uses them. */
 export const ROLES: { key: keyof RoleModels; label: string }[] = [{ key: "plan", label: "Plan" }, { key: "dev", label: "Build" }, { key: "test", label: "Tests" }, { key: "review", label: "Review" }, { key: "advisor", label: "Advisor" }];
 const TIERS = ["haiku", "sonnet", "opus"];
@@ -24,7 +24,7 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
   const [provider, setProvider] = useState("");
   const [roles, setRoles] = useState<RoleModels>({});
   const [checking, setChecking] = useState(false);
-  const [check, setCheck] = useState<{ ok: boolean; output: string; issue: boolean } | null>(null);
+  const [contract, setContract] = useState<ContractView | null>(null);
   const [budget, setBudget] = useState("");
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [busy, setBusy] = useState(false);
@@ -34,19 +34,27 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) { setErr(null); setOk(null); setCheck(null); setRepo((r) => (defaultRepo && repos.includes(defaultRepo) ? defaultRepo : r || defaultRepo || repos[0] || "")); d.showModal?.(); }
+    if (open && !d.open) { setErr(null); setOk(null); setContract(null); setRepo((r) => (defaultRepo && repos.includes(defaultRepo) ? defaultRepo : r || defaultRepo || repos[0] || "")); d.showModal?.(); }
     if (!open && d.open) d.close();
   }, [open, defaultRepo, repos]);
   const options = () => { const r = pickRoles(roles); return { repo, ...(provider ? { provider } : {}), ...(Object.keys(r).length ? { roles: r } : {}), ...(budget.trim() ? { budget: budget.trim() } : {}) }; };
-  const runCheckFirst = async (): Promise<void> => {
-    setChecking(true); setErr(null); setOk(null); setCheck(null);
+  const showContract = async (): Promise<void> => {
+    setChecking(true); setErr(null); setOk(null); setContract(null);
     try {
-      const t = normalizeTarget(target), r = await checkRun(t, options());
-      setCheck({ ok: r.ok, output: r.output, issue: ISSUE_REF.test(t) });
+      const { repo: r, ...o } = options();
+      setContract(await previewContract(normalizeTarget(target), r || undefined, o));
     } catch (e) { setErr((e as Error).message); } finally { setChecking(false); }
   };
+  const startFromContract = async (): Promise<void> => {
+    if (!contract) return;
+    setBusy(true); setErr(null); setOk(null);
+    try {
+      const r = await startContract(contract.id);
+      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setContract(null); setTarget(""); onStarted();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
   const submit = async (): Promise<void> => {
-    setBusy(true); setErr(null); setOk(null); setCheck(null);
+    setBusy(true); setErr(null); setOk(null); setContract(null);
     try {
       const r = await startRun(normalizeTarget(target), options());
       setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setTarget(""); onStarted();
@@ -59,11 +67,12 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
   const idle = !busy && !checking && !!target.trim() && !!repo;
   return (
     <dialog ref={ref} aria-labelledby="dlgT" onClose={onClose} onCancel={onClose}>
-      <form className="dlg" method="dialog" onSubmit={(e) => { e.preventDefault(); if (idle) void submit(); }}>
+      <form className="dlg" method="dialog" onSubmit={(e) => { e.preventDefault(); if (idle && !contract) void submit(); }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h3 id="dlgT">New work</h3>
           <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><Icon id="x" /></button>
         </div>
+        {contract ? <ContractCard c={contract} busy={busy} onStart={() => void startFromContract()} onChange={() => { setContract(null); setErr(null); }} /> : <>
         <div>
           <label className="f" style={{ marginTop: 0 }} htmlFor="nw-target">What should be built or fixed</label>
           <textarea id="nw-target" className="inp" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Paste an issue link (owner/repo#123), or write the change in one line" />
@@ -85,16 +94,10 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
           </div>
         </details>
         <div className="btns" style={{ marginTop: 0 }}>
-          <button type="button" className="btn pri" disabled={!idle} onClick={() => void runCheckFirst()}>{checking ? "Checking" : "Check first"}</button>
+          <button type="button" className="btn pri" disabled={!idle} onClick={() => void showContract()}>{checking ? "Reading the contract" : "Show me the contract first"}</button>
           <button type="submit" className="btn" disabled={!idle}>{busy ? "Starting" : "Start now"}</button>
         </div>
-        {check ? (
-          <div role="status">
-            <p className={check.ok ? "msg" : "msg bad"}>{check.ok ? "The check passed. Nothing was run and nothing was spent." : "The check failed. Nothing was started."}</p>
-            {check.issue && check.ok ? <p className="msg">For an issue this confirms the route only. The issue is read, and the models are checked, when you start.</p> : null}
-            <details open={!check.ok}><summary>Details</summary><pre className="checkout">{check.output || "(no output)"}</pre></details>
-          </div>
-        ) : null}
+        </>}
         {err ? <p className="msg bad" role="alert">{err}</p> : null}
         {ok ? (
           <div role="status">
@@ -102,8 +105,37 @@ export function NewWork({ open, onClose, repos, defaultRepo, onStarted }: { open
             <details><summary>Details</summary><pre className="checkout">{ok.command}</pre></details>
           </div>
         ) : null}
-        <p className="msg" style={{ marginTop: 0 }}>Check first runs the preflight only: it checks the options and the repository and shows the provider, model and spend cap the run would use. Nothing runs and nothing is spent.</p>
+        {contract ? null : <p className="msg" style={{ marginTop: 0 }}>Show me the contract first runs the preflight only: you get the acceptance lines Loki will hold itself to, whether the branch merges, what it should cost and anything it cannot do. No model works on the change and nothing is spent until you start.</p>}
       </form>
     </dialog>
+  );
+}
+
+const usd2 = (n: number): string => `$${n.toFixed(2)}`;
+const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
+
+/** The contract a dry run returned, pure in its props: what the run will hold itself to, before anything is spent. */
+export function ContractCard({ c, busy, onStart, onChange }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void }) {
+  const m = c.merges, st = (m?.state ?? "unknown") as keyof typeof MERGE_WORD;
+  return (
+    <div className="card contract" role="region" aria-label="The contract">
+      <h3>The contract</h3>
+      <p className="plain">For <b>{c.input}</b> in {c.repo}. Nothing has run and nothing is spent.</p>
+      <div className="blk">
+        <h4>It will hold itself to <span>{c.acceptance.length} line{c.acceptance.length === 1 ? "" : "s"}</span></h4>
+        {c.acceptance.length ? <ul className="checks">{c.acceptance.map((a, i) => <li key={i}><span className="st idle" /><span>{a.line} <span className="dim">from the {a.source}</span></span></li>)}</ul>
+          : <p className="plain">No acceptance line yet. Loki writes them from the task when the run starts.</p>}
+      </div>
+      <div className="grid2">
+        <div className="fact"><div className="k">Merge</div><div className="s">{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</div></div>
+        <div className="fact"><div className="k">Estimate</div><div className="s">{c.estimate ? `${usd2(c.estimate.usd_low)} to ${usd2(c.estimate.usd_high)}${typeof c.estimate.minutes === "number" ? `, about ${Math.round(c.estimate.minutes)} minutes` : ""}.` : "No estimate: no earlier run to measure from."}</div></div>
+      </div>
+      {c.cannot.length ? <div className="blk"><h4>What it cannot do</h4><ul className="plainlist">{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
+      <div className="btns">
+        <button type="button" className="btn pri" disabled={busy} onClick={onStart}>{busy ? "Starting" : "Start with this contract"}</button>
+        <button type="button" className="btn" disabled={busy} onClick={onChange}>Change something</button>
+      </div>
+      <details><summary>Details</summary><pre className="checkout">{`loki ${c.command}\ncontract ${c.id}, kept until ${c.expires_at.slice(0, 16).replace("T", " ")} UTC${m?.action ? `\nmerge action: ${m.action}` : ""}${c.estimate?.source ? `\nestimate from: ${c.estimate.source}` : ""}`}</pre></details>
+    </div>
   );
 }

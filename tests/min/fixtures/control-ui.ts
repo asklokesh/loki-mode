@@ -818,5 +818,147 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+// Hub wiring (rel-hub-final, 2026-12-09): the UI calls the four Hub routes (decisions.ts, steer.ts, contract.ts, runners.ts) with exactly the paths and
+// bodies the server reads, and a refusal reaches the page in the server's own words. fetch is replaced by a recorder for the legs below; the contract
+// legs send the client's request through the real contract and start routes (stub dry run, stub spawn), so a body the route would refuse fails here.
+// Planted defects (each committed first, then reverted by file; each turned only its own leg red, run 2026-12-09): see tests/min/control-ui.sh.
+{
+  const api = await import(join(ui, "api.ts"));
+  const ci = await import(join(ui, "components/CheckItems.tsx"));
+  const sv = await import(join(ui, "components/Steer.tsx"));
+  const nwc = await import(join(ui, "components/NewWork.tsx"));
+  const rv = await import(join(ui, "components/Runners.tsx"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  type Sent = { method: string; path: string; body: unknown; ct: string | null };
+  let sent: Sent[] = [];
+  let answer: (s: Sent) => Response | Promise<Response> = () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  const realFetch = globalThis.fetch;
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input), h = new Headers(init.headers ?? {});
+    const s: Sent = { method: (init.method ?? "GET").toUpperCase(), path: url.replace(/^https?:\/\/[^/]+/, ""), body: typeof init.body === "string" ? JSON.parse(init.body || "null") : null, ct: h.get("content-type") };
+    sent.push(s);
+    return answer(s);
+  }) as typeof fetch;
+  const html = (el: unknown): string => renderToStaticMarkup(el);
+  const item = (o: Record<string, unknown> = {}) => ({ id: "a1b2c3d4e5f60718", kind: "weakened or changed tests", plain: "An existing test was changed.", file: "src/x.test.ts", raw: "weakened test: src/x.test.ts", decision: null, decided_by: null, decided_at: null, note: null, ...o });
+  const dec = (o: Record<string, unknown> = {}) => ({ source_id: "s", run_id: "r", display_label: "READY FOR REVIEW", decidable: true, receipt_sha256: "f".repeat(64), pr_url: "https://github.com/o/r/pull/7", items: [item()], all_fair: false, decisions: [], ready: null, ...o });
+  const view = (d: unknown, extra: Record<string, unknown> = {}) => html(createElement(ci.DecisionsView, { dec: d, checks: [], busy: false, msg: null, retry: {}, onDecide: () => {}, onReady: () => {}, onSendBack: () => {}, ...extra }));
+
+  await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
+    sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
+    await api.getDecisions("s 1", "r");
+    const r = await api.postDecision("s 1", "r", "a1b2c3d4e5f60718", "not_fair", "  keep the old assertion ");
+    await api.postDecision("s 1", "r", "a1b2c3d4e5f60718", "fair");
+    await api.markReady("s 1", "r");
+    await api.sendBack(r.retry);
+    eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [
+      ["GET", "/v1/runs/s%201/r/decisions", null, null],
+      ["POST", "/v1/runs/s%201/r/decisions", { item: "a1b2c3d4e5f60718", decision: "not_fair", note: "keep the old assertion" }, "application/json"],
+      ["POST", "/v1/runs/s%201/r/decisions", { item: "a1b2c3d4e5f60718", decision: "fair" }, "application/json"],
+      ["POST", "/v1/runs/s%201/r/ready", {}, "application/json"],
+      ["POST", "/v1/runs/s%201/r/retry", {}, "application/json"],
+    ], "calls");
+    sent = [];
+    let refused = "";
+    await api.sendBack({ method: "POST", path: "/v1/start", headers: {}, body: {}, note: "", note_carried: false }).catch((e: Error) => { refused = e.message; });
+    if (!refused || sent.length) throw new Error("a retry request naming another route was sent");
+  });
+  await leg("hub wiring: To check shows who decided and when, a stale decision as stale, the ready button only when every item is fair, and a refusal in the server's words", async () => {
+    const fresh = view(dec());
+    if (!fresh.includes(">It is fair</button>") || !fresh.includes(">Not fair</button>") || !fresh.includes("Not decided yet.")) throw new Error("an undecided item lacks its two buttons");
+    if (fresh.includes(">Mark the pull request ready</button>")) throw new Error("the ready button shows before every item is fair");
+    const fair = view(dec({ items: [item({ decision: "fair", decided_by: "local", decided_at: "2026-12-09T10:00:00Z" })], all_fair: true }));
+    if (!fair.includes("Decided fair by the owner of this Control Plane") || !fair.includes("2026-12-09 10:00 UTC")) throw new Error("who decided and when are not shown");
+    if (!/<button class="btn pri"[^>]*>Mark the pull request ready<\/button>/.test(fair)) throw new Error("no primary ready button when every item is fair");
+    const stale = view(dec({ decisions: [{ id: 1, item_id: "a1b2c3d4e5f60718", item_kind: "k", item_file: null, decision: "fair", note: null, by: "local", at: "2026-12-08T09:00:00Z", receipt_sha256: "e".repeat(64), stale: true }] }));
+    if (!stale.includes("Stale:") || !stale.includes("decide again")) throw new Error("a decision on an earlier receipt is not shown as stale");
+    const nf = view(dec({ items: [item({ decision: "not_fair", decided_by: "local", decided_at: "2026-12-09T10:00:00Z" })] }), { retry: { a1b2c3d4e5f60718: { method: "POST", path: "/v1/runs/s/r/retry", headers: {}, body: {}, note: "", note_carried: false } } });
+    if (!nf.includes("Send back: restore the original test and rerun") || !nf.includes("does not carry a note")) throw new Error("Not fair does not offer Send back, or hides that the note is not carried");
+    if (view(dec({ decidable: false, display_label: "PARTIAL" })).includes(">It is fair</button>")) throw new Error("decide buttons on a run that cannot take decisions");
+    const text = "only a finished run labelled READY FOR REVIEW with a sealed receipt can be marked ready";
+    answer = () => json({ error: text, code: "not_ready_for_review" }, 409);
+    let m = ""; await api.markReady("s", "r").catch((e: Error) => { m = e.message; });
+    eq(m, text, "the refusal message");
+    if (!view(dec(), { msg: { t: m, bad: true } }).includes(text)) throw new Error("the refusal is not on the page");
+    answer = () => json({ error: "the run has no GitHub pull request", code: "no_pull_request" }, 409);
+    m = ""; await api.markReady("s", "r").catch((e: Error) => { m = e.message; });
+    eq(m, "the run has no GitHub pull request", "no pull request refusal");
+  });
+  await leg("hub wiring: the running view's steer box posts { text } to steer and {} to stop-after-step, shows the 2000 cap, and only what the server allows", async () => {
+    sent = []; answer = (s) => json(s.method === "GET" ? { feed: [], can_steer: true, why_not: null, can_stop_after_step: true } : { ok: true, id: "x", rev: 1, status: "received", feed: "" }, s.method === "GET" ? 200 : 202);
+    await api.getSteer("s", "r"); await api.postSteer("s", "r", "keep the API"); await api.stopAfterStep("s", "r");
+    eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [["GET", "/v1/runs/s/r/steer", null, null], ["POST", "/v1/runs/s/r/steer", { text: "keep the API" }, "application/json"], ["POST", "/v1/runs/s/r/stop-after-step", {}, "application/json"]], "calls");
+    const st = (o: Record<string, unknown>, text = "") => html(createElement(sv.SteerView, { st: { feed: [], can_steer: true, why_not: null, can_stop_after_step: true, ...o }, text, busy: false, msg: null, onText: () => {}, onSend: () => {}, onStopAfterStep: () => {} }));
+    const open = st({}, "abc");
+    if (!open.includes("3 of 2000 characters") || !open.includes(">Stop after this step</button>") || /<button[^>]*disabled[^>]*>Send</.test(open)) throw new Error("the open box lacks the count, Send or Stop after this step");
+    if (!/<button[^>]*disabled=""[^>]*>Send<\/button>/.test(st({}, "x".repeat(2001)))) throw new Error("Send is not disabled over 2000 characters");
+    eq(api.steerLength("\u{1F600}a"), 2, "the cap counts characters as the server does");
+    const pend = st({ can_steer: false, why_not: "direction_pending", can_stop_after_step: false, feed: [{ kind: "direction", id: "x", at: "2026-12-09T10:00:00Z", actor: "local", status: "received", line: "direction received", preview: "keep the API" }] });
+    if (pend.includes("<textarea") || !pend.includes("Direction received.") || !pend.includes("direction received: &quot;keep the API&quot;")) throw new Error("a pending direction does not read direction received");
+    if (pend.includes("Stop after this step</button>")) throw new Error("Stop after this step is drawn when the server says it cannot");
+    const done = st({ can_steer: false, why_not: "run_not_running", can_stop_after_step: false, feed: [{ kind: "direction", id: "x", at: "2026-12-09T10:00:00Z", actor: "local", status: "not_applied", line: "direction not applied: the run ended before a plan or implement session read it" }] });
+    if (!done.includes("direction not applied: the run ended")) throw new Error("not applied is not shown");
+    answer = () => json({ error: "a direction is already waiting for this run; send the next one after the run has read it", code: "direction_pending" }, 409);
+    let m = ""; await api.postSteer("s", "r", "again").catch((e: Error) => { m = e.message; });
+    eq(m, "a direction is already waiting for this run; send the next one after the run has read it", "steer refusal");
+  });
+
+  const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono/dist/index.js"));
+  const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+  const auth = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
+  const { mount: mountStart } = await import(join(ROOT, "packages/control-plane/src/server/routes/start.ts"));
+  const CT = await import(join(ROOT, "packages/control-plane/src/server/routes/contract.ts"));
+  const { db: cdb } = openDb(":memory:");
+  const ch = new Hono(), cspawns: string[][] = [];
+  let dryOut = { exit: 0 as number | null, stdout: "", stderr: "", timedOut: false };
+  const cctx = { app: ch, act: ch, db: cdb, repoDir: ROOT, peerIsLoopback: auth.peerIsLoopback, startBin: "loki",
+    local: (c: { req: { header: (n: string) => string | undefined } }) => auth.peerIsLoopback(c) && auth.isLoopbackHost(c.req.header("host")) && (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json"),
+    spawnImpl: async (argv: string[], _cwd: string, onExit: () => void) => { cspawns.push(argv); onExit(); return { pid: 4343 }; } };
+  mountStart(cctx);
+  CT.registerContract(cctx, { runDryRun: async () => dryOut });
+  const toRoute = async (s: Sent) => ch.fetch(new Request(`http://127.0.0.1${s.path}`, { method: s.method, headers: { host: "127.0.0.1", ...(s.ct ? { "content-type": s.ct } : {}) }, body: s.body === null ? undefined : JSON.stringify(s.body) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+  const contractJson = { ok: true, exit: 0, reason: null, acceptance: [{ line: "GET /health returns 200", source: "task" }], merges: { state: "yes", action: "keep", target: "origin/main", line: null }, estimate: { usd_low: 0.12, usd_high: 0.39, minutes: 4, source: "rough_prior" }, cannot: ["It cannot open a pull request: this checkout has no GitHub origin."] };
+  await leg("hub wiring: Show me the contract first sends { input, repo, options } the contract route accepts, and Start with this contract starts that plan", async () => {
+    sent = []; answer = toRoute; dryOut = { exit: 0, stdout: `${JSON.stringify(contractJson)}\n`, stderr: "", timedOut: false };
+    const base = ROOT.replace(/\/+$/, "").split("/").pop()!;
+    const v = await api.previewContract("add a health route", base, { provider: "claude", budget: "5", roles: { plan: "opus" } });
+    eq(sent[0]!.body, { input: "add a health route", repo: base, options: { provider: "claude", budget: "5", roles: { plan: "opus" } } }, "preview body");
+    eq([v.acceptance.length, v.merges?.state, v.estimate?.usd_high, v.cannot.length, v.state], [1, "yes", 0.39, 1, "ready"], "the contract the route kept");
+    const started = await api.startContract(v.id);
+    eq([sent[1]!.method, sent[1]!.path, sent[1]!.body, started.pid, started.contract_id], ["POST", `/v1/contract/${v.id}/start`, {}, 4343, v.id], "start call");
+    if (!cspawns.at(-1)!.includes("add a health route")) throw new Error("the started plan is not the previewed one");
+    const card = html(createElement(nwc.ContractCard, { c: v, busy: false, onStart: () => {}, onChange: () => {} }));
+    for (const t of ["GET /health returns 200", "The branch merges into origin/main", "$0.12 to $0.39, about 4 minutes", "It cannot open a pull request", ">Start with this contract</button>", ">Change something</button>"]) if (!card.includes(t)) throw new Error(`the contract card lacks: ${t}`);
+    if (card.replace(/<details[\s\S]*?<\/details>/g, "").includes(v.id)) throw new Error("the contract id shows outside Details");
+  });
+  await leg("hub wiring: a failed contract preview shows the server's plain reason", async () => {
+    sent = []; answer = toRoute; dryOut = { exit: 1, stdout: `${JSON.stringify({ ...contractJson, ok: false, reason: "this folder is not a git repository" })}\n`, stderr: "", timedOut: false };
+    let m = ""; await api.previewContract("add a health route", undefined, {}).catch((e: Error) => { m = e.message; });
+    eq(m, "this folder is not a git repository", "reason");
+    eq(sent[0]!.body, { input: "add a health route" }, "no empty repo or options keys");
+  });
+  await leg("hub wiring: Runners reads the registry's fields and Forget is a DELETE with a JSON content type, drawn only on a gone reported runner for the owner", async () => {
+    sent = []; answer = () => json({ ok: true, forgotten: "rn_abcdefghijklmnop" });
+    await api.forgetRunner("rn_abcdefghijklmnop");
+    eq(sent.map((x) => [x.method, x.path, x.ct]), [["DELETE", "/v1/runners/rn_abcdefghijklmnop", "application/json"]], "forget call");
+    const rn = (o: Record<string, unknown>) => ({ id: "rn_abcdefghijklmnop", name: "laptop", kind: "cli", version: "11.211.2", running: 0, capacity: null, holding: null, last_heard_at: "2026-12-09T10:00:00Z", state: "live", version_behind: false, identity: "reported", source: null, ...o });
+    const rows = [rn({}), rn({ id: "rn_qqqqqqqqqqqqqqqq.queue", name: "pool", kind: "queue", running: 1, capacity: 4, holding: 1, version: "11.210.0", version_behind: true, state: "quiet" }), rn({ id: "rn_gggggggggggggggg", name: "old-ci", kind: "ci", state: "gone" }), rn({ id: "source:0123456789abcdef", name: "unnamed runner (older Loki)", kind: "unknown", identity: "none", state: "gone", version: null })];
+    const d = { rows, thresholds: { live_s: 180, gone_s: 86400 }, err: null, missing: false, fleet: null };
+    const page = html(createElement(rv.RunnersView, { d, origin: null, owner: true }));
+    for (const t of ["a person&#x27;s CLI", "queue worker", "behind the newest", "1 run, 1 of 4 slots held", ">live<", ">quiet<", ">gone<", "Live: heard in the last 3 minutes"]) if (!page.includes(t)) throw new Error(`the runners page lacks: ${t}`);
+    eq((page.match(/>Forget<\/button>/g) ?? []).length, 1, "Forget only on the one gone reported runner");
+    eq((html(createElement(rv.RunnersView, { d, origin: null, owner: false })).match(/>Forget<\/button>/g) ?? []).length, 0, "no Forget for a non-owner");
+    answer = () => json({ error: "this runner is live (last heard 2026-12-09T10:00:00Z); only a gone runner can be forgotten", code: "runner_not_gone", state: "live" }, 409);
+    let m = ""; await api.forgetRunner("rn_abcdefghijklmnop").catch((e: Error) => { m = e.message; });
+    if (!m.startsWith("this runner is live")) throw new Error(`refusal: ${m}`);
+    answer = () => json({ error: "runner not found", code: "runner_not_found" }, 404);
+    m = ""; await api.forgetRunner("rn_abcdefghijklmnop").catch((e: Error) => { m = e.message; });
+    eq(m, "runner not found", "a coded 404 reads the server's sentence");
+  });
+  globalThis.fetch = realFetch;
+}
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

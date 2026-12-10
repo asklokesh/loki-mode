@@ -435,3 +435,14 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .stg{font-size:11px}
 }
 @media (min-width:1900px){.dwrap{max-width:1240px}.body,.split{grid-template-columns:minmax(360px,440px) minmax(0,1fr)}}
+/* Hub wiring: decisions on To check, the steer box, the contract card */
+.dline{font-size:13.5px;margin-top:8px;color:var(--fg2)}
+.dline.ok{color:var(--ok)}.dline.warn{color:var(--bad)}.dline.stale{color:var(--warn)}
+.btn.on{background:var(--sunk);border-color:var(--fg2)}
+.steer textarea.inp{min-height:84px;width:100%}
+.steerbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
+.steerbar .cnt{color:var(--fg3);font-size:12.5px;font-variant-numeric:tabular-nums}
+.steerbar .cnt.bad{color:var(--bad)}
+.contract .grid2{margin-top:12px}
+.plainlist{margin:6px 0 0;padding-left:18px;color:var(--fg2);font-size:14px}
+.plainlist li{margin:4px 0}

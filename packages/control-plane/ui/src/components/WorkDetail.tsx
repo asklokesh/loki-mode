@@ -3,7 +3,7 @@
 // the current stage lit, what it is doing now from the live event stream, promised and spend so far, and Stop. Everything drawn comes from the run
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
-import { continueRun, deleteRun, getPrState, getRunChecks, getRunDetail, getWork, stopRun, type CheckItem, type PrStateEntry, type RunChecks, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { continueRun, deleteRun, getPrState, getRunChecks, getRunDetail, getWork, stopRun, type CheckItem, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, canContinue, duration, groupHolds, holdCounts, hostOf, isRunning, labelOf, money, promisedText, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
@@ -12,7 +12,8 @@ import { Chip } from "./WorkList";
 import { Icon } from "./Icon";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
-import { CheckItems } from "./CheckItems";
+import { CheckItems, Decisions } from "./CheckItems";
+import { Steer } from "./Steer";
 import { GitHubCard } from "./GitHubCard";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
@@ -95,12 +96,14 @@ function fileOfRaw(raw: string, plain: string): string | null {
 }
 
 /** The page for one run, pure in its props so it can be drawn in a test. Every fetched input is optional: without it the page draws from d alone. */
-export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, events = null, eventsCut = false, checks = null, work = null, pr = null }: {
+export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, events = null, eventsCut = false, checks = null, work = null, pr = null, decisions = null }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; bucket: Bucket | null; onDismiss: (k: string) => void; onGone: () => void;
-  events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; pr?: { state: PrStateEntry | null; checking: boolean } | null;
+  events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; pr?: { state: PrStateEntry | null; checking: boolean } | null; decisions?: RunDecisions | null;
 }) {
   const [extra, setExtra] = useState<Extra | null>(null);
+  const [decAbsent, setDecAbsent] = useState(false);
   useEffect(() => { setExtra(null); }, [section, r.source_id, r.run_id]);
+  useEffect(() => { setDecAbsent(false); }, [r.source_id, r.run_id]);
   const running = isRunning(r);
   const stages = d?.stages ?? [];
   const now = runningStage(r.current_stage, stages);
@@ -182,6 +185,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               </div>
             </div>
             <Actions r={r} d={d} running bucket={bucket} reason={null} items={[]} why={[]} onDismiss={onDismiss} onGone={onGone} />
+            <Steer source={r.source_id} run={r.run_id} events={events} />
           </>
         ) : null}
 
@@ -202,7 +206,13 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
 
         {shown === "open" ? (
           <>
-            {checks && items.length > 0 ? (
+            {!running && labelOf(r) === "READY FOR REVIEW" && !decAbsent ? (
+              <div className="card lead">
+                <div className="verdict">{holding} thing{holding === 1 ? "" : "s"} to check.</div>
+                <p className="plain">{holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
+                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} />
+              </div>
+            ) : checks && items.length > 0 ? (
               <div className="card lead">
                 <div className="verdict">{onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${holding} thing${holding === 1 ? "" : "s"} to check.`}</div>
                 <p className="plain">{holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Loki flags any change it cannot judge the intent of. Each edit is read from the run's own commits.</p>
