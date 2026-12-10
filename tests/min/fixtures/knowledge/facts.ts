@@ -35,26 +35,29 @@ function repo(files: Record<string, string> = {}): [string, string] {
 const NOW = new Date("2026-12-10T12:00:00Z");
 const nf = (text: string, o: { path?: string; symbol?: string; source?: string; kind?: string } = {}) => ({ kind: o.kind ?? "convention", scope: ".", text, citation: { path: o.path ?? "calc.ts", symbol: o.symbol ?? "export const add" }, source: o.source ?? "code" });
 const knowFiles = (d: string): string[] => { try { return readdirSync(join(d, ".loki-knowledge")).sort(); } catch { return []; } };
+const runFiles = (d: string): string[] => { try { return readdirSync(join(d, ".loki-knowledge/runs")).sort(); } catch { return []; } };
 /** Writes a knowledge file by hand (what a merged pull request leaves on the default branch). */
 const hand = (d: string, name: string, facts: ReturnType<typeof nf>[], run = "e10-h"): void => put(d, { [`.loki-knowledge/${name}`]: K.renderKnowFile({ run, base: "0".repeat(40) }, facts.map(K.normalize), "t") });
 const HOOK = (d: string, base: string, runId: string, env: NodeJS.ProcessEnv = {}) => K.knowledgeBeforeCommit({ repoDir: d, runDir: join(d, ".git"), baseSha: base, runId, checks: [{ name: "full suite", cmd: "npm test", result: "pass" }], changed: ["calc.ts"] }, { ...process.env, ...env });
 
-leg("not opted in writes nothing: no loki.yaml, or knowledge.write false, gives no file and no .loki-knowledge directory (plant: writeConsent returns on without reading knowledge.write)", () => {
-  for (const files of [{}, { "loki.yaml": "knowledge: {write: false}\n" }]) {
+leg("knowledge.write false writes nothing, and a run with no pull request writes nothing unless loki.yaml says write: true (plant: writeConsent ignores knowledge.write false, or ignores LOKI_KNOWLEDGE_NO_PR)", () => {
+  for (const [files, env] of [[{ "loki.yaml": "knowledge: {write: false}\n" }, {}], [{}, { LOKI_KNOWLEDGE_NO_PR: "1" }]] as [Record<string, string>, NodeJS.ProcessEnv][]) {
     const [d, base] = repo(files); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
-    eq(HOOK(d, base, "e10-no"), null, "hook result"); eq(knowFiles(d), [], "files"); ok(!existsSync(join(d, ".loki-knowledge")), "directory created");
+    eq(HOOK(d, base, "e10-no", env), null, "hook result"); eq(knowFiles(d), [], "files"); ok(!existsSync(join(d, ".loki-knowledge")), "directory created"); ok(!existsSync(join(d, "AGENTS.md")), "pointer written");
   }
+  const [d, base] = repo({ "loki.yaml": OPTIN }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  ok(HOOK(d, base, "e10-optin", { LOKI_KNOWLEDGE_NO_PR: "1" })?.file, "an explicit write: true still writes without a pull request");
 });
 
-leg("opted in writes exactly one new file, .loki-knowledge/<YYYYMMDD>-<run id>.md, with valid front matter and the verified test command cited to package.json (plant: renderKnowFile drops the base line)", () => {
+leg("a run writes exactly one new file, .loki-knowledge/runs/<YYYYMMDD>-<run id>.md, with valid front matter and the verified test command cited to package.json (plant: renderKnowFile drops the base line)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN });
   const r = K.writeRunKnowledge(d, base, "e10-one", K.learnedFacts(d, base, [{ name: "full suite", cmd: "npm test", result: "pass" }]).facts, NOW);
-  eq(r.file, ".loki-knowledge/20261210-e10-one.md", "file"); eq(knowFiles(d), ["20261210-e10-one.md"], "exactly one file");
+  eq(r.file, ".loki-knowledge/runs/20261210-e10-one.md", "file"); eq(runFiles(d), ["20261210-e10-one.md"], "exactly one file");
   const p = K.parseKnowFile(readFileSync(join(d, r.file), "utf8"));
   eq([p.schema, p.run, p.base, p.visibility, p.bad], ["loki.knowledge/1", "e10-one", base, "repository", []], "front matter");
   eq(p.facts.map((f: { kind: string; citation: unknown; source: string; supersedes: string[] }) => [f.kind, f.citation, f.source, f.supersedes]), [["test", { path: "package.json", symbol: '"test":' }, "code", []]], "fact");
   ok(/^[0-9a-f]{12}$/.test(p.facts[0].id), "fact id");
-  const h = HOOK(d, base, "e10-hook"); ok(h && h.written === 1 && /\/?\.loki-knowledge\/\d{8}-e10-hook\.md$/.test(h.file), `machine hook: ${JSON.stringify(h)}`);
+  const h = HOOK(d, base, "e10-hook"); ok(h && h.written >= 1 && /^\.loki-knowledge\/runs\/\d{8}-e10-hook\.md$/.test(h.file), `machine hook: ${JSON.stringify(h)}`);
 });
 
 leg("a fact without a file-and-symbol citation is rejected at write, as is a citation to a missing symbol, a file-only citation or one into .loki-knowledge (plant: refuseShape skips the citation test)", () => {
@@ -109,7 +112,7 @@ leg("two runs never touch the same file: each writes its own <date>-<run id>.md,
   const b0 = commit(d, "run a merged");
   const b = K.writeRunKnowledge(d, b0, "e10-b", [nf("add is pure"), nf("calc has one export")], NOW);
   ok(a.file !== b.file, "distinct files"); eq(b.written, 1, "only the new fact"); eq(readFileSync(join(d, a.file), "utf8"), before, "run a's file untouched");
-  eq(knowFiles(d), ["20261210-e10-a.md", "20261210-e10-b.md"], "files");
+  eq(runFiles(d), ["20261210-e10-a.md", "20261210-e10-b.md"], "files");
 });
 
 leg("compaction is lossless for code facts and skips issue-text facts: INDEX.md holds the code facts, the issue-text file stays, the kept set is unchanged (plant: compactKnowledge folds issue-text files)", () => {
@@ -164,6 +167,97 @@ leg("cli: loki knowledge show prints what a run is given and why a fact was drop
   const sh = cli("show"); ok(sh.rc === 0 && /1 fact a run would be given, 1 dropped/.test(sh.out) && /export const sub.*not in calc\.ts/.test(sh.out), `show: ${sh.out}`);
   const c = cli("compact"); ok(c.rc === 0 && c.out.includes("Folded 1 run file into .loki-knowledge/INDEX.md") && existsSync(join(d, ".loki-knowledge/INDEX.md")), `compact: ${c.out}`);
   eq(cli("bogus").rc, 2, "unknown subcommand exits 2");
+});
+
+// ---- KNOWLEDGE.md, the initial run and the agent-file pointer (on by default) ----
+const S = await import(join(ROOT, "loki-ts/src/e10ext/scope.ts"));
+const RM = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
+const page = (d: string): string => { try { return readFileSync(join(d, ".loki-knowledge/KNOWLEDGE.md"), "utf8"); } catch { return ""; } };
+
+leg("default on: with no loki.yaml a run writes its runs/ file and KNOWLEDGE.md with the rule sentence, fixed sections and the cited test command (plant: writeConsent returns off when loki.yaml is missing)", () => {
+  const [d, base] = repo(); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  const h = HOOK(d, base, "e10-def"); ok(h && /^\.loki-knowledge\/runs\/\d{8}-e10-def\.md$/.test(h.file) && h.knowledge_md === true, `hook: ${JSON.stringify(h)}`);
+  const t = page(d); ok(t.includes(K.KNOW_MD_RULE), "rule sentence at the top");
+  for (const sec of ["## How to set up", "## How to build and test", "## Layout", "## Conventions", "## Gotchas", `## ${K.CHANGES_TITLE}`]) ok(t.includes(`${sec}\n`), `section ${sec}`);
+  ok(/^- The full test suite runs with: npm test \(package\.json:"test":\) <!-- loki: id=[0-9a-f]{12} kind=test source=code -->$/m.test(t), `test line: ${t}`);
+  ok(/^- \d{4}-\d{2}-\d{2}, run e10-def: The full test suite runs with: npm test/m.test(t), "one dated change line for the run");
+});
+
+leg("first run fills the setup and test sections from the machine card with no model session, cited code facts (plant: knowledgeBeforeCommit skips initialFacts)", () => {
+  const [d, base] = repo({ "scripts/setup.sh": "setupDb() { :; }\n" }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  const cf = (kind: string, text: string) => ({ kind, key: `${kind}:${text}`, text, sha: base, lock: "", commit_time: 1, run: "e10-old" });
+  mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts: [cf("command", "npm test"), cf("setup", "Run scripts/setup.sh so setupDb has a database")] }));
+  const h = K.knowledgeBeforeCommit({ repoDir: d, runDir: join(d, ".git"), baseSha: base, runId: "e10-init", checks: [], changed: ["calc.ts"] }, { ...process.env });
+  ok(h && h.initial >= 1, `initial facts: ${JSON.stringify(h)}`); const t = page(d);
+  ok(/## How to set up\n\n- Run scripts\/setup\.sh so setupDb has a database \(scripts\/setup\.sh:setupDb\)/.test(t), `setup section: ${t}`);
+  ok(/## How to build and test\n\n- A check that passed: npm test \(package\.json:"test":\) <!-- loki: id=[0-9a-f]{12} kind=test source=code -->/.test(t), `test section: ${t}`);
+  const rf = K.parseKnowFile(readFileSync(join(d, h.file), "utf8")); ok(rf.facts.every((f: { source: string }) => f.source === "code"), "source class code");
+});
+
+leg("second run adds one line and regenerates: a new fact on a base that already has KNOWLEDGE.md gives one more fact line and one more change line, no initial facts (plant: regenerateKnowledgeMd reads only this run's file)", () => {
+  const [d, base] = repo(); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" }); HOOK(d, base, "e10-r1"); const b1 = commit(d, "run 1 merged"); const p1 = page(d);
+  K.writeRunKnowledge(d, b1, "e10-r2", [nf("add takes two numbers", { symbol: "a: number" })], NOW);
+  ok(K.regenerateKnowledgeMd(d, b1, ".loki-knowledge/runs/20261210-e10-r2.md"), "regenerated"); const p2 = page(d);
+  const facts = (t: string) => t.split("\n").filter((l) => l.includes("<!-- loki: id=")).length, changes = (t: string) => t.split(`## ${K.CHANGES_TITLE}`)[1]!.split("\n").filter((l) => l.startsWith("- ")).length;
+  eq([facts(p2) - facts(p1), changes(p2) - changes(p1)], [1, 1], "one more fact and one more change line");
+  ok(p2.includes("- add takes two numbers (calc.ts:a: number)"), "the new fact in Conventions");
+  const h2 = (() => { const [e, eb] = repo(); put(e, { ".loki-knowledge/KNOWLEDGE.md": "# old\n" }); const c = commit(e, "has a page"); put(e, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" }); return HOOK(e, c ?? eb, "e10-r3"); })();
+  eq(h2?.initial, 0, "no initial facts once the default branch has KNOWLEDGE.md");
+});
+
+leg("two run files in any order generate byte-identical KNOWLEDGE.md (plant: renderKnowledgeMd keeps the input order instead of sorting)", () => {
+  const f1 = { path: ".loki-knowledge/runs/20261201-e10-a.md", text: K.renderKnowFile({ run: "e10-a", base: "0" }, [nf("zeta fact"), nf("alpha quirk", { kind: "quirk" })].map(K.normalize), "a") };
+  const f2 = { path: ".loki-knowledge/runs/20261202-e10-b.md", text: K.renderKnowFile({ run: "e10-b", base: "0" }, [nf("beta fact"), nf("zeta fact")].map(K.normalize), "b") };
+  const x = K.renderKnowledgeMd([f1, f2]), y = K.renderKnowledgeMd([f2, f1]); ok(x !== null && x === y, "byte-identical");
+  const conv = x.split("## Conventions\n\n")[1]!.split("\n\n")[0]!.split("\n"); eq(conv.map((l: string) => l.replace(/ \(.*$/, "")), ["- beta fact", "- zeta fact"], "sorted, de-duplicated");
+  eq(K.renderKnowledgeMd([]), null, "no facts, no page");
+});
+
+leg("a stale KNOWLEDGE.md on the base is regenerated in the run's commit even when the run learned nothing new (plant: regenerateKnowledgeMd only writes when this run wrote a file)", () => {
+  const [d] = repo(); hand(d, "runs/20261201-e10-a.md", [nf("add is pure")], "e10-a"); put(d, { ".loki-knowledge/KNOWLEDGE.md": "# Project knowledge\n\nout of date\n" }); const b = commit(d, "merged without regeneration");
+  ok(K.regenerateKnowledgeMd(d, b, null), "rewritten"); ok(page(d).includes("- add is pure (calc.ts:export const add)"), "holds the merged fact");
+  ok(!K.regenerateKnowledgeMd(d, b, null), "a fresh page is left as it is");
+});
+
+leg("the AGENTS.md pointer is added once and never duplicated; CLAUDE.md gets the one line; a file the run changed is left alone (plant: addPointer skips the .loki-knowledge check)", () => {
+  const [d, base] = repo({ "AGENTS.md": "# Agents\n\nUse npm.\n", "CLAUDE.md": "# Claude\n" });
+  const p = K.addPointer(d, base); eq(p.map((x: { file: string }) => x.file), ["AGENTS.md", "CLAUDE.md"], "both");
+  eq(readFileSync(join(d, "AGENTS.md"), "utf8"), `# Agents\n\nUse npm.\n\n${K.POINTER_SECTION}`, "AGENTS.md section"); eq(readFileSync(join(d, "CLAUDE.md"), "utf8"), `# Claude\n\n${K.POINTER_LINE}\n`, "CLAUDE.md line");
+  const b2 = commit(d, "pointer merged"); eq(K.addPointer(d, b2), [], "second run adds nothing");
+  const [e, eb] = repo({ "CLAUDE.md": "@AGENTS.md\n" }); eq(K.addPointer(e, eb).map((x: { file: string }) => x.file), ["AGENTS.md"], "CLAUDE.md importing AGENTS.md is left alone; AGENTS.md created");
+  eq(readFileSync(join(e, "AGENTS.md"), "utf8"), K.POINTER_SECTION, "created with only the section");
+  const [g, gb] = repo({ "AGENTS.md": "# A\n" }); put(g, { "AGENTS.md": "# A\nrun edit\n" }); eq(K.addPointer(g, gb), [], "a file the run changed is left alone");
+});
+
+leg("pointer: false adds no pointer while the knowledge is still written (plant: writeConsent ignores knowledge.pointer)", () => {
+  const [d, base] = repo({ "loki.yaml": "knowledge:\n  pointer: false\n", "CLAUDE.md": "# C\n" }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  const h = HOOK(d, base, "e10-np"); ok(h?.file && h.pointer.length === 0, `hook: ${JSON.stringify(h)}`); ok(!existsSync(join(d, "AGENTS.md")), "no AGENTS.md"); eq(readFileSync(join(d, "CLAUDE.md"), "utf8"), "# C\n", "CLAUDE.md untouched");
+});
+
+leg("the 11.214.0 layout is still read: a flat .loki-knowledge/<date>-<run>.md file reaches the brief and KNOWLEDGE.md beside a runs/ file (plant: knowEntries accepts only runs/)", () => {
+  const [d] = repo(); hand(d, "20261201-e10-old.md", [nf("old layout fact")], "e10-old"); hand(d, "runs/20261202-e10-new.md", [nf("new layout fact", { symbol: "number" })], "e10-new"); const b = commit(d, "both layouts");
+  const k = K.runKnowledge(d, b); ok(k && k.text.includes("old layout fact") && k.text.includes("new layout fact"), `brief: ${k?.text}`); eq(k.record.files, 2, "two files, KNOWLEDGE.md never parsed");
+  const t = K.knowledgeShow(d, "HEAD").page ?? ""; ok(t.includes("- old layout fact") && t.includes("- new layout fact"), "show prints the page from both layouts");
+});
+
+leg("knowledge and pointer files do not change scope notes: a pointer edit to an existing AGENTS.md is exempt only while it is exactly the pointer (plant: flagOutsideScope drops the pointerEdit exemption)", () => {
+  const [d, base] = repo({ "AGENTS.md": "# Agents\n" }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  const h = HOOK(d, base, "e10-scope"); ok(h?.pointer.some((x: { file: string }) => x.file === "AGENTS.md"), "pointer written");
+  const o = { plan: { plan: "edit calc.ts", relevant_files: ["calc.ts"] }, intake: { task: "fix add in calc.ts" } };
+  const st = [{ st: "M", f: "calc.ts" }, { st: "M", f: "AGENTS.md" }, { st: "A", f: h.file }, { st: "A", f: ".loki-knowledge/KNOWLEDGE.md" }];
+  eq(S.flagOutsideScope(o, st, join(d, ".git"), d), [], "no scope note for the knowledge files or the pointer");
+  ok(K.knowledgePrLine(join(d, ".git")).includes(K.KNOWLEDGE_PR_LINE), "pull request body line");
+  put(d, { "AGENTS.md": `# Agents\nanother edit\n\n${K.POINTER_SECTION}` }); ok(S.flagOutsideScope(o, st, join(d, ".git"), d).some((n: string) => n.includes("AGENTS.md")), "an AGENTS.md edit beyond the pointer is still flagged");
+});
+
+leg("cli: loki knowledge off then on edits knowledge.write in loki.yaml and says to commit it; a flow map keeps its other keys (plant: setKnowledgeWrite appends a second knowledge block)", () => {
+  const [d] = repo({ "loki.yaml": "knowledge: {pointer: false}\nreceipts:\n  pr_comment: true\n" });
+  eq(K.setKnowledgeWrite(d, false), { file: "loki.yaml", changed: true }, "off"); eq(readFileSync(join(d, "loki.yaml"), "utf8"), "knowledge: {write: false, pointer: false}\nreceipts:\n  pr_comment: true\n", "flow map");
+  eq(K.setKnowledgeWrite(d, true).changed, true, "on"); ok(readFileSync(join(d, "loki.yaml"), "utf8").startsWith("knowledge: {write: true, pointer: false}\n"), "flipped in place");
+  const [e] = repo(); K.setKnowledgeWrite(e, false); eq(readFileSync(join(e, "loki.yaml"), "utf8"), "knowledge:\n  write: false\n", "new file");
+  const [g] = repo({ "loki.yaml": "knowledge:\n  write: false # team choice\n" }); K.setKnowledgeWrite(g, true); eq(readFileSync(join(g, "loki.yaml"), "utf8"), "knowledge:\n  write: true # team choice\n", "block form keeps the comment");
+  const r = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", "off"], { cwd: e, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+  ok(r.status === 0 && /already has knowledge\.write set to false/.test(r.stdout), `cli: ${r.stdout}${r.stderr}`);
 });
 
 // ---- READ PATH, trust and the capability ladder (ADR-0007 section 5, "Trust and injection defence", "Capability ladder and fallbacks per host") ----

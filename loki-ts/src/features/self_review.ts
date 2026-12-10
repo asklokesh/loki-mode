@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { buildArtifacts, runOutputs, type Staged } from "../e10ext/commit_filter.ts";
 import { outsideScope } from "../e10ext/scope.ts";
+import { pointerEdit } from "../e10ext/knowledge_facts.ts";
 import type { Obj } from "../engine10/types.ts";
 import { contributionGuides, releaseNoteBrief, releaseNoteConvention, releaseNoteProblems, renameInventedFragment, stripInventedRefsInFile, taskForbidsReleaseNote, taskNumbers, towncrierNoNumberPrefix } from "../project_model/conventions.ts";
 import { detectFormatters } from "../runner/repo_profile.ts";
@@ -125,7 +126,7 @@ export function selfReviewChecks(repoDir: string, baseSha: string, staged: Stage
   const style = STYLE_FILES.filter((s) => existsSync(join(repoDir, s)));
   items.push(fmts.length ? { item: "format", status: "auto", detail: `${fmts.map((f) => f.tool).join(", ")} formats the changed files at commit` } : { item: "format", status: "ok", detail: style.length ? `no runnable formatter; style config: ${style.join(", ")}` : "no formatter or style config" });
   // (e) scope: edits to existing files outside every scope signal
-  const out = (() => { try { return outsideScope(outputs, live); } catch { return null; } })() ?? [];
+  const out = (() => { try { return outsideScope(outputs, live, [], (f) => !!runDir && pointerEdit(repoDir, runDir, f)); } /* KNOWLEDGE: the AGENTS.md / CLAUDE.md pointer line is never a scope flag */ catch { return null; } })() ?? [];
   const outside = out.filter((f) => !(conv && (f === conv.dir || f.startsWith(`${conv.dir}/`))));
   items.push(outside.length ? { item: "scope", status: "flagged", detail: `edits outside the planned scope: ${outside.slice(0, 8).join(", ")}` } : { item: "scope", status: "ok", detail: "no edit outside the planned scope" });
   if (repoConventionsOn(env) && live.length > 0) { // (i) RC: the repo's own convention checks on the change

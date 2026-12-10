@@ -14,7 +14,7 @@ import { run } from "../util/shell.ts";
 import { GhError, orgKnowledgeBlock, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
 import { learningsBlock } from "../engine10/stages/implement.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
-import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow } from "../e10ext/knowledge_facts.ts";
+import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
 import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
 import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
 import { changedFiles } from "../util/check_result.ts";
@@ -215,14 +215,19 @@ function unknownFlag(sub: string, rest: readonly string[], allowed: readonly str
 /** `loki knowledge`: what Loki has verified about this repository (the repo card, e10ext/repomemory.ts). `export` writes the one file a team commits. */
 export function runKnowledge(argv: readonly string[]): number | Promise<number> {
   if (argv[0] === "standards") return runStandards(argv.slice(1)); // D1 standards packs: validate, list what applies, check the working tree
-  const usage = "Usage: loki knowledge [show] [--json]  show what Loki has verified about this repository: the card, and the committed knowledge a run would be given with why each dropped fact was dropped\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n       loki knowledge compact    fold merged .loki-knowledge/ run files into .loki-knowledge/INDEX.md (commit the result in one pull request)\n       loki knowledge standards  validate, list or check the organisation standards packs (loki knowledge standards --help)\n";
+  const usage = "Usage: loki knowledge [show] [--json]  show what Loki has verified about this repository: the card, and the committed knowledge a run would be given with why each dropped fact was dropped, and .loki-knowledge/KNOWLEDGE.md as a run would write it\n       loki knowledge on|off     turn knowledge writing on or off in loki.yaml (you commit the change; it is on by default)\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n       loki knowledge compact    fold merged .loki-knowledge/ run files into .loki-knowledge/INDEX.md (commit the result in one pull request)\n       loki knowledge standards  validate, list or check the organisation standards packs (loki knowledge standards --help)\n";
   const sub = argv.find((a) => !a.startsWith("-")), bad = argv.find((a) => a.startsWith("-") && a !== "--json");
   if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(usage); return 0; }
-  if (bad || (sub !== undefined && !["show", "export", "compact"].includes(sub))) { process.stderr.write(`Error: unknown ${bad ? `flag '${bad}'` : `subcommand '${sub}'`} for 'knowledge'\n${usage}`); return 2; }
+  if (bad || (sub !== undefined && !["show", "export", "compact", "on", "off"].includes(sub))) { process.stderr.write(`Error: unknown ${bad ? `flag '${bad}'` : `subcommand '${sub}'`} for 'knowledge'\n${usage}`); return 2; }
   if (sub === "export") {
     const r = exportRepoCard(process.cwd());
     if (!r) { process.stderr.write("Nothing to export: Loki has no verified facts about this repository yet (the card is written after an issue run).\n"); return 1; }
     process.stdout.write(`Wrote ${r.path} (${r.facts} fact${r.facts === 1 ? "" : "s"}). Loki does not commit it: review it and commit it yourself so every clone, teammate and CI job starts with it.\n${r.ignored ? `Warning: git ignores ${r.path} in this repository, so it will not travel with a clone until that ignore rule is changed.\n` : ""}`);
+    return 0;
+  }
+  if (sub === "on" || sub === "off") { // the default-branch loki.yaml decides; Loki edits the working tree only, the user commits it
+    const r = setKnowledgeWrite(process.cwd(), sub === "on");
+    process.stdout.write(r.changed ? `Set knowledge.write to ${sub === "on" ? "true" : "false"} in ${r.file}. Loki does not commit it: commit ${r.file} and merge it to the default branch for runs to ${sub === "on" ? "keep writing" : "stop writing"} .loki-knowledge/.\n` : `${r.file} already has knowledge.write set to ${sub === "on" ? "true" : "false"}; nothing changed.\n`);
     return 0;
   }
   if (sub === "compact") { // ADR-0007 section 3: one change for a person (or a CI template) to commit; Loki does not commit, push or open the pull request
