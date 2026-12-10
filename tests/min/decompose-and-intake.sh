@@ -538,6 +538,82 @@ grep -q 'loki: starting acme/search#24 over (--fresh): its pull request will say
     && ok "fresh e2e: --fresh on the same issue starts from main without the draft's work or holds, opens its own pull request whose body names the one it replaces, and leaves the draft and its branch alone" \
     || { bad "fresh e2e: rc $RC, run $FRUN, pushed ${FTIP:0:12} on base ${FBASE:0:12}, draft branch pushed $FDRAFT times in all, gh writes: $(grep -E '^(pr|api|issue)' "$T/cont-gh-writes.log" | cut -c1-80 | tr '\n' '|')"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
+# --- CONTINUE-LATEST / CONTINUE-FIX: a continue reads the newest attempt on the draft; a draft left with only reviewer findings reruns as a fix run --------
+# The founder clicked "Have Loki fix these findings" on a PARTIAL run with 17 of 17 lines met and 2 findings open; the third attempt was handed the first
+# attempt's 20 holds, rebuilt from scratch, sized "large" from the issue text and wrote its proof again. Legs (real git, a throwaway HOME):
+#   L1 the tip's Loki-Run trailer names attempt 2: its receipt (4 holds, a fix run), not the opener's 20.   L2 no tip here: the newest chain member whose
+#   receipt head is the tip; a run on another branch with the same head is never a member.   L3 the tip names an attempt not on this machine: the body,
+#   said so.   L4 the continues field and the start line.   L5 a fix run's brief hands only the 2 findings (no "not run", no disclosed note).
+#   L6 a 19-file issue sizes large; with the fix block it sizes by the findings.   L7 the kept proof script is reused when its hash matches the recorded
+#   one, and refused when a byte changed.   L8 an attempt with an unmet line is not a fix run (today's continue).
+# Plants (each run red on the committed tree, then restored):
+#   C1. issues_run.ts latestAttempt: `return opener` first (the first attempt's holds again): L1 reads aa01 n=20, L2 aa01.
+#   C2. latestAttempt: drop the chain-membership test on the scan (any run with the tip as head): L2 reads zz09.
+#   C3. sizing.ts sizeTask: drop `task = fixRunScope(task)`: L6 reads fix=large.
+#   C4. proof_rerun.ts reusePriorProof: drop the sha256 comparison: L7 reads tampered=<run id>.
+#   C5. issues_run.ts fixRunOf: drop the every-line-met test: L8 reads a fix run.
+R="$T/cl-repo"; mkdir -p "$R"; g() { git -C "$R" -c user.name=t -c user.email=t@example.invalid "$@"; }
+g init -q -b main; echo a > "$R/a.txt"; g add a.txt; g commit -q -m base; g remote add origin https://github.com/acme/search.git
+B="loki/e10-20261201T000000Z-aa01"; g checkout -q -b "$B"
+echo 1 >> "$R/a.txt"; g commit -qam one -m "Loki-Run: e10-20261201T000000Z-aa01"; H1="$(g rev-parse HEAD)"
+echo 2 >> "$R/a.txt"; g commit -qam two -m "Loki-Run: e10-20261202T000000Z-aa02"; H2="$(g rev-parse HEAD)"
+RUNS="$R/.loki/runs"; mkdir -p "$RUNS/e10-20261201T000000Z-aa01" "$RUNS/e10-20261202T000000Z-aa02" "$RUNS/e10-20261203T000000Z-zz09"
+python3 - "$RUNS" "$H1" "$H2" "$B" <<'PY'
+import json, sys, hashlib, os
+runs, h1, h2, b = sys.argv[1:5]
+w = lambda p, o: open(p, "w").write(json.dumps(o))
+rows = [{"line": f"line {i}", "status": "met"} for i in range(17)]
+w(f"{runs}/e10-20261201T000000Z-aa01/receipt.json", {"verdict": "PARTIAL", "head_sha": h1, "not_proven": [f"acceptance {i} not proven: x{i}" for i in range(20)], "issue_acceptance": [{"line": "l", "status": "unmet"}]})
+w(f"{runs}/e10-20261202T000000Z-aa02/receipt.json", {"verdict": "PARTIAL", "head_sha": h2, "issue_acceptance": rows, "not_proven": ["reviewer finding still open after the fix: FINDING_ONE the cache key ignores the locale", "reviewer finding still open after the fix: FINDING_TWO the error path leaks a handle", "not run: e2e suite", "x (disclosed, does not cap)"]})
+cont = {"pr_url": "u", "branch": b, "head_sha": h1, "base_sha": h1, "holds": [], "holds_from": "x"}
+w(f"{runs}/e10-20261202T000000Z-aa02/continue.json", cont)
+w(f"{runs}/e10-20261203T000000Z-zz09/continue.json", dict(cont, branch="loki/e10-other"))  # another branch: never a member
+w(f"{runs}/e10-20261203T000000Z-zz09/receipt.json", {"verdict": "PARTIAL", "head_sha": h2, "not_proven": ["ZZ not a member"]})
+s = b"#!/usr/bin/env bash\necho PROVED 1: ok\n"
+open(f"{runs}/e10-20261202T000000Z-aa02/loki-proof.sh", "wb").write(s)
+w(f"{runs}/e10-20261202T000000Z-aa02/proof-rerun.json", {"script": hashlib.sha256(s).hexdigest()})
+PY
+CLU="$(HOME="$T/cl-home" ROOT="$ROOT" R="$R" H2="$H2" B="$B" T="$T" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts"), sz = await import(process.env.ROOT + "/loki-ts/src/engine10/sizing.ts"), pf = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts");
+const fs = await import("node:fs"), R = process.env.R, out = [];
+const pr = { runId: "e10-20261201T000000Z-aa01", branch: process.env.B, headSha: process.env.H2, body: "## What is open\n- BODY_HOLD from the body" };
+// L1 latest: the third attempt reads the second attempt (tip trailer), not the opener
+const h = m.draftHolds(R, pr); console.log("L1 " + h.runId + " n=" + h.holds.length + " fix=" + !!h.fix + " from=" + h.from);
+// L2 no trailer readable (tip not here): newest chain member whose receipt head is the tip; zz09 is on another branch
+const h2 = m.draftHolds(R, pr, (a) => { if (a[0] === "cat-file") throw new Error("missing"); return ""; }); console.log("L2 " + h2.runId);
+// L3 the tip names an attempt that is not on this machine: the pull request body, said so
+const h3 = m.draftHolds(R, pr, (a) => a[0] === "cat-file" ? "commit\n" : a[0] === "log" ? "e10-20261204T000000Z-ee01\n" : ""); console.log("L3 " + h3.holds.join("|") + " / " + h3.from);
+// L4 continues + start line
+const c = m.continuesOf(h); console.log("L4 " + JSON.stringify({ ...c, proof: !!c.proof }) + " / " + m.continuesLine(c));
+// L5 fix-run brief: only the findings are the work
+const rec = { pr_url: "https://github.com/acme/search/pull/7", branch: process.env.B, head_sha: process.env.H2, base_sha: process.env.H2, holds: h.holds, holds_from: h.from, continues: c };
+const blk = m.continueTaskBlock(rec); const work = blk.slice(blk.indexOf("<untrusted-findings>"), blk.indexOf("</untrusted-findings>"));
+console.log("L5 findings=" + (work.match(/^- /gm) ?? []).length + " notrun=" + work.includes("not run") + " disclosed=" + work.includes("disclosed") + " head=" + blk.includes("## " + sz.FIX_RUN_HEAD));
+// L6 size: an issue that names 19 files, plus the fix block, is not large
+const issue = "Refactor " + Array.from({ length: 19 }, (_, i) => "src/mod" + i + "/file" + i + ".ts").join(", ");
+const files = Array.from({ length: 19 }, (_, i) => "src/mod" + i + "/file" + i + ".ts"), map = { files, entries: files.map((p) => ({ path: p, symbols: [] })), truncated: false };
+console.log("L6 issue=" + sz.sizeTask(issue, map, null).size + " fix=" + sz.sizeTask(issue + blk, map, null).size);
+// L7 proof reuse: hash matches -> reused; one byte changed -> null (re-authored)
+const rd = process.env.T + "/cl-run3", sd = process.env.T + "/cl-scr"; fs.mkdirSync(rd); fs.mkdirSync(sd);
+fs.writeFileSync(rd + "/continue.json", JSON.stringify(rec)); const ok = pf.reusePriorProof(rd, sd), copied = fs.existsSync(rd + "/loki-proof.sh") && fs.existsSync(sd + "/loki-proof.sh");
+if (c.proof) fs.appendFileSync(c.proof.path, "# edited\n"); fs.rmSync(rd + "/loki-proof.sh"); const bad = pf.reusePriorProof(rd, sd);
+console.log("L7 reuse=" + (ok ? ok.from : null) + " copied=" + copied + " tampered=" + bad);
+// L8 unmet lines: today'"'"'s behaviour (no fix run)
+console.log("L8 " + m.fixRunOf({ issue_acceptance: [{ status: "met" }, { status: "unmet" }] }, ["reviewer finding still open after the fix: x"]));
+
+' 2>&1)"
+printf '%s\n' "$CLU" | sed 's/^/    continue-latest: /'
+CLU_WANT="L1 e10-20261202T000000Z-aa02 n=4 fix=true from=the receipt of e10-20261202T000000Z-aa02, the latest of 2 attempts on this pull request
+L2 e10-20261202T000000Z-aa02
+L3 BODY_HOLD from the body / the pull request body (the latest attempt, e10-20261204T000000Z-ee01, did not run on this machine)
+L4 {\"run_id\":\"e10-20261202T000000Z-aa02\",\"lines_met\":17,\"lines_total\":17,\"findings\":2,\"fix_run\":true,\"proof\":true} / This run continues attempt e10-20261202T000000Z-aa02: 2 findings to fix; 17 of 17 acceptance lines were met there and are checked again at the end. Its proof script is run again instead of written anew.
+L5 findings=2 notrun=false disclosed=false head=true
+L6 issue=large fix=normal
+L7 reuse=e10-20261202T000000Z-aa02 copied=true tampered=null
+L8 null"
+[ "$CLU" = "$CLU_WANT" ] && ok "continue-latest: a continue reads the newest attempt on the draft (trailer, else chain and head), the body when that attempt ran elsewhere; a draft with every line met and only findings open is a fix run whose brief, size and proof follow the findings" \
+    || bad "continue-latest gave: $(printf '%s' "$CLU" | tr '\n' '|')"
+
 # --- whole-first on every model: an issue runs whole whatever model implements it; LOKI_ISSUE_WHOLE_FIRST=0 is the split, opt-in ----------------------
 # Re-pinned for c83ef2483 (2026-11-16, "Every model runs an issue whole"): issueWholeFirst used to keep the split for a run that implements on Haiku; measured
 # again with the proof loop (FireLater#24 on Haiku: whole met 10 of 10 lines at $0.26 to $0.33, the split FAILED at $1.94), it returns true for every model.

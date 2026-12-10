@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.214.0 (2026-12-10)
+
+Fixes for a run that kept ending "1 left to finish", and shared knowledge kept in the repository. This release has not yet been run through the full test suites; one full pass follows the current set of releases.
+
+### Runs that could not finish
+- A reviewer finding that the builder answered with a reason, and that the reviewer still holds, is now put to you as one question with the choices. Before, the run said "Run loki start on this task again", and the next run ended the same way.
+- The reviewer is shown the builder's reason, and writes the question itself when the issue is ambiguous on that point.
+- A finding carried over from the attempt a run continues, and repeated unchanged, is treated the same way.
+
+### Continuing an earlier attempt
+- A rerun on an issue with an open Loki draft now reads the open items of the latest attempt. Before, it read the first attempt's list every time.
+- When every acceptance line was already met and only reviewer findings remain, the rerun is a fix run: the builder is given only those findings, the task is sized by them, and the earlier proof script is reused when it is unchanged. Verification and sealing still run in full on the new commit.
+- The run says which attempt it continues and how many findings it has to fix.
+
+### Knowledge kept in the repository
+- A repository that opts in with `knowledge: {write: true}` in `loki.yaml` keeps what each run learned in `.loki-knowledge/`, one file per run, inside the run's own pull request. Every clone, teammate and pod gets it with a normal checkout once merged.
+- Runs read only merged knowledge from the default branch. Each fact cites a file and a symbol and is dropped when that symbol is gone. Hidden Unicode characters are stripped and secret-shaped facts are not written.
+- `loki knowledge show` prints what a run would be given and why a fact was dropped. `loki knowledge compact` folds merged files into one index.
+- `LOKI_KNOWLEDGE=off` turns it off. A repository that has not opted in is unchanged.
+
+### Limits
+- Not yet run through the full suites or on a real repository. The proof script reuse in fix runs has unit legs only.
+- A separate pull request for knowledge (`knowledge.delivery: separate-pr`) is not available yet; the setting is refused with a plain message.
+- Runs write only facts they can cite in code; review learnings and notes from issue text are not written yet.
+- The label of a run whose only open item is a question is still PARTIAL; the question and its choices are what changed.
+
+## v11.213.0 (2026-12-10)
+
+One record per repository on this machine, keyed by the git remote, shared by every clone; runs Loki starts in its own copy; start several issues from the Hub.
+
+### Repository record
+- Every repository now has one record at `~/.loki/repos/<host>/<owner>/<name>/`, found from the git remote URL, not the folder name. Ten clones of one repository share it. It holds the list of checkouts, a line per run started and ended, and a lease per issue.
+- Two runs of the same issue on one machine no longer collide: the second start sees the lease and says which run holds it. A lease left by a run that died expires.
+- `loki status` adds one line naming live runs of the same repository in other folders. `loki doctor` prints the repository record. Both only read it.
+- Repository memory (the repository card and the improve notes) is read from and written to the record, so a fresh clone starts with what earlier runs learned. A repository that already has memory from an earlier version keeps using that store, and one with no remote is unchanged.
+- A text or `--brief` run makes no new GitHub call to build the record.
+
+### Runs in Loki's own copy
+- `loki start Owner/Name#N --isolation worktree`, or a start from outside any checkout, runs in a worktree under the record, from a bare mirror of the repository or from a checkout you choose, based on the remote's default branch. Your working folder is not touched.
+- The worktree is removed when the run ends only if all of these hold: it is inside the record, git lists it, a pull request exists, the remote branch is at the same commit as the worktree, and nothing is uncommitted. Otherwise it is kept and the run says why. Loki never forces a removal and never deletes the mirror or a folder of yours.
+- Commits in Loki's own copy use your git identity, or your signed-in GitHub identity when git has none. With neither, the run stops before any spend and says what to set.
+- Changed: `--isolation worktree` and a several-issue start from a checkout now build on the remote's default branch after a fetch, not on your local HEAD. Local commits you have not pushed are not included, and the start needs the network.
+- Several issues can run at once (`--parallel`), each in its own worktree with its own cost cap.
+
+### Hub
+- A repository page lists its open issues with check boxes. Select several, choose how many run at once and Loki's own copy or one of your folders, and start. A cost cap per run is optional: leave it empty and each run continues until it is done.
+- `GET /v1/repos/issues` and `POST /v1/repos/start-issues` back the page. A second click while a start is in flight is refused; a folder is chosen by its id, never by a path.
+- Marking a run ready works for a run in Loki's own copy.
+
+### Hub address
+- The Hub keeps one address, http://127.0.0.1:47821, and no longer moves to a random port when that one is taken. Before, a second Hub started quietly on another port and several could run at once on the same data.
+- A Hub of the same version already running is reused: `loki control serve` says so, prints its address and exits. A Hub of an older version is replaced and the new one takes the same port. If something else holds the port, Loki says what and how to pick another with `--port`; a run still goes ahead without the Hub.
+- After upgrading, the next `loki start` or `loki control serve` retires extra Hubs it can prove are its own and leaves one on 47821.
+
+### Cost quote
+- The quote before a run now sizes the issue from its own text and labels, with no model call. A large issue is quoted "for a large issue": from this repository's finished large runs once there are 3, otherwise at 4.5 to 7.5 times the usual quote. Before, a large issue quoted at about $2 finished at about $10.
+- `loki issues run` quotes each issue at its own size and totals them. The Hub start card says when the quote is for a large issue.
+- The review step's cost is now on its own event, so a run's spend adds up from what the Hub shows.
+
+### Limits
+- One real run went through Loki's own copy from an empty folder on a public GitHub repository: the record and mirror were created, the pull request opened (draft, $0.52, 4 min 38 s), the run files were copied to the record and the worktree was removed after the background verify. Not yet run on a private repository, and a Hub start has not been run against a real repository.
+- Fixed: a run with no cost cap could be treated as over its cap when it inherited a cost ledger setting that could not be used. A run stops for cost only when a cap was set.
+- "Started" in the Hub means the process was created, not that the run got past intake.
+- Retrying a run that lives in Loki's own copy from the Hub is refused for now; start the issue again.
+- There is no disk floor and no limit per repository across separate starts; a worktree that is kept is named by the run when it ends, with the reason; there is no list of kept worktrees yet.
+- The 4.5 to 7.5 times factor for large issues comes from two runs of one issue; it will be replaced by each repository's own history. Runs in Loki's own copy do not yet add to that history.
+- A several-issue start that is sent a stop signal may exit and leave its runs going (read from the code, not yet tested or fixed).
+- Six legs of the scope-and-fix suite fail on this release and fail the same way on 11.212.1 (the fail-then-pass proof's test-side option and two labels that depend on it). No proof or label code changed in this release. They are being diagnosed separately.
+- Knowledge committed to the repository and the organisation knowledge repository are not in this release.
+
 ## v11.212.1 (2026-12-10)
 
 Fixes from a real run that met 17 of 17 acceptance lines, ended PARTIAL and opened no pull request.

@@ -92,7 +92,7 @@ function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObjec
   let tier: RiskTier = "high", riskReasons = ["diff could not be read, so risk is not known"], riskSummary = "risk unknown: diff unavailable", lines = row.additions + row.deletions, files = row.changedFiles, paths: string[] = [];
   if (diff.rc === 0 && diff.stdout.trim() !== "") {
     const haveBase = HEX.test(row.baseRefOid) && safeGitSpawn(d.cwd, ["cat-file", "-e", `${row.baseRefOid}^{commit}`], { encoding: "utf8" }).status === 0;
-    const parsed = diffFilesFromPatch(diff.stdout, criticalRules(d.cwd, haveBase ? row.baseRefOid : undefined));
+    const parsed = diffFilesFromPatch(diff.stdout, criticalRules(d.cwd, haveBase ? row.baseRefOid : undefined)).filter((f) => !f.path.startsWith(".loki-knowledge/")); // KNOWLEDGE: committed fact text is data, never graded as code (a fact reading "npm publish" is not a publish step)
     const a = classifyRisk(parsed, {}); // empty env: no LOKI_RISK_TIER override can lower the tier a reviewer sees
     tier = a.tier; riskReasons = a.reasons; riskSummary = a.summary; lines = a.stats.lines; files = a.stats.files; paths = parsed.map((f) => f.path);
   }

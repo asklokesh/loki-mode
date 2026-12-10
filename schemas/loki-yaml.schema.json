@@ -80,6 +80,15 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
+    "knowledge": {
+      "description": "Committed repository knowledge (.loki-knowledge/). Off unless write is true in the loki.yaml on the default branch. LOKI_KNOWLEDGE=off turns reading and writing off.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "write": { "type": "boolean", "description": "true: each run that learned something adds one new .loki-knowledge/<date>-<run id>.md file whose facts cite a file and a symbol. Default false." },
+        "delivery": { "type": "string", "enum": ["pr", "separate-pr"], "description": "pr (default): the file rides in the run's own work pull request. separate-pr is not available in this version: a run with it writes no knowledge file and says so." }
+      }
+    },
     "workspaces": {
       "description": "Named groups of repos for cross-repo runs (`loki workspace run`). On by default; LOKI_WORKSPACES=0 disables. Unknown or mistyped keys fail validation.",
       "type": "object",

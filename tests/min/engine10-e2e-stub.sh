@@ -574,7 +574,7 @@ echo "TEST: engine10 end to end on the stub provider"
 FIX="$ROOT/tests/min/fixtures/e2e"
 CANARY="ghp_E2ECANARYnotarealtoken0000000000000"
 TASK="add a multiply(a, b) function to calc.ts"
-export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
+export LOKI_TS_ENTRY="${E2E_TS_ENTRY:-$ROOT/loki-ts/dist/loki.js}" # E2E_TS_ENTRY=<path to loki-ts/src/cli.ts>: run the suite from source (lib.sh unsets LOKI_TS_ENTRY)
 TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 120)
 
 # run_engine <mode> -> sets REPO, RC, OUT, RUNDIR, STUBENV, KEY
@@ -4888,5 +4888,161 @@ const h = ir.draftHolds(R, { runId: id, body: "" }); console.log(h.holds[0] === 
 # Planted defects (each red on this commit, then restored): reviewExtraRounds returns 0 (the extra-round leg reads rounds=0); the T6b undo branch
 #    removed (the undone leg finds the break committed).
 # ---- DELIVER-ENG end ----
+# ---- REVIEW-CONVERGE (founder run 11.212.1, $6.04: a reviewer finding the builder answered came back unchanged, the read after the builder's turn did
+#      not run because the turn changed no file, and the seal review capped the run on the same line, "1 left to finish" and "run loki start again" twice).
+#      On the thin route a hand-back the builder answers with `DECLINED <n>: <why>` is read again with that reason, even when nothing changed; a finding
+#      the reviewer still keeps open after a written reason is a question for the person (review_state still_open "QUESTION: ...", a decision on the
+#      display, never "run again"); the seal review is told the question, and an UNMET it files on the same acceptance line reads as that QUESTION. A
+#      finding with no change and no reason still caps as before. The wrapper answers each review from cfg/review_first, review_follow and review_seal.
+cv_facts() { python3 -I - "$TWRUN" <<'CVPY'
+import json, os, sys
+rd = sys.argv[1]
+ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl"))]
+r = json.load(open(os.path.join(rd, "receipt.json"))) if os.path.exists(os.path.join(rd, "receipt.json")) else {}
+impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "implement"), {})
+rs = impl.get("review_state") or {}
+reads = [e["data"] for e in ev if e["type"] == "review.early"]
+np_ = [str(n) for n in r.get("not_proven") or []]
+print(" ".join([
+    "reads=" + "/".join(("close" if x.get("closing") else "follow" if x.get("follow") else "first") + ":" + str(x.get("level")) + ":a" + str(x.get("answers", 0)) + ":q" + str(x.get("questions", 0)) for x in reads),
+    "qlines=" + (",".join(str(n) for x in reads for n in x.get("question_lines") or []) or "-"),
+    "open=" + ("|".join(str(x)[:10] for x in rs.get("still_open") or []).replace(" ", "_") or "-"),
+    "questions=" + str(len(rs.get("questions") or [])),
+    "qhold=" + ("yes" if any(n.startswith("reviewer finding still open after the fix: QUESTION: ") for n in np_) else "no"),
+    "sealq=" + ("yes" if any(n.startswith("cross-review flag (claude): QUESTION:") and "does not cap: QUESTION" in n for n in np_) else "no"),
+    "sealunmet=" + ("yes" if any(n.startswith("cross-review flag (claude): UNMET") for n in np_) else "no"),
+]))
+CVPY
+}
+cv_display() { (cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const fs = require("node:fs"), h = await import("./src/engine10/hold_labels.ts"), rd = process.argv[1], r = JSON.parse(fs.readFileSync(rd + "/receipt.json", "utf8"));
+const d = h.displayLabel({ verdict: r.verdict, notProven: r.not_proven ?? [], heldBy: r.held_by ?? null, acceptance: r.issue_acceptance ?? null });
+const q = d.items.filter((i) => i.kind === "review question");
+console.log([q.length, q.map((i) => i.class).join(","), q.every((i) => i.todo === h.QUESTION_TODO), d.items.some((i) => /QUESTION: /.test(i.raw) && /run loki start on this task again to finish it/i.test(i.todo))].join(" "));' "$TWRUN" 2>&1); }
+CV_ASK='multiply(-2, 3) returns -6'
+cv_cfg() { # cv_cfg <fix reply or -> <follow reply or ->: the first read hands back an UNMET on line 2; the seal read files the same UNMET again
+    tw_cfg; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
+    printf 'VERDICT: FLAG\n- UNMET: %s. The change has no guard for negative input, which the issue note asks for\n' "$CV_ASK" > "$TWD/cfg/review_first"
+    [ "$1" != - ] && printf '%s\n' "$1" > "$TWD/cfg/fix_reply"
+    [ "$2" != - ] && printf '%s\n' "$2" > "$TWD/cfg/review_follow"
+    printf 'VERDICT: FLAG\n- UNMET: %s. Still no guard for negative input\n' "$CV_ASK" > "$TWD/cfg/review_seal"
+}
+CV_DECLINE='DECLINED 1: calc.ts has no input guard anywhere; multiply follows add(), the pattern the issue points to'
+CV_FOLLOW="$(printf 'VERDICT: FLAG\nQUESTION 1: The issue asks for a negative-input guard, calc.ts has none and add() has none, the builder followed add(); accept multiply as it is, or ask for a guard to be added.\nSTILL OPEN: 1')"
+# C1 the founder's case: the builder declines with a reason and changes nothing; the reviewer keeps it open. Planted defect P1: noteFollow's
+#    splitDisagreements call given an empty answers map (the finding stays an open finding: questions=0, the seal UNMET caps as before).
+cv_cfg "$CV_DECLINE" "$CV_FOLLOW"
+tw_engine converge LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1; CVF="$(cv_facts)"; CVD="$(cv_display)"; CVFP="$(ls "$TWDIR/prompts" 2>/dev/null | grep -c '^review-follow\.')"
+CVSP="$TWDIR/prompts/review-seal.1"
+case "$CVF" in "reads=first:flag:a0:q0/follow:flag:a1:q1 qlines=2 open=QUESTION:_ questions=1 qhold=yes sealq=yes sealunmet=no")
+    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ "$CVD" = "1 decision true false" ] && [ -f "$CVSP" ] && grep -qF 'Loki has put it to the person as a question' "$CVSP" && grep -qF 'multiply follows add()' "$CVSP" \
+    && ok "REVIEW-CONVERGE C1: a finding the builder declines with a reason and the reviewer keeps open becomes one question (a decision, not run-again); the seal review hears it and its repeat UNMET reads as the QUESTION ($CVF)" \
+    || bad "REVIEW-CONVERGE C1: sessions '$TWSESS' display '$CVD' seal prompt $( [ -f "$CVSP" ] && echo present || echo missing )" ;;
+    *) bad "REVIEW-CONVERGE C1: $CVF | $(tr '\n' ',' < "$TWDIR/tw.log" 2>/dev/null)" ;; esac
+# C2 the reason reaches the next review: the follow-up prompt carries the builder's DECLINED reason and says the author changed no code. Planted defect P2:
+#    followFound without `answers` (the follow read never runs on the unchanged tree: no review-follow prompt).
+[ "$CVFP" = 1 ] && grep -qF 'The author changed no code after that review.' "$TWDIR/prompts/review-follow.1" && grep -qF 'multiply follows add(), the pattern the issue points to' "$TWDIR/prompts/review-follow.1" \
+    && grep -qF 'STILL OPEN:' "$TWDIR/prompts/review-follow.1" \
+    && ok "REVIEW-CONVERGE C2: the builder's written reason reaches the follow-up review, which runs although the turn changed nothing" || bad "REVIEW-CONVERGE C2: follow prompts $CVFP"
+# C3 the closing read runs after a no-change turn on the one-turn route (LOKI_E10_REVIEW_EXTRA_ROUNDS=0: no follow inside thinProof). Planted defect P3: the
+#    `pendingFollow && lastAnswers.size > 0` term dropped from the closing-read condition (reads stop at the first; the seal UNMET caps).
+cv_cfg "$CV_DECLINE" "$CV_FOLLOW"
+tw_engine converge0 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 LOKI_E10_REVIEW_EXTRA_ROUNDS=0; CVF0="$(cv_facts)"
+[ "$CVF0" = "reads=first:flag:a0:q0/close:flag:a1:q1 qlines=2 open=QUESTION:_ questions=1 qhold=yes sealq=yes sealunmet=no" ] \
+    && ok "REVIEW-CONVERGE C3: with no extra round the closing read still runs after the no-change turn and judges the reason ($CVF0)" || bad "REVIEW-CONVERGE C3: $CVF0"
+# C4 a genuinely unfixed finding (no change, no reason) still caps as before: no follow read (nothing changed and nothing was said), no question, and the
+#    seal UNMET stays UNMET. Planted defect P4: crossReview's empty-diff test dropped (the follow read runs and the stub follow reply makes a question).
+cv_cfg - "$CV_FOLLOW"
+tw_engine unfixed LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1; CVF4="$(cv_facts)"
+[ "$CVF4" = "reads=first:flag:a0:q0/follow:not_run:a0:q0 qlines=- open=- questions=0 qhold=no sealq=no sealunmet=yes" ] && [ ! -e "$TWDIR/prompts/review-follow.1" ] \
+    && ok "REVIEW-CONVERGE C4: a finding with no change and no written reason is not a question; the seal UNMET holds as before ($CVF4)" || bad "REVIEW-CONVERGE C4: $CVF4"
+# C5 pure cells: the kind, the disclosure, the requalify rule, the carried-hold match and the protocol lines. Planted defect P5: requalifyAsked returns xr
+#    unchanged (the requalify cell reads UNMET).
+CV_U="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/stages/xreview.ts"), im = await import("./src/engine10/stages/implement.ts");
+const asks = ["multiply(2, 3) returns 6", "multiply(-2, 3) returns -6"];
+const xr = { provider: "claude", level: "flag", notes: ["cross-review flag (claude): UNMET: multiply(-2, 3) returns -6. no guard", "cross-review flag (claude): DEFECT: other"], kinds: ["UNMET", "DEFECT"], reasons: ["UNMET: multiply(-2, 3) returns -6. no guard", "DEFECT: other"] };
+const q = [{ finding: "UNMET: multiply(-2, 3) returns -6. no guard", answer: "follows add()", question: "accept or ask", lines: [2] }];
+const rq = x.requalifyAsked(xr, q, asks), sp = x.splitFlags(rq, { touched: [], preRedFiles: [] });
+const blk = x.splitFlags({ ...rq, level: "block" }, { touched: [], preRedFiles: [] });
+const parsed = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- QUESTION: the issue names a role this repository does not have\n- DEFECT: real bug\nSTILL OPEN: 1\nQUESTION 1: x" }));
+const d = im.splitDisagreements(["UNMET: multiply(-2, 3) returns -6. no guard", "DEFECT: b"], [1, 2], new Map([[1, "follows add()"]]), () => false, undefined, asks);
+const carried = im.carriedFinding("UNMET: multiply(-2, 3) returns -6. still", ["reviewer finding still open after the fix: UNMET: multiply(-2, 3) returns -6. no guard"], asks);
+console.log([rq.kinds.join(","), sp.held.length, sp.disclosed.length, blk.held.length, x.isUnmetNote(rq.notes[0]), parsed.notes.length, x.handBackReasons(parsed).join("|"), d.questions.length + "/" + d.open.join(","), carried, [...x.declinedLines("ok\nDECLINED 2: because\n**DECLINED 3**: why")].map((e) => e.join("=")).join(";")].join(" ; "));' 2>&1)"
+[ "$CV_U" = "QUESTION,DEFECT ; 1 ; 1 ; 2 ; false ; 2 ; DEFECT: real bug ; 1/2 ; true ; 2=because;3=why" ] \
+    && ok "REVIEW-CONVERGE C5: an UNMET on an asked line reads as QUESTION and is disclosed (a BLOCK still holds all); a QUESTION is never handed back; protocol lines are no findings; a declined finding is a question, an unanswered one stays open; a carried hold matches by line" \
+    || bad "REVIEW-CONVERGE C5 gave: $CV_U"
+# C6 the display, when the question is the only hold: READY FOR REVIEW with one item to check (a decision), never "left to finish"; the pull request row of a
+#    line the checks meet and the reviewer questions says both. Planted defect P6: hold_labels.ts itemOf without the QUESTION_OPEN branch (the label reads
+#    PARTIAL "1 left to finish" with "Run loki start on this task again").
+CV_D="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const h = await import("./src/engine10/hold_labels.ts"), pr = await import("./src/engine10/stages/pr.ts");
+const q = "reviewer finding still open after the fix: QUESTION: The issue asks for an SLA permission, the existing SLA routes use authenticate only and so do these; accept the same guard, or ask for a new permission.";
+const d = h.displayLabel({ verdict: "PARTIAL", notProven: [q], heldBy: [{ kind: "open note", detail: q }, { kind: "review open", detail: q }], acceptance: [{ status: "met" }, { status: "met" }] });
+const head = pr.acceptanceHead("PARTIAL", { issue_acceptance: [{ line: "Calendar and holiday endpoints are covered by the SLA permission check", status: "met", evidence: "32 checks" }], not_proven: ["cross-review flag (claude): QUESTION: Calendar and holiday endpoints are covered by the SLA permission check. none exists (disclosed, does not cap: QUESTION, what the issue means is for you to decide)"] });
+console.log([d.label, d.reason, d.items.length, d.items[0]?.class, /Run loki start on this task again to finish it/.test(h.itemLine(d.items[0])), head.includes("met by the checks, questioned by the reviewer")].join(" | "));' 2>&1)"
+[ "$CV_D" = "READY FOR REVIEW | 1 item to check | 1 | decision | false | true" ] \
+    && ok "REVIEW-CONVERGE C6: a run held only by a question reads READY FOR REVIEW (1 item to check), answered not rerun; the acceptance row says met by the checks, questioned by the reviewer" \
+    || bad "REVIEW-CONVERGE C6 gave: $CV_D"
+# ---- REVIEW-CONVERGE end ----
+
+# ---- KNOW-PROBE ----
+# KNOW-PROBE (architecture release 2 gate, probe A): committed repository knowledge under .loki-knowledge/ is non-source to the engine. The same stub run
+# twice, once plain and once with the implement session also writing .loki-knowledge/20261210-e10-x.md (E2E_STUB_KNOW=1, so verify sees it too: the
+# strictest write point). Verdict, Outcome line, verify's checks (names and results, the selected tests), the risk tier and its selected checks, the
+# commit's scope notes and the receipt's NOT PROVEN lines must be identical; the file must be in the run's own commit (not dropped by the commit filter)
+# and the receipt must still verify. Planted defects: commit_filter.ts runOutputs without the .loki-knowledge/ exemption (RUN_DIR's .loki-* drops the
+# file: not in the commit); scope.ts outsideScope stops exempting .loki-knowledge/ (an "outside stated scope" note appears).
+know_facts() { python3 -I - "$RUNDIR" "$REPO" <<'KNPY'
+import json, os, sys
+rd, repo = sys.argv[1], sys.argv[2]
+ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl")) if l.strip().startswith("{")]
+done = lambda st: [e.get("data", {}) for e in ev if e.get("type") == "stage.completed" and e.get("stage") == st]
+v = (done("verify") or [{}])[-1]; c = (done("commit") or [{}])[-1]
+r = json.load(open(os.path.join(rd, "receipt.json")))
+try: risk = json.load(open(os.path.join(repo, ".loki", "state", "risk-tier.json")))
+except Exception: risk = {}
+print("verdict=%s checks=%s tier=%s selected=%s scope=%s not_proven=%s" % (r.get("verdict"), sorted("%s:%s" % (x.get("name"), x.get("result")) for x in v.get("checks", [])),
+      risk.get("tier"), risk.get("checks_selected"), sorted(c.get("scope_notes", [])), sorted(r.get("not_proven", []))))
+KNPY
+}
+run_engine done; KN_A="$(know_facts) outcome=$(outcome)"; KN_RA="$(verify_run)"
+E2E_STUB_KNOW=1 run_engine done; KN_B="$(know_facts) outcome=$(outcome)"; KN_RB="$(verify_run)"
+KN_TREE="$(git -C "$REPO" ls-tree -r --name-only HEAD -- .loki-knowledge | tr '\n' ' ')"; KN_RANGE="$(git -C "$REPO" diff --name-only main HEAD | tr '\n' ' ')"
+[ "$KN_A" = "$KN_B" ] && [ "$KN_RA" = "$KN_RB" ] && ok "KNOW-PROBE: a .loki-knowledge file in the diff leaves verdict, Outcome, verify checks, risk tier, scope notes and NOT PROVEN unchanged ($KN_B; loki verify: $KN_RB)" \
+    || { bad "KNOW-PROBE: the run with a knowledge file differs"; printf '    | without %s (%s)\n    | with    %s (%s)\n' "$KN_A" "$KN_RA" "$KN_B" "$KN_RB"; }
+[ "$KN_TREE" = ".loki-knowledge/20261210-e10-x.md " ] && case " $KN_RANGE" in *" .loki-knowledge/20261210-e10-x.md "*) true ;; *) false ;; esac \
+    && ok "KNOW-PROBE: the knowledge file is in the run's own commit, beside calc.ts (commit filter keeps it; changed: $KN_RANGE)" \
+    || bad "KNOW-PROBE: knowledge file not committed: tree '$KN_TREE' changed '$KN_RANGE'"
+# ---- KNOW-PROBE end ----
+# ---- KNOW-WRITE (e10ext/knowledge_facts.ts through the machine hook before the commit stage, ADR-0007 sections 3 to 5) ----
+# Not opted in (the plain run): nothing under .loki-knowledge in the run's commit. Plant: writeConsent returns on without reading knowledge.write.
+# Opted in (base loki.yaml says knowledge: {write: true}): exactly one new file .loki-knowledge/<YYYYMMDD>-<run id>.md in the run's own commit, holding the
+# full-suite command verify passed, cited to bunfig.toml [test]; verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and `loki verify` equal the
+# plain run. Plants: drop the machine.ts hook (no file); runOutputs without the .loki-knowledge exemption (file not committed).
+# Read (a second clone after the first run's pull request merged): a knowledge file committed at base reaches the implement brief framed as data, and
+# knowledge.pack reports it kept. Plant: implement.ts leaves kfText out of the brief.
+know_optin_prep() { printf 'knowledge: {write: true}\n' > "$1/loki.yaml"; git -C "$1" add loki.yaml; git -C "$1" commit -q -m "opt in to committed knowledge"; }
+run_engine done; KW_A="$(know_facts) outcome=$(outcome)"; KW_RA="$(verify_run)"; KW_TREE_A="$(git -C "$REPO" diff --name-only main HEAD -- .loki-knowledge | tr '\n' ' ')"
+[ -z "$KW_TREE_A" ] && ok "KNOW-WRITE: a run in a repository that never opted in writes nothing under .loki-knowledge" || bad "KNOW-WRITE: not opted in, yet the commit has '$KW_TREE_A'"
+E2E_PREP=know_optin_prep run_engine done; KW_B="$(know_facts) outcome=$(outcome)"; KW_RB="$(verify_run)"; KW_RID="$(basename "$RUNDIR")"
+KW_NEW="$(git -C "$REPO" diff --name-only --diff-filter=A main HEAD -- .loki-knowledge | tr '\n' ' ')"; KW_MOD="$(git -C "$REPO" diff --name-only --diff-filter=MD main HEAD -- .loki-knowledge | tr '\n' ' ')"
+KW_WANT=".loki-knowledge/$(date -u +%Y%m%d)-$KW_RID.md"
+[ "$KW_NEW" = "$KW_WANT " ] && [ -z "$KW_MOD" ] && git -C "$REPO" show "HEAD:$KW_WANT" 2>/dev/null | grep -q '"citation":{"path":"bunfig.toml","symbol":"\[test\]"}' \
+    && ok "KNOW-WRITE: an opted-in run adds exactly one new file, $KW_WANT, in its own commit, with the verified full-suite command cited to bunfig.toml" \
+    || { bad "KNOW-WRITE: opted-in run: added '$KW_NEW' modified '$KW_MOD' want '$KW_WANT'"; head -c 600 "$RUNDIR/knowledge-facts.json" 2>/dev/null; }
+[ "$KW_A" = "$KW_B" ] && [ "$KW_RA" = "$KW_RB" ] \
+    && ok "KNOW-WRITE: the opted-in run's verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and loki verify equal the plain run's ($KW_B; $KW_RB)" \
+    || { bad "KNOW-WRITE: the opted-in run differs"; printf '    | plain     %s (%s)\n    | opted in  %s (%s)\n' "$KW_A" "$KW_RA" "$KW_B" "$KW_RB"; }
+know_read_prep() { mkdir -p "$1/.loki-knowledge"; printf -- '---\nschema: loki.knowledge/1\nrun: e10-earlier\nbase: 0\nvisibility: repository\nfacts:\n  - {"kind":"convention","scope":".","citation":{"path":"calc.ts","symbol":"export function add"},"source":"code","supersedes":[],"text":"KW-READ-MARK add returns a plain number"}\n  - {"kind":"quirk","scope":".","citation":{"path":"calc.ts","symbol":"export function gone"},"source":"code","supersedes":[],"text":"KW-GONE-MARK stale"}\n---\n' > "$1/.loki-knowledge/20261201-e10-earlier.md"; git -C "$1" add .loki-knowledge; git -C "$1" commit -q -m "merged knowledge from an earlier run"; }
+E2E_PREP=know_read_prep run_engine done; KW_BRIEF="$RUNDIR/implement-brief.txt"
+KW_EV="$(python3 -I -c 'import json,sys
+for l in open(sys.argv[1]):
+    e=json.loads(l) if l.strip().startswith("{") else {}
+    if e.get("type")=="knowledge.pack": c=e.get("data",{}).get("committed") or {}; print("kept=%s dropped=%s" % (c.get("kept"), len(c.get("dropped",[]))))' "$RUNDIR/events.jsonl" 2>/dev/null | head -1)"
+grep -q "KW-READ-MARK" "$KW_BRIEF" 2>/dev/null && grep -q "<untrusted-repository-facts>" "$KW_BRIEF" && ! grep -q "KW-GONE-MARK" "$KW_BRIEF" && [ "$KW_EV" = "kept=1 dropped=1" ] \
+    && ok "KNOW-READ: a fact merged at base reaches the implement brief as framed data, the one whose symbol is gone does not, knowledge.pack says kept=1 dropped=1" \
+    || bad "KNOW-READ: brief has mark=$(grep -c KW-READ-MARK "$KW_BRIEF" 2>/dev/null) gone=$(grep -c KW-GONE-MARK "$KW_BRIEF" 2>/dev/null); event '$KW_EV'"
+# ---- KNOW-WRITE end ----
 
 finish

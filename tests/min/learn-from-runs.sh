@@ -775,4 +775,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "loop driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# KNOWLEDGE (ADR-0007 sections 3 to 5): committed repository knowledge, e10ext/knowledge_facts.ts, through fixtures/knowledge/facts.ts from source (each
+# leg names its planted defect): not opted in writes nothing; opted in writes one new .loki-knowledge file with valid front matter; an uncited fact is
+# rejected; a gone symbol is dropped at read; the run branch is never read; bidi stripped; a secret dropped; two runs never share a file; compaction is
+# lossless and skips issue-text facts; LOKI_KNOWLEDGE=off; separate-pr refused; show and compact from the CLI.
+mkdir -p "$T/home-know"
+res="$(HOME="$T/home-know" bun "$ROOT/tests/min/fixtures/knowledge/facts.ts" "$T/know-legs" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "knowledge ${l#PASS }" ;; FAIL\ *) bad "knowledge ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "knowledge driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 finish

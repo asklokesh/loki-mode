@@ -14,6 +14,7 @@ import { run } from "../util/shell.ts";
 import { GhError, orgKnowledgeBlock, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
 import { learningsBlock } from "../engine10/stages/implement.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
+import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow } from "../e10ext/knowledge_facts.ts";
 import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
 import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
 import { changedFiles } from "../util/check_result.ts";
@@ -214,17 +215,26 @@ function unknownFlag(sub: string, rest: readonly string[], allowed: readonly str
 /** `loki knowledge`: what Loki has verified about this repository (the repo card, e10ext/repomemory.ts). `export` writes the one file a team commits. */
 export function runKnowledge(argv: readonly string[]): number | Promise<number> {
   if (argv[0] === "standards") return runStandards(argv.slice(1)); // D1 standards packs: validate, list what applies, check the working tree
-  const usage = "Usage: loki knowledge [--json]   show what Loki has verified about this repository\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n       loki knowledge standards  validate, list or check the organisation standards packs (loki knowledge standards --help)\n";
+  const usage = "Usage: loki knowledge [show] [--json]  show what Loki has verified about this repository: the card, and the committed knowledge a run would be given with why each dropped fact was dropped\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n       loki knowledge compact    fold merged .loki-knowledge/ run files into .loki-knowledge/INDEX.md (commit the result in one pull request)\n       loki knowledge standards  validate, list or check the organisation standards packs (loki knowledge standards --help)\n";
   const sub = argv.find((a) => !a.startsWith("-")), bad = argv.find((a) => a.startsWith("-") && a !== "--json");
   if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(usage); return 0; }
-  if (bad || (sub !== undefined && sub !== "show" && sub !== "export")) { process.stderr.write(`Error: unknown ${bad ? `flag '${bad}'` : `subcommand '${sub}'`} for 'knowledge'\n${usage}`); return 2; }
+  if (bad || (sub !== undefined && !["show", "export", "compact"].includes(sub))) { process.stderr.write(`Error: unknown ${bad ? `flag '${bad}'` : `subcommand '${sub}'`} for 'knowledge'\n${usage}`); return 2; }
   if (sub === "export") {
     const r = exportRepoCard(process.cwd());
     if (!r) { process.stderr.write("Nothing to export: Loki has no verified facts about this repository yet (the card is written after an issue run).\n"); return 1; }
     process.stdout.write(`Wrote ${r.path} (${r.facts} fact${r.facts === 1 ? "" : "s"}). Loki does not commit it: review it and commit it yourself so every clone, teammate and CI job starts with it.\n${r.ignored ? `Warning: git ignores ${r.path} in this repository, so it will not travel with a clone until that ignore rule is changed.\n` : ""}`);
     return 0;
   }
-  if (argv.includes("--json")) process.stdout.write(JSON.stringify(mergedCard(process.cwd()), null, 2) + "\n"); else process.stdout.write(renderCardText(process.cwd()));
+  if (sub === "compact") { // ADR-0007 section 3: one change for a person (or a CI template) to commit; Loki does not commit, push or open the pull request
+    const head = (() => { try { return safeGit(process.cwd(), ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).trim(); } catch { return ""; } })();
+    if (!head) { process.stderr.write("Error: no commit to read the knowledge from\n"); return 1; }
+    const r = compactKnowledge(process.cwd(), head);
+    if (!r.removed.length) { process.stdout.write(`Nothing to compact: no run files under ${KNOW_DIR}/ at ${head.slice(0, 12)} that can be folded.\n${r.kept.map((k) => `  left as is: ${k}\n`).join("")}`); return 0; }
+    process.stdout.write(`Folded ${r.removed.length} run file${r.removed.length === 1 ? "" : "s"} into ${KNOW_INDEX} (${r.folded} fact${r.folded === 1 ? "" : "s"}), read from ${head.slice(0, 12)}; the folded files are deleted in the working tree. Commit the result in one pull request.\n${r.kept.map((k) => `  left as is (holds issue-text facts or lines Loki cannot read): ${k}\n`).join("")}`);
+    return 0;
+  }
+  const committed = knowledgeShow(process.cwd());
+  if (argv.includes("--json")) process.stdout.write(JSON.stringify({ ...mergedCard(process.cwd()), committed }, null, 2) + "\n"); else process.stdout.write(renderCardText(process.cwd()) + renderKnowledgeShow(committed));
   return 0;
 }
 
