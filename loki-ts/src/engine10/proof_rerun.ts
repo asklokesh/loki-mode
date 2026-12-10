@@ -853,12 +853,23 @@ export function proofFacts(runDir: string, r: ProofRerun | null, expected: boole
 const recordedBase = (repoDir: string, runDir: string): { repo: string; base: string } | null => { // the base revision the run recorded (baseline.json), or none
   try { const b = (JSON.parse(readFileSync(join(runDir, "baseline.json"), "utf8")) as { revision?: unknown }).revision; return typeof b === "string" && /^[0-9a-f]{7,64}$/i.test(b) ? { repo: repoDir, base: b } : null; } catch { return null; }
 };
-/** OUTSIDE-LINE: the names an acceptance line gives for a product (a capitalized word of 3 or more characters that is not all capitals and not the line's first word, and any word inside backticks), lower case, no repeats. A line Loki added itself gives none. */
-export function outsideNames(line: string): string[] {
+/** LITERAL-DATA (e10-20261210T173128Z-1a40): the text of a backtick span with its quoted string literals blanked, and escape sequences such as \\n with them. A
+ *  string literal in a code span is the data an example passes to the code (`new Error('database exploded')`), never a product the change must integrate:
+ *  read as names, 'database exploded' held a proved line as "names exploded" and 'Invalid input\\nSELECT' as "names nselect". A literal that is a module
+ *  specifier (after require(, import(, import or from) is kept: `require('stripe')` still names stripe. A quote with a letter or digit beside it is an
+ *  apostrophe, not a literal. Off with LOKI_E10_OWN_CODE_NAMES=0 (the 11.197.0 reading). Pure. */
+export function codeSpanNames(span: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (!ownCodeNamesOn(env)) return span;
+  return span.replace(/(\brequire\s*\(\s*|\bimport\s*\(\s*|\bfrom\s+|\bimport\s+)?(?<![A-Za-z0-9_$])(['"])((?:\\.|(?!\2)[^\\\n])*)\2(?![A-Za-z0-9_$])/g, (m, pre: string | undefined) => (pre ? m : " ")).replace(/\\+[nrtvf0]/g, " ");
+}
+/** The whole line with every backtick span read through codeSpanNames, so the capitalized-word rule does not read a literal's words either. */
+const blankLiterals = (line: string, env: NodeJS.ProcessEnv = process.env): string => line.replace(/`([^`]+)`/g, (_m, span: string) => `\`${codeSpanNames(span, env)}\``);
+/** OUTSIDE-LINE: the names an acceptance line gives for a product (a capitalized word of 3 or more characters that is not all capitals and not the line's first word, and any word inside backticks outside a string literal, codeSpanNames), lower case, no repeats. A line Loki added itself gives none. */
+export function outsideNames(line: string, env: NodeJS.ProcessEnv = process.env): string[] {
   if (/\(added by Loki\)/i.test(line)) return [];
-  const out = new Set<string>(), words = [...line.matchAll(/[A-Za-z][A-Za-z0-9]*/g)];
+  const out = new Set<string>(), words = [...blankLiterals(line, env).matchAll(/[A-Za-z][A-Za-z0-9]*/g)];
   words.forEach((m, i) => { const w = m[0]; if (i > 0 && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) out.add(w.toLowerCase()); });
-  for (const span of line.matchAll(/`([^`]+)`/g)) for (const w of span[1]!.matchAll(/[A-Za-z0-9]+/g)) out.add(w[0].toLowerCase());
+  for (const span of line.matchAll(/`([^`]+)`/g)) for (const w of codeSpanNames(span[1]!, env).matchAll(/[A-Za-z0-9]+/g)) out.add(w[0].toLowerCase());
   return [...out];
 }
 // ---- OWN-CODE-NAMES (#714): a backticked name the change itself declares and the acceptance list writes as a call is the change's own code ----
@@ -874,8 +885,8 @@ export function calledInBackticks(lines: readonly string[]): Set<string> {
  *  from. A name the line also gives as a capitalized word outside backticks is not one: that branch is never released. */
 function backtickOnly(line: string): Map<string, Set<string>> {
   const cap = new Set<string>(), out = new Map<string, Set<string>>();
-  [...line.matchAll(/[A-Za-z][A-Za-z0-9]*/g)].forEach((m, i) => { const w = m[0]; if (i > 0 && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) cap.add(w.toLowerCase()); });
-  for (const span of line.matchAll(/`([^`]+)`/g)) for (const tok of span[1]!.matchAll(/[A-Za-z_$][\w$]*/g)) for (const w of tok[0].matchAll(/[A-Za-z0-9]+/g)) { const n = w[0].toLowerCase(); if (!cap.has(n)) out.set(n, (out.get(n) ?? new Set()).add(tok[0])); }
+  [...blankLiterals(line).matchAll(/[A-Za-z][A-Za-z0-9]*/g)].forEach((m, i) => { const w = m[0]; if (i > 0 && /^[A-Z]/.test(w) && w.length >= 3 && w !== w.toUpperCase()) cap.add(w.toLowerCase()); });
+  for (const span of line.matchAll(/`([^`]+)`/g)) for (const tok of codeSpanNames(span[1]!).matchAll(/[A-Za-z_$][\w$]*/g)) for (const w of tok[0].matchAll(/[A-Za-z0-9]+/g)) { const n = w[0].toLowerCase(); if (!cap.has(n)) out.set(n, (out.get(n) ?? new Set()).add(tok[0])); }
   return out;
 }
 /** The names of `line` that are the change's own code, not an outside product: each comes only from inside backticks, and every identifier it was cut from is
@@ -900,8 +911,8 @@ const gitOut = (repo: string, args: string[]): string | null => { try { return e
 const wholeWord = (name: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "i");
 /** OUTSIDE-LINE: the git facts for a line, or null when any call fails (no hold). The base-tree part is kept per repository, base and line; the manifest part is read fresh, because the session may add the package between proof rounds. */
 function outsideFacts(repo: string, base: string, line: string, asks: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): { absent: string[]; inManifest: string[]; manifestAdded: number } | null {
-  const names = outsideNames(line); if (!names.length) return null;
-  const key = `${repo}\0${base}\0${line}`; let absent = ABSENT_MEMO.get(key);
+  const names = outsideNames(line, env); if (!names.length) return null;
+  const key = `${repo}\0${base}\0${line}\0${ownCodeNamesOn(env) ? 1 : 0}`; let absent = ABSENT_MEMO.get(key); // the names read depend on LOKI_E10_OWN_CODE_NAMES (codeSpanNames)
   if (!absent) {
     absent = [];
     for (const n of names) {
