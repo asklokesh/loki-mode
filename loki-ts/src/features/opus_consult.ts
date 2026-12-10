@@ -13,7 +13,7 @@
 // Never-stop (same knob): a headless run that would end SPEC_CONFLICT instead infers the most likely intent, implements it, names
 // the choice on an ASSUMPTION line, and is capped at PARTIAL by seal (neverStopNotes). LOKI_E10_INTAKE_ASK=1 is the explicit
 // interactive opt-in that keeps the old stop (a person is there to answer `loki answer`).
-import { noteRoleModel, resolveClaudeModel, roleModel, type Role } from "../util/claude_model.ts";
+import { noteRoleModel, providerOf, resolveClaudeModel, roleModel, type Role } from "../util/claude_model.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { keptUnderLean } from "../util/cost_profile.ts";
@@ -146,7 +146,7 @@ export function builderModel(env: NodeJS.ProcessEnv = process.env): string {
 export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string): string | null {
   const pin = (env.LOKI_JUDGE_MODEL ?? "").trim() || roleModel("advisor", env);
   if (pin) return resolveClaudeModel(pin);
-  const b = familyOf(builderModel(env));
+  const b = familyOf(providerOf(env) === "opencode" ? roleModel("dev", env) || env.LOKI_OPENCODE_MODEL : builderModel(env)); // an opencode run on a non-Claude model has no API path for a tool-less call
   if (b < 0) return null;
   const cap = FAMILIES.indexOf((env.LOKI_MAX_TIER ?? "").trim().toLowerCase() as (typeof FAMILIES)[number]);
   let r = Math.min(b + 1, FAMILIES.length - 1);
@@ -155,7 +155,7 @@ export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string)
   return resolveClaudeModel(FAMILIES[r]!);
 }
 export interface JudgeCtx { runDir: string; repoDir: string; stage?: string; emit?(type: string, stage: string | null, data: Record<string, unknown>): void }
-export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; key: string; maxTokens?: number; timeoutMs?: number }
+export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown> }
 export interface JudgeRecord { key: string; model: string; outcome: string; usd: number | null; tokens: number | null; used: "model" | "rule" }
 export function readJudgments(runDir: string): JudgeRecord[] {
   try { return readFileSync(join(runDir, JUDGE_FILE), "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l) as JudgeRecord]; } catch { return []; } }); } catch { return []; }
@@ -196,7 +196,27 @@ export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.Proc
     const value = r.text ? ask.schema(lastJsonObject(r.text)) : null, tokens = ledgerTokens(lokiDir, phase);
     const outcome = r.text && value === null ? "schema" : r.outcome;
     slot({ key: ask.key, model, outcome, usd: r.usd, tokens, used: value === null ? "rule" : "model" });
-    try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens, usd: r.usd, outcome, used: value === null ? "rule" : "model" }); } catch { /* display only */ }
+    try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens, usd: r.usd, outcome, used: value === null ? "rule" : "model", ...(value !== null && ask.eventData ? ask.eventData(value) : {}) }); } catch { /* display only */ }
     return value;
+  } catch { return null; }
+}
+
+/** JUDGE END-OF-RUN ADVICE: one judge call per run after the label is known, over the held items of class work and decision and the run's facts. Cached in
+ *  <runDir>/advice.json, so the pull request stage and the terminal ask once. Returns the advice by item key (engine10/hold_labels.ts adviceKey), or null
+ *  (the fixed sentences stand). The call runs after seal, so its dollars are in the child ledger but not in the sealed receipt's cost total. */
+export async function endOfRunAdvice(ctx: JudgeCtx, dl: import("../engine10/hold_labels.ts").DisplayLabel, facts: string[], env: NodeJS.ProcessEnv = process.env): Promise<Record<string, import("../engine10/hold_labels.ts").ItemAdvice> | null> {
+  try {
+    const h = await import("../engine10/hold_labels.ts"), cached = h.readAdvice(ctx.runDir);
+    if (cached) return cached;
+    const held = dl.items.filter((i) => i.class === "work" || i.class === "decision");
+    if (!held.length || judgeOff(env)) return null;
+    const keys = held.map((i) => h.adviceKey(i));
+    const advice = await judge(ctx, { key: h.ADVICE_KEY, schema: (v) => h.adviceOf(v, keys), eventData: (a) => ({ advice: a }), timeoutMs: 60_000, maxTokens: 1200,
+      question: "A coding run ended and the items below still hold its result. For each item say whether another run of the same task with the same inputs can help, " +
+        "the one next step for the person in one plain sentence, and why. Say \"run loki start again\" only when another run can help. " +
+        'Reply with one JSON object: {"items":[{"n":1,"can_another_run_help":true|false,"next":"one sentence","why":"one sentence"}]}',
+      evidence: [`Label: ${dl.label}${dl.reason ? ` (${dl.reason})` : ""}`, `Held items:\n${held.map((i, k) => `${k + 1}. [${i.class}] ${i.what}${i.file ? `: ${i.file}` : ""} (today's advice: ${i.todo})`).join("\n")}`, `Run facts:\n${facts.slice(0, 30).map((f) => `- ${f.slice(0, 300)}`).join("\n") || "(none)"}`] }, env);
+    if (advice) try { writeFileSync(join(ctx.runDir, h.ADVICE_FILE), JSON.stringify(advice), "utf8"); } catch { /* display only */ }
+    return advice;
   } catch { return null; }
 }

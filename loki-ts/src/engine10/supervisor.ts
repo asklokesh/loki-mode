@@ -374,7 +374,12 @@ export const WORDS_FLAG = "--words";
  *  BUDGET_STOP whatever outcome the caller holds (as stages/pr.ts does). Display only: nothing that gates reads it. null when there is none. */
 export async function runDisplay(events: readonly EventEnvelope[], verdict: string, outcome: string, runDir: string, tampered = false): Promise<import("./hold_labels.ts").DisplayLabel | null> {
   if (verdict !== "PARTIAL" || tampered) return null;
-  try { const h = await import("./hold_labels.ts"); return h.displayLabel(h.displayFactsOf(events, h.readReceiptJson(events.findLast((e) => e.type === "receipt.sealed")?.data.path), events.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : outcome, h.readMergeState(runDir))); } catch { return null; }
+  try {
+    const h = await import("./hold_labels.ts"), dl = h.displayLabel(h.displayFactsOf(events, h.readReceiptJson(events.findLast((e) => e.type === "receipt.sealed")?.data.path), events.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : outcome, h.readMergeState(runDir)));
+    if (dl.items.some((i) => i.advice)) return dl; // JUDGE: the pull request stage already asked (its judge event carries the advice)
+    const { endOfRunAdvice } = await import("../features/opus_consult.ts"); // JUDGE: a run with no pull request stage asks here, after seal (no event: the log is sealed); advice.json caches it
+    return h.applyAdvice(dl, await endOfRunAdvice({ runDir, repoDir: dirname(dirname(dirname(runDir))) }, dl, dl.rest));
+  } catch { return null; }
 }
 /** RW-02 ONE ROAD: whether a text task takes the proof and acceptance road an issue takes (types.ts WORK_ROAD_ENV). Decided once per run, from the task alone:
  *  - only a task that carries its own acceptance list (util/intent_card.ts issueAcceptance, the reader an issue gets) takes the road: it states what done
