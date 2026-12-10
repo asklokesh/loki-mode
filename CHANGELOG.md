@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.217.0 (2026-12-10)
+
+Roadmap item 1, the truth meter: every release from this one on states its blind score in its own notes, or says plainly that it was not measured. Nothing in how Loki runs changes in this release.
+
+### Added
+- Release notes end with a "Truth meter" section. It carries the newest blind score only when that score was measured on runtime files identical to the release. Otherwise it reads "not measured on this candidate" and names the last score that exists.
+- `scripts/release.sh --truth-notes FILE` prints the notes with the section a release would append, without writing anything.
+
+### Limits
+- No blind score exists yet, so this release reads "not measured". The scoring tools that produce a score (a blind set of real issues with hidden tests, a blind review, cost against plain Claude Code) are built but have not completed a scoring run.
+- A first comparison is in progress on three real issues. One is done: neither Loki 11.216.1 nor plain Claude Code fixed it, Loki labelled its own run FAILED, which matched the hidden tests, and Loki cost about eight times as much (9.12 USD against 1.12 USD). One task is not a score.
+- The section reports a score. It does not yet refuse a release whose score is missing or worse than the last one.
+
+### Truth meter
+- Truth meter: not measured on this candidate (0c28bd789); no score exists on this machine.
+
 ## v11.216.2 (2026-12-10)
 
 Fixes found by the first full test pass and the first real runs of 11.213.0 to 11.216.1, and corrections to statements in those release notes that a real run contradicted. No new features.
