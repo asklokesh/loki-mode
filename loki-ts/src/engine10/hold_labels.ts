@@ -120,7 +120,7 @@ export interface DisplayLabel { label: string; reason: string | null; items: Dis
 export interface DisplayFacts {
   verdict: string | null; outcome?: string | null; receiptRead?: boolean;
   notProven: readonly string[]; heldBy?: readonly { kind?: unknown; detail?: unknown }[] | null; baselineLine?: string | null;
-  acceptance?: readonly { status?: unknown }[] | null; proofExit?: number | null; failingChecks?: readonly string[];
+  acceptance?: readonly { status?: unknown; line?: unknown; reason?: unknown }[] | null; proofExit?: number | null; failingChecks?: readonly string[];
   prExists?: boolean; branchMerges?: boolean | null; target?: string | null; prScopeOk?: boolean; prScopeReason?: string | null;
   /** DELIVER-ENG C: the recorded reason of each check that did not run (receipt checks[].reason), by check name, so its line says why. */
   checkReasons?: Readonly<Record<string, string>>;
@@ -130,7 +130,9 @@ export interface DisplayFacts {
 /** JUDGE END-OF-RUN ADVICE (features/opus_consult.ts endOfRunAdvice): per held item of class work or decision, whether another run can help, the one next
  *  step in plain words and why. It replaces the fixed todo sentence for that item only; the fixed sentences stay the fallback. Never signed: it lives on the
  *  display data (items[].advice), the judge event and <runDir>/advice.json, never in receipt.json. */
-export interface ItemAdvice { can_another_run_help: boolean; next: string; why: string }
+export interface ItemAdvice { can_another_run_help: boolean; next: string; why: string; already_done?: boolean; evidence?: string[] }
+/** ALREADY-DONE (e10-20261210T173128Z-1a40): the next step of an item the judge showed is already done, with the evidence it named. */
+export const alreadyDoneNext = (evidence: readonly string[]): string => `The change already does this: ${evidence.join("; ").replace(/\.$/, "")}. No further run is needed; confirm and mark it fair.`;
 export const ADVICE_FILE = "advice.json", ADVICE_KEY = "end-advice";
 /** The key an item's advice is filed under: its kind and the file or raw line it names. */
 export const adviceKey = (it: Pick<DisplayItem, "kind" | "file" | "raw">): string => `${it.kind}\n${it.file ?? it.raw}`;
@@ -140,12 +142,18 @@ export const NO_RERUN_NEXT = "Fix or decide it in the pull request before you me
 const cleanText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
 /** The advice schema check: {items: [{key, can_another_run_help, next, why}]} for the keys asked, or null. A next sentence that tells the person to run loki
  *  start again while can_another_run_help is false is dropped (that item keeps the fixed sentence). Pure. */
-export function adviceOf(v: unknown, keys: readonly string[]): Record<string, ItemAdvice> | null {
+/** `passing` is by item key: the passing check names of THAT item's own acceptance line, given only for an "acceptance line not addressed" item whose line has
+ *  no failing check (features/opus_consult.ts endOfRunAdvice). Any other item, or a quote of another line's check, never reads already done. */
+export function adviceOf(v: unknown, keys: readonly string[], passing: Readonly<Record<string, readonly string[]>> = {}): Record<string, ItemAdvice> | null {
   const xs = (v as { items?: unknown } | null)?.items; if (!Array.isArray(xs)) return null;
   const out: Record<string, ItemAdvice> = {};
   for (const x of xs as Record<string, unknown>[]) {
     const k = Number.isInteger(x?.["n"]) ? keys[(x["n"] as number) - 1] : undefined, can = x?.["can_another_run_help"], next = cleanText(x?.["next"], 300), why = cleanText(x?.["why"], 300);
     if (k === undefined || typeof can !== "boolean" || !next || !why) continue;
+    // ALREADY-DONE: accepted only when the judge's evidence quotes a passing check Loki itself gave it (`passing`); a claim with no such check is dropped
+    const ev = Array.isArray(x?.["evidence"]) ? (x["evidence"] as unknown[]).map((e) => cleanText(e, 300)).filter((e): e is string => !!e).slice(0, 4) : [];
+    const pass = (passing[k] ?? []).map((p) => p.toLowerCase().trim()).filter((p) => p.length >= 8);
+    if (x?.["already_done"] === true && ev.length && ev.some((e) => pass.some((p) => e.toLowerCase().includes(p)))) { out[k] = { can_another_run_help: false, next: alreadyDoneNext(ev), why, already_done: true, evidence: ev }; continue; }
     out[k] = { can_another_run_help: can, next: !can && RERUN_TEXT.test(next) ? NO_RERUN_NEXT : next, why }; // never "run loki start again" when another run cannot help
   }
   return out;
@@ -156,13 +164,14 @@ export function adviceFromEvents(events: readonly Ev[]): Record<string, ItemAdvi
   return a ? (a as Record<string, ItemAdvice>) : null;
 }
 export function readAdvice(runDir: string): Record<string, ItemAdvice> | null { const j = readReceiptJson(`${runDir}/${ADVICE_FILE}`); return j ? (j as unknown as Record<string, ItemAdvice>) : null; }
-/** The label with each work or decision item's todo replaced by its advice (display only: the label, reason and counts are unchanged). An item whose advice
+/** The label with each work or decision item's todo replaced by its advice (display only: the label, reason and counts are unchanged). An item the judge
+ *  showed already done (already_done with a passing check as evidence) becomes a decision for the person; its label is never changed here. An item whose advice
  *  says another run cannot help never keeps a fixed "run loki start again" sentence. Pure. */
 export function applyAdvice(dl: DisplayLabel, advice: Readonly<Record<string, ItemAdvice>> | null | undefined): DisplayLabel {
   if (!advice) return dl;
   const items = dl.items.map((it) => {
     const a = it.class === "work" || it.class === "decision" ? advice[adviceKey(it)] : undefined; if (!a) return it;
-    return { ...it, todo: a.next.replace(/\.$/, ""), advice: a };
+    return { ...it, todo: a.next.replace(/\.$/, ""), advice: a, ...(a.already_done ? { class: "decision" as const } : {}) }; // ALREADY-DONE: a decision for the person, not work
   });
   return { ...dl, items };
 }
@@ -185,7 +194,19 @@ const FINDING_OPEN = "reviewer finding still open after the fix: ";
 export const holdItemId = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
 export const QUESTION_OPEN = `${FINDING_OPEN}QUESTION: `;
 export const QUESTION_TODO = "Answer it: accept the change as it is (decide it fair on the Hub, or mark the pull request ready), or write what you want into the issue, then run loki start on it again";
-function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>): DisplayItem {
+/** MEASURED-WORDING (e10-20261210T173128Z-1a40): an "acceptance line not addressed" item says what Loki measured for its line (the receipt's
+ *  issue_acceptance row): a failed step names the failure and stays work; a line with no step reads "no check was written for this requirement" (class
+ *  proof: never sent to the end judge, never "run again so it makes it do this"); a line whose steps passed but a rule held names the rule's reason. A line
+ *  with no row keeps the old wording. Display only: the label is decided before this and never reads it. Pure. */
+const NO_STEP_REASON = /^(Loki's own run has no passing check for this line|there is no proof script for Loki to run)/;
+export function measuredAcceptance(row: { status?: unknown; reason?: unknown } | undefined): Pick<DisplayItem, "class" | "what" | "todo"> | null {
+  const reason = typeof row?.reason === "string" ? row.reason.trim() : "";
+  if (!row || row.status === "met" || !reason) return null;
+  if (row.status === "not_checked" || NO_STEP_REASON.test(reason)) return { class: "proof", what: "not checked: no check was written for this requirement", todo: "Check this requirement yourself in the pull request before you merge; Loki has no measured result for it" };
+  if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: `a check for this requirement failed in Loki's own run (${firstSentence(reason.replace(/^a check failed in Loki's own run: ?/, ""), 160)})`, todo: "Fix what the failing check shows, or run loki start on this task again" };
+  return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
+}
+function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
   if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
   if (REVIEW_HOLD.test(detail)) return detail.startsWith(FINDING_OPEN)
     ? { kind: "review open", class: "work", what: "a reviewer finding is still open", file: detail.slice(FINDING_OPEN.length).trim().slice(0, 160), todo: "Fix it in the pull request before you merge, or run loki start on this task again", raw: detail }
@@ -199,7 +220,8 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   const d = unruledNote ? undefined : DO_DECIDE[kind], row = unruledNote ? undefined : BY_KIND.get(kind);
   const what = d ? d[0] : row ? lower1(row.plain) : lower1(firstSentence(detail, 160));
   const todo = d ? d[1] : cls === "proof" ? "Run this check yourself before you merge" : cls === "decision" ? "Check it in the pull request" : "Run loki start on this task again to finish it";
-  return { kind, class: cls, what, file, todo, raw: detail, ...(name && file !== name ? { name } : {}) };
+  const m = kind === "acceptance line not addressed" && name && acceptance ? measuredAcceptance(acceptance.find((r) => typeof r?.line === "string" && (r.line === name || r.line.slice(0, 160) === name || r.line.trim().slice(0, 160) === name))) : null;
+  return { kind, class: m?.class ?? cls, what: m?.what ?? what, file, todo: m?.todo ?? todo, raw: detail, ...(name && file !== name ? { name } : {}) };
 }
 const REVIEWER_NOTE = /^reviewer note|^cross-review (flag|note)|^reviewer finding/i;
 /** One item per kind and file; a check that did not run is one item by its name, with or without its reason in parentheses (held_by names the check, a
@@ -216,8 +238,8 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     const same = items.find((x) => lineOf(x) === lineOf(it)); if (same) same.n = (same.n ?? 1) + 1; else items.push(it);
   };
   const isBaseline = (l: string): boolean => (f.baselineLine ?? "") !== "" && (l === f.baselineLine || seg.has(l));
-  if (Array.isArray(f.heldBy)) { for (const h of f.heldBy) { const k = String(h?.kind ?? ""), d = String(h?.detail ?? ""); if (k && k !== "review note" && !isBaseline(d)) add(itemOf(k, d, rs)); } }
-  else for (const l of lines) if (!isBaseline(l) && openItems({ not_proven: [l] }).length) add(itemOf("verify not proven", l, rs));
+  if (Array.isArray(f.heldBy)) { for (const h of f.heldBy) { const k = String(h?.kind ?? ""), d = String(h?.detail ?? ""); if (k && k !== "review note" && !isBaseline(d)) add(itemOf(k, d, rs, f.acceptance)); } }
+  else for (const l of lines) if (!isBaseline(l) && openItems({ not_proven: [l] }).length) add(itemOf("verify not proven", l, rs, f.acceptance));
   if (f.prScopeOk === false) add({ kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" });
   const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
@@ -275,7 +297,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: (np as unknown[]).filter((x): x is string => typeof x === "string"),
     heldBy: receipt && Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
-    acceptance: acc as { status?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
+    acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
   };
