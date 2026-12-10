@@ -18,6 +18,9 @@ import { Steer } from "./Steer";
 import { DeliveryCard, GitHubCard, type PublishAction } from "./GitHubCard";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
+/** RELEASE B: the honest sentence for a promise list (no line of it is proved by this run) and the words for what can check each line. */
+const PROMISE_NOT_PROVED = "This run does not prove these lines one by one: they say what the change is meant to do, so you can check it against them.";
+const PROMISE_CHECK_WORD: Record<string, string> = { test: "a test can check it", command: "a command can show it", read: "reading the code shows it", none: "not checkable", unclassified: "what checks it was not stated" };
 const LINE_WORD = { met: "PROVEN", unmet: "UNMET", waiting: "PENDING" } as const;
 const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s === "waiting" && !running ? "NOT CHECKED" : LINE_WORD[s]);
 const GROUP_PAGE = 25, FILE_ROWS = 200;
@@ -160,6 +163,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const now = runningStage(r.current_stage, stages);
   const folded = foldStages(stages, running, r.current_stage, r.pr_url);
   const acc = d?.acceptance ?? [];
+  const promise = !acc.length && d?.promise && "lines" in d.promise ? d.promise : null, promiseNone = !acc.length && d?.promise && "none" in d.promise ? d.promise.none : null; // RELEASE B: shown only when the run has no acceptance list
   const proven = acc.filter((a) => a.status === "met").length, unmet = acc.filter((a) => a.status === "unmet").length;
   const open = useMemo(() => {
     const raw = (d?.not_proven ?? []).filter((n) => !acc.some((a) => a.line === n));
@@ -185,7 +189,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const rest = groupHolds(open.filter((h) => !itemRaws.has(h.raw) && !delivery(h) && (h.holds === "no" || (h.holds === "unknown" && (!bad || partial)))));
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
-  const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
+  const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0 || !!promise, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
   const shown: Tab = extra && has[extra] ? extra : has[section] ? section : "overview";
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
@@ -232,7 +236,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const tabs: RunTab[] = [
     { key: "overview", label: "Overview", href: to("overview") },
     ...(has.open ? [{ key: "open", label: "To check", count: holding, hot: holding > 0, href: to("open") }] : []),
-    ...(has.promised ? [{ key: "promised", label: "Promised", count: contLine ? null : `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
+    ...(has.promised ? [{ key: "promised", label: "Promised", count: promise ? `${promise.lines.length}` : contLine ? null : `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
     ...(has.change ? [{ key: "change", label: "Change", count: files.length, href: to("change") }] : []),
     ...(has.proof ? [{ key: "proof", label: "Proof" }] : []),
     { key: "cost", label: "Cost and time", href: to("cost") },
@@ -279,7 +283,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               </div>
               <div>
                 <div className="card"><h3>Promised</h3>
-                  <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
+                  <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                 <div className="card"><h3>Spend so far</h3>
                   <p className="plain"><b>{money(r)}.</b>{earlierRange(work, r.run_id)}</p></div>
               </div>
@@ -293,7 +297,8 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {tl}
             <Actions r={r} d={d} running={false} bucket={bucket} reason={reason} items={items} holding={holding} why={why} onDismiss={onDismiss} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} />
             <div className="tiles">
-              {has.promised ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{contLine ? "Checked at the end" : `${proven} of ${acc.length}`}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
+              {promise ? <a className="card fact" href={to("promised")}><div className="k">Promised</div><div className="v">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}</div><div className="s">written before the build, not proved line by line</div></a> : null}
+              {has.promised && !promise ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{contLine ? "Checked at the end" : `${proven} of ${acc.length}`}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
               {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
               {has.change && r.diff_stat ? <a className="card fact" href={to("change")}><div className="k">Change</div><div className="v">{files.length} file{files.length === 1 ? "" : "s"}</div><div className="s"><span className="ok">+{r.diff_stat.added.toLocaleString("en-US")}</span> <span className="bad">-{r.diff_stat.removed.toLocaleString("en-US")}</span> lines</div></a> : null}
               <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v">{money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>
@@ -328,7 +333,16 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
           </>
         ) : null}
 
-        {shown === "promised" ? (
+        {shown === "promised" && promise ? (
+          <div className="card">
+            <h3>What it promised before the build</h3>
+            <p className="sub">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}, {promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. {PROMISE_NOT_PROVED}</p>
+            <ul className="checks">
+              {promise.lines.map((l, i) => (<li key={i}><span className="st idle" /><span>{l.line} <span className="dim">{PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified}</span></span></li>))}
+            </ul>
+          </div>
+        ) : null}
+        {shown === "promised" && !promise ? (
           <div className="card">
             <h3>What it promised, and whether it kept it</h3>
             <p className="sub">{acc.length} line{acc.length === 1 ? "" : "s"}{d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. {acc.some((a) => typeof a.checks === "number") ? `${acc.reduce((s, a) => s + (a.checks || 0), 0)} checks in all. ` : ""}{contLine ?? `${promisedText(proven, acc.length)}.`}</p>

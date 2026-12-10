@@ -21,7 +21,7 @@ export function intentCardEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 export function confirmRequested(env: NodeJS.ProcessEnv = process.env): boolean { return (env.LOKI_CONFIRM ?? "").trim() === "1"; }
 
 /** Extra brief paragraph, appended only when the card is on. */
-export const INTENT_CARD_INSTRUCTION = `After the plan lines, append an intent card of ${CARD_MIN_LINES} to ${CARD_MAX_LINES} lines: a first line starting "${INTENT_HEADER}" with one sentence on what you think the user wants, then ${CARD_MIN_LINES - 1} to ${CARD_MAX_LINES - 1} lines each starting "Acceptance:" naming one check you will hold yourself to. You may add one optional line starting "Out of scope:" naming what you will NOT do; it counts toward the ${CARD_MAX_LINES} lines.`;
+export const INTENT_CARD_INSTRUCTION = `After the plan lines, append an intent card of ${CARD_MIN_LINES} to ${CARD_MAX_LINES} lines: a first line starting "${INTENT_HEADER}" with one sentence on what you think the user wants, then ${CARD_MIN_LINES - 1} to ${CARD_MAX_LINES - 1} lines each starting "Acceptance:" naming one check you will hold yourself to. Write each Acceptance line as one statement a test, a command or a reader of the code can check, and end it with "(check: test)", "(check: command)" or "(check: read)" for what checks it, or "(check: none)" when nothing can. You may add one optional line starting "Out of scope:" naming what you will NOT do; it counts toward the ${CARD_MAX_LINES} lines.`;
 
 const OOS_SENTENCE = ` You may add one optional line starting "Out of scope:" naming what you will NOT do; it counts toward the ${CARD_MAX_LINES} lines.`;
 const ISSUE_SCOPE_SENTENCE = " The issue has its own acceptance lines and they are the scope: plan every one of them, and do not write an Out of scope line. If one line cannot be delivered in this run, plan the rest and name that line and the reason in the plan.";
@@ -121,6 +121,36 @@ export async function applyIntent(raw: string, on: boolean, runDir: string, emit
   const printed = printedCard(shown, issueLines); if (printed === shown || (printed && printed.length > 0)) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(printed)}\n`); // the supervisor's live line holds the cursor on this terminal; clear it first so the card starts its own line
   const declined = await workerConfirm(shown, runDir, process.env, emit, (l) => process.stderr.write(`${l}\n`));
   return { rest, data: { intent_enabled: true, intent_card: card, ...(oos.length ? { scope_narrowed: oos.map((l) => l.replace(OOS_RE, "").trim()).join("; ") } : {}), ...(declined ? { intent_declined: true } : {}) } };
+}
+
+/** PROMISE LIST (Release B): what a run without its own acceptance list is promising, written by a model before implement starts: the plan card's
+ *  Acceptance lines when the plan session ran and wrote some, else one judge call (engine10/stages/plan.ts promiseFor). Each line carries what can check it,
+ *  set when it is written: test, command or read, or none (not checkable). A plan line with no tag is "unclassified". Recorded on the plan stage event
+ *  (data.promise) and in <runDir>/promise.json; it is never read as intent_card or issue_acceptance, so no proof, line check or label reads it. */
+export type PromiseCheck = "test" | "command" | "read" | "none";
+export interface PromiseLine { line: string; check: PromiseCheck | "unclassified" }
+export interface PromiseList { source: "plan" | "judge"; lines: PromiseLine[] }
+export const PROMISE_FILE = "promise.json", PROMISE_MAX_LINES = 6;
+const CHECK_TAG = /\s*\(check:\s*(test|command|read|none)\s*\)\s*\.?\s*$/i;
+const PROMISE_CHECKS: readonly string[] = ["test", "command", "read", "none"];
+const promiseText = (t: string): string => t.replace(/[\x00-\x1f\x7f`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
+/** One plan card line as a promise: the "Acceptance:" lead and the check tag are taken off the text; no tag reads unclassified. Pure. */
+export function promiseLineOf(text: string): PromiseLine {
+  const m = CHECK_TAG.exec(text), body = promiseText(text.replace(CHECK_TAG, "").replace(/^\s*acceptance[^:]*:\s*/i, ""));
+  return { line: body, check: m ? (m[1]!.toLowerCase() as PromiseCheck) : "unclassified" };
+}
+/** The judge's promise list: {lines: [{line, check}]}, 1 to PROMISE_MAX_LINES lines with a known check. Anything else is null (no list). Pure. */
+export function promiseOf(v: unknown, unclassified = false): PromiseLine[] | null {
+  const xs = (v as { lines?: unknown } | null)?.lines; if (!Array.isArray(xs)) return null;
+  const out = (xs as Record<string, unknown>[]).flatMap((x) => { const line = typeof x?.["line"] === "string" ? promiseText(x["line"]) : "", c = String(x?.["check"] ?? "").toLowerCase(); return line && (PROMISE_CHECKS.includes(c) || (unclassified && c === "unclassified")) ? [{ line, check: c as PromiseLine["check"] }] : []; }).slice(0, PROMISE_MAX_LINES);
+  return out.length ? out : null;
+}
+export const PROMISE_QUESTION = "A coding task is about to be built in the repository described below, and nobody wrote down what done means. Write 2 to 6 acceptance lines for it: " +
+  "each one plain statement of something the finished change does, specific to this task and this repository, that a test, a command or a reader of the code can check. " +
+  "Say for each what can check it: test (a test can assert it), command (running a command shows it), read (reading the changed code shows it), or none when nothing can. " +
+  'Do not add work the task does not ask for. Reply with one JSON object: {"lines":[{"line":"one statement","check":"test"|"command"|"read"|"none"}]}';
+export function readPromise(runDir: string): PromiseList | null {
+  try { const o = JSON.parse(readFileSync(join(runDir, PROMISE_FILE), "utf8")) as { source?: unknown; lines?: unknown }, lines = promiseOf({ lines: o?.lines }, true) ?? []; return (o?.source === "plan" || o?.source === "judge") && lines.length ? { source: o.source, lines } : null; } catch { return null; }
 }
 
 /** The Acceptance lines of a recorded plan output's intent card (what the user asked), cleaned and bounded; empty when there is no card. */

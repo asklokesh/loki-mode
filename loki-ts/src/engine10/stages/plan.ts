@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
-import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, judgedSizeOf, loadRepoMap, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge } from "../../features/opus_consult.ts";
+import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, judgedSizeOf, loadRepoMap, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeOff } from "../../features/opus_consult.ts";
 import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
@@ -15,7 +15,7 @@ import { assumptionsBlock } from "../../features/spec_ambiguity.ts";
 import { loadTaskText } from "./wall.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
-import { applyIntent, confirmRequested, intentCardEnabled, intentCardInstruction, issueAcceptanceOf } from "../../util/intent_card.ts";
+import { acceptanceLines, applyIntent, confirmRequested, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, PROMISE_MAX_LINES, PROMISE_QUESTION, type PromiseList, promiseLineOf, promiseOf, readPromise } from "../../util/intent_card.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, mutationStrict, readBehaviorChange } from "../../util/mutation_proof.ts";
 import { reviewerBriefEnabled } from "../../util/reviewer_brief.ts";
@@ -65,6 +65,31 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
   ].join("\n\n"));
 }
 
+/** RELEASE B PROMISE LIST (util/intent_card.ts): a run whose intake recorded no acceptance list of its own gets one before implement, written by a model:
+ *  the plan card's Acceptance lines when the plan session wrote some, else one judge call over the task and the repository (no call when `call` is false:
+ *  the stage has no time left). Recorded in <runDir>/promise.json and returned for the plan stage event (promise, or promise_none with the reason). Never throws. */
+export async function promiseFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "emit">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, card: string[] | null, call: boolean): Promise<{ promise?: PromiseList; promise_none?: string }> {
+  try {
+    if (issueAcceptanceOf(intake).length) return {}; // the issue's own list is the promise (intake records it)
+    const cached = readPromise(ctx.runDir); if (cached) return { promise: cached };
+    let list: PromiseList | null = null;
+    const fromCard = (card ?? []).map(promiseLineOf).filter((l) => l.line).slice(0, PROMISE_MAX_LINES);
+    if (fromCard.length) list = { source: "plan", lines: fromCard };
+    else if (!call) return { promise_none: "the plan wrote no acceptance lines and the stage had no time left to ask for them" };
+    else if (judgeOff()) return { promise_none: "LOKI_JUDGE is off, so no model wrote the list" };
+    else {
+      const lines = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-promise", schema: promiseOf, eventData: (l) => ({ promise: l }), timeoutMs: 20_000, maxTokens: 1200, question: PROMISE_QUESTION,
+        evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `Repository files (first 80):\n${(map?.files ?? []).slice(0, 80).join("\n") || "(no repository map)"}`, `Test runners found: ${tests?.runners.join(", ") || "(none)"}`, `Files the task names that exist: ${namedFiles(task, map).slice(0, 30).join(", ") || "(none)"}`] });
+      if (!lines) return { promise_none: "the model call gave no usable list" };
+      list = { source: "judge", lines };
+    }
+    try { mkdirSync(ctx.runDir, { recursive: true }); writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify(list), "utf8"); } catch { /* the event still carries it */ }
+    return { promise: list };
+  } catch { return { promise_none: "the list could not be written" }; }
+}
+const PROMISE_CALL_S = 25; // the judge timeout (20s) plus margin, inside planStage.limitS
+const promiseNote = (p: { promise?: PromiseList }): string => (p.promise ? `; ${p.promise.lines.length} promised line${p.promise.lines.length === 1 ? "" : "s"} written before the build` : "");
+
 export const planStage: Stage = {
   name: "plan",
   targetS: 45,
@@ -100,7 +125,7 @@ export const planStage: Stage = {
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(task, loaded)); // the scope guard reads plan-scope.json
     if (skip && (ownList || bare)) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)
-    if (skip) return { status: "skipped", data: { size: sz.size }, reason: bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans` };
+    if (skip) { const pm = await promiseFor(ctx, prior.intake, task, loaded, testMap, null, true); return { status: "skipped", data: { size: sz.size, ...pm }, reason: (bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans`) + promiseNote(pm) }; }
 
     const relevantFiles = selectRelevantFiles(task, repoMap, undefined, ctx.repoDir);
     const outputPath = planOutputPath(ctx.runDir);
@@ -132,13 +157,15 @@ export const planStage: Stage = {
       mkdirSync(ctx.runDir, { recursive: true });
       const stderrPath = join(ctx.runDir, `${iterationId}.stderr.log`);
       writeFileSync(stderrPath, session.stderrTail ?? "", "utf8");
-      return { status: "failed", reason: classifyExitCause(session.exit, false, undefined, session.stderrTail, ctx.provider), data: { iteration_ids: [iterationId], duration_s: session.durationS, stderr_path: stderrPath } };
+      const pm = await promiseFor(ctx, prior.intake, task, loaded, testMap, null, session.durationS + PROMISE_CALL_S < planStage.limitS); // RELEASE B: implement still plans; the run still gets its promise list
+      return { status: "failed", reason: classifyExitCause(session.exit, false, undefined, session.stderrTail, ctx.provider), data: { iteration_ids: [iterationId], duration_s: session.durationS, stderr_path: stderrPath, ...pm } };
     }
 
     const rawPlan = existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "";
     // T3: empty plan or LOKI_INTENT_CARD=0 is silent and changes nothing.
     const ic = await applyIntent(rawPlan, cardOn, ctx.runDir, (d) => ctx.emit("variant", "plan", d), issueAcceptanceOf(prior.intake));
     const plan = truncatePlan(ic.rest);
+    const pm = await promiseFor(ctx, prior.intake, task, loaded, testMap, acceptanceLines({ intent_card: ic.data["intent_card"] }), session.durationS + PROMISE_CALL_S < planStage.limitS); // RELEASE B: the card's lines, else one call while the stage has room
     const route_record = pr.record({ planModel, planModelNote }), oor = planOutOfRepo(ctx.runDir); // FC-OUT-OF-REPO: ends the run as BLOCKED before implement/fix spend anything
     return {
       status: "completed",
@@ -151,6 +178,7 @@ export const planStage: Stage = {
         ...pr.units(), ...(oor ? { out_of_repo: true, spec_conflict_reason: `out-of-repo: ${oor.reason}` } : {}),
         ...(route_record ? { route_record } : {}),
         ...readBehaviorChange(ctx.runDir), // T2: model-declared, strict only
+        ...pm,
       },
     };
   },
