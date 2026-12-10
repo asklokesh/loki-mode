@@ -4,8 +4,7 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { createHash } from "node:crypto";
-import { displayFactsOf, displayLabel, plainHold, type DisplayItem, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
@@ -127,7 +126,7 @@ export function displayFor(db: Db, sourceId: string, runId: string, verdict: str
 /** The held_by kinds a receipt.sealed (or run.completed) event names. */
 export const heldByKindsOf = (d: Record<string, unknown> | undefined | null): string[] => (Array.isArray(d?.["held_by"]) ? (d!["held_by"] as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
 /** The id of a holding item: the first 16 hex of the sha256 of its raw receipt line (what the decisions table keys on). */
-export const holdItemId = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
+export { holdItemId }; // one definition in hold_labels.ts, shared with `loki answer --accept`
 export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string }
 /** The items that hold a finished run's label: every plain line whose holds is "yes", then the display label's own items (what "N items to check" and
  *  "N items left to finish" count), each raw line once. One reader for GET /v1/work, the checks route and the decisions routes, so they cannot

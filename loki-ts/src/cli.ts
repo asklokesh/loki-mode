@@ -48,6 +48,7 @@ Bun-native commands:
                          (flags: --label L --limit N --parallel K --draft --dry-run --json --yes --comment --triage --no-split)
   verify-pr <url|o/r#N>  Verify a PR against its linked issue in a sandbox (LOKI_VERIFY_PR=1)
   answer [run] [text]    Answer a BLOCKED run; it continues under the same run id (text, --text, or the Control Plane answer file)
+                         On a PARTIAL run's review question: loki answer <run> --accept, or --text "<what you want>"
   address <o/r#N> [--post] Answer review comments on a Loki PR: one verified run per comment; --post pushes and replies
   claim list | --takeover N The issue claims on origin (loki/issue-N branches); take a stopped holder's issue over
   control <subcmd>       Control plane (on by default; LOKI_CONTROL=0 turns it off)

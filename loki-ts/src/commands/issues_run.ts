@@ -209,7 +209,9 @@ export function draftHolds(repoDir: string, pr: Pick<OpenLokiPr, "runId" | "body
   if (at.dir && at.runId) {
     try {
       const r = JSON.parse(readFileSync(join(at.dir, "receipt.json"), "utf8")) as Record<string, unknown>;
-      const np = Array.isArray(r["not_proven"]) ? keep((r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string").map(uncutFinding(at.dir))) : [];
+      const np0 = Array.isArray(r["not_proven"]) ? keep((r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string").map(uncutFinding(at.dir))) : [];
+      const answered = ((): string => { try { const t = (JSON.parse(readFileSync(join(at.dir!, "review-answer.json"), "utf8")) as { text?: unknown }).text; return typeof t === "string" ? t.trim() : ""; } catch { return ""; } })(); // `loki answer <run> --text`: the person's words on the review question
+      const np = answered ? keep([`the person answered the review question: ${answered}`, ...np0.filter((h) => !h.includes("QUESTION: "))]) : np0;
       const from = at.runId === pr.runId ? `the receipt of ${at.runId}` : `the receipt of ${at.runId}, the latest of ${at.chain} attempts on this pull request`;
       return { holds: np, from, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, runId: at.runId, dir: at.dir, fix: fixRunOf(r, np) };
     } catch { /* no local receipt (a fresh clone): the pull request body below */ }

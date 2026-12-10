@@ -1,6 +1,7 @@
 // #746: one plain sentence per hold kind, for the dashboard and `loki status`. New file: no existing module owns user-facing wording for hold
 // kinds (closure.ts owns their classification and is a calibration-list label file; a display table there would force a calibration run for a
 // change that cannot move a label). Display only: nothing here reads or changes a verdict. The raw receipt line is always kept beside it.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { openItems } from "./closure.ts";
 import { collapseNotProven, firstSentence } from "../util/term_width.ts";
@@ -179,6 +180,9 @@ const REVIEW_HOLD = /^(reviewer finding still open after the fix: |review block 
 const FINDING_OPEN = "reviewer finding still open after the fix: ";
 /** REVIEW-CONVERGE: a finding the builder answered with a reason and the reviewer still disputes (implement.ts QUESTION_HOLD_LEAD on review_state.still_open).
  *  Another run cannot settle what the issue means, so it is a question for the person (class decision), never "run loki start again". */
+/** The id of one item that holds a run's label: the Hub keys its fair / not fair decisions on it (control-plane runs.ts, routes/decisions.ts) and
+ *  `loki answer --accept` writes the same key. */
+export const holdItemId = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
 export const QUESTION_OPEN = `${FINDING_OPEN}QUESTION: `;
 export const QUESTION_TODO = "Answer it: accept the change as it is (decide it fair on the Hub, or mark the pull request ready), or write what you want into the issue, then run loki start on it again";
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>): DisplayItem {

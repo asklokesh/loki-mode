@@ -1288,5 +1288,28 @@ await leg("HUB work cost and earlier attempts; the older-server list buckets by 
   eq([m.get("s/r1"), m.get("s/r2")], ["running", "running"], "the earlier attempt follows the latest");
 });
 
+// loki answer on a PARTIAL run's review question: --accept writes the Hub's own "It is fair" row (run_decisions, the item id holdItemId gives) into an
+// existing Hub database once, and never creates one; --accept needs the run id and never mixes with another answer. Plant: recordFair skips the
+// idempotency read (the second call writes a second row).
+await leg("loki answer --accept writes the Hub's fair decision once, only into an existing Hub database that holds the finished run", async () => {
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const ba = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
+  const { holdItemId } = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts"));
+  const { holdItemId: hubId } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+  const dir = mkdtempSync(join(tmpdir(), "ans-")), dbPath = join(dir, "control.db"), raw = "reviewer finding still open: QUESTION: does the issue ask for rounding?";
+  eq(hubId(raw), holdItemId(raw), "one item id for the Hub and the CLI");
+  const rv = { runId: "e10-20261210T000000Z-rq01", runDir: dir, receipt: "f".repeat(64), items: [{ id: holdItemId(raw), kind: "review question", file: null, raw, what: "w" }] };
+  const none = await ba.recordFair(join(dir, "absent.db"), ROOT, rv); eq([typeof none, existsSync(join(dir, "absent.db"))], ["string", false], "no database is created");
+  const { sqlite } = openDb(dbPath); sqlite.query("insert into runs (source_id, run_id, ended_at, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values (?, ?, ?, 0, 0, 0, 0, 0, 0, 0)").run("src1", rv.runId, "2026-12-10T00:01:00Z"); sqlite.close();
+  const a = await ba.recordFair(dbPath, ROOT, rv), b = await ba.recordFair(dbPath, ROOT, rv);
+  const { Database } = await import("bun:sqlite"); const db = new Database(dbPath), rows = db.query("select source_id, item_id, decision, actor, receipt_sha256 from run_decisions").all(); db.close();
+  eq([a, b, rows], [{ written: 1, existing: 0 }, { written: 0, existing: 1 }, [{ source_id: "src1", item_id: holdItemId(raw), decision: "fair", actor: "local", receipt_sha256: "f".repeat(64) }]], "one fair row");
+  const errs: string[] = [], d = { repoDir: dir, env: {}, answerDir: dir, resume: async () => { throw new Error("resumed"); }, out: () => {}, err: (l: string) => errs.push(l) };
+  eq([await ba.runAnswer(["--accept"], d), await ba.runAnswer([rv.runId, "--accept", "--decide"], d)], [2, 2], "usage");
+  eq([errs[0]?.includes("--accept needs the run id"), errs[1]?.includes("--accept")], [true, true], `messages: ${JSON.stringify(errs)}`);
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);
