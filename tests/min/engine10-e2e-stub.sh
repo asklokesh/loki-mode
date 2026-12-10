@@ -5025,7 +5025,7 @@ KW_NEW="$(git -C "$REPO" diff --name-only --diff-filter=A main HEAD -- .loki-kno
 KW_WANT=".loki-knowledge/$(date -u +%Y%m%d)-$KW_RID.md"
 [ "$KW_NEW" = "$KW_WANT " ] && [ -z "$KW_MOD" ] && git -C "$REPO" show "HEAD:$KW_WANT" 2>/dev/null | grep -q '"citation":{"path":"bunfig.toml","symbol":"\[test\]"}' \
     && ok "KNOW-WRITE: an opted-in run adds exactly one new file, $KW_WANT, in its own commit, with the verified full-suite command cited to bunfig.toml" \
-    || { bad "KNOW-WRITE: opted-in run: added '$KW_NEW' modified '$KW_MOD' want '$KW_WANT'"; cat "$RUNDIR/knowledge-facts.json" 2>/dev/null | head -c 600; }
+    || { bad "KNOW-WRITE: opted-in run: added '$KW_NEW' modified '$KW_MOD' want '$KW_WANT'"; head -c 600 "$RUNDIR/knowledge-facts.json" 2>/dev/null; }
 [ "$KW_A" = "$KW_B" ] && [ "$KW_RA" = "$KW_RB" ] \
     && ok "KNOW-WRITE: the opted-in run's verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and loki verify equal the plain run's ($KW_B; $KW_RB)" \
     || { bad "KNOW-WRITE: the opted-in run differs"; printf '    | plain     %s (%s)\n    | opted in  %s (%s)\n' "$KW_A" "$KW_RA" "$KW_B" "$KW_RB"; }
