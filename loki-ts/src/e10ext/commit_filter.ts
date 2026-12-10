@@ -116,7 +116,7 @@ export function regenDrops(runDir: string, staged: Staged[], task: string, chang
   const regen = new Set(regeneratedPaths(runDir)); if (!regen.size) return [];
   const kw = [...taskKeywords(task)];
   return staged.filter(({ st, f }) => {
-    if (!(st === "A" || st === "M") || !regen.has(f) || f.startsWith(".loki/") || taskNamesPath(task, f)) return false;
+    if (!(st === "A" || st === "M") || !regen.has(f) || f.startsWith(".loki/") || f.startsWith(".github/loki/") || taskNamesPath(task, f)) return false; // KNOWLEDGE: committed facts are never check output
     if (st === "A") return true; // acc-170: a NEW file only a check run wrote (a fixture cache, a snapshot file) stays only when the task names its path
     const lines = changedLines(f).join("\n");
     return !kw.some((w) => lines.includes(w));
@@ -161,7 +161,7 @@ export function needDrops(staged: Staged[], task: string, read: (f: string) => {
   const asksFormat = /\b(?:format(?:ting|ter)?|re-?format|prettier|black|ruff format|gofmt|rustfmt|whitespace|indent(?:ation)?)\b/i.test(task), asksLint = /\b(?:lint(?:er|ing)?|noqa|eslint|suppress(?:ion)?|warnings?|type:\s*ignore|ts-ignore)\b/i.test(task);
   const out: { st: string; f: string; why: string }[] = [];
   for (const { st, f } of staged) {
-    if (st !== "M" || f.startsWith(".loki/") || task.includes(f) || task.includes(basename(f))) continue;
+    if (st !== "M" || f.startsWith(".loki/") || f.startsWith(".github/loki/") || task.includes(f) || task.includes(basename(f))) continue; // KNOWLEDGE: a fact file is data, never a formatting or suppression change
     const { base, head } = read(f); if (base === null || head === null) continue;
     if (!asksFormat && formattingOnly(f, base, head)) { out.push({ st, f, why: "formatting-only change" }); continue; }
     if (!asksLint && (scopeOutside === null || scopeOutside.includes(f)) && suppressionOnly(base, head)) out.push({ st, f, why: "lint-suppression-only change outside the fix" });

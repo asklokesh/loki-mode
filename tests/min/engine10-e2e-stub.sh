@@ -4913,5 +4913,28 @@ KN_TREE="$(git -C "$REPO" ls-tree -r --name-only HEAD -- .github/loki | tr '\n' 
     && ok "KNOW-PROBE: both knowledge files are in the run's own commit, beside calc.ts (commit filter keeps them; changed: $KN_RANGE)" \
     || bad "KNOW-PROBE: knowledge files not committed: tree '$KN_TREE' changed '$KN_RANGE'"
 # ---- KNOW-PROBE end ----
+# ---- KNOW-WRITE (architecture release 2, Builder 5: e10ext/knowledge_facts.ts through the machine hook before the commit stage) ----
+# Unadopted (the plain run): nothing under .github/loki in the run's commit; the run's facts go to <record>/pending.facts under the throwaway HOME, tagged
+# with the run id. Plant: knowledgeBeforeCommit writes to the repository when not adopted (adopted() returns true): .github/loki appears in the commit.
+# Adopted (base commit holds .github/loki/README.md): exactly one new file .github/loki/facts/<YYYYMMDD>-<run id>.facts, in the run's own commit, holding
+# the full-suite command verify passed; verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and `loki verify` equal the unadopted run.
+# Plant: drop the machine.ts hook (no facts file); move the hook before verify (risk tier or scope notes or checks change, or the file is linted).
+know_adopt_prep() { mkdir -p "$1/.github/loki"; printf '# Loki repository knowledge\n' > "$1/.github/loki/README.md"; git -C "$1" add .github/loki/README.md; git -C "$1" commit -q -m "adopt loki knowledge"; }
+run_engine done; KW_A="$(know_facts) outcome=$(outcome)"; KW_RA="$(verify_run)"; KW_RID="$(basename "$RUNDIR")"
+KW_TREE_A="$(git -C "$REPO" diff --name-only main HEAD -- .github | tr '\n' ' ')"
+KW_PEND="$(grep -rl --include=pending.facts -F ",$KW_RID," "$HOME/.loki/repos" 2>/dev/null | head -1)"
+[ -z "$KW_TREE_A" ] && [ -n "$KW_PEND" ] && grep -q "	test	.	" "$KW_PEND" \
+    && ok "KNOW-WRITE: an unadopted run writes nothing under .github in its commit and records its facts in <record>/pending.facts (${KW_PEND#"$HOME/"})" \
+    || bad "KNOW-WRITE: unadopted run: .github changes '$KW_TREE_A', pending file '${KW_PEND:-none}'"
+E2E_PREP=know_adopt_prep run_engine done; KW_B="$(know_facts) outcome=$(outcome)"; KW_RB="$(verify_run)"; KW_RID="$(basename "$RUNDIR")"
+KW_NEW="$(git -C "$REPO" diff --name-only --diff-filter=A main HEAD -- .github | tr '\n' ' ')"; KW_MOD="$(git -C "$REPO" diff --name-only --diff-filter=MD main HEAD -- .github | tr '\n' ' ')"
+KW_WANT=".github/loki/facts/$(date -u +%Y%m%d)-$KW_RID.facts"
+[ "$KW_NEW" = "$KW_WANT " ] && [ -z "$KW_MOD" ] && git -C "$REPO" show "HEAD:$KW_WANT" 2>/dev/null | grep -q "	test	.	" \
+    && ok "KNOW-WRITE: an adopted run adds exactly one new fact file, $KW_WANT, in its own commit, with the full-suite command it verified" \
+    || bad "KNOW-WRITE: adopted run: added '$KW_NEW' modified '$KW_MOD' want '$KW_WANT'"
+[ "$KW_A" = "$KW_B" ] && [ "$KW_RA" = "$KW_RB" ] \
+    && ok "KNOW-WRITE: the adopted run's verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and loki verify equal the unadopted run's ($KW_B; $KW_RB)" \
+    || { bad "KNOW-WRITE: the adopted run differs"; printf '    | unadopted %s (%s)\n    | adopted   %s (%s)\n' "$KW_A" "$KW_RA" "$KW_B" "$KW_RB"; }
+# ---- KNOW-WRITE end ----
 
 finish

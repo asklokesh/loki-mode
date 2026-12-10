@@ -37,7 +37,7 @@ export function outsideScope(o: Partial<Record<string, Obj>>, staged: Staged[], 
   const plan = typeof o.plan?.plan === "string" ? o.plan.plan : "";
   if (rel.length === 0 && plan.trim() === "" && planFiles.length === 0) return null;
   const text = `${plan}\n${typeof o.intake?.task === "string" ? o.intake.task : ""}\n${contractText(o)}`, pre = (o.intake?.preexisting_dirty ?? {}) as Record<string, string>;
-  const kept = (f: string): boolean => isTestFile(f) || Object.hasOwn(pre, f) || mentions(text, f) || mentions(text, basename(f));
+  const kept = (f: string): boolean => isTestFile(f) || f.startsWith(".github/loki/") || Object.hasOwn(pre, f) || mentions(text, f) || mentions(text, basename(f)); // KNOWLEDGE: committed repository knowledge (a resolve deletion, a hand edit) is in scope
   if (planFiles.length > 0) return staged.filter(({ st, f }) => st !== "A" && !kept(f) && !planFiles.includes(f)).map(({ f }) => f);
   const toks = surfaceTokens(text), plannedDirs = new Set(rel.map((r) => dirname(r)).filter((d) => d !== "."));
   return staged.filter(({ st, f }) => st !== "A" && !kept(f) && !rel.includes(f) && !plannedDirs.has(dirname(f)) && !dirSegs(f).some((d) => toks.has(d))).map(({ f }) => f);
