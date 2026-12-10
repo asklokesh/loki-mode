@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RetryRequest, type RunDecisions } from "../api";
 import { diffReading } from "../lib/detail";
-import { ago, findingOf, groupHolding, holdKindOf, notRunWhy, type HoldKindGroup } from "../lib/model";
+import { ago, findingOf, groupHolding, holdKindOf, itemGroups, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
 
 /** Why an item matters, in one sentence, by kind. Only a person can judge intent, so a sentence asks for a read, never for a verdict. */
 function why(it: { kind: string; raw?: string; plain?: string }): string {
@@ -143,6 +143,45 @@ export function HoldList({ items, full, fix = null, decideOff = null, primaryFix
   );
 }
 
+/** What holds the label in three groups (lib/model.ts itemGroups): "Loki can fix" (work, and checks that did not run) with the one fix button and
+ *  its note worded from the pull request state; "Needs your decision" (decisions and review questions: the question and the decision buttons, never
+ *  a fix button); "Notes" (disclosures: collapsed, the count only). start: the fix click's state on this screen (starting, running or the refusal). */
+export function ItemSections({ items, full, fix = null, decideOff = null, primaryFix = false, start = null }: {
+  items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
+}) {
+  const g = itemGroups(dedupeByFile(items));
+  return (
+    <>
+      {g.fix.length > 0 ? (
+        <div className="blk">
+          <h4>Loki can fix <span>{g.fix.length}</span></h4>
+          <HoldList items={g.fix} full={full} />
+          {fix ? (
+            <div style={{ marginLeft: 38, marginBottom: 14 }}>
+              <div className="btns">
+                <button className={`btn${primaryFix ? " pri" : ""}`} disabled={!fix.can || fix.busy} title={fix.can ? undefined : fix.whyNot ?? undefined} onClick={fix.onFix}>
+                  {g.fix.length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.fix.length}`}
+                </button>
+              </div>
+              <p className="note">{fix.note}</p>
+              {start ? <p className={`msg${start.phase === "refused" || start.phase === "exited" ? " bad" : ""}`} role="status">{start.text}</p> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {g.decide.length > 0 ? (
+        <div className="blk">
+          <h4>Needs your decision <span>{g.decide.length}</span></h4>
+          <HoldList items={g.decide} full={full} decideOff={decideOff} />
+        </div>
+      ) : null}
+      {g.notes.length > 0 ? (
+        <details className="blk"><summary>Notes: {g.notes.length}</summary><HoldList items={g.notes} full={full} /></details>
+      ) : null}
+    </>
+  );
+}
+
 /** The short list the Overview's lead card used before the Hub actions: kept for callers that draw items without controls. */
 export function CheckItems({ items, full }: { items: readonly CheckItem[]; full: boolean }) {
   return <HoldList items={items} full={full} />;
@@ -188,7 +227,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
                   {it.decision === "not_fair" ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
                 </div>
               ) : null}
-              {it.decision === "not_fair" ? <p className="note">Send back starts this work again from its issue or task. It does not carry a note, so say what to change in the issue itself.</p> : null}
+              {it.decision === "not_fair" ? <p className="note">Send back starts this work again from its issue or task, and the note on this decision goes to the new run as a direction it reads before its next plan or build step.</p> : null}
               <details><summary>Details</summary><div className="raw">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
             </div>
           </div>

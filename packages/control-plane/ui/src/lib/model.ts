@@ -1,5 +1,5 @@
 // Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
-import { effectiveVerdict, type ChangeDetail, type ChangeFact, type ChangeRow, type RunRow, type WorkCounts, type WorkItem } from "../api";
+import { effectiveVerdict, type ChangeDetail, type ChangeFact, type ChangeRow, type RunRow, type WorkCaps, type WorkCounts, type WorkItem } from "../api";
 
 export type View = "needs" | "running" | "delivered" | "all" | "causes" | "spend" | "setup" | "overview" | "changes" | "org";
 export const VIEWS: Record<"needs" | "running" | "delivered" | "all", [string, string]> = {
@@ -499,3 +499,93 @@ export const hiddenText = (count: number, shown: boolean): string =>
 /** A string that changes when any run on screen changes: refetch on it, never on a rows array (App makes a new one each render). */
 export const rowsSignature = (rows: readonly Pick<RunRow, "source_id" | "run_id" | "last_seq" | "status" | "verdict">[]): string =>
   rows.map((r) => `${r.source_id}/${r.run_id}:${r.last_seq}:${r.status ?? ""}:${r.verdict ?? ""}`).join("|");
+
+// ---- The work page (#work/<change_id>): what a control can do, the three item groups, a start's state, a continued attempt ----
+export type WorkAction = "fix" | "continue" | "again" | "stop" | "publish" | "delete" | "start";
+const NO_ACT = "this Hub is not open on the machine that serves it with actions on, so it can only show work. Open it there, or run the command in a terminal";
+/** Whether a control can succeed, from the server's capability flags (GET /v1/work and /v1/work/:id caps). No caps (an older server): every control
+ *  is drawn as before. A retry of an issue run is never disabled for a missing folder: the server starts it in Loki's own copy instead. */
+export function canDo(action: WorkAction, caps: WorkCaps | null | undefined, o: { running?: boolean; issue?: boolean } = {}): { ok: boolean; why: string | null } {
+  const no = (why: string): { ok: false; why: string } => ({ ok: false, why: `Cannot ${action === "start" ? "start" : "do this"} because ${why}.` });
+  const retry = action === "fix" || action === "continue" || action === "again";
+  if (retry && o.running) return no("the latest attempt is still running");
+  if (action === "publish" && o.running) return no("the run is still running");
+  if (!caps) return { ok: true, why: null };
+  if (action === "start") return caps.act || caps.queue ? { ok: true, why: null } : no(NO_ACT);
+  if (!caps.act) return no(NO_ACT);
+  if (retry && caps.repo_local === false && !o.issue) return no("this task ran from a folder that is not on this machine, so it can only be started again where it ran");
+  if ((action === "stop" || action === "publish") && caps.repo_local === false) return no("this run's repository folder is not on this machine");
+  return { ok: true, why: null };
+}
+
+export type ItemClass = "work" | "proof" | "decision" | "disclosure";
+const CLASSES = new Set<string>(["work", "proof", "decision", "disclosure"]);
+const DECIDE_KINDS = /weaken|changed test|open choice|open note|config in commit/i;
+/** An item's class: the server's (checks route class), else read from its kind the way hold_labels.ts HOLD_CLASS does. A "review question" is always
+ *  the person's decision. */
+export function itemClass(it: { kind: string; class?: string; raw?: string; plain?: string }): ItemClass {
+  if (it.kind.trim().toLowerCase() === "review question") return "decision";
+  if (it.class && CLASSES.has(it.class)) return it.class as ItemClass;
+  const k = holdKindOf(it).kind;
+  if (k === "finding") return "work";
+  if (k === "notrun") return "proof";
+  if (it.kind === "disclosure") return "disclosure";
+  return DECIDE_KINDS.test(it.kind) ? "decision" : "work";
+}
+/** The three groups the To check tab shows. "Loki can fix": work, and proof (a check that did not run: a new attempt runs it). "Needs your decision":
+ *  decision, never with a fix button. "Notes": disclosures, shown collapsed as a count. */
+export function itemGroups<T extends { kind: string; class?: string; raw?: string; plain?: string }>(items: readonly T[]): { fix: T[]; decide: T[]; notes: T[] } {
+  const g = { fix: [] as T[], decide: [] as T[], notes: [] as T[] };
+  for (const it of items) { const c = itemClass(it); (c === "decision" ? g.decide : c === "disclosure" ? g.notes : g.fix).push(it); }
+  return g;
+}
+/** The note under the fix button, worded from the real pull request state. */
+export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string | null; prDraft: boolean | null; prState: "open" | "merged" | "closed" | null; issue: boolean; n: number }): string {
+  if (!o.can) return o.whyNot ?? "Cannot start because this Hub cannot start runs from here.";
+  const these = o.n === 1 ? "this item" : `these ${o.n} items`;
+  if (o.prUrl && o.prDraft === true && o.prState !== "merged" && o.prState !== "closed" && o.issue) return `This continues the draft pull request with ${these}: the new attempt works on its branch and takes ${these} as its task.`;
+  const why = o.prState === "merged" ? "the pull request is merged" : o.prState === "closed" ? "the pull request is closed" : o.prUrl ? "the pull request is not a draft Loki can continue" : "there is no draft pull request to continue";
+  return `This starts fresh from the ${o.issue ? "issue" : "task"}, because ${why}. The new attempt is checked from the start.`;
+}
+
+/** A start's state on screen. Only a run that began is "running"; a refusal or an exit before a run began says so in the CLI's words. */
+export type StartPhase = "starting" | "running" | "refused" | "exited";
+export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[] } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
+  const last = (a?.tail ?? []).filter((l) => l.trim()).slice(-1)[0] ?? null;
+  if (error) return { phase: "refused", text: error, run: null };
+  if (a?.state === "refused") return { phase: "refused", text: a.reason ?? last ?? "Loki refused to start this.", run: null };
+  if (a?.state === "exited" && !a.run_id) { const why = a.reason ?? last; return { phase: "exited", text: `The start ended before a run began${why ? `: ${why}` : "."}`, run: null }; }
+  if ((a?.state === "running" || a?.state === "exited") && a.run_id && a.source_id) return { phase: "running", text: "The new attempt is running.", run: { source_id: a.source_id, run_id: a.run_id } };
+  return { phase: "starting", text: "Starting. Waiting for Loki to begin the run.", run: null };
+}
+
+/** What a continued attempt carries over (the intake event's continued_from.continues), when the run recorded it. */
+export interface Continues { run_id: string; lines_met: number; lines_total: number; findings: number; fix_run: string | null }
+export function continuesOf(events: readonly { type: string; stage: string | null; data: Record<string, unknown> }[] | null): Continues | null {
+  const e = (events ?? []).find((x) => x.type === "stage.completed" && x.stage === "intake");
+  const cf = e?.data?.["continued_from"], c = cf && typeof cf === "object" ? (cf as Record<string, unknown>)["continues"] : null;
+  if (!c || typeof c !== "object") return null;
+  const o = c as Record<string, unknown>, n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+  const met = n(o["lines_met"]), total = n(o["lines_total"]), findings = n(o["findings"]), id = o["run_id"];
+  if (typeof id !== "string" || !id || met === null || total === null || findings === null) return null;
+  return { run_id: id.slice(0, 120), lines_met: met, lines_total: total, findings, fix_run: typeof o["fix_run"] === "string" ? (o["fix_run"] as string) : null };
+}
+export const continuesLine = (c: Continues): string =>
+  `Continues attempt ${c.run_id}: ${c.findings} finding${c.findings === 1 ? "" : "s"} to fix; ${c.lines_met} of ${c.lines_total} line${c.lines_total === 1 ? " was" : "s were"} met there and ${c.lines_total === 1 ? "is" : "are"} checked again at the end.`;
+
+/** The cost line of a piece of work: the total across attempts and the latest attempt's own. */
+export function workCostLine(w: Pick<WorkItem, "attempts" | "cost_usd_total" | "latest">): string {
+  const m = (v: number | null): string => (typeof v === "number" ? `$${v.toFixed(2)}` : "unpriced");
+  return w.attempts > 1 ? `${m(w.cost_usd_total)} across ${w.attempts} attempts; the latest attempt ${m(w.latest.cost_usd)}.` : `${m(w.cost_usd_total)}.`;
+}
+/** The attempts of a piece of work other than the latest, newest first. */
+export const earlierAttempts = (w: Pick<WorkItem, "runs" | "latest">): WorkItem["runs"] => w.runs.filter((r) => !(r.source_id === w.latest.source_id && r.run_id === w.latest.run_id));
+/** The address of a piece of work: its work page when the server gave a change id, else its latest run's page. */
+export const workHref = (w: { change_id?: string; latest: { source_id: string; run_id: string } }): string =>
+  w.change_id ? `#work/${encodeURIComponent(w.change_id)}` : `#run/${encodeURIComponent(w.latest.source_id)}/${encodeURIComponent(w.latest.run_id)}`;
+/** The older-server list: every run takes the bucket of its piece of work's latest attempt, so an earlier attempt never sits in another list. */
+export function bucketByLatest(rows: readonly RunRow[], b: (r: RunRow) => Bucket): Map<string, Bucket> {
+  const out = new Map<string, Bucket>();
+  for (const g of groupRuns(rows)) { const x = b(g.latest); out.set(runKey(g.latest), x); for (const r of g.earlier) out.set(runKey(r), x); }
+  return out;
+}
