@@ -189,7 +189,7 @@ export function openEarlyDraft(a: { repoDir: string; runDir: string; runId: stri
     return `loki: opened the draft pull request ${url} from ${a.branch}; the run's result replaces its text at the end`;
   } catch { return null; }
 }
-/** Closes the draft this run recorded (early-draft.json) with one plain sentence through the push child's pr-close, which closes only an open
+/** Closes the draft this run recorded (early-draft.json) with one plain sentence ("Loki closed this draft: <reason>.") through the push child's pr-close, which closes only an open
  *  draft of the authenticated user. Returns a line saying it was not closed, or null (closed, or nothing to close). Never throws. */
 export function closeRecordedDraft(runDir: string, sh: PushRunner, reason: string): string | null {
   try {
@@ -198,7 +198,7 @@ export function closeRecordedDraft(runDir: string, sh: PushRunner, reason: strin
     const num = typeof rec.url === "string" ? /\/pull\/(\d+)$/.exec(rec.url)?.[1] : undefined;
     if (!num) return null;
     const body = join(runDir, "draft-close.md");
-    writeFileSync(body, `Loki closed this draft because the run ended with nothing to deliver: ${reason.replace(/[\r\n]+/g, " ").slice(0, 300)}.\n`, "utf8");
+    writeFileSync(body, `Loki closed this draft: ${reason.replace(/[\r\n]+/g, " ").slice(0, 300)}.\n`, "utf8");
     const r = sh(["pr-close", num, body]);
     return r.status === 0 ? null : `the draft ${String(rec.url)} was not closed (exit ${r.status ?? "unknown"}); close it by hand`;
   } catch { return "the run's draft was not closed; close it by hand"; }
@@ -206,5 +206,5 @@ export function closeRecordedDraft(runDir: string, sh: PushRunner, reason: strin
 /** Closes this run's own open draft with one plain sentence through engine10-push.sh pr-close. Returns a not-proven line on failure, null
  *  when there was nothing to close or it closed. Never throws: a failed close never fails the run. */
 export function closeRunDraft(a: { runDir: string; scriptPath: string; env: NodeJS.ProcessEnv; reason: string; timeoutMs: number }): string | null {
-  return closeRecordedDraft(a.runDir, (args) => { const r = spawnSync("bash", [a.scriptPath, ...args], { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; }, a.reason);
+  return closeRecordedDraft(a.runDir, (args) => { const r = spawnSync("bash", [a.scriptPath, ...args], { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; }, `the run ended with nothing to deliver: ${a.reason}`);
 }

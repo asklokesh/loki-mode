@@ -561,7 +561,8 @@ export function continueClaim(o: { runDir: string; runId: string; issue: number;
 export function releaseClaim(runDir: string, sh: ClaimSh): string | null {
   const c = heldClaim(runDir);
   if (!c || c.mode === "continue") return null;
-  const miss = closeRecordedDraft(runDir, sh, "the run ended without a change to deliver"); if (miss) process.stderr.write(`loki: ${miss}\n`); // ADR-0007: the early draft is closed with one sentence before its branch is deleted
+  const at = /^tip ([0-9a-f]{40,64})$/m.exec(sh(["ref-tip", c.branch]).stdout)?.[1];
+  if (at === c.tip) { const miss = closeRecordedDraft(runDir, sh, "no work from this run reached its branch, so it is released"); if (miss) process.stderr.write(`loki: ${miss}\n`); } // ADR-0007: the early draft is closed with one sentence before its branch is deleted, and only while the branch holds no pushed work
   const r = sh(["release", c.branch, c.tip]);
   if (r.status === 0) { writeClaim(runDir, { ...c, released: true }); return `loki: released the claim ${c.branch} (no pull request was opened)`; }
   if (r.status === 6) { writeClaim(runDir, { ...c, released: true }); return `loki: the claim ${c.branch} now belongs to another run (it is at ${(lostOf(r) ?? "another commit").slice(0, 12)}); left as it is`; }

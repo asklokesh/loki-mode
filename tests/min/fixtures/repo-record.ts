@@ -493,9 +493,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     writeFileSync(join(d, "loki.yaml"), "pr:\n  draft_early: false\n");
     eq(rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/34\n") }), null, "draft_early false");
     writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
-    calls.length = 0; const rl = ir.releaseClaim(rd, sh(0, "released\n")) ?? "";
-    eq([calls.map((c) => c[0]), calls[0]?.[1], rl.includes("released the claim")], [["pr-close", "release"], "31", true], `close then release: ${JSON.stringify(calls)}`);
-    yes(readFileSync(join(rd, "draft-close.md"), "utf8").startsWith("Loki closed this draft because the run ended with nothing to deliver"), "one plain sentence");
+    const byMode = (tip: string) => (a: readonly string[]) => { calls.push([...a]); return { status: 0, stdout: a[0] === "ref-tip" ? `tip ${tip}\n` : "released\n", stderr: "" }; };
+    calls.length = 0; const rl = ir.releaseClaim(rd, byMode("b".repeat(40))) ?? "";
+    eq([calls.map((c) => c[0]), calls[1]?.[1], rl.includes("released the claim")], [["ref-tip", "pr-close", "release"], "31", true], `close then release: ${JSON.stringify(calls)}`);
+    yes(readFileSync(join(rd, "draft-close.md"), "utf8").startsWith("Loki closed this draft: no work from this run reached its branch"), "one plain sentence");
+    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
+    calls.length = 0; ir.releaseClaim(rd, byMode("d".repeat(40)));
+    eq(calls.map((c) => c[0]), ["ref-tip", "release"], "a branch that holds pushed work: its draft is never closed as empty (plant: drop the ref-tip check)");
     const list = [{ headRefName: "loki/issue-11", body: `Loki is working on this.\n\n${rr.EARLY_DRAFT_MARK}\n`, url: "https://github.com/acme/fixture/pull/31", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }];
     eq(ir.openLokiPrGuard({ repoDir: d, slug: "acme/fixture", number: 11, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list), stderr: "" }) }), null, "the rerun guard leaves an early draft to the claim step");
     yes(/^    pr-draft-open\)$/m.test(readFileSync(join(ROOT, "autonomy/lib/engine10-push.sh"), "utf8")), "push script has pr-draft-open");

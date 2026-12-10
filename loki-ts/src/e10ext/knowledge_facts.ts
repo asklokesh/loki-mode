@@ -327,8 +327,9 @@ export function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; r
     const unset = (k: string): boolean => { try { return git(["config", k]) === ""; } catch { return true; } };
     const ident = [...(unset("user.name") ? ["-c", "user.name=Loki"] : []), ...(unset("user.email") ? ["-c", "user.email=loki@autonomi.dev"] : [])];
     const commit = git([...ident, "commit-tree", tree, "-p", sep.base, "-m", `Loki knowledge from run ${a.runId}`, "-m", `Loki-Run: ${a.runId}`]);
-    const branch = `loki/knowledge-${a.runId}`;
-    git(["update-ref", `refs/heads/${branch}`, commit]);
+    const branch = `loki/knowledge-${a.runId}`, have = ((): string => { try { return git(["rev-parse", "-q", "--verify", `refs/heads/${branch}^{commit}`]); } catch { return ""; } })();
+    const same = have !== "" && ((): boolean => { try { return git(["rev-parse", `${have}^{tree}`]) === tree && git(["rev-parse", `${have}^`]) === sep!.base; } catch { return false; } })();
+    if (!same) git(["update-ref", `refs/heads/${branch}`, commit]); // a replayed pr stage keeps the commit it already made, so its push stays the same
     const body = join(a.runDir, "knowledge-pr", "body.md");
     writeFileSync(body, `What Loki learned in run ${a.runId}, kept apart from the work so it can be reviewed on its own. It adds one file, ${sep.path}.\n\nThe work pull request: ${a.workPrUrl}\n`, "utf8");
     const r = a.push(branch, `Loki knowledge from run ${a.runId}`, body);

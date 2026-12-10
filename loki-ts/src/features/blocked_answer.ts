@@ -141,7 +141,7 @@ async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string },
       d.err(`loki answer: your decision is saved in ${join(r.runDir, "review-accept.json")}, but it is not in the Hub: ${res}. Rerun loki answer ${r.runId} --accept once the Hub shows the run, or decide it there.`);
       return 1;
     }
-    d.out(`Recorded that the change in ${r.runId} is fair as it is for ${r.items.length} review question${r.items.length === 1 ? "" : "s"}${res.existing ? ` (${res.existing} already recorded)` : ""}. The Hub shows it; mark the pull request ready there or on GitHub.`);
+    d.out(`Recorded in the Hub that the change in ${r.runId} is fair as it is, for ${r.items.length} review question${r.items.length === 1 ? "" : "s"}${res.existing ? ` (${res.existing} already recorded)` : ""}.`);
     return 0;
   }
   const text = (o.text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").trim().slice(0, MAX_ANSWER);
@@ -180,6 +180,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
   if (pos.length === 1) text = pos[0];
   if ([decide, choice !== undefined, text !== undefined, accept].filter(Boolean).length > 1) { d.err("loki answer: give one of --decide, --choice <n>, --accept or the answer text"); return 2; }
   if (accept && !runId) { d.err("loki answer: --accept needs the run id: loki answer <run-id> --accept"); return 2; }
+  if (accept && typeof readBlocked(d.repoDir, runId) !== "string") { d.err(`loki answer: run ${runId} is BLOCKED and waits on an answer; --accept is for a PARTIAL run's review question. Answer it with --choice, --text or --decide`); return 2; }
   if (runId && (accept || text !== undefined) && typeof readBlocked(d.repoDir, runId) === "string") { // not BLOCKED: a PARTIAL run's review question, else the usual refusal below
     const rv = readReviewQuestions(d.repoDir, runId);
     if (typeof rv !== "string") return answerReview(rv, { accept, ...(text !== undefined ? { text } : {}) }, d);
