@@ -17,7 +17,7 @@ import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { partialCostText } from "../engine10/output.ts";
-import { estimateFor, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
+import { estimateFor, issuesEstimate, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
 import { clearOutcome, epicOutcome, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
@@ -59,7 +59,7 @@ export interface IssuesRunDeps {
   triage: (slug: string, issue: GhIssue) => Promise<Triage>;
   decompose: (slug: string, issue: GhIssue, triageReason: string, note?: string) => Promise<string>; // the model's JSON split, validated here
   runner: QueueDeps["runner"];
-  estimate: () => EstimateResult;
+  estimate: (issues?: readonly GhIssue[]) => EstimateResult; // COST-SIZE: given the issues, the per-issue quote sized by each (cost_preview.ts issuesEstimate)
   confirm: (question: string) => Promise<boolean>;
   isTTY: boolean;
   worktree: { create: (name: string, base: string) => string; remove: (name: string, path: string, keep?: string) => void /* keep: the dir whose receipts/<id> gets this worktree's runs again after a live deep verify ends */ };
@@ -404,7 +404,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   else d.out(`${slug}: ${issues.length} open issue${issues.length === 1 ? "" : "s"}${a.label ? ` labeled ${a.label}` : ""}${a.milestone ? ` in milestone ${a.milestone}` : ""}, ${dupes.length} already ha${dupes.length === 1 ? "s" : "ve"} an open Loki PR, ${todo.length} to ${a.triage ? "triage" : "run"}\n`);
   for (const i of dupes) d.out(`  skip #${i.number} (open Loki PR exists): ${clip(i.title, 70)}\n`);
   for (const i of todo) d.out(`  plan #${i.number}: ${clip(i.title, 70)}\n`);
-  const est = d.estimate();
+  const est = d.estimate(todo);
   const per = perRun(est);
   const extra = a.triage ? (a.split ? ", plus one triage call each and one Opus split call per too-large issue" : ", plus one triage call each") : (a.split ? ", plus one Opus split call per issue whose whole run fails" : "");
   const estLine = per
@@ -971,7 +971,7 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
     // A worktree slice keeps its run branch: a dependent slice stacks on it. The sweep after the batch saves and removes them. opts.env is an overlay
     // (a managed run's id, record and cap settings); a value "" there unsets that variable for the child.
     runner: inject?.runner ?? ((ref, opts) => { const e: NodeJS.ProcessEnv = { ...userEnv, ...(opts.env ?? {}), ...(opts.cwd ? { LOKI_KEEP_RUN_BRANCH: "1" } : {}) }; for (const k of Object.keys(opts.env ?? {})) if (e[k] === "") delete e[k]; return base(ref, { ...opts, env: e }); }),
-    estimate: inject?.estimate ?? (() => estimateFor(repoDir, undefined, { model: resolveModel(provider), env: process.env })), // F2: rough prior when no history
+    estimate: inject?.estimate ?? ((issues) => issuesEstimate(estimateFor(repoDir, undefined, { model: resolveModel(provider), env: process.env }), repoDir, issues)), // F2: rough prior when no history
     confirm: inject?.confirm ?? askYesNo,
     isTTY: inject?.isTTY ?? (!!process.stdin.isTTY && !!process.stdout.isTTY),
     worktree: inject?.worktree ?? makeWorktrees(repoDir),

@@ -19,7 +19,7 @@ export interface ContractPreview {
   warnings: string[];
   acceptance: AcceptanceLine[];
   merges: { state: "yes" | "no" | "unknown"; action: string; target: string | null; line: string | null } | null;
-  estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string } | null;
+  estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string; size?: "large" } | null; // size: COST-SIZE, the issue sized large before the run (cost_preview.ts sizeForIssue)
   estimate_line: string | null;
   cannot: string[];
 }
@@ -35,7 +35,7 @@ const splitLines = (s: string): string[] => s.split("\n").map((l) => l.replace(/
 
 export interface ContractDeps {
   dryRun?: (o: ParsedStartOpts, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void, err: (s: string) => void) => Promise<number>;
-  fetchIssue?: (ref: string) => { title: string; body: string };
+  fetchIssue?: (ref: string) => { title: string; body: string; labels?: string[] };
 }
 
 /** Runs the text dry run with its output captured, then, only when it passed, adds what the run would start with. Prints one JSON object on stdout. */
@@ -54,9 +54,11 @@ export async function dryRunContract(o: ParsedStartOpts, repoDir: string, env: N
   const seen = new Set<string>();
   const add = (line: string, source: AcceptanceLine["source"]): void => { const l = clean(line); if (l !== "" && !seen.has(`${source}\0${l}`)) { seen.add(`${source}\0${l}`); p.acceptance.push({ line: l, source }); } };
   const { issueAcceptance } = await import("../util/intent_card.ts");
+  let sizeIssue: { title: string; body: string; labels: string[] } | undefined; // COST-SIZE: the estimate below is sized by this issue, as the run's start quote is
   if (kind === "issue") {
     try {
       const i = (deps.fetchIssue ?? (await import("../engine10/fetch_issue.ts")).fetchIssue)(spec);
+      sizeIssue = { title: i.title, body: i.body, labels: Array.isArray(i.labels) ? i.labels : [] };
       const task = [i.title, i.body].filter((x) => typeof x === "string" && x !== "").join("\n\n"); // the task text intake builds from issue.json
       for (const l of issueAcceptance(task)) add(l, "issue");
       if (p.acceptance.length === 0) p.cannot.push("the issue has no acceptance list (no Acceptance criteria heading and no open checkboxes); the plan step writes the lines Loki holds itself to after the run starts");
@@ -79,16 +81,17 @@ export async function dryRunContract(o: ParsedStartOpts, repoDir: string, env: N
       if (plan.action === "refuse" && plan.line) p.cannot.push(clean(plan.line));
     } catch (e) { p.merges = { state: "unknown", action: "unknown", target: null, line: clean(`the merge plan could not be read: ${(e as Error).message ?? String(e)}`).slice(0, 200) }; }
   }
-  const { estimateFor, previewOn, startText } = await import("../runner/router/cost_preview.ts");
+  const { estimateFor, issueEstimate, previewOn, startText } = await import("../runner/router/cost_preview.ts");
   if (previewOn(env)) {
     const { resolveRunProvider } = await import("../runner/state.ts"), { resolveModel } = await import("../engine10/session.ts");
     const provider = resolveRunProvider(o.provider, env, repoDir).provider;
-    const r = estimateFor(repoDir, undefined, { model: resolveModel(provider), env });
+    const r = issueEstimate(estimateFor(repoDir, undefined, { model: resolveModel(provider), env }), repoDir, sizeIssue), large = r.sized ? { size: "large" as const } : {}, tag = r.sized ? `_${r.sized.size}` : "";
     p.estimate_line = startText(r);
     const mins = (s: number | null | undefined): number | null => (typeof s === "number" && s > 0 ? Math.max(1, Math.round(s / 60)) : null);
-    if (r.ok) p.estimate = { usd_low: r.est.usd[0], usd_high: r.est.usd[1], minutes: mins(r.est.wall_mid_s), source: "history" };
-    else if (r.thin) p.estimate = { usd_low: r.thin.usd[0], usd_high: r.thin.usd[1], minutes: r.thin.wall_s ? mins((r.thin.wall_s[0] + r.thin.wall_s[1]) / 2) : null, source: "history_thin" };
-    else if (r.prior) p.estimate = { usd_low: r.prior.usd[0], usd_high: r.prior.usd[1], minutes: mins(r.prior.wall_mid_s), source: "rough_prior" };
+    const unsizedTime = r.sized?.basis === "factor"; // a multiplied quote states no minutes (the factor is measured on dollars only)
+    if (r.ok) p.estimate = { usd_low: r.est.usd[0], usd_high: r.est.usd[1], minutes: unsizedTime ? null : mins(r.est.wall_mid_s), source: `history${tag}`, ...large };
+    else if (r.thin) p.estimate = { usd_low: r.thin.usd[0], usd_high: r.thin.usd[1], minutes: unsizedTime || !r.thin.wall_s ? null : mins((r.thin.wall_s[0] + r.thin.wall_s[1]) / 2), source: `history_thin${tag}`, ...large };
+    else if (r.prior) p.estimate = { usd_low: r.prior.usd[0], usd_high: r.prior.usd[1], minutes: unsizedTime ? null : mins(r.prior.wall_mid_s), source: `rough_prior${tag}`, ...large };
   }
   { const { resolveRunProvider } = await import("../runner/state.ts"), provider = resolveRunProvider(o.provider, env, repoDir).provider; if (provider !== "claude") p.cannot.push(`provider ${provider} has no Claude Code Task-tool subagents (providers/${provider}.sh)`); } // mirrors the route's capability_differences (autonomy/route.sh)
   out(`${JSON.stringify(p)}\n`);

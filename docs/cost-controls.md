@@ -243,7 +243,14 @@ and `--json` are accepted). Where the numbers come from:
   A pinned model quotes its own family band.
 - **After 3 verified runs of the same project shape in this repo.** The quote is the
   median and range of those runs' own cost and time, labelled "from K prior runs of shape S".
-- **Never from task text.** A model with no benchmark row (an opencode model) prints
+- **Large issues are quoted as large.** For an issue, the run's own sizing rule (no model
+  call) reads the issue's structure and labels before any spend. An issue it calls large
+  (several solution parts, several acceptance criteria, backend and frontend, or an epic
+  label) is quoted "for a large issue": from 3 finished large runs in this repo when they
+  exist, otherwise at 4.5x to 7.5x the usual quote, with the usual quote shown after it and
+  no minutes. The multiplier comes from one large issue measured twice (4.9x and 7.3x its
+  unsized quote). `loki issues run` and the Hub's start card quote each issue at its own size.
+- **Otherwise never from task text.** A model with no benchmark row (an opencode model) prints
   `NOT AVAILABLE (reason)`, never a guess.
 - **Subscription runs.** The dollars are what the same usage would cost at API prices,
   not an amount billed to you.

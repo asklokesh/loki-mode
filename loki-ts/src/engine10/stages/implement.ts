@@ -33,6 +33,13 @@ export function gapOnce(handed: Set<number>, gaps: { n: number; line: string; re
   for (const g of gaps) { if (handed.has(g.n)) disputes.push({ line: g.line, reason: g.reason, round }); else { handed.add(g.n); handBack.push(g); } }
   return { handBack, disputes };
 }
+/** COST-REPORT: the reviewer's dollars on its review.early event. A review runs as a child call (util/child_ledger.ts, counted in the run total through the
+ *  ledger), so no `cost` event names it; this field attributes it, read from the result-cost file the reviewer wrote (providers/provider_cost.ts writeReviewerCost).
+ *  Never summed by any total (runCost reads `cost` events and the ledger), so it cannot count twice. Absent when the reviewer reported no figure. */
+export function reviewUsd(repoDir: string, xr: { cost_iteration?: string } | null | undefined): { usd?: number } {
+  if (!xr?.cost_iteration) return {};
+  try { const v = (JSON.parse(readFileSync(join(repoDir, ".loki", "metrics", `result-cost-${xr.cost_iteration}.json`), "utf8")) as { total_cost_usd?: unknown }).total_cost_usd; return typeof v === "number" && Number.isFinite(v) && v >= 0 ? { usd: v } : {}; } catch { return {}; }
+}
 /** The one resume text of a proof-loop round: the independent reviewer's whole findings first, then Loki's unmet acceptance lines. "" when both are empty. */
 export function combinedHandBack(found: string[], unmetText: string): string {
   const review = found.length ? [`An independent reviewer read your whole change and found ${found.length} problem${found.length === 1 ? "" : "s"}:`, "", ...found.map((n, i) => `${i + 1}. ${n}`), "", "Check each one against the code. Where the reviewer is right, fix the product (and the documentation when the two disagree), add a check for it to $LOKI_SCRATCH/loki-proof.sh under the acceptance item it belongs to, and run the proof again until it passes. Close each finding where the code already is: when a finding says something has no caller, call it at the nearest existing call site or remove it. Add no mechanism the issue does not ask for. When the reviewer gave an input that shows a problem, add that exact input as a test in the repository's own tests, next to the tests for that code, and see it fail before your fix and pass after it. When the code you are fixing reads untrusted input (markup, an address, a query, a path, a file format), use the parser or escaping library this repository already depends on for it; do not replace a library call with matching you wrote yourself, and if the repository has no such dependency, say so in your reply. Where the reviewer is wrong, say why in one line and change nothing for it. Do not remove or loosen an existing check. End with the same finish line as before."].join("\n") : "";
@@ -357,7 +364,7 @@ export async function sealExistingThin(ctx: RunContext, signal: AbortSignal, app
   let lastRead: { level: string; findings: number; tree: string; read: ReviewRead } | null = null, cost: string | null = null; const disclosed: string[] = [], discardedCosts: string[] = [];
   const record = (xr: CrossReview | null, tree: string, beside = false): string[] => {
     if (xr?.cost_iteration) cost = xr.cost_iteration;
-    const found = handBackReasons(xr), soft = disclosureLines(xr).length, raw = rawFindings(xr); ctx.emit("review.early", "implement", { level: xr?.level ?? "not_run", findings: raw, handed: found.length, soft, ...(beside ? { beside: true } : {}) });
+    const found = handBackReasons(xr), soft = disclosureLines(xr).length, raw = rawFindings(xr); ctx.emit("review.early", "implement", { level: xr?.level ?? "not_run", findings: raw, handed: found.length, soft, ...reviewUsd(ctx.repoDir, xr), ...(beside ? { beside: true } : {}) });
     if (modelReviewRan(xr)) { lastRead = { level: xr!.level, findings: raw, tree, read: readOf(xr!) }; addDisclosed(disclosed, xr); }
     return found;
   };
@@ -534,7 +541,7 @@ export const implementStage: Stage = {
     const reviewRecord = (xr: CrossReview | null, tree: string, beside = false): string[] => {
       reviewedEarly = true; if (xr?.cost_iteration) earlyReviewCost = xr.cost_iteration;
       const found = handBackReasons(xr), raw = rawFindings(xr); // flags too: a reviewer filed "the default search page fails with a 400 on first load" as a flag, and the session can fix or rebut a flag in one turn; the reviewer's whole findings come first, then its UNMET items, bounded by handBackReasons and not by the receipt's cap of 5
-      ctx.emit("review.early", "implement", { level: xr?.level ?? "not_run", findings: raw, handed: found.length, soft: raw - found.length, ...(beside ? { beside: true } : {}) });
+      ctx.emit("review.early", "implement", { level: xr?.level ?? "not_run", findings: raw, handed: found.length, soft: raw - found.length, ...reviewUsd(ctx.repoDir, xr), ...(beside ? { beside: true } : {}) });
       lastReviewRan = modelReviewRan(xr); lastFound = found; if (lastReviewRan) { addDisclosed(disclosed, xr); reviewedTree = tree; lastReadFound = found; lastRead = { level: xr!.level, findings: raw, follow: false, still_open: [], tree, read: readOf(xr!) }; }
       return found;
     };
@@ -555,7 +562,7 @@ export const implementStage: Stage = {
       const n = ++followUps, earlier = lastReadFound;
       const xr = await crossReview(ctx, "VERIFIED", tree, signal, true, { from: reviewedTree, earlier, n }); if (xr?.cost_iteration) followCosts.push(xr.cost_iteration);
       const found = handBackReasons(xr), raw = rawFindings(xr);
-      ctx.emit("review.early", "implement", { level: xr?.level ?? "not_run", findings: raw, handed: found.length, soft: raw - found.length, follow: n });
+      ctx.emit("review.early", "implement", { level: xr?.level ?? "not_run", findings: raw, handed: found.length, soft: raw - found.length, ...reviewUsd(ctx.repoDir, xr), follow: n });
       lastReviewRan = modelReviewRan(xr); lastFound = found; if (lastReviewRan) { noteFollow(xr!, earlier, found, tree); reviewFollow.push({ round, level: xr!.level, findings: rawFindings(xr) }); }
       return found;
     };
@@ -574,7 +581,7 @@ export const implementStage: Stage = {
       const xr = await crossReview(ctx, "VERIFIED", tree, signal, true, { from: reviewedTree, earlier, n }); if (xr?.cost_iteration) followCosts.push(xr.cost_iteration);
       if (xr === null) { reviewedTree = tree; return; } // an empty diff: nothing changed that a reader could read
       const found = handBackReasons(xr);
-      ctx.emit("review.early", "implement", { level: xr.level, findings: rawFindings(xr), handed: found.length, soft: rawFindings(xr) - found.length, follow: n, closing: true });
+      ctx.emit("review.early", "implement", { level: xr.level, findings: rawFindings(xr), handed: found.length, soft: rawFindings(xr) - found.length, ...reviewUsd(ctx.repoDir, xr), follow: n, closing: true });
       if (modelReviewRan(xr)) { noteFollow(xr, earlier, found, tree); reviewFollow.push({ round: proofRounds.length + 1, level: xr.level, findings: rawFindings(xr) }); }
     };
     // The one hand-back resume: the review's findings and any unmet acceptance lines together; true when the session was resumed and the proof must run again.

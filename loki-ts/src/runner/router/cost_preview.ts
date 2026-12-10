@@ -1,12 +1,15 @@
 // 11.3.0 T1: cost preview. The estimate is read from the existing per-repo, per-shape run history
 // (runner/router/history_store.ts); nothing here estimates from the task text or the repo's file
-// names (Engine Law L0). No usable history prints "NOT AVAILABLE (<reason>)", never a number.
+// names (Engine Law L0), except the engine's own size class (COST-SIZE below). No usable history prints "NOT AVAILABLE (<reason>)", never a number.
 // RM9: a median is quoted only from finished runs that ran the same steps (the pipeline). The key is the engine's
 // own decision, never the task text: the road supervisor.ts runRoad decided once at start (runRoad reads the task
 // only inside the engine, as it always did) plus the sessions the configuration starts (the author, and the proof
 // writer when implement.ts takes the thin route). A row records the key as observed at seal from the run's own
 // session.started events. Under three matching rows the line says so and gives a range, never a median.
 // LOKI_COST_PIPELINE_KEY=0 restores the shape-only estimate.
+// COST-SIZE: the one exception to L0 is the engine's own size class, never a keyword guess: an issue that features/decompose.ts deliverables() sizes
+// large (the same rule plan.ts sizes the run with, no model call) is quoted from the finished large runs of this repository, else at LARGE_ISSUE_FACTOR
+// times the quote, and the line says "large issue" (sizeForIssue, applySize).
 // Off with LOKI_COST_PREVIEW=0: no start-line text, no receipt block, no history append.
 import { repoKey } from "../../engine10/cache.ts";
 import { resolveModel } from "../../engine10/session.ts";
@@ -20,6 +23,7 @@ import { patchEnabled } from "../../features/patch_protocol.ts";
 import { proofRerunOn } from "../../engine10/proof_rerun.ts";
 import { routerActive } from "./unit_model.ts";
 import { presetExecutor, routerPreset } from "./flag.ts";
+import { deliverables } from "../../features/decompose.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -31,7 +35,9 @@ export interface Estimate { shape: string; runs: number; pipeline?: string; usd:
 export interface Prior { usd: [number, number]; usd_mid: number; wall_s: [number, number]; wall_mid_s: number; tier: string; size_class: string }
 /** RM9: what the finished runs of a shape cost when fewer than MIN_RUNS of them ran this pipeline. thin = rows of this pipeline (matched 1 or 2); other = rows of the shape that ran other steps (matched 0). Neither carries a median. */
 export interface PipelineBand { pipeline: string; matched: number; runs: number; shape: string; usd: [number, number]; wall_s: [number, number] | null }
-export type EstimateResult = { ok: true; est: Estimate } | { ok: false; reason: string; prior?: Prior; thin?: PipelineBand; other?: PipelineBand };
+/** COST-SIZE: the size the quote assumed. history: from `runs` finished runs of that size here; factor: the unsized quote times LARGE_ISSUE_FACTOR. */
+export interface SizedAs { size: "large"; why: string; basis: "history" | "factor"; runs?: number; factor?: [number, number]; usual?: string; of?: [number, number] /* a batch quote: [large issues, issues] */ }
+export type EstimateResult = ({ ok: true; est: Estimate } | { ok: false; reason: string; prior?: Prior; thin?: PipelineBand; other?: PipelineBand }) & { sized?: SizedAs };
 export type Env = Record<string, string | undefined>;
 
 export const previewOn = (env: Env): boolean => env["LOKI_COST_PREVIEW"] !== "0";
@@ -138,6 +144,44 @@ const tooWide = (lo: number, hi: number, floor: number): boolean => hi > WIDE_RA
 const timeClause = (mid: number, lo: number, hi: number): string => tooWide(minOf(lo), minOf(hi), 1) ? `about ${minOf(mid)} min (range too wide to quote)` : `about ${minOf(mid)} min (range ${minOf(lo)}-${minOf(hi)} min)`;
 
 
+/** COST-SIZE: the multiplier on a quote for a large issue when this repository has fewer than MIN_RUNS finished large runs: the range is
+ *  [low, high] times the quote's middle and the new middle is mid times it. Measured, n=2 (one large issue, Sonnet, quoted about $2.03 with no
+ *  size): v11.212.0 cost $9.95 (4.9x), an older build $14.79 (7.3x). The repository's own finished large runs replace it once there are MIN_RUNS. */
+export const LARGE_ISSUE_FACTOR = { low: 4.5, mid: 6, high: 7.5 } as const;
+export interface IssueSize { size: "large"; why: string }
+/** COST-SIZE: the size class of an issue before any spend, from the issue's own text and labels by the rule the run sizes with (features/decompose.ts
+ *  deliverables: structure or an epic label; startIssueEpic reads it the same way). null when that rule does not say large. Pure, no model call. */
+export function sizeForIssue(title: string, body: string, labels: readonly string[]): IssueSize | null {
+  const d = deliverables([title, body].filter(Boolean).join("\n\n"), labels);
+  return d.large ? { size: "large", why: d.reason } : null;
+}
+const scaleMid = (mid: number): { usd: [number, number]; usd_mid: number } => ({ usd: [mid * LARGE_ISSUE_FACTOR.low, mid * LARGE_ISSUE_FACTOR.high], usd_mid: mid * LARGE_ISSUE_FACTOR.mid });
+const scaleBand = (b: PipelineBand): PipelineBand => ({ ...b, usd: [b.usd[0] * LARGE_ISSUE_FACTOR.low, b.usd[1] * LARGE_ISSUE_FACTOR.high] });
+/** COST-SIZE: the quote for a task of this size: from the finished runs of that size here when there are MIN_RUNS (rows from rowsFromReceipts), else
+ *  the given quote times LARGE_ISSUE_FACTOR, which keeps the unsized line it was made from. An unsized task, or a quote already sized, is returned as is. */
+export function applySize(r: EstimateResult, sz: IssueSize | null, rows: readonly SizedRow[]): EstimateResult {
+  if (!sz || r.sized) return r;
+  const same = rows.filter((x) => x.size === sz.size);
+  if (same.length >= MIN_RUNS) {
+    const usd = same.map((x) => x.usd), wall = same.map((x) => x.wallS);
+    return { ok: true, est: { shape: `${sz.size} issue`, runs: same.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: [Math.min(...wall), Math.max(...wall)], wall_mid_s: median(wall) }, sized: { ...sz, basis: "history", runs: same.length } };
+  }
+  const sized: SizedAs = { ...sz, basis: "factor", factor: [LARGE_ISSUE_FACTOR.low, LARGE_ISSUE_FACTOR.high], usual: startBase(r).slice(UNSIZED_LEAD.length) };
+  if (r.ok) return { ok: true, est: { ...r.est, ...scaleMid(r.est.usd_mid ?? (r.est.usd[0] + r.est.usd[1]) / 2) }, sized };
+  const { sized: _s, ...rest } = r;
+  return { ...rest, ...(r.prior ? { prior: { ...r.prior, ...scaleMid(r.prior.usd_mid) } } : {}), ...(r.thin ? { thin: scaleBand(r.thin) } : {}), ...(r.other ? { other: scaleBand(r.other) } : {}), sized };
+}
+const UNSIZED_LEAD = "estimate: ";
+/** COST-SIZE: the start line of a sized quote names the size in plain words, and a multiplied quote says by how much and what it multiplied. */
+function sizedBase(r: EstimateResult, s: SizedAs): string {
+  if (s.of && s.of[1] > 1) { const u = r.ok ? r.est : r.prior; if (u) return `estimate per issue, ${s.of[0]} of ${s.of[1]} issues large (each large one quoted ${s.basis === "history" ? "from finished large runs here" : `at ${s.factor?.[0]}x-${s.factor?.[1]}x the usual quote`}): about ${fmtUsd(u.usd_mid ?? u.usd[0])} (range ${fmtUsd(u.usd[0])}-${fmtUsd(u.usd[1])}), time not estimated; usual run: ${s.usual ?? "NOT RECORDED"}`; }
+  if (s.basis === "history" && r.ok) { const e = r.est; return `estimate for a ${s.size} issue: about ${fmtUsd(e.usd_mid ?? e.usd[0])} (range ${fmtUsd(e.usd[0])}-${fmtUsd(e.usd[1])}), ${e.wall_s ? timeClause(e.wall_mid_s ?? e.wall_s[0], e.wall_s[0], e.wall_s[1]) : "time NOT RECORDED"}, from ${s.runs} finished ${s.size} runs in this repository`; }
+  const usual = s.usual ?? "NOT RECORDED", f = `${s.factor?.[0]}x-${s.factor?.[1]}x`;
+  const usd = r.ok ? r.est : r.prior ? r.prior : null, band = !r.ok ? r.thin ?? r.other : undefined;
+  if (usd) return `estimate for a ${s.size} issue: about ${fmtUsd(usd.usd_mid ?? usd.usd[0])} (range ${fmtUsd(usd.usd[0])}-${fmtUsd(usd.usd[1])}), ${f} the quote for a usual run here, time not estimated; usual run: ${usual}`;
+  if (band) return `estimate for a ${s.size} issue: no median, ${fmtUsd(band.usd[0])}-${fmtUsd(band.usd[1])} (${f} the runs below), time not estimated; usual run: ${usual}`;
+  return `estimate for a ${s.size} issue: ${usual}`;
+}
 export function startText(r: EstimateResult, capUsd = 0): string {
   const base = startBase(r), high = r.ok ? r.est.usd[1] : r.thin ? r.thin.usd[1] : r.other ? undefined : r.prior?.usd[1]; // RM9: a range warns only when it comes from matching rows
   return capUsd > 0 && high !== undefined && high > capUsd ? `${base}; WARNING estimate high $${high.toFixed(2)} exceeds cap $${capUsd.toFixed(2)}` : base;
@@ -148,6 +192,7 @@ const priorWhy = (reason: string): string => { const m = /^(\d+) finished runs? 
 const bandTime = (b: PipelineBand): string => (b.wall_s ? (tooWide(minOf(b.wall_s[0]), minOf(b.wall_s[1]), 1) ? "minutes range too wide to quote" : `${minOf(b.wall_s[0])}-${minOf(b.wall_s[1])} min`) : "time NOT RECORDED");
 
 function startBase(r: EstimateResult): string {
+  if (r.sized) return sizedBase(r, r.sized);
   if (!r.ok && r.thin) { const b = r.thin; return `estimate: no median yet, ${b.matched} of ${MIN_RUNS} finished runs of this pipeline (${b.pipeline}): ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
   if (!r.ok && r.other) { const b = r.other; return `estimate: NOT AVAILABLE for this pipeline (${b.pipeline}): 0 of ${MIN_RUNS} finished runs; ${b.runs} earlier run${b.runs === 1 ? "" : "s"} of shape ${b.shape} ran other steps and cost ${fmtUsd(b.usd[0])}-${fmtUsd(b.usd[1])}, ${bandTime(b)}`; }
   if (!r.ok && r.prior) { const p = r.prior; return `estimate: about ${fmtUsd(p.usd_mid)} (range ${fmtUsd(p.usd[0])}-${fmtUsd(p.usd[1])}), ${timeClause(p.wall_mid_s, p.wall_s[0], p.wall_s[1])}, prior (${p.tier}): ${priorWhy(r.reason)}`; } // #694: a prior says it is one and what history it found, never "first run in this repo"
@@ -158,10 +203,32 @@ function startBase(r: EstimateResult): string {
 }
 
 /** The estimate as carried from the supervisor to the sealing worker, or null when the preview is off. */
-export function encodeEstimate(env: Env, repoDir: string, cacheRoot?: string, model?: string, run?: { road: string; provider: string }): string | null {
+export function encodeEstimate(env: Env, repoDir: string, cacheRoot?: string, model?: string, run?: { road: string; provider: string }, issue?: { title: string; body: string; labels: readonly string[] }): string | null {
   if (!previewOn(env)) return null;
   const pipeline = run ? pipelineKey(run.road, run.provider, model, env) : undefined; // RM9: the road travels with the estimate so seal can record the row's key
-  return JSON.stringify({ ...estimateFor(repoDir, cacheRoot, { model, env, ...(pipeline !== undefined ? { pipeline } : {}) }), ...(run ? { road: run.road } : {}) });
+  const est = estimateFor(repoDir, cacheRoot, { model, env, ...(pipeline !== undefined ? { pipeline } : {}) });
+  return JSON.stringify({ ...issueEstimate(est, repoDir, issue), ...(run ? { road: run.road } : {}) });
+}
+/** COST-SIZE: the per-issue quote of a batch (loki issues run): each issue quoted at its own size, then the per-issue mean, so the caller's per-issue quote
+ *  times the count is the sum of the issues' own quotes. No issue sized large: the estimate as is; one issue: its own quote. A quote with no dollar band
+ *  (thin, other, NOT AVAILABLE) is the first large issue's own quote, whose text still names the size. */
+export function issuesEstimate(est: EstimateResult, repoDir: string, issues?: readonly { title: string; body: string; labels: readonly string[] }[]): EstimateResult {
+  if (!issues || issues.length === 0) return est;
+  const each = issues.map((i) => issueEstimate(est, repoDir, i)), large = each.filter((e) => e.sized);
+  if (large.length === 0) return est;
+  if (each.length === 1) return each[0]!;
+  const band = (e: EstimateResult): { usd: [number, number]; usd_mid: number } | null => e.ok ? { usd: e.est.usd, usd_mid: e.est.usd_mid ?? (e.est.usd[0] + e.est.usd[1]) / 2 } : e.prior ? { usd: e.prior.usd, usd_mid: e.prior.usd_mid } : null;
+  const bands = each.map(band), first = large[0]!;
+  if (bands.some((b) => b === null) || !(est.ok || est.prior)) return first;
+  const mean = (f: (b: { usd: [number, number]; usd_mid: number }) => number): number => bands.reduce((t, b) => t + f(b!), 0) / bands.length;
+  const avg = { usd: [mean((b) => b.usd[0]), mean((b) => b.usd[1])] as [number, number], usd_mid: mean((b) => b.usd_mid) };
+  const sized: SizedAs = { ...first.sized!, why: `${large.length} of ${each.length} issues sized large`, of: [large.length, each.length], usual: startBase(est).slice(UNSIZED_LEAD.length) };
+  return est.ok ? { ok: true, est: { ...est.est, ...avg }, sized } : { ...est, prior: { ...est.prior!, ...avg }, sized };
+}
+/** COST-SIZE: an estimate sized by the issue it is for (sizeForIssue, then applySize over this repository's finished runs); no issue, the estimate as is. */
+export function issueEstimate(est: EstimateResult, repoDir: string, issue?: { title: string; body: string; labels: readonly string[] }): EstimateResult {
+  const sz = issue ? sizeForIssue(issue.title, issue.body, issue.labels) : null;
+  return sz ? applySize(est, sz, rowsFromReceipts(join(repoDir, ".loki", "runs"))) : est;
 }
 
 /** Receipt block: estimate (as printed at start) against actual. Missing actuals are NOT RECORDED, never 0. */
@@ -285,7 +352,8 @@ export function sizedText(rows: readonly SizedRow[], size: string, carried?: Est
   }
   if (rows.length === 0) return "";
   const count = `${same.length} finished ${size} run${same.length === 1 ? "" : "s"} in this repository, ${MIN_RUNS} needed for a ${size} estimate`;
-  return `${startText(carried ?? { ok: false, reason: "no estimate carried from the run start" }, capUsd)}; ${count}`;
+  const base: EstimateResult = carried ?? { ok: false, reason: "no estimate carried from the run start" };
+  return `${startText(size === "large" ? applySize(base, { size: "large", why: "sized large by the run" }, rows) : base, capUsd)}; ${count}`; // COST-SIZE: a run sized large after its start quote was unsized is quoted large here
 }
 
 /** #760 (e): a run that holds its quote back for sizing (quoteAfterSizing) and reaches its first stage after sizing with no sized variant event
@@ -315,7 +383,8 @@ LOKI_COST_PIPELINE_KEY=0 goes back to counting every run of the shape. With no f
 PRIOR_SOURCES in runner/router/cost_preview.ts), or NOT AVAILABLE (reason) when the
 model has no benchmark row (for example an opencode model). LOKI_ROUTER=auto and
 "loki start --haiku" quote the haiku-flag band; the line reads "prior (<config>)" and says what history it found. LOKI_COST_PRIOR=0 drops the
-prior. It never estimates from task text. A repository with finished runs gets its one start estimate after the run has
+prior. It reads no task text, except for an issue: an issue the run's own sizing rule calls large (its structure or an
+epic label) is quoted "for a large issue", from three finished large runs here, else at 4.5x-7.5x this quote. A repository with finished runs gets its one start estimate after the run has
 sized the task, from the finished runs of that size (or this quote and their count when there are fewer than three). "loki stats --outcomes" reports how accurate
 the quote was over the last 50 sealed runs.
 

@@ -466,7 +466,7 @@ export const stopAfterStep = (source: string, run: string): Promise<{ ok: true; 
 export interface ContractOptions { provider?: string; model?: string; budget?: string; roles?: RoleModels }
 export interface ContractLine { line: string; source: "issue" | "task" | "contract" | string }
 export interface ContractMerges { state: "yes" | "no" | "unknown"; action: string; target: string | null; line: string | null }
-export interface ContractEstimate { usd_low: number; usd_high: number; minutes: number | null; source: string }
+export interface ContractEstimate { usd_low: number; usd_high: number; minutes: number | null; source: string; size?: "large" }
 /** POST /v1/contract and GET /v1/contract/:id: the dry run's contract, kept for 24 hours under id. command is the planned `loki start` line. */
 export interface ContractView {
   ok: true; id: string; created_at: string; expires_at: string; input: string; repo: string; options: ContractOptions; command: string;

@@ -70,7 +70,7 @@ const samePlan = (a: Plan, b: Plan): boolean => JSON.stringify([a.argv, a.cwd, O
 const ownerKey = (): string => { const a = currentActor(); return !a || a.kind === "owner" ? "owner" : `org:${a.orgId}`; };
 
 /** The dry run's JSON (the last stdout line), reduced to the fields the page reads, each bounded. Null when there is no such object. */
-export function readDryRun(stdout: string): { ok: boolean; reason: string | null; acceptance: { line: string; source: string }[]; merges: Record<string, unknown> | null; estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string } | null; cannot: string[]; raw: Record<string, unknown> } | null {
+export function readDryRun(stdout: string): { ok: boolean; reason: string | null; acceptance: { line: string; source: string }[]; merges: Record<string, unknown> | null; estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string; size?: "large" } | null; cannot: string[]; raw: Record<string, unknown> } | null {
   const line = stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "").pop();
   let j: unknown;
   try { j = JSON.parse(line ?? ""); } catch { return null; }
@@ -79,7 +79,7 @@ export function readDryRun(stdout: string): { ok: boolean; reason: string | null
   const m = isObj(j.merges) ? j.merges : null;
   const merges = m ? { state: ["yes", "no", "unknown"].includes(String(m.state)) ? String(m.state) : "unknown", action: text(m.action, 40), target: typeof m.target === "string" ? text(m.target, 200) : null, line: typeof m.line === "string" ? text(m.line, 1000) : null } : null;
   const e = isObj(j.estimate) ? j.estimate : null;
-  const estimate = e && num(e.usd_low) !== null && num(e.usd_high) !== null ? { usd_low: num(e.usd_low)!, usd_high: num(e.usd_high)!, minutes: num(e.minutes), source: text(e.source, 40) } : null;
+  const estimate = e && num(e.usd_low) !== null && num(e.usd_high) !== null ? { usd_low: num(e.usd_low)!, usd_high: num(e.usd_high)!, minutes: num(e.minutes), source: text(e.source, 40), ...(e.size === "large" ? { size: "large" as const } : {}) } : null; // size: COST-SIZE, the issue sized large before the run
   return { ok: j.ok, reason: typeof j.reason === "string" ? text(j.reason, 1000) : null, acceptance, merges, estimate, cannot: j.cannot.map((c) => text(c, 1000)).filter((c) => c !== "").slice(0, 20), raw: j };
 }
 
