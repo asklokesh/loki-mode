@@ -50,7 +50,7 @@
 #              no worked example and no run-lessons block, and the run still records its lesson. Every other leg opts in.
 #   loop:      (loki improve loop, metrics/improve_loop.ts) the driver tests/min/fixtures/improve/loop.ts holds C1 to C10 on fixture runs (propose,
 #              count, step cost, modes, keep and roll back, the text, the brief, advice only, history, never breaks a run, secrets) in its own
-#              HOME. Then on real stub runs with LOKI_PR_LESSONS unset: runs with no loop started write nothing under ~/.loki/improve;
+#              HOME. Then on real stub runs with LOKI_PR_LESSONS unset: runs with no loop started write no improve data (record or legacy store);
 #              `loki improve loop` proposes one lesson from two failed runs on two tasks; a watched lesson is recorded as observe and never shown;
 #              each run end steps the loop by itself (ready after two matched runs); `promote` puts it on trial; the next brief carries that one
 #              line, records it as applied, and the run end counts it in the trial tally.
@@ -735,9 +735,11 @@ AW="$ROOT/autonomy/loki"
     && ok "merge watch: no repair session and no ungated push remain; a red check names loki address" || bad "merge watch still repairs or pushes without a verdict"
 
 # --- LOOP: loki improve loop (metrics/improve_loop.ts). Real stub runs first (every run above used this HOME with no loop started), then the
-# driver in a HOME of its own.
-LOOPJ() { python3 -I -c 'import json,sys,glob
-p=glob.glob(sys.argv[1]+"/.loki/improve/*/loop.json")
+# driver in a HOME of its own. The ledger lives in the repository record (~/.loki/repos/<key>/improve/loop.json, storeDir in util/repo_record.ts)
+# once the first run has created that record; ~/.loki/improve/<sha>/ is only the fallback for a machine that already had it, so it must stay absent here.
+LOOPJ() { python3 -I -c 'import json,sys,glob,os
+p=glob.glob(sys.argv[1]+"/.loki/repos/**/improve/loop.json",recursive=True)
+if os.path.exists(sys.argv[1]+"/.loki/improve"): p=["legacy ~/.loki/improve exists"]+p
 d=json.load(open(p[0])) if len(p)==1 else None
 print(eval(sys.argv[2]) if d is not None else "no-ledger:%d" % len(p))' "$HOME" "$1" 2>&1; }
 lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env -u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE bash "$ROOT/bin/loki" improve loop "$@" 2>&1); }
@@ -747,7 +749,9 @@ run_engine L1 "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E
 echo "    L1 $RID $(outcome)"
 run_engine L2 "add a divide(a, b) function to calc.ts" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_IMPROVE_MIN_OBSERVE=2
 echo "    L2 $RID $(outcome)"
-[ ! -e "$HOME/.loki/improve" ] && ok "loop-default: two runs with no loop started write nothing under ~/.loki/improve" || bad "loop-default: ~/.loki/improve exists before any loki improve loop"
+# storeDir creates the record's improve/ folder (0700, empty) when it resolves the path, by design; what must not exist is any file in it or the legacy store.
+LDEF="$(find "$HOME/.loki/repos" -path '*/improve/*' -type f 2>/dev/null)"
+[ -z "$LDEF" ] && [ ! -e "$HOME/.loki/improve" ] && ok "loop-default: two runs with no loop started write no file in the record's improve store and create no legacy ~/.loki/improve" || bad "loop-default: improve data exists before any loki improve loop: ${LDEF:-$HOME/.loki/improve}"
 LO="$(lk_loop)"; printf '%s\n' "$LO" | sed 's/^/    | /'
 CID="$(LOOPJ '[c["id"] for c in d["candidates"] if c["kind"]=="lesson" and c["state"]=="observe"][0] if [c for c in d["candidates"] if c["kind"]=="lesson"] else "none"')"
 case "$CID" in c-*) ok "loop-start: loki improve loop on two failed runs proposes one lesson candidate ($CID)" ;; *) bad "loop-start: no lesson candidate: $CID" ;; esac
