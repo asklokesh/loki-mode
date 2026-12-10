@@ -137,6 +137,28 @@ await leg("grouping: runs that share an issue ref are one piece of work, newest 
   t.close();
 });
 
+await leg("HUB work page: GET /v1/work/:id finds the work by any attempt's change id, with every attempt, caps and change ids on the rows", async () => {
+  const t = mk();
+  await put(t, "s1", "wp-1", { repo: "acme/api", issue: "acme/api#7", title: "Add export", verdict: "FAILED", started: { change_id: "chg-old" } });
+  await put(t, "s1", "wp-2", { repo: "acme/api", issue: "acme/api#7", title: "Add export", verdict: "PARTIAL", started: { change_id: "chg-new" } });
+  await put(t, "s1", "wp-b1", { repo: "acme/api", task: "tidy the readme", verdict: "FAILED", started: { change_id: "chg-brief" } });
+  await put(t, "s1", "wp-b2", { repo: "acme/api", task: "tidy the readme", verdict: "FAILED", started: { change_id: "chg-brief" } });
+  const list = await call(t, "/v1/work");
+  const w = list.json.work.find((x: any) => x.issue_ref === "acme/api#7");
+  eq([w.change_id, w.runs.map((x: any) => x.change_id)], ["chg-new", ["chg-new", "chg-old"]], "the latest attempt's change id on the row, each attempt's on its run");
+  eq(list.json.caps, { act: true, queue: false, repo_local: null }, "list caps: a loopback Hub with actions on, no queue");
+  for (const id of ["chg-new", "chg-old"]) {
+    const r = await call(t, `/v1/work/${id}`);
+    eq([r.status, r.json.work.latest.run_id, r.json.work.attempts], [200, "wp-2", 2], `by ${id}: the latest attempt, after a retry took a new id`);
+    eq(r.json.caps.repo_local, false, "no folder on this machine for this run");
+  }
+  const brief = await call(t, "/v1/work/chg-brief");
+  eq([brief.status, brief.json.work.attempts, brief.json.work.latest.run_id], [200, 2, "wp-b2"], "a brief's runs that share a change id are one piece of work");
+  const miss = await call(t, "/v1/work/nope");
+  eq([miss.status, miss.json.code], [404, "work_not_found"], "an unknown id");
+  t.close();
+});
+
 await leg("a run with no issue ref is its own piece of work, even with the same title as another", async () => {
   const t = mk();
   await put(t, "s1", "w-t1", { repo: "acme/api", title: "fix the login bug" });
