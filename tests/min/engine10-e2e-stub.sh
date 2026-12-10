@@ -4930,7 +4930,7 @@ cv_cfg() { # cv_cfg <fix reply or -> <follow reply or ->: the first read hands b
 CV_DECLINE='DECLINED 1: calc.ts has no input guard anywhere; multiply follows add(), the pattern the issue points to'
 CV_FOLLOW="$(printf 'VERDICT: FLAG\nQUESTION 1: The issue asks for a negative-input guard, calc.ts has none and add() has none, the builder followed add(); accept multiply as it is, or ask for a guard to be added.\nSTILL OPEN: 1')"
 # C1 the founder's case: the builder declines with a reason and changes nothing; the reviewer keeps it open. Planted defect P1: noteFollow's
-#    splitDisagreements call given an empty answers map (the finding stays an open finding: questions=0, the seal UNMET caps as before).
+#    splitDisagreements call given an empty answers map (C1, C2 and C3 red: questions=0, the finding is handed back again and the seal UNMET caps).
 cv_cfg "$CV_DECLINE" "$CV_FOLLOW"
 tw_engine converge LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1; CVF="$(cv_facts)"; CVD="$(cv_display)"; CVFP="$(ls "$TWDIR/prompts" 2>/dev/null | grep -c '^review-follow\.')"
 CVSP="$TWDIR/prompts/review-seal.1"
@@ -4940,7 +4940,7 @@ case "$CVF" in "reads=first:flag:a0:q0/follow:flag:a1:q1 qlines=2 open=QUESTION:
     || bad "REVIEW-CONVERGE C1: sessions '$TWSESS' display '$CVD' seal prompt $( [ -f "$CVSP" ] && echo present || echo missing )" ;;
     *) bad "REVIEW-CONVERGE C1: $CVF | $(tr '\n' ',' < "$TWDIR/tw.log" 2>/dev/null)" ;; esac
 # C2 the reason reaches the next review: the follow-up prompt carries the builder's DECLINED reason and says the author changed no code. Planted defect P2:
-#    followFound without `answers` (the follow read never runs on the unchanged tree: no review-follow prompt).
+#    followFound without `answers` (C1 reads the follow read not_run on the unchanged tree, as in the founder run; the closing read then asks instead).
 [ "$CVFP" = 1 ] && grep -qF 'The author changed no code after that review.' "$TWDIR/prompts/review-follow.1" && grep -qF 'multiply follows add(), the pattern the issue points to' "$TWDIR/prompts/review-follow.1" \
     && grep -qF 'STILL OPEN:' "$TWDIR/prompts/review-follow.1" \
     && ok "REVIEW-CONVERGE C2: the builder's written reason reaches the follow-up review, which runs although the turn changed nothing" || bad "REVIEW-CONVERGE C2: follow prompts $CVFP"
@@ -4957,7 +4957,7 @@ tw_engine unfixed LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1; CVF4="$(cv_facts)
 [ "$CVF4" = "reads=first:flag:a0:q0/follow:not_run:a0:q0 qlines=- open=- questions=0 qhold=no sealq=no sealunmet=yes" ] && [ ! -e "$TWDIR/prompts/review-follow.1" ] \
     && ok "REVIEW-CONVERGE C4: a finding with no change and no written reason is not a question; the seal UNMET holds as before ($CVF4)" || bad "REVIEW-CONVERGE C4: $CVF4"
 # C5 pure cells: the kind, the disclosure, the requalify rule, the carried-hold match and the protocol lines. Planted defect P5: requalifyAsked returns xr
-#    unchanged (the requalify cell reads UNMET).
+#    unchanged (C1 and C3 read the seal UNMET, the C5 requalify cell reads UNMET).
 CV_U="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts"), im = await import("./src/engine10/stages/implement.ts");
 const asks = ["multiply(2, 3) returns 6", "multiply(-2, 3) returns -6"];
@@ -4965,16 +4965,16 @@ const xr = { provider: "claude", level: "flag", notes: ["cross-review flag (clau
 const q = [{ finding: "UNMET: multiply(-2, 3) returns -6. no guard", answer: "follows add()", question: "accept or ask", lines: [2] }];
 const rq = x.requalifyAsked(xr, q, asks), sp = x.splitFlags(rq, { touched: [], preRedFiles: [] });
 const blk = x.splitFlags({ ...rq, level: "block" }, { touched: [], preRedFiles: [] });
-const parsed = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- QUESTION: the issue names a role this repository does not have\n- DEFECT: real bug\nSTILL OPEN: 1\nQUESTION 1: x" }));
+const parsed = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- QUESTION: the issue names a role this repository does not have\n- DEFECT: real bug\nSTILL OPEN: 1\nQUESTION 1: x" }), true);
 const d = im.splitDisagreements(["UNMET: multiply(-2, 3) returns -6. no guard", "DEFECT: b"], [1, 2], new Map([[1, "follows add()"]]), () => false, undefined, asks);
 const carried = im.carriedFinding("UNMET: multiply(-2, 3) returns -6. still", ["reviewer finding still open after the fix: UNMET: multiply(-2, 3) returns -6. no guard"], asks);
 console.log([rq.kinds.join(","), sp.held.length, sp.disclosed.length, blk.held.length, x.isUnmetNote(rq.notes[0]), parsed.notes.length, x.handBackReasons(parsed).join("|"), d.questions.length + "/" + d.open.join(","), carried, [...x.declinedLines("ok\nDECLINED 2: because\n**DECLINED 3**: why")].map((e) => e.join("=")).join(";")].join(" ; "));' 2>&1)"
 [ "$CV_U" = "QUESTION,DEFECT ; 1 ; 1 ; 2 ; false ; 2 ; DEFECT: real bug ; 1/2 ; true ; 2=because;3=why" ] \
-    && ok "REVIEW-CONVERGE C5: an UNMET on an asked line reads as QUESTION and is disclosed (a BLOCK still holds all); a QUESTION is never handed back; protocol lines are no findings; a declined finding is a question, an unanswered one stays open; a carried hold matches by line" \
+    && ok "REVIEW-CONVERGE C5: an UNMET on an asked line reads as QUESTION and is disclosed (a BLOCK still holds all); a QUESTION is never handed back; a follow-up's protocol lines are no findings; a declined finding is a question, an unanswered one stays open; a carried hold matches by line" \
     || bad "REVIEW-CONVERGE C5 gave: $CV_U"
 # C6 the display, when the question is the only hold: READY FOR REVIEW with one item to check (a decision), never "left to finish"; the pull request row of a
 #    line the checks meet and the reviewer questions says both. Planted defect P6: hold_labels.ts itemOf without the QUESTION_OPEN branch (the label reads
-#    PARTIAL "1 left to finish" with "Run loki start on this task again").
+#    PARTIAL "1 left to finish" with "Run loki start on this task again"; C1 reads it too).
 CV_D="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const h = await import("./src/engine10/hold_labels.ts"), pr = await import("./src/engine10/stages/pr.ts");
 const q = "reviewer finding still open after the fix: QUESTION: The issue asks for an SLA permission, the existing SLA routes use authenticate only and so do these; accept the same guard, or ask for a new permission.";

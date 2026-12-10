@@ -111,7 +111,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
 export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
 /** One item that holds the label, for a person: what it is, the file or check it names (null when it names none), and the one thing to do. */
-export interface DisplayItem { kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */ }
+export interface DisplayItem { advice?: ItemAdvice /* JUDGE: the end-of-run advice for this item, display only */; kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */ }
 export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[] }
 /** What the receipt and the run already hold. heldBy is receipt.json held_by (null when the receipt could not be read or predates it: then notProven
  *  is classified line by line). baselineLine is verify's baseline_line, which seal lists whole and never holds. prScopeOk false: the pull request
@@ -123,6 +123,47 @@ export interface DisplayFacts {
   prExists?: boolean; branchMerges?: boolean | null; target?: string | null; prScopeOk?: boolean; prScopeReason?: string | null;
   /** DELIVER-ENG C: the recorded reason of each check that did not run (receipt checks[].reason), by check name, so its line says why. */
   checkReasons?: Readonly<Record<string, string>>;
+  /** JUDGE: the end-of-run advice by item key (adviceKey), from the run's "judge" event (key end-advice) or <runDir>/advice.json. Display only: it never moves the label. */
+  advice?: Readonly<Record<string, ItemAdvice>> | null;
+}
+/** JUDGE END-OF-RUN ADVICE (features/opus_consult.ts endOfRunAdvice): per held item of class work or decision, whether another run can help, the one next
+ *  step in plain words and why. It replaces the fixed todo sentence for that item only; the fixed sentences stay the fallback. Never signed: it lives on the
+ *  display data (items[].advice), the judge event and <runDir>/advice.json, never in receipt.json. */
+export interface ItemAdvice { can_another_run_help: boolean; next: string; why: string }
+export const ADVICE_FILE = "advice.json", ADVICE_KEY = "end-advice";
+/** The key an item's advice is filed under: its kind and the file or raw line it names. */
+export const adviceKey = (it: Pick<DisplayItem, "kind" | "file" | "raw">): string => `${it.kind}\n${it.file ?? it.raw}`;
+const RERUN_TEXT = /\bloki start\b|\bre-?run\b|\b(run|start|try)\b[^.]*\bagain\b|\brun loki\b/i;
+/** The next step an item gets when the judge says another run cannot help and its sentence still asked for one. */
+export const NO_RERUN_NEXT = "Fix or decide it in the pull request before you merge; another run with the same inputs will not change it";
+const cleanText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
+/** The advice schema check: {items: [{key, can_another_run_help, next, why}]} for the keys asked, or null. A next sentence that tells the person to run loki
+ *  start again while can_another_run_help is false is dropped (that item keeps the fixed sentence). Pure. */
+export function adviceOf(v: unknown, keys: readonly string[]): Record<string, ItemAdvice> | null {
+  const xs = (v as { items?: unknown } | null)?.items; if (!Array.isArray(xs)) return null;
+  const out: Record<string, ItemAdvice> = {};
+  for (const x of xs as Record<string, unknown>[]) {
+    const k = Number.isInteger(x?.["n"]) ? keys[(x["n"] as number) - 1] : undefined, can = x?.["can_another_run_help"], next = cleanText(x?.["next"], 300), why = cleanText(x?.["why"], 300);
+    if (k === undefined || typeof can !== "boolean" || !next || !why) continue;
+    out[k] = { can_another_run_help: can, next: !can && RERUN_TEXT.test(next) ? NO_RERUN_NEXT : next, why }; // never "run loki start again" when another run cannot help
+  }
+  return out;
+}
+/** The advice a run recorded: the last "judge" event with key end-advice, else <runDir>/advice.json. null when there is none. */
+export function adviceFromEvents(events: readonly Ev[]): Record<string, ItemAdvice> | null {
+  const a = events.findLast((e) => e.type === "judge" && e.data["key"] === ADVICE_KEY && e.data["advice"] && typeof e.data["advice"] === "object")?.data["advice"];
+  return a ? (a as Record<string, ItemAdvice>) : null;
+}
+export function readAdvice(runDir: string): Record<string, ItemAdvice> | null { const j = readReceiptJson(`${runDir}/${ADVICE_FILE}`); return j ? (j as unknown as Record<string, ItemAdvice>) : null; }
+/** The label with each work or decision item's todo replaced by its advice (display only: the label, reason and counts are unchanged). An item whose advice
+ *  says another run cannot help never keeps a fixed "run loki start again" sentence. Pure. */
+export function applyAdvice(dl: DisplayLabel, advice: Readonly<Record<string, ItemAdvice>> | null | undefined): DisplayLabel {
+  if (!advice) return dl;
+  const items = dl.items.map((it) => {
+    const a = it.class === "work" || it.class === "decision" ? advice[adviceKey(it)] : undefined; if (!a) return it;
+    return { ...it, todo: a.next.replace(/\.$/, ""), advice: a };
+  });
+  return { ...dl, items };
 }
 const DO_DECIDE: Readonly<Record<string, [string, string]>> = {
   "weakened or changed tests": ["an existing test was changed", "Check the edit in the pull request; if it is right, this is ready"],
@@ -177,7 +218,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
-  if (base !== "PARTIAL") return { label: base, reason: null, items, reviewerNotes, disclosures, rest };
+  if (base !== "PARTIAL") return applyAdvice({ label: base, reason: null, items, reviewerNotes, disclosures, rest }, f.advice);
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
   const why = (f.outcome ?? "PARTIAL") !== "PARTIAL" || f.receiptRead === false ? "the run did not finish normally"
@@ -190,7 +231,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     : labelKeys.size > MAX_READY_ITEMS ? `${labelKeys.size} items to check, more than ${MAX_READY_ITEMS}`
     : items.length === 0 ? "the receipt does not say what held the label"
     : null;
-  return why ? { label: "PARTIAL", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest };
+  return applyAdvice(why ? { label: "PARTIAL", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest }, f.advice); // JUDGE: advice changes todo text only, after the label is decided
 }
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
 const lineOf = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
@@ -232,7 +273,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
     acceptance: acc as { status?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, target: typeof target === "string" ? target : null,
-    prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons,
+    prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
   };
 }
 /** receipt.json at a sealed path, or null when there is none or it does not parse (the label then falls back to the events, never to READY on less). */

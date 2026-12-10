@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
-import { cascadeEnabled, hardReason, hasRelevantTests, loadRepoMap, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts";
+import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, judgedSizeOf, loadRepoMap, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge } from "../../features/opus_consult.ts";
 import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
@@ -79,7 +79,14 @@ export const planStage: Stage = {
     const repoMap: RepoMap = loaded ?? { files: [], entries: [], truncated: false };
     const testMap = (prior.intake?.testmap as TestMap | undefined) ?? null;
 
-    const sz = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
+    const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
+    // JUDGE INTAKE: one judge call reads the task as advice on its size and on planning; the rule stands unless sizing.ts effectiveSize lets the judgment in
+    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
+      question: "Size this coding task for an autonomous run. small: one focused change a single session finishes without a plan. normal: a few files or steps. large: several independent deliverables that should be split. " +
+        'Also say whether a separate planning session would help. A list of file names is not size by itself: judge the work. Reply with one JSON object: {"size":"small"|"normal"|"large","plan_or_skip":"plan"|"skip","reason":"one sentence"}',
+      evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The size rule says ${rule.size}: ${rule.reasons.join("; ")}`, `Files the task names that exist in the repository: ${namedFiles(task, loaded).slice(0, 30).join(", ") || "(none)"}`] });
+    if (judged) try { writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8"); } catch { /* wall and implement then keep the rule */ }
+    const sz = effectiveSize(rule, judged, task);
     const mode = planMode();
     const pr = await planRoute(ctx.runDir, ctx.provider, process.env, ctx.repoDir); // R1-10 (runner/router/plan_route.ts): flag off adds nothing
     // FC-35: with the router on a task still plans (Opus must route it); only an explicit LOKI_E10_PLAN=0 skips, and records why. A large task keeps the plan session; small and normal fold the plan into the implement brief.
@@ -88,7 +95,7 @@ export const planStage: Stage = {
     const skip = bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !routedPlan && !keepsPlanForConsentOrCap(process.env, stderrIsTty(), sz.size, () => namedFiles(task, loaded).length, () => loadProjectApi(ctx.repoDir)?.packages().length ?? 0));
     // E-64: wall.ts makes this same check to skip itself; a forced plan (LOKI_E10_PLAN=always) also forces "wall", since it still gets its own Wall.
     const path = mode === "always" || (wallEnabled() && wallOnLeanOn()) ? "wall" : smallTaskPath(sz.size, hasRelevantTests(task, loaded, testMap, ctx.tests.impacted));
-    ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
+    ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: sz.size === judged.size && rule.size !== judged.size } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(task, loaded)); // the scope guard reads plan-scope.json
     if (skip && (ownList || bare)) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)

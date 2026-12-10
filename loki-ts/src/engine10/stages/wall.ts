@@ -13,7 +13,7 @@ import { unitSpec } from "../../features/speed/unit_mode.ts";
 import type { ReadOnlyFile } from "./implement.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { RUNNER_HINT, wallManifestFor } from "../../e10ext/wall_hints.ts";
-import { hasRelevantTests, isTinyGreenfield, WALL_TINY_BOUND, loadRepoMap, namedFiles, planMode, repoMapText, sizeTask, smallTaskPath, wallEnabled, wallMode, wallFirstModel, wallLimitS, wallOutputCap, wallModel, capToRunTier } from "../sizing.ts";
+import { hasRelevantTests, isTinyGreenfield, WALL_TINY_BOUND, loadRepoMap, namedFiles, planMode, repoMapText, sizeFor, sizeTask, smallTaskPath, wallEnabled, wallMode, wallFirstModel, wallLimitS, wallOutputCap, wallModel, capToRunTier } from "../sizing.ts";
 import { sha256, wallGreenOnBaseOf } from "./seal.ts"; import { publishSealed, removeHoldout, sealStageDir, stashHoldout, wallHoldoutRatio } from "../../util/holdout.ts";
 import { clauseEvidenceBlock, evidenceOf, ingestWallCases, wallCasesBrief, wallCasesRunner, withUnreproducedEvidence, type WallEvidence } from "../../util/wall_cases.ts"; import { commandFor } from "./verify.ts"; import { guessRunner, harnessRunners, missingStackTool, projectInterpreter, type EngineTestMap } from "../testmap.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
@@ -117,9 +117,9 @@ export type WallAuthorOutcome = { kind: "done"; result: StageResult } | WallAuth
 
 /** The task's size, the runners a Wall or exec spec targets, and whether the lean path applies (Wall skipped; the exec spec runs there when it is on). One function for wallAuthor
  *  and intake's exec-spec prefetch (SPEED-EXEC-SPEC-PREFETCH), so both take the same decision on the same inputs. */
-export function wallRoute(ctx: Pick<RunContext, "repoDir" | "externalPatch" | "tests">, task: string, repoMap: ReturnType<typeof loadRepoMap>, testMap: TestMap | null): { sz: ReturnType<typeof sizeTask>; runners: RunnerName[]; lean: boolean; api: ProjectApi | null; targetRoot: string } {
+export function wallRoute(ctx: Pick<RunContext, "repoDir" | "externalPatch" | "tests"> & { runDir?: string }, task: string, repoMap: ReturnType<typeof loadRepoMap>, testMap: TestMap | null): { sz: ReturnType<typeof sizeTask>; runners: RunnerName[]; lean: boolean; api: ProjectApi | null; targetRoot: string } {
   const existingTests: TestRef[] = testMap?.tests ?? [];
-  const sz = sizeTask(task, repoMap, testMap);
+  const sz = sizeFor(ctx.runDir, task, repoMap, testMap); // JUDGE INTAKE: the size plan used (sizing.ts effectiveSize)
   const scopeDir = wallTargetDir(ctx.repoDir, existingTests), api = loadProjectApi(ctx.repoDir), scopePkg = api?.packageOf(`${relative(ctx.repoDir, scopeDir)}/x`);
   const engineMap = testMap as EngineTestMap | null;
   const firstTest = existingTests[0]?.path;
