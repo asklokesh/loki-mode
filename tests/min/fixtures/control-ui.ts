@@ -821,7 +821,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
 // Hub wiring (rel-hub-final, 2026-12-09): the UI calls the four Hub routes (decisions.ts, steer.ts, contract.ts, runners.ts) with exactly the paths and
 // bodies the server reads, and a refusal reaches the page in the server's own words. fetch is replaced by a recorder for the legs below; the contract
 // legs send the client's request through the real contract and start routes (stub dry run, stub spawn), so a body the route would refuse fails here.
-// Planted defects (each committed first, then reverted by file; each turned only its own leg red, run 2026-12-09): see tests/min/control-ui.sh.
+// Planted defects (each applied uncommitted on top of commit 87d7cdf43, then restored with git checkout of that file; each turned only its own leg
+// red, run 2026-12-09): see tests/min/control-ui.sh.
 {
   const api = await import(join(ui, "api.ts"));
   const ci = await import(join(ui, "components/CheckItems.tsx"));
@@ -926,6 +927,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const v = await api.previewContract("add a health route", base, { provider: "claude", budget: "5", roles: { plan: "opus" } });
     eq(sent[0]!.body, { input: "add a health route", repo: base, options: { provider: "claude", budget: "5", roles: { plan: "opus" } } }, "preview body");
     eq([v.acceptance.length, v.merges?.state, v.estimate?.usd_high, v.cannot.length, v.state], [1, "yes", 0.39, 1, "ready"], "the contract the route kept");
+    const back = await api.getContract(v.id);
+    eq([sent[1]!.method, sent[1]!.path, back.id, back.command, back.state], ["GET", `/v1/contract/${v.id}`, v.id, v.command, "ready"], "read back");
+    sent.splice(1, 1);
     const started = await api.startContract(v.id);
     eq([sent[1]!.method, sent[1]!.path, sent[1]!.body, started.pid, started.contract_id], ["POST", `/v1/contract/${v.id}/start`, {}, 4343, v.id], "start call");
     if (!cspawns.at(-1)!.includes("add a health route")) throw new Error("the started plan is not the previewed one");

@@ -75,19 +75,19 @@ export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[
 }
 
 export interface DecisionsProps {
-  dec: RunDecisions; checks: readonly CheckItem[]; busy: boolean; msg: { t: string; bad: boolean } | null; retry: Record<string, RetryRequest>;
+  dec: RunDecisions; checks: readonly CheckItem[]; busy: boolean; msg: { t: string; bad: boolean } | null;
   onDecide: (id: string, d: Decision) => void; onReady: () => void; onSendBack: (id: string) => void;
 }
 
 /** The To check list with a decision per item, pure in its props. Buttons render only while the server says the run is decidable. */
-export function DecisionsView({ dec, checks, busy, msg, retry, onDecide, onReady, onSendBack }: DecisionsProps) {
+export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack }: DecisionsProps) {
   const diffOf = (it: DecisionItem): CheckItem | null => (it.file ? checks.find((c) => c.file === it.file) ?? null : null);
   const fair = dec.items.filter((i) => i.decision === "fair").length;
   const canReady = dec.decidable && dec.all_fair && dec.ready === null;
   return (
     <div className="dec">
       {dec.items.map((it, i) => {
-        const c = diffOf(it), line = decisionLine(it, dec.decisions), back = retry[it.id];
+        const c = diffOf(it), line = decisionLine(it, dec.decisions);
         return (
           <div className="item" key={it.id}>
             <span className="num">{i + 1}</span>
@@ -100,10 +100,10 @@ export function DecisionsView({ dec, checks, busy, msg, retry, onDecide, onReady
                 <div className="btns">
                   <button className={`btn${it.decision === "fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</button>
                   <button className={`btn${it.decision === "not_fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "not_fair"} onClick={() => onDecide(it.id, "not_fair")}>Not fair</button>
-                  {it.decision === "not_fair" && back ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
+                  {it.decision === "not_fair" ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
                 </div>
               ) : null}
-              {it.decision === "not_fair" && back ? <p className="note">Send back starts this work again from its issue or task. It does not carry a note, so say what to change in the issue itself.</p> : null}
+              {it.decision === "not_fair" ? <p className="note">Send back starts this work again from its issue or task. It does not carry a note, so say what to change in the issue itself.</p> : null}
               <details><summary>Details</summary><div className="raw">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
             </div>
           </div>
@@ -136,8 +136,15 @@ export function Decisions({ source, run, checks, initial, onAbsent }: { source: 
     try { await reload(); } catch { /* keep what is shown; the message says what happened */ }
     setBusy(false);
   };
-  return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg} retry={retry}
+  return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg}
     onDecide={(id, d) => void act(async () => { const r = await postDecision(source, run, id, d); if (r.retry) setRetry((o) => ({ ...o, [id]: r.retry! })); return d === "fair" ? "Recorded: it is fair." : "Recorded: not fair. You can send the work back."; })}
     onReady={() => void act(async () => { const r = await markReady(source, run); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
-    onSendBack={(id) => void act(async () => { const r = retry[id]; if (!r) throw new Error("Decide Not fair again to send the work back."); await sendBack(r); return "Sent back: a new run started from the same issue or task."; })} />;
+    onSendBack={(id) => void act(async () => {
+      // The retry request comes with a not_fair decision; after a reload it is asked for again by re-sending the same decision (a no-op on the server).
+      let r = retry[id];
+      if (!r) { const it = dec.items.find((x) => x.id === id); r = (await postDecision(source, run, id, "not_fair", it?.note ?? undefined)).retry as RetryRequest; }
+      if (!r) throw new Error("The server did not return a retry request for this item, so nothing was sent.");
+      await sendBack(r);
+      return "Sent back: a new run started from the same issue or task.";
+    })} />;
 }
