@@ -62,6 +62,10 @@ const redactOnce = (s: string): string => redactQuery(RULES.reduce((a, [re, to])
  *  boundary next to the earlier token, so a second pass redacts more. Layers that hash (engine) and re-redact (shipper, ingest) must agree on bytes, so
  *  iterate to a fixpoint. Every pass that changes the text removes a secret, so the bound is never reached by real data. */
 const MAX_PASSES = 32;
+/** Unicode format and bidirectional controls (ADR-0007 trust section: U+200B to U+200F, U+202A to U+202E, U+2066 to U+2069), plus the soft hyphen,
+ *  U+061C, U+180E, U+2060 to U+2064 and the BOM: stripped from instruction files, the repository card and knowledge facts on read, and facts on write. */
+const INVISIBLE = /[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+export const stripInvisible = (s: string): string => s.replace(INVISIBLE, "");
 export const redactSecrets = (s: string): string => {
   let cur = s;
   for (let i = 0; i < MAX_PASSES; i++) {

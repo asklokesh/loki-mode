@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { homeLokiDir } from "../util/paths.ts";
-import { redactSecrets } from "../util/redact.ts"; // check commands only; see extractSetup for why a setup is refused, not redacted
+import { redactSecrets, stripInvisible } from "../util/redact.ts"; // check commands only; see extractSetup for why a setup is refused, not redacted
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { storeDir } from "../util/repo_record.ts";
 
@@ -84,6 +84,7 @@ export function renderCardFile(card: RepoCard): string {
 }
 export function parseCardFile(text: string): RepoCard | null {
   try {
+    text = stripInvisible(text); // ADR-0007 trust: Unicode format and bidirectional controls never reach a brief
     const m = /<!-- loki-repo-card (\{.*\}) -->/.exec(text); if (!m) return null;
     const card = asCard(JSON.parse(m[1]!)); if (!card) return null;
     const code = /```bash\n([\s\S]*?)\n```/.exec(text)?.[1] ?? "";
