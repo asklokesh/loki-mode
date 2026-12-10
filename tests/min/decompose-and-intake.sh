@@ -789,7 +789,8 @@ console.log(out.join("|"));
 # its character count (names 0 files) that the judge reads as large with a plan runs as large and is planned; with no judgment the same task skips the plan.
 # A judged-smaller answer never lowers a task the rule sized large by structure (not a file count, not a fix run): it is still planned and the judgment unused.
 # Plants: (1) sizing.ts effectiveSize: drop "|| larger" (the up row reads skipped:small:true:false); (2) widen larger to any disagreement,
-# judged.size !== rule.size (the down row reads skipped:small:true:true).
+# judged.size !== rule.size (the down row reads skipped:small:true:true). A2: a judged "plan" on a size the rule would not plan keeps the plan session (the
+# plan row). Plant (3): plan.ts: drop "!judgedPlan &&" from skip (the plan row reads skipped:small:true:false:false).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
 for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
@@ -808,10 +809,11 @@ const epic = process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY;
 console.log([text.length < sz.smallMaxChars() ? "short" : "long",
   await run("none", text, null),
   await run("up", text, { size: "large", plan_or_skip: "plan", reason: "Two broad deliverables that should be planned first." }),
+  await run("plan", text, { size: "small", plan_or_skip: "plan", reason: "Small, but the two parts need an order." }),
   await run("down", epic, { size: "small", plan_or_skip: "skip", reason: "one page" })].join("|"));
 ' 2>&1)"
-[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|planned:large:false:false:false" ] \
-    && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the judge says large, with the judged reason on the size; a judged-small answer does not lower a task the rule sized large by structure" \
+[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|planned:small:false:false:false|planned:large:false:false:false" ] \
+    && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the judge says large, with the judged reason on the size, and is planned at its own size when the judge says plan; a judged-small answer does not lower a task the rule sized large by structure" \
     || bad "JUDGE INTAKE up gave: $JUP"
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
 # hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
