@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context, Hono } from "hono";
 import type { Db } from "../../db/migrate.ts";
-import type { runCheck, spawnStart } from "../spawn.ts";
+import { StartRequests, type runCheck, type spawnStart } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { mountRepos, type GhRunner } from "../repos.ts";
 import { mount as artifacts } from "./artifacts.ts";
@@ -68,6 +68,11 @@ export interface RouteCtx {
   /** The keys of every Hub start in flight (start.ts startKeys and issueKey; control.ts retry and resume), shared so one route sees another's
    *  start and the issues list can mark an issue that is starting now. registerRoutes makes one per app. */
   inflight?: Set<string>;
+  /** HUB-ACTIONS: every start this Hub spawned (spawn.ts StartRequests), its log folder, and how long a click waits for the CLI's first answer
+   *  (spawn.ts START_WATCH_MS; 0 with a spawn stub, which never exits). registerRoutes makes the registry when none is given. */
+  requests?: StartRequests;
+  requestsDir?: string | null;
+  startWatchMs?: number;
   /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields). */
@@ -81,7 +86,7 @@ export interface ServiceCtl { keeperPid: number | null; stateFile?: string; star
 export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue, campaigns, work, registerDecisions, registerRunners, registerContract, registerSteer];
 
 export function registerRoutes(ctx: RouteCtx): void {
-  const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>() };
+  const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null) };
   mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight);
   for (const m of routeModules) m(shared);
 }

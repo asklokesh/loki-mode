@@ -8,9 +8,10 @@ import { audit } from "../audit.ts";
 import { basename, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
-import { checkMany, planMany, planStart, registryRepos, runCheck, spawnStart } from "../spawn.ts";
-import { coveredByPr, defaultGh, issueKey, liveLease, repoPathsByName, resolveRepo } from "../repos.ts";
+import { checkMany, hubEnv, planMany, planStart, registryRepos, runCheck, spawnStart, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
+import { defaultGh, issueKey, liveLease, openLokiPrs, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
+import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 export { issueKey };
@@ -36,7 +37,7 @@ export function startClash(keys: readonly string[], inflight: ReadonlySet<string
   return false;
 }
 /** One issue's answer. A leased issue also names the run holding it and when that lease runs out at the latest (the page words it). */
-export type IssueAnswer = { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: string | null; run_id?: string; until?: string };
+export type IssueAnswer = { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: string | null; run_id?: string; until?: string; pr_url?: string };
 
 /** A browser always sends Origin on a cross-site POST. Absent is a non-browser client (allowed, the peer check still applies); present must be a loopback http(s) origin. */
 export function originOk(origin: string | undefined | null): boolean {
@@ -51,8 +52,20 @@ export function mount(ctx: RouteCtx): void {
   const { act, db, repoDir, local } = ctx;
   // one registry for every Hub start (this file, control.ts retry and resume, and the issues list's "starting now" mark): routes/index.ts makes it
   const inflight = ctx.inflight ?? new Set<string>();
+  const requests = ctx.requests ?? new StartRequests(null), watch = { requests, spawnImpl: ctx.spawnImpl ?? spawnStart, watchMs: ctx.startWatchMs ?? 0 };
   // The guards and planning both routes share: loopback JSON only, same-origin, a bounded body, a validated plan. A Response is a refusal.
-  const prepare = async (c: Context, kind: string): Promise<{ plan: Extract<StartPlan, { ok: true }>; target: string | undefined } | Response> => {
+  // HUB-QUEUE: after the loopback and origin guards, a start the queue takes (routes/queue.ts hubQueues) is enqueued, audited, and answered queued.
+  const queued = async (c: Context, kind: string, f: (b: unknown) => QueueResult | null): Promise<Response | null> => {
+    if (!ctx.queue || !local(c) || !originOk(c.req.header("origin"))) return null;
+    const text = await c.req.text();
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return null; }
+    const r = text.length > 20_000 ? null : f(body);
+    if (!r) return null;
+    audit(db, { kind, target: typeof (body as { target?: unknown; repo?: unknown } | null)?.target === "string" ? (body as { target: string }).target : String((body as { repo?: unknown } | null)?.repo ?? ""), result: r.status === 200 ? "queued" : "refused", detail: JSON.stringify(r.body).slice(0, 500) });
+    return c.json(r.body, r.status);
+  };
+  const prepare = async (c: Context, kind: string): Promise<{ plan: Extract<StartPlan, { ok: true }>; target: string | undefined; body: unknown } | Response> => {
     if (!local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
     if (!originOk(c.req.header("origin"))) return c.json({ error: "origin not allowed" }, 403);
     const text = await c.req.text();
@@ -70,19 +83,25 @@ export function mount(ctx: RouteCtx): void {
     }
     const plan = planStart(body, known, ctx.startBin);
     if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return c.json({ error: plan.error }, 400); }
-    return { plan, target };
+    return { plan, target, body };
   };
   const handler = async (c: Context) => {
+    const q = await queued(c, "run.start", (b) => hubStart(ctx, b)); // HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here
+    if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
     const { plan, target } = p;
     const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
     if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
     for (const k of keys) inflight.add(k);
-    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, free, plan.env);
+    const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
+    const b = p.body as RunOpts;
+    const req = requests.open({ kind: "run.start", target: target ?? null, cwd: plan.cwd, issues: issueM ? [Number(issueM[2])] : [], opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles } });
+    const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(c.req.url) }, free);
     if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
-    audit(db, { kind: "run.start", target, result: "started", detail: `pid ${r.pid}; ${plan.argv.slice(1).join(" ")}` });
-    return c.json({ ok: true, pid: r.pid, command: plan.argv.slice(1).join(" ") });
+    const a = startAnswer(r.view);
+    audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
+    return c.json(a.body, a.status);
   };
   // Check first: the same plan with --dry-run (flags validated, preflight run, provider, model and cap printed; no model call, nothing started).
   // An owner/repo#N target takes the route-only preview of bin/loki, which prints the route and does not read the issue or validate role values.
@@ -105,6 +124,8 @@ export function mount(ctx: RouteCtx): void {
   // open Loki pull request covers it (fail closed: no start when gh cannot list the open pull requests). One audit row per issue.
   act.post("/v1/repos/start-issues", async (c: Context) => {
     const kind = "run.start_issues";
+    const q = await queued(c, kind, (b) => hubStartIssues(ctx, b)); // HUB-QUEUE: one queue item per issue instead of a spawn here
+    if (q) return q;
     const refuse = (status: 400 | 403 | 413 | 500 | 502, error: string, target?: string) => { audit(db, { kind, target, result: status === 500 || status === 502 ? "error" : "refused", detail: error }); return c.json({ error }, status); };
     if (!local(c)) return refuse(403, "loopback JSON requests only");
     if (!originOk(c.req.header("origin"))) return refuse(403, "origin not allowed");
@@ -120,14 +141,16 @@ export function mount(ctx: RouteCtx): void {
     if (!first.ok) return refuse(400, first.error, target);
     const m = checkMany(body);
     if (!m.ok) return refuse(400, m.error, target);
-    const covered = await coveredByPr(ctx.ghImpl ?? defaultGh, known.ownerName);
+    const covered = await openLokiPrs(ctx.ghImpl ?? defaultGh, known.ownerName);
     if (!covered) return refuse(502, "could not list the open pull requests with gh, so a start could open a duplicate; nothing was started", target);
     const answers: IssueAnswer[] = [], go: number[] = [];
     for (const n of m.b.numbers) {
-      const lease = liveLease(known.dir, n);
+      const lease = liveLease(known.dir, n), pr = covered.get(n);
       if (inflight.has(issueKey(known.key, n))) answers.push({ number: n, status: "refused", reason: "this issue is already starting or running from this Hub", code: "in_flight" });
       else if (lease) answers.push({ number: n, status: "refused", reason: `run ${lease.run_id} holds this issue (until ${lease.expires_at})`, code: "leased", run_id: lease.run_id, until: lease.expires_at });
-      else if (covered.has(n)) answers.push({ number: n, status: "skipped", reason: "an open Loki pull request already covers this issue", code: "covered_by_pr" });
+      else if (pr?.cover === "ready") answers.push({ number: n, status: "skipped", reason: `its Loki pull request ${pr.url} is ready for review; review it there`, code: "covered_by_pr", pr_url: pr.url });
+      else if (pr?.cover === "nothing_open") answers.push({ number: n, status: "skipped", reason: `its draft pull request ${pr.url} lists nothing left open; finish it or mark it ready there`, code: "draft_nothing_open", pr_url: pr.url });
+      else if (pr) { answers.push({ number: n, status: "started", reason: `continues the draft ${pr.url} (${pr.open_holds} open item${pr.open_holds === 1 ? "" : "s"})`, code: "continue_draft", pr_url: pr.url }); go.push(n); }
       else { answers.push({ number: n, status: "started", reason: null, code: null }); go.push(n); }
     }
     const each = (result: (a: IssueAnswer) => string, detail: (a: IssueAnswer) => string) => { for (const a of answers) audit(db, { kind: "run.start_issue", target: `${target}#${a.number}`, result: result(a), detail: detail(a) }); };
@@ -139,16 +162,34 @@ export function mount(ctx: RouteCtx): void {
     if (!plan.ok) return refuse(400, plan.error, target);
     const keys = go.map((n) => issueKey(known.key, n));
     for (const k of keys) inflight.add(k);
-    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, () => { for (const k of keys) inflight.delete(k); }, plan.env);
+    const req = requests.open({ kind: "run.start_issues", target, cwd: plan.cwd, recordDir: known.dir, issues: go, opts: m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd } });
+    const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(c.req.url) }, () => { for (const k of keys) inflight.delete(k); });
     if ("error" in r) {
       for (const k of keys) inflight.delete(k);
       each((a) => (a.status === "started" ? "error" : a.status), (a) => (a.status === "started" ? r.error : a.reason ?? ""));
       return c.json({ error: r.error }, 500);
     }
-    const shown = plan.argv.slice(1).join(" ");
+    const v = r.view, shown = v.command;
+    if (v.state === "refused") { // the CLI refused at once: no issue of this click started, and each says so in the CLI's own words
+      for (const a of answers) if (a.status === "started") { a.status = "refused"; a.reason = v.reason; a.code = "cli_refused"; }
+      each((a) => a.status, (a) => (a.code === "cli_refused" ? `request ${req.id}; ${a.reason ?? ""}` : a.reason ?? ""));
+      const x = startAnswer(v, { issues: answers });
+      return c.json(x.body, x.status);
+    }
     let batch: string | null = `hub-${new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15)}-${randomBytes(3).toString("hex")}`;
-    try { writeBatch(known.dir!, { id: batch, numbers: go, per_run_usd: m.b.per_run_usd, parallel: m.b.parallel, pid: r.pid, pid_start: processStartTime(r.pid) ?? "", created_at: new Date().toISOString(), where: m.b.where, checkout: m.b.checkout }); } catch { batch = null; }
-    each((a) => a.status, (a) => (a.status === "started" ? `pid ${r.pid}; batch ${batch ?? "not written"}; ${shown}` : a.reason ?? ""));
-    return c.json({ ok: true, pid: r.pid, command: shown, batch, issues: answers });
+    try { writeBatch(known.dir!, { id: batch, numbers: go, per_run_usd: m.b.per_run_usd, parallel: m.b.parallel, pid: v.pid, pid_start: processStartTime(v.pid) ?? "", created_at: new Date().toISOString(), where: m.b.where, checkout: m.b.checkout }); } catch { batch = null; }
+    each((a) => a.status, (a) => (a.status === "started" ? `pid ${v.pid}; request ${req.id}; batch ${batch ?? "not written"}; ${shown}` : a.reason ?? ""));
+    const x = startAnswer(v, { batch, issues: answers });
+    return c.json(x.body, x.status);
+  });
+
+  // GET /v1/start-requests/:id: what became of one start this Hub spawned (spawn.ts StartView). Loopback only, on the same router as the starts,
+  // declared machine in auth.ts (its output is this machine's). 404 code request_not_found once the Hub restarted or it aged out (newest 200 kept).
+  act.get("/v1/start-requests/:id", (c) => {
+    if (!ctx.peerIsLoopback(c)) return c.json({ error: "loopback only", code: "loopback_only" }, 403);
+    const r = requests.get(c.req.param("id") ?? "");
+    if (!r) return c.json({ error: "this start is not known to this Hub (it restarted since, or the start is older than its last 200)", code: "request_not_found" }, 404);
+    requests.look(r);
+    return c.json(requests.view(r));
   });
 }

@@ -222,6 +222,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/steer", "machine"],
   ["GET", "/v1/runs/:source/:run/steer", "machine"],
   ["POST", "/v1/runs/:source/:run/stop-after-step", "machine"],
+  // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
+  ["GET", "/v1/start-requests/:id", "machine"],
 ];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "runs:read": 2, "runs:write": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);

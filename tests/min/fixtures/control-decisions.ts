@@ -143,10 +143,11 @@ await leg("not_fair is stored and returns the exact request the retry route acce
   const r = await call(t.app, "POST", D, { tok: OWNER, body: { item: "backend/tests/unit/jobs/index.test.ts", decision: "not_fair", note: "the assertion\nwas loosened" } });
   eq([r.status, r.json.all_fair, (r.json.decision as { decision: string }).decision, (r.json.decision as { note: string }).note], [200, false, "not_fair", "the assertion was loosened"], "stored, note cleaned");
   const rt = r.json.retry as Record<string, unknown>;
-  eq([rt.method, rt.path, rt.body, rt.headers, rt.note_carried], ["POST", "/v1/runs/srcH/hub-r1/retry", {}, { "content-type": "application/json" }, false], "retry payload");
+  eq([rt.method, rt.path, rt.body, rt.headers, rt.note_carried], ["POST", "/v1/runs/srcH/hub-r1/retry", { note: rt.note }, { "content-type": "application/json" }, true], "retry payload: the note rides in the body (HUB-ACTIONS item 6)");
   ok(String(rt.note).startsWith("Restore the original test (weakened or changed tests: backend/tests/unit/jobs/index.test.ts) and rerun."), `note: ${rt.note}`);
+  // the retry route reads that note and hands it to the new run (control-hub.ts "HUB send back" proves the delivery end to end)
   const control = readFileSync(join(CP, "server/routes/control.ts"), "utf8");
-  ok(control.includes('guarded("retry"') && !/c\.req\.(json|text|parseBody)/.test(control), "the retry route takes no body, so the payload's empty body is what it accepts");
+  ok(control.includes('guarded("retry"') && control.includes("(b as { note?: unknown } | null)?.note") && control.includes("deliverDirection("), "the retry route reads body.note and delivers it");
   eq([pushCalls().length, ghCalls.length], [0, 0], "nothing started, no GitHub call");
 });
 await leg("fair is stored; the same decision again is idempotent (existing, no new row); GET reads all_fair true", async () => {

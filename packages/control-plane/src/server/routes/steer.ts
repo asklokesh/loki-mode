@@ -28,7 +28,7 @@ import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { readRunControl, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actions, events, runs } from "../../db/schema.ts";
-import { runFolderOf } from "../repos.ts";
+import { notLocalSentence, runFolderOf } from "../repos.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -151,7 +151,7 @@ type Fail = { status: 400 | 404; code: string; error: string };
 export function resolveRun(db: Db, source: string, run: string): Resolved | Fail {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return { status: 400, code: "invalid_run_id", error: "invalid run id" };
   const repo = runFolderOf(db, source, run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
-  if (!repo) return { status: 404, code: "repo_not_local", error: "this run's repository is not known on this machine" };
+  if (!repo) return { status: 404, code: "repo_not_local", error: notLocalSentence("steer") };
   if (!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()) return { status: 404, code: "run_not_found", error: "run not found" };
   const lokiDir = join(repo, ".loki"), runsRoot = join(lokiDir, "runs"), runDir = resolve(runsRoot, run);
   if (!runDir.startsWith(runsRoot + sep) || dirname(runDir) !== runsRoot) return { status: 400, code: "invalid_run_id", error: "invalid run id" };
@@ -163,6 +163,29 @@ export function liveCheck(runDir: string, run: string, ev: readonly Ev[], verify
   if (ev.some((e) => e.type === "run.completed")) return { ok: false, error: "the run has finished" };
   const v = verify(runDir, run);
   return v.ok ? { ok: true } : { ok: false, error: v.reason };
+}
+
+/** One Hub direction into a run, with every check the steer route makes: the run is live, a plan or implement session is still ahead, the inbox
+ *  is empty; then the directive (addressed to this run), then its audit row (fail closed: a direction the feed cannot show is withdrawn). The steer
+ *  route and the retry route's send-back note (routes/control.ts) both deliver through it. The run need not be ingested yet: r names its folder. */
+export type Delivery = { ok: true; id: string; rev: number } | { ok: false; status: 409 | 500; code: string; error: string };
+export function deliverDirection(db: Db, r: Pick<Resolved, "run" | "target" | "lokiDir" | "runDir">, clean: Extract<Clean, { ok: true }>, actor: string, reqId?: string): Delivery {
+  const ev = runDirEvents(r.runDir);
+  const live = liveCheck(r.runDir, r.run, ev);
+  if (!live.ok) return { ok: false, status: 409, error: `the run is not running: ${live.error}`, code: "run_not_running" };
+  const late = lateReason(ev);
+  if (late) return { ok: false, status: 409, error: late.error, code: late.code };
+  const inbox = inboxState(r.lokiDir);
+  if (inbox.kind !== "absent") return { ok: false, status: 409, error: inbox.kind === "other" ? `.loki/HUMAN_INPUT.md is ${inbox.why}; remove it first` : "a direction is already waiting for this run; send the next one after the run has read it", code: inbox.kind === "other" ? "inbox_unusable" : "direction_pending" };
+  const id = randomBytes(8).toString("hex");
+  const w = writeDirective(r.lokiDir, clean.body, actor, hubSource(id, r.run));
+  if (!w.ok) return { ok: false, status: w.code === "write_failed" ? 500 : 409, error: w.error, code: w.code };
+  const detail: Detail = { id, sha256: clean.sha256, chars: clean.chars, rev: w.rev, ...(reqId !== undefined ? { request_id: reqId } : {}), preview: redactSecrets(clean.text).slice(0, 200) };
+  if (!audit(db, { kind: "run.steer", target: r.target, result: "ok", detail: JSON.stringify(detail) })) {
+    try { const st = inboxState(r.lokiDir); if (st.kind === "file" && st.sources.length === 1 && isHubSource(st.sources[0], id)) unlinkSync(join(r.lokiDir, "HUMAN_INPUT.md")); } catch { /* the engine took it */ }
+    return { ok: false, status: 500, error: "the direction could not be recorded, so it was withdrawn", code: "audit_failed" };
+  }
+  return { ok: true, id, rev: w.rev };
 }
 
 type Detail = { id: string; sha256: string; chars: number; rev: number; request_id?: string; preview: string };
@@ -246,22 +269,9 @@ export function registerSteer(ctx: RouteCtx): void {
       const item = steerFeed(db, r).find((f) => f.id === same.id);
       return c.json({ ok: true, deduped: true, id: same.id, rev: same.rev, status: item?.status ?? "received", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 200);
     }
-    const ev = runDirEvents(r.runDir);
-    const live = liveCheck(r.runDir, r.run, ev);
-    if (!live.ok) return done(409, "refused", { error: `the run is not running: ${live.error}`, code: "run_not_running" });
-    const late = lateReason(ev);
-    if (late) return done(409, "refused", { error: late.error, code: late.code });
-    if (inbox.kind !== "absent") return done(409, "refused", { error: inbox.kind === "other" ? `.loki/HUMAN_INPUT.md is ${inbox.why}; remove it first` : "a direction is already waiting for this run; send the next one after the run has read it", code: inbox.kind === "other" ? "inbox_unusable" : "direction_pending" });
-    const id = randomBytes(8).toString("hex"), actor = actorLabel("local");
-    const w = writeDirective(r.lokiDir, clean.body, actor, hubSource(id, r.run));
-    if (!w.ok) return done(w.code === "write_failed" ? 500 : 409, w.code === "write_failed" ? "error" : "refused", { error: w.error, code: w.code });
-    const detail: Detail = { id, sha256: clean.sha256, chars: clean.chars, rev: w.rev, ...(typeof reqId === "string" ? { request_id: reqId } : {}), preview: redactSecrets(clean.text).slice(0, 200) };
-    if (!audit(db, { kind: "run.steer", target: r.target, result: "ok", detail: JSON.stringify(detail) })) {
-      // Fail closed: a direction the feed cannot show is not left for the run to read.
-      try { const st = inboxState(r.lokiDir); if (st.kind === "file" && st.sources.length === 1 && isHubSource(st.sources[0], id)) unlinkSync(join(r.lokiDir, "HUMAN_INPUT.md")); } catch { /* the engine took it */ }
-      return c.json({ error: "the direction could not be recorded, so it was withdrawn", code: "audit_failed" }, 500);
-    }
-    return c.json({ ok: true, id, rev: w.rev, status: "received", chars: clean.chars, applies: "before the run's next plan or implement session", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 202);
+    const d = deliverDirection(db, r, clean, actorLabel("local"), typeof reqId === "string" ? reqId : undefined);
+    if (!d.ok) return d.code === "audit_failed" ? c.json({ error: d.error, code: d.code }, 500) : done(d.status, d.status === 500 ? "error" : "refused", { error: d.error, code: d.code });
+    return c.json({ ok: true, id: d.id, rev: d.rev, status: "received", chars: clean.chars, applies: "before the run's next plan or implement session", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 202);
   });
 
   act.get("/v1/runs/:source/:run/steer", (c) => {

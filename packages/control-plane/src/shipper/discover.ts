@@ -74,9 +74,19 @@ export function discoverLocalRepos(repoDir: string, env: NodeJS.ProcessEnv = pro
   return [...out.values()];
 }
 
+/** HUB-ACTIONS: the Hub that spawned this run puts its own loopback URL here (spawn.ts hubEnv), so the run ships to the Hub the click came from,
+ *  not to whichever Hub instance.json names. It is a discovered URL, not an operator-named one: no runner identity is reported to it. */
+export const HUB_URL_ENV = "LOKI_CONTROL_HUB_URL";
 export async function discoverControlUrl(env: NodeJS.ProcessEnv, o: DiscoverOpts = {}): Promise<string | null> {
   if (env.LOKI_CONTROL === "0") return null;
   if (env.LOKI_CONTROL_URL) return env.LOKI_CONTROL_URL;
+  const parent = (env[HUB_URL_ENV] ?? "").trim().replace(/\/+$/, "");
+  if (parent && isLoopbackHttp(parent)) {
+    try {
+      const h = (await (await (o.fetchImpl ?? fetch)(`${parent}/health`, { signal: AbortSignal.timeout(300) })).json()) as { service?: string };
+      if (h.service === "loki-control") return parent;
+    } catch { /* that Hub is gone: fall back to the one instance.json names */ }
+  }
   try {
     const inst = JSON.parse(readFileSync(instancePath(env), "utf8")) as { pid?: unknown; url?: unknown };
     if (!Number.isInteger(inst.pid) || typeof inst.url !== "string" || !(o.alive ?? isAlive)(inst.pid as number)) return null;

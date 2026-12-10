@@ -30,7 +30,7 @@ import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run
 import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
-import { defaultGh, runFolderOf, type GhRunner } from "../repos.ts";
+import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repos.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
@@ -117,12 +117,13 @@ function itemState(sql: Database, v: RunView) {
   return { items, all_fair: v.receipt !== null && items.length > 0 && items.every((i) => i.decision === "fair") };
 }
 
-/** The request the existing retry route (control.ts, POST /v1/runs/:source/:run/retry) accepts: a loopback JSON POST with no fields. It starts a
- *  fresh `loki start` of the same issue ref or task text and reads no note, so the note is returned for the person and is NOT carried by the retry. */
+/** The request the retry route (control.ts, POST /v1/runs/:source/:run/retry) accepts: a loopback JSON POST whose body carries the note. The retry
+ *  starts a fresh `loki start` of the same issue ref or task text and, once the new run has begun, delivers the note to it as a Hub direction
+ *  (routes/steer.ts deliverDirection: read before its next plan or implement session). Whether it arrived is the start request's note.status. */
 export function retryPayload(source: string, run: string, item: HoldingItem, note: string | null) {
   const what = item.file ? `${item.kind}: ${item.file}` : item.kind;
   const ask = `Restore the original test (${what}) and rerun.${note ? ` ${note}` : ""}`.slice(0, MAX_NOTE + 200);
-  return { method: "POST", path: `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, headers: { "content-type": "application/json" }, body: {}, note: ask, note_carried: false };
+  return { method: "POST", path: `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, headers: { "content-type": "application/json" }, body: { note: ask }, note: ask, note_carried: true };
 }
 
 /** Text from the receipt or an actor label in a GitHub comment: cleaned, and put in a code span when it holds @ or # (or a backtick), so a name in it
@@ -305,7 +306,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
     if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or PARTIAL is published; this one reads ${v.label ?? "no label"}`, code: "not_publishable", display_label: v.label });
     const repo = runFolderOf(db, k.source, k.run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
-    if (!repo) return done(404, "refused", { error: "this run's repository is not known on this machine", code: "repo_not_local" });
+    if (!repo) return done(404, "refused", { error: notLocalSentence("publish"), code: "repo_not_local" });
     const key = `publish:${k.source}/${k.run}`;
     if (busy.has(key)) return done(409, "refused", { error: "this run is already being published", code: "busy" });
     busy.add(key);
@@ -347,7 +348,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!pm) return done(409, "refused", { error: "the run has no GitHub pull request", code: "no_pull_request" });
     const folder = runFolderOf(db, k.source, k.run); // local_repos, else the record index (a run in a Loki-managed worktree); the head rule below is unchanged
     const repoRow = folder ? { realpath: folder } : null;
-    if (!repoRow) return done(404, "refused", { error: "this run's repository is not known on this machine", code: "repo_not_local" });
+    if (!repoRow) return done(404, "refused", { error: notLocalSentence("ready"), code: "repo_not_local" });
     // The pinned origin: this checkout's remote.origin.url, which must name the repository the run recorded in its signed prefix and the pull request's.
     const origin = (deps.originOf ?? readOriginUrl)(repoRow.realpath), originRepo = githubRepoFromUrl(origin);
     if (!origin || !originRepo || originRepo.toLowerCase() !== (v.originRepo ?? "").toLowerCase() || originRepo.toLowerCase() !== pm[1]!.toLowerCase()) return done(409, "refused", { error: "the checkout's origin, the run's repository and the pull request's repository differ", code: "origin_mismatch" });

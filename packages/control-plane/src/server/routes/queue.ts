@@ -17,14 +17,20 @@ import { isLoopbackHost } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
+import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
+import { resolveRepo } from "../repos.ts";
+import { loadEvents } from "../runs.ts";
 
 export const queueOn = (env: Record<string, string | undefined>): boolean => (env.LOKI_QUEUE ?? "").trim().toLowerCase() === "control";
 
-export const KINDS = ["start", "trigger.job", "task"] as const;
+// HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
+export const KINDS = ["start", "trigger.job", "task", "answer"] as const;
 /** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
 /** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
 export const TASK_REF_RE = /^task:cmp-[0-9a-f-]{36}:[0-9]{1,5}$/;
+/** HUB-QUEUE: an answer item's ref: answer:<run id> (the run id shape control.ts accepts). */
+export const ANSWER_REF_RE = /^answer:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 export const STATES = ["queued", "leased", "done", "failed", "cancelled"] as const;
 const OPEN = "('queued', 'leased')", TERMINAL = "('done', 'failed', 'cancelled')";
 
@@ -136,6 +142,12 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (kind === "task") {
     const path = (request as { path?: unknown }).path, camp = (request as { campaign?: unknown }).campaign;
     if (!TASK_REF_RE.test(ref) || repo === null || typeof path !== "string" || !path.startsWith("/") || typeof camp !== "string" || !ref.startsWith(`task:${camp}:`)) return bad("a task item needs its campaign's ref, repository and checkout path", "bad_task");
+  }
+  if (kind === "answer") {
+    const rq = request as { run?: unknown; answer?: unknown; decide?: unknown };
+    const m = ANSWER_REF_RE.exec(ref);
+    if (!m || repo === null || repo.startsWith("checkout.local/") || rq.run !== m[1]) return bad("an answer item needs ref answer:<run id>, the run's owner/repo and request.run", "bad_answer");
+    if (rq.decide === true ? rq.answer !== undefined : typeof rq.answer !== "string" || rq.answer.trim() === "" || rq.answer.length > 4000) return bad("an answer item carries either request.answer (1 to 4000 characters) or request.decide true", "bad_answer");
   }
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;
@@ -403,13 +415,143 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {
     const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
-    return r ? { status: 200, body: { item: itemOut(r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
+    return r ? { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
   })));
-  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => queueStats(sqlite))));
+  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => { const s = queueStats(sqlite); return { status: s.status, body: { ...s.body, runners: runnersHeard(sqlite) } }; })));
   app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => lease(sqlite, b))));
   app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
   app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, () => cancel(sqlite, c.req.param("id")))));
+  // HUB-QUEUE: on a non-loopback Hub the start actions exist only as enqueues (the loopback router that spawns is never registered there), behind the
+  // same guard as the queue: the owner token (tokenGuard; auth.ts declares each `machine`, so a scoped token gets 403), no browser Origin, JSON only.
+  if (app === ctx.app && ctx.act !== ctx.app) {
+    app.post("/v1/start", async (c) => send(c, await guard(c, (b) => hubStart(ctx, b, false) ?? { status: 503, body: { error: "the work queue is off", code: "queue_off" } })));
+    app.post("/v1/runs", async (c) => send(c, await guard(c, (b) => hubStart(ctx, b, false) ?? { status: 503, body: { error: "the work queue is off", code: "queue_off" } })));
+    app.post("/v1/repos/start-issues", async (c) => send(c, await guard(c, (b) => hubStartIssues(ctx, b) ?? { status: 503, body: { error: "the work queue is off", code: "queue_off" } })));
+  }
+}
+
+// ---- HUB-QUEUE: Hub actions for runs that execute elsewhere (pods, pipelines, other machines), through the queue above (no new protocol).
+// A start click becomes a start item when the queue is on and the Hub is not on loopback, or the operator set LOKI_HUB_WORK=queue, or the
+// repository's folder is not on the Hub's machine. With the queue off nothing here runs and every route behaves as before.
+
+/** LOKI_HUB_WORK=queue: the operator sends every Hub start to the queue even on a loopback Hub with the folder at hand. */
+export const hubWorkQueue = (env: Record<string, string | undefined> = process.env): boolean => (env.LOKI_HUB_WORK ?? "").trim().toLowerCase() === "queue";
+
+/** True when a start for a repository should be enqueued instead of spawned here (see above). False whenever the queue is off. */
+export function hubQueues(ctx: Pick<RouteCtx, "queue" | "sqlite" | "act" | "app">, localFolder: boolean, env: Record<string, string | undefined> = process.env): boolean {
+  if (!ctx.queue || !ctx.sqlite) return false;
+  return ctx.act !== ctx.app || hubWorkQueue(env) || !localFolder;
+}
+
+const HUB_ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+
+/** What the UI shows for one item: state, place in line (queued only, 1 = next), age in seconds, the worker holding it, and the run it made. */
+export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null } {
+  let position: number | null = null;
+  if (r.state === "queued") {
+    const ahead = sqlite.query(`select count(*) n from queue_items where state = 'queued' and kind = ? and (priority > ? or (priority = ? and (created_at < ? or (created_at = ? and rowid < (select rowid from queue_items where id = ?)))))`)
+      .get(r.kind, r.priority, r.priority, r.created_at, r.created_at, r.id) as { n: number };
+    position = ahead.n + 1;
+  }
+  const res = parseJson(r.result) as { run_id?: unknown } | null;
+  return { state: r.state, position, age_s: Math.max(0, Math.round((now.getTime() - Date.parse(r.created_at)) / 1000)), runner: r.lease_owner, run_id: typeof res?.run_id === "string" ? res.run_id : null };
+}
+
+/** The runners table's newest queue worker report: when it was, and a plain sentence once none came in LOKI_HUB_RUNNER_QUIET_MIN minutes (10). */
+export function runnersHeard(sqlite: Database, now: Date = new Date(), env: Record<string, string | undefined> = process.env): { last_heard_at: string | null; quiet_min: number; quiet: boolean; sentence: string | null } {
+  const quietMin = int(env.LOKI_HUB_RUNNER_QUIET_MIN, 10, 1, 10_080);
+  let last: string | null = null;
+  try { last = (sqlite.query("select max(last_heard_at) at from runners where kind = 'queue'").get() as { at: string | null } | null)?.at ?? null; } catch { last = null; }
+  const quiet = last === null || now.getTime() - Date.parse(last) > quietMin * 60_000;
+  return { last_heard_at: last, quiet_min: quietMin, quiet, sentence: !quiet ? null : last === null ? "No runner has reported to this Hub yet, so queued work waits until one starts (loki queue work)." : `No runner has reported in ${quietMin} minutes, so queued work may be waiting for one.` };
+}
+
+/** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
+ *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
+export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null }): QueueResult {
+  const m = HUB_ISSUE.exec(s.ref.trim());
+  if (!m) return { status: 400, body: { error: "A run on another machine starts from a GitHub issue (owner/repo#N); start this task on the machine that has the folder, or open an issue for it.", code: "not_queueable" } };
+  const o = s.opts ?? {};
+  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles });
+  if (!fl.ok) return bad(fl.error, "bad_options");
+  const request: Record<string, unknown> = { via: s.via };
+  if (fl.provider) request.provider = fl.provider;
+  if (fl.model) request.model = fl.model;
+  if (fl.budget) request.budget = fl.budget;
+  if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
+  if (s.from_run) request.from_run = s.from_run;
+  const repo = normRepo(m[1]!);
+  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, s.changeId ? { internal: { changeId: s.changeId } } : {});
+}
+
+/** The click's answer for an enqueue: 200 {ok, state: "queued", queued: true, item_id, poll, item: itemView, deduped, ...extra}, else the refusal. */
+export function hubQueuedAnswer(sqlite: Database, r: QueueResult, extra: Record<string, unknown> = {}): QueueResult {
+  if (r.status !== 200 && r.status !== 201) return { status: r.status, body: { ok: false, ...r.body, ...extra } };
+  const item = r.body.item as QueueItemOut, row = sqlite.query("select * from queue_items where id = ?").get(item.id) as Row;
+  return { status: 200, body: { ok: true, state: "queued", queued: true, item_id: item.id, run_id: null, source_id: null, runs: [], poll: `/v1/queue/items/${item.id}`, item: itemView(sqlite, row), deduped: r.body.deduped === true, ...extra } };
+}
+
+/** POST /v1/start (and /v1/runs) as an enqueue, or null when this start is not for the queue (the caller spawns it as before). remote: the
+ *  request came to the non-loopback router (always enqueue). On a loopback Hub a task that is not an issue is never refused here: it runs locally. */
+export function hubStart(ctx: RouteCtx, body: unknown, loopback = true): QueueResult | null {
+  if (!ctx.queue || !ctx.sqlite || !body || typeof body !== "object" || Array.isArray(body)) return null;
+  const b = body as RunOpts & { target?: unknown; repo?: unknown };
+  const target = typeof b.target === "string" ? b.target.trim() : "", m = HUB_ISSUE.exec(target);
+  const localFolder = (typeof b.repo === "string" && b.repo !== "") || (!!m && !!resolveRepo(ctx.db, m[1]!)?.dir);
+  if (!hubQueues(ctx, localFolder)) return null;
+  if (!m && loopback) return null;
+  return hubQueuedAnswer(ctx.sqlite, enqueueHubStart(ctx.sqlite, { ref: target, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles }, via: "start" }));
+}
+
+/** POST /v1/repos/start-issues as enqueues, one item per issue, or null when it is not for the queue. Each issue answers queued with its item id,
+ *  or refused with the reason; 200 when any was queued, else 409. The per-run cap is carried only when the user gave one. */
+export function hubStartIssues(ctx: RouteCtx, body: unknown): QueueResult | null {
+  if (!ctx.queue || !ctx.sqlite) return null;
+  const m = checkMany(body);
+  const repo = typeof (body as { repo?: unknown } | null)?.repo === "string" ? (body as { repo: string }).repo : "";
+  const known = repo ? resolveRepo(ctx.db, repo) : null;
+  if (!hubQueues(ctx, !!known?.dir)) return null;
+  if (!m.ok) return bad(m.error);
+  const ownerName = known?.ownerName ?? (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/.test(repo) ? repo : null);
+  if (!ownerName) return bad("repo must be owner/name of a GitHub repository");
+  const issues = m.b.numbers.map((n) => {
+    const r = enqueueHubStart(ctx.sqlite!, { ref: `${ownerName}#${n}`, opts: m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd }, via: "start-issues" });
+    return r.status === 200 || r.status === 201
+      ? { number: n, status: "queued", reason: r.body.deduped ? "already in the queue" : null, code: r.body.deduped ? "deduped" : null, item_id: (r.body.item as QueueItemOut).id }
+      : { number: n, status: "refused", reason: String(r.body.error ?? "not queued"), code: String(r.body.code ?? "refused") };
+  });
+  const any = issues.some((i) => i.status === "queued");
+  return { status: any ? 200 : 409, body: { ok: any, state: any ? "queued" : "refused", queued: any, ...(any ? {} : { error: "nothing was queued" }), issues } };
+}
+
+/** Stop for a run that is not on this machine: cancel the open start item that made it (matched on the change id the worker gave the run), so its
+ *  worker's next heartbeat is refused and the worker stops the run, keeping its branch. null when no open item matches (the caller answers as before). */
+export function hubCancelRun(ctx: RouteCtx, source: string, run: string): QueueResult | null {
+  if (!ctx.queue || !ctx.sqlite) return null;
+  const started = loadEvents(ctx.db, source, run).find((e) => e.type === "run.started")?.data as { change_id?: unknown } | undefined;
+  const change = typeof started?.change_id === "string" ? started.change_id : null;
+  if (!change) return null;
+  const open = ctx.sqlite.query(`select id from queue_items where change_id = ? and kind = 'start' and state in ${OPEN} order by created_at desc limit 1`).get(change) as { id: string } | null;
+  if (!open) return null;
+  const r = cancel(ctx.sqlite, open.id);
+  if (r.status !== 200) return r;
+  const row = ctx.sqlite.query("select * from queue_items where id = ?").get(open.id) as Row;
+  return { status: 200, body: { ok: true, cancelled: true, item_id: open.id, item: itemView(ctx.sqlite, row), sentence: "The run's queue item was cancelled; its worker stops the run at its next heartbeat and keeps the branch." } };
+}
+
+/** An answer saved on the Hub for a run whose repository is not on this machine, as an answer item for that repository's worker. null when the
+ *  queue is off or the run is local (its answer file is read here, as before); else the item or the reason it could not be queued. */
+export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a: { source: string; run: string; originRepo: string | null; answer?: string; decide: boolean }): { item_id: string; deduped: boolean } | { error: string; code: string } | null {
+  if (!queueOn || !sqlite) return null;
+  if (sqlite.query("select 1 from local_repos where source_id = ?").get(a.source)) return null;
+  const repo = a.originRepo ? normRepo(a.originRepo.replace(/^https?:\/\/github\.com\//i, "")) : "";
+  if (!REPO_RE.test(repo)) return { error: "the run recorded no GitHub repository, so no worker can be chosen for this answer; run loki answer in its folder", code: "no_repo" };
+  const text = a.decide ? null : (a.answer ?? "").trim();
+  const key = `answer:${sha(`${a.source}\n${a.run}\n${text ?? "decide"}`).slice(0, 32)}`;
+  const r = enqueue(sqlite, { kind: "answer", ref: `answer:${a.run}`, repo, request: a.decide ? { run: a.run, source: a.source, decide: true } : { run: a.run, source: a.source, answer: text }, dedupe_key: key });
+  if (r.status === 200 || r.status === 201) return { item_id: (r.body.item as QueueItemOut).id, deduped: r.body.deduped === true };
+  return { error: String(r.body.error ?? "not queued"), code: String(r.body.code ?? "not_queued") };
 }

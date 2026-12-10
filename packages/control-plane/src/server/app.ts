@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { openDb } from "../db/migrate.ts";
@@ -12,10 +12,11 @@ import { orgRepos } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { removeRun } from "../db/prune.ts";
-import type { runCheck, spawnStart } from "./spawn.ts";
+import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
-import { accuracyState, accuracyTick, defaultGh, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
+import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
+import { hubAnswerItem, hubWorkQueue } from "./routes/queue.ts";
 import { legacyShim } from "./legacy/shim.ts";
 
 const MAX_BODY = 1_000_000;
@@ -24,7 +25,7 @@ const MAX_BODY = 1_000_000;
 const defaultUiDir = () => [join(import.meta.dir, "../../ui/dist"), join(import.meta.dir, "../ui/dist")].find((d) => existsSync(join(d, "index.html")));
 
 /** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
-export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store; off = the single-token behaviour, unchanged */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean; /** D3 LOKI_CP_ACCURACY=1 (serve.ts): the accuracy ledger refresh pass on the reconcile timer (loopback-bound servers only); off = no GitHub call */ accuracy?: boolean }) {
+export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; token?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store; off = the single-token behaviour, unchanged */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean; /** D3 LOKI_CP_ACCURACY=1 (serve.ts): the accuracy ledger refresh pass on the reconcile timer (loopback-bound servers only); off = no GitHub call */ accuracy?: boolean; /** HUB-ACTIONS: where each Hub-spawned start's output goes (0600 logs); default: requests/ beside the database file, none for ":memory:" */ requestsDir?: string | null; /** how long a start click waits for the CLI's first answer (spawn.ts START_WATCH_MS; 0 when spawnImpl is a stub) */ startWatchMs?: number }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
   const { db, sqlite } = openDb(opts.dbPath);
   cleanupLeakedFixtures(sqlite);
@@ -65,7 +66,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (opts.token ? tokenMatches(c.req.header("authorization"), opts.token) : !/^Bearer lkt_/i.test(c.req.header("authorization") ?? ""));
   // db: the database file this server uses (owner only, as install_path), so a second start on the same database finds this one and uses it.
   const dbFile = opts.dbPath === ":memory:" ? null : resolve(opts.dbPath);
-  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: dbFile } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
+  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: dbFile } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
   app.get("/ready", (c) => {
     try { sqlite.query("select 1").get(); } catch { ready = false; }
     return ready ? c.json({ ready: true }) : c.json({ ready: false }, 503);
@@ -86,7 +87,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);
-    return d ? c.json(d) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
+    // HUB-QUEUE local_repo: the run's folder is on this Hub's machine (stop, retry and resume act here); false: they go through the work queue
+    return d ? c.json({ ...d, local_repo: !!runFolderOf(db, source, run) }) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
   };
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
   // tenancy: an answer sent with a scoped token is audited with its actor and status (the owner's answers are not, as before)
@@ -107,7 +109,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // organisation (the guard checks that) whose source is a repository discovered here; the reply carries no server path for it. Every run
     // was shipped by the owner (no scoped ingest in this release), so no other check is needed.
     const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
-    if (scoped && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
+    // HUB-QUEUE: with the work queue on, an answer for a run of another machine goes to that repository's worker (below), so it is allowed
+    if (scoped && !opts.queue && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "run is not blocked on a question" }, 409);
@@ -116,8 +119,11 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // review 4 item 3: a scoped caller never replaces an answer or a Let Loki decide marker already given for the run (the owner may, as before)
     if (scoped && !source.includes("..") && !run.includes("..") && [".answer.txt", ".decide"].some((x) => existsSync(join(answerDir, source, `${run}${x}`)))) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
     const r = writeAnswer(answerDir, source, run, body?.answer, decide);
-    if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json(rest, 200); }
-    return c.json(r.body, r.status);
+    // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
+    const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, answer: typeof body?.answer === "string" ? body.answer : undefined, decide }) : null;
+    const sent = q === null ? {} : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
+    if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json({ ...rest, ...sent }, 200); }
+    return c.json(r.status === 200 ? { ...r.body, ...sent } : r.body, r.status);
   });
   // Machine-touching actions exist ONLY on a loopback-bound server (otherwise they are never registered: 404).
   // Each request must also come from a loopback peer (the real socket address, not the spoofable Host header; unknown peer fails closed) and carry JSON (blocks cross-site form posts).
@@ -152,7 +158,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
   // Local discovery fills local_repos (never /v1/ingest). GET /v1/repos (names only, loopback guard) is mounted by routes/index.ts.
   syncLocalRepos(db, repoDir);
-  registerRoutes({ app, act, db, repoDir, token: opts.token, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled() }) });
+  registerRoutes({ app, act, db, repoDir, token: opts.token, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback, local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir: opts.requestsDir !== undefined ? opts.requestsDir : dbFile ? join(dirname(dbFile), "requests") : null, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled() }) });
   // :id is `source:run` (run ids never contain a colon)
   app.get("/v1/runs/:id", (c) => {
     const id = c.req.param("id");
