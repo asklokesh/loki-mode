@@ -574,7 +574,7 @@ echo "TEST: engine10 end to end on the stub provider"
 FIX="$ROOT/tests/min/fixtures/e2e"
 CANARY="ghp_E2ECANARYnotarealtoken0000000000000"
 TASK="add a multiply(a, b) function to calc.ts"
-export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
+export LOKI_TS_ENTRY="${E2E_TS_ENTRY:-$ROOT/loki-ts/dist/loki.js}" # E2E_TS_ENTRY=<path to loki-ts/src/cli.ts>: run the suite from source (lib.sh unsets LOKI_TS_ENTRY)
 TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 120)
 
 # run_engine <mode> -> sets REPO, RC, OUT, RUNDIR, STUBENV, KEY
@@ -4883,5 +4883,64 @@ const h = ir.draftHolds(R, { runId: id, body: "" }); console.log(h.holds[0] === 
 # Planted defects (each red on this commit, then restored): reviewExtraRounds returns 0 (the extra-round leg reads rounds=0); the T6b undo branch
 #    removed (the undone leg finds the break committed).
 # ---- DELIVER-ENG end ----
+
+# ---- KNOW-PROBE ----
+# KNOW-PROBE (architecture release 2 gate, probe A): committed repository knowledge under .loki-knowledge/ is non-source to the engine. The same stub run
+# twice, once plain and once with the implement session also writing .loki-knowledge/20261210-e10-x.md (E2E_STUB_KNOW=1, so verify sees it too: the
+# strictest write point). Verdict, Outcome line, verify's checks (names and results, the selected tests), the risk tier and its selected checks, the
+# commit's scope notes and the receipt's NOT PROVEN lines must be identical; the file must be in the run's own commit (not dropped by the commit filter)
+# and the receipt must still verify. Planted defects: commit_filter.ts runOutputs without the .loki-knowledge/ exemption (RUN_DIR's .loki-* drops the
+# file: not in the commit); scope.ts outsideScope stops exempting .loki-knowledge/ (an "outside stated scope" note appears).
+know_facts() { python3 -I - "$RUNDIR" "$REPO" <<'KNPY'
+import json, os, sys
+rd, repo = sys.argv[1], sys.argv[2]
+ev = [json.loads(l) for l in open(os.path.join(rd, "events.jsonl")) if l.strip().startswith("{")]
+done = lambda st: [e.get("data", {}) for e in ev if e.get("type") == "stage.completed" and e.get("stage") == st]
+v = (done("verify") or [{}])[-1]; c = (done("commit") or [{}])[-1]
+r = json.load(open(os.path.join(rd, "receipt.json")))
+try: risk = json.load(open(os.path.join(repo, ".loki", "state", "risk-tier.json")))
+except Exception: risk = {}
+print("verdict=%s checks=%s tier=%s selected=%s scope=%s not_proven=%s" % (r.get("verdict"), sorted("%s:%s" % (x.get("name"), x.get("result")) for x in v.get("checks", [])),
+      risk.get("tier"), risk.get("checks_selected"), sorted(c.get("scope_notes", [])), sorted(r.get("not_proven", []))))
+KNPY
+}
+run_engine done; KN_A="$(know_facts) outcome=$(outcome)"; KN_RA="$(verify_run)"
+E2E_STUB_KNOW=1 run_engine done; KN_B="$(know_facts) outcome=$(outcome)"; KN_RB="$(verify_run)"
+KN_TREE="$(git -C "$REPO" ls-tree -r --name-only HEAD -- .loki-knowledge | tr '\n' ' ')"; KN_RANGE="$(git -C "$REPO" diff --name-only main HEAD | tr '\n' ' ')"
+[ "$KN_A" = "$KN_B" ] && [ "$KN_RA" = "$KN_RB" ] && ok "KNOW-PROBE: a .loki-knowledge file in the diff leaves verdict, Outcome, verify checks, risk tier, scope notes and NOT PROVEN unchanged ($KN_B; loki verify: $KN_RB)" \
+    || { bad "KNOW-PROBE: the run with a knowledge file differs"; printf '    | without %s (%s)\n    | with    %s (%s)\n' "$KN_A" "$KN_RA" "$KN_B" "$KN_RB"; }
+[ "$KN_TREE" = ".loki-knowledge/20261210-e10-x.md " ] && case " $KN_RANGE" in *" .loki-knowledge/20261210-e10-x.md "*) true ;; *) false ;; esac \
+    && ok "KNOW-PROBE: the knowledge file is in the run's own commit, beside calc.ts (commit filter keeps it; changed: $KN_RANGE)" \
+    || bad "KNOW-PROBE: knowledge file not committed: tree '$KN_TREE' changed '$KN_RANGE'"
+# ---- KNOW-PROBE end ----
+# ---- KNOW-WRITE (e10ext/knowledge_facts.ts through the machine hook before the commit stage, ADR-0007 sections 3 to 5) ----
+# Not opted in (the plain run): nothing under .loki-knowledge in the run's commit. Plant: writeConsent returns on without reading knowledge.write.
+# Opted in (base loki.yaml says knowledge: {write: true}): exactly one new file .loki-knowledge/<YYYYMMDD>-<run id>.md in the run's own commit, holding the
+# full-suite command verify passed, cited to bunfig.toml [test]; verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and `loki verify` equal the
+# plain run. Plants: drop the machine.ts hook (no file); runOutputs without the .loki-knowledge exemption (file not committed).
+# Read (a second clone after the first run's pull request merged): a knowledge file committed at base reaches the implement brief framed as data, and
+# knowledge.pack reports it kept. Plant: implement.ts leaves kfText out of the brief.
+know_optin_prep() { printf 'knowledge: {write: true}\n' > "$1/loki.yaml"; git -C "$1" add loki.yaml; git -C "$1" commit -q -m "opt in to committed knowledge"; }
+run_engine done; KW_A="$(know_facts) outcome=$(outcome)"; KW_RA="$(verify_run)"; KW_TREE_A="$(git -C "$REPO" diff --name-only main HEAD -- .loki-knowledge | tr '\n' ' ')"
+[ -z "$KW_TREE_A" ] && ok "KNOW-WRITE: a run in a repository that never opted in writes nothing under .loki-knowledge" || bad "KNOW-WRITE: not opted in, yet the commit has '$KW_TREE_A'"
+E2E_PREP=know_optin_prep run_engine done; KW_B="$(know_facts) outcome=$(outcome)"; KW_RB="$(verify_run)"; KW_RID="$(basename "$RUNDIR")"
+KW_NEW="$(git -C "$REPO" diff --name-only --diff-filter=A main HEAD -- .loki-knowledge | tr '\n' ' ')"; KW_MOD="$(git -C "$REPO" diff --name-only --diff-filter=MD main HEAD -- .loki-knowledge | tr '\n' ' ')"
+KW_WANT=".loki-knowledge/$(date -u +%Y%m%d)-$KW_RID.md"
+[ "$KW_NEW" = "$KW_WANT " ] && [ -z "$KW_MOD" ] && git -C "$REPO" show "HEAD:$KW_WANT" 2>/dev/null | grep -q '"citation":{"path":"bunfig.toml","symbol":"\[test\]"}' \
+    && ok "KNOW-WRITE: an opted-in run adds exactly one new file, $KW_WANT, in its own commit, with the verified full-suite command cited to bunfig.toml" \
+    || { bad "KNOW-WRITE: opted-in run: added '$KW_NEW' modified '$KW_MOD' want '$KW_WANT'"; cat "$RUNDIR/knowledge-facts.json" 2>/dev/null | head -c 600; }
+[ "$KW_A" = "$KW_B" ] && [ "$KW_RA" = "$KW_RB" ] \
+    && ok "KNOW-WRITE: the opted-in run's verdict, Outcome, checks, risk tier, scope notes, NOT PROVEN and loki verify equal the plain run's ($KW_B; $KW_RB)" \
+    || { bad "KNOW-WRITE: the opted-in run differs"; printf '    | plain     %s (%s)\n    | opted in  %s (%s)\n' "$KW_A" "$KW_RA" "$KW_B" "$KW_RB"; }
+know_read_prep() { mkdir -p "$1/.loki-knowledge"; printf -- '---\nschema: loki.knowledge/1\nrun: e10-earlier\nbase: 0\nvisibility: repository\nfacts:\n  - {"kind":"convention","scope":".","citation":{"path":"calc.ts","symbol":"export function add"},"source":"code","supersedes":[],"text":"KW-READ-MARK add returns a plain number"}\n  - {"kind":"quirk","scope":".","citation":{"path":"calc.ts","symbol":"export function gone"},"source":"code","supersedes":[],"text":"KW-GONE-MARK stale"}\n---\n' > "$1/.loki-knowledge/20261201-e10-earlier.md"; git -C "$1" add .loki-knowledge; git -C "$1" commit -q -m "merged knowledge from an earlier run"; }
+E2E_PREP=know_read_prep run_engine done; KW_BRIEF="$RUNDIR/implement-brief.txt"
+KW_EV="$(python3 -I -c 'import json,sys
+for l in open(sys.argv[1]):
+    e=json.loads(l) if l.strip().startswith("{") else {}
+    if e.get("type")=="knowledge.pack": c=e.get("data",{}).get("committed") or {}; print("kept=%s dropped=%s" % (c.get("kept"), len(c.get("dropped",[]))))' "$RUNDIR/events.jsonl" 2>/dev/null | head -1)"
+grep -q "KW-READ-MARK" "$KW_BRIEF" 2>/dev/null && grep -q "<untrusted-repository-facts>" "$KW_BRIEF" && ! grep -q "KW-GONE-MARK" "$KW_BRIEF" && [ "$KW_EV" = "kept=1 dropped=1" ] \
+    && ok "KNOW-READ: a fact merged at base reaches the implement brief as framed data, the one whose symbol is gone does not, knowledge.pack says kept=1 dropped=1" \
+    || bad "KNOW-READ: brief has mark=$(grep -c KW-READ-MARK "$KW_BRIEF" 2>/dev/null) gone=$(grep -c KW-GONE-MARK "$KW_BRIEF" 2>/dev/null); event '$KW_EV'"
+# ---- KNOW-WRITE end ----
 
 finish

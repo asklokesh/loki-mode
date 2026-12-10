@@ -252,7 +252,7 @@ export function createConfigFenceHook(cwd: string, env: NodeJS.ProcessEnv = proc
     if (!env["LOKI_E10_STAGE"]) return {};
     const hit = fenceDenied(String(d["tool_name"] ?? ""), ti["file_path"], cwd, fenceEnabled(env["LOKI_E10_STAGE"], env) ? (rel) => allow(rel) || wrote.has(rel) : () => true, true, (rel) => wrote.add(rel), outputs); // .loki/ (the harness's run state) is denied in every engine10 stage except the files its brief names; the config fence only when it is on
     if (!hit) return {};
-    if (env["LOKI_E10_FENCE_DENYLOG"] && !hit.rel.startsWith(".loki")) appendDenial(env["LOKI_E10_FENCE_DENYLOG"], hit.rel, env["LOKI_ITERATION"] ?? ""); // the receipt must show a skipped config edit; the runner merges this private log
+    if (env["LOKI_E10_FENCE_DENYLOG"] && !/^\.loki(\/|$)/.test(hit.rel)) appendDenial(env["LOKI_E10_FENCE_DENYLOG"], hit.rel, env["LOKI_ITERATION"] ?? ""); // the receipt must show a skipped config edit; the runner merges this private log
     return hostGuardDecision(hit.reason);
   };
 }

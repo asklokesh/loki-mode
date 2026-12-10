@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
+import { knowledgeBeforeCommit } from "../e10ext/knowledge_facts.ts";
 import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { wallEnabled } from "./sizing.ts";
 import { safeGit, commitHookBypassOn, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
 import { assumptionOf, consultAvailable, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
@@ -437,7 +438,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     }
   };
   try {
-    let jumped = false, resized = false, stopped: string | null = null;
+    let jumped = false, resized = false, stopped: string | null = null, knowledgeTried = false;
     const sigs: string[] = [];
     const sigOf = (d: Obj | undefined, r?: StageResult | null): string => r && r.status !== "completed" ? `verify-crashed-${sigs.length}` : JSON.stringify([...((d?.failures_grouped ?? []) as { signature?: string; carried?: boolean }[]).filter((g) => !g.carried).map((g) => stallSignature(String(g.signature))).sort(), `holdout_failed=${d?.holdout_failed ?? 0}`]); // a crashed or timed-out verify leaves outputs.verify stale: record a marker that never matches (A-113b)
     for (const step of opts.flow ?? FLOW) {
@@ -457,6 +458,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (todo[0] === "verify" && !outputs.verify && !jumped && !outputs.prove && proveApplies(ctx.provider, outputs)) await proveNow(); // Q1 PROVE: after implement's continue loop and review turn, before verify // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
       if (todo[0] === "seal" && CLOSURE_ROUNDS_BUILT && verifiedOn() && !jumped && !capHit && !fatal && stopped === null && outputs.implement?.exit === "done" && outputs.commit !== undefined && outputs.commit.failed !== true) await closeOpenItems(); // RW-03: nothing here runs without --verified
       if (todo[0] === "seal" && hooks.standards && !(capHit || fatal !== null || stopped !== null || capReached())) { const roomS = Math.max(0, unbounded ? STANDARDS_UNBOUNDED_S : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS))); let pending: Promise<void> | null = null; try { pending = hooks.standards({ repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: ctx.baseSha, budgetS: roomS, changed: () => changedFiles(ctx.repoDir, ctx.baseSha), emit: (t, d) => ctx.emit(t as EventType, null, d) }); } catch (e) { process.stderr.write(`loki: standards checks skipped: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`); } if (pending) { const how = await settleWithin(pending, (roomS + STANDARDS_GRACE_S) * 1000); if (how !== "done") process.stderr.write(`loki: standards checks ${how === "timeout" ? `did not finish in ${roomS + STANDARDS_GRACE_S}s` : "failed"}; the run seals without them\n`); } } // D1 STANDARDS PACKS: after commit (and the closure rounds), before seal; null with no pack (nothing awaited); bounded by the time left before seal and pr plus a grace; writes no output, so seal reads what it would have read
+      if (todo[0] === "commit" && !knowledgeTried && !jumped && !(capHit || fatal !== null || stopped !== null) && outputs.implement?.exit === "done") { knowledgeTried = true; try { knowledgeBeforeCommit({ repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: ctx.baseSha, runId: ctx.runId, checks: outputs.verify?.checks, changed: changedFiles(ctx.repoDir, ctx.baseSha) }); } catch { /* knowledge never stops a run */ } } // KNOWLEDGE (plan section 9 step 1): after the final verify, before the commit stage, so verify, test selection and the risk tier never see the facts file; adopted: one new .github/loki/facts/<date>-<run>.facts the commit takes, else <record>/pending.facts; no output, event or verdict input
       const all = await Promise.allSettled(todo.map((n) => runStage(n, !isTail))), cut = all.find((x) => x.status === "rejected"); // allSettled: a parallel stage cut by a usage limit still settles before the run stops
       if (cut) throw (cut as PromiseRejectedResult).reason;
       const results = all.map((x) => (x as PromiseFulfilledResult<StageResult | null>).value);

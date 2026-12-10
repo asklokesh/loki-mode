@@ -33,6 +33,8 @@
 # E2E_STUB_TEST_EDIT=1: the implement session weakens calc.test.ts (adds a test.skip) and adds a new multiply.test.ts;
 # =update only appends a test case to calc.test.ts (assertions kept), plus the same new file; =mock adds a vi.mock call and =beforeeach a beforeEach hook (no case, no assertion lost); =delete only drops the add(2, 3) assertion (no case added back, which the count heuristic would offset).
 # E2E_STUB_SCOPE_EDIT=1: the implement session also edits util.ts (when the repo has one).
+# E2E_STUB_KNOW=1: the implement session also writes one per-run knowledge file .loki-knowledge/20261210-e10-x.md
+#   (committed repository knowledge, tests/min/engine10-e2e-stub.sh KNOW-PROBE).
 # E2E_STUB_BREAK_CFG=1: it also writes {"ok": false} to cfg.json (when the repo has one); E2E_STUB_LINTBAD=1: it also writes a tool.sh
 # that fails bash -n. Fix modes: cfgfirst fixes cfg.json first, multiply() next; linttwice leaves tool.sh broken in a new way once, then fixes it.
 # E2E_STUB_TYPE_ERROR=1: the implement session also appends `export const typed: number = "not a number";` to calc.ts (a tsc error, never seen by bun).
@@ -490,6 +492,7 @@ if [ "$stage" = "implement" ]; then
       printf '\nconst vi = { mock: (..._a: unknown[]) => {}, fn: (..._a: unknown[]) => () => {} };\nvi.mock("./idx-worker", () => ({\n  startWorker: %s,\n}));\n\ntest("run again", () => {\n  expect(run(3)).toBe(6);\n});\n' "$mockfn" >> idx.test.ts
     fi
     if [ "${E2E_STUB_SCOPE_EDIT:-}" = "1" ] && [ -f util.ts ]; then printf 'export const MODE = 2;\n' >> util.ts; fi
+    if [ "${E2E_STUB_KNOW:-}" = "1" ]; then mkdir -p .loki-knowledge; printf -- '---\nschema: loki.knowledge/1\nrun: e10-x\nbase: %s\nvisibility: repository\nfacts:\n  - {"kind":"test","scope":".","citation":{"path":"bunfig.toml","symbol":"[test]"},"source":"code","supersedes":[],"text":"bun test runs calc.test.ts"}\n---\n# Loki knowledge from run e10-x\n' "$(git rev-parse HEAD)" > .loki-knowledge/20261210-e10-x.md; fi # KNOW-PROBE
     if [ "${E2E_STUB_BREAK_CFG:-}" = "1" ] && [ -f cfg.json ]; then printf '{"ok": false}\n' > cfg.json; fi
     if [ "${E2E_STUB_TYPE_ERROR:-}" = "1" ]; then printf '\nexport const typed: number = "not a number";\n' >> calc.ts; fi # LINT-OWN: a type error bun never checks (tsc does)
     if [ "${E2E_STUB_UNUSED_IMPORT:-}" = "1" ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write("import fs from \"node:fs\";\n" + s)'; fi # LINT-OWN: an import the change never uses
