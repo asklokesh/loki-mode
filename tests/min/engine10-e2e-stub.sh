@@ -2999,7 +2999,7 @@ console.log("real=" + line(real));
 console.log("unmet=" + line(dlOf(unmet)) + " fails=" + line(dlOf(fails)) + " six=" + line(dlOf(six)));
 console.log("merge=" + line(dlOf(fx.receipt, fx.events, { branchMerges: false })) + " unknown=" + line(dlOf(fx.receipt, fx.events, { branchMerges: null })) + " scope=" + line(dlOf(fx.receipt, fx.events, { prScopeOk: false })));
 const ot = o.formatSummary({ ...base, display: dlOf(open) });
-console.log("open=" + line(dlOf(open)) + " listed=" + ot.split("\n").some((l) => /^ {12}reviewer finding still open after the fix: the escalation timer can fire twice\. Run loki start/.test(l)) + " notOnCount=" + !ot.split("\n").some((l) => l.includes("hold nothing") && l.includes("escalation timer")));
+console.log("open=" + line(dlOf(open)) + " listed=" + ot.split("\n").some((l) => /^ {12}a reviewer finding is still open: the escalation timer can fire twice\. Fix it in the pull request/.test(l)) + " notOnCount=" + !ot.split("\n").some((l) => l.includes("hold nothing") && l.includes("escalation timer")));
 const ver = { ...base, verdict: "VERIFIED", outcome: "VERIFIED", pr: { url: base.pr.url, draft: false }, notProven: ["one reviewer"] };
 console.log("verified=" + (o.formatSummary(ver) === o.formatSummary({ ...ver, display: real })) + " title=" + p.prTitle("VERIFIED", "/nonexistent", "add search", [], "READY FOR REVIEW") + " label=" + p.lokiLabelFor("VERIFIED", "READY FOR REVIEW").name);
 const rn = "reviewer note, not handed back and not a hold: the README example is long (disclosed, does not cap: INFO)";
@@ -4480,9 +4480,10 @@ print([r.get("source") for e in ev if e["type"]=="intent.revised" for r in e["da
 #    credentials, in _LOKI_PUSH_ERR and tries a failed push once more; a refusal (rc 2) is never retried. A stub runner plays the network: it
 #    fails the first push with a token-bearing error, and the second goes to a local bare repo. The real engine10-push.sh (local mode, a bare
 #    origin whose pre-receive hook rejects) puts git's words on its die line.
-# Planted defects (each turned its leg red on this commit, then restored): drop the retry block (transient leg reads rc 1, 1 attempt); drop the
-#    userinfo sed (the redaction leg finds x-access-token); die without ${_LOKI_PUSH_ERR} in local mode (the die-line leg misses the hook words); retry
-#    only the push line, as first written (the partial-clone fetch leg reads rc 1).
+# Planted defects (each turned its leg red on this commit, then restored): one attempt only (the transient leg reads rc 128, 1 attempt); the
+#    userinfo sed made a no-op (the redaction leg finds x-access-token); the token-shape sed made a no-op (the redaction leg finds the bare token);
+#    die without ${_LOKI_PUSH_ERR} in local mode (the die-line leg misses the hook words); a failed copy into the temp repo returns at once, not
+#    retried (the partial-clone fetch leg reads rc 1, 1 fetch).
 de_region="$(awk '/^_LOKI_WITHHELD_TOKENS=""$/ { on = 1 } on { print } on && /^_loki_withhold_github_tokens\(\) \{$/ { last = 1 } last && /^}$/ { exit }' "$ROOT/autonomy/run.sh")"
 DE="$T/deliver-eng"; mkdir -p "$DE/bin" "$DE/bare.git"
 git init -q --bare "$DE/bare.git"
@@ -4501,7 +4502,7 @@ de_runner() { # $1=git -C tmp push -q URL refspec
     if [ "$4" = push ]; then
         n=$((n + 1)); echo "$n" > "$DE/attempts"
         if [ "${DE_MODE}" = always ] || [ "$n" -eq 1 ]; then
-            printf "%s\n" "remote: Internal Server Error" "fatal: unable to access '"'"'https://x-access-token:${DE_TOK}@github.com/acme/fixture.git/'"'"': The requested URL returned error: 500" >&2
+            printf "%s\n" "remote: Internal Server Error" "remote: credentials ${DE_TOK} were refused" "fatal: unable to access '"'"'https://x-access-token:${DE_TOK}@github.com/acme/fixture.git/'"'"': The requested URL returned error: 500" >&2
             return 128
         fi
         "$1" "$2" "$3" push -q "$DE/bare.git" "$7"; return
@@ -4554,7 +4555,9 @@ case "$DE_DIE" in *"engine10-push: push refused or failed (rc=1): git push faile
 #    the lines printed, identical lines print once with "x2", and a pull request that could not be opened is its own PR line (branch, git's words,
 #    the publish command), never one of the items.
 # Planted defects (each turned its leg red on this commit, then restored): itemOf without the REVIEW_HOLD branch (choice leg); the reason count
-#    back to work items (count leg); add() without the line merge (x2 leg); formatSummary without the PR_NOT_OPENED filter (PR leg).
+#    back to work items (count leg); add() without the line merge (x2 leg); itemOf without the recorded reason (reason leg); keyOf without the
+#    name-only key for a check that did not run (one-item leg); formatSummary without the PR_NOT_OPENED filter (the VERIFIED leg lists it under
+#    NOT PROVEN); prFailureOf without publishableNote (policy-deny leg).
 DE_U="$(cd "$ROOT/loki-ts" && bun -e '
 const h = await import("./src/engine10/hold_labels.ts"), o = await import("./src/engine10/output.ts");
 const say = (ok, d, got = "") => console.log((ok ? "OK " : "NO ") + d + (ok || !got ? "" : ` (got: ${String(got).slice(0, 400).replace(/\n/g, " | ")})`));
@@ -4581,7 +4584,7 @@ const fl = o.formatSummary({ pr: null, prFailed: o.prFailureOf([pnp], "e10-x2"),
 say(!/NOT PROVEN|also:/.test(fl) && fl.includes("publish it: loki start --resume e10-x2"), "DELIVER-ENG B: on a VERIFIED run the push failure is not a NOT PROVEN line either", fl);
 const den = o.formatSummary({ pr: null, prFailed: o.prFailureOf(["PR not opened: policy denied (pr: deny)"], "e10-x3"), verdict: "VERIFIED", outcome: "VERIFIED", notProven: ["PR not opened: policy denied (pr: deny)"], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] });
 say(den.includes("why: policy denied (pr: deny)") && !den.includes("publish it:") && o.publishableNote(pnp) && !o.publishableNote("PR not opened: continue: x moved"), "DELIVER-ENG B: a policy deny or a moved draft gets no publish command (a second try meets the same refusal)", den);
-const cn = h.displayLabel(h.displayFactsOf([], { ...receipt, not_proven: [`not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL))`], held_by: [{ kind: "check not run", detail: chk }, { kind: "verify not proven", detail: `not run: ${chk} (no tests executed: every test in the file was skipped (the suite needs DATABASE_URL))` }] }, "PARTIAL"));
+const cn = h.displayLabel(h.displayFactsOf([], { ...receipt, not_proven: [`not run: ${chk} (no tests executed)`], held_by: [{ kind: "check not run", detail: chk }, { kind: "verify not proven", detail: `not run: ${chk} (no tests executed)` }] }, "PARTIAL"));
 say(cn.items.length === 1 && cn.disclosures === 0, "DELIVER-ENG C: a check that did not run, named by held_by and by its verify line, is one item and no disclosure", JSON.stringify(cn.items.map(h.itemLine)) + " " + cn.disclosures);
 say(o.formatSummary({ pr: null, verdict: "VERIFIED", outcome: "VERIFIED", notProven: [], flaky: [], cost: { usd: 1, provider: "claude", tokens: 10 }, wallS: 10, stages: [] }).split("\n").some((l) => /^PR: +none$/.test(l)) && o.prFailureOf(["a"], "e10-x") === null, "DELIVER-ENG B: a run with no push failure keeps \"PR: none\"");
 ' 2>&1; echo "EXIT $?")"
@@ -4591,7 +4594,9 @@ while IFS= read -r line; do case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) 
 # B end to end (real bin/loki, stub provider, local bare origin): the origin rejects the run branch (a pre-receive hook), so the run ends with no
 #    pull request; its summary says where the work is, git's words and the publish command; after the origin accepts again, `loki start --resume
 #    <run id>` publishes the finished run (branch at the sealed head, published-pr.json written, the signed log untouched) and a second call says
-#    it is already published. Planted defect: resumeFlag without the publishFinished hook (the publish leg reads "no interrupted engine10 run").
+#    it is already published; a --no-pr run is refused. Planted defects (each red on this commit, then restored): resumeFlag without the
+#    publishFinished hook (the publish legs read "no interrupted engine10 run"); publishFinished without its publishableNote gate (the --no-pr
+#    run is published).
 DE_TO=(); command -v timeout >/dev/null 2>&1 && DE_TO=(timeout 240)
 DEP="$T/pr-pushfail"; mkdir -p "$DEP"; git init -q --bare -b main "$DEP/origin.git"
 printf '#!/bin/sh\nwhile read o n r; do case "$r" in refs/heads/loki/*) [ -f "%s/reject" ] && { echo "the test origin rejects loki branches today" >&2; exit 1; } ;; esac; done\nexit 0\n' "$DEP" > "$DEP/origin.git/hooks/pre-receive"
