@@ -778,7 +778,7 @@ case "$res" in *PASS*) ;; *) bad "loop driver printed no legs: $(head -3 <<< "$r
 # KNOWLEDGE (ADR-0007 sections 3 to 5): committed repository knowledge, e10ext/knowledge_facts.ts, through fixtures/knowledge/facts.ts from source (each
 # leg names its planted defect): not opted in writes nothing; opted in writes one new .loki-knowledge file with valid front matter; an uncited fact is
 # rejected; a gone symbol is dropped at read; the run branch is never read; bidi stripped; a secret dropped; two runs never share a file; compaction is
-# lossless and skips issue-text facts; LOKI_KNOWLEDGE=off; separate-pr refused; show and compact from the CLI.
+# lossless and skips issue-text facts; LOKI_KNOWLEDGE=off; separate-pr held out of the work commit and opened alone; show and compact from the CLI.
 # READ PATH (same driver): CLAUDE.md, rules and AGENTS.md come from the base commit, never the run branch; symlink refused; cut recorded; bidi
 # stripped by the one shared function; opencode base copy; host kind per remote; rungs L0/L1/L2 with reasons through a fake exec (no network).
 mkdir -p "$T/home-know"

@@ -31,7 +31,7 @@ import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote
 import { rawHostId } from "../util/outbox.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
-import { REPO_ROOT } from "../util/paths.ts";
+import { REPO_ROOT } from "../util/paths.ts"; import { closeRecordedDraft, EARLY_DRAFT_MARK, openEarlyDraft } from "../util/receipt_record.ts";
 
 export interface GhIssue {
   number: number;
@@ -209,7 +209,9 @@ export function draftHolds(repoDir: string, pr: Pick<OpenLokiPr, "runId" | "body
   if (at.dir && at.runId) {
     try {
       const r = JSON.parse(readFileSync(join(at.dir, "receipt.json"), "utf8")) as Record<string, unknown>;
-      const np = Array.isArray(r["not_proven"]) ? keep((r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string").map(uncutFinding(at.dir))) : [];
+      const np0 = Array.isArray(r["not_proven"]) ? keep((r["not_proven"] as unknown[]).filter((x): x is string => typeof x === "string").map(uncutFinding(at.dir))) : [];
+      const answered = ((): string => { try { const t = (JSON.parse(readFileSync(join(at.dir!, "review-answer.json"), "utf8")) as { text?: unknown }).text; return typeof t === "string" ? t.trim() : ""; } catch { return ""; } })(); // `loki answer <run> --text`: the person's words on the review question
+      const np = answered ? keep([`the person answered the review question: ${answered}`, ...np0.filter((h) => !h.includes("QUESTION: "))]) : np0;
       const from = at.runId === pr.runId ? `the receipt of ${at.runId}` : `the receipt of ${at.runId}, the latest of ${at.chain} attempts on this pull request`;
       return { holds: np, from, verdict: typeof r["verdict"] === "string" ? r["verdict"] : null, runId: at.runId, dir: at.dir, fix: fixRunOf(r, np) };
     } catch { /* no local receipt (a fresh clone): the pull request body below */ }
@@ -312,6 +314,7 @@ export function openLokiPrGuard(o: { repoDir: string; slug: string; number: numb
   if (o.fresh) return { kind: "fresh", pr, line: `loki: starting ${ref} over (--fresh): its pull request will say it replaces ${pr.url}, which stays open until you close it` };
   const refuse = (why: string, first: string): RerunDecision => ({ kind: "refuse", code: 2, line: `loki: ${ref} already has an open Loki pull request: ${pr.url} (${why}); not starting a second one. Either ${first}, or ${fresh}` });
   if (!pr.draft) return refuse("ready for review", "review it there");
+  if (branch === claimBranch(o.number) && pr.body.includes(EARLY_DRAFT_MARK)) return null; // ADR-0007 early draft: opened at a claim, no result yet; the claim step stops on a live holder or releases a dead one
   const h = draftHolds(o.repoDir, pr);
   if (h.verdict === "SPEC_CONFLICT" && (h.runId ?? pr.runId)) return refuse("a draft that waits on one answer", `answer it with loki answer ${h.runId ?? pr.runId}`);
   if (!pr.headSha || !/^loki\/[A-Za-z0-9._\/-]+$/.test(branch) || branch.includes("..")) return refuse("a draft whose head commit could not be read", "rerun once gh shows it");
@@ -506,8 +509,8 @@ export function holderLine(n: number, branch: string, h: Holder): string {
   const who = h.pr?.state === "OPEN" ? `its pull request ${h.pr.url}` : h.trailers?.run ? `run ${h.trailers.run}${h.pr ? ` (last pull request ${h.pr.url}, ${h.pr.state.toLowerCase()})` : ", no pull request yet"}` : `no Loki run (the branch has no claim trailer and ${h.pr ? `its pull request ${h.pr.url} is ${h.pr.state.toLowerCase()}` : "no pull request"}: possibly a squat, see loki claim list)`;
   return `issue #${n} is already claimed: branch ${branch} on origin is at ${h.tip === "none" ? "nothing" : h.tip.slice(0, 12)}, held by ${who}. Nothing was run, and your local work is untouched. Review it there, or take it over with: loki claim --takeover ${n}`;
 }
-/** Minutes after which another machine's bare claim (no work, no pull request) counts as stale: LOKI_CLAIM_STALE_MIN, default 60; 0 turns it off. */
-export const CLAIM_STALE_MIN_DEFAULT = 60;
+/** Minutes after which another machine's bare claim (no work, no pull request) counts as stale: LOKI_CLAIM_STALE_MIN, default 1440 (a day: a run has no heartbeat, so a long build on another machine must never be taken over while it is still working); 0 turns it off. */
+export const CLAIM_STALE_MIN_DEFAULT = 1440;
 export function claimStaleMin(env: NodeJS.ProcessEnv = process.env): number {
   const raw = (env["LOKI_CLAIM_STALE_MIN"] ?? "").trim(), n = Number(raw);
   return raw !== "" && /^\d+(?:\.\d+)?$/.test(raw) && Number.isFinite(n) ? n : CLAIM_STALE_MIN_DEFAULT;
@@ -517,6 +520,7 @@ export function claimStaleMin(env: NodeJS.ProcessEnv = process.env): number {
  *  claim from another machine with no pull request whose claim commit is older than the stale limit (its committer time; o.staleMin minutes, 0 = never).
  *  A claim with an open pull request or with work on it is never stale by age. A failed pull request lookup (prKnown false) never counts as "none". */
 export function staleClaim(h: Holder, leaseHeld: boolean, o: { now?: Date; staleMin?: number } = {}): string | null {
+  if (leaseHeld && h.pr?.state === "OPEN" && h.pr.head === h.tip && h.bare === true && h.trailers?.machine === machineId()) return `it is a bare claim this machine made (run ${h.trailers.run}) whose run has ended; its early draft ${h.pr.url} holds no work`;
   if (h.pr?.state === "OPEN") return null;
   if (h.pr && h.pr.head === h.tip && (h.pr.state === "CLOSED" || h.pr.state === "MERGED")) return `its pull request ${h.pr.url} is ${h.pr.state.toLowerCase()} at that tip`;
   if (leaseHeld && h.bare === true && h.trailers?.machine === machineId() && h.pr === null && h.prKnown) return `it is a bare claim this machine made (run ${h.trailers.run}) whose run has ended`;
@@ -546,6 +550,7 @@ export function takeClaim(o: { repoDir: string; runDir: string; runId: string; i
     const h = readHolder({ repoDir: o.repoDir, slug: o.slug, branch, tip, ...(o.gh ? { gh: o.gh } : {}) });
     const stale = attempt === 0 && tip !== "none" ? staleClaim(h, o.leaseHeld, { ...(o.now ? { now: o.now } : {}), ...(o.staleMin !== undefined ? { staleMin: o.staleMin } : {}) }) : null;
     if (!stale) return { kind: "held", line: `loki: ${holderLine(o.issue, branch, h)}` };
+    if (h.pr?.state === "OPEN") { writeFileSync(join(o.runDir, "early-draft.json"), `${JSON.stringify({ url: h.pr.url, branch })}\n`); closeRecordedDraft(o.runDir, o.sh, `its run ${h.trailers?.run ?? "(unknown)"} ended before it pushed any work, and run ${o.runId} starts the issue again`); rmSync(join(o.runDir, "early-draft.json"), { force: true }); } // the old early draft, closed with one sentence before its branch goes
     const rel = o.sh(["release", branch, tip]);
     if (rel.status !== 0) return { kind: "held", line: `loki: ${holderLine(o.issue, branch, h)} (Loki tried to release it because ${stale}, and could not: ${shWhy(rel)})` };
     process.stderr.write(`loki: released the old claim ${branch} at ${tip.slice(0, 12)}: ${stale}\n`);
@@ -570,6 +575,8 @@ export function releaseClaim(runDir: string, sh: ClaimSh): string | null {
   if (!c || c.mode === "continue") return null;
   if (!c.claim_sha) return `loki: the claim ${c.branch} is kept: its record is from an older Loki and does not name the claim commit, so Loki cannot tell it holds no work; once you are sure no run holds it, remove it with: git push origin --delete ${c.branch}`;
   if (c.claim_sha !== c.tip) return `loki: the claim ${c.branch} is kept: it holds work this run pushed (at ${c.tip.slice(0, 12)}), so it is not deleted; continue it, or take it over with: loki claim --takeover ${c.issue}`;
+  const at = /^tip ([0-9a-f]{40,64})$/m.exec(sh(["ref-tip", c.branch]).stdout)?.[1];
+  if (at === c.tip) { const miss = closeRecordedDraft(runDir, sh, "no work from this run reached its branch, so it is released"); if (miss) process.stderr.write(`loki: ${miss}\n`); } // ADR-0007: the early draft is closed with one sentence before its branch is deleted, and only while the branch holds no pushed work
   const r = sh(["release", c.branch, c.tip]);
   if (r.status === 0) { writeClaim(runDir, { ...c, released: true }); return `loki: released the claim ${c.branch} (no pull request was opened)`; }
   if (r.status === 6) { writeClaim(runDir, { ...c, released: true }); return `loki: the claim ${c.branch} now belongs to another run (it is at ${(lostOf(r) ?? "another commit").slice(0, 12)}); left as it is`; }
@@ -598,7 +605,12 @@ export function claimForRun(o: { repoDir: string; runDir: string; runId: string;
   let parent = /^[0-9a-f]{40}$/.test(from) ? from : stackedOnLokiRun(o.repoDir)?.base_sha ?? "";
   if (!SHA_ANY.test(parent)) { try { parent = safeGit(o.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { parent = ""; } }
   if (!SHA_ANY.test(parent)) return { kind: "l0", line: `loki: could not read the base commit to claim #${issue.number} on; the run goes on with this machine's lease only (rung L0)` };
-  return takeClaim({ repoDir: o.repoDir, runDir: o.runDir, runId: o.runId, issue: issue.number, parent, slug: where.slug, sh: claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env }), leaseHeld: o.leaseIssue === issue.number, staleMin: claimStaleMin(env), ...(o.gh ? { gh: o.gh } : {}) });
+  const sh = claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env });
+  const out = takeClaim({ repoDir: o.repoDir, runDir: o.runDir, runId: o.runId, issue: issue.number, parent, slug: where.slug, sh, leaseHeld: o.leaseIssue === issue.number, staleMin: claimStaleMin(env), ...(o.gh ? { gh: o.gh } : {}) });
+  if (out.kind !== "claimed" || out.rec.mode !== "created" || !where.slug) return out;
+  const title = ((): string => { try { const t = (JSON.parse(readFileSync(join(o.runDir, "issue.json"), "utf8")) as { title?: unknown }).title; return typeof t === "string" ? t : ""; } catch { return ""; } })();
+  const draft = openEarlyDraft({ repoDir: o.repoDir, runDir: o.runDir, runId: o.runId, branch: out.rec.branch, issue: issue.number, title, sh, env }); // ADR-0007 pr.draft_early: a refusal opens it at the end as before
+  return draft ? { ...out, line: `${out.line}\n${draft}` } : out;
 }
 /** The supervisor's call for a continued draft (right after prepareContinue): the takeover of the draft's branch leased on its head, or null (no origin Loki pushes to). */
 export function claimForContinue(o: { repoDir: string; runDir: string; runId: string; cont: ContinueRecord; env?: NodeJS.ProcessEnv; scriptPath?: string }): ClaimOutcome | null {

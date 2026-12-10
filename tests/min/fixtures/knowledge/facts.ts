@@ -129,11 +129,26 @@ leg("kill switch LOKI_KNOWLEDGE=off: no write even when opted in, no read, show 
   ok(/off \(LOKI_KNOWLEDGE is off\)/.test(K.renderKnowledgeShow(K.knowledgeShow(d, "HEAD", { LOKI_KNOWLEDGE: "off" }))), "show");
 });
 
-leg("delivery separate-pr is refused with a plain message and writes nothing; external facts are refused (no write-down) (plant: writeConsent accepts any delivery)", () => {
+leg("delivery separate-pr: the file is held out of the work commit and committed alone on loki/knowledge-<run id> from the base, opened as its own pull request linking the work one; a failed push never throws; an unknown delivery is refused; external facts are refused (plant: holdOut leaves the file in the working tree)", () => {
   const [d, base] = repo({ "loki.yaml": "knowledge:\n  write: true\n  delivery: separate-pr\n" });
-  const c = K.writeConsent(d, base); ok(!c.on && /separate-pr is not available/.test(c.refused ?? ""), `consent: ${JSON.stringify(c)}`);
-  const [d2, b2] = repo({ "loki.yaml": OPTIN }); const r = K.writeRunKnowledge(d2, b2, "e10-ext", [nf("vendor docs say so", { source: "external" })], NOW);
-  ok(r.file === null && /audience/.test(r.refused[0]?.reason ?? ""), `external: ${JSON.stringify(r)}`);
+  const c = K.writeConsent(d, base); ok(c.on && c.delivery === "separate-pr" && !c.refused, `consent: ${JSON.stringify(c)}`);
+  const id = "e10-20261210T120000Z-5ep0", r = HOOK(d, base, id);
+  ok(r?.file && !existsSync(join(d, r.file)), `the file left the working tree: ${JSON.stringify(r)}`);
+  const rec = JSON.parse(readFileSync(join(d, ".git", K.RUN_RESULT_FILE), "utf8"));
+  ok(rec.delivery === "separate-pr" && rec.separate?.path === r.file && existsSync(rec.separate.saved), `record: ${JSON.stringify(rec)}`);
+  let seen: string[] = [];
+  const line = K.deliverSeparateKnowledge({ repoDir: d, runDir: join(d, ".git"), runId: id, workPrUrl: "https://github.com/acme/calc/pull/7", push: (b: string, t: string, f: string) => { seen = [b, t, readFileSync(f, "utf8")]; return { ok: true, url: "https://github.com/acme/calc/pull/8" }; } });
+  eq([seen[0], seen[1], seen[2]?.includes("https://github.com/acme/calc/pull/7")], [`loki/knowledge-${id}`, `Loki knowledge from run ${id}`, true], "push call");
+  ok(/opened the knowledge pull request https:\/\/github\.com\/acme\/calc\/pull\/8/.test(line ?? ""), `line: ${line}`);
+  const tip = git(d, "rev-parse", `refs/heads/loki/knowledge-${id}`);
+  eq([git(d, "rev-parse", `${tip}^`), git(d, "diff", "--name-only", base, tip)], [base, r!.file], "one commit on the base holding only the knowledge file");
+  eq(git(d, "status", "--porcelain", "--", ".loki-knowledge"), "", "the working tree is untouched");
+  const bad = K.deliverSeparateKnowledge({ repoDir: d, runDir: join(d, ".git"), runId: id, workPrUrl: "u", push: () => ({ ok: false, reason: "gh pr create failed" }) });
+  ok(/was not opened \(gh pr create failed\)/.test(bad ?? ""), `failure line: ${bad}`);
+  const [d3, b3] = repo({ "loki.yaml": "knowledge:\n  write: true\n  delivery: email\n" });
+  const c3 = K.writeConsent(d3, b3); ok(!c3.on && /not a known delivery/.test(c3.refused ?? ""), `unknown: ${JSON.stringify(c3)}`);
+  const [d2, b2] = repo({ "loki.yaml": OPTIN }); const r2 = K.writeRunKnowledge(d2, b2, "e10-ext", [nf("vendor docs say so", { source: "external" })], NOW);
+  ok(r2.file === null && /audience/.test(r2.refused[0]?.reason ?? ""), `external: ${JSON.stringify(r2)}`);
 });
 
 leg("brief block and event: framed as untrusted data; null (no event field) for a repository with no .loki-knowledge at base (plant: runKnowledge returns a record for an empty folder)", () => {

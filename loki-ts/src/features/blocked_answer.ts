@@ -1,12 +1,17 @@
 // `loki answer [<run-id>] ["<text>" | --text "..."]` closes the BLOCKED loop: the run resumes under the same run id
 // (util/run_outputs.ts resumeFlag), the answer joins its task text, and settled stages are not re-run. The answer comes
 // from the argument, --text, or the Control Plane answer file (<answerDir>/<source>/<run>.answer.txt). The resume is injected for tests.
+// A PARTIAL run held by a review question (review_state.questions[], display kind "review question") is answered without a resume:
+// `--accept` writes the Hub's own "It is fair" record (a run_decisions row in control.db, the table routes/decisions.ts writes) for each such item;
+// `--text` posts the text on the issue (engine10-push.sh issue-comment) and keeps it in the run folder, so the next `loki start` of the issue
+// continues the draft with that text as its open item (commands/issues_run.ts draftHolds).
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { conflictReasonOf, DECIDE_ANSWER, questionOf, readEvents, type QuestionCard } from "../engine10/events.ts";
 import { clipWords } from "../util/term_width.ts";
+import { displayFactsOf, displayLabel, holdItemId } from "../engine10/hold_labels.ts";
 import { eventsPath, latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { tenancyOn } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -15,6 +20,7 @@ export interface AnswerDeps {
   repoDir: string; env: NodeJS.ProcessEnv; answerDir: string;
   resume(runId: string, answer: string, opts?: { decide: boolean; card: QuestionCard | null }): Promise<number>;
   ask?: (prompt: string) => Promise<string | null>; // a TTY with no answer given: print the card and read one reply
+  dbPath?: string; recordFair?: typeof recordFair; issueComment?: (args: readonly string[]) => { status: number | null; stdout: string; stderr: string }; // review answers: test seams (default: the Hub database, the push child)
   out(line: string): void; err(line: string): void;
 }
 const clean = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
@@ -83,8 +89,77 @@ export function cardLines(runId: string, card: QuestionCard | null, question: st
   return [`Loki needs a decision: ${c.summary}`, ...c.choices.map((x, i) => `  ${i + 1}  ${x}`), ...(c.decidable ? ["  d  Let Loki decide (it picks the safest option and says what it chose)"] : []),
     ...(c.choices.length ? [`Answer: loki answer ${runId} --choice <n>`] : []), ...(c.decidable ? [`        loki answer ${runId} --decide`] : []), `        loki answer ${runId} --text "<your decision>"`];
 }
+/** The items of a finished PARTIAL run that are review questions, read from its local events as the Hub reads them (no receipt, outcome PARTIAL),
+ *  with the receipt sha the Hub keys decisions on. A string says why the run takes no review answer. */
+export interface ReviewRun { runId: string; runDir: string; receipt: string; items: { id: string; kind: string; file: string | null; raw: string; what: string }[] }
+export function readReviewQuestions(repoDir: string, runId: string): ReviewRun | string {
+  if (!validId(runId)) return "invalid run id (letters, digits, . _ - only)";
+  const p = eventsPath(runsRoot(process.env, repoDir), runId);
+  if (!existsSync(p)) return `run ${runId} not found`;
+  const evs = readEvents(p), verdict = evs.findLast((e) => e.type === "run.completed")?.data.verdict;
+  if (verdict !== "PARTIAL") return `run ${runId} is not a PARTIAL run waiting on a review question (verdict ${typeof verdict === "string" ? verdict : "none yet"})`;
+  const sealed = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined, receipt = typeof sealed?.["receipt_sha256"] === "string" && /^[0-9a-f]{64}$/.test(sealed["receipt_sha256"] as string) ? sealed["receipt_sha256"] as string : "";
+  if (!receipt) return `run ${runId} has no sealed receipt`;
+  let items: ReviewRun["items"] = [];
+  try { items = displayLabel(displayFactsOf(evs, null, "PARTIAL")).items.filter((i) => i.kind === "review question").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
+  if (!items.length) return `run ${runId} holds no review question`;
+  return { runId, runDir: p.slice(0, -"/events.jsonl".length), receipt, items };
+}
+/** The Hub's "It is fair" record for each review question, written straight into the Hub database (control.db, table run_decisions) with the
+ *  route's own idempotency (the same person, decision and note on the same receipt is not written twice). Only an existing database that already
+ *  holds the run is written; no database is created or migrated. Returns how many rows were written, or why nothing was. */
+export async function recordFair(dbPath: string, repoDir: string, r: ReviewRun, now: Date = new Date()): Promise<{ written: number; existing: number } | string> {
+  if (!existsSync(dbPath)) return `the Hub database ${dbPath} does not exist yet`;
+  const { Database } = await import("bun:sqlite");
+  const db = new Database(dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!db.query("select name from sqlite_master where type = 'table' and name = 'run_decisions'").get()) return "the Hub database has no decisions table (start the Hub once with loki control serve)";
+    const rows = db.query("select source_id, ended_at from runs where run_id = ?").all(r.runId) as { source_id: string; ended_at: string | null }[];
+    const own = sourceId(repoDir), row = rows.find((x) => x.source_id === own) ?? (rows.length === 1 ? rows[0] : undefined);
+    if (!row) return rows.length ? `the Hub holds run ${r.runId} under more than one source, none of them this checkout's` : `the Hub has not received run ${r.runId} yet`;
+    if (!row.ended_at) return `the Hub does not show run ${r.runId} as finished yet`;
+    const who = "local", at = now.toISOString(); let written = 0, existing = 0; // the Hub owner's actor label (control-plane actor.ts actorLabel("local"))
+    for (const it of r.items) {
+      const last = db.query("select decision, actor, note from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(row.source_id, r.runId, r.receipt, it.id) as { decision: string; actor: string; note: string | null } | null;
+      if (last && last.decision === "fair" && last.actor === who && last.note === null) { existing++; continue; }
+      db.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(row.source_id, r.runId, r.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), "fair", null, who, at);
+      written++;
+    }
+    return { written, existing };
+  } catch (e) { return `the Hub database could not be written (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; } finally { db.close(); }
+}
+/** The person's own words on a review question, kept in the run folder; the next `loki start` of the issue continues the draft with them as its open item. */
+export const REVIEW_ANSWER_FILE = "review-answer.json";
+/** `loki answer <run> --accept | --text "..."` for a run held by a review question. Never resumes the run. */
+async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string }, d: AnswerDeps): Promise<number> {
+  if (o.accept) {
+    const res = await (d.recordFair ?? recordFair)(d.dbPath ?? (await import("../commands/control.ts")).controlDb(d.env), d.repoDir, r);
+    if (typeof res === "string") {
+      writeFileSync(join(r.runDir, "review-accept.json"), `${JSON.stringify({ decision: "fair", items: r.items.map((i) => i.id), receipt_sha256: r.receipt, at: new Date().toISOString() })}\n`);
+      d.err(`loki answer: your decision is saved in ${join(r.runDir, "review-accept.json")}, but it is not in the Hub: ${res}. Rerun loki answer ${r.runId} --accept once the Hub shows the run, or decide it there.`);
+      return 1;
+    }
+    d.out(`Recorded in the Hub that the change in ${r.runId} is fair as it is, for ${r.items.length} review question${r.items.length === 1 ? "" : "s"}${res.existing ? ` (${res.existing} already recorded)` : ""}.`);
+    return 0;
+  }
+  const text = (o.text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").trim().slice(0, MAX_ANSWER);
+  if (!text) { d.err(`loki answer: no text; pass loki answer ${r.runId} --text "<what you want>"`); return 2; }
+  writeFileSync(join(r.runDir, REVIEW_ANSWER_FILE), `${JSON.stringify({ text, at: new Date().toISOString() })}\n`);
+  const ir = await import("../commands/issues_run.ts"), issue = ir.runIssue(r.runDir);
+  let posted = "";
+  if (issue) {
+    const origin = (await import("../util/engine_origin.ts")).readOriginUrl(d.repoDir), body = join(r.runDir, "review-answer.md");
+    writeFileSync(body, `${text}\n\n(The answer to the review question on Loki run ${r.runId}.)\n`);
+    const res = origin ? (d.issueComment ?? ((args: readonly string[]) => ir.claimSh(d.repoDir, origin, { env: d.env })(args)))(["issue-comment", `${issue.repo}#${issue.number}`, body]) : null;
+    posted = res && res.status === 0 && !/^skipped:/m.test(res.stdout) ? `Your answer is on issue ${issue.repo}#${issue.number}. ` : `Your answer was not posted on the issue (${res ? (res.stdout.match(/^skipped: (.*)$/m)?.[1] ?? `exit ${res.status}`) : "no origin"}); it is kept with the run. `;
+  }
+  d.out(`${posted}Run loki start ${issue ? `${issue.repo}#${issue.number}` : "<the same issue>"} again: it continues the draft with your answer as the open item.`);
+  return 0;
+}
 export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> {
-  let runId = "", text: string | undefined, decide = false, choice: string | undefined;
+  let runId = "", text: string | undefined, decide = false, choice: string | undefined, accept = false;
   const pos: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -96,13 +171,21 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
     else if (a === "--decide") decide = true;
     else if (a === "--choice") { if (i + 1 >= args.length) { d.err("loki answer: --choice needs a number"); return 2; } choice = args[++i]; }
     else if (a.startsWith("--choice=")) choice = a.slice(9);
+    else if (a === "--accept") accept = true;
     else if (!a.startsWith("-")) pos.push(a);
     else { d.err(USAGE); return 2; }
   }
   if (pos.length > 0 && /^e10-[A-Za-z0-9-]+$/.test(pos[0]!)) runId = pos.shift()!; // a run id, else the first word is already the answer
   if (pos.length > 1 || (pos.length === 1 && text !== undefined)) { d.err(USAGE); return 2; }
   if (pos.length === 1) text = pos[0];
-  if ([decide, choice !== undefined, text !== undefined].filter(Boolean).length > 1) { d.err("loki answer: give one of --decide, --choice <n> or the answer text"); return 2; }
+  if ([decide, choice !== undefined, text !== undefined, accept].filter(Boolean).length > 1) { d.err("loki answer: give one of --decide, --choice <n>, --accept or the answer text"); return 2; }
+  if (accept && !runId) { d.err("loki answer: --accept needs the run id: loki answer <run-id> --accept"); return 2; }
+  if (accept && typeof readBlocked(d.repoDir, runId) !== "string") { d.err(`loki answer: run ${runId} is BLOCKED and waits on an answer; --accept is for a PARTIAL run's review question. Answer it with --choice, --text or --decide`); return 2; }
+  if (runId && (accept || text !== undefined) && typeof readBlocked(d.repoDir, runId) === "string") { // not BLOCKED: a PARTIAL run's review question, else the usual refusal below
+    const rv = readReviewQuestions(d.repoDir, runId);
+    if (typeof rv !== "string") return answerReview(rv, { accept, ...(text !== undefined ? { text } : {}) }, d);
+    if (accept) { d.err(`loki answer: ${rv}`); return 2; }
+  }
   const id = runId || newestBlocked(d.repoDir) || latestRunId(runsRoot(process.env, d.repoDir));
   if (!id) { d.err("loki answer: no runs found; nothing is BLOCKED"); return 2; }
   const b = readBlocked(d.repoDir, id);
@@ -136,7 +219,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
   if (file && rc !== 2 && rc !== 3) consumeAnswerFiles(file.files); // the resume ran: a later block never reuses this answer; a refused resume keeps it
   return rc;
 }
-const USAGE = 'usage: loki answer [<run-id>] ["<text>" | --text "..." | --choice <n> | --decide]';
+const USAGE = 'usage: loki answer [<run-id>] ["<text>" | --text "..." | --choice <n> | --decide]\n       loki answer <run-id> --accept | --text "<what you want>"   (a PARTIAL run held by a review question)';
 export function runAnswerCli(args: string[]): Promise<number> {
   const safe = answerEnv(process.env); // the resumed run is headless and never sees chat or control secrets
   for (const k of Object.keys(process.env)) if (!(k in safe)) delete process.env[k];

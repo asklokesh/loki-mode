@@ -175,17 +175,46 @@ export const EARLY_DRAFT_FILE = "early-draft.json";
 export function recordRunDraft(runDir: string, url: string, branch: string): void {
   try { writeFileSync(join(runDir, EARLY_DRAFT_FILE), `${JSON.stringify({ url, branch })}\n`, "utf8"); } catch { /* a missing record only means the draft is not closed for you */ }
 }
+/** Runs one engine10-push.sh call (pinned origin and credentials already in it). The claim's own runner (commands/issues_run.ts claimSh) fits. */
+export type PushRunner = (args: readonly string[]) => { status: number | null; stdout: string; stderr: string };
+/** The body line that marks a draft opened at the claim, before any work was pushed (read by the rerun guard; the end-of-run body replaces it). */
+export const EARLY_DRAFT_MARK = "<!-- loki-early-draft -->";
+/** ADR-0007 pr.draft_early at the claim: right after the claim commit lands on origin, the draft pull request is opened from the claim branch
+ *  (engine10-push.sh pr-draft-open, which pushes nothing). The claim commit is an empty commit on the base, so no secret check is skipped: the
+ *  work itself is pushed at the end through push-pr and its checks as before. Off for a bot author (the end-of-run code and the close act as
+ *  that author) and a stacked slice (LOKI_PR_BASE). Returns a line, or null when nothing was opened. Never throws: any refusal (a forge that
+ *  does not take a pull request with no change, no push access, a local origin) falls back silently to opening at the end. */
+export function openEarlyDraft(a: { repoDir: string; runDir: string; runId: string; branch: string; issue: number; title: string; sh: PushRunner; env: NodeJS.ProcessEnv; now?: Date }): string | null {
+  try {
+    if (!draftEarlyOn(a.repoDir) || (a.env["LOKI_PR_BASE"] ?? "") !== "") return null;
+    const author = ((a.env["LOKI_PR_AUTHOR"] ?? "").trim() || (() => { const t = lokiYamlTexts(a.repoDir)[0]; return t === undefined ? "" : yamlKey(t, "pr", "author") ?? ""; })()).toLowerCase();
+    if (author === "bot") return null;
+    const title = `Loki in progress: ${a.title.replace(/[\r\n]+/g, " ").trim() || `issue #${a.issue}`}`.slice(0, 200);
+    const body = join(a.runDir, "early-draft-body.md");
+    writeFileSync(body, `Loki is working on this. Run ${a.runId}, started ${(a.now ?? new Date()).toISOString()}.\n\nThis is for issue #${a.issue}. When the run ends, this pull request gets the run's result and its receipt.\n\n${EARLY_DRAFT_MARK}\n`, "utf8");
+    const r = a.sh(["pr-draft-open", a.branch, title, body]);
+    const lines = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean), url = lines[lines.length - 1] ?? "";
+    if (r.status !== 0 || !/^https:\/\/[^\s]+\/pull\/\d+$/.test(url)) return null;
+    recordRunDraft(a.runDir, url, a.branch);
+    return `loki: opened the draft pull request ${url} from ${a.branch}; the run's result replaces its text at the end`;
+  } catch { return null; }
+}
+/** Closes the draft this run recorded (early-draft.json) with one plain sentence ("Loki closed this draft: <reason>.") through the push child's pr-close, which closes only an open
+ *  draft of the authenticated user. Returns a line saying it was not closed, or null (closed, or nothing to close). Never throws. */
+export function closeRecordedDraft(runDir: string, sh: PushRunner, reason: string): string | null {
+  try {
+    let rec: { url?: unknown };
+    try { rec = JSON.parse(readFileSync(join(runDir, EARLY_DRAFT_FILE), "utf8")) as { url?: unknown }; } catch { return null; }
+    const num = typeof rec.url === "string" ? /\/pull\/(\d+)$/.exec(rec.url)?.[1] : undefined;
+    if (!num) return null;
+    const body = join(runDir, "draft-close.md");
+    writeFileSync(body, `Loki closed this draft: ${reason.replace(/[\r\n]+/g, " ").slice(0, 300)}.\n`, "utf8");
+    const r = sh(["pr-close", num, body]);
+    return r.status === 0 ? null : `the draft ${String(rec.url)} was not closed (exit ${r.status ?? "unknown"}); close it by hand`;
+  } catch { return "the run's draft was not closed; close it by hand"; }
+}
 /** Closes this run's own open draft with one plain sentence through engine10-push.sh pr-close. Returns a not-proven line on failure, null
  *  when there was nothing to close or it closed. Never throws: a failed close never fails the run. */
 export function closeRunDraft(a: { runDir: string; scriptPath: string; env: NodeJS.ProcessEnv; reason: string; timeoutMs: number }): string | null {
-  try {
-    let rec: { url?: unknown };
-    try { rec = JSON.parse(readFileSync(join(a.runDir, EARLY_DRAFT_FILE), "utf8")) as { url?: unknown }; } catch { return null; }
-    const num = typeof rec.url === "string" ? /\/pull\/(\d+)$/.exec(rec.url)?.[1] : undefined;
-    if (!num) return null;
-    const body = join(a.runDir, "draft-close.md");
-    writeFileSync(body, `Loki closed this draft because the run ended with nothing to deliver: ${a.reason.replace(/[\r\n]+/g, " ").slice(0, 300)}.\n`, "utf8");
-    const r = spawnSync("bash", [a.scriptPath, "pr-close", num, body], { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" });
-    return r.status === 0 ? null : `the draft ${String(rec.url)} was not closed (exit ${r.status ?? "unknown"}); close it by hand`;
-  } catch { return "the run's draft was not closed; close it by hand"; }
+  return closeRecordedDraft(a.runDir, (args) => { const r = spawnSync("bash", [a.scriptPath, ...args], { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; }, `the run ended with nothing to deliver: ${a.reason}`);
 }
