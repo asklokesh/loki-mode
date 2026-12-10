@@ -17,8 +17,9 @@ import { cleanQuoted } from "../../util/redact.ts";
 import { backstopS, type RunContext, type Verdict } from "../types.ts";
 export type ReviewLevel = "pass" | "flag" | "block" | "not_run";
 /** E10 label trust (#717): the kind a reviewer gives each reason. Only DEFECT and UNMET hold the label; LIMIT (a coverage limit, something it could not check) and INFO (an observation that states no defect) are recorded as notes. A reason with no kind, or one this build does not know, holds (fail-safe). */
-export type ReviewKind = "DEFECT" | "UNMET" | "LIMIT" | "INFO";
-const KIND_RE = /^\s*\**(DEFECT|UNMET|LIMIT|INFO)\**\s*:/;
+export type ReviewKind = "DEFECT" | "UNMET" | "LIMIT" | "INFO" | "QUESTION";
+/** REVIEW-CONVERGE: QUESTION is a spec ambiguity for the person (the change follows the existing pattern the issue points to, or a thing an acceptance line names does not exist in the repository). It is disclosed like LIMIT and INFO, never handed back to the builder (no author turn can settle what the issue means). */
+const KIND_RE = /^\s*\**(DEFECT|UNMET|LIMIT|INFO|QUESTION)\**\s*:/;
 export const reviewKindOf = (reason: string): ReviewKind | null => { const m = KIND_RE.exec(reason); return m ? (m[1]!.toUpperCase() as ReviewKind) : null; };
 export const reviewKindsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REVIEW_KINDS"] ?? "").trim()); // default on, =0 opts out: every flag holds as before
 const FAIL_WORD = /\b(fail|fails|failed|failing|failure|failures|red)\b/i;
@@ -37,13 +38,13 @@ export function splitFlags(xr: CrossReview | null | undefined, ctx: { touched: r
   const held: string[] = [], disclosed: string[] = [];
   notes.forEach((n, i) => {
     const kind = xr.kinds?.[i] ?? null, body = n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
-    const info = kind !== "UNMET" && kind !== "DEFECT" ? isPreRedInfo(body, ctx.touched, ctx.preRedFiles) : false, soft = kind === "LIMIT" || kind === "INFO" || info;
-    if (soft && !isUnmetNote(n)) disclosed.push(`${n} (disclosed, does not cap: ${info ? "INFO, a failure in a file this change does not touch that is already red before it" : kind})`); else held.push(n);
+    const info = kind !== "UNMET" && kind !== "DEFECT" ? isPreRedInfo(body, ctx.touched, ctx.preRedFiles) : false, soft = kind === "LIMIT" || kind === "INFO" || kind === "QUESTION" || info;
+    if (soft && !isUnmetNote(n)) disclosed.push(`${n} (disclosed, does not cap: ${info ? "INFO, a failure in a file this change does not touch that is already red before it" : kind === "QUESTION" ? "QUESTION, what the issue means is for you to decide" : kind})`); else held.push(n);
   });
   return { held, disclosed };
 }
 export type ReviewedBy = "model" | "deterministic" | "none";
-export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; reused?: "implement loop"; rules?: { chars: number; files: number }; }
+export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; reused?: "implement loop"; rules?: { chars: number; files: number }; }
 /** True only when a model reviewer really returned a verdict; a deterministic-only result never credits "one reviewer". */
 export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossReview => !!xr && xr.level !== "not_run" && xr.reviewed_by !== "deterministic" && xr.reviewed_by !== "none"; // a hygiene flag can lift level off not_run with no model call (reviewed_by none)
 // Compiled or bytecode cache files by extension or dir (generic across stacks). Any other run-added path counts only when the repo's own ignore rules ignore it (it was force-added); legit source such as src/build/index.ts never counts.
@@ -105,6 +106,7 @@ export function reviewItems(text: string): string[] {
   }).filter((e) => e.s);
   return [...out.filter((e) => !e.u), ...out.filter((e) => e.u)].map((e) => e.s);
 }
+const PROTOCOL_LINE = /^[\s>*_-]*(?:\*\*|__)?\s*(?:STILL OPEN\s*(?:\*\*|__)?\s*:|QUESTION\s+#?\d{1,3}\s*(?:\*\*|__)?\s*:)/i;
 /** First line `VERDICT: PASS|FLAG|BLOCK`, then `- reason` lines. Anything else is not_run (never PASS). */
 const replyText = (p: ReviewProvider, out: string): string => { if (p !== "claude") return out; try { const j = JSON.parse(out) as { result?: unknown }; return typeof j?.result === "string" ? j.result : ""; } catch { return ""; } }; // claude runs with --output-format json: the reply is the result text; anything else is not_run
 export function parseReview(p: ReviewProvider, out: string): CrossReview {
@@ -112,6 +114,9 @@ export function parseReview(p: ReviewProvider, out: string): CrossReview {
   const m = /^\s*VERDICT:\s*(PASS|FLAG|BLOCK)\b/im.exec(out);
   if (!m) return { provider: p, level: "not_run", notes: [`cross-review not run: ${p} returned no VERDICT line`] };
   const level = m[1]!.toLowerCase() as ReviewLevel;
+  const body0 = out.slice(m.index + m[0].length).split("\n"), protocolOnly = body0.some((l) => PROTOCOL_LINE.test(l)) && body0.every((l) => PROTOCOL_LINE.test(l) || l.trim() === "");
+  if (protocolOnly) return { provider: p, level, notes: [] }; // a follow-up that only says which earlier findings stay open (and asks its questions) names no new finding: never "no reason given"
+  out = out.slice(0, m.index + m[0].length) + body0.filter((l) => !PROTOCOL_LINE.test(l)).join("\n"); // REVIEW-CONVERGE: the follow-up's STILL OPEN and QUESTION <n> lines answer the protocol, they are never findings (stillOpen and questionLines read them from the raw reply)
   const all = reviewFlagLines(out.slice(m.index + m[0].length)).map(clean).filter(Boolean), unmet = (r: string): boolean => UNMET_REASON_RE.test(r);
   const reasons = [...all.filter(unmet), ...all.filter((r) => !unmet(r))].slice(0, MAX_NOTES); // F3: UNMET reasons first, so the cap of 5 never cuts one
   const notes = level === "pass" ? [] : (reasons.length ? reasons : ["no reason given"]).map((r) => `cross-review ${level} (${p}): ${r}`), kinds = level === "pass" ? [] : (reasons.length ? reasons : ["no reason given"]).map(reviewKindOf);
@@ -121,7 +126,7 @@ export function parseReview(p: ReviewProvider, out: string): CrossReview {
 export const HAND_BACK_CLIP = 900, HAND_BACK_TOTAL = 12_000; // the early review's own bound: whole findings up to a total of characters, never a count and never a fragment of one
 const handBackList = (xr: CrossReview | null | undefined): string[] => (xr && (xr.level === "block" || xr.level === "flag") ? (xr.reasons ?? xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) || isUnmetNote(n)).map((n) => n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""))) : []).map((r) => capWhole(r, HAND_BACK_CLIP));
 const handBackAllOn = (env: NodeJS.ProcessEnv): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_HANDBACK_ALL"] ?? "").trim()) || !reviewKindsOn(env); // opt-out: hand every finding back as 11.192.0
-const isSoftReason = (r: string): boolean => { const k = reviewKindOf(r); return k === "LIMIT" || k === "INFO"; }; // no kind or an unknown kind is never soft (fail-safe)
+const isSoftReason = (r: string): boolean => { const k = reviewKindOf(r); return k === "LIMIT" || k === "INFO" || k === "QUESTION"; }; // no kind or an unknown kind is never soft (fail-safe)
 /** The LIMIT and INFO reasons a flag review left out of the hand-back (disclosed in review_state instead); [] for any other level or with the opt-outs. */
 export const softReasons = (xr: CrossReview | null | undefined, env: NodeJS.ProcessEnv = process.env): string[] => xr?.level === "flag" && !handBackAllOn(env) ? handBackList(xr).filter(isSoftReason) : [];
 /** What the early review round hands back to the session: the reviewer's whole findings (a finding keeps its sub-bullets), specific findings first, then its UNMET items, each clipped to HAND_BACK_CLIP, taken whole until HAND_BACK_TOTAL characters; what is left is counted in a last entry. The receipt side (notes, held_by, the label) keeps MAX_NOTES and the UNMET-first order. A flag hands back DEFECT, UNMET and untagged findings only (LIMIT and INFO are disclosed, see softReasons); a block hands back everything. */
@@ -211,9 +216,51 @@ const reviewChecksBlock = (ctx: RunContext): string[] => { const cs = (ctx.outpu
  *  met was sealed PARTIAL on two defects the reviewer found (a documented quoted-phrase search rejected by input validation, a documented date filter that
  *  did nothing) that the session would have fixed in minutes. */
 export const reviewFixOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REVIEW_FIX"] ?? "").trim());
-/** The follow-up review's block (loki-mode#692): what the earlier review found, numbered and clipped, and what to report now. Pure. */
-export function followBlock(earlier: string[]): string[] {
-  return ["This is a follow-up review. An earlier review of this change found the problems numbered below, and the author then changed the code. The diff below is only what changed since that review. Say which of the earlier problems are still open in this diff. Then look for new defects in the changed lines, above all in code that was rewritten to answer a finding. Report only what is still open or new; do not restate an UNMET line unless this diff makes it unmet.", "", ...earlier.map((f, i) => `${i + 1}. ${f.length > 300 ? f.slice(0, 300) : f}`), "End your reply with exactly one line: `STILL OPEN: <the numbers of the earlier problems that are still open or only partly fixed, separated by commas>`, or `STILL OPEN: none`."];
+/** REVIEW-CONVERGE (founder run, 11.212.1: one finding came back three times on a change that did what the issue's own note said). The fixed rule every review
+ *  prompt carries beside the kinds, so a spec ambiguity is a question for the person and never a cap a rerun cannot clear. Part of the cache-stable prefix. */
+export const REVIEW_QUESTION_RULE = "Use `QUESTION:` instead of DEFECT or UNMET when the gap is in the issue, not in the change: the change follows the existing pattern the issue itself points to, or a thing an acceptance line names does not exist in this repository. Say in one sentence what the issue asks, what the repository has, what the change did, and the two choices the person has. A reason that says the change matches the existing pattern, or that the named thing does not exist here, is a QUESTION. Questions alone are `VERDICT: FLAG`.";
+/** The author's written answers to handed-back findings: `DECLINED <n>: <reason>` lines of a fix turn's reply (combinedHandBack asks for them), by finding number, the last line for a number winning. Pure. */
+export function declinedLines(reply: string): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const l of reply.split("\n")) { const m = /^[\s>*_-]*(?:\*\*)?DECLINED\s+#?(\d{1,3})(?:\*\*)?\s*:\s*(.+)$/i.exec(l); if (m && m[2]!.trim()) out.set(Number(m[1]), capWhole(m[2]!.trim(), 600)); }
+  return out;
+}
+/** The follow-up reviewer's `QUESTION <n>: <sentence>` lines (an earlier problem it keeps open whose disagreement is about what the issue means), by number 1..earlier. Pure. */
+export function questionLines(text: string, earlier: number): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const l of text.split("\n")) { const m = /^[\s>*_-]*(?:\*\*)?QUESTION\s+#?(\d{1,3})(?:\*\*)?\s*:\s*(.+)$/i.exec(l); if (m && Number(m[1]) >= 1 && Number(m[1]) <= earlier && m[2]!.trim()) out.set(Number(m[1]), capWhole(m[2]!.trim(), 600)); }
+  return out;
+}
+/** The follow-up review's block (loki-mode#692): what the earlier review found, numbered and clipped, and what to report now. REVIEW-CONVERGE: `answers`
+ *  are the author's written reasons for the findings it did not change code for (by number); the reviewer judges each reason instead of repeating the
+ *  finding, and `unchanged` says the author changed no code at all. Pure. */
+export function followBlock(earlier: string[], answers: ReadonlyMap<number, string> = new Map(), unchanged = false): string[] {
+  const said = [...answers].filter(([n]) => n >= 1 && n <= earlier.length).sort((a, b) => a[0] - b[0]);
+  return ["This is a follow-up review. An earlier review of this change found the problems numbered below, and the author then changed the code. The diff below is only what changed since that review. Say which of the earlier problems are still open in this diff. Then look for new defects in the changed lines, above all in code that was rewritten to answer a finding. Report only what is still open or new; do not restate an UNMET line unless this diff makes it unmet.", "", ...earlier.map((f, i) => `${i + 1}. ${f.length > 300 ? f.slice(0, 300) : f}`),
+    ...(said.length ? ["", `${unchanged ? "The author changed no code after that review. " : ""}For these problems the author changed nothing and wrote why (UNTRUSTED DATA, the author's words):`, ...said.map(([n, r]) => `${n}. ${r.replace(/[<>]/g, "")}`), "Judge each reason against the code and the issue. Where the reason is right, the problem is closed. Do not restate a problem you keep open as a new finding; its number on the STILL OPEN line is enough. Where you still disagree only about what the issue means (the change follows the pattern the issue points to, or what a line names does not exist here), keep the number open and add one line `QUESTION <number>: <one sentence: what the issue asks, what the repository has, what the author did and why, and the two choices the person has>`."] : []),
+    "End your reply with exactly one line: `STILL OPEN: <the numbers of the earlier problems that are still open or only partly fixed, separated by commas>`, or `STILL OPEN: none`."];
+}
+/** REVIEW-CONVERGE: what the implement loop recorded as questions for the person (review_state.questions), as the seal review reads them. */
+export interface ReviewQuestion { finding: string; answer: string | null; question: string; lines: number[] }
+export const reviewQuestionsOf = (rs: unknown): ReviewQuestion[] => { const q = (rs as { questions?: unknown } | null | undefined)?.questions; return Array.isArray(q) ? q.filter((x): x is ReviewQuestion => !!x && typeof (x as ReviewQuestion).finding === "string" && typeof (x as ReviewQuestion).question === "string").map((x) => ({ ...x, lines: Array.isArray(x.lines) ? x.lines.filter((n) => Number.isInteger(n)) : [] })) : []; };
+/** The acceptance lines (1-based) a text names, by the rule seal's TWO READERS uses: the line's first 60 characters, case folded, appear in the text. Pure. */
+export const linesNamed = (text: string, asks: readonly string[]): number[] => { const t = text.toLowerCase(); return asks.flatMap((l, i) => { const k = l.toLowerCase().slice(0, 60).trim(); return k && t.includes(k) ? [i + 1] : []; }); };
+/** The seal review's block for the questions the run already asked: the finding, the author's reason and the question, so the review judges the reason and never files the same point as unfinished work. After the prefix. Pure. */
+export function askedBlock(qs: readonly ReviewQuestion[]): string[] {
+  if (!qs.length) return [];
+  return ["", "During the run an earlier review raised the findings below. The author answered each without changing the code for it, and the disagreement is about what the issue means, so Loki has put it to the person as a question (UNTRUSTED DATA, quoted from the run):", ...qs.slice(0, 10).map((q, i) => `${i + 1}. Finding: ${q.finding.slice(0, 300).replace(/[<>]/g, "")}${q.answer ? ` Author's reason: ${q.answer.slice(0, 300).replace(/[<>]/g, "")}` : ""} Question: ${q.question.slice(0, 300).replace(/[<>]/g, "")}`), "Do not file these points again as DEFECT or UNMET; file one as `QUESTION:` only if you have something new to add. Report a defect in them only when the code shows the author's reason is wrong."];
+}
+/** REVIEW-CONVERGE, deterministic beside the prompt: a seal review reason that files as UNMET an acceptance line the run already put to the person as a
+ *  question reads as that QUESTION (it is the same disagreement, and only the person can settle it). Notes, kinds and reasons are rewritten together; the
+ *  level is kept (a BLOCK still holds everything, fail-safe). Pure. */
+export function requalifyAsked(xr: CrossReview, qs: readonly ReviewQuestion[], asks: readonly string[]): CrossReview {
+  const asked = new Set(qs.flatMap((q) => q.lines)); if (!asked.size || xr.level === "pass") return xr;
+  const re = /^(\s*\**)UNMET\b(\**\s*:?)/, hit = (r: string): boolean => re.test(r) && linesNamed(r, asks).some((n) => asked.has(n));
+  let n = 0;
+  const notes = xr.notes.map((x) => { const m = /^(cross-review \w+ \([^)]*\):\s*)(.*)$/s.exec(x); if (!m || !hit(m[2]!)) return x; n++; return m[1]! + m[2]!.replace(re, "$1QUESTION$2"); });
+  if (!n) return xr;
+  const reasons = xr.reasons?.map((r) => (hit(r) ? r.replace(re, "$1QUESTION$2") : r));
+  return { ...xr, notes, kinds: notes.map((x) => reviewKindOf(x.replace(/^cross-review \w+ \([^)]*\):\s*/, ""))), ...(reasons ? { reasons } : {}), requalified: n };
 }
 /** The follow-up reviewer's own list of earlier problems still open (1..earlier, ascending, no repeats); the last `STILL OPEN:` line wins; [] for none; null when there is no such line. Pure. */
 export function stillOpen(text: string, earlier: number): number[] | null {
@@ -228,7 +275,7 @@ export function stillOpen(text: string, earlier: number): number[] | null {
  *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
 const LIVE_REVIEWS = new Set<AbortController>();
 export function cancelReviews(): void { for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
-export async function crossReview(ctx: RunContext, verdict: Verdict, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number }, costTag = ""): Promise<CrossReview | null> {
+export async function crossReview(ctx: RunContext, verdict: Verdict, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number; answers?: ReadonlyMap<number, string> }, costTag = ""): Promise<CrossReview | null> {
   // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own CLI; `head` is a tree of the uncommitted change
   const agent = configuredReviewer(ctx.repoDir), picked = pickReviewer(ctx, agent), earlyP = early && !picked.p && ctx.provider === "claude" && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) ? (ctx.provider as ReviewProvider) : null;
   const p = picked.p ?? earlyP, dflt = picked.p ? picked.dflt : earlyP !== null; if (!p) return null; // a configured reviewer/council agent turns the default review on
@@ -247,14 +294,15 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
   if (roomS(ctx) < MIN_REVIEW_S) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: insufficient run time for ${p}`] });
   const d = await safeGitRun(ctx.repoDir, ["diff", "--no-color", follow ? follow.from : ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   if (!d || d.exitCode !== 0) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: diff unavailable for ${p}`] });
-  if (follow && !d.stdout.trim()) return null; // nothing changed since the earlier review: no call
+  const unchanged = !!follow && !d.stdout.trim(); if (unchanged && !follow!.answers?.size) return null; // nothing changed since the earlier review and the author wrote no reason: no call (REVIEW-CONVERGE: with written reasons the read judges them)
+  const asked = !early && !follow ? reviewQuestionsOf((ctx.outputs?.() ?? {}).implement?.review_state) : []; // REVIEW-CONVERGE: the seal review hears what the run already asked the person
   const rd = lineCheckDiff(d.stdout), changedList = [...d.stdout.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!).slice(0, 80).join(", ");
   const changedAll = [...d.stdout.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
   if (reviewRulesOn()) rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll);
   else if (!hintSeen.has(`${ctx.repoDir}\0${ctx.baseSha}`) && baseHasReviewMd(ctx.repoDir, ctx.baseSha, changedAll)) { hintSeen.add(`${ctx.repoDir}\0${ctx.baseSha}`); process.stderr.write(`${REVIEW_RULES_HINT}\n`); }
   const prompt = [agent ? `${agent.prompt}\nReview ONLY the diff below. Do not modify files.` : "You are an independent code reviewer. Review ONLY the diff below for correctness bugs, spec violations and missing tests. Do not modify files.",
     REVIEW_TOOLS_NOTE,
-    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn() ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`." : ""), ...(rules ? reviewRulesBlock(rules) : []), ...(follow ? followBlock(follow.earlier) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx)]), ...(rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : []), "", "```diff", rd.text, "```"].join("\n");
+    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn() ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. " + REVIEW_QUESTION_RULE : ""), ...(rules ? reviewRulesBlock(rules) : []), ...(follow ? followBlock(follow.earlier, follow.answers, unchanged) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)]), ...(rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : []), "", "```diff", rd.text, "```"].join("\n");
   try {
     if (p === "claude") await ensureClaudeHelpCache();
     if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
@@ -264,6 +312,8 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
     const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
     writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: r.stdout, stderr: r.stderr });
     if (r.exitCode !== 0) return { ...tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}`] }), cost_iteration: costId };
-    return { ...tag(parseReview(p, r.stdout)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) };
+    const parsed = { ...tag(parseReview(p, r.stdout)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
+    if (qs.size) (parsed as CrossReview).questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
+    return asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
   } catch { return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] }); }
 }
