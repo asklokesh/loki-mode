@@ -101,6 +101,7 @@ export function buildPlan(runId: string, verdict: Verdict, refs: { base: string;
     const [sha, subject, trailers] = rec.trim().split("\x1f");
     if (!sha) continue;
     if (!(trailers ?? "").split(",").map((t) => t.trim()).includes(runId)) { excluded++; continue; }
+    { const t = /^[0-9a-f]{40,64}$/.test(sha) ? g(repoDir, ["rev-parse", `${sha}^{tree}`, `${sha}^^{tree}`]) : { status: 1, stdout: "" }, tt = lines(t.stdout); if (t.status === 0 && tt.length === 2 && tt[0] === tt[1]) continue; } // an empty commit (the issue claim, ADR-0007) changes nothing: git revert would stop on it
     const onDefault = defaultBranch !== null && g(repoDir, ["merge-base", "--is-ancestor", "--end-of-options", sha, defaultBranch]).status === 0;
     let state: CommitState = "local-only";
     if (onDefault) state = "on-default";

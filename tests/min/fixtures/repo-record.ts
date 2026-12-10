@@ -469,6 +469,14 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const l2 = ir.releaseClaim(rd2, ir.claimSh(d, o8)) ?? "";
     eq([tipOn(o8, "loki/issue-2"), ir.heldClaim(rd2), l2.includes("now belongs to another run"), l2.includes("--delete")], [moved, null, true, false], `moved: ${l2}`);
   });
+  await leg("K10 loki undo plans no revert of the empty claim commit (git revert stops on an empty commit); the run's work commit is still planned", async () => {
+    const { buildPlan } = await import(join(ROOT, "loki-ts/src/commands/undo.ts"));
+    const d = mkRepo("k10"); g(d, "branch", "-M", "main"); const b0 = g(d, "rev-parse", "HEAD"), id = "e10-20261210T000010Z-0010";
+    const cl = ir.claimCommit(d, b0, 10, id, "claim"); g(d, "merge", "--ff-only", "-q", cl); writeFileSync(join(d, "u.txt"), "u\n"); g(d, "add", "u.txt"); g(d, "commit", "-qm", "work", "-m", `Loki-Run: ${id}`);
+    const head = g(d, "rev-parse", "HEAD"), run = (a: string[]) => spawnSync("git", ["-C", d, ...a], { encoding: "utf8" }) as any;
+    const p = buildPlan(id, "VERIFIED", { base: b0, head }, d, null, (_r: string, a: readonly string[]) => run([...a]));
+    eq(p.commits.map((c: any) => c.sha), [head], "planned commits");
+  });
   await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
     const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));
     yes(calls.length >= 1 && calls.every((l) => l.includes("--match-head-commit")), `merge calls: ${JSON.stringify(calls)}`);
