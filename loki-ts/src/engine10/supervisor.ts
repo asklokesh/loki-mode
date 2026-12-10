@@ -24,7 +24,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { budgetNext, budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
-import { formatHeartbeatLine, formatStageLine, spendSoFar, failedNoPrLine, formatSummary, heldByKindsOf, notProvenForDisplay, preModelTiming, EXIT, exitCodeOf, outcomeOf, reasonOf, currentAttempt, usageLimitOfRun, type Outcome } from "./output.ts";
+import { formatHeartbeatLine, formatStageLine, spendSoFar, failedNoPrLine, formatSummary, prFailureOf, heldByKindsOf, notProvenForDisplay, preModelTiming, EXIT, exitCodeOf, outcomeOf, reasonOf, currentAttempt, usageLimitOfRun, type Outcome } from "./output.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, envWithPwd, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
 import { askIntent, confirmRequested, issueAcceptance, CONSOLE_ACCEPTANCE_ENV } from "../util/intent_card.ts";
@@ -735,7 +735,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const display = await runDisplay(events, res.verdict, res.outcome, runDir, res.tampered); // #760 F2: display only, never read by a gate
   const mergeSaved = events.findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data.base_merge as { saved?: unknown } | undefined, mergeRes0 = json ? null : (await import("../util/base_guard.ts")).mergeResultLine(runDir), mergeRes = mergeRes0 && typeof mergeSaved?.saved === "string" && /^refs\/loki\/merge-attempt\/[A-Za-z0-9-]+$/.test(mergeSaved.saved) ? `${mergeRes0}\nyour session's attempt is saved at ${mergeSaved.saved}` : mergeRes0, mergeYes = !!mergeRes && mergeRes.endsWith(": yes"); // BASE-SYNC (#762)
   const out = json ? `${JSON.stringify({ ok: EXIT[res.outcome] === 0, outcome: res.outcome, stop: res.stop, run_id: runId, receipt_sha256: res.receiptSha, display_label: display?.label ?? res.outcome, display_reason: display?.reason ?? null })}\n` : renderMainOutput(events, {
-    pr: res.prUrl ? { url: res.prUrl, draft: res.verdict !== "VERIFIED" } : null,
+    pr: res.prUrl ? { url: res.prUrl, draft: res.verdict !== "VERIFIED" } : null, prFailed: res.prUrl ? null : prFailureOf(res.notProven, runId), // DELIVER-ENG B: where the work is, why, and the publish command
     verdict: res.verdict, outcome: res.outcome, reason: reasonOf(events, res.tampered, res.stop, res.outcome), receipt: { sha: res.tampered ? null : res.receiptSha, tampered: res.tampered, signed: res.tampered ? null : (events.findLast((e) => e.type === "receipt.sealed")?.data.signed as boolean | undefined) ?? null }, notProven: res.notProven, heldByKinds: heldByKindsOf(events), display, flaky: ((f.stages["verify"]?.data.flaky as unknown[] | undefined) ?? []).filter((n): n is string => typeof n === "string"),
     cost: {
       usd, provider, tokens: summaryTokens(f, sawCost), ...summaryCache(events, res.tampered), note: !res.tampered && cli && (usd === null || events.some((e) => e.type === "cost" && e.data.source === "cli-invoker-unmetered")) ? "CLI invoker records no cost" : null,

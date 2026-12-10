@@ -6045,6 +6045,24 @@ _loki_run_neutral() {
     )
 }
 
+# PUSH-REASON: the last few stderr lines of a failed git step, for the die
+# message and the receipt note (the last 4 lines, the "To <url>" line left
+# out, so a remote's own "remote:" reason is kept). Credentials never pass: URL userinfo is cut,
+# GitHub token shapes and authorization values are masked, control characters
+# are dropped. Reads stdin; prints one line, at most 400 characters.
+_loki_push_err_clean() {
+    local _t
+    _t="$(LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed -E \
+        -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]*@#\1#g' \
+        -e 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[redacted]/g' \
+        -e 's/((x-access-token|[Aa]uthorization|[Tt]oken|[Pp]assword)[\"]?[:=] ?|([Bb]earer|[Bb]asic) )[^[:space:]\"]+/\1[redacted]/g' \
+        | awk 'NF && !/^To / { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); l[++n] = $0 } END { s = n > 4 ? n - 3 : 1; for (i = s; i <= n; i++) printf "%s%s", (i > s ? " | " : ""), l[i] }')"
+    [ -n "$_t" ] || _t="git gave no error text"
+    printf '%s' "${_t:0:400}"
+}
+_LOKI_PUSH_ERR=""
+_loki_push_refused() { _LOKI_PUSH_ERR="$1"; log_warn "$1"; }
+
 # _loki_trusted_push <runner> <repo-dir> <branch>: push <branch> of the agent
 # repo to its github.com origin without loading the agent repo's config in
 # the credentialed process. <runner> is the credential re-grant wrapper
@@ -6054,16 +6072,17 @@ _loki_run_neutral() {
 # still validated, then the push goes to https://github.com/<dest>.git, a fork
 # the push child resolved from gh and checked, never a value from the tree.
 _loki_trusted_push() {
-    local _runner="$1" _dir="$2" _branch="$3" _dest="${4:-}" _url _tmp _rc=1
-    _dir="$(cd "$_dir" 2>/dev/null && pwd -P)" || return 1
-    git check-ref-format --branch "$_branch" >/dev/null 2>&1 || return 1
+    local _runner="$1" _dir="$2" _branch="$3" _dest="${4:-}" _url _tmp _rc=1 _errf
+    _LOKI_PUSH_ERR=""
+    _dir="$(cd "$_dir" 2>/dev/null && pwd -P)" || { _LOKI_PUSH_ERR="the repository directory could not be opened"; return 1; }
+    git check-ref-format --branch "$_branch" >/dev/null 2>&1 || { _LOKI_PUSH_ERR="'$_branch' is not a valid branch name"; return 1; }
     _url="$(git -C "$_dir" config --get remote.origin.url 2>/dev/null)" || _url=""
     if ! _loki_github_repo_from_url "$_url" >/dev/null; then
-        log_warn "Not pushing branch '$_branch': $(_loki_origin_refusal "$_url")."
+        _loki_push_refused "Not pushing branch '$_branch': $(_loki_origin_refusal "$_url")."
         return 2
     fi
     if [ -n "$_LOKI_ORIGIN_PINNED" ] && [ "$_url" != "$_LOKI_PINNED_ORIGIN" ]; then
-        log_warn "Not pushing branch '$_branch': origin changed during the run (it was $(_loki_github_repo_from_url "$_LOKI_PINNED_ORIGIN" 2>/dev/null || echo "not a GitHub repository") when the run started). Loki does not push to a destination the agent could have chosen."
+        _loki_push_refused "Not pushing branch '$_branch': origin changed during the run (it was $(_loki_github_repo_from_url "$_LOKI_PINNED_ORIGIN" 2>/dev/null || echo "not a GitHub repository") when the run started). Loki does not push to a destination the agent could have chosen."
         return 2
     fi
     # never push a default branch, for every caller (on_run_complete,
@@ -6074,28 +6093,27 @@ _loki_trusted_push() {
     local _repo _def=""
     case "$_branch" in
         main|master|HEAD)
-            log_warn "Not pushing branch '$_branch': Loki never pushes directly to a default branch."
+            _loki_push_refused "Not pushing branch '$_branch': Loki never pushes directly to a default branch."
             return 2 ;;
     esac
     _repo="$(_loki_github_repo_from_url "$_url")"
     local _origin_url="$_url"
     if [ -n "$_dest" ]; then
         if ! _loki_github_repo_from_url "https://github.com/${_dest}.git" >/dev/null; then
-            log_warn "Not pushing branch '$_branch': fork destination '$_dest' is not a plain OWNER/REPO."
+            _loki_push_refused "Not pushing branch '$_branch': fork destination '$_dest' is not a plain OWNER/REPO."
             return 2
         fi
         _repo="$_dest" _url="https://github.com/${_dest}.git"
     fi
     _def="$(_loki_run_neutral "$_repo" "$_runner" gh repo view "$_repo" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)" || _def=""
     if [ -z "$_def" ]; then
-        log_warn "Not pushing branch '$_branch': could not resolve the default branch of $_repo, and Loki never risks a direct push to it."
+        _loki_push_refused "Not pushing branch '$_branch': could not resolve the default branch of $_repo, and Loki never risks a direct push to it."
         return 2
     fi
     if [ "$_branch" = "$_def" ]; then
-        log_warn "Not pushing branch '$_branch': it is the default branch of $_repo, and Loki never pushes directly to the default branch."
+        _loki_push_refused "Not pushing branch '$_branch': it is the default branch of $_repo, and Loki never pushes directly to the default branch."
         return 2
     fi
-    _tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || return 1
     # FC-TRUSTED-PUSH-PARTIAL-CLONE: a partial agent clone (extensions.partialclone,
     # or a remote.<n>.promisor true/yes/on/1 on newer git; both read as data)
     # holds objects it never downloaded, and upload-pack does not lazy-fetch
@@ -6115,29 +6133,53 @@ _loki_trusted_push() {
         _partial=1
         _up="/usr/bin/env -i PATH=/usr/bin:/bin GIT_NO_LAZY_FETCH=1 $(printf '%q' "$(command -v git)") upload-pack"
     fi
-    # --update-shallow: a shallow agent repo's history ends in shallow roots,
-    # which a plain fetch rejects while still exiting 0. The rev-parse makes a
-    # silently empty fetch fail here instead of at the push.
-    if git init -q --template= "$_tmp" >/dev/null 2>&1 \
-        && { [ -z "$_partial" ] || {
-            git -C "$_tmp" config core.repositoryformatversion 1 \
-            && git -C "$_tmp" config extensions.partialclone loki-base \
-            && git -C "$_tmp" config remote.loki-base.url "$_origin_url" \
-            && git -C "$_tmp" config remote.loki-base.promisor true \
-            && git -C "$_tmp" config remote.loki-base.partialclonefilter blob:none \
-            && GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --filter=blob:none loki-base "+refs/heads/*:refs/remotes/loki-base/*" >/dev/null 2>&1; }; } \
-        && { if [ -n "$_partial" ]; then
-            GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --update-shallow --upload-pack "$_up" "$_dir" "+refs/heads/$_branch:refs/heads/$_branch" >/dev/null 2>&1
+    # PUSH-RETRY: a failed attempt (a network or server error in a fetch or in
+    # the push; every refusal above returned 2 before this point) is made once
+    # more, from a fresh temporary repository, after a pause.
+    local _try _wait="${LOKI_PUSH_RETRY_S:-5}"
+    case "$_wait" in '' | *[!0-9]*) _wait=5 ;; esac
+    [ "$_wait" -le 60 ] || _wait=60
+    for _try in 1 2; do
+        _rc=1
+        _tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || { _LOKI_PUSH_ERR="could not create a temporary directory for the push"; return 1; }
+        # PUSH-REASON: every git step below writes its stderr here (a file in
+        # the fresh repo's work tree, never committed or pushed), so a failure
+        # carries git's own words, cleaned of credentials, to the caller.
+        _errf="$_tmp/.loki-push-stderr"
+        : >"$_errf"
+        # --update-shallow: a shallow agent repo's history ends in shallow roots,
+        # which a plain fetch rejects while still exiting 0. The rev-parse makes a
+        # silently empty fetch fail here instead of at the push.
+        if git init -q --template= "$_tmp" >/dev/null 2>&1 \
+            && { [ -z "$_partial" ] || {
+                git -C "$_tmp" config core.repositoryformatversion 1 \
+                && git -C "$_tmp" config extensions.partialclone loki-base \
+                && git -C "$_tmp" config remote.loki-base.url "$_origin_url" \
+                && git -C "$_tmp" config remote.loki-base.promisor true \
+                && git -C "$_tmp" config remote.loki-base.partialclonefilter blob:none \
+                && GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --filter=blob:none loki-base "+refs/heads/*:refs/remotes/loki-base/*" >/dev/null 2>>"$_errf"; }; } \
+            && { if [ -n "$_partial" ]; then
+                GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --update-shallow --upload-pack "$_up" "$_dir" "+refs/heads/$_branch:refs/heads/$_branch" >/dev/null 2>>"$_errf"
+            else
+                git -C "$_tmp" fetch -q --no-tags --update-shallow "$_dir" "+refs/heads/$_branch:refs/heads/$_branch" >/dev/null 2>>"$_errf"
+            fi; } \
+            && git -C "$_tmp" rev-parse -q --verify "refs/heads/$_branch" >/dev/null 2>&1; then
+            _rc=0
+            # `-C "$_tmp"`: git starts repository discovery in the fresh repo, so
+            # the agent repo is never found, whatever the caller's cwd.
+            "$_runner" git -C "$_tmp" push -q "$_url" "refs/heads/$_branch:refs/heads/$_branch" 2>>"$_errf" || _rc=$?
+            [ "$_rc" -eq 0 ] || _LOKI_PUSH_ERR="git push failed: $(_loki_push_err_clean <"$_errf")"
         else
-            git -C "$_tmp" fetch -q --no-tags --update-shallow "$_dir" "+refs/heads/$_branch:refs/heads/$_branch" >/dev/null 2>&1
-        fi; } \
-        && git -C "$_tmp" rev-parse -q --verify "refs/heads/$_branch" >/dev/null 2>&1; then
-        _rc=0
-        # `-C "$_tmp"`: git starts repository discovery in the fresh repo, so
-        # the agent repo is never found, whatever the caller's cwd.
-        "$_runner" git -C "$_tmp" push -q "$_url" "refs/heads/$_branch:refs/heads/$_branch" || _rc=$?
-    fi
-    rm -rf "$_tmp"
+            _LOKI_PUSH_ERR="could not copy branch '$_branch' into a clean repository for the push: $(_loki_push_err_clean <"$_errf")"
+        fi
+        rm -rf "$_tmp"
+        if [ "$_rc" -eq 0 ]; then _LOKI_PUSH_ERR=""; return 0; fi
+        if [ "$_try" = 1 ]; then
+            log_warn "Push of branch '$_branch' failed ($_LOKI_PUSH_ERR). Trying once more in ${_wait}s."
+            sleep "$_wait"
+        fi
+    done
+    log_warn "Push of branch '$_branch' failed after 2 attempts: $_LOKI_PUSH_ERR"
     return "$_rc"
 }
 

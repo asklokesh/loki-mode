@@ -215,7 +215,7 @@ export function checkpointProblem(runDir: string, events: readonly EventEnvelope
 }
 /** `openOk`: a record still "open" is accepted. Set only by a caller that has verified the signed checkpoint: an open record is all a crash in the publish phase can leave, and
  *  everything the resume then trusts lies at or before that checkpoint, so a tamper after it (or a child holding a copy of the open record) changes nothing it reads. */
-export function runStateProblem(runDir: string, runId: string, receiptSha: string, openOk = false): string | null {
+export function runStateProblem(runDir: string, runId: string, receiptSha: string, openOk = false, closedOk = false): string | null { // closedOk (DELIVER-ENG B): publishing a finished run whose pull request was not opened; the record must still be signed, untampered and bound to this receipt
   const f = join(runDir, "run.state.json");
   let r: Obj;
   try { if (lstatSync(f).isSymbolicLink()) return "run.state.json is a symlink"; r = JSON.parse(readFileSync(f, "utf8")) as Obj; } catch { return `run.state.json is missing or unreadable; the supervisor's integrity verdict for this run is unknown; ${FRESH}`; }
@@ -231,6 +231,7 @@ export function runStateProblem(runDir: string, runId: string, receiptSha: strin
   if (r["receipt_sha256"] !== receiptSha) return "run.state.json is not bound to this receipt";
   if (r["state"] === "closed" && r["outcome"] === "CANCELLED") return null; // written after the final verify with every child dead, so no child can hold a copy of it
   if (r["state"] === "open" && openOk) return null;
+  if (r["state"] === "closed" && closedOk) return null;
   if (r["state"] === "open") return `the supervisor never recorded a clean end for this run (a crash leaves only an open record, and a child could hold a copy of it); ${FRESH}`;
   return `the supervisor closed this run as ${String(r["outcome"])}; it is not an interrupted run`;
 }
