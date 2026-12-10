@@ -291,7 +291,9 @@ ds() { (cd "$R" && STUB_GH_DIR="$G" TARGET_DIR="$R" bash -c '. "$1"; RED= GREEN=
 c0=$(gh_calls); o="$(ds 7)"; c1=$(gh_calls); S="$(stream "$R")"
 [ "$((c1 - c0))" = 2 ] && [ "$(jf data.source <<< "$S")|$(jf data.status <<< "$S")|$(jf data.signature <<< "$S")|$(jf data.url <<< "$S")" = "observed:github_actions|succeeded|<absent>|https://github.com/acme/web/actions/runs/991" ] \
     && ok "D5 a merged PR's workflow run is recorded observed, succeeded, unsigned, with its run URL; two gh calls" || bad "D5 observe: calls $((c1 - c0)) $(jf data <<< "$S")"
-has "D5 loki deploy status shows the deploy as observed, not signed by Loki" "$o" "production: succeeded at 2026-12-09T"
+# The observed deploy's time is when Loki read the pipeline (observed_at, the wall clock), so the line is pinned to the stream's value, not a date.
+d5at="$(jf data.observed_at <<< "$S")"
+[[ "$d5at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && has "D5 loki deploy status shows the deploy as observed, not signed by Loki, at its observed_at" "$o" "production: succeeded at $d5at (observed" || bad "D5 observed_at is not an ISO time: $d5at"
 has "D5 loki deploy status marks it observed" "$o" "(observed (github_actions, not signed by Loki))"
 o2="$(ds 7)"; [ "$(stream "$R" | wc -l | tr -d ' ')" = 1 ] && ok "D5 the same run and status read again is not recorded twice" || bad "D5 duplicate: $(stream "$R" | wc -l)"
 : > "$G/fail"; c0=$(gh_calls); o3="$(ds 7)"; rm -f "$G/fail"
