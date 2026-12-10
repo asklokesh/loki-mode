@@ -1094,8 +1094,11 @@ fi
 # Commands ported in Phase 2 -- route to Bun. Everything else goes to bash.
 # Two-token routes (provider show/list, memory list/index) match on the first
 # token only; the Bun dispatcher handles subcommand routing internally.
+# ADR-0007: `loki onboard pr` (the onboarding pull request) is Bun; plain `loki onboard` stays the bash codebase tour.
+_loki_onboard_bun="__no_onboard_pr__"
+if [ "${1:-}" = "onboard" ] && [ "${2:-}" = "pr" ]; then _loki_onboard_bun="onboard"; fi
 case "${1:-}" in
-    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|answer|address|undo|runs|verify-pr|improve|completion|__complete)
+    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|answer|address|undo|runs|verify-pr|improve|completion|__complete|"$_loki_onboard_bun")
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added for autonomy/run.sh phase1-hooks calls.
         # v7.5.28: kpis added (Phase K MVP: read-only KPI snapshot).

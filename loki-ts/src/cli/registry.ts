@@ -181,7 +181,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("status", "Show control plane reachability", { flags: [bool("--json", "Print one JSON object")] }),
     ],
   }),
-  cmd("runs", "FOLD", "bun", "List runs across registered projects", "R100-008: one list over the loki projects registry", { migrate: "loki status", flags: [json] }),
+  cmd("runs", "FOLD", "bun", "List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust", "R100-008: one list over the loki projects registry", { migrate: "loki status", flags: [json, bool("--remote", "This repository's Loki pull requests on GitHub, each receipt verified, unchecked or unverified; refreshes this machine's run record")] }),
   cmd("intent", "FOLD", "bun", "Show a past run's intent card", "Read-only intent view", { migrate: "loki status <run>", subcommands: [sub("show", "Print the intent card and answer", { positionals: [runId] })] }),
   cmd("kpis", "HIDE", "bun", "KPI snapshot (alias of report kpis)", "Bun-native KPI report", { flags: [json, str("--since", "<Nd|YYYY-MM-DD>", "Limit iteration totals to a window")] }),
   cmd("improve", "HIDE", "bun", "Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export)", "New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons", {
@@ -277,7 +277,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("try", "REMOVED", "bash", "Try Loki on a public repo in a temp clone, keep only the receipt", "Onboarding: never touches your checkout", { migrate: "Use: loki start <repo url> --no-pr from a fresh clone", flags: [bool("--dry-run", "Clone, print the clone path, task and estimate, no model call"), str("--provider", "<name>", "claude or opencode"), str("--max-cost", "<usd>", "Hard per-run cap in USD (default 2)")], positionals: [{ name: "url", type: "string" }] }),
   cmd("factory", "FOLD", "bash", "loki start with the autonomy policy printed", "propose, execute, operate unchanged", { migrate: "loki start -v" }),
   cmd("welcome", "FOLD", "bash", "First-run opener", "Onboarding", { migrate: "loki doctor" }),
-  cmd("onboard", "FOLD", "bash", "Onboard to a codebase", "Overlaps wiki", { migrate: "loki chat" }),
+  cmd("onboard", "FOLD", "both", "Onboard to a codebase; onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki", "Overlaps wiki; ADR-0007 onboarding pull request", { migrate: "loki chat", subcommands: [sub("pr", "Open one pull request adding loki.yaml (knowledge writing, receipt comment, early draft) and a CODEOWNERS line for .loki-knowledge/", { flags: [bool("--dry-run", "Print the files and the pull request text; change nothing")] })] }),
   cmd("setup-skill", "FOLD", "bash", "Install the skill symlinks", "Setup", { migrate: "loki doctor --fix" }),
   cmd("self-update", "HIDE", "bash", "Update Loki", "Maintenance", { aliases: ["self_update", "update"] }),
   cmd("remote", "REMOVED", "bash", "Remote session", "Engine-neutral", { migrate: "Use: loki status", aliases: ["rc"] }),

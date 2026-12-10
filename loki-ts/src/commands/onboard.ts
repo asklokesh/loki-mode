@@ -1,0 +1,92 @@
+// `loki onboard pr` (ADR-0007, Defaults, consent and opt-outs): prepares ONE pull request that turns on what Loki needs the repository's
+// consent for, written out so a reviewer sees every default: loki.yaml (knowledge.write true, the receipt and draft defaults), a CODEOWNERS
+// line for /.loki-knowledge/, and the loki/** ruleset guidance in the body. Nothing happens unless the user runs it. It writes through the
+// GitHub API on a branch of its own (never loki/, which is the run index), so the local checkout is not touched.
+// New file: no command owns repository onboarding; the bash `loki onboard` is the codebase tour and keeps working unchanged.
+import { spawnSync } from "node:child_process";
+import { githubRepoOf } from "../util/receipt_record.ts";
+
+export const ONBOARD_BRANCH = "loki-onboard";
+export const ONBOARD_TITLE = "Set up Loki for this repository";
+
+export function onboardYaml(): string {
+  return [
+    "# Loki settings for this repository. Schema: https://autonomi.dev/schemas/loki-yaml.schema.json",
+    "knowledge:",
+    "  write: true        # each run that learned something adds one .loki-knowledge/<date>-<run id>.md file to its pull request",
+    "receipts:",
+    "  pr_comment: true   # one comment per run on its pull request with the signed receipt; cost is shown only on a private repository",
+    "  trusted_keys: []   # public keys from `loki keys export` whose receipts count as verified; add them by reviewed pull request",
+    "pr:",
+    "  draft_early: true  # open the run's draft pull request at its first push and update that same pull request at the end",
+    "",
+  ].join("\n");
+}
+export const codeownersLine = (owner: string): string => `/.loki-knowledge/ @${owner}`;
+export function onboardBody(repo: string, owner: string, codeownersPath: string): string {
+  return [
+    "This pull request turns on Loki for this repository. Nothing changes until it is merged, and every setting below can be changed or removed later.",
+    "",
+    "What it adds:",
+    "",
+    "- `loki.yaml` with knowledge writing on, the receipt comment on, and the early draft on. Each setting has a comment saying what it does.",
+    `- A line in \`${codeownersPath}\` so changes to \`.loki-knowledge/\` need a review from @${owner}. Change the owner to a team if you prefer.`,
+    "",
+    "Recommended, not applied by Loki: a ruleset on `refs/heads/loki/**` with Restrict creations, Restrict updates and Restrict deletions, with the Loki GitHub App as the bypass actor. It stops anyone else from taking over a Loki work branch. Skip it if people run Loki from their own machines with their own login, because the ruleset would block them.",
+    "",
+    `Settings, then Rules, then Rulesets in ${repo}.`,
+    "",
+    "To turn something off later, set `knowledge.write: false`, `receipts.pr_comment: false` or `pr.draft_early: false` in `loki.yaml`.",
+    "",
+  ].join("\n");
+}
+
+type Gh = (args: string[], input?: string) => { ok: boolean; out: string; err: string };
+const realGh = (cwd: string, env: NodeJS.ProcessEnv): Gh => (args, input) => {
+  const r = spawnSync("gh", args, { cwd, env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", ...(input !== undefined ? { input } : {}) });
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "" };
+};
+
+/** Every step is one gh call; any failure stops with one plain line and changes nothing more. Returns the exit code. */
+export function runOnboardPr(argv: readonly string[], o: { repoDir?: string; env?: NodeJS.ProcessEnv; gh?: Gh; out?: (s: string) => void; err?: (s: string) => void } = {}): number {
+  const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
+  let dry = false;
+  for (const a of argv) {
+    if (a === "--dry-run") dry = true;
+    else if (a === "--help" || a === "-h") { out("Usage: loki onboard pr [--dry-run]\n  Opens one pull request that adds loki.yaml (knowledge writing, receipt comment and early draft settings) and a CODEOWNERS line for .loki-knowledge/.\n  --dry-run prints the files and the pull request text without changing anything.\n"); return 0; }
+    else { err(`loki onboard pr: unknown argument ${a}\n`); return 1; }
+  }
+  const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env, gh = o.gh ?? realGh(repoDir, env);
+  const repo = githubRepoOf(repoDir, env);
+  if (!repo) { err("loki onboard pr: this checkout has no GitHub origin, so there is no repository to open the pull request on.\n"); return 1; }
+  const me = gh(["api", "user", "--jq", ".login"]);
+  if (!me.ok || !/^[A-Za-z0-9-]+$/.test(me.out)) { err("loki onboard pr: gh is not logged in (run gh auth login), so nothing was changed.\n"); return 1; }
+  const info = gh(["api", `repos/${repo}`, "--jq", "[.default_branch, .owner.login] | @tsv"]);
+  const [base] = info.out.split("\t");
+  if (!info.ok || !base) { err(`loki onboard pr: could not read ${repo} on GitHub (${info.err || "no answer"}), so nothing was changed.\n`); return 1; }
+  const fileAt = (path: string): { sha: string; text: string } | null => {
+    const r = gh(["api", `repos/${repo}/contents/${path}?ref=${encodeURIComponent(base)}`, "--jq", "[.sha, .content] | @tsv"]);
+    if (!r.ok) return null;
+    const [sha, b64] = r.out.split("\t");
+    return sha ? { sha, text: Buffer.from((b64 ?? "").replace(/\\n/g, ""), "base64").toString("utf8") } : null;
+  };
+  if (fileAt("loki.yaml") || fileAt("loki.yml")) { err(`loki onboard pr: ${repo} already has a loki.yaml on ${base}. Add these settings to it by hand:\n\n${onboardYaml()}\n`); return 1; }
+  const coPath = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"].find((p) => fileAt(p) !== null) ?? ".github/CODEOWNERS";
+  const co = fileAt(coPath), line = codeownersLine(me.out);
+  const coText = co ? (co.text.split("\n").some((l) => l.trim().startsWith("/.loki-knowledge/")) ? null : `${co.text.replace(/\n*$/, "\n")}${line}\n`) : `${line}\n`;
+  const body = onboardBody(repo, me.out, coPath);
+  if (dry) { out(`Would open a pull request on ${repo} from ${ONBOARD_BRANCH} into ${base}: ${ONBOARD_TITLE}\n\n--- loki.yaml ---\n${onboardYaml()}\n--- ${coPath} ---\n${coText ?? "(already has a .loki-knowledge/ line; left as it is)\n"}\n--- pull request text ---\n${body}`); return 0; }
+  const open = gh(["pr", "list", "--repo", repo, "--head", ONBOARD_BRANCH, "--state", "open", "--json", "url", "--jq", ".[0].url // \"\""]);
+  if (open.ok && open.out) { out(`The onboarding pull request is already open: ${open.out}\n`); return 0; }
+  const baseSha = gh(["api", `repos/${repo}/git/ref/heads/${encodeURIComponent(base)}`, "--jq", ".object.sha"]);
+  if (!baseSha.ok || !/^[0-9a-f]{40,64}$/.test(baseSha.out)) { err(`loki onboard pr: could not read the tip of ${base} (${baseSha.err || "no answer"}), so nothing was changed.\n`); return 1; }
+  const mk = gh(["api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/heads/${ONBOARD_BRANCH}`, "-f", `sha=${baseSha.out}`]);
+  if (!mk.ok) { err(`loki onboard pr: could not create the branch ${ONBOARD_BRANCH} (${mk.err || "no answer"}). If it is left from an earlier try, delete it and run this again.\n`); return 1; }
+  const put = (path: string, text: string, sha: string | null, msg: string): boolean => gh(["api", "-X", "PUT", `repos/${repo}/contents/${path}`, "-f", `message=${msg}`, "-f", `branch=${ONBOARD_BRANCH}`, "-f", `content=${Buffer.from(text, "utf8").toString("base64")}`, ...(sha ? ["-f", `sha=${sha}`] : [])]).ok;
+  if (!put("loki.yaml", onboardYaml(), null, "Add loki.yaml")) { err(`loki onboard pr: could not add loki.yaml on ${ONBOARD_BRANCH}; the branch is left for you to delete.\n`); return 1; }
+  if (coText !== null && !put(coPath, coText, co?.sha ?? null, "Require review for .loki-knowledge/")) err(`loki onboard pr: could not update ${coPath}; the pull request has loki.yaml only. Add this line by hand: ${line}\n`);
+  const pr = gh(["pr", "create", "--repo", repo, "--head", ONBOARD_BRANCH, "--base", base, "--title", ONBOARD_TITLE, "--body-file", "-"], body);
+  if (!pr.ok) { err(`loki onboard pr: the branch ${ONBOARD_BRANCH} is ready but the pull request was not opened (${pr.err || "no answer"}). Open it from that branch.\n`); return 1; }
+  out(`Opened the onboarding pull request: ${pr.out.split("\n").pop()}\n`);
+  return 0;
+}

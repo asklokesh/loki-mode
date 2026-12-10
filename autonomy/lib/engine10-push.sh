@@ -6,6 +6,7 @@
 #   engine10-push.sh check-origin  (exit 0 when the pinned origin is acceptable to push-pr, else the refusal; no network)
 #   engine10-push.sh comment [--update] <pr-number> <body-file>   (--update: edit the one <!-- loki-deep-verify --> comment in place)
 #   engine10-push.sh issue-comment [--update] <issue-ref> <body-file>
+#   engine10-push.sh pr-close <pr-number> <body-file>   (close this user's open draft with the body as one comment)
 #   engine10-push.sh status  <sha> <pending|success|failure|error> <description> [loki/deep-verify|loki/receipt]
 #
 # Fork mode: when gh reports the authenticated user cannot push to the pinned
@@ -335,13 +336,20 @@ case "$mode" in
                 if grep -qF -- "$_e10_m" "$2"; then _e10_marker="$_e10_m"; break; fi
             done
             [ -n "$_e10_marker" ] || die "status body must carry <!-- loki-status --> or <!-- loki-receipt -->"
+            # ADR-0007: a receipt body may carry its run's key line; the lookup then edits that run's comment only, so each run on a
+            # pull request keeps one comment of its own. The id is limited to [A-Za-z0-9._-], so it is safe inside the jq string.
+            _e10_key="$_e10_marker"
+            if [ "$_e10_marker" = '<!-- loki-receipt -->' ]; then
+                _e10_rk="$(grep -m 1 -E '^<!-- loki-receipt-run: [A-Za-z0-9._-]{1,128} -->$' -- "$2" || true)"
+                [ -z "$_e10_rk" ] || _e10_key="$_e10_rk"
+            fi
             _e10_me="$(_e10_gh api user --jq .login 2>/dev/null)" || _e10_me=""
             _e10_cid=""
             # A receipt upsert never posts on a failed lookup: that would stack a duplicate and still report success.
             if [ -z "$_e10_me" ] && [ "$_e10_marker" = '<!-- loki-receipt -->' ]; then die "cannot resolve the gh user for the receipt comment lookup"; fi
             if [ -n "$_e10_me" ]; then
                 if _e10_ids="$(_e10_gh api "repos/$_e10_repo/issues/$num/comments" --paginate \
-                    --jq ".[] | select(.user.login == \"$_e10_me\") | select(.body | contains(\"$_e10_marker\")) | .id" 2>/dev/null)"; then
+                    --jq ".[] | select(.user.login == \"$_e10_me\") | select(.body | contains(\"$_e10_key\")) | .id" 2>/dev/null)"; then
                     _e10_cid="$(printf '%s\n' "$_e10_ids" | head -n 1)"
                 elif [ "$_e10_marker" = '<!-- loki-receipt -->' ]; then
                     die "receipt comment lookup failed"
@@ -363,6 +371,18 @@ case "$mode" in
         fi
         _e10_gh issue comment "$num" --repo "$_e10_repo" --body-file "$2" || die "gh issue comment failed"
         ;;
+    pr-close)
+        # ADR-0007 early draft: close this run's own draft when the run ends with nothing to deliver, with one plain comment.
+        # Only an open draft by the authenticated gh user on the pinned repository is closed; anything else is left alone.
+        [ "$#" -eq 2 ] || die "usage: pr-close <pr-number> <body-file>"
+        case "$1" in '' | *[!0-9]*) die "pr-close: not a pull request number: $1" ;; esac
+        [ -f "$2" ] || die "body file not found: $2"
+        [ -z "$_e10_local" ] || { log_info "local origin: no pull request to close (no-op)"; exit 0; }
+        _e10_me="$(_e10_gh api user --jq .login 2>/dev/null)" || die "cannot resolve the gh user"
+        _e10_pr="$(_e10_gh api "repos/$_e10_repo/pulls/$1" --jq '[.state, (.draft // false), .user.login] | @tsv' 2>/dev/null)" || die "pull request lookup failed"
+        [ "$_e10_pr" = "$(printf 'open\ttrue\t%s' "$_e10_me")" ] || { log_info "pull request $1 is not an open draft of $_e10_me: left as it is"; exit 0; }
+        _e10_gh pr close "$1" --repo "$_e10_repo" --comment "$(cat -- "$2")" >/dev/null || die "gh pr close failed"
+        ;;
     status)
         [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || die "usage: status <sha> <state> <description> [context]"
         [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "sha must be 40 lowercase hex characters"
@@ -373,5 +393,5 @@ case "$mode" in
         _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=$_e10_ctx" \
             -f "description=$3" >/dev/null || die "gh api status failed"
         ;;
-    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|status ..." ;;
+    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|pr-close|status ..." ;;
 esac

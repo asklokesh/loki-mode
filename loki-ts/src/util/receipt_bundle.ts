@@ -20,19 +20,21 @@ export function publicJwk(pub: KeyObject): string {
   return JSON.stringify({ kty, crv, x, kid: kidOf(pub), alg: "EdDSA", use: "sig" });
 }
 
-export type Passport = { envelope: string; jwk: string; kid: string; head: string } | { missing: string };
+export type Passport = { envelope: string; jwk: string; kid: string; head: string; verdict?: string } | { missing: string };
 const PASSPORT_MAX = 60000; // a GitHub comment holds 65536 characters
 
 /** The proof passport for a PR comment: the run receipt as a signed DSSE envelope plus the public JWK, built from one read of receipt.json.
  *  Same policy as `loki verify --export-dsse`: only a locally VERIFIED receipt of a VERIFIED or ALREADY_SATISFIED run. Never throws; a refusal is a one-line reason. */
-export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = process.env): Promise<Passport> {
+/** anyVerdict (ADR-0007 section 2, the PR receipt comment): every sealed verdict gets its signed envelope as the run record; the comment
+ *  heads a non-VERIFIED one "Signed run record", never "Proof passport". Without it the policy above holds. */
+export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = process.env, opts: { anyVerdict?: boolean } = {}): Promise<Passport> {
   try {
     if (env["LOKI_PR_PASSPORT"] === "0") return { missing: "passport disabled (LOKI_PR_PASSPORT=0)" };
     const receiptPath = join(runDir, "receipt.json");
     const text = readFileSync(receiptPath, "utf8");
     const parsed = JSON.parse(text) as Record<string, unknown>;
     const outcome = outcomeOf(parsed);
-    if (isEnvelope(parsed) || (outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED")) return { missing: `not issued: run outcome ${outcome}; only VERIFIED receipts get a passport` };
+    if (isEnvelope(parsed) || (!opts.anyVerdict && outcome !== "VERIFIED" && outcome !== "ALREADY_SATISFIED")) return { missing: `not issued: run outcome ${outcome}; only VERIFIED receipts get a passport` };
     const priv = loadSigningKey(false);
     if (!priv) return { missing: "no receipt signing key on this machine; passport not issued" };
     const pub = createPublicKey(priv), kid = kidOf(pub);
@@ -42,7 +44,7 @@ export async function buildPassport(runDir: string, env: NodeJS.ProcessEnv = pro
     if ((repoDir.length > 1 && text.includes(repoDir)) || (home.length > 1 && text.includes(home)) || text.includes("/Users/") || text.includes("/home/")) return { missing: "receipt holds local paths; passport not published (run loki proof bundle)" };
     const envelope = JSON.stringify(signEnvelope(parsed, priv, kid)), jwk = publicJwk(pub);
     if (envelope.length + jwk.length > PASSPORT_MAX) return { missing: `passport too large for a PR comment (${envelope.length + jwk.length} bytes); run loki proof bundle ${basename(runDir)}` };
-    return { envelope, jwk, kid, head: String(parsed["head_sha"]) };
+    return { envelope, jwk, kid, head: String(parsed["head_sha"]), verdict: outcome };
   } catch (e) {
     return { missing: `passport not issued: ${e instanceof Error ? e.message.split("\n")[0] : "error"}` };
   }

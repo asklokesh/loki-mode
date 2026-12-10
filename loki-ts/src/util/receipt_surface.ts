@@ -20,7 +20,18 @@ export interface ReceiptCommentInput {
   mutationProof?: string | null;
   /** Proof passport (DSSE envelope + public JWK) for a VERIFIED run; a `missing` reason is printed as one line. Absent: nothing is added. */
   passport?: Passport | null;
+  /** ADR-0007 section 2: the run's cost in USD, printed only when publicRepo is false (a private repository); null or absent prints nothing. */
+  costUsd?: number | null;
+  /** true public, false private, null unknown. Cost is shown only for a repository known to be private. */
+  publicRepo?: boolean | null;
 }
+
+/** The hidden line that keys a receipt comment to its run (ADR-0007 section 2): the push script edits the one comment carrying it, so a
+ *  later push of the same run updates its comment and another run on the same pull request gets its own. The run id is limited to
+ *  characters that are safe in a jq string and a grep -F needle; any other id gets no line and the comment falls back to one per pull request. */
+export const RUN_MARK_RE = /^<!-- loki-receipt-run: ([A-Za-z0-9._-]{1,128}) -->$/m;
+export const runMarkLine = (runId: string): string | null => (/^[A-Za-z0-9._-]{1,128}$/.test(runId) ? `<!-- loki-receipt-run: ${runId} -->` : null);
+export const runIdOfComment = (body: string): string | null => RUN_MARK_RE.exec(body.replace(/\r\n?/g, "\n"))?.[1] ?? null;
 
 /** The last lines of a run. Same facts as the receipt: verdict, money, time, checks the harness ran, fail-to-pass, hash. A null dollar amount is "not measured", never $0. */
 export function renderProofCard(i: {
@@ -91,12 +102,15 @@ export function renderReceiptComment(i: ReceiptCommentInput): string {
     ? "PROVEN: sealed verdict VERIFIED"
     : `PROVEN: no verified claim (verdict ${i.verdict})`;
   const items = i.notProven.length > 0 ? i.notProven.map((p) => `- ${p}`) : ["- none"];
+  const mark = runMarkLine(i.runId), cost = i.publicRepo === false && typeof i.costUsd === "number" && Number.isFinite(i.costUsd) ? `- Cost: $${i.costUsd.toFixed(2)}` : null;
   return [
-    "<!-- loki-receipt -->",
+    "<!-- loki-receipt -->", // first line: engine10-push.sh issue-comment exempts only a body that starts with it
+    ...(mark ? [mark] : []),
     "## Loki receipt",
     `- Outcome: ${i.verdict}${i.draft ? ` (DRAFT${i.draftReason ? `: ${i.draftReason}` : ""})` : ""}${i.display ? `; shown as ${i.display}` : ""}`, // #760 F2: the display label beside the signed verdict, never in place of it
     `- Receipt: ${i.receiptSha256 ? `sha256:${i.receiptSha256}` : "not sealed"}`,
     `- Verify: \`loki verify ${i.runId}\``,
+    ...(cost ? [cost] : []),
     `- ${proven}`,
     ...(i.mutationProof ? [`- Proof: ${i.mutationProof}`] : []),
     "## NOT PROVEN",
@@ -113,8 +127,10 @@ function passportBlock(mark: string, file: string, body: string): string[] {
 function passportLines(p: Passport | null | undefined): string[] {
   if (!p) return [];
   if ("missing" in p) return ["## Proof passport", `- Passport: ${p.missing}`];
+  const record = p.verdict !== undefined && p.verdict !== "VERIFIED" && p.verdict !== "ALREADY_SATISFIED";
   return [
-    "## Proof passport",
+    record ? "## Signed run record" : "## Proof passport",
+    ...(record ? [`This is the signed record of a ${p.verdict} run. It shows what the run reported, not that the change works.`] : []),
     "Save the two blocks below as receipt.dsse.json and pubkey.jwk, then run `loki verify --pubkey pubkey.jwk receipt.dsse.json`. Check that the key id is one you trust and the commit is this PR's head.",
     `- Key id: ${p.kid}`,
     `- Commit: ${p.head}`,
