@@ -632,6 +632,41 @@ export const implementStage: Stage = {
       return true;
     };
     const reviewRound = async (tree: string): Promise<boolean> => { const f = await reviewFound(tree); return handBackTurn(mayHandBack({ handBacks, max: followMax() }) ? f : [], "", 0); }; // the later call sites (turns used up, no unmet line): nothing when the review already ran
+    // JUDGE ADJUDICATOR: one verdict per open finding. "decision" at ADJUDICATE_MIN_CONFIDENCE or more becomes a question (the REVIEW-CONVERGE path),
+    // "fixable" keeps the finding and returns its instruction (the hand-back text of a same-run turn, else carried to the next builder in still_open_full),
+    // "note" keeps the finding and adds the judge's reason to the disclosure. null, a low confidence or an unknown number changes nothing (the rule stands).
+    // A finding set is judged once per tree: the end of the stage asks again only when a turn changed the tree since.
+    const judgeIns = new Map<string, string>(), judgedKeys = new Set<string>(); let judgedRec: FindingVerdict[] | null = null, extraFixTurns = 0;
+    const adjudicate = async (openNow: string[], tree: string): Promise<{ finding: string; instruction: string }[]> => {
+      const key = `${tree}\0${openNow.map((f) => f.slice(0, 300)).join("\0")}`;
+      if (!openNow.length || judgedKeys.has(key) || signal.aborted || session.killed) return [];
+      judgedKeys.add(key);
+      const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement", emit: (t, st, d) => ctx.emit(t as "judge", st as "implement" | null, d) }, { key: "review-adjudicate", timeoutMs: 60_000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, openNow.length), evidence: [
+        `Issue (untrusted):\n${task.slice(0, 6000)}`, `Open findings:\n${openNow.map((f, i) => `${i + 1}. ${f.slice(0, 800)}`).join("\n")}`,
+        ...(questions.length ? [`Findings the builder declined with a reason, already put to the person (context only):\n${questions.slice(0, 10).map((q) => `- ${q.finding.slice(0, 300)}${q.answer ? ` DECLINED: ${q.answer.slice(0, 300)}` : ""}`).join("\n")}`] : []),
+        `Diff hunks (bounded):\n${currentDiff(ctx.repoDir, ctx.baseSha, 12000, true) ?? "(no diff)"}`,
+        ...(contHolds.length ? [`Findings an earlier attempt of this task left open:\n${contHolds.slice(0, 10).map((h) => `- ${h.slice(0, 300)}`).join("\n")}`] : [])] });
+      if (vs) judgedRec = [...(judgedRec ?? []), ...vs];
+      const fix: { finding: string; instruction: string }[] = [];
+      for (const v of vs ?? []) {
+        const f = openNow[v.n - 1]; if (f === undefined || v.confidence < ADJUDICATE_MIN_CONFIDENCE) continue;
+        if (v.kind === "decision" && !questions.some((q) => q.finding === f)) questions.push({ finding: f, answer: null, question: `${v.question ?? questionSentence(f, null, null)}${v.choices?.length ? ` Choices: ${v.choices.join("; ")}.` : ""}`, lines: linesNamed(f, convAsks), ...(v.choices?.length ? { choices: v.choices } : {}), judged: true });
+        else if (v.kind === "fixable" && v.instruction) { judgeIns.set(f.slice(0, 300), v.instruction); fix.push({ finding: f, instruction: v.instruction }); }
+        else if (v.kind === "note") disclosed.push(`judge note on a finding that still holds: ${f.slice(0, 160)} (${v.reason})`);
+      }
+      return fix;
+    };
+    // JUDGE SAME-RUN FIX: review findings the hand-back limit would drop go to the adjudicator; its "fixable" ones get one more builder turn in this run while
+    // reviewExtraRounds() allows (default 1, 0 with LOKI_E10_REVIEW_FOLLOW_MAX=0), with the judge's instruction as the hand-back text. Returns the findings
+    // handed back ([] when none: today's behaviour). Non-thin route only: the thin route has its own measured extra rounds.
+    const judgedFixTurn = async (found: string[], tree: string, round: number): Promise<boolean> => {
+      if (thin || !found.length || extraFixTurns >= reviewExtraRounds() || !reviewFixOn()) return false;
+      const fix = await adjudicate(found.map((x) => fullOf.get(x.slice(0, 300)) ?? x), tree); if (!fix.length) return false;
+      extraFixTurns++;
+      const text = [`An independent reviewer's findings below are still open. Loki's judge read them with the diff and says each can be fixed in the code. For each, make the change it names, run your proof script again, and end with the same finish line.`,
+        ...fix.map((x, i) => `${i + 1}. ${x.finding.slice(0, 900)}\n   What to change: ${x.instruction}`)].join("\n\n");
+      return handBackTurn(fix.map((x) => x.finding), "", round, text);
+    };
     const handedGaps = new Set<number>(), disputes: { line: string; reason: string; round: number }[] = []; // a reviewer gap on a line with a passing check is handed back once per line
     let thinRec: ThinProofResult | null = null; // THIN-WRAP T1 to T7 in place of the proof loop; the loop below is unchanged for every other route
     if (thin) thinRec = scratch && !signal.aborted && !session.killed && session.exit === 0 && !session.markers.specConflict && !session.markers.alreadyDone && !treeIsEmpty(ctx)
@@ -654,7 +689,7 @@ export const implementStage: Stage = {
         if (reader === "line-check") lc = lastRead ? null : await lcRun(); // after a model review has read a tree no later round runs the line check; the closing read reads what changed
         else if (followMax() === 0) [lc, found] = await Promise.all([lcRun(), reviewFound(tree)]);
         else { found = reader === "review" ? await reviewFound(tree) : await followFound(tree, round + 1); if (needsLineCheck(reader, lastReviewRan) && !lastRead) lc = await lcRun(); }
-        if (!mayHandBack({ handBacks, max: followMax() })) found = []; // the review's findings are handed back only while handBacks < max; unmet lines below still are
+        if (!mayHandBack({ handBacks, max: followMax() })) { const capped = found; found = []; if (capped.length && await judgedFixTurn(capped, tree, round)) { proofStill = 0; continue; } } // the review's findings are handed back only while handBacks < max; unmet lines below still are. JUDGE SAME-RUN FIX: past that limit the judge's fixable ones get one more turn, and the proof reruns on it
         const byRule = ruleStatus(la.asks, pr), empty = new Set(provesNothing(la.asks, pr, pb)), unmetAll = la.asks.flatMap<{ line: string; reason: string; gap?: number; raw?: string }>((line, i) => { if (optionalAsk(line)) return []; if (byRule[i]!.status !== "met") return [{ line: `${i + 1}. ${line}`, reason: byRule[i]!.reason ?? "" }]; if (empty.has(i + 1)) return [{ line: `${i + 1}. ${line}`, reason: `${provesNothingReason(pb!, i + 1)}. ${PROVES_NOTHING_FIX}` }]; return lc?.marks && !lc.marks.met.includes(i + 1) ? [{ line: `${i + 1}. ${line}`, reason: `it has a passing check, but a reviewer found a gap: ${lc.reasons?.[String(i + 1)] ?? "not stated"}`, gap: i + 1, raw: lc.reasons?.[String(i + 1)] ?? "not stated" }] : []; }); // the count decides; the reviewer's gaps are handed back too, as advice the session should close
         const go = gapOnce(handedGaps, unmetAll.filter((u) => u.gap !== undefined).map((u) => ({ n: u.gap!, line: u.line, reason: u.raw! })), round + 1), again = new Set(go.handBack.map((g) => g.n)); disputes.push(...go.disputes); // the second time a reviewer names the same line it is recorded, not handed back
         const unmet: { line: string; reason: string }[] = unmetAll.filter((u) => u.gap === undefined || again.has(u.gap)).map((u) => ({ line: u.line, reason: u.reason }));
@@ -697,25 +732,10 @@ export const implementStage: Stage = {
       const endTree = (await worktreeTree(ctx.repoDir)) ?? "";
       if ((needsClosingRead({ reviewRan: true, tree: endTree, reviewedTree }) || (pendingFollow && lastAnswers.size > 0 && thinRec?.fix_turn?.undone !== true)) && endTree && !signal.aborted && !session.killed) await closingRead(endTree); // REVIEW-CONVERGE: a hand-back turn that changed nothing but wrote its reasons is read too, so its reasons are judged inside the run and nothing first appears at seal
       const final = lastRead as { level: string; findings: number; follow: boolean; still_open: string[] | null; tree: string; read: ReviewRead };
-      // JUDGE ADJUDICATOR: one judge call per run over every finding a follow-up read still lists open after the builder's turn. "decision" at 0.7 or more
-      // becomes a question (the REVIEW-CONVERGE path below), "fixable" keeps the finding and carries its instruction to the next builder (still_open_full),
-      // "note" keeps the finding and adds the judge's reason to the disclosure. null, a low confidence or an unknown number changes nothing (the rule stands).
-      const openNow = final.follow && Array.isArray(final.still_open) ? final.still_open.map((x) => fullOf.get(x) ?? x) : [], judgeIns = new Map<string, string>();
-      let judgedRec: FindingVerdict[] | null = null;
-      if (openNow.length && !signal.aborted && !session.killed) {
-        const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement", emit: (t, st, d) => ctx.emit(t as "judge", st as "implement" | null, d) }, { key: "review-adjudicate", timeoutMs: 60_000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, openNow.length), evidence: [
-          `Issue (untrusted):\n${task.slice(0, 6000)}`, `Open findings:\n${openNow.map((f, i) => `${i + 1}. ${f.slice(0, 800)}`).join("\n")}`,
-          ...(questions.length ? [`Findings the builder declined with a reason, already put to the person (context only):\n${questions.slice(0, 10).map((q) => `- ${q.finding.slice(0, 300)}${q.answer ? ` DECLINED: ${q.answer.slice(0, 300)}` : ""}`).join("\n")}`] : []),
-          `Diff hunks (bounded):\n${currentDiff(ctx.repoDir, ctx.baseSha, 12000, true) ?? "(no diff)"}`,
-          ...(contHolds.length ? [`Findings an earlier attempt of this task left open:\n${contHolds.slice(0, 10).map((h) => `- ${h.slice(0, 300)}`).join("\n")}`] : [])] });
-        judgedRec = vs;
-        for (const v of vs ?? []) {
-          const f = openNow[v.n - 1]; if (f === undefined || v.confidence < ADJUDICATE_MIN_CONFIDENCE) continue;
-          if (v.kind === "decision" && !questions.some((q) => q.finding === f)) questions.push({ finding: f, answer: null, question: `${v.question ?? questionSentence(f, null, null)}${v.choices?.length ? ` Choices: ${v.choices.join("; ")}.` : ""}`, lines: linesNamed(f, convAsks), ...(v.choices?.length ? { choices: v.choices } : {}), judged: true });
-          else if (v.kind === "fixable" && v.instruction) judgeIns.set(f.slice(0, 300), v.instruction);
-          else if (v.kind === "note") disclosed.push(`judge note on a finding that still holds: ${f.slice(0, 160)} (${v.reason})`);
-        }
-      }
+      // JUDGE ADJUDICATOR at the end of the stage: the findings a follow-up read still lists open, or, when no follow-up read ran, the first read's findings
+      // the hand-back limit left (no turn here: the gates above already ran on this tree). A set already judged on this tree is not asked again.
+      const openNow = final.follow && Array.isArray(final.still_open) ? final.still_open.map((x) => fullOf.get(x) ?? x) : !final.follow && !pendingFollow ? lastReadFound.map((x) => fullOf.get(x.slice(0, 300)) ?? x) : [];
+      await adjudicate(openNow, endTree);
       reviewState = { level: final.level, findings: final.findings, follow: final.follow, still_open: final.still_open, changed_unread: !!endTree && endTree !== reviewedTree, tree: final.tree, read: final.read, disclosed }; // SEAL-REUSE (#702, #691): the tree the last read saw and what it said, so seal can reuse a block read of the sealed tree
       if (thinRec?.still_open) reviewState = { ...reviewState, still_open: thinRec.still_open, changed_unread: false }; // THIN-WRAP T6: the fix turn was undone, so every finding handed back to it is still open (closure.ts reviewHolds)
       if (questions.length) { // REVIEW-CONVERGE: each disagreement is held as a question (closure.ts reviewHolds keeps it, hold_labels.ts shows it as one), with its record for the seal review and the Hub

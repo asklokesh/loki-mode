@@ -127,14 +127,15 @@ export function consultNotes(runDir: string): string[] {
 // rules, cleanup, security floors, caps and the watchdog stay rules; a judge only adds a question, an instruction, a reason or display advice.
 // LOKI_JUDGE=off turns every call off. LOKI_JUDGE_MAX (default 6) bounds calls per run in <runDir>/judgments.jsonl; past it a call returns null and the
 // rule decides. That limit is never a cost stop for the run. Dollars go to the child ledger (phase judge-<key>), so the run total counts them.
-// The CLI invoker (LOKI_E10_INVOKER=cli: the tests/min stub and legacy installs) runs a judge only with LOKI_JUDGE=on, so a stub run's calls are unchanged.
+// Both invokers judge by default. On the CLI invoker (LOKI_E10_INVOKER=cli) the call is consultCallFor's `claude -p` with no tools, no MCP, no hooks and a
+// bounded timeout, priced by withChildLedger like patch_protocol.ts; a failure or timeout is null and the rule decides. tests/min/lib.sh sets LOKI_JUDGE=off.
 export const JUDGE_FILE = "judgments.jsonl";
 let judgeOverride: ConsultCall | null = null;
 /** TEST SEAM: replace the judge call. Production code must never call this. */
 export function __setJudgeCallForTests(c: ConsultCall | null): void { judgeOverride = c; }
 const FAMILIES = ["haiku", "sonnet", "opus", "fable"] as const;
 const familyOf = (m: string | undefined): number => { const f = /haiku|sonnet|opus|fable/i.exec(m ?? "")?.[0]?.toLowerCase(); return f ? FAMILIES.indexOf(f as (typeof FAMILIES)[number]) : -1; };
-export const judgeOff = (env: NodeJS.ProcessEnv = process.env): boolean => /^(0|off|false|no)$/i.test((env.LOKI_JUDGE ?? "").trim()) || (env.LOKI_E10_INVOKER === "cli" && !/^(1|on|true|yes)$/i.test((env.LOKI_JUDGE ?? "").trim()));
+export const judgeOff = (env: NodeJS.ProcessEnv = process.env): boolean => /^(0|off|false|no)$/i.test((env.LOKI_JUDGE ?? "").trim());
 const judgeMax = (env: NodeJS.ProcessEnv): number => { const n = Number(env.LOKI_JUDGE_MAX); return Number.isInteger(n) && n >= 0 ? n : 6; };
 /** The builder's model as the run configured it (the dev role, then the whole-run pins); "sonnet" when nothing is set (util/claude_model.ts DEFAULT_SESSION_MODEL). */
 export function builderModel(env: NodeJS.ProcessEnv = process.env): string {

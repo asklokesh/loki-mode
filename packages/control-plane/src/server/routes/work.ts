@@ -12,7 +12,7 @@ import { currentActor } from "../auth.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { displayFactsOf, displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { runFolderOf } from "../repos.ts";
-import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, titleOf } from "../runs.ts";
+import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, titleOf, type HoldingItem } from "../runs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_RUNS = 500, WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
@@ -178,7 +178,7 @@ export function listRunners(db: Db, o: { repos?: string[]; owner: boolean }) {
 /** One item that holds the label. id and raw: the decisions route's id and the receipt's own line. A check that did not run also carries what the
  *  run recorded about it (its test.result event): the command (cmd), the folder it runs in when the check's name and the command pin it (cwd), and
  *  why it did not run (why), each null when the run did not record it. */
-export interface CheckItem { id: string; kind: string; class: string; plain: string; file: string | null; raw: string; holds: true; diff: FileDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
+export interface CheckItem { id: string; kind: string; class: string; plain: string; file: string | null; raw: string; holds: true; diff: FileDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null; advice?: HoldingItem["advice"] /* JUDGE: end-of-run advice {next, can_another_run_help, why} */ }
 /** The folder a check's command runs in, when its name ("vitest:backend/tests/x.test.ts") ends with the path its command names ("tests/x.test.ts"):
  *  the part of the name before that path. Null when the two do not pin one folder (the command names no such path, or the name is the path). */
 export function checkFolder(name: string, cmd: string): string | null {
@@ -216,13 +216,13 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
     const tr = h.kind === "check not run" && file ? results.get(file) : undefined;
     if (tr) {
       const cmd = typeof tr["cmd"] === "string" ? (tr["cmd"] as string).slice(0, 2000) : null, why = typeof tr["reason"] === "string" ? (tr["reason"] as string).slice(0, 600) : null;
-      items.push({ id: h.id, kind: h.kind, class: holdClassOf(h.kind), plain: h.plain, file, raw: h.raw, holds: true, diff: null, cmd, cwd: cmd ? checkFolder(file!, cmd) : null, why });
+      items.push({ id: h.id, kind: h.kind, class: holdClassOf(h.kind), plain: h.plain, file, raw: h.raw, holds: true, diff: null, cmd, cwd: cmd ? checkFolder(file!, cmd) : null, why, ...(h.advice ? { advice: h.advice } : {}) });
       continue;
     }
     // A check name is not a file in the checkout: only a path is diffed.
     const read = file !== null && h.kind !== "check not run" && withDiff && diffs < CHECKS_MAX_DIFFS;
     if (read) diffs++;
-    items.push({ id: h.id, kind: h.kind, class: holdClassOf(h.kind), plain: h.plain, file, raw: h.raw, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null });
+    items.push({ id: h.id, kind: h.kind, class: holdClassOf(h.kind), plain: h.plain, file, raw: h.raw, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null, ...(h.advice ? { advice: h.advice } : {}) });
   }
   return { items, ...(cut ? { items_cut: cut } : {}), disclosed: { count: disclosed, groups: [...groups.values()] } };
 }

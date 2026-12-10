@@ -1309,6 +1309,11 @@ await leg("loki answer --accept writes the Hub's fair decision once, only into a
   const errs: string[] = [], d = { repoDir: dir, env: {}, answerDir: dir, resume: async () => { throw new Error("resumed"); }, out: () => {}, err: (l: string) => errs.push(l) };
   eq([await ba.runAnswer(["--accept"], d), await ba.runAnswer([rv.runId, "--accept", "--decide"], d)], [2, 2], "usage");
   eq([errs[0]?.includes("--accept needs the run id"), errs[1]?.includes("--accept")], [true, true], `messages: ${JSON.stringify(errs)}`);
+await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help, why} from the display label, absent when there is none", async () => {
+  const { holdingItems } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const a = { next: "Rename the field and rerun the check.", can_another_run_help: false, why: "the issue names the field" };
+  const items = holdingItems([{ kind: "work", plain: "p", raw: "r1", holds: "yes" }], [{ kind: "work", class: "work", what: "w", file: "f.ts", todo: a.next, raw: "r1", advice: a }, { kind: "work", class: "work", what: "w2", file: null, todo: "t", raw: "r2" }]);
+  eq(items.map((i: any) => i.advice ?? null), [a, null], "advice carried by raw line");
 });
 
 console.log(out.join("\n"));

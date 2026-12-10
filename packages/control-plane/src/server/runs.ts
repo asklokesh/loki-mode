@@ -4,7 +4,7 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayFactsOf, displayLabel, holdItemId, plainHold, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
@@ -127,15 +127,15 @@ export function displayFor(db: Db, sourceId: string, runId: string, verdict: str
 export const heldByKindsOf = (d: Record<string, unknown> | undefined | null): string[] => (Array.isArray(d?.["held_by"]) ? (d!["held_by"] as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
 /** The id of a holding item: the first 16 hex of the sha256 of its raw receipt line (what the decisions table keys on). */
 export { holdItemId }; // one definition in hold_labels.ts, shared with `loki answer --accept`
-export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string }
+export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string; advice?: ItemAdvice /* JUDGE: the end-of-run advice {next, can_another_run_help, why} the display label carries for this line, display only */ }
 /** The items that hold a finished run's label: every plain line whose holds is "yes", then the display label's own items (what "N items to check" and
  *  "N items left to finish" count), each raw line once. One reader for GET /v1/work, the checks route and the decisions routes, so they cannot
  *  disagree. A line no rule knows (holds "unknown") that the display label does not hold, such as "PR not opened: ...", is not an item. */
 export function holdingItems(plain: readonly PlainHold[], dlItems: readonly DisplayItem[]): HoldingItem[] {
   const items: HoldingItem[] = [], seen = new Set<string>();
-  const fileOf = (raw: string): string | null => dlItems.find((i) => i.raw === raw)?.file ?? null;
-  for (const p of plain) if (p.holds === "yes" && !seen.has(p.raw)) { seen.add(p.raw); items.push({ id: holdItemId(p.raw), kind: p.kind, plain: p.plain, file: fileOf(p.raw), raw: p.raw }); }
-  for (const i of dlItems) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: holdItemId(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw }); }
+  const fileOf = (raw: string): string | null => dlItems.find((i) => i.raw === raw)?.file ?? null, adviceOf = (raw: string): { advice?: ItemAdvice } => { const a = dlItems.find((i) => i.raw === raw && i.advice)?.advice; return a ? { advice: a } : {}; };
+  for (const p of plain) if (p.holds === "yes" && !seen.has(p.raw)) { seen.add(p.raw); items.push({ id: holdItemId(p.raw), kind: p.kind, plain: p.plain, file: fileOf(p.raw), raw: p.raw, ...adviceOf(p.raw) }); }
+  for (const i of dlItems) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: holdItemId(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw, ...(i.advice ? { advice: i.advice } : {}) }); }
   return items;
 }
 const withLive = (db: Db, r: typeof runs.$inferSelect) => {
