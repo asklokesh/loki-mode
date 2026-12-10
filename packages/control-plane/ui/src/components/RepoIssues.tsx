@@ -2,8 +2,8 @@
 // one run per picked issue (POST /v1/repos/start-issues). New file beside Repo.tsx: the card has its own loading, selection and result state, and
 // Repo.tsx stays the page that lays the cards out. IssuesView is pure in its props so a test draws it from fixed data; IssuesCard loads and posts.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getRepoIssues, startIssues, type IssueAnswer, type IssuesResponse } from "../api";
-import { ago } from "../lib/model";
+import { getRepoIssues, getWorkCaps, startIssues, type IssueAnswer, type IssuesResponse, type WorkCaps } from "../api";
+import { ago, canDo, startQueueLine } from "../lib/model";
 import { usd } from "../lib/pages";
 import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
 
@@ -11,11 +11,16 @@ export interface IssuesState { data: IssuesResponse | null; err: string | null; 
 export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[] }
 export interface IssuesViewProps {
   repo: string; st: IssuesState; form: StartForm; busy: boolean; outcome: StartOutcome | null; now?: number;
+  /** what this Hub can do (GET /v1/work caps): Start is off with canDo's reason when it cannot start or queue; null (an older server) leaves it on */
+  caps?: WorkCaps | null;
   onToggle: (n: number) => void; onAll: () => void; onClear: () => void; onForm: (p: Partial<StartForm>) => void; onStart: () => void; onRefresh: () => void;
 }
 
-/** The reason the list itself turns Start off: it did not load, or this machine cannot start runs of the repository. Null when it can start. */
-export function listBlock(st: IssuesState): string | null {
+/** The reason the list itself turns Start off: it did not load, this machine cannot start runs of the repository, or this Hub can neither start
+ *  nor queue a run (lib/model.ts canDo). Null when it can start. */
+export function listBlock(st: IssuesState, caps: WorkCaps | null = null): string | null {
+  const can = canDo("start", caps);
+  if (!can.ok) return can.why;
   if (st.err || !st.data) return st.err ? "The issue list did not load, so Loki cannot tell which issues are free. Refresh first." : "The issue list is still loading.";
   if (st.data.can_start === false) return st.data.cannot_start_why || "This machine cannot start runs of this repository yet.";
   return null;
@@ -23,7 +28,7 @@ export function listBlock(st: IssuesState): string | null {
 
 export function IssuesView(p: IssuesViewProps) {
   const { st, form, now } = p, d = st.data;
-  const blocked = listBlock(st);
+  const blocked = listBlock(st, p.caps ?? null), queueLine = startQueueLine(p.caps);
   const bar = startBar(form, d ? d.prs_checked : true, blocked);
   const chosen = new Set(form.selected), free = d ? selectable(d.issues).length : 0;
   const checkouts = d?.checkouts ?? [];
@@ -40,7 +45,7 @@ export function IssuesView(p: IssuesViewProps) {
         : d.issues.length === 0 ? <p className="plain">{p.repo} has no open issues on GitHub.</p>
         : (
           <>
-            {d.can_start === false ? <p className="note warn">{blocked}</p> : null}
+            {blocked ? <p className="note warn">{blocked}</p> : null}
             {!d.prs_checked ? <p className="note warn">Loki could not read the open pull requests of {d.repo}, so it cannot tell which issues are already in review. Starting is off until a refresh can read them.</p> : null}
             {d.truncated ? <p className="note">Showing the {d.issues.length} newest open issues. {d.repo} has more on GitHub; to start an older one, run loki start {d.repo}#N.</p> : null}
             <div className="btns">
@@ -90,7 +95,7 @@ export function IssuesView(p: IssuesViewProps) {
           <p className="itotal">{costLine(bar, usd)}</p>
           <div className="btns">
             <button className="btn pri" onClick={p.onStart} disabled={!bar.canStart || p.busy} aria-describedby={bar.why ? "iss-why" : undefined}>{p.busy ? "Starting" : `Start ${bar.count} ${bar.count === 1 ? "run" : "runs"}`}</button>
-            {bar.why ? <span id="iss-why" className="hint isel">{bar.why}</span> : null}
+            {bar.why ? <span id="iss-why" className="hint isel">{bar.why}</span> : queueLine ? <span className="hint isel">{queueLine}</span> : null}
           </div>
         </div>
       ) : null}
@@ -114,6 +119,7 @@ export function IssuesCard({ repo }: { repo: string }) {
   const [form, setForm] = useState<StartForm>(EMPTY);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
+  const [caps, setCaps] = useState<WorkCaps | null>(null);
   const seq = useRef(0), alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const load = useCallback((): void => {
@@ -123,8 +129,9 @@ export function IssuesCard({ repo }: { repo: string }) {
       .catch((e: unknown) => { if (my === seq.current && alive.current) setSt({ data: null, err: (e as Error).message || "Could not load the open issues.", loading: false }); });
   }, [repo]);
   useEffect(() => { if (repo) load(); }, [repo, load]);
+  useEffect(() => { getWorkCaps().then((c) => { if (alive.current) setCaps(c); }).catch(() => { if (alive.current) setCaps(null); }); }, [repo]);
   const start = (): void => {
-    const body = startBody(repo, form, st.data ? st.data.prs_checked : true, listBlock(st));
+    const body = startBody(repo, form, st.data ? st.data.prs_checked : true, listBlock(st, caps));
     if (!body || busy) return;
     setBusy(true); setOutcome(null);
     startIssues(body)
@@ -133,7 +140,7 @@ export function IssuesCard({ repo }: { repo: string }) {
       .finally(() => { if (!alive.current) return; setBusy(false); load(); });
   };
   return (
-    <IssuesView repo={repo} st={st} form={form} busy={busy} outcome={outcome}
+    <IssuesView repo={repo} st={st} form={form} busy={busy} outcome={outcome} caps={caps}
       onToggle={(n) => setForm((f) => ({ ...f, selected: f.selected.includes(n) ? f.selected.filter((x) => x !== n) : [...f.selected, n] }))}
       onAll={() => setForm((f) => ({ ...f, selected: st.data ? selectFirst(st.data.issues) : [] }))}
       onClear={() => setForm((f) => ({ ...f, selected: [] }))}

@@ -518,6 +518,26 @@ export function canDo(action: WorkAction, caps: WorkCaps | null | undefined, o: 
   return { ok: true, why: null };
 }
 
+/** The line under a Start button when the work queue is on: a start may go to a runner rather than start on this machine. */
+export const RUNNER_PICKS_UP = "A runner will pick this up.";
+export const startQueueLine = (caps: WorkCaps | null | undefined): string | null =>
+  !caps?.queue ? null : caps.act ? `The work queue is on. ${RUNNER_PICKS_UP.replace(/\.$/, "")} when this machine does not start it itself.` : RUNNER_PICKS_UP;
+
+/** The model's advice on one open item (items[].advice: next, can_another_run_help, why), read defensively: a field of the wrong type is dropped, and
+ *  only a literal false withholds the fix. Null when the item carries no usable advice, so the fixed sentence is shown instead. */
+export interface ItemAdvice { next: string | null; canHelp: boolean | null; why: string | null }
+export function adviceOf(it: { advice?: unknown } | null | undefined): ItemAdvice | null {
+  const a = it?.advice;
+  if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+  const o = a as Record<string, unknown>, s = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, 600) : null);
+  const out: ItemAdvice = { next: s(o["next"]), canHelp: typeof o["can_another_run_help"] === "boolean" ? (o["can_another_run_help"] as boolean) : null, why: s(o["why"]) };
+  return out.next === null && out.canHelp === null && out.why === null ? null : out;
+}
+/** True when the advice says another run cannot help this item, so its fix is not offered. */
+export const noRunHelps = (it: { advice?: unknown }): boolean => adviceOf(it)?.canHelp === false;
+/** The line an item shows when another run cannot help it: the model's reason, else a plain fallback. */
+export const noRunLine = (it: { advice?: unknown }): string => { const w = adviceOf(it)?.why; return `Another run cannot fix this${w ? `: ${w.replace(/[.\s]+$/, "")}` : ""}. It needs your decision.`; };
+
 export type ItemClass = "work" | "proof" | "decision" | "disclosure";
 const CLASSES = new Set<string>(["work", "proof", "decision", "disclosure"]);
 const DECIDE_KINDS = /weaken|changed test|open choice|open note|config in commit/i;
@@ -539,6 +559,21 @@ export function itemGroups<T extends { kind: string; class?: string; raw?: strin
   for (const it of items) { const c = itemClass(it); (c === "decision" ? g.decide : c === "disclosure" ? g.notes : g.fix).push(it); }
   return g;
 }
+/** The "Loki can fix" items a new attempt can help: the advice did not say another run cannot. These are what the fix button and its count use. */
+export const fixableItems = <T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(items: readonly T[]): T[] => itemGroups(items).fix.filter((it) => !noRunHelps(it));
+
+/** The one calm status sentence of a finished run, from its item groups. Notes are never counted. A fix item another run cannot help counts as a
+ *  question for the person. Null while the run is running, before its detail loads, when items are cut from the list, or when nothing is open but the
+ *  label is not one a person merges (so a failed run with no items never reads "Ready to merge"). */
+export function statusSentence<T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(o: { items: readonly T[]; running: boolean; loaded: boolean; label: string | null | undefined; cut?: number }): string | null {
+  if (o.running || !o.loaded || (o.cut ?? 0) > 0) return null;
+  const g = itemGroups(o.items), fix = g.fix.filter((it) => !noRunHelps(it)).length, ask = g.decide.length + (g.fix.length - fix);
+  if (fix > 0) return `${fix} thing${fix === 1 ? "" : "s"} Loki can still fix`;
+  if (ask > 0) return `Ready for your review: ${ask} question${ask === 1 ? "" : "s"}`;
+  const l = String(o.label ?? "").toUpperCase().replace(/_/g, " ");
+  return l === "VERIFIED" || l === "READY FOR REVIEW" || l === "PARTIAL" ? "Ready to merge" : null;
+}
+
 /** The note under the fix button, worded from the real pull request state. */
 export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string | null; prDraft: boolean | null; prState: "open" | "merged" | "closed" | null; issue: boolean; n: number }): string {
   if (!o.can) return o.whyNot ?? "Cannot start because this Hub cannot start runs from here.";
@@ -549,10 +584,13 @@ export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string 
 }
 
 /** A start's state on screen. Only a run that began is "running"; a refusal or an exit before a run began says so in the CLI's words. */
-export type StartPhase = "starting" | "running" | "refused" | "exited";
-export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[] } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
+/** "queued": the work queue took the start (the server answers state "queued"); a runner picks it up, so nothing on this screen waits for it. */
+export type StartPhase = "starting" | "running" | "refused" | "exited" | "queued";
+export const QUEUED_TEXT = "Queued. A runner will pick this up.";
+export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
   const last = (a?.tail ?? []).filter((l) => l.trim()).slice(-1)[0] ?? null;
   if (error) return { phase: "refused", text: error, run: null };
+  if ((a?.state === "queued" || (a?.queued === true && a?.state !== "refused")) && !a?.run_id) return { phase: "queued", text: QUEUED_TEXT, run: null };
   if (a?.state === "refused") return { phase: "refused", text: a.reason ?? last ?? "Loki refused to start this.", run: null };
   if (a?.state === "exited" && !a.run_id) { const why = a.reason ?? last; return { phase: "exited", text: `The start ended before a run began${why ? `: ${why}` : "."}`, run: null }; }
   if ((a?.state === "running" || a?.state === "exited") && a.run_id && a.source_id) return { phase: "running", text: "The new attempt is running.", run: { source_id: a.source_id, run_id: a.run_id } };
@@ -561,9 +599,13 @@ export function startView(a: { state?: string; run_id?: string | null; source_id
 
 /** What a continued attempt carries over (the intake event's continued_from.continues), when the run recorded it. */
 export interface Continues { run_id: string; lines_met: number; lines_total: number; findings: number; fix_run: string | null }
-export function continuesOf(events: readonly { type: string; stage: string | null; data: Record<string, unknown> }[] | null): Continues | null {
-  const e = (events ?? []).find((x) => x.type === "stage.completed" && x.stage === "intake");
-  const cf = e?.data?.["continued_from"], c = cf && typeof cf === "object" ? (cf as Record<string, unknown>)["continues"] : null;
+/** detail: the run detail's continued_from (the server reads it from the same intake event). It is used when the events on screen do not carry
+ *  the intake event: the page keeps only the newest events, so a long run's intake event can fall off. */
+export function continuesOf(events: readonly { type: string; stage: string | null; data: Record<string, unknown> }[] | null, detail?: { continued_from?: unknown } | null): Continues | null {
+  return continuesFrom((events ?? []).find((x) => x.type === "stage.completed" && x.stage === "intake")?.data?.["continued_from"]) ?? continuesFrom(detail?.continued_from);
+}
+function continuesFrom(cf: unknown): Continues | null {
+  const c = cf && typeof cf === "object" ? (cf as Record<string, unknown>)["continues"] : null;
   if (!c || typeof c !== "object") return null;
   const o = c as Record<string, unknown>, n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
   const met = n(o["lines_met"]), total = n(o["lines_total"]), findings = n(o["findings"]), id = o["run_id"];

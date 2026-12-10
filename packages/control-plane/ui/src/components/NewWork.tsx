@@ -4,7 +4,8 @@
 // to POST /v1/contract, which runs `loki start --dry-run --json` and keeps its contract for 24 hours: the acceptance lines, whether the branch merges,
 // the estimate and what it cannot do. "Start with this contract" starts exactly that plan (POST /v1/contract/:id/start); "Change something" goes back.
 import { useEffect, useRef, useState } from "react";
-import { getProviders, getRepos, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels, type StartAck } from "../api";
+import { getProviders, getRepos, getWorkCaps, previewContract, startContract, startRun, type ContractView, type ProviderRow, type RoleModels, type StartAck, type WorkCaps } from "../api";
+import { canDo, QUEUED_TEXT, startQueueLine } from "../lib/model";
 import { useStartWatch } from "../lib/data";
 import { choiceFor, startChoices, type RepoChoice } from "../lib/data";
 import { Icon } from "./Icon";
@@ -20,6 +21,9 @@ const TIERS = ["haiku", "sonnet", "opus"];
 export const pickRoles = (r: RoleModels): RoleModels => Object.fromEntries(Object.entries(r).filter(([, v]) => typeof v === "string" && v.trim() !== "").map(([k, v]) => [k, (v as string).trim()])) as RoleModels;
 
 /** The repository the dialog opens on: the one asked for when the server accepts it, else the first accepted one. missing names a request it could not honour. */
+/** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
+export const ackLine = (r: StartAck): string => (r.state === "queued" || r.queued === true ? `queued${r.item_id ? ` as ${r.item_id}` : ""}` : `loki ${r.command ?? "start"}${typeof r.pid === "number" ? ` (pid ${r.pid})` : ""}`);
+
 export function initialRepo(choices: readonly RepoChoice[], want: string | null): { value: string; missing: string | null } {
   const hit = choiceFor(choices, want);
   return { value: hit?.value ?? choices[0]?.value ?? "", missing: want && !hit ? want : null };
@@ -40,6 +44,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState<{ command: string } | null>(null);
+  const [caps, setCaps] = useState<WorkCaps | null>(null); // what this Hub can do (GET /v1/work caps); null from an older server: Start stays on
   const sw = useStartWatch(); // after the click answers: starting, then running, or the CLI's refusal on this screen (never "started" for a refusal)
   useEffect(() => { getProviders().then((p) => setProviders(p.providers.filter((x) => x.installed))).catch(() => setProviders([])); }, []);
   useEffect(() => {
@@ -47,6 +52,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     if (!d) return;
     if (open && !d.open) {
       setErr(null); setOk(null); setContract(null); setChoices(null); setMissing(null);
+      getWorkCaps().then(setCaps).catch(() => setCaps(null));
       getRepos().then((r) => { const c = startChoices(r, origins), i = initialRepo(c, defaultRepo); setChoices(c); setRepo(i.value); setMissing(i.missing); })
         .catch((e: unknown) => { setChoices([]); setRepo(""); setErr((e as Error).message); });
       d.showModal?.();
@@ -66,14 +72,14 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     setBusy(true); setErr(null); setOk(null);
     try {
       const r = await startContract(contract.id);
-      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setContract(null); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r as StartAck));
+      setOk({ command: ackLine(r as StartAck) }); setContract(null); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r as StartAck));
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const submit = async (): Promise<void> => {
     setBusy(true); setErr(null); setOk(null); setContract(null);
     try {
       const r = await startRun(normalizeTarget(target), options());
-      setOk({ command: `loki ${r.command} (pid ${r.pid})` }); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r));
+      setOk({ command: ackLine(r) }); setTarget(""); onStarted(); void sw.run(() => Promise.resolve(r));
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const opencode = provider === "opencode";
@@ -81,14 +87,15 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     ? <input className={cls} aria-label={label} value={roles[k] ?? ""} onChange={(e) => setRoles({ ...roles, [k]: e.target.value })} placeholder="Default" />
     : <select className={cls} aria-label={label} value={roles[k] ?? ""} onChange={(e) => setRoles({ ...roles, [k]: e.target.value })}><option value="">Default</option>{TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select>;
   const idle = !busy && !checking && !!target.trim() && !!repo;
+  const can = canDo("start", caps), queueLine = startQueueLine(caps); // Start is off with the plain reason when this Hub cannot start or queue it
   return (
     <dialog ref={ref} aria-labelledby="dlgT" onClose={onClose} onCancel={onClose}>
-      <form className="dlg" method="dialog" onSubmit={(e) => { e.preventDefault(); if (idle && !contract) void submit(); }}>
+      <form className="dlg" method="dialog" onSubmit={(e) => { e.preventDefault(); if (idle && can.ok && !contract) void submit(); }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h3 id="dlgT">New work</h3>
           <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><Icon id="x" /></button>
         </div>
-        {contract ? <ContractCard c={contract} busy={busy} onStart={() => void startFromContract()} onChange={() => { setContract(null); setErr(null); }} /> : <>
+        {contract ? <ContractCard c={contract} busy={busy} onStart={() => void startFromContract()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} /> : <>
         <div>
           <label className="f" style={{ marginTop: 0 }} htmlFor="nw-target">What should be built or fixed</label>
           <textarea id="nw-target" className="inp" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Paste an issue link (owner/repo#123), or write the change in one line" />
@@ -111,14 +118,15 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
         </details>
         <div className="btns" style={{ marginTop: 0 }}>
           <button type="button" className="btn pri" disabled={!idle} onClick={() => void showContract()}>{checking ? "Reading the contract" : "Show me the contract first"}</button>
-          <button type="submit" className="btn" disabled={!idle}>{busy ? "Starting" : "Start now"}</button>
+          <button type="submit" className="btn" disabled={!idle || !can.ok} title={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start now"}</button>
         </div>
+        {!can.ok ? <p className="msg" role="status">{can.why}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
         </>}
         {missing && !contract ? <p className="msg" role="status">{missing} has no checkout on this machine that Loki knows, so a run cannot start there from here. Pick a repository above, or run loki start in its folder once.</p> : null}
         {err ? <p className="msg bad" role="alert">{err}</p> : null}
         {ok ? (
           <div role="status">
-            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
+            <p className={`msg${sw.view?.phase === "refused" || sw.view?.phase === "exited" ? " bad" : ""}`}>{sw.view?.phase === "running" ? "Running. It shows under Running in a few seconds." : sw.view?.phase === "queued" ? QUEUED_TEXT : sw.view ? sw.view.text : "Starting. It shows under Running in a few seconds."}</p>
             <details><summary>Details</summary><pre className="checkout">{ok.command}</pre></details>
           </div>
         ) : null}
@@ -132,7 +140,7 @@ const usd2 = (n: number): string => `$${n.toFixed(2)}`;
 const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
 
 /** The contract a dry run returned, pure in its props: what the run will hold itself to, before anything is spent. */
-export function ContractCard({ c, busy, onStart, onChange }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void }) {
+export function ContractCard({ c, busy, onStart, onChange, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; startOff?: string | null; queueLine?: string | null }) {
   const m = c.merges, st = (m?.state ?? "unknown") as keyof typeof MERGE_WORD;
   return (
     <div className="card contract" role="region" aria-label="The contract">
@@ -149,9 +157,10 @@ export function ContractCard({ c, busy, onStart, onChange }: { c: ContractView; 
       </div>
       {c.cannot.length ? <div className="blk"><h4>What it cannot do</h4><ul className="plainlist">{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
       <div className="btns">
-        <button type="button" className="btn pri" disabled={busy} onClick={onStart}>{busy ? "Starting" : "Start with this contract"}</button>
+        <button type="button" className="btn pri" disabled={busy || startOff !== null} title={startOff ?? undefined} onClick={onStart}>{busy ? "Starting" : "Start with this contract"}</button>
         <button type="button" className="btn" disabled={busy} onClick={onChange}>Change something</button>
       </div>
+      {startOff ? <p className="msg" role="status">{startOff}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
       <details><summary>Details</summary><pre className="checkout">{`loki ${c.command}\ncontract ${c.id}, kept until ${c.expires_at.slice(0, 16).replace("T", " ")} UTC${m?.action ? `\nmerge action: ${m.action}` : ""}${c.estimate?.source ? `\nestimate from: ${c.estimate.source}` : ""}`}</pre></details>
     </div>
   );

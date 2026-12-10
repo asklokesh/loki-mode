@@ -1288,5 +1288,78 @@ await leg("HUB work cost and earlier attempts; the older-server list buckets by 
   eq([m.get("s/r1"), m.get("s/r2")], ["running", "running"], "the earlier attempt follows the latest");
 });
 
+// Hub gaps after 11.215.0 (gap-hub): the READY FOR REVIEW decisions list in the three groups, Start wired to canDo with the queue's words, the model's
+// advice per item, the header's one status sentence, and the continued attempt line read from the run detail when the intake event is not on screen.
+{
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const ci = await import(join(ui, "components/CheckItems.tsx"));
+  const ri = await import(join(ui, "components/RepoIssues.tsx"));
+  const li = await import(join(ui, "lib/issues.ts"));
+  const nwc = await import(join(ui, "components/NewWork.tsx"));
+  const { continuedFrom } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const finding = (o: Record<string, unknown> = {}) => ({ id: "f1", kind: "reviewer finding", class: "work", plain: "x", file: null, raw: "reviewer finding still open after the fix: DEFECT: the total is off by one.", holds: true, diff: null, ...o });
+  const question = (o: Record<string, unknown> = {}) => ({ id: "q1", kind: "weakened or changed tests", plain: "An existing test was changed.", file: "src/x.test.ts", raw: "weakened test: src/x.test.ts", holds: true, diff: null, ...o });
+  const note = (o: Record<string, unknown> = {}) => ({ id: "n1", kind: "disclosure", class: "disclosure", plain: "A note.", file: null, raw: "disclosure: a note", holds: true, diff: null, ...o });
+
+  await leg("GAP advice: read defensively; only a literal false withholds the fix; the next step replaces the fixed sentence", () => {
+    eq(model.adviceOf({ advice: { next: " Run the migration first. ", can_another_run_help: false, why: "it needs a secret." } }), { next: "Run the migration first.", canHelp: false, why: "it needs a secret." }, "full advice");
+    eq([model.adviceOf({}), model.adviceOf({ advice: "x" }), model.adviceOf({ advice: [] }), model.adviceOf({ advice: { next: 3, can_another_run_help: "no" } })], [null, null, null, null], "malformed advice is none");
+    eq([model.noRunHelps({ advice: { can_another_run_help: false } }), model.noRunHelps({ advice: { can_another_run_help: "false" } }), model.noRunHelps({})], [true, false, false], "only false withholds");
+    eq(model.noRunLine({ advice: { can_another_run_help: false, why: "the API key is missing." } }), "Another run cannot fix this: the API key is missing. It needs your decision.", "the line says why");
+    eq(model.noRunLine({ advice: { can_another_run_help: false } }), "Another run cannot fix this. It needs your decision.", "no reason given");
+    eq(model.fixableItems([finding(), finding({ id: "f2", advice: { can_another_run_help: false } }), question()]).map((i: { id: string }) => i.id), ["f1"], "fixable items");
+    eq(ci.nextStep(finding({ advice: { next: "Recount the rows." } })), "Recount the rows.", "advice next");
+    if (!ci.nextStep(finding()).startsWith("The reviewer says")) throw new Error("no advice must fall back to the fixed sentence");
+  });
+  await leg("GAP status sentence: from the groups, never counting notes; null while running, unloaded, cut, or on a failed run with nothing open", () => {
+    const s = (items: unknown[], o: Record<string, unknown> = {}) => model.statusSentence({ items, running: false, loaded: true, label: "PARTIAL", ...o });
+    eq(s([]), "Ready to merge", "nothing open");
+    eq(s([note()]), "Ready to merge", "notes are not counted");
+    eq(s([question(), note()]), "Ready for your review: 1 question", "only decisions");
+    eq(s([question(), question({ id: "q2" }), note()]), "Ready for your review: 2 questions", "two decisions");
+    eq(s([finding(), finding({ id: "f2" }), question(), note()]), "2 things Loki can still fix", "fixable items win");
+    eq(s([finding({ advice: { can_another_run_help: false } }), question()]), "Ready for your review: 2 questions", "an item another run cannot help is a question");
+    eq([s([], { running: true }), s([], { loaded: false }), s([], { cut: 3 }), s([], { label: "FAILED" })], [null, null, null, null], "no sentence");
+  });
+  await leg("GAP READY FOR REVIEW: the decisions list draws the three groups, every item keeps its posting buttons, and the fix button counts only helpable items", () => {
+    const dec = { source_id: "s", run_id: "r", display_label: "READY FOR REVIEW", decidable: true, receipt_sha256: "f".repeat(64), pr_url: null, all_fair: false, decisions: [], ready: null,
+      items: [finding(), finding({ id: "f2", raw: "reviewer finding still open after the fix: DEFECT: needs a secret.", advice: { next: "Add the key.", can_another_run_help: false, why: "it needs a secret" } }), question(), note()].map((c) => ({ id: c.id, kind: c.kind, plain: c.plain, file: c.file, raw: c.raw, decision: null, decided_by: null, decided_at: null, note: null, ...(c.advice ? { advice: c.advice } : {}) })) };
+    const checks = [finding(), finding({ id: "f2", raw: dec.items[1].raw }), question(), note()];
+    const fix = { can: true, whyNot: null, busy: false, onFix: () => {}, note: "This continues the draft." };
+    const h = renderToStaticMarkup(createElement(ci.DecisionsView, { dec, checks, busy: false, msg: null, onDecide: () => {}, onReady: () => {}, onSendBack: () => {}, fix }));
+    const t = text(h), a = t.indexOf("Loki can fix"), b = t.indexOf("Needs your decision"), c = t.indexOf("Notes: 1, 1 not decided yet");
+    if (!(a >= 0 && b > a && c > b)) throw new Error("the three groups are not drawn in order");
+    eq((h.match(/>It is fair<\/button>/g) ?? []).length, 4, "every item keeps its decision buttons");
+    if (!h.includes(">Have Loki fix this</button>")) throw new Error("the fix button does not count only the one helpable finding");
+    if (!t.includes("Add the key.") || !t.includes("Another run cannot fix this: it needs a secret. It needs your decision.")) throw new Error("the advice is not shown under its item");
+    if (!/<details class="blk" open="">/.test(h)) throw new Error("undecided notes are hidden");
+    const none = renderToStaticMarkup(createElement(ci.DecisionsView, { dec, checks, busy: false, msg: null, onDecide: () => {}, onReady: () => {}, onSendBack: () => {} }));
+    if (none.includes("Have Loki fix")) throw new Error("a fix button without a fix action");
+  });
+  await leg("GAP Start: canDo turns Start off with the plain reason, the queue says a runner will pick it up, and a queued answer reads queued", () => {
+    eq(model.canDo("start", { act: false, queue: false, repo_local: null }).ok, false, "no act and no queue");
+    eq([model.canDo("start", { act: false, queue: true, repo_local: null }).ok, model.canDo("start", null).ok], [true, true], "queue or an older server");
+    eq([model.startQueueLine({ act: false, queue: true, repo_local: null }), model.startQueueLine({ act: true, queue: false, repo_local: null }), model.startQueueLine(null)], ["A runner will pick this up.", null, null], "queue line");
+    eq(model.startView({ state: "queued", queued: true, run_id: null }), { phase: "queued", text: "Queued. A runner will pick this up.", run: null }, "a queued start");
+    eq(model.startView({ state: "running", run_id: "r", source_id: "s" }).phase, "running", "a started run is unchanged");
+    eq([nwc.ackLine({ state: "queued", queued: true, item_id: "q-1" }), nwc.ackLine({ command: "start o/r#1", pid: 7 })], ["queued as q-1", "loki start o/r#1 (pid 7)"], "the Details line");
+    const st = { data: { repo: "o/r", issues: [], prs_checked: true, truncated: false, can_start: true, checkouts: [] }, err: null, loading: false };
+    if (!String(ri.listBlock(st, { act: false, queue: false, repo_local: null })).startsWith("Cannot start because")) throw new Error("the issue list does not take canDo's reason");
+    eq([ri.listBlock(st, null), ri.listBlock(st, { act: false, queue: true, repo_local: null })], [null, null], "a start or a queue is allowed");
+    eq(li.answerText({ number: 3, status: "queued", reason: null, code: null }), "Queued: a runner will pick this up", "a queued issue");
+    eq(li.outcomeText(true, [{ number: 3, status: "queued", reason: null, code: null }, { number: 4, status: "queued", reason: null, code: null }]), "Queued 2 issues. A runner will pick them up, and they show under All work as they begin.", "queued outcome");
+  });
+  await leg("GAP continued attempt: the run detail's continued_from is read when the intake event is not on screen; a checked line stays measured", () => {
+    const cf = continuedFrom({ continued_from: { pr_url: "u", continues: { run_id: "r-1", lines_met: 3, lines_total: 5, findings: 2, fix_run: null, proof_reused: true, extra: "x" } } });
+    eq(cf, { continues: { run_id: "r-1", lines_met: 3, lines_total: 5, findings: 2, fix_run: null, proof_reused: true } }, "the server passes the continues object");
+    eq([continuedFrom({}), continuedFrom({ continued_from: { pr_url: "u" } }), continuedFrom(null)], [null, null, null], "no continues");
+    const heartbeats = [{ type: "heartbeat", stage: null, data: {} }];
+    eq(model.continuesLine(model.continuesOf(heartbeats, { continued_from: cf })), "Continues attempt r-1: 2 findings to fix; 3 of 5 lines were met there and are checked again at the end.", "from the detail");
+    eq(model.continuesOf(heartbeats, null), null, "neither has it");
+  });
+}
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

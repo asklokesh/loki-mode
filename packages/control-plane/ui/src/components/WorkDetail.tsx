@@ -4,7 +4,7 @@
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWork, getWorkItem, notServed, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixNote, itemGroups, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
@@ -191,7 +191,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
   // The actions this page offers on a finished run, each with whether the server would take it (a disabled button says why).
   const label = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
-  const fixItems = itemGroups(items).fix.length;
+  const fixItems = fixableItems(items).length; // only the items a new attempt can help (the advice may say another run cannot)
   // A later publish writes published-pr.json, not the signed log, so the run's own pr_url stays empty; the detail's delivery carries that link.
   const prNow = r.pr_url ?? pub.url ?? d?.delivery?.pr_url ?? null;
   const pubCan = canDo("publish", caps, { running });
@@ -219,10 +219,17 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const canReady = !!decisions && decisions.decidable && decisions.all_fair && decisions.ready === null;
   const next: NextAction = running ? null : nextAction({ canPublish: publish.can, canFix: fix.can, findings: fixItems, holding, canReady });
   const decideOff = decisions && !decisions.decidable ? `Decisions are taken only on a run labelled READY FOR REVIEW. This one reads ${decisions.display_label ?? (label || "no label")}, so the decision buttons are off.` : null;
+  // A continued attempt checks the earlier lines again at the end: while none is checked yet, say so instead of an empty "0 of Y". The run detail
+  // carries continued_from too, so a long run whose intake event is no longer among the events on screen still shows it. A line once checked is
+  // a measured fact and is shown as measured.
+  const cont = continuesOf(events, d);
+  const contLine = cont && proven === 0 && acc.every((a) => a.status === "waiting") ? continuesLine(cont) : null;
+  // The one calm status sentence on the header, from the item groups (never a count that mixes notes in).
+  const status = statusSentence({ items, running, loaded: d !== null, label, cut });
   const tabs: RunTab[] = [
     { key: "overview", label: "Overview", href: to("overview") },
     ...(has.open ? [{ key: "open", label: "To check", count: holding, hot: holding > 0, href: to("open") }] : []),
-    ...(has.promised ? [{ key: "promised", label: "Promised", count: `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
+    ...(has.promised ? [{ key: "promised", label: "Promised", count: contLine ? null : `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
     ...(has.change ? [{ key: "change", label: "Change", count: files.length, href: to("change") }] : []),
     ...(has.proof ? [{ key: "proof", label: "Proof" }] : []),
     { key: "cost", label: "Cost and time", href: to("cost") },
@@ -231,8 +238,6 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const pick = (k: string): void => setExtra(k === "proof" || k === "history" ? k : null);
   const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
-  const cont = continuesOf(events);
-  const contLine = cont && proven === 0 ? continuesLine(cont) : null; // a continued attempt checks the earlier lines again at the end: never an empty "0 of Y"
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
   const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
 
@@ -250,6 +255,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
           </div>
+          {status ? <p className="plain" role="status">{status}.</p> : null}
           <RunTabs tabs={tabs} active={shown} onPick={pick} />
         </div>
       </div>
@@ -284,7 +290,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {tl}
             <Actions r={r} d={d} running={false} bucket={bucket} reason={reason} items={items} holding={holding} why={why} onDismiss={onDismiss} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} />
             <div className="tiles">
-              {has.promised ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{proven} of {acc.length}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
+              {has.promised ? <a className={`card fact${proven === acc.length ? " t-ac" : ""}`} href={to("promised")}><div className="k">Promised</div><div className={`v${unmet ? " warn" : proven === acc.length ? " ok" : ""}`}>{contLine ? "Checked at the end" : `${proven} of ${acc.length}`}</div><div className="s">{contLine ?? (proven === acc.length ? "every line proven" : unmet ? `${unmet} not met` : `${acc.length - proven} not checked`)}</div></a> : null}
               {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
               {has.change && r.diff_stat ? <a className="card fact" href={to("change")}><div className="k">Change</div><div className="v">{files.length} file{files.length === 1 ? "" : "s"}</div><div className="s"><span className="ok">+{r.diff_stat.added.toLocaleString("en-US")}</span> <span className="bad">-{r.diff_stat.removed.toLocaleString("en-US")}</span> lines</div></a> : null}
               <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v">{money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>
@@ -300,7 +306,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               <div className="card lead">
                 <div className="verdict">{holding} thing{holding === 1 ? "" : "s"} to check.</div>
                 <p className="plain">{holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
-                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} />
+                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fixItems > 0 ? fix : null} primaryFix={next === "fix"} start={sw.view} />
               </div>
             ) : items.length > 0 ? (
               <div className="card lead">

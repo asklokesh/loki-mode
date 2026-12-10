@@ -292,7 +292,7 @@ export const continueRun = (source: string, run: string): Promise<StartAck> => p
 
 /** What every Hub start click answers once the CLI has had a moment (HUB-ACTIONS): starting or running with the new run, or exited. A refusal is a
  *  409 (code cli_refused) and throws HttpError with the CLI's own sentence, so it never reads as started. poll: GET it for the state later. */
-export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string }
+export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string }
 /** GET /v1/start-requests/:id: one start's state now. reason: why it was refused or exited, in the CLI's words when it said one. */
 export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; exit: number | null; tail: string[] }
 /** Reads a start's state from the poll path the click answered with (only a /v1/start-requests/ path is read). */
@@ -384,6 +384,8 @@ export interface WorkCounts { needs: number; running: number; delivered: number;
 export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
 export interface WorkResponse { work: WorkItem[]; counts: WorkCounts; hidden: { count: number; examples: string[] }; caps?: WorkCaps }
 /** GET /v1/work/:id: one piece of work by any attempt's change id, with every attempt and the caps. */
+/** What this Hub can do (the caps GET /v1/work sends), read from the smallest list. Null from an older server that sends none. */
+export const getWorkCaps = (): Promise<WorkCaps | null> => getWork({ bucket: "running" }).then((w) => w.caps ?? null);
 export const getWorkItem = (id: string): Promise<{ work: WorkItem; caps?: WorkCaps }> => get(`/v1/work/${encodeURIComponent(id)}`);
 export interface WorkQuery { bucket?: WorkBucket; repo?: string | null; q?: string; include_hidden?: boolean }
 /** GET /v1/work. */
@@ -403,7 +405,7 @@ export interface CheckDiff { added: number; removed: number; truncated: boolean;
 export interface HoldRef { kind: string; raw: string }
 /** id and raw: the decisions route's item id and the receipt's own line (absent from an older server). A check that did not run carries what the run
  *  recorded: cmd (the command), cwd (the folder it runs in, when its name pins one) and why (why it did not run); null when not recorded. */
-export interface CheckItem { id?: string; kind: string; class?: string; plain: string; file: string | null; raw?: string; holds: true; diff: CheckDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
+export interface CheckItem { id?: string; kind: string; class?: string; plain: string; file: string | null; raw?: string; holds: true; diff: CheckDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null; /** the model's advice (next, can_another_run_help, why); read with lib/model.ts adviceOf */ advice?: unknown }
 /** items_cut: items past the route's cap of 200 that also hold the label but are not listed. Only the first 20 named files carry a diff. */
 export interface RunChecks { items: CheckItem[]; items_cut?: number; disclosed: { count: number; groups: { kind: string; plain: string; count: number }[] } }
 /** GET /v1/runs/:source/:run/checks. */
@@ -412,7 +414,7 @@ export const getRunChecks = (source: string, run: string): Promise<RunChecks> =>
 /** Whether the run's branch merges into its target, from the run's merge-state.json (branch_merges) or the receipt's pr_base.branch_merges. */
 export interface MergeState { state: boolean | "unknown"; target: string; conflicts: string[]; behind: number | null }
 // Optional: today's server does not send it, and null means neither source recorded it.
-export interface RunDetail { merge?: MergeState | null; delivery?: Delivery | null; holds?: HoldRef[] | null }
+export interface RunDetail { merge?: MergeState | null; delivery?: Delivery | null; holds?: HoldRef[] | null; /** the intake event's continued_from.continues (read with lib/model.ts continuesOf) */ continued_from?: { continues?: unknown } | null }
 /** Where the work is and how it reaches a pull request: the run's branch, why no pull request was opened (the receipt's own words, null when it
  *  opened or the run did not say), and the command that publishes the run from a terminal. */
 export interface Delivery { branch: string | null; pr_url: string | null; not_opened: string | null; publish_command: string; published?: { url: string; draft: boolean; at: string | null } | null }
@@ -442,7 +444,7 @@ export async function forgetRunner(id: string): Promise<{ ok: true; forgotten: s
 const runPath = (source: string, run: string, tail: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/${tail}`;
 export type Decision = "fair" | "not_fair";
 /** One item that holds the label on the run's current receipt, with its latest decision on that receipt (null: not decided on this receipt). */
-export interface DecisionItem { id: string; kind: string; plain: string; file: string | null; raw: string; decision: Decision | null; decided_by: string | null; decided_at: string | null; note: string | null }
+export interface DecisionItem { id: string; kind: string; plain: string; file: string | null; raw: string; decision: Decision | null; decided_by: string | null; decided_at: string | null; note: string | null; advice?: unknown }
 /** One recorded decision, newest first. stale: it applied to an earlier receipt than the run's current one. */
 export interface DecisionRecord { id: number; item_id: string; item_kind: string; item_file: string | null; decision: Decision; note: string | null; by: string; at: string; receipt_sha256: string; stale: boolean }
 export interface ReadyRecord { by: string; at: string; pr_url: string; head_sha: string; comment_posted: boolean; status_set: boolean }
@@ -515,7 +517,7 @@ export const getRepoIssues = (repo: string): Promise<IssuesResponse> => get<Issu
 /** POST /v1/repos/start-issues body. checkout (a 16-hex source id) only with where "checkout". per_run_usd is each run's own cap; absent means no cost cap. */
 export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd?: number; parallel: number }
 /** One issue's answer; a leased issue also names the run that holds it (run_id) and its lease's end (until). */
-export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string; run_id?: string; until?: string }
+export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused" | "queued"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string; run_id?: string; until?: string }
 /** ok true (200): at least one issue started. ok false (409): nothing started, and issues says why for each. */
 export type StartIssuesResult = { ok: true; pid: number; command: string; batch: string | null; issues: IssueAnswer[] } | { ok: false; error: string; issues: IssueAnswer[] };
 /** Said when the start request may have reached the service but its answer did not come back. */
