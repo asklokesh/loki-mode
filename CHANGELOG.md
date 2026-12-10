@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.214.0 (2026-12-10)
+
+Fixes for a run that kept ending "1 left to finish", and shared knowledge kept in the repository. This release has not yet been run through the full test suites; one full pass follows the current set of releases.
+
+### Runs that could not finish
+- A reviewer finding that the builder answered with a reason, and that the reviewer still holds, is now put to you as one question with the choices. Before, the run said "Run loki start on this task again", and the next run ended the same way.
+- The reviewer is shown the builder's reason, and writes the question itself when the issue is ambiguous on that point.
+- A finding carried over from the attempt a run continues, and repeated unchanged, is treated the same way.
+
+### Continuing an earlier attempt
+- A rerun on an issue with an open Loki draft now reads the open items of the latest attempt. Before, it read the first attempt's list every time.
+- When every acceptance line was already met and only reviewer findings remain, the rerun is a fix run: the builder is given only those findings, the task is sized by them, and the earlier proof script is reused when it is unchanged. Verification and sealing still run in full on the new commit.
+- The run says which attempt it continues and how many findings it has to fix.
+
+### Knowledge kept in the repository
+- A repository that opts in with `knowledge: {write: true}` in `loki.yaml` keeps what each run learned in `.loki-knowledge/`, one file per run, inside the run's own pull request. Every clone, teammate and pod gets it with a normal checkout once merged.
+- Runs read only merged knowledge from the default branch. Each fact cites a file and a symbol and is dropped when that symbol is gone. Hidden Unicode characters are stripped and secret-shaped facts are not written.
+- `loki knowledge show` prints what a run would be given and why a fact was dropped. `loki knowledge compact` folds merged files into one index.
+- `LOKI_KNOWLEDGE=off` turns it off. A repository that has not opted in is unchanged.
+
+### Limits
+- Not yet run through the full suites or on a real repository. The proof script reuse in fix runs has unit legs only.
+- A separate pull request for knowledge (`knowledge.delivery: separate-pr`) is not available yet; the setting is refused with a plain message.
+- Runs write only facts they can cite in code; review learnings and notes from issue text are not written yet.
+- The label of a run whose only open item is a question is still PARTIAL; the question and its choices are what changed.
+
 ## v11.213.0 (2026-12-10)
 
 One record per repository on this machine, keyed by the git remote, shared by every clone; runs Loki starts in its own copy; start several issues from the Hub.
