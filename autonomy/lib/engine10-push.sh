@@ -181,7 +181,13 @@ _e10_lease_push() {
         tip="$(_e10_remote_tip "$dest")" || { _LOKI_PUSH_ERR="${_LOKI_PUSH_ERR:-push failed}; the branch could not be read again"; return 1; }
         if [ "$tip" = "$want" ]; then rc=0
         elif [ "$lease" = create ] && [ -n "$tip" ]; then printf 'lost %s\n' "$tip"; return 6
-        elif [ "$lease" != create ] && [ "$tip" != "$lease" ]; then printf 'lost %s\n' "${tip:-none}"; return 6
+        elif [ "$lease" != create ] && [ "$tip" != "$lease" ]; then
+            # the remote is at this run's own earlier push (the process died before the new tip was recorded): the old lease is an
+            # ancestor of the remote tip and the remote tip an ancestor of what is pushed now, so lease on the remote tip once
+            if [ -n "$tip" ] && [ "${_e10_lease_retried:-0}" = 0 ] && _e10_git -C "$dir" merge-base --is-ancestor "$lease" "$tip" 2>/dev/null && _e10_git -C "$dir" merge-base --is-ancestor "$tip" "$want" 2>/dev/null; then
+                _e10_lease_retried=1; _e10_lease_push "$dir" "$dest" "$tip" "$src"; return $?
+            fi
+            printf 'lost %s\n' "${tip:-none}"; return 6
         else return "$rc"; fi
     fi
     printf 'landed %s\n' "$want"

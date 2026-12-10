@@ -578,7 +578,7 @@ export function runIssue(runDir: string): { repo: string; number: number } | nul
  *  call. null: this run takes no remote claim (--no-pr, a text or brief run, a continued draft, a sub-run of another run, an issue of another repository). */
 export function claimForRun(o: { repoDir: string; runDir: string; runId: string; noPr: boolean; leaseIssue: number | null; env?: NodeJS.ProcessEnv; scriptPath?: string; gh?: (args: readonly string[]) => GhResult }): ClaimOutcome | null {
   const env = o.env ?? process.env, issue = runIssue(o.runDir);
-  if (o.noPr || !issue || existsSync(join(o.runDir, CONTINUE_FILE)) || subRun(o.repoDir, env)) return null;
+  if (o.noPr || !issue || existsSync(join(o.runDir, CONTINUE_FILE)) || subRun(o.repoDir, env) || (env["LOKI_E10_REPLACES_PR"] ?? "") !== "") return null; // --fresh replaces an open pull request: it publishes on its own run branch as before, never held by the claim it replaces
   const where = claimOrigin(o.repoDir, issue.repo); if (!where) return null;
   const from = env["LOKI_E10_START_FROM"] ?? "";
   let parent = /^[0-9a-f]{40}$/.test(from) ? from : stackedOnLokiRun(o.repoDir)?.base_sha ?? "";
