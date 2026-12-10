@@ -2975,7 +2975,7 @@ done <<< "$out"
 # goes through deepPost (the production path) with a logging push stub; the DEEP-BASE legs run attributeDeep (runDeep's wiring) with a stand-in shell.
 # Planted defects (each fails a leg here; run 2026-12-10):
 #   a. deep.ts suiteBlame: return { attributed: true } when base is null (legs 3, 3b, 5, 6 and 10 fail).
-#   b. deep.ts blameDeepChecks: status failure for any fail not base_red (the old rule: legs 3, 3b, 4, 5 and 8 fail).
+#   b. deep.ts blameDeepChecks: status failure for any fail not base_red (the old rule: legs 3, 3b, 4, 5 and 10 fail).
 #   c. receipt_surface.ts blamed: drop the attributed test (legs 3, 3b, 4, 5, 6 and 10 fail).
 #   d. deep.ts suiteBlame: blame only a base run that passed, not a failing id it passed (leg 7 fails).
 #   e. deep.ts attributeDeep: skip measureSuiteBases (legs 8 and 9 fail).
