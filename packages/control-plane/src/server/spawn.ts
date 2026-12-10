@@ -61,10 +61,11 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
     if (typeof b.repo !== "string" || b.repo.includes("\0")) return { ok: false, error: "repo must be a path string" };
     // GET /v1/repos exposes display names only, so a repo may be given as a known path or as the unique display name of a known project.
     const want = resolve(b.repo);
-    const paths = known.map((k) => resolve(k));
+    // The server folder is usually also a registered project, so the same folder arrives twice: one folder is one match, never an ambiguity.
+    const paths = [...new Set(known.map((k) => resolve(k)))];
     const named = paths.filter((k) => basename(k) === b.repo);
     const hit = paths.find((k) => k === want) ?? (named.length === 1 ? named[0] : undefined);
-    if (!hit) return { ok: false, error: named.length > 1 ? "repo name is ambiguous" : "repo is not a known project" };
+    if (!hit) return { ok: false, error: named.length > 1 ? `${named.length} folders on this machine are named ${b.repo}: ${named.join(", ")}. Start the run from the one you mean with loki start` : "repo is not a known project" };
     cwd = hit;
   }
   const refusal = repoRefusal(cwd, env);

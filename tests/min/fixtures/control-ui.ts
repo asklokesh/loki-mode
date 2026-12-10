@@ -145,6 +145,15 @@ await leg("roles: a workspace run refuses role models", async () => {
   eq((await post({ target: "acme/api#1", repo: ROOT, workspace: "main", roles: { plan: "opus" } })).status, 400, "workspace + roles");
   eq(calls.length, n, "spawn count");
 });
+await leg("start: a repository named by its folder name resolves when the server folder is also a registered project", async () => {
+  const { planStart } = await import("../../../packages/control-plane/src/server/spawn.ts");
+  const name = ROOT.split("/").pop()!;
+  const one = planStart({ target: "acme/api#42", repo: name }, [ROOT, ROOT, ROOT + "/"]);
+  eq(one.ok && one.cwd, ROOT, "the same folder listed twice is one match");
+  const two = planStart({ target: "acme/api#42", repo: "api" }, ["/tmp/a/api", "/tmp/b/api"]);
+  eq(two.ok, false, "two different folders with one name stay refused");
+  eq(!two.ok && two.error.includes("/tmp/a/api") && two.error.includes("/tmp/b/api"), true, "the refusal names both folders");
+});
 await leg("check: the same plan runs with --dry-run appended and starts nothing", async () => {
   const n = calls.length, m = checks.length;
   const r = await postTo("/v1/start/check", { target: "fix the typo in the readme", repo: ROOT, roles: { plan: "opus" } });
