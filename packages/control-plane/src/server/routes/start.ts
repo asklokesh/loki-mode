@@ -98,7 +98,7 @@ export function mount(ctx: RouteCtx): void {
   act.post("/v1/runs", handler);
   act.post("/v1/start", handler);
 
-  // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd, parallel?}
+  // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd? (absent, null or empty: no cost cap), parallel?}
   //   -> 200 {ok: true, pid, command, batch, issues: IssueAnswer[]} when at least one issue started (one detached loki start for all of them),
   //   -> 409 {ok: false, error, issues: IssueAnswer[]} when none did (each refused or skipped with its reason), other refusals {error} with 400/403/413/502/500.
   // Per issue: refused when it is already starting from this Hub (key: repository and number) or a live lease in the record holds it; skipped when an

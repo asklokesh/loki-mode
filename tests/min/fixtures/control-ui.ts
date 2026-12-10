@@ -1147,6 +1147,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const nocap = view({ form: form({ selected: [11, 12, 15] }) });
       if (/disabled=""[^>]*>Start 3 runs/.test(nocap) || nocap.includes("iss-why")) throw new Error("NOCAP: Start is disabled or gives a reason with no cap typed");
       if (!nocap.includes("3 runs, no cost cap: each run continues until it is done.")) throw new Error("NOCAP: the cost line does not say there is no cost cap");
+      const badcap = view({ form: form({ selected: [11, 12, 15], cap: "abc" }) });
+      if (badcap.includes("no cost cap") || !badcap.includes("the cost cap is not a USD amount") || !/disabled=""[^>]*>Start 3 runs/.test(badcap)) throw new Error("NOCAP: an invalid cap reads as no cap, or Start is on");
       if (!view({ form: form({ selected: [11], cap: "5" }) }).includes("<span class=\"hint\">No folder on this machine has run Loki")) throw new Error("the folder choice with no folder does not say why");
     });
     await leg("repo issues: Start sends exactly the route's fields, checkout only with a chosen folder, and the server's own check accepts it", async () => {
@@ -1177,11 +1179,12 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const none = await api.startIssues({ repo: "acme/api", numbers: [13, 14], where: "managed", per_run_usd: 5, parallel: 3 });
       eq([none.ok, none.issues.map((a: { status: string }) => a.status)], [false, ["skipped", "refused"]], "a 409 with issues is an answer, not a throw");
       eq(li.outcomeText(false, none.issues, (none as { error: string }).error), "Nothing was started.", "nothing started");
-      eq([li.outcomeText(true, mixed, undefined, li.capWords(undefined, (n: number) => `$${n.toFixed(2)}`)), li.outcomeText(true, mixed, undefined, li.capWords(5, (n: number) => `$${n.toFixed(2)}`))],
-        ["Started 1 run, no cost cap. They show under All work as they begin.", "Started 1 run, cost cap $5.00 per run. They show under All work as they begin."], "NOCAP: the answer says no cost cap or the cap");
-      answer = () => json({ error: "per_run_usd is required: a positive USD amount per run such as 5 or 5.50" }, 400);
+      const u2 = (n: number) => `$${n.toFixed(2)}`;
+      eq([li.outcomeText(true, mixed, undefined, li.capWords(undefined, 3, u2)), li.outcomeText(true, mixed, undefined, li.capWords(5, 1, u2)), li.capWords(5.55, 3, u2)],
+        ["Started 1 run, no cost cap. They show under All work as they begin.", "Started 1 run, cost cap $5.00. They show under All work as they begin.", "one shared cost cap of $16.65"], "NOCAP: the answer says no cost cap, one run's cap, or the shared total (as the cost line does)");
+      answer = () => json({ error: "per_run_usd must be a positive USD amount per run such as 5 or 5.50, or left empty for no cost cap" }, 400);
       let m = ""; await api.startIssues({ repo: "acme/api", numbers: [11], where: "managed", per_run_usd: 0, parallel: 3 }).catch((e: Error) => { m = e.message; });
-      eq(m, "per_run_usd is required: a positive USD amount per run such as 5 or 5.50", "a 400 throws the server's sentence");
+      eq(m, "per_run_usd must be a positive USD amount per run such as 5 or 5.50, or left empty for no cost cap", "a 400 throws the server's sentence");
       answer = () => json({ error: "a run is already starting" }, 409);
       m = ""; await api.startIssues({ repo: "acme/api", numbers: [11], where: "managed", per_run_usd: 5, parallel: 3 }).catch((e: Error) => { m = e.message; });
       eq(m, "a run is already starting", "a 409 without issues throws");

@@ -23,7 +23,7 @@ export function capOf(text: string): number | null {
 
 export type Where = "managed" | "checkout";
 export interface StartForm { selected: readonly number[]; cap: string; parallel: number; where: Where; checkout: string | null }
-export interface StartBar { count: number; cap: number | null; total: number | null; parallel: number; canStart: boolean; why: string | null }
+export interface StartBar { count: number; cap: number | null; capInvalid: boolean; total: number | null; parallel: number; canStart: boolean; why: string | null }
 
 /** How many run at once for this selection: what the person picked, never more than the count (1 for one issue, where the server ignores it). */
 export const parallelFor = (f: Pick<StartForm, "parallel" | "selected">): number => Math.max(1, Math.min(f.parallel, f.selected.length || 1, PARALLEL_MAX));
@@ -41,19 +41,21 @@ export function startBar(f: StartForm, prsChecked = true, blocked: string | null
     : f.where === "checkout" && !f.checkout ? "Choose the folder to run in."
     : !prsChecked ? "Loki could not read the open pull requests, so a start could repeat work already in review. Refresh to try again."
     : null;
-  return { count, cap, total, parallel: parallelFor(f), canStart: why === null, why };
+  return { count, cap, capInvalid: f.cap.trim() !== "" && cap === null, total, parallel: parallelFor(f), canStart: why === null, why };
 }
 
 /** The cost line under the bar. One run: its own cap. Several: the engine holds them to one shared total (cap times count) today, so the line says
  *  exactly that and never promises a cap on each run. */
-export function costLine(b: Pick<StartBar, "count" | "cap" | "total">, usd: (n: number) => string): string {
+export function costLine(b: Pick<StartBar, "count" | "cap" | "total"> & { capInvalid?: boolean }, usd: (n: number) => string): string {
+  if (b.capInvalid) return `${b.count} ${b.count === 1 ? "run" : "runs"} selected; the cost cap is not a USD amount, so nothing starts until it is fixed or left empty.`;
   if (b.cap === null || b.total === null) return `${b.count} ${b.count === 1 ? "run" : "runs"}, no cost cap: each run continues until it is done.`;
   if (b.count === 1) return `1 run, stopped when it reaches ${usd(b.cap)}.`;
   return `${b.count} runs share one cost cap of ${usd(b.total)} (${usd(b.cap)} times ${b.count}). Loki stops them when together they reach it, so one run may use more than ${usd(b.cap)}.`;
 }
 
-/** The cap a start was sent with, in words for the answer line: "no cost cap" or "cost cap $5.00 per run". */
-export const capWords = (cap: number | undefined, usd: (n: number) => string): string => cap === undefined ? "no cost cap" : `cost cap ${usd(cap)} per run`;
+/** The cap a start was sent with, in words for the answer line, worded like costLine: "no cost cap", one run's own cap, or the shared total. */
+export const capWords = (cap: number | undefined, count: number, usd: (n: number) => string): string =>
+  cap === undefined ? "no cost cap" : count === 1 ? `cost cap ${usd(cap)}` : `one shared cost cap of ${usd(Math.round(cap * 100) * count / 100)}`;
 
 /** The exact body of POST /v1/repos/start-issues: checkout only with where checkout (the server refuses it with managed). Null when Start is off. */
 export function startBody(repo: string, f: StartForm, prsChecked = true, blocked: string | null = null): StartIssuesBody | null {

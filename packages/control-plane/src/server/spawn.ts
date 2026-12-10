@@ -101,7 +101,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
 }
 
 export const MANY_MAX = 20, PARALLEL_MAX = 4, PARALLEL_DEFAULT = 3;
-/** A start-issues request with its numbers and options checked. Order of the refusals: numbers, per_run_usd, parallel, where, checkout. */
+/** A start-issues request with its numbers and options checked. Order of the refusals: numbers, per_run_usd (only when one is given; none means no cost cap), parallel, where, checkout. */
 export type ManyBody = { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout: string | null; per_run_usd: number | null; parallel: number };
 export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: false; error: string } {
   const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;

@@ -128,7 +128,7 @@ export function IssuesCard({ repo }: { repo: string }) {
     if (!body || busy) return;
     setBusy(true); setOutcome(null);
     startIssues(body)
-      .then((r) => { if (!alive.current) return; setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, capWords(body.per_run_usd, usd)), issues: r.issues }); if (r.ok) setForm((f) => ({ ...f, selected: [] })); })
+      .then((r) => { if (!alive.current) return; setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, capWords(body.per_run_usd, body.numbers.length, usd)), issues: r.issues }); if (r.ok) setForm((f) => ({ ...f, selected: [] })); })
       .catch((e: unknown) => { if (alive.current) setOutcome({ ok: false, text: (e as Error).message || "The start failed.", issues: [] }); }) // a lost answer says runs may have started (api.ts)
       .finally(() => { if (!alive.current) return; setBusy(false); load(); });
   };
