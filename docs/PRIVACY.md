@@ -8,11 +8,16 @@ match the code, the code is the bug; please open an issue.
 
 - Anonymous diagnostics are ON BY DEFAULT for an ordinary individual install,
   and AUTO-OFF in enterprise, CI, and air-gapped contexts. This covers the CLI
-  (session and command events), the dashboard, and the welcome page form. What is
-  ever sent is ONLY anonymous diagnostics (operating system, architecture, Loki
-  version, error type, and sanitized stack signatures). It NEVER includes your
-  code, prompts, PRDs, file paths, environment values, API keys, repository
-  names, emails, or IP addresses. (This statement scopes to telemetry and
+  (command events, plus session events on the legacy bash engine) and the
+  welcome page form. What is sent by default is ONLY anonymous diagnostics:
+  operating system family, CPU architecture, Loki version, install channel, a
+  traffic class, the command name from a fixed list, and a random per-machine
+  id. Error types and stack signatures go only into local crash reports and are
+  never sent. The payload NEVER includes your code, prompts, PRDs, file paths,
+  environment values, API keys, repository names or emails. It carries no IP
+  address field, but the analytics service (PostHog) receives each request and
+  sees its source address; the request asks it not to derive a location, and
+  what the service stores on its side is not verified here. (This statement scopes to telemetry and
   diagnostics; provider CLIs you configure, such as Claude Code or opencode, make their
   own network calls under your own credentials and are governed by their vendors.)
 - Enterprise / CI / air-gapped deployments are safe out of the box: collection
@@ -22,16 +27,23 @@ match the code, the code is the bug; please open an issue.
   (LOKI_ENTERPRISE=true / LOKI_AIRGAP=true), or a non-interactive session (no
   TTY: scripts, pipes, cron, detached/container runs). In those contexts an
   untouched install sends us nothing.
-- Disclosure is never covert: the first-run welcome screen states (once) that
-  anonymous diagnostics are on and how to turn them off, and this document is the
-  canonical reference.
+- Disclosure: a one-time notice is printed to stderr the first time collection
+  is enabled at send time, saying that anonymous diagnostics are on and how to
+  turn them off (`_loki_disclose_telemetry_once` in `autonomy/telemetry.sh`).
+  This document is the canonical reference.
 - Opt out anytime, and opt-out ALWAYS wins: `loki telemetry off` /
   `LOKI_TELEMETRY=off` / `LOKI_TELEMETRY_DISABLED=true` / `DO_NOT_TRACK=1` /
   `~/.loki/config: TELEMETRY_DISABLED=true`. Conversely `loki telemetry on`
   force-enables even inside CI/enterprise if you want to send us diagnostics.
-- Crash reporting (Phase 0) is local-only with zero network egress regardless,
-  and is gated by the same switch, so an opted-out (or auto-off) install writes
-  nothing at all.
+- Crash reporting (Phase 0) is local-only with zero network egress regardless.
+  The bash route (`autonomy/crash.sh`) uses the same default-on gate as usage
+  telemetry. The Bun route (`loki-ts/src/runner/crash.ts`) writes a crash report
+  only after an explicit opt-in (`loki telemetry on`, `LOKI_TELEMETRY=on` or
+  `TELEMETRY_ENABLED=true`). An opted-out install writes nothing on either route.
+- Build-outcome and run analytics are a second, strict opt-in (default OFF even
+  when telemetry is on): `loki telemetry analytics on`, `LOKI_ANALYTICS=on`
+  (`1` also works), `LOKI_POSTHOG=on`, or `ANALYTICS_ENABLED=true` in
+  `~/.loki/config`. See sections 4 and 5.
 
 ## Two collection paths exist
 
@@ -66,6 +78,11 @@ switch as crash reporting, so a single opt-out (`loki telemetry off` /
 `DO_NOT_TRACK=1`) disables everything, and it never sends your code, prompts,
 paths, keys, or repo names -- only anonymous diagnostics.
 
+- Which events are default-on: `installed`, `cli_command`, and (legacy bash
+  engine only) `session_start` and `session_end`. Every other event below
+  (`first_start_attempted`, `first_run_blocked`, `seal_hook_decision`,
+  `run_started`, `run_finished`, `build_verified`, and the `activation_*`
+  events) needs the second opt-in described in section 4.
 - Endpoint: `https://us.i.posthog.com/capture/` (override with
   `LOKI_TELEMETRY_ENDPOINT`). The PostHog project key is a public ingest key.
 - One allowlisted schema, enforced in the send path of every sender (the bash
@@ -99,24 +116,27 @@ paths, keys, or repo names -- only anonymous diagnostics.
   | `cli_command` | each command | `command` (a known loki subcommand, else `other`) |
   | `session_start` | a run starts (legacy engine) | `provider` (claude, opencode), `complexity` (simple, standard, complex), `parallel` (true or false) |
   | `session_end` | a run ends (legacy engine) | `provider`, `duration` (seconds), `iterations` (count), `result` (exit code 0 to 255) |
-  | `dashboard_start` | the dashboard starts | none |
   | `first_start_attempted` | first `loki start`, strict opt-in (section 4) | `entry` (a known loki subcommand, else `other`) |
   | `first_run_blocked` | first run stopped, strict opt-in (section 5) | `blocker` (fixed enum, section 5) |
+  | `activation_install`, `activation_first_start`, `activation_first_run_finished`, `activation_first_verified`, `activation_second_run_within_7d` | once per machine per milestone, strict opt-in (section 4) | `since_install` (lt_1h, lt_1d, lt_7d, lt_30d, ge_30d; a bucket, never a date) |
   | `seal_hook_decision` | the loki-seal Stop hook decides, strict opt-in (section 4) | `decision` (allow, block), `reason` (none, tests_failed, tests_weakened, no_tests, contract_unverified, released, error) |
-  | `run_started` | a default-route run ends, strict opt-in (section 4) | `engine` (engine10) |
-  | `run_finished` | a default-route run ends, strict opt-in (section 4) | `engine`, `verdict` (VERIFIED, PARTIAL, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `exit_code` (0 to 255) |
+  | `run_started` | a default-route run starts, strict opt-in (section 4) | `engine` (engine10) |
+  | `run_finished` | a default-route run ends, strict opt-in (section 4) | `engine`, `verdict` (VERIFIED, PARTIAL, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `provider_failovers` (count), `exit_code` (0 to 255), and bucketed `provider`, `model_tier`, `lang_bucket`, `repo_size_bucket`, `test_runner`, `cost_bucket`, `token_bucket` (fixed enums in `autonomy/lib/telemetry-schema.json`) |
   | `build_verified` | a build finishes, strict opt-in (section 4) | see section 4 |
 
   The `install` event of older versions is now `installed`. The npm postinstall
-  script sends nothing. There are no `node_version` or `providers_installed`
+  script (`bin/loki-postinstall.js`) names no URL and sends nothing itself. There are no `node_version` or `providers_installed`
   properties.
 - Never sent, by construction (nothing in the schema can carry them): prompts,
   PRD or issue text, code or diffs, file paths or names, repo names or URLs,
   branch names, raw error text or stack traces, environment variable values,
-  secrets, emails, usernames, hostnames, or IP addresses.
-- Every analytics request (CLI, dashboard, and the welcome form) carries the
-  PostHog property `$geoip_disable: true`, which asks the analytics service not
-  to derive a location from the request's source address.
+  secrets, emails, usernames, or hostnames. No IP address is placed in the
+  payload; the receiving service still sees the request's source address (see
+  the Summary).
+- Every analytics request (CLI and the welcome form) carries the PostHog
+  property `$geoip_disable: true`, which asks the analytics service not to derive
+  a location from the request's source address (`autonomy/lib/proof-analytics-props.py:118`,
+  `assets/welcome/welcome.html:336`).
 
 - Inspect it yourself. `loki telemetry show` prints this schema and the last
   events recorded under `LOKI_TELEMETRY_DEBUG=1`. With that variable set, the
@@ -127,7 +147,7 @@ paths, keys, or repo names -- only anonymous diagnostics.
 <!-- telemetry-show:begin -->
 | Event | Properties |
 |---|---|
-| `(every event)` | `os_family` (enum), `arch` (enum), `version` (semver), `channel` (enum), `traffic` (enum), `introspective` (bool) |
+| `(every event)` | `os_family` (enum), `arch` (enum), `version` (semver), `channel` (enum), `traffic` (enum), `introspective` (bool), `id_age` (int), `ephemeral_home` (bool) |
 | `installed` | `first_command` (enum) |
 | `cli_command` | `command` (enum) |
 | `session_start` | `provider` (enum), `complexity` (enum), `parallel` (bool) |
@@ -135,18 +155,31 @@ paths, keys, or repo names -- only anonymous diagnostics.
 | `dashboard_start` | none |
 | `first_start_attempted` | `entry` (enum) |
 | `first_run_blocked` | `blocker` (enum) |
+| `seal_hook_decision` | `decision` (enum), `reason` (enum) |
 | `build_verified` | `headline` (enum), `route` (enum), `evidence_gate_verdict` (enum), `final_verdict` (enum), `iterations` (int), `files_changed_count` (int), `wall_clock_sec` (number), `gates_passed` (int), `gates_total` (int), `gate_pass_rate` (number) |
+| `activation_install` | `since_install` (enum) |
+| `activation_first_start` | `since_install` (enum) |
+| `activation_first_run_finished` | `since_install` (enum) |
+| `activation_first_verified` | `since_install` (enum) |
+| `activation_second_run_within_7d` | `since_install` (enum) |
+| `run_started` | `engine` (enum) |
+| `run_finished` | `engine` (enum), `verdict` (enum), `duration_s` (int), `fix_rounds` (int), `exit_code` (int), `provider` (enum), `model_tier` (enum), `lang_bucket` (enum), `repo_size_bucket` (enum), `test_runner` (enum), `cost_bucket` (enum), `token_bucket` (enum), `provider_failovers` (int), `stage_s_intake` (int), `stage_s_plan` (int), `stage_s_wall` (int), `stage_s_implement` (int), `stage_s_verify` (int), `stage_s_fix` (int), `stage_s_commit` (int), `stage_s_seal` (int), `stage_s_pr` (int), `stage_s_deep` (int) |
 <!-- telemetry-show:end -->
 
 ### 3. Welcome page form (anonymous, explicit submit, opt-in)
 
 The `loki welcome` page (`assets/welcome/welcome.html`) shows an optional form.
-It NEVER sends anything on page load and is rendered inert unless you have opted
-in. If you have opted in AND you choose to fill in and submit the form, it sends
-these additional self-reported fields to PostHog: your role, company size, and
-the tools you use, plus the same anonymous `distinct_id`. It still never sends
+It NEVER sends anything on page load. `loki welcome` opens it with
+`telemetry=off` in its URL, which makes the form inert, whenever collection is
+disabled by the gate in the precedence section below (`_loki_welcome_analytics_on`
+in `autonomy/loki`); on a default individual install the gate is on, so the form
+is live. If the form is live AND you choose to fill in and submit it, it sends
+these additional self-reported fields to PostHog as a `welcome_profile` event:
+your role, company size, and the tools you use, plus the same anonymous
+`distinct_id`. It still never sends
 your name, email, or IP. In headless / Docker / CI environments there is no
-browser, so this path never runs.
+browser, so this path never runs (the `welcome_profile` event is sent by the
+page itself and is not in the schema allowlist).
 
 ### 4. Build-outcome analytics (anonymous, STRICT opt-in, default OFF)
 
@@ -155,7 +188,8 @@ reporting and usage telemetry (which default ON for individuals), this path is
 OFF by default even for users who have telemetry enabled -- it requires a
 SECOND, explicit opt-in:
 
-- Set `LOKI_ANALYTICS=on` (or `LOKI_POSTHOG=on`), or
+- Run `loki telemetry analytics on`, or set `LOKI_ANALYTICS=on` (or `1`, or
+  `LOKI_POSTHOG=on`), or
 - Add `ANALYTICS_ENABLED=true` to `~/.loki/config`.
 
 It fires once when a build finishes, reading a FIXED allowlist of already-
@@ -192,7 +226,7 @@ provider, no key and no spend). Nobody could see that happening.
 
 The ONLY field is `blocker`, clamped to this fixed enum:
 
-    no_provider | not_logged_in | not_a_repo | git_identity | node | python3 | jq | git | curl | disk | skill_symlink | other
+    no_provider | not_logged_in | not_a_repo | git_identity | dirty_tracked_tree | prd_missing | unsupported_flag | node | python3 | jq | git | curl | disk | skill_symlink | other
 
 Anything not on that list becomes `other`. It is deliberately coarse: `node` is
 enough to act on, and a version string or an install path would be a leak. It
@@ -283,8 +317,9 @@ regardless of context, bake `LOKI_TELEMETRY_DISABLED=true` (or `DO_NOT_TRACK=1`)
 into your base image or CI environment; opt-out always wins over everything,
 including a stray `loki telemetry on`.
 
-This same gate covers ALL paths: the `npm install` event, CLI session and
-command events, the dashboard event, the welcome form, and local crash capture.
+This same gate covers the paths that exist: CLI command and session events,
+the welcome form, and local crash capture on the bash route. The npm postinstall
+script sends nothing.
 
 ### OpenTelemetry (separate, self-hosted)
 
@@ -336,6 +371,17 @@ that choice plainly so you can decide whether to opt out.
 - The project id is non-reversible (one-way hash).
 - Deletion: you can delete local reports yourself by removing files under
   `.loki/crash/`.
+
+## Not verified
+
+- What PostHog stores on its side, including the source IP address of each
+  request. The code only asks the service not to derive a location.
+- `dashboard_start` is listed in the schema allowlist, but no code that sends it
+  was found in this repository (searched for the event name and for a
+  dashboard telemetry module). It is not stated here as something that is sent.
+- What Claude Code, the Agent SDK and opencode send on their own. They are
+  governed by their vendors and their own settings.
+- Network use by commands the coding session itself runs.
 
 ## Questions
 
