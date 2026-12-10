@@ -207,7 +207,6 @@ export function mount(ctx: RouteCtx): void {
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
     return c.json(listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos: scopedRepos() }));
   });
-  app.get("/v1/runners", (c) => { const repos = scopedRepos(); return c.json(listRunners(db, { repos, owner: repos === undefined })); });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.
   app.get("/v1/runs/:source/:run/checks", (c) => {

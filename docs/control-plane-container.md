@@ -1,43 +1,125 @@
-# Run the Control Plane in a container
+# Run the Hub (the Control Plane alone)
 
-The Control Plane (run ingest API plus UI) ships as its own small image built
-from `docker/Dockerfile.control-plane`. It serves on port 47821, stores its SQLite
-database under `/data`, runs as a non-root user and contains no secrets.
+The Hub is the Control Plane on its own: the run store, the `/v1` API and the UI.
+It runs no builds and no model. Builds run where they always run (a developer's
+`loki start`, a `loki queue work` worker, a CI job) and ship their runs to the
+Hub. A company that wants one shared view of every run deploys only the Hub.
+
+The image is built from `deploy/hub/Dockerfile`. It serves on port 47821, keeps its
+SQLite database under `/data`, runs as a non-root user (uid 10001) and contains
+the bundled server, the built UI, the database migrations and the data files the
+bundle reads at load (`loki-ts/data`, `autonomy/lib/setup-requirements.json`): no
+source tree, no engine, no CLI, no secrets and no model keys.
 
 The image binds 0.0.0.0, so `LOKI_CONTROL_TOKEN` is required at run time. Without
-it the server exits 2 before listening. Every `/v1/*` call then needs
-`Authorization: Bearer <token>`. The token is never baked into the image. Set
-`LOKI_CONTROL_ALLOW_INSECURE_BIND=1` only on a trusted private network; the
-server prints a warning when you do.
+it the server prints the reason and exits 2 before it opens the database or
+listens. Every `/v1/*` call then needs `Authorization: Bearer <token>`. The token
+is never baked into the image. `LOKI_CONTROL_ALLOW_INSECURE_BIND=1` turns the
+refusal off; use it only on a trusted private network (the server prints a
+warning), and never with `LOKI_TENANCY=1`, which it does not cover.
 
-## Docker
+Health: `/health` (liveness; reports `version` from the image's VERSION file) and
+`/ready` (answers 200 once the database answers a query, else 503). The image's
+HEALTHCHECK and the Helm readiness probe both call `/ready`.
+
+One SQLite store has one writer: run exactly one Hub per volume.
+
+The image is not published by the release workflow today: build it yourself
+and push it to your registry.
+
+## Three ways to run it
+
+### 1. docker run
 
 ```bash
-docker build -f docker/Dockerfile.control-plane -t loki-control-plane .
-docker run -d -p 47821:47821 -e LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)" -v loki-control:/data loki-control-plane
-LOKI_CONTROL_URL=http://localhost:47821 loki control status
+docker build -f deploy/hub/Dockerfile -t loki-control-plane .
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # keep it in a secret store
+docker run -d --name loki-hub -p 127.0.0.1:47821:47821 -e LOKI_CONTROL_TOKEN \
+  -v loki-hub-data:/data loki-control-plane
+curl -fsS http://127.0.0.1:47821/ready
 ```
 
-Health: `/health` (liveness) and `/ready` (database check).
+### 2. docker compose
 
-## Helm
+`deploy/hub/compose.yaml` builds the same image and runs it with a read-only root
+filesystem, every capability dropped, a named volume for `/data`, and the port
+published on 127.0.0.1. Compose refuses to start when `LOKI_CONTROL_TOKEN` is
+unset.
 
 ```bash
-helm install loki-control ./deploy/helm/control-plane \
-  --namespace loki --create-namespace \
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+docker compose -f deploy/hub/compose.yaml up -d --build
+```
+
+Optional variables: `LOKI_HUB_BIND` (default 127.0.0.1; set 0.0.0.0 behind a TLS
+proxy to serve other machines), `LOKI_HUB_PORT` (default 47821), `LOKI_HUB_IMAGE`
+(an image from your registry), `LOKI_TENANCY=1` (organisations and scoped API
+tokens), `LOKI_QUEUE=control` (the work queue).
+
+### 3. Helm
+
+```bash
+kubectl create namespace loki
+kubectl -n loki create secret generic loki-hub-token \
+  --from-literal=LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+helm install loki-hub ./deploy/helm/control-plane --namespace loki \
   --set image.repository=<your-registry>/loki-control-plane \
-  --set existingSecret=autonomi-secrets \
-  --set 'secretKeys={ANTHROPIC_API_KEY}'
+  --set image.tag=<version> \
+  --set controlToken.existingSecret=loki-hub-token
 ```
 
-Provider keys are read from an existing Kubernetes Secret you name with
-`existingSecret`; nothing is stored in values. Ingress is off by default
-(`ingress.enabled=true` to turn it on). Keep `replicas: 1` (single SQLite volume).
+The chart renders a Deployment (1 replica, Recreate), a PersistentVolumeClaim for
+`/data`, a Service and, when `ingress.enabled=true`, an Ingress. The token comes
+only from the Secret you name; the chart refuses to render without it (unless
+`allowInsecureBind=true`). The pod runs non-root with a read-only root filesystem
+and no Kubernetes API token. `tenancy=true` sets `LOKI_TENANCY=1`; `queue=true`
+sets `LOKI_QUEUE=control`. Model provider keys (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, and the rest) are refused in `secretKeys`
+and `extraEnv`: the Hub pod holds none. Keep `replicas: 1`.
 
-## ECS
+The `deploy/helm/autonomi` chart is the other option: it runs the Control Plane
+together with workers from the full `loki-mode` image.
+
+### ECS
 
 See `deploy/ecs/README.md` and `deploy/ecs/control-plane-task.json` (Fargate,
-EFS volume, secrets from Secrets Manager ARNs).
+EFS volume, the token from Secrets Manager).
+
+## Point a CLI, a queue worker and CI at the Hub
+
+Everything that talks to the Hub reads two variables: `LOKI_CONTROL_URL` (the
+Hub's address) and `LOKI_CONTROL_TOKEN` (sent as the bearer token). Runs reach the
+store only through the owner token, also when tenancy is on (scoped API tokens
+read runs and answer questions; they cannot ingest).
+
+A developer machine:
+
+```bash
+export LOKI_CONTROL_URL=https://loki-hub.example.internal
+export LOKI_CONTROL_TOKEN=...        # the Hub's owner token
+loki control status
+loki start ./prd.md                 # the run ships to the Hub as it goes
+loki control backfill               # from the checkout: ships runs in .loki/runs not yet shipped
+```
+
+A queue worker (the Hub must run with `LOKI_QUEUE=control`, Helm `queue=true`):
+
+```bash
+export LOKI_CONTROL_URL=https://loki-hub.example.internal
+export LOKI_CONTROL_TOKEN=...
+export LOKI_QUEUE=control
+loki queue work                     # leases items from the Hub and runs them here
+```
+
+The worker machine holds the checkout and the model key; the Hub holds neither.
+With `LOKI_QUEUE=control` and no reachable queue, `loki queue` says so on stderr
+and uses the local file queue.
+
+CI: set `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` (from the CI secret store) in
+the environment of the job that runs `loki start`. The run ships to the Hub while
+it runs; add `loki control backfill` (from the checkout) as a last step to ship
+anything the run could not send. Do not set `LOKI_CONTROL=0` there: it turns the
+shipping off. The CI runner must reach the Hub's address.
 
 ## Configuration
 
@@ -45,6 +127,15 @@ EFS volume, secrets from Secrets Manager ARNs).
 | --- | --- | --- |
 | `PORT` | 47821 | listen port |
 | `LOKI_CONTROL_HOST` | 0.0.0.0 | bind address (outside the image: 127.0.0.1) |
-| `LOKI_CONTROL_TOKEN` | none (required) | bearer token for `/v1/*`; required on a non-loopback bind |
+| `LOKI_CONTROL_TOKEN` | none (required) | owner bearer token for `/v1/*`; required on a non-loopback bind |
 | `LOKI_CONTROL_ALLOW_INSECURE_BIND` | unset | `1` accepts a tokenless non-loopback bind (not recommended) |
 | `LOKI_CONTROL_DB` | /data/control.db | SQLite path |
+| `LOKI_VERSION_FILE` | /app/VERSION | where `/health` reads the version |
+| `LOKI_TENANCY` | unset | `1` turns on organisations, roles and scoped API tokens |
+| `LOKI_QUEUE` | unset | `control` turns on the work queue (`/v1/queue`) |
+
+## What the Hub image does not do
+
+It has no `loki` CLI, no engine and no model, so the routes that start, stop,
+retry, resume or verify a run on the server's own machine, and Ask, have nothing
+to run there. Start runs from a CLI, a queue worker or CI.

@@ -1,0 +1,18 @@
+# Build context for deploy/hub/Dockerfile only (BuildKit reads <Dockerfile>.dockerignore in place of the
+# root .dockerignore). An allowlist: everything is excluded, then the paths the Dockerfile copies are
+# let back in, minus anything built or installed on the host (a host node_modules holds native binaries
+# for the host platform, and a host dist would be stale).
+*
+!packages/control-plane/
+!loki-ts/src/
+!loki-ts/data/
+!schemas/
+!VERSION
+!autonomy/lib/setup-requirements.json
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/.loki
+**/*.log
+**/.DS_Store

@@ -55,6 +55,13 @@ const dropOrphanSources = (sqlite: Database, ids: Iterable<string>): void => {
   for (const id of ids) sqlite.query("delete from sources where id = ? and not exists (select 1 from runs where source_id = ?) and not exists (select 1 from events where source_id = ?)").run(id, id, id);
 };
 
+/** Hub rows keyed by one run (decisions and the ready record of migration 0015, the runner claim of 0016) go with the run, so a run ingested
+ *  again under the same ids starts with no decision. A table an older store does not have yet is skipped. The audit log keeps who decided what. */
+const RUN_SIDE_TABLES = ["run_decisions", "run_ready", "runner_runs"] as const;
+const dropRunSide = (sqlite: Database, k: Key): void => {
+  for (const t of RUN_SIDE_TABLES) if (sqlite.query("select 1 x from sqlite_master where type = 'table' and name = ?").get(t)) sqlite.query(`delete from ${t} where source_id = ? and run_id = ?`).run(k.source_id, k.run_id);
+};
+
 /** A1: the Changes of these runs and every Change their change events name (review S1), read before they are deleted. */
 const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => {
   const ids = new Set<string>(), q = `select json_extract(data, '$.change_id') c from events where source_id = ? and run_id = ? and type in (${CHANGE_TYPES.map(() => "?").join(", ")})`;
@@ -86,6 +93,7 @@ export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boo
     for (const k of keys) {
       sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
       sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
+      dropRunSide(sqlite, k);
     }
     refoldChanges(sqlite, ids);
     dropOrphanSources(sqlite, new Set(keys.map((k) => k.source_id)));
@@ -103,6 +111,7 @@ export function removeRun(sqlite: Database, source: string, run: string, actor =
     const ids = changeIdsOf(sqlite, [{ source_id: source, run_id: run }]);
     sqlite.query("delete from events where source_id = ? and run_id = ?").run(source, run);
     sqlite.query("delete from runs where source_id = ? and run_id = ?").run(source, run);
+    dropRunSide(sqlite, { source_id: source, run_id: run });
     refoldChanges(sqlite, ids);
     dropOrphanSources(sqlite, [source]);
   }).immediate();

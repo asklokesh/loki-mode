@@ -1908,6 +1908,20 @@ console.log(JSON.stringify([c1, c2, c3]));
 ' 2>&1)"
 [ "$PS" = "[true,true,true]" ] && ok "plan scope: issue lines swap the Out of scope permission for 'they are the scope' (no issue lines: brief byte-identical); a plan Out of scope line is dropped from the card and kept as scope_narrowed" \
     || bad "plan scope gave: $PS"
+# #765 ONE LIST: the live console (a terminal) lists the issue's acceptance lines with their state, so while it owns the terminal the supervisor
+# marks the worker (LOKI_E10_CONSOLE_ACCEPTANCE=1) and the printed card leaves the issue's own lines out; the plan's own extra Acceptance line,
+# the intent line and the stored card are unchanged, and with no mark (pipes, CI, LOKI_CONSOLE=0) the print is byte-identical to before.
+# Planted defect (turned the leg red, then reverted): printedCard returns the card unchanged (the marked print still has the 2 issue lines).
+CA="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const ic = await import("./src/util/intent_card.ts"), K = ic.CONSOLE_ACCEPTANCE_ENV;
+const raw = "1. add search\nWhat I think you want: search\nAcceptance: a\nAcceptance: an extra line of the plan";
+const cap = async (mark: boolean, text: string, lines: string[]) => { if (mark) process.env[K] = "1"; else delete process.env[K]; const w = process.stderr.write.bind(process.stderr); let out = ""; (process.stderr as any).write = (x: string) => { out += x; return true; }; let r; try { r = await ic.applyIntent(text, true, "/nonexistent", () => {}, lines); } finally { (process.stderr as any).write = w; delete process.env[K]; } return { out, data: JSON.stringify(r.data) }; };
+const off = await cap(false, raw, ["a", "b"]), on = await cap(true, raw, ["a", "b"]), onlyOff = await cap(false, "", ["a", "b"]), onlyOn = await cap(true, "", ["a", "b"]), plainOn = await cap(true, raw, []), plainOff = await cap(false, raw, []);
+const n = (t: string) => (t.match(/^Acceptance: (a|b)$/gm) ?? []).length;
+console.log(JSON.stringify([n(off.out), n(on.out), on.out.includes("Acceptance: an extra line of the plan") && on.out.includes("What I think you want"), on.data === off.data, n(onlyOff.out), onlyOn.out, plainOn.out === plainOff.out]));
+' 2>&1)"
+[ "$CA" = '[2,0,true,true,2,"",true]' ] && ok "one list (#765): with the live console marked, the printed card leaves out the issue's own Acceptance lines (the console lists them) and keeps the plan's extra line; the stored card and an unmarked print are unchanged" \
+    || bad "one list (#765) gave: $CA"
 ia_run() { # ia_run <name> <line-check reply file or -> <VAR=value...>: the FireLater#24 body (or IA_BODY) as acme/search#24 on the stub, the switch on unless IA_ON is set empty; sets IAD, IARUN, IAOUT
     local name="$1" reply="$2" d="$T/ia-$1"; shift 2
     make_repo "$d" 0

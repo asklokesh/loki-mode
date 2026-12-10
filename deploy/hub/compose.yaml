@@ -1,0 +1,43 @@
+# Loki Hub on one host: the Control Plane alone (run store, API, UI). No engine, no model keys.
+# From the repo root:
+#   export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # keep it in a secret store
+#   docker compose -f deploy/hub/compose.yaml up -d --build
+#   curl -fsS http://127.0.0.1:47821/ready
+# Without LOKI_CONTROL_TOKEN, `docker compose` refuses before it creates anything (the :? below); the
+# server itself also exits 2 on its 0.0.0.0 bind without a token. LOKI_CONTROL_ALLOW_INSECURE_BIND is
+# deliberately not passed through.
+# The port is published on 127.0.0.1 only. To serve other machines set LOKI_HUB_BIND=0.0.0.0 (or one
+# interface address) and put TLS in front (a reverse proxy); the token travels in a header.
+# One SQLite store, one writer: never run two of these against the same volume.
+# Optional: LOKI_TENANCY=1 (organisations and scoped API tokens), LOKI_QUEUE=control (the work queue
+# that `loki queue work` workers lease from). Both are off when unset.
+# Docs: docs/control-plane-container.md.
+
+name: loki-hub
+
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: deploy/hub/Dockerfile
+    image: ${LOKI_HUB_IMAGE:-loki-control-plane:local}
+    environment:
+      LOKI_CONTROL_TOKEN: ${LOKI_CONTROL_TOKEN:?set LOKI_CONTROL_TOKEN to a long random value (openssl rand -hex 32)}
+      LOKI_TENANCY: ${LOKI_TENANCY:-}
+      LOKI_QUEUE: ${LOKI_QUEUE:-}
+    ports:
+      - "${LOKI_HUB_BIND:-127.0.0.1}:${LOKI_HUB_PORT:-47821}:47821"
+    volumes:
+      - hub-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  hub-data:

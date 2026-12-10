@@ -379,3 +379,54 @@ export const campaignItems = sqliteTable("campaign_items", {
   index("campaign_items_queue").on(t.queueItemId),
   index("campaign_items_change").on(t.campaignId, t.changeId),
 ]);
+
+// HUB DECISIONS (migration 0015, routes/decisions.ts): a person's fair / not fair decision on one item that holds a run awaiting review, keyed by
+// the receipt it was made on (a newer receipt makes it stale), and the record that the run's pull request was marked ready. Never read by a gate.
+export const runDecisions = sqliteTable("run_decisions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  receiptSha256: text("receipt_sha256").notNull(),
+  itemId: text("item_id").notNull(),
+  itemKind: text("item_kind").notNull(),
+  itemFile: text("item_file"),
+  itemRaw: text("item_raw").notNull(),
+  decision: text("decision").notNull(),
+  note: text("note"),
+  actor: text("actor").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("run_decisions_run").on(t.sourceId, t.runId, t.receiptSha256, t.itemId, t.id)]);
+
+export const runReady = sqliteTable("run_ready", {
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  receiptSha256: text("receipt_sha256").notNull(),
+  prUrl: text("pr_url").notNull(),
+  headSha: text("head_sha").notNull(),
+  actor: text("actor").notNull(),
+  items: text("items").notNull(),
+  commentPosted: integer("comment_posted").notNull(),
+  statusSet: integer("status_set").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.sourceId, t.runId, t.receiptSha256] })]);
+
+// RUNNER REGISTRY (migration 0016, routes/runners.ts): the machines that report runs (org_id '' is the owner's), and which runner claimed a run.
+export const runners = sqliteTable("runners", {
+  orgId: text("org_id").notNull().default(""),
+  id: text("id").notNull(),
+  name: text("name").notNull(),
+  kind: text("kind").notNull(),
+  version: text("version"),
+  capacity: integer("capacity"),
+  holding: integer("holding"),
+  firstSeen: text("first_seen").notNull(),
+  lastHeardAt: text("last_heard_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);
+
+export const runnerRuns = sqliteTable("runner_runs", {
+  orgId: text("org_id").notNull().default(""),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  linkedAt: text("linked_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.sourceId, t.runId] }), index("runner_runs_runner").on(t.orgId, t.runnerId), index("runner_runs_run").on(t.sourceId, t.runId)]);

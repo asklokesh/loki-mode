@@ -781,13 +781,29 @@ if [ "${1:-}" = "start" ]; then
     unset _loki_sp_a
 fi
 
+# The Hub's contract preview (packages/control-plane/src/server/routes/contract.ts) sets LOKI_CONTRACT_PREVIEW=1 on its dry run only: then an
+# issue ref with --dry-run --json also takes the Bun preview, which reads the issue's acceptance lines. Without that variable nothing changes.
+_loki_contract_preview() {
+    [ "${LOKI_CONTRACT_PREVIEW:-}" = "1" ] || return 1
+    local a json=0
+    local -a rest=()
+    for a in "$@"; do
+        case "$a" in
+            --json) json=1; rest+=("$a") ;;
+            -*) rest+=("$a") ;;
+            *) [[ "$a" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+#[1-9][0-9]*$ ]] || rest+=("$a") ;;
+        esac
+    done
+    [ "$json" = "1" ] || return 1
+    ! _loki_start_needs_bash ${rest[@]+"${rest[@]}"}
+}
 # TEN-UX-45: `loki start ... --dry-run` is the Bun start command's preview (flags, preflight,
 # provider, model, cap; nothing runs). Issue refs and bash-only flags keep the legacy route,
 # where --dry-run previews the generated PRD.
 if [ "${1:-}" = "start" ]; then
     _loki_dry=0
     for _loki_da in "${@:2}"; do [ "$_loki_da" = "--dry-run" ] && _loki_dry=1; done
-    if [ "$_loki_dry" = "1" ] && ! _loki_start_needs_bash "${@:2}"; then
+    if [ "$_loki_dry" = "1" ] && { ! _loki_start_needs_bash "${@:2}" || _loki_contract_preview "${@:2}"; }; then
         _loki_dry_bun="$(_loki_bun)"
         [ -n "$_loki_dry_bun" ] && exec "$_loki_dry_bun" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
     fi

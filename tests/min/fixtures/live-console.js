@@ -287,8 +287,9 @@ const legs = {
     }
     return null;
   },
-  // The final summary carries `Dashboard: <url>` when a dashboard is running, inside the 8-line cap of the default output (7 lines here:
-  // the start line is printed separately), with the link always at the end of a line; with none running nothing changes.
+  // #765: the final summary carries `Dashboard: <url>` on a line of its own when a dashboard is running (never folded onto the Spend or Time line), with
+  // the link alone on that line; with none running nothing changes. The default tail (withNextBlock) keeps the risk line, the handoff pointer and the
+  // proof line, and puts next, review and proof on one Next: line.
   "summary-dashboard-line": async () => {
     const s = await import(new URL("../util/run_summary.ts", `file://${process.argv[2]}`).pathname);
     const U = "http://127.0.0.1:5999/#/runs/abcdef0123456789/e10-test-run", i = { result: "verified", filesChanged: 2, insertions: 5, deletions: 1, costUsd: 0.12, elapsedS: 61, receiptPath: "/r/receipt.json", next: "loki status" };
@@ -296,27 +297,15 @@ const legs = {
     if (full.filter((l) => l === `Dashboard: ${U}`).length !== 1 || full.indexOf(`Dashboard: ${U}`) !== full.findIndex((l) => l.startsWith("next:")) - 1) return `the summary block: ${full.join(" | ")}`;
     if (s.formatRunSummary({ ...i, dashboardUrl: null }) !== plain || plain.includes("Dashboard")) return "the summary block changed with no dashboard running";
     if (s.summaryObject({ ...i, dashboardUrl: U }).dashboard !== U || "dashboard" in s.summaryObject(i)) return "the JSON summary: dashboard key wrong";
-    for (const n of [3, 4, 5, 6, 7]) {
-      const out = `${Array.from({ length: n }, (_, k) => `Line${k}:   value ${k}`).join("\n")}\n`, was = s.withNextLine(out, i), now = s.withNextLine(out, { ...i, dashboardUrl: U }), lines = now.replace(/\n$/, "").split("\n");
-      if (lines.length > 7) return `${n} lines before: ${lines.length} lines with the dashboard link (cap 7)`;
-      const own = n + 2 + 1 <= 7, at = lines.filter((l) => l.endsWith(U));
-      if (at.length !== 1 || now.split(U).length !== 2) return `${n} lines before: the link is not at the end of exactly one line: ${lines.join(" | ")}`;
-      if (own ? at[0] !== `Dashboard:  ${U}` : !at[0].endsWith(`; Dashboard: ${U}`)) return `${n} lines before: the link's line is "${at[0]}"`;
-      if (!own && lines.length !== was.replace(/\n$/, "").split("\n").length) return `${n} lines before: the fold changed the line count`;
-      if (lines[lines.length - 1] !== was.replace(/\n$/, "").split("\n").pop()) return `${n} lines before: the last line changed: "${lines[lines.length - 1]}"`;
-    }
-    // The whole default chain as supervisor.ts composes it (next line, the folded handoff pointer, the risk line, the proof line, with and
-    // without the cap line printed above the block): the dashboard link never pushes the risk line out and never breaks the line cap.
-    const chain = (out, ui, risk, card, cap) => s.withFoldLine(s.withRiskLine(s.withNextLine(out, ui).replace(/\n$/, "; review: .loki/review/HANDOFF.md\n"), risk, 7, cap), card, 7, cap);
-    for (const n of [3, 4, 5, 6, 7]) for (const risk of [null, "Risk: low tier; 2 checks deferred (not run)"]) for (const card of [null, "Proof: yes"]) for (const cap of [0, 1]) {
-      const out = `${Array.from({ length: n }, (_, k) => `Line${k}:   value ${k}`).join("\n")}\n`, tag = `${n} lines, risk ${risk ? "on" : "off"}, proof ${card ? "on" : "off"}, cap line ${cap}`;
-      const was = chain(out, i, risk, card, cap).replace(/\n$/, "").split("\n"), now = chain(out, { ...i, dashboardUrl: U, reservedLines: cap + (risk ? 1 : 0) }, risk, card, cap).replace(/\n$/, "").split("\n");
-      const has = (ls) => !!risk && ls.some((l) => l.startsWith(risk)); // the proof line may be folded onto it
-      if (has(was) !== has(now)) return `${tag}: the risk line ${has(was) ? "was pushed out by" : "appeared with"} the dashboard link`;
-      if (was.length + cap <= 7 && now.length + cap > 7) return `${tag}: ${now.length} lines with the link, ${was.length} without (cap 7 with the cap line)`;
-      if (now.filter((l) => l.endsWith(U)).length !== 1 || now.join("\n").split(U).length !== 2) return `${tag}: the link is not at the end of exactly one line: ${now.join(" | ")}`;
-      if (card && !now.join("\n").toLowerCase().includes("proof: yes")) return `${tag}: the proof line was lost`;
-      if (!now.join("\n").includes("review: .loki/review/HANDOFF.md")) return `${tag}: the handoff pointer was lost`;
+    for (const n of [3, 5, 7, 9]) for (const risk of [null, "Risk: low tier; 2 checks deferred (not run)"]) for (const card of [null, "Proof: yes"]) {
+      const out = `${Array.from({ length: n - 2 }, (_, k) => `Line${k}:   value ${k}`).join("\n")}\nSpend:      implement 80%\nTime:       1m01s (implement 50s)\n`, tag = `${n} lines, risk ${risk ? "on" : "off"}, proof ${card ? "on" : "off"}`;
+      const t = { review: "review: .loki/review/HANDOFF.md", risk, proof: card }, was = s.withNextBlock(out, i, t).replace(/\n$/, "").split("\n"), now = s.withNextBlock(out, { ...i, dashboardUrl: U }, t).replace(/\n$/, "").split("\n");
+      if (now.length !== was.length + 1) return `${tag}: the link did not take exactly one line of its own (${was.length} -> ${now.length})`;
+      if (now.filter((l) => l.endsWith(U)).length !== 1 || now.join("\n").split(U).length !== 2 || !now.includes(`Dashboard:  ${U}`)) return `${tag}: the link is not alone on one line: ${now.join(" | ")}`;
+      if (now.some((l) => /^(Spend|Time):/.test(l) && l.includes("Dashboard"))) return `${tag}: the link was folded onto the Spend or Time line`;
+      if (!!risk !== now.includes(risk ?? "\u0000")) return `${tag}: the risk line ${risk ? "was lost" : "appeared"}`;
+      const nx = now.at(-1);
+      if (!nx.startsWith("Next:       loki status  (2 files changed (+5 -1)); review: .loki/review/HANDOFF.md") || (card && !nx.endsWith("; proof: yes"))) return `${tag}: the Next: line is "${nx}"`;
     }
     const known = async (u) => new Response("{}", { status: String(u).includes("/v1/runs/") ? 200 : 404 }), unknown = async () => new Response("{}", { status: 404 });
     const base = "http://127.0.0.1:5999", env = { HOME: process.env.HOME, LOKI_CONTROL_URL: base };

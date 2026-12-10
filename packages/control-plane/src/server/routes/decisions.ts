@@ -1,0 +1,269 @@
+// Hub decisions on a finished run (the "decide fair / not fair" and "mark ready" buttons of the Loki Hub concept).
+// New file: no route owns a person's decision on a run's holding items; control.ts owns stop, retry and resume and stays as it is.
+//
+//   GET  /v1/runs/:source/:run/decisions   the holding items of the run's current receipt, each with its latest decision, and all_fair
+//   POST /v1/runs/:source/:run/decisions   { item, decision: "fair" | "not_fair", note? }: one decision on one holding item
+//   POST /v1/runs/:source/:run/ready       {}: every holding item decided fair, the policy allows it, a draft pull request exists: mark it ready
+//                                          for review through the engine's push script (pr-ready), comment who accepted which items, set the
+//                                          loki/receipt status to pending "items accepted by <who>, ready to merge on your review"
+//
+// What this never does: change the signed receipt, its verdict, or any gate that reads them; set loki/receipt to success (receiptStatusOf in
+// engine10/stages/pr.ts defines no human-accepted state, so the status stays pending); start a run (not_fair returns the retry route's request,
+// it does not send it). The run and its holding items come from this server's own records (runDetail, the stored events), never from the caller.
+// Decisions are keyed by the receipt sha they applied to: a later receipt.sealed on the run makes every older decision stale.
+// Storage: tables run_decisions and run_ready (migration 0015), through the raw SQLite handle (they are not in schema.ts).
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Database } from "bun:sqlite";
+import type { Context } from "hono";
+import { DISPLAY_READY, displayFactsOf, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { DEFAULT_PUSH_SH, runPrReady, runReceiptStatus } from "../../../../../loki-ts/src/engine10/stages/pr.ts";
+import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
+import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run_outputs.ts";
+import { actorLabel, currentActor } from "../actor.ts";
+import { audit } from "../audit.ts";
+import { isLoopbackHost, runInOrg } from "../auth.ts";
+import { defaultGh, type GhRunner } from "../repos.ts";
+import { loadEvents, runDetail } from "../runs.ts";
+import type { RouteCtx } from "./index.ts";
+import { sameOrigin } from "./session_control.ts";
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SHA256 = /^[0-9a-f]{64}$/, SHA1 = /^[0-9a-f]{40}$/;
+const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
+export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000;
+export const DECISIONS = ["fair", "not_fair"] as const;
+export type Decision = (typeof DECISIONS)[number];
+/** Roles whose scoped token may mark a run ready (approve). The owner of this Control Plane always may. A member may decide items, not approve. */
+export const APPROVER_ROLES: readonly string[] = ["owner", "admin"];
+/** The loki/receipt description once a person accepted every item (receiptStatusOf has no human-accepted state, so the state stays pending). */
+export const acceptedDescription = (who: string): string => `items accepted by ${who}, ready to merge on your review`;
+
+/** Test and wiring seams. Absent: the real push script, gh, policy gate and origin reader. */
+export interface DecisionDeps {
+  pushScript?: string;
+  gh?: GhRunner;
+  policy?: (repoDir: string, runId: string) => PolicyGate;
+  originOf?: (repoDir: string) => string | null;
+  now?: () => Date;
+}
+
+/** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
+export const clean = (s: string, max: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+const itemIdOf = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
+
+export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string }
+type RunView = { source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
+
+/** The run as this server records it: its display label, its CURRENT receipt sha (the last receipt.sealed), its pull request, and the items that
+ *  hold its label: every not_proven_plain line whose holds is "yes" (as GET /v1/runs/:source/:run computes it), joined with the display label's own
+ *  items (what "N items to check" counts), so an item either reader names must be decided. Null when the run is unknown. */
+export function runView(db: RouteCtx["db"], source: string, run: string): RunView | null {
+  const d = runDetail(db, source, run);
+  if (!d) return null;
+  const evs = loadEvents(db, source, run);
+  const lastSeal = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
+  const receipt = typeof lastSeal?.["receipt_sha256"] === "string" && SHA256.test(lastSeal["receipt_sha256"] as string) ? (lastSeal["receipt_sha256"] as string) : null;
+  const items: HoldingItem[] = [], seen = new Set<string>();
+  let dl: ReturnType<typeof displayLabel> | null = null;
+  try { dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); } catch { dl = null; }
+  const fileOf = (raw: string): string | null => dl?.items.find((i) => i.raw === raw)?.file ?? null;
+  for (const p of d.not_proven_plain) if (p.holds === "yes" && !seen.has(p.raw)) { seen.add(p.raw); items.push({ id: itemIdOf(p.raw), kind: p.kind, plain: p.plain, file: fileOf(p.raw), raw: p.raw }); }
+  for (const i of dl?.items ?? []) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: itemIdOf(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw }); }
+  return { source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
+}
+
+/** The holding item a caller names: its id, else its file, else its kind, else its raw line. Ambiguous (two items share the file or kind) is an error. */
+export function resolveItem(items: readonly HoldingItem[], want: string): { item: HoldingItem } | { error: "item_not_holding" | "item_ambiguous"; candidates?: string[] } {
+  for (const pick of [(i: HoldingItem) => i.id === want, (i: HoldingItem) => i.file === want, (i: HoldingItem) => i.kind === want, (i: HoldingItem) => i.raw === want]) {
+    const hit = items.filter(pick);
+    if (hit.length === 1) return { item: hit[0]! };
+    if (hit.length > 1) return { error: "item_ambiguous", candidates: hit.map((i) => i.id) };
+  }
+  return { error: "item_not_holding" };
+}
+
+type DecisionRow = { id: number; source_id: string; run_id: string; receipt_sha256: string; item_id: string; item_kind: string; item_file: string | null; item_raw: string; decision: string; note: string | null; actor: string; created_at: string };
+type ReadyRow = { source_id: string; run_id: string; receipt_sha256: string; pr_url: string; head_sha: string; actor: string; items: string; comment_posted: number; status_set: number; created_at: string };
+
+/** Every decision on a run, newest first, each marked stale when it applied to another receipt than the current one. */
+function decisionsOf(sql: Database, source: string, run: string, receipt: string | null) {
+  const rows = sql.query("select * from run_decisions where source_id = ? and run_id = ? order by id desc limit 500").all(source, run) as DecisionRow[];
+  return rows.map((r) => ({ id: r.id, item_id: r.item_id, item_kind: r.item_kind, item_file: r.item_file, decision: r.decision, note: r.note, by: r.actor, at: r.created_at, receipt_sha256: r.receipt_sha256, stale: r.receipt_sha256 !== receipt }));
+}
+/** The latest decision per holding item on the current receipt, and whether every holding item is decided fair. No items never reads as all fair. */
+function itemState(sql: Database, v: RunView) {
+  const latest = new Map<string, DecisionRow>();
+  if (v.receipt) for (const r of sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? order by id asc").all(v.source, v.run, v.receipt) as DecisionRow[]) latest.set(r.item_id, r);
+  const items = v.items.map((i) => { const r = latest.get(i.id); return { ...i, decision: (r?.decision ?? null) as Decision | null, decided_by: r?.actor ?? null, decided_at: r?.created_at ?? null, note: r?.note ?? null }; });
+  return { items, all_fair: v.receipt !== null && items.length > 0 && items.every((i) => i.decision === "fair") };
+}
+
+/** The request the existing retry route (control.ts, POST /v1/runs/:source/:run/retry) accepts: a loopback JSON POST with no fields. It starts a
+ *  fresh `loki start` of the same issue ref or task text and reads no note, so the note is returned for the person and is NOT carried by the retry. */
+export function retryPayload(source: string, run: string, item: HoldingItem, note: string | null) {
+  const what = item.file ? `${item.kind}: ${item.file}` : item.kind;
+  const ask = `Restore the original test (${what}) and rerun.${note ? ` ${note}` : ""}`.slice(0, MAX_NOTE + 200);
+  return { method: "POST", path: `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, headers: { "content-type": "application/json" }, body: {}, note: ask, note_carried: false };
+}
+
+/** The comment the ready route posts on the pull request: who accepted which items, for which receipt. Item text is the receipt's own, cleaned. */
+export function acceptedComment(who: string, receipt: string, items: readonly { kind: string; file: string | null; plain: string }[], at: string): string {
+  const line = (i: { kind: string; file: string | null; plain: string }) => `- ${clean(i.plain, 200)}${i.file ? ` (${clean(i.file, 160)})` : ""}: decided fair`;
+  return [`Loki Hub: ${who} checked ${items.length === 1 ? "the item" : `the ${items.length} items`} that held this pull request and accepted ${items.length === 1 ? "it" : "them"} on ${at.slice(0, 10)}, for receipt sha256:${receipt.slice(0, 12)}.`, "", ...items.map(line), "",
+    "The signed receipt is unchanged (its verdict stays PARTIAL). The loki/receipt status stays pending: it is ready to merge on your review."].join("\n");
+}
+
+export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void {
+  const { app, act, db } = ctx;
+  const sql: Database = ctx.sqlite ?? (db as unknown as { $client: Database }).$client;
+  const now = deps.now ?? (() => new Date());
+  const busy = new Set<string>();
+
+  /** A scoped token: the run must be in its organisation (the same 404 an unknown run gets) and the token must hold `need`. Null when allowed. */
+  const scopedRefusal = (c: Context, source: string, run: string, need: "runs:read" | "runs:write"): Response | null => {
+    const a = currentActor();
+    if (!a || a.kind === "owner") return null;
+    if (!runInOrg(db, source, run, a.orgId)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    if (!a.scopes.includes(need)) return c.json({ error: `this token lacks the ${need} scope`, code: "scope_missing" }, 403);
+    return null;
+  };
+  const ids = (c: Context): { source: string; run: string } | null => {
+    const source = c.req.param("source") ?? "", run = c.req.param("run") ?? "";
+    return ID.test(source) && ID.test(run) && !source.includes("..") && !run.includes("..") ? { source, run } : null;
+  };
+  /** A write: JSON only, a browser Origin must be this host, and with no token set only a loopback peer and Host may write (fail closed). */
+  const writeRefusal = (c: Context): Response | null => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json", code: "bad_content_type" }, 400);
+    if (!sameOrigin(c)) return c.json({ error: "origin not allowed", code: "origin_not_allowed" }, 403);
+    if (!ctx.token && !(ctx.peerIsLoopback(c) && isLoopbackHost(c.req.header("host")))) return c.json({ error: "without a Control Plane token only loopback requests may write", code: "loopback_only" }, 403);
+    return null;
+  };
+  const readBody = async (c: Context): Promise<Record<string, unknown> | Response> => {
+    const text = await c.req.text();
+    if (text.length > MAX_BODY) return c.json({ error: "body too large", code: "body_too_large" }, 413);
+    try { const b = JSON.parse(text || "{}") as unknown; return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : c.json({ error: "body must be a JSON object", code: "invalid_body" }, 400); } catch { return c.json({ error: "invalid JSON", code: "invalid_json" }, 400); }
+  };
+
+  app.get("/v1/runs/:source/:run/decisions", (c) => {
+    const k = ids(c);
+    if (!k) return c.json({ error: "invalid run id", code: "invalid_run_id" }, 400);
+    const refused = scopedRefusal(c, k.source, k.run, "runs:read"); if (refused) return refused;
+    const v = runView(db, k.source, k.run);
+    if (!v) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    const st = itemState(sql, v), ready = sql.query("select * from run_ready where source_id = ? and run_id = ? and receipt_sha256 = ?").get(k.source, k.run, v.receipt ?? "") as ReadyRow | null;
+    return c.json({
+      source_id: v.source, run_id: v.run, display_label: v.label, decidable: v.ended && v.label === DISPLAY_READY && v.receipt !== null, receipt_sha256: v.receipt,
+      pr_url: v.prUrl, items: st.items, all_fair: st.all_fair, decisions: decisionsOf(sql, k.source, k.run, v.receipt),
+      ready: ready ? { by: ready.actor, at: ready.created_at, pr_url: ready.pr_url, head_sha: ready.head_sha, comment_posted: ready.comment_posted === 1, status_set: ready.status_set === 1 } : null,
+    });
+  });
+
+  app.post("/v1/runs/:source/:run/decisions", async (c) => {
+    const k = ids(c);
+    const target = k ? `${k.source}/${k.run}` : "invalid";
+    const done = (status: 200 | 400 | 403 | 404 | 409 | 413 | 422, result: string, body: Record<string, unknown>, detail?: string) => { audit(db, { kind: "run.decision", target, result, detail: detail ?? String(body.code ?? body.error ?? "") }); return c.json(body, status); };
+    const w = writeRefusal(c); if (w) { audit(db, { kind: "run.decision", target, result: "refused", detail: "write guard" }); return w; }
+    if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
+    const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.decision", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
+    const b = await readBody(c); if (b instanceof Response) return b;
+    const decision = b.decision, rawItem = b.item, rawNote = b.note;
+    if (typeof decision !== "string" || !(DECISIONS as readonly string[]).includes(decision)) return done(400, "refused", { error: `decision must be one of ${DECISIONS.join(", ")}`, code: "invalid_decision" });
+    if (typeof rawItem !== "string" || clean(rawItem, MAX_ITEM + 1).length === 0 || rawItem.length > MAX_ITEM * 4) return done(400, "refused", { error: `item must be a non-empty string of at most ${MAX_ITEM} characters`, code: "invalid_item" });
+    if (rawNote !== undefined && rawNote !== null && typeof rawNote !== "string") return done(400, "refused", { error: "note must be a string", code: "invalid_note" });
+    const want = clean(rawItem, MAX_ITEM), note = typeof rawNote === "string" && clean(rawNote, MAX_NOTE) ? clean(rawNote, MAX_NOTE) : null;
+    const v = runView(db, k.source, k.run);
+    if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
+    if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
+    if (v.label !== DISPLAY_READY) return done(409, "refused", { error: `only a run labelled ${DISPLAY_READY} takes decisions; this one reads ${v.label ?? "no label"}`, code: "not_ready_for_review", display_label: v.label });
+    if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
+    const r = resolveItem(v.items, want);
+    if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
+    const who = actorLabel("local"), at = now().toISOString(), it = r.item;
+    // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
+    const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
+    let row: DecisionRow, existing = false;
+    if (last && last.decision === decision && last.actor === who && (last.note ?? null) === note) { row = last; existing = true; }
+    else {
+      sql.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(k.source, k.run, v.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), decision, note, who, at);
+      row = sql.query("select * from run_decisions where id = last_insert_rowid()").get() as DecisionRow;
+    }
+    const st = itemState(sql, v);
+    const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256 }, all_fair: st.all_fair };
+    if (decision === "not_fair") body.retry = retryPayload(k.source, k.run, it, note);
+    return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
+  });
+
+  // ready touches GitHub with this machine's gh login, so it lives on the loopback-only router, as stop, retry and resume do.
+  act.post("/v1/runs/:source/:run/ready", async (c) => {
+    const k = ids(c);
+    const target = k ? `${k.source}/${k.run}` : "invalid";
+    type S = 200 | 400 | 403 | 404 | 409 | 413 | 502;
+    const done = (status: S, result: string, body: Record<string, unknown>, detail?: string) => { audit(db, { kind: "run.ready", target, result, detail: detail ?? String(body.code ?? body.error ?? "") }); return c.json(body, status); };
+    if (!ctx.local(c)) return done(403, "refused", { error: "loopback JSON requests only", code: "loopback_only" });
+    if (!sameOrigin(c)) return done(403, "refused", { error: "origin not allowed", code: "origin_not_allowed" });
+    if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
+    const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.ready", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
+    const actor = currentActor();
+    if (actor && actor.kind !== "owner" && !APPROVER_ROLES.includes(actor.role)) return done(403, "refused", { error: `a ${actor.role} may decide items but not mark a run ready; ask an admin`, code: "role_cannot_approve" });
+    const b = await readBody(c); if (b instanceof Response) return b;
+    const v = runView(db, k.source, k.run);
+    if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
+    if (!v.ended || v.label !== DISPLAY_READY || !v.receipt) return done(409, "refused", { error: `only a finished run labelled ${DISPLAY_READY} with a sealed receipt can be marked ready`, code: "not_ready_for_review", display_label: v.label });
+    const st = itemState(sql, v);
+    if (!st.all_fair) return done(409, "refused", { error: "every item that holds the label must be decided fair on the current receipt first", code: "not_all_fair", open: st.items.filter((i) => i.decision !== "fair").map((i) => ({ id: i.id, kind: i.kind, file: i.file, decision: i.decision })) });
+    const prev = sql.query("select * from run_ready where source_id = ? and run_id = ? and receipt_sha256 = ?").get(k.source, k.run, v.receipt) as ReadyRow | null;
+    if (prev) return done(200, "unchanged", { ok: true, existing: true, pr_url: prev.pr_url, by: prev.actor, at: prev.created_at, comment_posted: prev.comment_posted === 1, status_set: prev.status_set === 1 });
+    const pm = PR_URL.exec(v.prUrl ?? "");
+    if (!pm) return done(409, "refused", { error: "the run has no GitHub pull request", code: "no_pull_request" });
+    const repoRow = sql.query("select realpath from local_repos where source_id = ?").get(k.source) as { realpath: string } | null;
+    if (!repoRow) return done(404, "refused", { error: "this run's repository is not known on this machine", code: "repo_not_local" });
+    // The pinned origin: this checkout's remote.origin.url, which must name the repository the run recorded in its signed prefix and the pull request's.
+    const origin = (deps.originOf ?? readOriginUrl)(repoRow.realpath), originRepo = githubRepoFromUrl(origin);
+    if (!origin || !originRepo || originRepo.toLowerCase() !== (v.originRepo ?? "").toLowerCase() || originRepo.toLowerCase() !== pm[1]!.toLowerCase()) return done(409, "refused", { error: "the checkout's origin, the run's repository and the pull request's repository differ", code: "origin_mismatch" });
+    const gate = (deps.policy ?? ((dir, run) => policyGate(dir, "pr", process.env, undefined, undefined, run)))(repoRow.realpath, k.run);
+    if (gate.decision === "deny") return done(403, "refused", { error: `the policy denies it: ${clean(gate.reason, 300)}`, code: "policy_denied" });
+    if (gate.decision === "approval") return done(409, "refused", { error: `the policy requires an approval first: ${clean(gate.reason, 300)}`, code: "policy_requires_approval", ...(gate.record ? { decision_id: gate.record.id, approve: `loki policy approve ${gate.record.id}` } : {}) });
+    const key = `${k.source}/${k.run}`;
+    if (busy.has(key)) return done(409, "refused", { error: "this run is already being marked ready", code: "busy" });
+    busy.add(key);
+    const dir = mkdtempSync(join(tmpdir(), "loki-ready-"));
+    try {
+      const gh = deps.gh ?? defaultGh;
+      const view = await gh(["pr", "view", v.prUrl!, "--repo", originRepo, "--json", "url,number,state,isDraft,headRefName,headRefOid,body"]);
+      if (view.code !== 0) return done(502, "error", { error: `gh pr view failed (exit ${view.code})`, code: "github_failed" });
+      let pr: { url?: unknown; number?: unknown; state?: unknown; isDraft?: unknown; headRefName?: unknown; headRefOid?: unknown; body?: unknown };
+      try { pr = JSON.parse(view.stdout.slice(0, 1_000_000)) as typeof pr; } catch { return done(502, "error", { error: "gh pr view returned unreadable output", code: "github_failed" }); }
+      const branch = typeof pr.headRefName === "string" ? pr.headRefName : "", head = typeof pr.headRefOid === "string" ? pr.headRefOid : "";
+      if (pr.url !== v.prUrl || String(pr.number) !== pm[2] || !BRANCH.test(branch) || branch.includes("..") || !SHA1.test(head)) return done(502, "error", { error: "gh pr view did not describe this pull request", code: "github_failed" });
+      if (String(pr.state).toUpperCase() !== "OPEN") return done(409, "refused", { error: "the pull request is not open", code: "pr_not_open" });
+      const env: NodeJS.ProcessEnv = { ...process.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
+      delete env.LOKI_CONTROL_TOKEN;
+      const script = deps.pushScript ?? DEFAULT_PUSH_SH;
+      if (pr.isDraft === true) {
+        // pr-ready replaces the body, so it is sent back as GitHub holds it now; the script checks the URL is the pinned owner's PR for the branch.
+        const bodyFile = join(dir, "body.md"); writeFileSync(bodyFile, typeof pr.body === "string" ? pr.body : "");
+        const r = runPrReady({ repoDir: repoRow.realpath, branch, bodyFile, url: v.prUrl!, pinnedOrigin: origin, scriptPath: script, env });
+        if (!r.ok) return done(502, "error", { error: `the pull request was not marked ready: ${clean(r.reason, 300)}`, code: "github_failed" });
+      }
+      const who = actorLabel("local"), shown = who === "local" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
+      const commentFile = join(dir, "comment.md"); writeFileSync(commentFile, acceptedComment(shown, v.receipt, st.items, at));
+      let commented = false;
+      try { commented = spawnSync("bash", [script, "comment", pm[2]!, commentFile], { env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }).status === 0; } catch { commented = false; }
+      const statusSet = runReceiptStatus({ repoDir: repoRow.realpath, sha: head, state: "pending", description: acceptedDescription(shown), pinnedOrigin: origin, scriptPath: script, env });
+      const accepted = st.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file, by: i.decided_by, at: i.decided_at }));
+      sql.query("insert or ignore into run_ready (source_id, run_id, receipt_sha256, pr_url, head_sha, actor, items, comment_posted, status_set, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(k.source, k.run, v.receipt, v.prUrl!, head, who, JSON.stringify(accepted), commented ? 1 : 0, statusSet ? 1 : 0, at);
+      return done(200, "ok", { ok: true, existing: false, pr_url: v.prUrl, was_draft: pr.isDraft === true, comment_posted: commented, status_set: statusSet, status: { context: "loki/receipt", state: "pending", description: acceptedDescription(shown) }, accepted },
+        `marked ready ${v.prUrl} receipt ${v.receipt.slice(0, 12)} items ${accepted.map((a) => a.id).join(",")} comment ${commented} status ${statusSet}`);
+    } finally {
+      busy.delete(key);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

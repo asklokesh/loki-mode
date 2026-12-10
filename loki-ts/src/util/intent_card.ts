@@ -101,15 +101,24 @@ export async function workerConfirm(card: string[] | null, runDir: string, env: 
   return false;
 }
 
+/** #765: set by the supervisor on the worker only while the live console owns the terminal (e10ext/console.ts): the console's panel lists the issue's
+ *  acceptance lines with their state from intake on, so the printed card leaves them out instead of showing the same list twice. */
+export const CONSOLE_ACCEPTANCE_ENV = "LOKI_E10_CONSOLE_ACCEPTANCE";
+/** The card as printed: without the issue's own "Acceptance:" lines when the console already lists them (CONSOLE_ACCEPTANCE_ENV), else unchanged. */
+export const printedCard = (shown: string[] | null, issueLines: readonly string[], env: NodeJS.ProcessEnv = process.env): string[] | null => {
+  if (env[CONSOLE_ACCEPTANCE_ENV] !== "1" || !shown || issueLines.length === 0) return shown;
+  const own = new Set(issueLines.map((l) => `Acceptance: ${l}`));
+  return shown.filter((l) => !own.has(l));
+};
 /** Plan-stage hook: parse and print the card (stderr, before implement), run the LOKI_CONFIRM gate. card off or an empty plan is silent and changes nothing. */
 export async function applyIntent(raw: string, on: boolean, runDir: string, emit: (data: Record<string, unknown>) => void, issueLines: string[] = []): Promise<{ rest: string; data: Record<string, unknown> }> {
-  if (on && raw.trim() === "" && issueLines.length) { process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(issueLines.map((l) => `Acceptance: ${l}`))}\n`); return { rest: raw, data: {} }; } // Q1 ISSUE-ACCEPTANCE: no card, but the issue's own lines are still shown
+  if (on && raw.trim() === "" && issueLines.length) { if (process.env[CONSOLE_ACCEPTANCE_ENV] !== "1") process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(issueLines.map((l) => `Acceptance: ${l}`))}\n`); return { rest: raw, data: {} }; } // Q1 ISSUE-ACCEPTANCE: no card, but the issue's own lines are still shown
   if (!on || raw.trim() === "") return { rest: raw, data: {} };
   const parsed = parseIntentCard(raw), rest = parsed.rest;
   // An issue with its own acceptance lines has no room for a plan-written "Out of scope:" line: dropped from the printed and stored card, kept as scope_narrowed.
   const oos = issueLines.length && parsed.card ? parsed.card.filter((l) => OOS_RE.test(l)) : [];
   const card = oos.length && parsed.card ? parsed.card.filter((l) => !OOS_RE.test(l)) : parsed.card, shown = cardWithIssueLines(card, issueLines); // Q1 ISSUE-ACCEPTANCE: the printed Acceptance lines are the issue's own, verbatim, then the card's additions
-  process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(shown)}\n`); // the supervisor's live line holds the cursor on this terminal; clear it first so the card starts its own line
+  const printed = printedCard(shown, issueLines); if (printed === shown || (printed && printed.length > 0)) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${renderIntent(printed)}\n`); // the supervisor's live line holds the cursor on this terminal; clear it first so the card starts its own line
   const declined = await workerConfirm(shown, runDir, process.env, emit, (l) => process.stderr.write(`${l}\n`));
   return { rest, data: { intent_enabled: true, intent_card: card, ...(oos.length ? { scope_narrowed: oos.map((l) => l.replace(OOS_RE, "").trim()).join("; ") } : {}), ...(declined ? { intent_declined: true } : {}) } };
 }

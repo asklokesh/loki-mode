@@ -4,7 +4,7 @@ import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { registryLoader } from "./registry.ts";
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { holdsNothingText, itemLine, type DisplayLabel } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { holdsNothingLines, holdsNothingText, itemLine, type DisplayLabel } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason, reviewerFlagsSuffix, couldNotRunSuffix } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
@@ -111,6 +111,8 @@ export interface SummaryInput {
   /** #760 F2: the display label (hold_labels.ts displayLabel). Set only for a receipt verdict of PARTIAL: then the Outcome line shows it with its reason,
    *  each holding item follows on its own line, and what holds nothing is one count line. Absent: the summary is as before. */
   display?: DisplayLabel | null;
+  /** #765: "Merges into main: yes" (util/base_guard.ts mergeResultLine), printed on its own line right under the PR line. Absent prints nothing. */
+  merges?: string | null;
   cost: {
     usd: number | null; // null is unmeasured, never 0 (section 10)
     provider: string;
@@ -172,7 +174,7 @@ export function formatSummary(input: SummaryInput): string {
   const notesText = notes.length ? `${notes.length} reviewer note${notes.length === 1 ? "" : "s"}: see .loki/review/HANDOFF.md` : "";
   const alsoBody2 = [alsoBody, notesText].filter(Boolean).join("; "), restBody2 = [restBody, notesText].filter(Boolean).join("; ");
   const dlLines = dl ? [...dl.items.slice(0, HOLD_LINES).map((i) => `${pad0}${itemLine(i)}`), ...(dl.items.length > HOLD_LINES ? [`${pad0}and ${dl.items.length - HOLD_LINES} more (listed in .loki/review/HANDOFF.md)`] : []),
-    ...((t) => (t ? [`${pad0}${t} hold nothing: see .loki/review/HANDOFF.md`] : []))(holdsNothingText([...dl.rest, ...input.flaky.map((f) => `flaky test: ${f}`)]))] : [];
+    ...((t) => (t ? [`${pad0}${t} hold nothing: see .loki/review/HANDOFF.md`] : []))(holdsNothingText(holdsNothingLines(dl, input.flaky)))] : []; // #765: the same list the Control Plane counts
   const npLines = dl ? [] : held.length > 0 ? [...held.map((l, i) => `${i === 0 ? labelCol("NOT PROVEN") : pad}${l}`), ...(alsoBody2 ? [`${pad}also: ${alsoBody2}`] : [])]
     : restBody2 ? [`${labelCol("NOT PROVEN")}${restBody2}`] : [];
   const costLine =
@@ -183,7 +185,7 @@ export function formatSummary(input: SummaryInput): string {
         : `${labelCol("Cost")}not measured${input.cost.note ? ` (${input.cost.note})` : ""}`;
   const stagesStr = input.stages.map((s) => `${s.label} ${formatDuration(s.seconds)}`).join(", ") + ((slow) => (slow ? `; slowest: ${slow.label} ${Math.min(100, Math.round((slow.seconds / input.wallS) * 100))}%` : ""))(input.wallS > 0 ? input.stages.filter((s) => s.seconds > 0).reduce<{ label: string; seconds: number } | null>((a, s) => (a && a.seconds >= s.seconds ? a : s), null) : null); // TEN-SPEED-03: slowest stage share of wall; needs real durations and wall
   const timeLine = `${labelCol("Time")}${formatDuration(input.wallS)} (${stagesStr})${input.firstSealed === true ? " - first sealed PR in this repo" : ""}`;
-  return [verdictLine, ...dlLines, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...receiptLine, ...npLines, costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
+  return [verdictLine, ...dlLines, ...(input.reason ? [`${labelCol("Reason")}${input.reason}`] : []), prLine, ...(input.merges ? [plainLine(input.merges, 120)] : []), ...receiptLine, ...npLines, costLine, ...(input.cost.stageShares ? [`${labelCol("Spend")}${input.cost.stageShares}`] : []), timeLine].join("\n");
 }
 /** Section 3: eta.ts is optional; when absent, ETAs are omitted. */
 export type EtaEstimator = (targetS: number | null, elapsedS: number) => number | null;

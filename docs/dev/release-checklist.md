@@ -134,7 +134,7 @@ Wait for the Release workflow publish-npm job to land (seconds after the push). 
 | Channel | Dashboard API | Control Plane | Memory System | Skills/References |
 |---------|--------------------------|------------------------------|---------------|-------------------|
 | npm     | `dashboard/*.py`         | `packages/control-plane/ui/dist/index.html` | `memory/`     | `skills/`, `references/` |
-| Docker  | `COPY dashboard/`        | `docker/Dockerfile.control-plane` | `memory/` | `skills/`, `references/` |
+| Docker  | `COPY dashboard/`        | `deploy/hub/Dockerfile` (Hub image; not published by release.yml) | `memory/` | `skills/`, `references/` |
 | Homebrew| Full tarball             | Full tarball                 | Full tarball  | Full tarball |
 | VSCode  | DEPRECATED v7.2.0 -- no longer published | -- | -- | -- |
 | Release | Skill-only zip           | N/A                          | N/A           | `references/` |

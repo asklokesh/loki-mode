@@ -440,6 +440,8 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
     case "$task" in -*) sep=1 ;; esac
     if [ -n "$task" ] && [ "$sep" = "0" ]; then R_E10_ARGS+=("$task"); fi
     R_E10_ARGS+=(${passthru[@]+"${passthru[@]}"})
+    # #765: a --brief value is also marked for the engine (--words before `--`), so no engine site reads "acme/x#5", "fix #12" or "jira:X-1" as an issue.
+    if [ -n "$task" ] && [ "$sep" = "1" ] && [ "$input_flag" = "--brief" ]; then R_E10_ARGS+=(--words); fi
     if [ -n "$task" ] && [ "$sep" = "1" ]; then R_E10_ARGS+=(-- "$task"); fi
     # No task: `--` sends engine10 to the run path (interrupted-run offer, then the goal usage), not its command table.
     if [ "$R_INPUT_TYPE" = "none" ]; then R_E10_ARGS+=(--); fi

@@ -2,7 +2,7 @@
 // Payload mirrors autonomy/notify.sh _notify_slack. The webhook URL comes from the env var named by LOKI_SLACK_WEBHOOK_ENV (default LOKI_SLACK_WEBHOOK_URL) and is never logged.
 import { createHmac } from "node:crypto";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
-export interface SlackFields { repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
+export interface SlackFields { /** #765: the display label and its reason ("READY FOR REVIEW (1 item to check)"), for the Slack message only; never sent to the webhook. */ shown?: string; repo?: string; issue?: string; prUrl?: string; outcome?: string; question?: string; cost?: string; time?: string; summary?: string; receipt?: string; stage?: string; lastEventAt?: string; action?: string }
 const COLORS: Record<SlackEvent, string> = { finished: "#36a64f", budget: "#ff9800", pr_opened: "#2eb886", blocked: "#ff9800", stuck: "#ff9800" };
 
 export function slackPayload(event: SlackEvent, f: SlackFields): { text: string; attachments: unknown[] } {
@@ -13,7 +13,7 @@ export function slackPayload(event: SlackEvent, f: SlackFields): { text: string;
   if (event === "pr_opened") fields.push(["PR", f.prUrl ?? "none"], ["Outcome", f.outcome ?? ""]);
   if (event === "blocked") fields.push(["Question", f.question ?? ""]);
   if (event === "budget") fields.push(["Spent", f.cost ?? "not measured"], ["Cap", f.question ?? ""]);
-  if (event === "finished") fields.push(["Outcome", f.outcome ?? ""], ["Cost", f.cost ?? "not measured"], ["Time", f.time ?? ""], ["Receipt", f.receipt || "(unattested)"]);
+  if (event === "finished") fields.push(["Outcome", f.shown || (f.outcome ?? "")], ["Cost", f.cost ?? "not measured"], ["Time", f.time ?? ""], ["Receipt", f.receipt || "(unattested)"]);
   const rcpt = event === "finished" ? `\nreceipt ${f.receipt || "(unattested)"}` : "";
   const text = (f.summary ?? (event === "budget" ? `${title}: ${f.cost}` : event === "stuck" ? `${title}: no event since ${f.lastEventAt} (last stage ${f.stage}). ${f.action}` : event === "pr_opened" ? `${title}: ${f.prUrl} (${f.outcome})` : `${title}: ${f.question}`)) + rcpt;
   return { text, attachments: [{ color: COLORS[event], title: `Loki Mode: ${title}`, text, fields: fields.map(([title, value]) => ({ title, value, short: true })), footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] };

@@ -5,8 +5,8 @@
 // run (verified, failed, partial, budget stop, stalled, blocked); not under --json or when
 // preflight refuses before any run state. supervisor.ts calls it once after the run and passes
 // the markdown to the PR stage as ctx.handoffMd, appended below the reviewer body. `loki chat`
-// /run prints HANDOFF.md only if written during that run. The default final summary folds
-// "; review: .loki/review/HANDOFF.md" into its last line (D48 cap kept).
+// /run prints HANDOFF.md only if written during that run. The default final summary carries
+// "review: .loki/review/HANDOFF.md" on its "Next:" line (withNextBlock).
 // Sections: header (outcome verbatim, draft flag), task, reason, run id, risk tier, elapsed,
 // spend, interventions; Change (diff stat, up to 5 largest hunks); Demonstrated (verify checks
 // with result pass); Failures; Not checked (not_run, skipped, flaky, receipt not_proven,
@@ -32,6 +32,7 @@ import { safeGit } from "../util/safe_git.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { formatDuration, type Outcome } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; import { withoutOwnLead } from "../engine10/closure.ts";
+import { holdsNothingLines, holdsNothingText, itemLine, flakyOf, type DisplayLabel } from "../engine10/hold_labels.ts";
 import { controlRunLink, firstIncompleteStage } from "./run_outputs.ts";
 import { colorDisabled } from "./colors.ts";
 import { collapseNotProven } from "./term_width.ts";
@@ -53,8 +54,6 @@ export interface RunSummaryInput {
   uncovered?: number;
   /** This run's page in the dashboard (the Control Plane), or its home page; set only when one is running (dashboardLink). */
   dashboardUrl?: string | null;
-  /** Lines the caller will still add under this block (the cap line, the risk line): the dashboard link takes a line of its own only when one is left over. Default 1. */
-  reservedLines?: number;
 }
 
 /** Where the dashboard should take a person for one run: the run's own page when the Control Plane already holds the run, else the repository's page
@@ -146,22 +145,14 @@ export function formatRunSummary(i: RunSummaryInput, opts: { json?: boolean; col
   return `${lines.join("\n")}\n`;
 }
 
-/** Default (D48, at most 8 lines) output: add a "Next:" line, or fold it into the last line when the block already has 7 lines (the start line is printed separately). */
-export function withNextLine(out: string, i: RunSummaryInput): string {
+/** #765: the default output's tail, under the summary block. Each thing has a line of its own and nothing is folded into the Spend or Time line: the
+ *  dashboard link (so a terminal's click target is the URL alone), the readiness line, the risk line, then one "Next:" line that carries the next
+ *  command, the files changed, the uncovered requirements, the handoff pointer and the one-line proof card. Absent parts print nothing. */
+export function withNextBlock(out: string, i: RunSummaryInput, t: { review?: string; readiness?: string; risk?: string | null; proof?: string | null } = {}): string {
   const files = i.filesChanged == null ? "files unknown" : `${i.filesChanged} file${i.filesChanged === 1 ? "" : "s"} changed${i.insertions != null && i.deletions != null ? ` (+${i.insertions} -${i.deletions})` : ""}`;
-  const lines = out.replace(/\n+$/, "").split("\n");
-  const un = i.uncovered ? `; ${uncoveredNote(i.uncovered)}` : "";
-  // The dashboard link always ends a line (nothing is folded after it, so a terminal's click target is the URL alone): a line of its own above
-  // "Next:" when a line is left over after the lines the caller still adds (reservedLines: the cap line, the risk line), else the tail of the line
-  // above. So it never pushes the risk line out, and the 8-line cap is unchanged.
-  const dash = i.dashboardUrl ?? "";
-  if (lines.length < 7) {
-    if (dash && lines.length + 2 + (i.reservedLines ?? 1) <= 7) lines.push(`Dashboard:  ${dash}`); else if (dash) lines[lines.length - 1] += `; Dashboard: ${dash}`;
-    return `${lines.join("\n")}\nNext:       ${i.next}  (${files})${un}\n`;
-  }
-  if (dash && lines.length > 1) lines[lines.length - 2] += `; Dashboard: ${dash}`;
-  lines[lines.length - 1] += `; next: ${i.next}${un}`;
-  return `${lines.join("\n")}\n`;
+  const lc = (x: string): string => `${x.charAt(0).toLowerCase()}${x.slice(1)}`, tail = [i.uncovered ? uncoveredNote(i.uncovered) : "", t.review ?? "", t.proof ? lc(t.proof) : ""].filter(Boolean);
+  const lines = [out.replace(/\n+$/, ""), ...(i.dashboardUrl ? [`Dashboard:  ${i.dashboardUrl}`] : []), ...(t.readiness ? [t.readiness] : []), ...(t.risk ? [t.risk] : [])];
+  return `${lines.join("\n")}\nNext:       ${i.next}  (${files})${tail.length ? `; ${tail.join("; ")}` : ""}\n`;
 }
 
 /** The run's own head: its kept loki/<runId> branch (the checkout is back on the start branch), else HEAD. */
@@ -197,14 +188,6 @@ export function readRiskSummary(repoDir: string, sinceMs = 0): string | null {
   return typeof s === "string" && s ? s : null;
 }
 
-/** Adds one line within the default 8-line cap (D48, start line printed separately): its own line while it fits, else folded into the last line. */
-export function withFoldLine(out: string, line: string | null, maxLines = 7, extraLines = 0): string {
-  if (!line) return out;
-  const lines = out.replace(/\n+$/, "").split("\n");
-  if (lines.length + 1 + extraLines <= maxLines) return `${lines.join("\n")}\n${line}\n`;
-  lines[lines.length - 1] += `; ${line.charAt(0).toLowerCase()}${line.slice(1)}`;
-  return `${lines.join("\n")}\n`;
-}
 /** Appends the risk line to rendered output only while the default 8-line cap (D48, start line printed separately) still holds. */
 export function withRiskLine(out: string, line: string | null, maxLines = 7, extraLines = 0): string {
   if (!line) return out;
@@ -233,6 +216,9 @@ export interface HandoffInput {
   resumeFrom?: string | null;
   /** D1 STANDARDS PACKS: the after-build checks, from the standards.check and standards.checked events; absent when no pack was configured. Reported only. */
   standards?: HandoffStandards;
+  /** #765: the display label a person reads (engine10/hold_labels.ts displayLabel), its reason, the items to check and the count line of what holds
+   *  nothing, as the terminal and the pull request show them. Set only for a receipt verdict of PARTIAL; absent, the handoff is as before. Display only. */
+  shown?: { label: string; reason: string | null; items: string[]; holdsNothing: string };
 }
 export interface HandoffStandards { pass: number; fail: number; could_not_run: number; note: string; results: { pack: string; check: string; result: string; evidence: string }[]; rejected: { source: string; reason: string }[] }
 /** D1: the standards section from the run's events, or undefined when the run recorded none (the handoff is then byte-identical to a run without packs). */
@@ -295,7 +281,8 @@ export function renderHandoff(i: HandoffInput): string {
   const skipped = i.checks.filter((c) => c.result !== "pass" && c.result !== "fail");
   const unc = (i.requirements ?? []).filter((r) => r.status !== "covered").map((r) => clip(r.text ?? r.id ?? "requirement", 80));
   const d = decisionCommands(i), L: string[] = [];
-  L.push(`# Review handoff: ${i.outcome}${i.draft ? " (draft)" : ""}`, `Task: ${clip(i.task || "not recorded")}`);
+  if (i.shown) L.push(`# Review handoff: ${i.shown.label}${i.shown.reason ? ` (${clip(i.shown.reason, 80)})` : ""}${i.draft ? " (draft)" : ""}`, `Receipt verdict: ${i.outcome} (the signed label; ${i.shown.label} is how it is shown)`, ...i.shown.items.map((t) => `- ${clip(t, 200)}`), ...(i.shown.holdsNothing ? [`${i.shown.holdsNothing} hold nothing: listed under Not checked`] : []), `Task: ${clip(i.task || "not recorded")}`);
+  else L.push(`# Review handoff: ${i.outcome}${i.draft ? " (draft)" : ""}`, `Task: ${clip(i.task || "not recorded")}`);
   if (i.reason) L.push(`Reason: ${clip(i.reason)}`);
   L.push(`Run ${i.runId}; risk tier: ${i.riskTier ? clip(i.riskTier, 30) : "not recorded"}; elapsed ${i.elapsedS == null ? "not measured" : formatDuration(i.elapsedS)}; spend ${spendText(i)}; interventions ${interventionsText(i)}`);
   L.push("", `## Change: ${i.filesChanged == null ? "diff unavailable" : `${i.filesChanged} files (+${i.insertions ?? 0} -${i.deletions ?? 0})`}`);
@@ -335,7 +322,7 @@ const hunkSummary = (diff: string): HandoffHunk[] => {
 };
 const branchExists = (repoDir: string, b: string): boolean => { try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`], { stdio: "ignore" }); return true; } catch { return false; } };
 const readJson = (p: string): unknown => { try { return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null; } catch { return null; } };
-export interface HandoffFacts { requirements?: HandoffInput["requirements"]; sinceMs?: number; repoDir: string; runId: string; events: EventEnvelope[]; outcome: string; reason?: string | null; prUrl?: string | null; draft?: boolean; usd: number | null; partialUsd?: number; retryUsd?: number | null; measuredSessions?: number; totalSessions?: number; elapsedS: number | null; notProven: string[]; task?: string; baseSha?: string | null; stats?: { files: number; ins: number; del: number } | null }
+export interface HandoffFacts { display?: DisplayLabel | null; requirements?: HandoffInput["requirements"]; sinceMs?: number; repoDir: string; runId: string; events: EventEnvelope[]; outcome: string; reason?: string | null; prUrl?: string | null; draft?: boolean; usd: number | null; partialUsd?: number; retryUsd?: number | null; measuredSessions?: number; totalSessions?: number; elapsedS: number | null; notProven: string[]; task?: string; baseSha?: string | null; stats?: { files: number; ins: number; del: number } | null }
 /** Compose from recorded state; every missing source degrades to "not recorded", never to a fabricated value. */
 export function composeHandoff(f: HandoffFacts): HandoffInput {
   const done = (s: string): Record<string, unknown> => (f.events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data ?? {}) as Record<string, unknown>;
@@ -378,6 +365,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
     resumeFrom: ["BUDGET_STOP", "CANCELLED", "STALLED", "FAILED"].includes(f.outcome) ? firstIncompleteStage(f.events, true) : null,
     ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
+    ...(f.display && f.outcome !== "VERIFIED" ? { shown: { label: f.display.label, reason: f.display.reason, items: f.display.items.map(itemLine), holdsNothing: holdsNothingText(holdsNothingLines(f.display, flakyOf(f.events))) } } : {}),
   };
 }
 /** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. */
@@ -385,7 +373,7 @@ export function writeHandoff(f: HandoffFacts): string | null {
   try {
     const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), md = renderHandoff(h);
     mkdirSync(dir, { recursive: true });
-    for (const [n, body] of [["HANDOFF.md", md], ["handoff.json", `${JSON.stringify({ version: 1, ...h, spend: spendText(h), decide: decisionCommands(h) }, null, 2)}\n`]] as const) { const t = join(dir, `${n}.tmp`); writeFileSync(t, body, "utf8"); renameSync(t, join(dir, n)); }
+    for (const [n, body] of [["HANDOFF.md", md], ["handoff.json", `${JSON.stringify({ version: 1, ...h, spend: spendText(h), decide: decisionCommands(h), ...(h.shown ? { display_label: h.shown.label, display_reason: h.shown.reason } : {}) }, null, 2)}\n`]] as const) { const t = join(dir, `${n}.tmp`); writeFileSync(t, body, "utf8"); renameSync(t, join(dir, n)); }
     return md;
   } catch { return null; }
 }

@@ -10,7 +10,7 @@
 # Also: a Docker build stage that copies loki-ts/src must copy every loki-ts file src/ imports from
 # outside src/ (v11.118.0's image build broke on ../../data/model-pricing.json).
 #
-# Also: the control-plane server bundles the way docker/Dockerfile.control-plane builds it: a tree holding only
+# Also: the control-plane server bundles the way deploy/hub/Dockerfile builds it: a tree holding only
 # packages/control-plane (with its own dependencies), loki-ts/src, loki-ts/data and schemas, and NO loki-ts node_modules.
 # Any loki-ts file the server reaches must not need a loki-ts dependency at build time (v11.135.0's image broke on a
 # static "@anthropic-ai/sdk" import reached through engine10/stages/implement.ts). Skipped when bun or the install is unavailable.
@@ -60,6 +60,27 @@
 #  34. _helpers.tpl: skip "airgap needs enterprise": its leg fails.
 #  35. _helpers.tpl: match an allowed host as a bare suffix (no dot): the notexample.internal leg fails.
 # The doctor tmpfs-store leg runs on Linux only (it reads /proc/self/mountinfo); it was not run or planted on macOS.
+#
+# Also (lane IMAGE): the Hub, the Control Plane alone (deploy/hub/Dockerfile, deploy/hub/Dockerfile.dockerignore,
+# deploy/hub/compose.yaml, deploy/helm/control-plane). Static legs read the Dockerfile and its allowlist; the compose
+# legs run `docker compose config` (no daemon needed, starts nothing); the chart legs run helm lint and helm template;
+# the runtime legs start the bundled server laid out and configured from the Dockerfile's runtime stage (paths moved
+# under the test dir, PORT 0, the token only where the leg says so): refused with exit 2 and no database on a 0.0.0.0 bind with no token, and on
+# loopback with a token it answers /ready, reports the VERSION file in /health, serves ../ui/dist and guards /v1.
+# The image itself is never built here (no daemon is assumed).
+#  36. deploy/hub/Dockerfile: drop `USER loki`: the non-root leg fails.
+#  37. deploy/hub/Dockerfile: HEALTHCHECK on /v1/runs: the health check leg fails.
+#  38. deploy/hub/Dockerfile.dockerignore: drop `!schemas/`: the allowlist leg fails.
+#  39. deploy/hub/Dockerfile: add `LOKI_CONTROL_ALLOW_INSECURE_BIND=1` to the runtime ENV: the no-insecure-bind leg and
+#      the runtime refusal leg fail.
+#  40. deploy/hub/Dockerfile: drop `COPY VERSION /app/VERSION`: the version leg fails.
+#  41. deploy/hub/compose.yaml: `${LOKI_CONTROL_TOKEN:-}`: the compose no-token leg fails.
+#  42. deploy/hub/compose.yaml: publish "47821:47821" (no address): the compose loopback leg fails.
+#  43. deploy/helm/control-plane/templates/_helpers.tpl: drop the secretKeys range in lcp.noModelKeys: its leg fails.
+#  44. deploy/helm/control-plane/templates/deployment.yaml: drop automountServiceAccountToken: false: its leg fails.
+#  45. deploy/hub/Dockerfile: drop `COPY --from=build /src/loki-ts/data ./loki-ts/data`: the server exits 1 at load (ENOENT
+#      finding-schema.json), so the refusal leg and the start leg fail. That was the state of the image before this lane.
+#  46. deploy/hub/Dockerfile: drop the autonomy/lib/setup-requirements.json COPY: the same two legs fail (ENOENT at load).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need python3
@@ -147,7 +168,7 @@ for f in glob.glob("loki-ts/src/**/*.ts", recursive=True):
         tgt = os.path.normpath(os.path.join(os.path.dirname(f), m.group(1)))
         if tgt.startswith("loki-ts/") and not tgt.startswith("loki-ts/src/"):
             outside.add(tgt)
-for df in ("docker/Dockerfile", "docker/Dockerfile.control-plane"):
+for df in ("docker/Dockerfile", "deploy/hub/Dockerfile"):
     # per build stage: a stage that copies loki-ts/src and builds from it must copy what src/ imports
     for i, stage in enumerate(re.split(r"(?m)^FROM\s", open(df).read())[1:], 1):
         lines = [l for l in stage.split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l]
@@ -173,6 +194,61 @@ for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
     text = open(df).read()
     res("%s exposes the Control Plane port 47821 and sets LOKI_IN_CONTAINER=1" % df,
         [m for m, ok_ in (("EXPOSE 47821", re.search(r"(?m)^EXPOSE\s+47821\s*$", text)), ("ENV LOKI_IN_CONTAINER=1", re.search(r"(?m)^ENV\s+LOKI_IN_CONTAINER=1\s*$", text))) if not ok_])
+# --- lane IMAGE: the Hub image (deploy/hub/Dockerfile) ---
+HUB = "deploy/hub/Dockerfile"
+hub = open(HUB).read().replace("\\\n", " ")
+hub_rt = re.split(r"(?m)^FROM\s", hub)[-1]
+res("%s: multi-stage, the runtime stage runs as a non-root USER" % HUB,
+    [m for m, ok_ in (("stages", len(re.findall(r"(?m)^FROM\s", hub)) >= 2), ("USER", re.search(r"(?m)^USER\s+(?!root\b|0\b)\S+\s*$", hub_rt))) if not ok_])
+res("%s: the database lives on a VOLUME at /data" % HUB,
+    [m for m, ok_ in (("VOLUME", re.search(r'(?m)^VOLUME\s+\[?"?/data"?\]?\s*$', hub_rt)), ("LOKI_CONTROL_DB", re.search(r"LOKI_CONTROL_DB=/data/", hub_rt))) if not ok_])
+app_ts = open("packages/control-plane/src/server/app.ts").read()
+hc = re.search(r"(?m)^HEALTHCHECK\b.*$", hub_rt)
+res("%s: HEALTHCHECK calls /ready, a route app.ts serves" % HUB,
+    [m for m, ok_ in (("healthcheck", hc), ("/ready", hc and "/ready'" in hc.group(0)), ("route", 'app.get("/ready"' in app_ts)) if not ok_])
+envs = dict(re.findall(r"\b([A-Z][A-Z0-9_]*)=(\S+)", " ".join(l for l in hub_rt.split("\n") if re.match(r"\s*(ENV|ARG)\s", l))))
+res("%s: binds 0.0.0.0 with no token and no insecure-bind switch baked in (the server's own refusal applies)" % HUB,
+    [m for m, ok_ in (("host", envs.get("LOKI_CONTROL_HOST") == "0.0.0.0"), ("no token", "LOKI_CONTROL_TOKEN" not in envs), ("no insecure bind", "LOKI_CONTROL_ALLOW_INSECURE_BIND" not in envs)) if not ok_])
+res("%s: copies the built UI and the VERSION file /health reads" % HUB,
+    [m for m, ok_ in (("ui", re.search(r"(?m)^COPY --from=build \S+/ui/dist \S+/ui/dist\s*$", hub_rt)), ("VERSION", re.search(r"(?m)^COPY VERSION /app/VERSION\s*$", hub_rt)),
+                      ("LOKI_VERSION_FILE", envs.get("LOKI_VERSION_FILE") == "/app/VERSION")) if not ok_])
+# The build context is the allowlist deploy/hub/Dockerfile.dockerignore (BuildKit reads it in place of the root file): every tracked file under
+# every context COPY source must be let in, and host-built trees (node_modules, dist) must stay out.
+def _rx(pat):
+    out, i = "", 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out += "(?:.*/)?"; i += 3
+        elif pat.startswith("**", i):
+            out += ".*"; i += 2
+        elif pat[i] == "*": out += "[^/]*"; i += 1
+        elif pat[i] == "?": out += "[^/]"; i += 1
+        else: out += re.escape(pat[i]); i += 1
+    return re.compile("^" + out + "$")
+rules = []
+for l in open("deploy/hub/Dockerfile.dockerignore"):
+    l = l.strip()
+    if not l or l.startswith("#"): continue
+    neg = l.startswith("!")
+    rules.append((neg, _rx(l.lstrip("!").strip("/"))))
+def kept(path):
+    parts = path.split("/")
+    keep = True
+    for neg, rx in rules:
+        if any(rx.match("/".join(parts[:i])) for i in range(1, len(parts) + 1)):
+            keep = neg
+    return keep
+srcs, dropped = [], []
+for line in hub.split("\n"):
+    if re.match(r"\s*COPY\s", line) and "--from" not in line:
+        srcs += [a for a in shlex.split(line)[1:-1] if not a.startswith("--")]
+for src in srcs:
+    files = [t for t in tracked if t == src.rstrip("/") or t.startswith(src.rstrip("/") + "/")]
+    if not files: dropped.append(src + " (not in git)")
+    dropped += [f for f in files if not kept(f)][:3]
+res("%s: its %d context COPY sources exist in git and Dockerfile.dockerignore keeps every tracked file under them" % (HUB, len(srcs)), dropped if len(srcs) >= 5 else ["parsed too few COPY sources"])
+res("deploy/hub/Dockerfile.dockerignore: keeps host node_modules and dist out of the context",
+    [p for p in ("packages/control-plane/node_modules/x", "packages/control-plane/ui/node_modules/x", "packages/control-plane/ui/dist/index.html", ".git/HEAD", ".env", "autonomy/loki") if kept(p)])
 PY
 )"
 printf '%s\n' "$out" > "$T/res.txt"
@@ -200,6 +276,88 @@ if command -v bun >/dev/null 2>&1; then
     fi
 else
     echo "  SKIP: control-plane bundle: bun is not installed"
+fi
+
+# --- lane IMAGE: the bundled server started the way the Hub image starts it. The layout and the ENV are read from the runtime stage of
+# deploy/hub/Dockerfile (its COPY lines and ENV), not restated here: /app maps to the test dir, the /data volume to volume/, PORT to 0
+# (any free port). The UI is not built here: a probe page always stands in for ui/dist. ---
+if [ -n "${CP:-}" ] && [ -f "$CP/packages/control-plane/dist/server.js" ]; then
+    HA="$T/hubapp"; mkdir -p "$HA/volume"
+    python3 -I - "$ROOT/deploy/hub/Dockerfile" "$HA" "$CP" "$ROOT" > "$T/hub-layout.txt" <<'PY'
+import re, shlex, sys
+df, ha, cp, root = sys.argv[1:5]
+rt = re.split(r"(?m)^FROM\s", open(df).read().replace("\\\n", " "))[-1]
+wd = "/"
+def to_ha(p):
+    p = p if p.startswith("/") else wd.rstrip("/") + "/" + p.lstrip("./")
+    if p == "/data" or p.startswith("/data/"): return ha + "/volume" + p[len("/data"):]
+    if p == "/app" or p.startswith("/app/"): return ha + p[len("/app"):]
+    return None
+for l in rt.split("\n"):
+    m = re.match(r"\s*WORKDIR\s+(\S+)", l)
+    if m: wd = m.group(1)
+    if re.match(r"\s*COPY\s", l):
+        toks = shlex.split(l)[1:]
+        frm = [t for t in toks if t.startswith("--from=")]
+        args = [t for t in toks if not t.startswith("--")]
+        for src in args[:-1]:
+            s = (cp + "/" + src[len("/src/"):]) if frm and src.startswith("/src/") else (root + "/" + src) if not frm else None
+            d = to_ha(args[-1])
+            print("COPY\t%s\t%s" % (s or "UNMAPPED:" + src, d or "UNMAPPED:" + args[-1]))
+    if re.match(r"\s*ENV\s", l):
+        for k, v in re.findall(r"\b([A-Z][A-Z0-9_]*)=(\S+)", l):
+            print("ENV\t%s=%s" % (k, "0" if k == "PORT" else (to_ha(v) or v) if v.startswith("/") else v))
+    m = re.match(r"\s*CMD\s+\[\s*\"bun\"\s*,\s*\"([^\"]+)\"\s*\]\s*$", l)
+    if m: print("CMD\t%s\t" % (to_ha(m.group(1)) or "UNMAPPED:" + m.group(1)))
+PY
+    HENV=(); layout_bad=""; HUB_MAIN=""
+    while IFS=$'\t' read -r kind a b; do
+        case "$kind" in
+            ENV) HENV+=("$a") ;;
+            CMD) HUB_MAIN="$a"; case "$a" in UNMAPPED:*) layout_bad="$layout_bad $a" ;; esac ;;
+            COPY)
+                case "$a$b" in *UNMAPPED:*) layout_bad="$layout_bad $a->$b"; continue ;; esac
+                mkdir -p "$(dirname "$b")"
+                # ui/dist: always the probe page (a tree with a built UI would otherwise copy a page without the probe marker)
+                if [ "${b%/ui/dist}" != "$b" ]; then mkdir -p "$b"; printf '<!doctype html><title>hub-layout-probe</title>\n' > "$b/index.html"
+                elif [ -e "$a" ]; then cp -R "$a" "$b"
+                else layout_bad="$layout_bad missing:$a"; fi ;;
+        esac
+    done < "$T/hub-layout.txt"
+    if [ -z "$layout_bad" ] && [ "${#HENV[@]}" -ge 3 ] && [ -f "$HUB_MAIN" ]; then ok "Hub layout: the runtime stage's COPY lines, ENV and CMD map onto the bundle tree (${#HENV[@]} ENV)"; else bad "Hub layout: could not lay out the runtime stage:$layout_bad (ENV ${#HENV[@]}, CMD ${HUB_MAIN:-none})"; fi
+    hub_env() { env -i PATH="$PATH" HOME="$T/home" LOKI_CONTROL=0 "${HENV[@]}" "$@"; }
+    hub_env timeout 15 bun "$HUB_MAIN" > "$T/hub-refuse.out" 2> "$T/hub-refuse.err"; rc=$?
+    if [ "$rc" -eq 2 ] && grep -q "refusing to listen on 0.0.0.0 without LOKI_CONTROL_TOKEN" "$T/hub-refuse.err" && [ ! -e "$HA/volume/control.db" ]; then
+        ok "Hub image ENV with no token: the server refuses (exit 2, names LOKI_CONTROL_TOKEN) before it creates the database"
+    else
+        bad "Hub image ENV with no token was not refused as expected (rc=$rc, db exists: $([ -e "$HA/volume/control.db" ] && echo yes || echo no)): $(head -c 200 "$T/hub-refuse.err")"
+    fi
+    # env execs bun in place, so $! is the server's own PID (a backgrounded shell function would leave bun as a grandchild that kill misses).
+    env -i PATH="$PATH" HOME="$T/home" LOKI_CONTROL=0 "${HENV[@]}" LOKI_CONTROL_HOST=127.0.0.1 LOKI_CONTROL_TOKEN=hub-probe-token bun "$HUB_MAIN" > "$T/hub-run.log" 2>&1 &
+    hub_pid=$!
+    url=""
+    for _ in $(seq 1 150); do
+        url="$(sed -n 's/^loki-control listening on \(http:[^ ]*\)$/\1/p' "$T/hub-run.log")"; url="${url%/}"
+        [ -n "$url" ] && break
+        kill -0 "$hub_pid" 2>/dev/null || break
+        sleep 0.2
+    done
+    if [ -n "$url" ]; then
+        ready="$(curl -s -m 5 "$url/ready")"
+        has "Hub layout: /ready answers ready once the database is open" "$ready" '"ready":true'
+        health="$(curl -s -m 5 "$url/health")"
+        has "Hub layout: /health reports the VERSION file the image copies" "$health" "\"version\":\"$(tr -d '[:space:]' < "$ROOT/VERSION")\""
+        has "Hub layout: / serves the UI from ../ui/dist" "$(curl -s -m 5 "$url/")" "hub-layout-probe"
+        c1="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$url/v1/runs")"
+        c2="$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer hub-probe-token' "$url/v1/runs")"
+        if [ "$c1" = 401 ] && [ "$c2" = 200 ]; then ok "Hub layout: /v1/runs needs the token (401 without, 200 with)"; else bad "Hub layout: /v1/runs answered $c1 without the token and $c2 with it"; fi
+    else
+        bad "Hub layout: the server did not start with a token: $(head -c 300 "$T/hub-run.log")"
+    fi
+    kill "$hub_pid" 2>/dev/null; wait "$hub_pid" 2>/dev/null
+    if kill -0 "$hub_pid" 2>/dev/null; then bad "Hub layout: the test server (pid $hub_pid) outlived its kill"; kill -9 "$hub_pid" 2>/dev/null; fi
+else
+    echo "  SKIP: Hub runtime legs: the control-plane bundle was not built above"
 fi
 
 # --- Lane E3: install profiles -------------------------------------------------------------------------------------
@@ -436,6 +594,51 @@ else
     echo "  SKIP: install profile render legs: helm is not installed (the static legs above still ran)"
 fi
 
+# --- lane IMAGE: the Hub chart (deploy/helm/control-plane) ---
+if command -v helm >/dev/null 2>&1; then
+    HC="$ROOT/deploy/helm/control-plane"
+    check "Hub chart: helm lint with the token Secret named" helm lint "$HC" --set controlToken.existingSecret=hub-token
+    t="$(helm template rel "$HC" 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"controlToken.existingSecret is required"*) true ;; *) false ;; esac; then ok "Hub chart: refuses to render without the token Secret"; else bad "Hub chart rendered without the token Secret (rc=$rc)"; fi
+    if helm template rel "$HC" --set controlToken.existingSecret=hub-token > "$T/hub-chart.yaml" 2>"$T/hub-chart.err"; then
+        python3 -I - "$T/hub-chart.yaml" > "$T/hub-chart.res" 2>&1 <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+docs = t.split("\n---\n")
+def doc(kind):
+    return [x for x in docs if re.search(r"(?m)^kind: %s$" % kind, x)]
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+dep = (doc("Deployment") or [""])[0]
+res("Hub chart: a PersistentVolumeClaim mounted at /data", [m for m, ok in (("pvc", doc("PersistentVolumeClaim")), ("claim", "persistentVolumeClaim:" in dep), ("mount", "mountPath: /data" in dep)) if not ok])
+res("Hub chart: the token comes from the named Secret only, no Secret rendered",
+    [m for m, ok in (("secretKeyRef", re.search(r"- name: LOKI_CONTROL_TOKEN\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: hub-token\n", dep)), ("no Secret", not doc("Secret")),
+                     ("no insecure bind", "LOKI_CONTROL_ALLOW_INSECURE_BIND" not in t)) if not ok])
+res("Hub chart: readiness probe on /ready", [] if re.search(r"readinessProbe:\n\s+httpGet:\n\s+path: /ready", dep) else ["readiness"])
+res("Hub chart: no Kubernetes API token in the pod", [] if "automountServiceAccountToken: false" in dep else ["automount"])
+res("Hub chart: no model key and no tenancy or queue switch by default",
+    [m for m in ("ANTHROPIC", "OPENAI", "OPENROUTER", "CLAUDE_CODE_OAUTH_TOKEN", "LOKI_TENANCY", "LOKI_QUEUE") if m in t])
+res("Hub chart: non-root, read-only root filesystem, 1 replica", [m for m, ok in (("nonroot", "runAsNonRoot: true" in dep), ("ro", "readOnlyRootFilesystem: true" in dep), ("replicas", re.search(r"(?m)^  replicas: 1$", dep))) if not ok])
+PY
+        e3res < "$T/hub-chart.res"
+    else
+        bad "Hub chart render failed: $(head -c 300 "$T/hub-chart.err")"
+    fi
+    for nm in ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
+        t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set existingSecret=keys --set "secretKeys={$nm}" 2>&1)"; rc=$?
+        if [ "$rc" -ne 0 ] && case "$t" in *"secretKeys names $nm, a model provider key"*) true ;; *) false ;; esac; then ok "Hub chart: refuses $nm in secretKeys"; else bad "Hub chart rendered $nm from secretKeys (rc=$rc)"; fi
+        t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set "extraEnv[0].name=$nm" --set "extraEnv[0].value=HUBPLANTLITERAL" 2>&1)"; rc=$?
+        if [ "$rc" -ne 0 ] && case "$t" in *HUBPLANTLITERAL*) false ;; *"extraEnv names $nm"*) true ;; *) false ;; esac; then ok "Hub chart: refuses $nm in extraEnv and never prints its value"; else bad "Hub chart rendered or echoed $nm from extraEnv (rc=$rc)"; fi
+    done
+    t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set existingSecret=keys --set 'secretKeys={SLACK_WEBHOOK_URL}' 2>&1)"
+    has "Hub chart: a non-model key in secretKeys still renders" "$t" "- name: SLACK_WEBHOOK_URL"
+    t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set queue=true --set tenancy=true 2>&1)"
+    has "Hub chart: queue=true sets LOKI_QUEUE=control" "$t" $'- name: LOKI_QUEUE\n              value: control'
+    has "Hub chart: tenancy=true sets LOKI_TENANCY=1" "$t" $'- name: LOKI_TENANCY\n              value: "1"'
+else
+    echo "  SKIP: Hub chart legs: helm is not installed"
+fi
+
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()
 if docker compose version >/dev/null 2>&1; then DC=(docker compose); elif docker-compose version >/dev/null 2>&1; then DC=(docker-compose); fi
@@ -448,6 +651,34 @@ if [ "${#DC[@]}" -gt 0 ]; then
         esac
     else
         bad "compose: docker compose config failed with the override: ${t:0:200}"
+    fi
+    HUBC="$ROOT/deploy/hub/compose.yaml"
+    if t="$(env -u LOKI_CONTROL_TOKEN -u LOKI_HUB_BIND "${DC[@]}" -f "$HUBC" config 2>&1)"; then
+        bad "Hub compose: config rendered with LOKI_CONTROL_TOKEN unset"
+    else
+        has "Hub compose: refuses to render with LOKI_CONTROL_TOKEN unset" "$t" "LOKI_CONTROL_TOKEN"
+    fi
+    if t="$(env -u LOKI_HUB_BIND -u LOKI_TENANCY -u LOKI_QUEUE LOKI_CONTROL_TOKEN=hub-not-a-secret "${DC[@]}" -f "$HUBC" config --format json 2>&1)"; then
+        printf '%s' "$t" > "$T/hub-compose.json"
+        python3 -I - "$T/hub-compose.json" > "$T/hub-compose.res" 2>&1 <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+h = c["services"]["hub"]
+def res(label, bad):
+    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
+ports = h.get("ports", [])
+res("Hub compose: publishes 47821 on 127.0.0.1 only by default", [] if ports and all(p.get("host_ip") == "127.0.0.1" and str(p.get("target")) == "47821" for p in ports) else [json.dumps(ports)])
+res("Hub compose: builds deploy/hub/Dockerfile and keeps /data on a named volume",
+    [m for m, ok in (("dockerfile", h.get("build", {}).get("dockerfile") == "deploy/hub/Dockerfile"), ("volume", any(v.get("type") == "volume" and v.get("target") == "/data" for v in h.get("volumes", [])))) if not ok])
+env = h.get("environment", {})
+res("Hub compose: read-only root, no capabilities, non-root, no insecure bind, no model key, tenancy and queue off",
+    [m for m, ok in (("read_only", h.get("read_only") is True), ("cap_drop", "ALL" in h.get("cap_drop", [])), ("user", str(h.get("user", "")).split(":")[0] not in ("", "0", "root")),
+                     ("insecure", "LOKI_CONTROL_ALLOW_INSECURE_BIND" not in env), ("model key", not any(k.endswith("_API_KEY") or k in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN") for k in env)),
+                     ("tenancy off", not env.get("LOKI_TENANCY")), ("queue off", not env.get("LOKI_QUEUE"))) if not ok])
+PY
+        e3res < "$T/hub-compose.res"
+    else
+        bad "Hub compose: config failed with a token set: ${t:0:200}"
     fi
 else
     echo "  SKIP: compose override leg: docker compose is not installed"
