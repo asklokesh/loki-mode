@@ -145,6 +145,7 @@ await leg("D1 import once: legacy card and improve data copied, legacy left in p
   yes(existsSync(join(card, "card.json")) && existsSync(join(imp, "labels.jsonl")) && existsSync(join(imp, "sub", "s.bin")), "legacy files moved away");
   eq([r.record.legacy.card_sha, r.record.legacy.improve_sha], [sha, sha], "legacy shas");
   yes(existsSync(join(r.dir, "import.done")), "import.done");
+  eq([mode(join(r.dir, "card")), mode(join(r.dir, "card", "card.json")), mode(join(r.dir, "improve", "sub")), mode(join(r.dir, "improve", "sub", "s.bin"))], ["700", "600", "700", "600"], "copy modes");
   writeFileSync(join(card, "card.json"), '{"v":1,"repo":"changed","facts":[]}\n');
   const r2 = rr.repoRecord(d);
   yes(!r2.imported, "second call imported again");
@@ -185,6 +186,12 @@ await leg("F2 findRun refuses a path outside the record and its registered check
   rr.appendRun(recDir, { ev: "start", run_id: "f3", host_id: "h", source_id: sourceId(other), path: other, kind: "user", issue: null, branch: "b", started_at: "t" });
   rr.appendRun(recDir, { ev: "start", run_id: "f4", host_id: "h", source_id: sourceId(repo), path: other, kind: "user", issue: null, branch: "b", started_at: "t" });
   eq(rr.findRun(sourceId(other), "f3"), null, "unregistered folder"); eq(rr.findRun(sourceId(repo), "f4"), null, "forged source"); eq(rr.findRun("nothex", "f1"), null, "bad source");
+});
+
+await leg("F3 findRun resolves a run of a repository with no remote (local/<root> record)", () => {
+  const d = rr.repoRecord(base).dir;
+  rr.appendRun(d, { ev: "start", run_id: "loc1", host_id: "h", source_id: sourceId(base), path: base, kind: "user", issue: null, branch: "b", started_at: "t" });
+  eq(rr.findRun(sourceId(base), "loc1")?.dir, d, "local record run");
 });
 
 // ---- issues ----

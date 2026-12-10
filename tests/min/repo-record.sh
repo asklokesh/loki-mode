@@ -8,7 +8,7 @@
 #   record    C1-C6 fields, no token in record.json, upstream remote, checkout registered, modes 0700/0600, corrupt record rebuilt, gh node_id alias
 #   import    D1 legacy card and improve copied once (binary safe), legacy left in place, import.done makes a second call a no-op
 #   runs      E1-E2 start/end pairing, corrupt line skipped, two processes appending 300 lines each keep all 600 intact
-#   findRun   F1-F2 checkout and managed worktree runs found; unregistered folder and forged source refused
+#   findRun   F1-F3 checkout, managed worktree and no-remote (local/<root>) runs found; unregistered folder and forged source refused
 #   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
 #             corrupt lease, two racing takers: exactly one wins, three rounds); I1-I6 limits, mirror lock, batch, no directory deletion,
 #             read-only doctorLines, otherLiveRuns
@@ -16,10 +16,11 @@
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
 #   P2 leaseLive: a same-host holder always reads as dead          -> H1, H2, H7 red (lease taken while its holder pid is alive)
-#   P3 writeAtomic: mode 0644 instead of 0600                      -> C3, I3 red
+#   P3 writeAtomic: mode 0644 instead of 0600                      -> C3, D1, I3 red
 #   P4 copyTree: the legacy file is moved (renameSync) not copied  -> D1 red
 #   P5 repoRecord: remote stored with its userinfo                 -> C1 red
 #   P6 findRun: the registered-or-worktree folder check dropped    -> F2 red
+#   P7 listRecords: a record needs 3 path parts (skips local/<root>) -> F3 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -61,6 +62,8 @@ mkdir -p "$B/.loki"
 printf '{"pid":%s,"start":"%s","argv":[],"run_id":"e10-live"}\n' "$live" "$start" > "$B/.loki/run.lock"
 out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" status 2>&1)"
 has "status in folder A names the live run in folder B" "$out" "Other folders: 1 live run of this repository: $B (run e10-live, issue #5)"
+out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" status --json 2>/dev/null)"
+jq -e . <<< "$out" >/dev/null 2>&1 && [ "$(wc -l <<< "$out" | tr -d ' ')" = 1 ] && ok "status --json stays one JSON line while another folder runs" || bad "status --json with a live run elsewhere: $out"
 out="$(cd "$B" && bun "$ROOT/loki-ts/src/cli.ts" status 2>&1)"
 case "$out" in *"Other folders:"*) bad "status in folder B lists its own run as another folder's" ;; *) ok "status in the run's own folder adds no line" ;; esac
 kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
@@ -69,5 +72,7 @@ case "$out" in *"Other folders:"*) bad "status names a run whose process is gone
 out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" doctor 2>&1)"
 has "doctor shows the record path once it exists" "$out" "record: $rec"
 has "doctor reports the legacy import" "$out" "legacy import: done"
+out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" doctor --json 2>/dev/null)"
+jq -e '.summary' <<< "$out" >/dev/null 2>&1 && ok "doctor --json is still valid JSON inside a recorded repository" || bad "doctor --json: $(head -c 200 <<< "$out")"
 
 finish

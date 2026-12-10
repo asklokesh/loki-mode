@@ -197,7 +197,7 @@ function ghLookup(id: RepoId, env: NodeJS.ProcessEnv): { node_id: string | null;
 function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
   const root = reposRoot(env), out: string[] = [];
   const walk = (p: string, rel: string[]): void => {
-    if (rel.length >= 3 && existsSync(join(p, "VERSION")) && readRecordJson(p, rel.join("/"))) { out.push(p); return; }
+    if (rel.length >= 2 && existsSync(join(p, "VERSION")) && readRecordJson(p, rel.join("/"))) { out.push(p); return; } // local/<root> has 2 parts
     if (rel.length >= 5) return;
     let names: string[] = [];
     try { names = readdirSync(p).sort(); } catch { return; }
@@ -218,18 +218,24 @@ export function registerCheckout(dir: string, repoDir: string, kind: "user" | "m
   writeAtomic(join(ensureSub(dir, "checkouts"), `${sid}.json`), JSON.stringify(body) + "\n");
 }
 
-/** Copies regular files and directories (never symlinks), 0700 and 0600, temp then rename. The source is only read. */
-function copyTree(src: string, dst: string, depth = 0): boolean {
-  let st; try { st = lstatSync(src); } catch { return false; }
-  if (!st.isDirectory() || depth > 8) return false;
-  mkOwned(dst, false);
-  for (const n of readdirSync(src)) {
-    const s = join(src, n), d = join(dst, n);
-    let cs; try { cs = lstatSync(s); } catch { continue; }
-    if (cs.isDirectory()) copyTree(s, d, depth + 1);
-    else if (cs.isFile() && cs.size <= 20 * 1024 * 1024) writeAtomic(d, readFileSync(s));
-  }
-  return true;
+/** Copies regular files and directories (never symlinks), 0700 and 0600, temp then rename. The source is only read. Never throws: returns
+ *  "none" when there is no source directory, "ok" when every entry copied, "partial" when any entry failed (the import is then retried next call). */
+function copyTree(src: string, dst: string, depth = 0): "none" | "ok" | "partial" {
+  let st; try { st = lstatSync(src); } catch { return "none"; }
+  if (!st.isDirectory()) return "none";
+  if (depth > 8) return "partial";
+  let res: "ok" | "partial" = "ok";
+  try {
+    mkOwned(dst, false);
+    for (const n of readdirSync(src)) {
+      try {
+        const s = join(src, n), d = join(dst, n), cs = lstatSync(s);
+        if (cs.isDirectory()) { if (copyTree(s, d, depth + 1) === "partial") res = "partial"; }
+        else if (cs.isFile() && cs.size <= 20 * 1024 * 1024) writeAtomic(d, readFileSync(s));
+      } catch { res = "partial"; }
+    }
+  } catch { return "partial"; }
+  return res;
 }
 
 /** The record of the repository repoDir belongs to: creates the tree when absent, registers this checkout, and imports the legacy card and improve
@@ -261,14 +267,20 @@ export function repoRecord(repoDir: string, o: { env?: NodeJS.ProcessEnv } = {})
       if (!record) { writeAtomic(join(dir, "record.json"), recordText(fresh)); record = fresh; created = true; } // corrupt: rebuilt
     }
   }
+  for (const sub of ["checkouts", "issues", "runs", "worktrees", "batches"]) ensureSub(dir, sub); // pending.facts and outbox/ are made when first written
   const wt = realOr(join(dir, "worktrees")) + sep, here = realOr(repoDir) + sep;
   registerCheckout(dir, repoDir, here.startsWith(wt) ? "managed" : "user");
+  // Import once. Until import.done exists the copy is redone whole (a partial copy is never marked done); it never fails the caller.
   let imported = false;
   if (!existsSync(join(dir, "import.done"))) {
-    const card = !existsSync(join(dir, "card")) && copyTree(join(home, "repo-cards", legacySha), join(dir, "card"));
-    const improve = !existsSync(join(dir, "improve")) && copyTree(join(home, "improve", legacySha), join(dir, "improve"));
-    writeAtomic(join(dir, "import.done"), JSON.stringify({ v: 1, at: new Date().toISOString(), legacy_name_sha: legacySha, card, improve }) + "\n");
-    imported = true;
+    try {
+      const card = copyTree(join(home, "repo-cards", legacySha), join(dir, "card"));
+      const improve = copyTree(join(home, "improve", legacySha), join(dir, "improve"));
+      if (card !== "partial" && improve !== "partial") {
+        writeAtomic(join(dir, "import.done"), JSON.stringify({ v: 1, at: new Date().toISOString(), legacy_name_sha: legacySha, card: card === "ok", improve: improve === "ok" }) + "\n");
+        imported = true;
+      }
+    } catch { /* retried on the next call */ }
   }
   return { dir, record, created, imported };
 }
@@ -355,7 +367,16 @@ function withGate<T>(gate: string, f: () => T): T {
     let got = false;
     try { writeFileSync(gate, me, { flag: "wx", mode: 0o600 }); got = true; } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      try { if (Date.now() - statSync(gate).mtimeMs > GATE_STALE_MS) unlinkSync(gate); } catch { /* raced */ }
+      // a crashed holder's gate: moved aside (only one waiter can move a given file), and put back if what moved was not the stale one
+      try {
+        const seen = readFileSync(gate, "utf8");
+        if (Date.now() - statSync(gate).mtimeMs > GATE_STALE_MS) {
+          const aside = `${gate}.stale.${process.pid}.${++tmpSeq}`;
+          renameSync(gate, aside);
+          if (readFileSync(aside, "utf8") !== seen) { try { linkSync(aside, gate); } catch { /* a newer gate exists */ } }
+          unlinkSync(aside);
+        }
+      } catch { /* raced */ }
       if (i > 800) throw new Error(`repo_record: gate busy: ${gate}`);
       sleepMs(15 + Math.floor(Math.random() * 20));
     }
@@ -410,10 +431,16 @@ export function takeLease(dir: string, n: number, runId: string, runDir: string,
     holder = asLease(readJson(path));
     if (holder && mine(holder, runId)) return { ok: true, lease: holder };
     if (holder && leaseLive(holder, now)) return { ok: false, holder };
-    withGate(`${path}.take`, () => {
+    // A dead or corrupt holder is replaced in place (rename over it) under the gate, so the name never goes absent and an exclusive create by
+    // another taker cannot land in between; an absent file is left to the exclusive create on the next pass.
+    const won = withGate(`${path}.take`, () => {
+      if (!existsSync(path)) return false;
       const again = asLease(readJson(path));
-      if (!again || !leaseLive(again, now)) { try { unlinkSync(path); } catch { /* already gone */ } }
+      if (again && leaseLive(again, now)) return false;
+      writeAtomic(path, JSON.stringify(lease) + "\n");
+      return true;
     });
+    if (won) return { ok: true, lease };
   }
   return { ok: false, holder: holder ?? { ...lease, run_id: "(unknown)", pid: 0 } };
 }
@@ -470,7 +497,11 @@ export function withMirrorLock<T>(dir: string, f: () => T): T {
   };
   for (;;) {
     if (createExclusive(path, body)) break;
-    if (dead(readJson(path))) { withGate(`${path}.take`, () => { if (dead(readJson(path))) { try { unlinkSync(path); } catch { /* gone */ } } }); continue; }
+    if (dead(readJson(path))) {
+      const won = withGate(`${path}.take`, () => { if (!existsSync(path) || !dead(readJson(path))) return false; writeAtomic(path, body); return true; }); // replaced in place, never unlinked
+      if (won) break;
+      continue;
+    }
     if (Date.now() - t0 > waitMs) throw new Error(`repo_record: mirror.lock held: ${(() => { try { return readFileSync(path, "utf8").trim(); } catch { return "?"; } })()}`);
     sleepMs(100);
   }
