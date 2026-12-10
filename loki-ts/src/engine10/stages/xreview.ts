@@ -44,7 +44,7 @@ export function splitFlags(xr: CrossReview | null | undefined, ctx: { touched: r
   return { held, disclosed };
 }
 export type ReviewedBy = "model" | "deterministic" | "none";
-export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; reused?: "implement loop"; rules?: { chars: number; files: number }; }
+export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; rules?: { chars: number; files: number }; }
 /** True only when a model reviewer really returned a verdict; a deterministic-only result never credits "one reviewer". */
 export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossReview => !!xr && xr.level !== "not_run" && xr.reviewed_by !== "deterministic" && xr.reviewed_by !== "none"; // a hygiene flag can lift level off not_run with no model call (reviewed_by none)
 // Compiled or bytecode cache files by extension or dir (generic across stacks). Any other run-added path counts only when the repo's own ignore rules ignore it (it was force-added); legit source such as src/build/index.ts never counts.
@@ -65,7 +65,7 @@ export const reviewRanWording = (xr: CrossReview | null | undefined): string => 
 export const reviewRulesObservations = (xr: CrossReview | null | undefined): string[] => xr?.rules ? [`review rules (REVIEW.md) were used: ${xr.rules.chars} characters from ${xr.rules.files} file${xr.rules.files === 1 ? "" : "s"}`, ...xr.notes.filter((n) => /^cross-review (block|flag) /.test(n) && citesReviewRule(n)).map((n) => `from the repository's review rules: ${cleanQuoted(n.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), 200)}`)] : [];
 const hintSeen = new Set<string>();
 export function reviewReceipt(builder: string, xr: CrossReview | null, env: NodeJS.ProcessEnv = process.env): { review?: { provider: string | null; vendor_differs: boolean; same_vendor?: boolean; defaulted?: boolean; level?: ReviewLevel; ran?: string; reviewer_model?: string; observations?: string[] }; notProven: string[] } {
-  const rl = reviewRulesObservations(xr), hyObs = xr?.hygiene?.map((f) => `committed build or cache artifact: ${f}`) ?? [], obs = hyObs.length + rl.length ? { observations: [...hyObs, ...rl] } : {}; // an observation, never a not-proven claim
+  const rl = [...reviewRulesObservations(xr), ...judgedObservations(xr)], hyObs = xr?.hygiene?.map((f) => `committed build or cache artifact: ${f}`) ?? [], obs = hyObs.length + rl.length ? { observations: [...hyObs, ...rl] } : {}; // an observation, never a not-proven claim
   if (xr?.same_vendor_default && !xvendorDefault(env)) return { review: { provider: xr.provider, vendor_differs: false, same_vendor: true, defaulted: true, level: xr.level, ran: reviewRanWording(xr), ...obs }, notProven: [] }; // medium default review: same-vendor, disclosed on the receipt
   if (!xvendorDefault(env)) return xr ? { review: { provider: xr.provider, vendor_differs: false, level: xr.level, ran: reviewRanWording(xr), ...obs }, notProven: [] } : { notProven: [] };
   const differs = modelReviewRan(xr) && xr.provider !== builder && builder === "claude"; // a review that did not run is not cross-vendor evidence
@@ -151,7 +151,7 @@ function pickReviewer(ctx: RunContext, agent: ReturnType<typeof configuredReview
 }
 // Box clamped to the time left before the run backstop (minus 25s: seal tail + margin, 30s: diff/help-cache); below MIN_REVIEW_S (a claude review cannot finish sooner) no review runs.
 const MIN_REVIEW_S = 30, roomS = (ctx: RunContext): number => backstopS(ctx.capS ?? Infinity) - (ctx.startedAtMs === undefined ? 0 : (ctx.clock?.now() ?? Date.now()) - ctx.startedAtMs) / 1000 - 55, boxFor = (ctx: RunContext): number => Math.min(reviewBoxS(), roomS(ctx));
-export const reviewExtraLimitS = (ctx: RunContext): number => (pickReviewer(ctx, configuredReviewer(ctx.repoDir)).p && roomS(ctx) >= MIN_REVIEW_S ? boxFor(ctx) + 30 : 0);
+export const reviewExtraLimitS = (ctx: RunContext): number => (pickReviewer(ctx, configuredReviewer(ctx.repoDir)).p && roomS(ctx) >= MIN_REVIEW_S ? boxFor(ctx) + 30 + SEAL_JUDGE_S : 0); // SEAL_JUDGE_S: the seal-time adjudicator below
 // Q1 ISSUE-ACCEPTANCE line check: ONE tool-less, single-turn call (features/opus_consult.ts consultCallFor: no tools, strict MCP config) on an issue run
 // with an acceptance list, before the seal cap. Input: the numbered verbatim lines, the diff (capped at LINE_CHECK_DIFF_MAX characters; lockfile,
 // snapshot and generated-file sections are cut first, then the tail), the changed files, verify's checks by name and result, and the implement
@@ -314,7 +314,8 @@ export async function crossReview(ctx: RunContext, verdict: Verdict, head: strin
     if (r.exitCode !== 0) return { ...tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}`] }), cost_iteration: costId };
     const parsed = { ...tag(parseReview(p, r.stdout, !!follow)), cost_iteration: costId, ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
     if (qs.size) (parsed as CrossReview).questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
-    return asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
+    const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
+    return !early && !follow ? await sealAdjudicate(ctx, out, signal) : out;
   } catch { return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`] }); }
 }
 
@@ -343,3 +344,25 @@ export const ADJUDICATE_QUESTION = "An independent reviewer read a code change a
   "\"fixable\" (the code can be changed to close it; give a concrete instruction for the builder), \"decision\" (it turns on what the issue means or a choice only the person who filed it can make; give one plain question and its choices), " +
   "or \"note\" (it states no defect in this change). Cite evidence as file:line or a quoted issue line. Reply with one JSON object: " +
   '{"verdicts":[{"n":1,"kind":"fixable"|"decision"|"note","confidence":0.0-1.0,"evidence":["file:line"],"reason":"one sentence","question":"only for decision","choices":["only for decision"],"instruction":"only for fixable"}]}';
+
+/** JUDGE AT SEAL: the seal review's flag or block findings go to the same adjudicator as the implement stage (ADJUDICATE_QUESTION). Its verdicts are recorded
+ *  on the review (judged) and its "decision" ones at ADJUDICATE_MIN_CONFIDENCE or more join the review's questions (the existing questions field), shown
+ *  as receipt observations. Level, notes and kinds are never changed here: a finding the judge reads as a decision still holds the label as before. Never throws. */
+export const SEAL_JUDGE_S = 60;
+async function sealAdjudicate(ctx: RunContext, xr: CrossReview, signal?: AbortSignal): Promise<CrossReview> {
+  try {
+    const found = xr.level === "flag" || xr.level === "block" ? handBackReasons(xr) : [];
+    if (!found.length || signal?.aborted || roomS(ctx) < SEAL_JUDGE_S) return xr;
+    const { judge } = await import("../../features/opus_consult.ts");
+    const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as "judge", st as "seal" | null, d) }, { key: "seal-review-adjudicate", timeoutMs: SEAL_JUDGE_S * 1000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, found.length),
+      evidence: [`Issue (untrusted):\n${reviewAcceptance(ctx).join("\n").slice(0, 6000) || "(no acceptance lines)"}`, `Open findings:\n${found.map((f, i) => `${i + 1}. ${f.slice(0, 800)}`).join("\n")}`] });
+    if (!vs?.length) return xr;
+    const qs: Record<string, string> = { ...(xr.questions ?? {}) };
+    for (const v of vs) if (v.kind === "decision" && v.confidence >= ADJUDICATE_MIN_CONFIDENCE && !qs[String(v.n)]) qs[String(v.n)] = `${v.question ?? v.reason}${v.choices?.length ? ` Choices: ${v.choices.join("; ")}.` : ""}`;
+    return { ...xr, judged: vs, ...(Object.keys(qs).length ? { questions: qs } : {}) };
+  } catch { return xr; }
+}
+/** The seal-time judge's verdicts as receipt observations (never a not-proven claim, never a hold change). Pure. */
+export function judgedObservations(xr: CrossReview | null | undefined): string[] {
+  return (xr?.judged ?? []).filter((v) => v.confidence >= ADJUDICATE_MIN_CONFIDENCE).slice(0, 10).map((v) => v.kind === "decision" ? `Loki's judge reads review finding ${v.n} as a decision for you: ${v.question ?? v.reason}` : v.kind === "fixable" && v.instruction ? `Loki's judge says review finding ${v.n} can be fixed: ${v.instruction}` : `Loki's judge on review finding ${v.n}: ${v.reason}`);
+}
