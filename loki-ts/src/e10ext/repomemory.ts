@@ -18,6 +18,7 @@ import { readOriginUrl } from "../util/engine_origin.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts"; // check commands only; see extractSetup for why a setup is refused, not redacted
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
+import { storeDir } from "../util/repo_record.ts";
 
 export type CardKind = "setup" | "quirk" | "env" | "command" | "patch";
 export interface CardFact { kind: CardKind; key: string; text: string; sha: string; lock: string; commit_time: number; run: string }
@@ -36,7 +37,8 @@ export function repoName(repoDir: string): string {
   const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?\/?$/i.exec(u);
   return m && !u.startsWith("/") ? `${m[1]!.toLowerCase()}/${m[2]}` : u.replace(/\/+$/, "");
 }
-export const cardDir = (repoDir: string): string => join(homeLokiDir(), "repo-cards", createHash("sha256").update(repoName(repoDir)).digest("hex"));
+/** The repository record's card (util/repo_record.ts, shared by every clone) when the record has one, else the legacy ~/.loki/repo-cards/<sha> dir. */
+export const cardDir = (repoDir: string): string => storeDir(repoDir, "card", join(homeLokiDir(), "repo-cards", createHash("sha256").update(repoName(repoDir)).digest("hex")));
 
 const LOCK_NAMES = /^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|requirements[\w.-]*\.txt|go\.sum|Cargo\.lock|Gemfile\.lock|composer\.lock)$/;
 const MANIFEST_NAMES = /^(package\.json|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|pom\.xml|build\.gradle(\.kts)?)$/;

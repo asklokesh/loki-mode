@@ -194,6 +194,8 @@ export async function followRun(path: string, json: boolean, signal: AbortSignal
   return 0;
 }
 
+/** The repository record's live runs of this repository in other folders (commands/status.ts otherFoldersLine), one line, or "" when none. */
+const otherFolders = async (repoDir: string): Promise<string> => { try { const l = (await import("./status.ts")).otherFoldersLine(repoDir); return l ? `${l}\n` : ""; } catch { return ""; } };
 export async function runModernStatus(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv.includes("--badge")) return (await import("./status.ts")).runStatus(["--badge"]);
   if (argv.includes("--probe")) return (await import("./status.ts")).runStatus(["--probe"]);
@@ -231,7 +233,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   if (!hit) {
     process.stdout.write(json
       ? `${JSON.stringify({ engine: "loki10", run_id: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT })}\n`
-      : `${NO_RUN_HINT}\n${cp ? `  Control Plane: ${cp}\n` : ""}`);
+      : `${NO_RUN_HINT}\n${cp ? `  Control Plane: ${cp}\n` : ""}${await otherFolders(repoDir)}`);
     return 0;
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
@@ -247,7 +249,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
-  process.stdout.write(json ? `${JSON.stringify(withDeploys ?? s)}\n` : `${render(s)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n`);
+  process.stdout.write(json ? `${JSON.stringify(withDeploys ?? s)}\n` : `${render(s)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
   return 0;
 }
 

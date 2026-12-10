@@ -10,6 +10,7 @@ import { currentAttempt, usageLimitOfRun } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { listRunIds, runsRoot } from "../commands/run_status.ts";
 import { repoName } from "../e10ext/repomemory.ts";
+import { storeDir } from "../util/repo_record.ts";
 import { modelRank } from "../runner/model_rank.ts";
 import { receiptSealIntact } from "../runner/router/history_store.ts";
 import { homeLokiDir } from "../util/paths.ts";
@@ -169,8 +170,9 @@ export function recordsFor(repoDir: string, o: { limit?: number; since?: string 
   return out;
 }
 
-/** ~/.loki/improve/<sha256 of repomemory.ts repoName(repoDir)>: the loop, marks and export settings of one repository on this machine. */
-export const improveDir = (repoDir: string): string => join(homeLokiDir(), "improve", createHash("sha256").update(repoName(repoDir)).digest("hex"));
+/** The loop, marks and export settings of one repository on this machine: the repository record's improve/ (util/repo_record.ts, shared by every
+ *  clone) when the record has it, else the legacy ~/.loki/improve/<sha256 of repomemory.ts repoName(repoDir)>. */
+export const improveDir = (repoDir: string): string => storeDir(repoDir, "improve", join(homeLokiDir(), "improve", createHash("sha256").update(repoName(repoDir)).digest("hex")));
 
 export type FixPlace = "brief_or_lesson" | "tool_or_setup" | "route" | "loki_bug" | "training_data" | "users_task" | "not_known";
 /** A model name that runner/model_rank.ts knows (a family it ranks), not a label such as "claude (provider default)". */

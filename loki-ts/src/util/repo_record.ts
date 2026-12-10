@@ -1,0 +1,611 @@
+// The machine record of one repository (plan 2026-12-09 section 5, layer L2): ~/.loki/repos/<host>/<owner>/<name>/, keyed by the remote's
+// identity, not by folder, so every clone of a repository on this machine shares one run index, one set of issue records and leases, and (Builder 2)
+// one bare mirror and its worktrees. Files are the truth; the Hub only indexes them.
+//   VERSION "1\n" | record.json | checkouts/<source_id>.json | runs.jsonl (append-only, start and end line per run) | runs/<run_id>/ (sealed copies)
+//   issues/<n>.json | issues/<n>.lease | mirror.lock | batches/<id>.json | card/ and improve/ (one-time copies of the legacy stores) | import.done
+// Rules: every directory 0700 and every file 0600; every write is a temp file in the same directory then rename (runs.jsonl is the one exception:
+// one O_APPEND write per line); a corrupt or unreadable file reads as absent and never throws; nothing here deletes a directory; the only network
+// call is one optional `gh api` lookup when a record is first created (bounded, LOKI_RECORD_LOOKUP=0 turns it off), never on later calls.
+// HOME comes from the env (process.env unless passed) so a test with a throwaway HOME never touches the real ~/.loki.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync, closeSync, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
+  renameSync, statSync, unlinkSync, writeFileSync, writeSync,
+} from "node:fs";
+import { homedir, hostname } from "node:os";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
+import { repoName } from "../e10ext/repomemory.ts";
+import { rawHostId } from "./outbox.ts";
+import { processStartTime } from "./run_pid.ts";
+import { safeGit } from "./safe_git.ts";
+
+export const RECORD_VERSION = 1;
+export interface RepoId { key: string; host: string; segments: string[]; local: boolean }
+
+const SEG = /^[a-z0-9_][a-z0-9_.-]{0,99}$/;
+const LOCAL_SEG = /^(?:[0-9a-f]{40}|[0-9a-f]{64}|path-[0-9a-f]{24})$/;
+const SCHEMES = new Set(["ssh", "git", "http", "https", "git+ssh", "ssh+git"]);
+const segOk = (s: string): boolean => SEG.test(s) && s !== "." && s !== "..";
+const hostOk = (h: string): boolean => segOk(h) && h !== "local";
+
+/** host plus the path as the remote spells it (no userinfo, port, slashes at either end or .git), or null for anything that is not a network remote. */
+function splitRemote(url: string): { host: string; path: string } | null {
+  const u = url.trim();
+  if (!u || /\s/.test(u)) return null;
+  let auth: string, path: string;
+  const m = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(u);
+  if (m) {
+    if (!SCHEMES.has(m[1]!.toLowerCase())) return null; // file:// and anything unknown: a local path, treated as no remote
+    const rest = m[2]!, slash = rest.indexOf("/");
+    if (slash <= 0) return null;
+    auth = rest.slice(0, slash); path = rest.slice(slash + 1);
+  } else {
+    const c = u.indexOf(":"), s = u.indexOf("/");
+    if (c <= 0 || (s >= 0 && s < c)) return null; // scp form needs host: before any slash; ./x, /x and C:/x style paths are not remotes
+    auth = u.slice(0, c); path = u.slice(c + 1);
+  }
+  const at = auth.lastIndexOf("@");
+  let host = (at >= 0 ? auth.slice(at + 1) : auth).toLowerCase();
+  host = host.replace(/:\d*$/, "");
+  path = path.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+  return { host, path };
+}
+
+/** One canonical id for a network remote: ssh, https, git:// and scp forms, any case, with or without userinfo, port or .git, give one key. */
+export function parseRemote(url: string): RepoId | null {
+  const r = splitRemote(url);
+  if (!r || !hostOk(r.host)) return null;
+  const segments = r.path.toLowerCase().split("/");
+  if (segments.length < 2 || segments.length > 4 || !segments.every(segOk)) return null;
+  return { key: [r.host, ...segments].join("/"), host: r.host, segments, local: false };
+}
+
+/** The remote with any userinfo (a user name, a password, a token) removed, so record.json never holds a credential. */
+function stripUserinfo(url: string): string {
+  const u = url.trim();
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1") : u.replace(/^[^/:]*@/, "");
+}
+
+const git = (repoDir: string, args: string[]): string | null => { try { return safeGit(repoDir, args, { timeout: 5000 }).trim(); } catch { return null; } };
+const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
+const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+
+/** The remote that names the repository: origin, else the first other remote by name that is not "upstream". */
+function remoteUrl(repoDir: string): string | null {
+  const names = (git(repoDir, ["remote"]) ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+  const pick = names.includes("origin") ? "origin" : names.filter((n) => n !== "upstream").sort()[0];
+  return pick ? git(repoDir, ["config", "--get", `remote.${pick}.url`]) || null : null;
+}
+const pathHash = (repoDir: string): string => sha256(`${hostname()}:${realOr(repoDir)}`).slice(0, 24);
+
+/** Remote first; else local/<smallest root commit> so every clone of one history unifies; else local/path-<hash of host and path> (no commit yet). */
+export function repoId(repoDir: string): RepoId {
+  const url = remoteUrl(repoDir), p = url ? parseRemote(url) : null;
+  if (p) return p;
+  const roots = (git(repoDir, ["rev-list", "--max-parents=0", "HEAD"]) ?? "").split("\n").map((s) => s.trim()).filter((s) => LOCAL_SEG.test(s) && !s.startsWith("path-")).sort();
+  const seg = roots[0] ?? `path-${pathHash(repoDir)}`;
+  return { key: `local/${seg}`, host: "local", segments: [seg], local: true };
+}
+
+function keyOk(key: string): boolean {
+  const parts = key.split("/"), [host, ...segs] = parts;
+  if (host === "local") return segs.length === 1 && LOCAL_SEG.test(segs[0]!);
+  return host !== undefined && hostOk(host) && segs.length >= 2 && segs.length <= 4 && segs.every(segOk);
+}
+const lokiHome = (env: NodeJS.ProcessEnv = process.env): string => resolve(env["HOME"] || homedir(), ".loki");
+const reposRoot = (env: NodeJS.ProcessEnv = process.env): string => join(lokiHome(env), "repos");
+
+/** ~/.loki/repos/<key>. Throws on a key that is not a valid record key (it could name a path outside the record tree). */
+export function recordDir(id: RepoId | string, env: NodeJS.ProcessEnv = process.env): string {
+  const key = typeof id === "string" ? id : id.key;
+  if (!keyOk(key)) throw new Error(`repo_record: invalid record key: ${JSON.stringify(key)}`);
+  return join(reposRoot(env), ...key.split("/"));
+}
+
+// ---------- files ----------
+
+let tmpSeq = 0;
+/** Temp file in the same directory, mode 0600, then rename over the target. */
+function writeAtomic(path: string, text: string | Buffer): void {
+  const tmp = `${path}.${process.pid}.${++tmpSeq}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, path);
+  } catch (e) { try { unlinkSync(tmp); } catch { /* never written */ } throw e; }
+}
+/** Whole-file exclusive create: the body is written to a temp file and hard-linked into place, so the name is never seen half-written. false when the name exists. */
+function createExclusive(path: string, text: string): boolean {
+  const tmp = `${path}.${process.pid}.${++tmpSeq}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+  try {
+    chmodSync(tmp, 0o600);
+    try { linkSync(tmp, path); return true; } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") return false;
+      if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP") throw e;
+      try { writeFileSync(path, text, { mode: 0o600, flag: "wx" }); chmodSync(path, 0o600); return true; } catch (e2) { if ((e2 as NodeJS.ErrnoException).code === "EEXIST") return false; throw e2; }
+    }
+  } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+}
+const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const strOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+
+/** Creates one directory 0700 when missing. An existing directory is left as it is (never re-moded); a symlink or a file in its place is refused. */
+function mkOwned(p: string, follow: boolean): void {
+  try {
+    const st = follow ? statSync(p) : lstatSync(p);
+    if (!st.isDirectory()) throw new Error(`repo_record: not a directory: ${p}`);
+    return;
+  } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  try { mkdirSync(p, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") return mkOwned(p, follow); throw e; }
+  chmodSync(p, 0o700);
+}
+/** ~/.loki and ~/.loki/repos may be symlinks the user made; every directory below them must be a real directory. */
+function ensureRecordTree(env: NodeJS.ProcessEnv, key: string): string {
+  const home = lokiHome(env);
+  mkOwned(home, true);
+  let cur = join(home, "repos");
+  mkOwned(cur, true);
+  for (const s of key.split("/")) { cur = join(cur, s); mkOwned(cur, false); }
+  return cur;
+}
+const ensureSub = (dir: string, name: string): string => { const p = join(dir, name); mkOwned(p, false); return p; };
+
+// ---------- record.json ----------
+
+export interface RecordJson { v: 1; id: string; remote: string | null; display: string; node_id: string | null; upstream: string | null; aliases: string[]; created_at: string; legacy: { card_sha: string | null; improve_sha: string | null } }
+
+function readRecordJson(dir: string, key?: string): RecordJson | null {
+  const j = readJson(join(dir, "record.json"));
+  if (!isObj(j) || j["v"] !== 1 || typeof j["id"] !== "string" || (key !== undefined && j["id"] !== key)) return null;
+  const leg = isObj(j["legacy"]) ? j["legacy"] : {};
+  if (!strOrNull(j["remote"]) || typeof j["display"] !== "string" || !strOrNull(j["node_id"]) || !strOrNull(j["upstream"]) || typeof j["created_at"] !== "string") return null;
+  return {
+    v: 1, id: j["id"], remote: j["remote"], display: j["display"], node_id: j["node_id"], upstream: j["upstream"],
+    aliases: Array.isArray(j["aliases"]) ? (j["aliases"] as unknown[]).filter((a): a is string => typeof a === "string" && keyOk(a)) : [],
+    created_at: j["created_at"],
+    legacy: { card_sha: typeof leg["card_sha"] === "string" ? leg["card_sha"] : null, improve_sha: typeof leg["improve_sha"] === "string" ? leg["improve_sha"] : null },
+  };
+}
+const recordText = (r: RecordJson): string => JSON.stringify(r, null, 2) + "\n";
+function addAlias(dir: string, alias: string): void {
+  const r = readRecordJson(dir);
+  if (!r || r.id === alias || r.aliases.includes(alias)) return;
+  r.aliases.push(alias);
+  writeAtomic(join(dir, "record.json"), recordText(r));
+}
+
+/** One optional `gh api repos/<o>/<n>` call, only when a github.com record is first created: node_id and the fork parent. Bounded; any failure is null. */
+function ghLookup(id: RepoId, env: NodeJS.ProcessEnv): { node_id: string | null; parent: string | null } {
+  const none = { node_id: null, parent: null };
+  if (id.local || id.host !== "github.com" || id.segments.length !== 2 || /^(0|off|false|no)$/i.test((env["LOKI_RECORD_LOOKUP"] ?? "").trim())) return none;
+  try {
+    const r = spawnSync("gh", ["api", `repos/${id.segments.join("/")}`, "--jq", "[.node_id // \"\", .parent.full_name // \"\"] | @tsv"], { env, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+    if (r.status !== 0 || typeof r.stdout !== "string") return none;
+    const [node, parent] = r.stdout.trim().split("\t");
+    const pk = parent ? parseRemote(`https://github.com/${parent}`) : null;
+    return { node_id: node && /^[A-Za-z0-9_=-]{1,100}$/.test(node) ? node : null, parent: pk ? pk.key : null };
+  } catch { return none; }
+}
+
+/** Every record directory under ~/.loki/repos (a directory holding VERSION and a record.json whose id is its own path). Skips the run locks
+ *  (*.lock files), the workspace clones (<owner>__<name>: host names have no "_") and anything holding a .git entry. lstat only, bounded depth. */
+function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
+  const root = reposRoot(env), out: string[] = [];
+  const walk = (p: string, rel: string[]): void => {
+    if (rel.length >= 2 && existsSync(join(p, "VERSION")) && readRecordJson(p, rel.join("/"))) { out.push(p); return; } // local/<root> has 2 parts
+    if (rel.length >= 5) return;
+    let names: string[] = [];
+    try { names = readdirSync(p).sort(); } catch { return; }
+    for (const n of names) {
+      if (rel.length === 0 ? !(n === "local" || (hostOk(n) && !n.includes("_"))) : !(segOk(n) || LOCAL_SEG.test(n))) continue;
+      const c = join(p, n);
+      try { if (!lstatSync(c).isDirectory() || existsSync(join(c, ".git"))) continue; } catch { continue; }
+      walk(c, [...rel, n]);
+    }
+  };
+  walk(root, []);
+  return out;
+}
+
+export function registerCheckout(dir: string, repoDir: string, kind: "user" | "managed"): void {
+  const path = realOr(repoDir), sid = shipSourceId(repoDir);
+  const body = { path, source_id: sid, kind, head: git(repoDir, ["rev-parse", "HEAD"]), last_seen: new Date().toISOString() };
+  writeAtomic(join(ensureSub(dir, "checkouts"), `${sid}.json`), JSON.stringify(body) + "\n");
+}
+
+/** Copies regular files and directories (never symlinks), 0700 and 0600, temp then rename. The source is only read. Never throws: returns
+ *  "none" when there is no source directory, "ok" when every entry copied, "partial" when any entry failed (the import is then retried next call). */
+function copyTree(src: string, dst: string, depth = 0): "none" | "ok" | "partial" {
+  let st; try { st = lstatSync(src); } catch { return "none"; }
+  if (!st.isDirectory()) return "none";
+  if (depth > 8) return "partial";
+  let res: "ok" | "partial" = "ok";
+  try {
+    mkOwned(dst, false);
+    for (const n of readdirSync(src)) {
+      try {
+        const s = join(src, n), d = join(dst, n), cs = lstatSync(s);
+        if (cs.isDirectory()) { if (copyTree(s, d, depth + 1) === "partial") res = "partial"; }
+        else if (cs.isFile() && cs.size <= 20 * 1024 * 1024) writeAtomic(d, readFileSync(s));
+      } catch { res = "partial"; }
+    }
+  } catch { return "partial"; }
+  return res;
+}
+
+/** The record of the repository repoDir belongs to: creates the tree when absent, registers this checkout, and imports the legacy card and improve
+ *  data once (copied, never moved; import.done marks it). Throws only when the record directory itself cannot be created or written. */
+export function repoRecord(repoDir: string, o: { env?: NodeJS.ProcessEnv } = {}): { dir: string; record: RecordJson; created: boolean; imported: boolean } {
+  const env = o.env ?? process.env, id = repoId(repoDir), dir = ensureRecordTree(env, id.key);
+  let ver = ""; try { ver = readFileSync(join(dir, "VERSION"), "utf8"); } catch { /* absent */ }
+  if (ver !== `${RECORD_VERSION}\n`) writeAtomic(join(dir, "VERSION"), `${RECORD_VERSION}\n`);
+  const legacyName = repoName(repoDir), legacySha = sha256(legacyName), home = lokiHome(env);
+  let record = readRecordJson(dir, id.key), created = false;
+  if (!record) {
+    const url = id.local ? null : remoteUrl(repoDir);
+    const r = url ? splitRemote(url) : null;
+    const gh = ghLookup(id, env);
+    const upRemote = git(repoDir, ["config", "--get", "remote.upstream.url"]), upKey = upRemote ? parseRemote(upRemote)?.key ?? null : null;
+    const fresh: RecordJson = {
+      v: 1, id: id.key, remote: url ? stripUserinfo(url) : null, display: r ? r.path : basename(realOr(repoDir)),
+      node_id: gh.node_id, upstream: gh.parent ?? (upKey && upKey !== id.key ? upKey : null), aliases: [], created_at: new Date().toISOString(),
+      legacy: { card_sha: existsSync(join(home, "repo-cards", legacySha)) ? legacySha : null, improve_sha: existsSync(join(home, "improve", legacySha)) ? legacySha : null },
+    };
+    // links: a no-commit record of this same folder, and a record with the same GitHub node_id under another key (a rename or transfer)
+    const links: string[] = [];
+    if (id.local && !id.segments[0]!.startsWith("path-")) links.push(`local/path-${pathHash(repoDir)}`);
+    if (fresh.node_id) for (const d of listRecords(env)) { const x = readRecordJson(d); if (x && x.id !== id.key && x.node_id === fresh.node_id) links.push(x.id); }
+    for (const k of links) { const d = recordDir(k, env); if (readRecordJson(d, k)) { fresh.aliases.push(k); addAlias(d, id.key); } }
+    if (createExclusive(join(dir, "record.json"), recordText(fresh))) { record = fresh; created = true; }
+    else {
+      record = readRecordJson(dir, id.key); // another process created it first
+      if (!record) { writeAtomic(join(dir, "record.json"), recordText(fresh)); record = fresh; created = true; } // corrupt: rebuilt
+    }
+  }
+  for (const sub of ["checkouts", "issues", "runs", "worktrees", "batches"]) ensureSub(dir, sub); // pending.facts and outbox/ are made when first written
+  const wt = realOr(join(dir, "worktrees")) + sep, here = realOr(repoDir) + sep;
+  registerCheckout(dir, repoDir, here.startsWith(wt) ? "managed" : "user");
+  // Import once. Until import.done exists the copy is redone whole (a partial copy is never marked done); it never fails the caller.
+  let imported = false;
+  if (!existsSync(join(dir, "import.done"))) {
+    try {
+      const card = copyTree(join(home, "repo-cards", legacySha), join(dir, "card"));
+      const improve = copyTree(join(home, "improve", legacySha), join(dir, "improve"));
+      if (card !== "partial" && improve !== "partial") {
+        writeAtomic(join(dir, "import.done"), JSON.stringify({ v: 1, at: new Date().toISOString(), legacy_name_sha: legacySha, card: card === "ok", improve: improve === "ok" }) + "\n");
+        imported = true;
+      }
+    } catch { /* retried on the next call */ }
+  }
+  return { dir, record, created, imported };
+}
+
+// ---------- runs.jsonl ----------
+
+export type RunStart = { ev: "start"; run_id: string; host_id: string; source_id: string; path: string; kind: "user" | "managed"; issue: number | null; branch: string; started_at: string };
+export type RunEnd = { ev: "end"; run_id: string; host_id: string; ended_at: string; verdict: string | null; pr_url: string | null; pushed: boolean | null; worktree: "removed" | "kept" | "none"; kept_reason: string | null; copy: string | null };
+
+const isStart = (j: unknown): j is RunStart => isObj(j) && j["ev"] === "start" && typeof j["run_id"] === "string" && typeof j["host_id"] === "string" && typeof j["source_id"] === "string"
+  && typeof j["path"] === "string" && (j["kind"] === "user" || j["kind"] === "managed") && (j["issue"] === null || (Number.isInteger(j["issue"]) && (j["issue"] as number) > 0))
+  && typeof j["branch"] === "string" && typeof j["started_at"] === "string";
+const isEnd = (j: unknown): j is RunEnd => isObj(j) && j["ev"] === "end" && typeof j["run_id"] === "string" && typeof j["host_id"] === "string" && typeof j["ended_at"] === "string"
+  && strOrNull(j["verdict"]) && strOrNull(j["pr_url"]) && (j["pushed"] === null || typeof j["pushed"] === "boolean")
+  && (j["worktree"] === "removed" || j["worktree"] === "kept" || j["worktree"] === "none") && strOrNull(j["kept_reason"]) && strOrNull(j["copy"]);
+
+/** One line, one O_APPEND write (never read-modify-write), so lines from several processes never interleave or overwrite each other. */
+export function appendRun(dir: string, line: RunStart | RunEnd): void {
+  if (!(line.ev === "start" ? isStart(line) : isEnd(line))) throw new Error("repo_record: appendRun: malformed line");
+  const buf = Buffer.from(JSON.stringify(line) + "\n", "utf8");
+  const fd = openSync(join(dir, "runs.jsonl"), "a", 0o600);
+  try {
+    if ((fstatSync(fd).mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    let off = 0;
+    while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
+  } finally { closeSync(fd); }
+}
+
+/** Start lines in file order, each paired with its end line (same run_id and host_id) or null. Corrupt lines are skipped. */
+export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[] {
+  let text = ""; try { text = readFileSync(join(dir, "runs.jsonl"), "utf8"); } catch { return []; }
+  const out: { start: RunStart; end: RunEnd | null }[] = [], byKey = new Map<string, { start: RunStart; end: RunEnd | null }>();
+  for (const l of text.split("\n")) {
+    if (!l.trim()) continue;
+    let j: unknown; try { j = JSON.parse(l); } catch { continue; }
+    if (isStart(j)) { const k = `${j.host_id}\0${j.run_id}`; if (!byKey.has(k)) { const p = { start: j, end: null }; byKey.set(k, p); out.push(p); } }
+    else if (isEnd(j)) { const p = byKey.get(`${j.host_id}\0${j.run_id}`); if (p && p.end === null) p.end = j; }
+  }
+  return out;
+}
+
+/** The record and start line of a run, by the Hub's (source, run) key. The start line's folder is accepted only when it is a managed worktree of that
+ *  record or the folder registered for that source in checkouts/, and when sourceId(folder) equals the source asked for; anything else is refused (null). */
+export function findRun(sourceId: string, runId: string): { dir: string; start: RunStart } | null {
+  if (!/^[0-9a-f]{16}$/.test(sourceId) || !runId) return null;
+  for (const dir of listRecords()) {
+    for (const { start } of listRuns(dir)) {
+      if (start.run_id !== runId || start.source_id !== sourceId || !isAbsolute(start.path)) continue;
+      const real = realOr(start.path), wt = realOr(join(dir, "worktrees")) + sep;
+      const reg = readJson(join(dir, "checkouts", `${sourceId}.json`));
+      const registered = isObj(reg) && reg["source_id"] === sourceId && typeof reg["path"] === "string" && realOr(reg["path"]) === real;
+      if ((real.startsWith(wt) || registered) && shipSourceId(start.path) === sourceId) return { dir, start };
+    }
+  }
+  return null;
+}
+
+// ---------- issues and leases ----------
+
+export interface IssueRecord { v: 1; number: number; attempts: { run_id: string; host_id: string; started_at: string; ended_at: string | null; verdict: string | null; pr_url: string | null }[]; status: "open" | "running" | "pr_open" | "done" | "failed"; branch: string | null; pr_url: string | null; last_run: string | null }
+export interface Lease { v: 1; host_id: string; pid: number; pid_start: string; run_id: string; run_dir: string; heartbeat_at: string; expires_at: string }
+
+const STATUSES = new Set(["open", "running", "pr_open", "done", "failed"]);
+export const LEASE_TTL_MS = 10 * 60_000;
+const GATE_STALE_MS = 10_000;
+const issueNum = (n: number): boolean => Number.isSafeInteger(n) && n > 0;
+const sleepMs = (ms: number): void => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* spin */ } };
+
+function asIssue(j: unknown, n: number): IssueRecord | null {
+  if (!isObj(j) || j["v"] !== 1 || j["number"] !== n || !STATUSES.has(j["status"] as string) || !Array.isArray(j["attempts"])) return null;
+  if (!strOrNull(j["branch"]) || !strOrNull(j["pr_url"]) || !strOrNull(j["last_run"])) return null;
+  const attempts = (j["attempts"] as unknown[]).filter((a): a is IssueRecord["attempts"][number] => isObj(a) && typeof a["run_id"] === "string" && typeof a["host_id"] === "string"
+    && typeof a["started_at"] === "string" && strOrNull(a["ended_at"]) && strOrNull(a["verdict"]) && strOrNull(a["pr_url"]));
+  return { v: 1, number: n, attempts, status: j["status"] as IssueRecord["status"], branch: j["branch"], pr_url: j["pr_url"], last_run: j["last_run"] };
+}
+export function readIssue(dir: string, n: number): IssueRecord | null {
+  return issueNum(n) ? asIssue(readJson(join(dir, "issues", `${n}.json`)), n) : null;
+}
+
+/** A gate FILE (exclusive create, removed by unlink): one process at a time in a read-modify-write. A gate older than GATE_STALE_MS is a crashed holder's. */
+function withGate<T>(gate: string, f: () => T): T {
+  const me = `${process.pid} ${Date.now()} ${Math.random().toString(16).slice(2)}\n`;
+  for (let i = 0; ; i++) {
+    let got = false;
+    try { writeFileSync(gate, me, { flag: "wx", mode: 0o600 }); got = true; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      // a crashed holder's gate: moved aside (only one waiter can move a given file), and put back if what moved was not the stale one
+      try {
+        const seen = readFileSync(gate, "utf8");
+        if (Date.now() - statSync(gate).mtimeMs > GATE_STALE_MS) {
+          const aside = `${gate}.stale.${process.pid}.${++tmpSeq}`;
+          renameSync(gate, aside);
+          if (readFileSync(aside, "utf8") !== seen) { try { linkSync(aside, gate); } catch { /* a newer gate exists */ } }
+          unlinkSync(aside);
+        }
+      } catch { /* raced */ }
+      if (i > 800) throw new Error(`repo_record: gate busy: ${gate}`);
+      sleepMs(15 + Math.floor(Math.random() * 20));
+    }
+    if (got) {
+      try { return f(); } finally { try { if (readFileSync(gate, "utf8") === me) unlinkSync(gate); } catch { /* gone */ } }
+    }
+  }
+}
+
+export function updateIssue(dir: string, n: number, f: (r: IssueRecord) => IssueRecord): IssueRecord {
+  if (!issueNum(n)) throw new Error(`repo_record: invalid issue number: ${n}`);
+  const idir = ensureSub(dir, "issues"), path = join(idir, `${n}.json`);
+  return withGate(`${path}.gate`, () => {
+    const cur = readIssue(dir, n) ?? { v: 1, number: n, attempts: [], status: "open", branch: null, pr_url: null, last_run: null };
+    const next = asIssue({ ...f(structuredClone(cur)), v: 1, number: n }, n);
+    if (!next) throw new Error(`repo_record: updateIssue produced an invalid record for issue ${n}`);
+    writeAtomic(path, JSON.stringify(next, null, 2) + "\n");
+    return next;
+  });
+}
+
+function asLease(j: unknown): Lease | null {
+  if (!isObj(j) || j["v"] !== 1 || typeof j["host_id"] !== "string" || !Number.isInteger(j["pid"]) || (j["pid"] as number) <= 1 || typeof j["pid_start"] !== "string") return null;
+  if (typeof j["run_id"] !== "string" || typeof j["run_dir"] !== "string" || typeof j["heartbeat_at"] !== "string" || typeof j["expires_at"] !== "string") return null;
+  if (!Number.isFinite(Date.parse(j["expires_at"])) || !Number.isFinite(Date.parse(j["heartbeat_at"]))) return null;
+  return { v: 1, host_id: j["host_id"], pid: j["pid"] as number, pid_start: j["pid_start"], run_id: j["run_id"], run_dir: j["run_dir"], heartbeat_at: j["heartbeat_at"], expires_at: j["expires_at"] };
+}
+/** Live: not expired, and either held on another host (only the expiry speaks for it) or held here by a process whose start time still matches. */
+function leaseLive(l: Lease, now: Date): boolean {
+  if (!(Date.parse(l.expires_at) > now.getTime())) return false;
+  if (l.host_id !== rawHostId()) return true;
+  return l.pid_start !== "" && processStartTime(l.pid) === l.pid_start;
+}
+const leasePath = (dir: string, n: number): string => join(dir, "issues", `${n}.lease`);
+const mine = (l: Lease, runId: string): boolean => l.host_id === rawHostId() && l.pid === process.pid && l.run_id === runId;
+
+export function readLease(dir: string, n: number, now: Date = new Date()): { lease: Lease; live: boolean } | null {
+  if (!issueNum(n)) return null;
+  const lease = asLease(readJson(leasePath(dir, n)));
+  return lease ? { lease, live: leaseLive(lease, now) } : null;
+}
+
+/** Exclusive create; a live holder is refused and named; a dead one (same host and its process gone or reused, or any host past expiry) is replaced
+ *  under the <n>.lease.take gate file, so two takers of one dead lease cannot both win. A corrupt lease reads as dead. */
+export function takeLease(dir: string, n: number, runId: string, runDir: string, now: Date = new Date()): { ok: true; lease: Lease } | { ok: false; holder: Lease } {
+  if (!issueNum(n)) throw new Error(`repo_record: invalid issue number: ${n}`);
+  const path = join(ensureSub(dir, "issues"), `${n}.lease`);
+  const lease: Lease = { v: 1, host_id: rawHostId(), pid: process.pid, pid_start: processStartTime(process.pid) ?? "", run_id: runId, run_dir: resolve(runDir), heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString() };
+  let holder: Lease | null = null;
+  for (let i = 0; i < 40; i++) {
+    if (createExclusive(path, JSON.stringify(lease) + "\n")) return { ok: true, lease };
+    holder = asLease(readJson(path));
+    if (holder && mine(holder, runId)) return { ok: true, lease: holder };
+    if (holder && leaseLive(holder, now)) return { ok: false, holder };
+    // A dead or corrupt holder is replaced in place (rename over it) under the gate, so the name never goes absent and an exclusive create by
+    // another taker cannot land in between; an absent file is left to the exclusive create on the next pass.
+    const won = withGate(`${path}.take`, () => {
+      if (!existsSync(path)) return false;
+      const again = asLease(readJson(path));
+      if (again && leaseLive(again, now)) return false;
+      writeAtomic(path, JSON.stringify(lease) + "\n");
+      return true;
+    });
+    if (won) return { ok: true, lease };
+  }
+  return { ok: false, holder: holder ?? { ...lease, run_id: "(unknown)", pid: 0 } };
+}
+
+/** The holder only: rewrites heartbeat_at and expires_at (now + 10 minutes). false when this process does not hold the lease for runId. */
+export function beatLease(dir: string, n: number, runId: string, now: Date = new Date()): boolean {
+  if (!issueNum(n)) return false;
+  const path = leasePath(dir, n);
+  try {
+    return withGate(`${path}.take`, () => {
+      const l = asLease(readJson(path));
+      if (!l || !mine(l, runId)) return false;
+      writeAtomic(path, JSON.stringify({ ...l, heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString() }) + "\n");
+      return true;
+    });
+  } catch { return false; }
+}
+
+/** At run end, by the holder only (same host, same pid, same run). Anything else is left in place; a crashed holder's lease expires. */
+export function releaseLease(dir: string, n: number, runId: string): void {
+  if (!issueNum(n)) return;
+  const path = leasePath(dir, n);
+  if (!existsSync(path)) return;
+  try {
+    withGate(`${path}.take`, () => { const l = asLease(readJson(path)); if (l && mine(l, runId)) unlinkSync(path); });
+  } catch { /* left to expire */ }
+}
+
+// ---------- limits, mirror lock, batches ----------
+
+const MAX_PARALLEL = 4; // the hard ceiling of commands/queue.ts
+export function limits(dir: string): { global: number; repo: number } {
+  const pick = (path: string, dflt: number): number => {
+    const j = readJson(path), m = isObj(j) && j["v"] === 1 ? j["max_runs"] : undefined;
+    return typeof m === "number" && Number.isInteger(m) && m >= 1 ? Math.min(m, MAX_PARALLEL) : dflt;
+  };
+  return { global: pick(join(lokiHome(), "limits.json"), 4), repo: pick(join(dir, "limits.json"), 3) };
+}
+
+const heldMirror = new Set<string>();
+/** Runs f while holding <record>/mirror.lock (fetch, worktree add and worktree remove happen only under it). Re-entrant within one process. A lock
+ *  whose holder is gone (same host, process start time differs) or that is older than 6 hours is taken over. Waits up to LOKI_MIRROR_LOCK_WAIT_MS
+ *  (default 15 minutes), then throws naming the holder. */
+export function withMirrorLock<T>(dir: string, f: () => T): T {
+  const path = join(dir, "mirror.lock");
+  if (heldMirror.has(path)) return f();
+  const me = { pid: process.pid, start: processStartTime(process.pid) ?? "", host: rawHostId(), at: new Date().toISOString(), nonce: Math.random().toString(16).slice(2) };
+  const body = JSON.stringify(me) + "\n", waitMs = Number(process.env["LOKI_MIRROR_LOCK_WAIT_MS"] ?? "") || 15 * 60_000, t0 = Date.now();
+  const dead = (j: unknown): boolean => {
+    if (!isObj(j)) { try { return Date.now() - statSync(path).mtimeMs > 30_000; } catch { return true; } }
+    const at = Date.parse(String(j["at"]));
+    if (!(at > Date.now() - 6 * 3600_000)) return true;
+    return j["host"] === rawHostId() && (typeof j["pid"] !== "number" || processStartTime(j["pid"]) !== j["start"]);
+  };
+  for (;;) {
+    if (createExclusive(path, body)) break;
+    if (dead(readJson(path))) {
+      const won = withGate(`${path}.take`, () => { if (!existsSync(path) || !dead(readJson(path))) return false; writeAtomic(path, body); return true; }); // replaced in place, never unlinked
+      if (won) break;
+      continue;
+    }
+    if (Date.now() - t0 > waitMs) throw new Error(`repo_record: mirror.lock held: ${(() => { try { return readFileSync(path, "utf8").trim(); } catch { return "?"; } })()}`);
+    sleepMs(100);
+  }
+  heldMirror.add(path);
+  try { return f(); } finally {
+    heldMirror.delete(path);
+    try { if (readFileSync(path, "utf8") === body) unlinkSync(path); } catch { /* gone */ }
+  }
+}
+
+export function writeBatch(dir: string, b: { id: string; numbers: number[]; per_run_usd: number; parallel: number; pid: number; pid_start: string; created_at: string; where: "managed" | "checkout"; checkout: string | null }): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(b.id) || !b.numbers.every(issueNum)) throw new Error(`repo_record: invalid batch ${JSON.stringify(b.id)}`);
+  const path = join(ensureSub(dir, "batches"), `${b.id}.json`);
+  writeAtomic(path, JSON.stringify({ v: 1, ...b }, null, 2) + "\n");
+  return path;
+}
+
+// ---------- per-repository stores (repo card, improve data) ----------
+
+const idCache = new Map<string, RepoId>();
+/** repoId per folder, cached for the process (a no-commit id is not cached: its first commit changes it). */
+function cachedId(repoDir: string): RepoId {
+  const k = realOr(repoDir), hit = idCache.get(k);
+  if (hit) return hit;
+  const id = repoId(repoDir);
+  if (!id.segments[0]!.startsWith("path-")) idCache.set(k, id);
+  return id;
+}
+/** Where a per-repository store (the repo card, the improve data) lives: <record>/<name> when this folder's repository has a record and the record
+ *  holds the copy or there is no legacy directory (created 0700 then, so writes land in the record and every clone shares it); otherwise the legacy
+ *  directory, so a machine with only the legacy store still reads and writes it. Never creates a record. Never throws. */
+export function storeDir(repoDir: string, name: "card" | "improve", legacy: string): string {
+  try {
+    const id = cachedId(repoDir), dir = recordDir(id);
+    if (!existsSync(join(dir, "record.json"))) return legacy;
+    const p = join(dir, name);
+    if (existsSync(p)) return p;
+    if (existsSync(legacy)) return legacy;
+    mkOwned(p, false);
+    return p;
+  } catch { return legacy; }
+}
+
+// ---------- read-only views: doctor and status (never create a record) ----------
+
+const inGitTree = (repoDir: string): boolean => git(repoDir, ["rev-parse", "--is-inside-work-tree"]) === "true";
+function sizeOf(p: string): string {
+  try {
+    const r = spawnSync("du", ["-sk", p], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    const kb = Number((r.stdout ?? "").split(/\s/)[0]);
+    return Number.isFinite(kb) && kb > 0 ? (kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`) : "size unknown";
+  } catch { return "size unknown"; }
+}
+
+/** The `loki doctor` record section: record path, imported or not, adopted or not, pending facts, kept worktrees with sizes, legacy stores found.
+ *  Empty outside a git work tree. Read only: never creates the record. Never throws. */
+export function doctorLines(repoDir: string): string[] {
+  try {
+    if (!inGitTree(repoDir)) return [];
+    const id = repoId(repoDir), dir = recordDir(id), home = lokiHome(), out: string[] = [];
+    const rec = readRecordJson(dir, id.key);
+    out.push(`record: ${dir}${rec ? "" : " (not created yet; the first run here creates it)"}`);
+    if (rec) {
+      const imp = readJson(join(dir, "import.done"));
+      out.push(`legacy import: ${isObj(imp) ? `done ${String(imp["at"] ?? "")}`.trim() : "not done"}`);
+    }
+    const facts = git(repoDir, ["cat-file", "-e", "HEAD:.github/loki/repo.facts"]) !== null;
+    const yaml = git(repoDir, ["show", "HEAD:loki.yaml"]) ?? "";
+    out.push(`adopted: ${facts && /^knowledge:\s*(?:\{[^}]*\bcommit:\s*true\b|\n(?:[ \t]+.*\n)*?[ \t]+commit:\s*true\b)/m.test(yaml + "\n") ? "yes" : "no"} (at HEAD)`);
+    let pending = 0; try { pending = readFileSync(join(dir, "pending.facts"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#")).length; } catch { /* none */ }
+    out.push(`pending facts: ${pending}`);
+    let kept: string[] = []; try { kept = readdirSync(join(dir, "worktrees")).filter((n) => { try { return lstatSync(join(dir, "worktrees", n)).isDirectory(); } catch { return false; } }).sort(); } catch { /* none */ }
+    out.push(`kept worktrees: ${kept.length}`);
+    for (const n of kept.slice(0, 20)) out.push(`  ${join(dir, "worktrees", n)} (${sizeOf(join(dir, "worktrees", n))})`);
+    const legacySha = sha256(repoName(repoDir)), found: string[] = [];
+    for (const p of [join(home, "repo-cards", legacySha), join(home, "improve", legacySha)]) if (existsSync(p)) found.push(p);
+    if (!id.local) {
+      const names = new Set([`${id.segments[0]}__${id.segments[id.segments.length - 1]}`]);
+      if (rec && rec.display.includes("/")) { const d = rec.display.split("/"); names.add(`${d[0]}__${d[d.length - 1]}`); }
+      for (const n of names) if (existsSync(join(home, "checkouts", n))) found.push(join(home, "checkouts", n));
+    }
+    out.push(`legacy stores: ${found.length ? found.join(", ") : "none"}`);
+    return out;
+  } catch { return []; }
+}
+
+/** Live runs of this repository in other folders on this machine: a start line with no end line, whose folder differs from repoDir, held either by a
+ *  live issue lease for that run or by the folder's run.lock naming that run with a live process. Read only; [] when there is no record. Never throws. */
+export function otherLiveRuns(repoDir: string, now: Date = new Date()): { run_id: string; path: string; issue: number | null }[] {
+  try {
+    if (!inGitTree(repoDir)) return [];
+    const id = repoId(repoDir), dir = recordDir(id);
+    if (!readRecordJson(dir, id.key)) return [];
+    const here = realOr(repoDir), host = rawHostId(), out: { run_id: string; path: string; issue: number | null }[] = [];
+    for (const { start, end } of listRuns(dir)) {
+      if (end !== null || realOr(start.path) === here) continue;
+      const lease = start.issue !== null ? readLease(dir, start.issue, now) : null;
+      let live = lease !== null && lease.live && lease.lease.run_id === start.run_id;
+      if (!live && start.host_id === host) {
+        const lock = readJson(join(start.path, ".loki", "run.lock"));
+        live = isObj(lock) && lock["run_id"] === start.run_id && typeof lock["pid"] === "number" && typeof lock["start"] === "string" && processStartTime(lock["pid"]) === lock["start"];
+      }
+      if (live) out.push({ run_id: start.run_id, path: start.path, issue: start.issue });
+    }
+    return out;
+  } catch { return []; }
+}
