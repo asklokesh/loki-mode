@@ -4129,11 +4129,15 @@ for p in $RM2_PIDS; do kill "$p" 2>/dev/null; done
 #      folder that is not a checkout (Loki's own mirror.git, a worktree under the record): same verdict, display label, acceptance lines and holds,
 #      from the same base commit; the managed run's worktree, record lines, issue record and lease are where the plan puts them, and its pushed
 #      worktree is removed through the checks once its deep verify ends.
+#   f. the Hub's several-issue start (Builder 2): `loki start acme/fixture#7 acme/fixture#8 --parallel 2 --max-cost 3` from a folder that is not a
+#      checkout, with LOKI_START_RUN_CAP_USD=1.5: each issue runs in its own worktree of the mirror (named after its run id), each run is capped at
+#      $1.50 (its run.started max_cost_usd), each writes its start line, takes and releases its own lease, and gets one end line from the parent.
 # Planted defects (each committed first, then reverted by file):
 #   I1. supervisor.ts ISOLATION_DEFAULT = "worktree": leg d fails (the default run is isolated).
 #   I2. supervisor.ts runIsolated: spawn the child with cwd o.repoDir: leg a fails (the run works in the user's checkout).
 #   I3. supervisor.ts runIsolated: remove the worktree on every outcome: leg c fails (the worktree is gone).
 #   I4. issues_run.ts freshStart: return the checkout's HEAD for a checkout base: leg a fails (the run is based on feature/x, not origin's main).
+#   I5. issues_run.ts startMany: no per-run pool (runCapPool ignored): leg f fails (each child is capped at the $3 total, "3,3").
 iso_state() { # the user's side of the checkout: nothing here may differ after an isolated run (loki/* branches are the run's own)
     (cd "$1" && printf 'head=%s ref=%s\n' "$(git rev-parse HEAD)" "$(git symbolic-ref -q --short HEAD || echo detached)" \
         && git for-each-ref --format='%(refname) %(objectname)' refs/heads | grep -v '^refs/heads/loki/' \
@@ -4222,7 +4226,7 @@ url="https://github.com/acme/fixture/pull/9"
 [ "$1 $2" = "auth status" ] && { echo "Logged in to github.com account acme (stub)"; exit 0; }
 [ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
 case "$1 $2" in
-  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
+  "issue view") printf '{"number":%s,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/%s","state":"OPEN","comments":[]}\n' "$3" "$3"; exit 0 ;;
   "pr list") case " $* " in *" --head "*) printf '%s\n' "$url" ;; *) echo '[]' ;; esac; exit 0 ;;
   "repo view") echo main; exit 0 ;;
   "pr edit"|"pr ready"|"pr create") printf '%s\n' "$url"; exit 0 ;;
@@ -4286,6 +4290,35 @@ grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\".*\"worktree\":\"removed\"" "$IS
     && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["status"]=="pr_open" else 1)' "$ISOE_REC/issues/7.json" \
     && ok "ISOLATION e: once its deep verify ends, the managed run's pushed worktree is removed through the checks (one end line: removed), issue 7 reads pr_open, and loki/<run id> stays in the mirror" \
     || bad "ISOLATION e: managed worktree $([ -e "$ISOE_REC/worktrees/$ISOE_MID" ] && echo still there || echo gone), end line: $(grep "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null)"
+# leg f: the Hub's several-issue start from a folder that is not a checkout: per-run caps, one worktree, lease and record line pair per issue
+mkdir -p "$ISOE/home-many"
+(cd "$ISOE/nowhere" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER \
+    -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE -u LOKI_ISOLATION -u LOKI_BUDGET_LIMIT -u LOKI_BUDGET_LEDGER \
+    HOME="$ISOE/home-many" GIT_CONFIG_GLOBAL="$ISOE/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$ISOE/ghcfg-many" \
+    ISOE_GH_LOG="$ISOE/gh-many.log" LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 E2E_STUB_LINECHECK_FILE="$ISOE/linecheck.txt" E2E_STUB_MODE=done E2E_STUB_LOG="$ISOE/stub-many.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$ISOE/k.pem" \
+    LOKI_START_RUN_CAP_USD=1.5 LOKI_START_PARALLEL=2 timeout 400 bash "$ROOT/bin/loki" start acme/fixture#7 acme/fixture#8 --parallel 2 --max-cost 3 > "$ISOE/many.out" 2> "$ISOE/many.err"); echo "$?" > "$ISOE/many.rc"
+ISOF_OUT="$(cat "$ISOE/many.out" "$ISOE/many.err" 2>/dev/null)"
+ISOF_REC="$ISOE/home-many/.loki/repos/github.com/acme/fixture"
+for i in $(seq 1 120); do [ "$(grep -c '"ev":"end"' "$ISOF_REC/runs.jsonl" 2>/dev/null)" -ge 2 ] && break; sleep 1; done
+ISOF="$(python3 -I - "$ISOF_REC" <<'PY'
+import json, os, sys
+rec = sys.argv[1]
+lines = [json.loads(l) for l in open(os.path.join(rec, "runs.jsonl")) if l.strip()] if os.path.exists(os.path.join(rec, "runs.jsonl")) else []
+starts = {l["run_id"]: l for l in lines if l["ev"] == "start"}; ends = {l["run_id"]: l for l in lines if l["ev"] == "end"}
+caps, ok = [], True
+for rid, st in sorted(starts.items(), key=lambda kv: kv[1]["issue"]):
+    ok = ok and st["kind"] == "managed" and st["path"].endswith("/worktrees/" + rid) and st["branch"] == "loki/" + rid and rid in ends
+    try:
+        ev = [json.loads(l) for l in open(os.path.join(rec, "runs", rid, "events.jsonl")) if l.startswith("{")]
+        caps.append(str([e for e in ev if e.get("type") == "run.started"][0]["data"].get("max_cost_usd")))
+    except Exception: caps.append("none")
+leases = [f for f in os.listdir(os.path.join(rec, "issues")) if f.endswith(".lease")] if os.path.isdir(os.path.join(rec, "issues")) else []
+print(" ".join([",".join(str(s["issue"]) for s in sorted(starts.values(), key=lambda s: s["issue"])), ",".join(caps), str(ok), str(len(ends)), str(len(leases))]))
+PY
+)"
+[ "$ISOF" = "7,8 1.5,1.5 True 2 0" ] && grep -q '^loki: each run capped at \$1.50, \$3.00 in all' <<< "$ISOF_OUT" \
+    && ok "ISOLATION f: the Hub's two-issue start from outside a checkout runs each issue in its own mirror worktree capped at \$1.50 (LOKI_START_RUN_CAP_USD), with its own start and end line and no lease left" \
+    || { bad "ISOLATION f: '$ISOF' (want '7,8 1.5,1.5 True 2 0')"; printf '%s\n' "$ISOF_OUT" | tail -8 | sed 's/^/    | /'; }
 # ISOLATION end
 
 # RM10 begin
