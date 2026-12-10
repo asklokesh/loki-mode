@@ -2401,7 +2401,9 @@ prb_run() {
     fi
     PRB_AFTER="$(prb_state "$REPO")"
 }
-# prb_facts -> "<receipt verdict> <pr.opened count> <draft> <receipt base is origin main: yes|no> <pr_base.mode> <pr_base.target> <pr_files>/<measured_files> <commits pushed past the target> <other.txt pushed: yes|no> <sessions>"
+# prb_facts -> "<receipt verdict> <pr.opened count> <draft> <receipt base is origin main: yes|no> <pr_base.mode> <pr_base.target> <pr_files>/<measured_files> <commits pushed past the target> <other.txt pushed: yes|no> <sessions> <files in the pull request, sorted, comma separated; the run's own knowledge file reads RUNFILE>"
+# Knowledge is on by default for a run that opens a pull request (eda8e79c9): the run's one commit also holds .loki-knowledge/KNOWLEDGE.md, its
+# .loki-knowledge/runs/<YYYYMMDD>-<run id>.md and the AGENTS.md pointer, and the receipt measures them, so the counts below include those three files.
 prb_facts() {
     python3 -I - "$REPO" "$RUNDIR" "$D" "${1:-main}" <<'PY'
 import json, os, subprocess, sys
@@ -2414,12 +2416,14 @@ pb = rec.get("pr_base") or {}
 br = "loki/" + os.path.basename(rd)
 pushed = g("rev-list", "--count", "%s..%s" % (tgt, br)) or "none"
 files = g("diff", "--name-only", "%s...%s" % (tgt, br)).split()
+runf = ".loki-knowledge/runs/%s-%s.md" % (__import__("time").strftime("%Y%m%d", __import__("time").gmtime()), os.path.basename(rd))
 stub = os.path.join(d, "stub.log")
 print(rec.get("verdict", "none"), len(pr), bool(pr and pr[0]["data"].get("draft")), "yes" if rec.get("base_sha") == g("rev-parse", "main") else "no",
       pb.get("mode", "none"), pb.get("target", "none"), "%s/%s" % (pb.get("pr_files"), pb.get("measured_files")), pushed,
-      "yes" if "other.txt" in files else "no", sum(1 for _ in open(stub)) if os.path.exists(stub) else 0)
+      "yes" if "other.txt" in files else "no", sum(1 for _ in open(stub)) if os.path.exists(stub) else 0, ",".join(sorted("RUNFILE" if f == runf else f for f in files)) or "none")
 PY
 }
+PRB_OWN=".loki-knowledge/KNOWLEDGE.md,AGENTS.md,RUNFILE,calc.ts" # the run's own files in its pull request: the change and the default knowledge write
 prb_same() { [ "$PRB_BEFORE" = "$PRB_AFTER" ] && ok "$1: the user's branch, its commits, main, the checked-out ref and the untracked file are identical before and after" || { bad "$1: the user's checkout changed"; printf '    | before %s\n    | after  %s\n' "$PRB_BEFORE" "$PRB_AFTER"; }; }
 PRB_LINE="starting from origin/main, not from your branch feature/x, so the pull request holds only this change (use --base-current to build on your branch)"
 
@@ -2432,7 +2436,7 @@ f="$(prb_facts)"; set -- $f
 has "PR-BASE a: the header names the target as the base" "$OUT" "Loki 10 engine, PR target: origin/main, base: origin/main"
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "PR-BASE a: the run is VERIFIED and its pull request opens ready" || { bad "PR-BASE a: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$4 $5 $6" = "yes target-tip origin/main" ] && ok "PR-BASE a: the receipt's base is the origin/main tip and it records the target and the mode" || bad "PR-BASE a: receipt base facts: $f"
-[ "$8" = 1 ] && [ "$9" = no ] && [ "$7" = "1/1" ] && ok "PR-BASE a: the pushed branch holds one commit past main and one file, the same count the receipt measured; other.txt is not in it" || bad "PR-BASE a: pushed $8 commit(s), other.txt pushed: $9, files pr/measured $7"
+[ "$8" = 1 ] && [ "$9" = no ] && [ "$7" = "4/4" ] && [ "${11}" = "$PRB_OWN" ] && ok "PR-BASE a: the pushed branch holds one commit past main and only the run's own files (calc.ts and the knowledge write), the same count the receipt measured; other.txt is not in it" || bad "PR-BASE a: pushed $8 commit(s), other.txt pushed: $9, files pr/measured $7, files ${11}"
 grep -q '^Base and target: built from ' "$RUNDIR/pr-body.md" 2>/dev/null && ok "PR-BASE a: the pull request body states the base and the target in one line" || bad "PR-BASE a: no 'Base and target:' line in the pull request body"
 prb_same "PR-BASE a"
 
@@ -2442,8 +2446,8 @@ f="$(prb_facts feature/x)"; set -- $f
 has "PR-BASE b: the run says it builds on the branch and targets it" "$OUT" "building on your branch feature/x: the pull request targets feature/x, not main (stacked pull request)"
 has "PR-BASE b: the header names the branch as target and base" "$OUT" "Loki 10 engine, PR target: origin/feature/x, base: feature/x"
 grep -qF 'Stacked on `feature/x`' "$RUNDIR/pr-body.md" 2>/dev/null && ok "PR-BASE b: the push is asked to open the pull request into feature/x (the body's stacked line)" || bad "PR-BASE b: the body has no 'Stacked on feature/x' line"
-[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$5 $6" = "current-branch origin/feature/x" ] && [ "$8" = 1 ] && [ "$7" = "1/1" ] \
-    && ok "PR-BASE b: VERIFIED, and against feature/x the pushed branch holds one commit and one file, as measured" || { bad "PR-BASE b: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$5 $6" = "current-branch origin/feature/x" ] && [ "$8" = 1 ] && [ "$7" = "4/4" ] && [ "${11}" = "$PRB_OWN" ] \
+    && ok "PR-BASE b: VERIFIED, and against feature/x the pushed branch holds one commit and only the run's own files, as measured" || { bad "PR-BASE b: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$(grep -cF "$PRB_LINE" <<< "$OUT")" = 0 ] && ok "PR-BASE b: no start-from-main sentence with --base-current" || bad "PR-BASE b: the start-from-main sentence printed with --base-current"
 prb_same "PR-BASE b"
 
@@ -2479,7 +2483,7 @@ PRB_WHY="the pull request would merge 2 files the label did not measure"
 has "PR-BASE d: the run says before any session that the label will be held" "$OUT" "is not in origin/main: the pull request would carry 1 other commit, so the label is held at PARTIAL and the pull request opens as a draft"
 [ "$1" = PARTIAL ] && grep -qF "$PRB_WHY" "$RUNDIR/receipt.json" && ok "PR-BASE d: the receipt is sealed PARTIAL with the reason" || { bad "PR-BASE d: verdict $1, reason in receipt: $(grep -cF "$PRB_WHY" "$RUNDIR/receipt.json" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$2 $3" = "1 True" ] && ok "PR-BASE d: the pull request opens as a draft" || bad "PR-BASE d: pr.opened $2, draft $3"
-[ "$7" = "3/1" ] && [ "$4" = no ] && ok "PR-BASE d: the receipt records 3 files in the pull request against 1 measured" || bad "PR-BASE d: files pr/measured $7, base is main: $4"
+[ "$7" = "6/4" ] && [ "$4" = no ] && [ "${11}" = ".loki-knowledge/KNOWLEDGE.md,AGENTS.md,RUNFILE,calc.ts,extra/notes.md,other.txt" ] && ok "PR-BASE d: the receipt records 6 files in the pull request against 4 measured (the other commit's 2 files are the difference)" || bad "PR-BASE d: files pr/measured $7, base is main: $4, files ${11}"
 grep -qF "$PRB_WHY" "$RUNDIR/pr-body.md" && grep -Eq '^## (Not proven|Loki: PARTIAL)' "$RUNDIR/pr-body.md" && ok "PR-BASE d: the pull request body leads with the reason (F2: under the display label head)" || bad "PR-BASE d: the body does not carry the reason under Not proven or the display label head"
 grep -Eq '^Outcome:[[:space:]]+PARTIAL' <<< "$OUT" && ok "PR-BASE d: the console outcome is PARTIAL, the same as the receipt" || bad "PR-BASE d: console outcome: $(grep -m1 '^Outcome:' <<< "$OUT")"
 prb_same "PR-BASE d" # a detached start returns to its commit, detached, after the background deep verify too (branch.json start_sha)
@@ -2510,8 +2514,8 @@ console.log([`forward=${s1.ok}:${s1.pr_files}/${s1.measured_files}:${s1.pr_commi
 prb_run e main
 f="$(prb_facts)"; set -- $f
 grep -qE 'starting from |building on your branch|is not in origin/main' <<< "$OUT" && bad "PR-BASE e: a run from main printed a base sentence" || ok "PR-BASE e: a run from main prints no base sentence"
-[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$4 $5 $6" = "yes head origin/main" ] && [ "$7" = "1/1" ] && [ "$8" = 1 ] \
-    && ok "PR-BASE e: VERIFIED, a ready pull request of one commit and one file, the receipt records base and target with equal counts" || { bad "PR-BASE e: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+[ "$1 $2 $3" = "VERIFIED 1 False" ] && [ "$4 $5 $6" = "yes head origin/main" ] && [ "$7" = "4/4" ] && [ "$8" = 1 ] && [ "${11}" = "$PRB_OWN" ] \
+    && ok "PR-BASE e: VERIFIED, a ready pull request of one commit and only the run's own files, the receipt records base and target with equal counts" || { bad "PR-BASE e: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 PRB_STAGES="$(python3 -I -c 'import json,sys; print(",".join(json.loads(l)["stage"] for l in open(sys.argv[1]) if "\"stage.completed\"" in l))' "$RUNDIR/events.jsonl" 2>/dev/null)"
 [ "$PRB_STAGES" = "intake,plan,implement,verify,commit,seal" ] && ok "PR-BASE e: the stages are the ones a run from main always had ($PRB_STAGES)" || bad "PR-BASE e: stages: $PRB_STAGES"
 grep -q '^## Reviewer brief' "$RUNDIR/pr-body.md" && grep -q '^## What changed and why' "$RUNDIR/pr-body.md" && grep -q '^## Receipt' "$RUNDIR/pr-body.md" && ! grep -q 'Stacked on\|sealed before' "$RUNDIR/pr-body.md" && ok "PR-BASE e: the pull request body keeps its sections and gains no stacked or sealed-before line" || bad "PR-BASE e: pull request body changed shape"
@@ -3122,8 +3126,10 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # Hub decisions: routes/decisions.ts reads the label only to decide whether a person may record fair / not fair and mark the PR ready; it never
 # sets a verdict, the receipt or the exit code, and loki/receipt stays pending (its legs in control-decisions.ts prove success is never posted).
 # The Hub UI (ui/src/components/CheckItems.tsx) reads display_label only to word why a run takes no decisions; it sets nothing.
+# loki answer (features/blocked_answer.ts, 0c1af70f4) reads displayLabel(...).items only to list a PARTIAL run's review questions and write the same
+# "fair" run_decisions rows the Hub route writes; it sets no verdict, receipt, exit code or loki/receipt status, and /ready still checks the label itself.
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|labelOf\(|receiptStatusOf|READY FOR REVIEW' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/util/receipt_surface.ts loki-ts/src/util/run_summary.ts loki-ts/src/util/slack_events.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/detail.ts packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/util/receipt_surface.ts loki-ts/src/util/run_summary.ts loki-ts/src/util/slack_events.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/detail.ts packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
     && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
@@ -3207,7 +3213,9 @@ o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|
     git -C "$d/repo" init -q -b main && git -C "$d/repo" config user.name e2e && git -C "$d/repo" config user.email e2e@example.invalid
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml && git -C "$d/repo" commit -q -m base && git -C "$d/repo" remote add origin https://github.com/acme/x.git
     mkdir -p "$d/bin" && printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/gh.log"\nexit 1\n' "$d" > "$d/bin/gh" && chmod +x "$d/bin/gh"
-    (cd "$d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_CONTROL=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
+    # LOKI_E10_RUNGS=0: the run-start rungs probe (e10ext/rungs.ts, 4cee83bdc) would git push --dry-run to github.com/acme/x over the network and ask
+    # gh for push rights (a gh call that is not an issue fetch); this leg counts issue fetches and stays off the network
+    (cd "$d/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_CONTROL=0 LOKI_E10_RUNGS=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
         PATH="$d/bin:$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$@" --no-pr > "$d/out.log" 2>&1)
     python3 -I -c 'import json, sys, glob
