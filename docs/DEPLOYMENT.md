@@ -502,6 +502,52 @@ cluster is a NAT gateway, firewall or proxy you run.
 
 ---
 
+## Runs in pods
+
+The Hub can hand its start, start-issues, retry, stop and answer clicks to workers that run somewhere else (a pod, a pipeline, another machine) through its own work queue. Nothing changes until the queue is switched on.
+
+On the Hub (the Control Plane):
+
+- `LOKI_QUEUE=control` turns the work queue on.
+- `LOKI_CONTROL_HOST` set to a non-loopback address (for example `0.0.0.0`) and `LOKI_CONTROL_TOKEN` set. A Hub that is not on loopback never spawns runs itself; with the queue on, its start clicks become queue items, and only the owner token may make them.
+- `LOKI_HUB_WORK=queue` (optional) sends every start to the queue even on a loopback Hub. Without it, a loopback Hub queues a start only when the repository's folder is not on its machine.
+- `LOKI_HUB_RUNNER_QUIET_MIN` (optional, default 10): after this many minutes with no worker report, `GET /v1/queue/stats` says no runner has reported.
+
+On each worker:
+
+- `LOKI_QUEUE=control`, `LOKI_CONTROL_URL` (the Hub's address) and `LOKI_CONTROL_TOKEN` (the Hub's owner token).
+- A git credential that can push and open pull requests (`GITHUB_TOKEN`, or `gh auth login`).
+- A model credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, or the provider you use).
+- The working folder must be a clone of the repository: a worker takes only the items of its own checkout's GitHub repository, so run one worker per repository.
+
+The worker command, run in that clone:
+
+```bash
+loki queue work          # keeps taking items until stopped
+loki queue work --once   # takes one item and exits (one Job per item)
+```
+
+A worker runs `loki start owner/repo#N` with the options the user set (provider, model, cost cap, role models; never a cap the user did not set), and `loki answer <run>` for an answer saved on the Hub. Stop on the Hub cancels the item; the worker stops that run at its next heartbeat and keeps its branch. An answer reaches only a worker whose checkout holds that run's folder; another worker hands it back.
+
+With the Helm chart (`deploy/helm/autonomi`), the default worker reads a Redis or file queue, not the Hub. To use the Hub queue:
+
+```yaml
+worker:
+  mode: deployment            # or serverless with keda triggers you supply
+controlplane:
+  extraEnv:
+    - name: LOKI_QUEUE
+      value: control
+queue:
+  extraEnv:
+    - name: LOKI_QUEUE
+      value: control
+    - name: LOKI_QUEUE_BACKEND
+      value: control
+```
+
+The chart already gives the worker `LOKI_CONTROL_URL` (the in-cluster Hub service) and `LOKI_CONTROL_TOKEN` (from the chart's token secret). Put the git and model credentials in the worker secret, and make `/workspace` a clone of the repository (an init container or a prepared volume); the chart does not clone it for you. The KEDA objects ship with no trigger, so they never scale on the Hub queue until you add one.
+
 ## Single node (Docker Compose)
 
 ```bash

@@ -862,6 +862,117 @@ await leg("HUB send back managed: a retry of a run in Loki's own copy finds the 
   t.close();
 });
 
+// HUB-QUEUE legs (2026-12-10, written with the change and not yet run; the worker is stubbed: it leases and heartbeats over the queue routes).
+const mkQ = (o: { loopback: boolean; token?: string }) => {
+  const dir = join(T, `hubq-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  git(join(dir, "repo"), "init", "-q");
+  return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopback, token: o.token, queue: true, startBin: BIN, spawnImpl: spawnStub as never, checkImpl: (async () => ({ exit: 0, output: "" })) as never, ghImpl: ghStub });
+};
+const QTOK = "owner-test-token-hubq";
+const postR = async (t: App, path: string, o: { body?: unknown; tok?: string; origin?: string; peer?: string } = {}) => {
+  const headers: Record<string, string> = { host: "hub.example.test", "content-type": "application/json" };
+  if (o.tok) headers.authorization = `Bearer ${o.tok}`;
+  if (o.origin) headers.origin = o.origin;
+  const r = await t.app.fetch(new Request(`http://hub.example.test${path}`, { method: "POST", headers, body: JSON.stringify(o.body ?? {}) }), { requestIP: () => ({ address: o.peer ?? "10.0.0.9" }) });
+  const text = await r.text();
+  let json: Record<string, unknown> = {}; try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: r.status, json: json as any };
+};
+const getR = async (t: App, path: string, tok = QTOK) => {
+  const r = await t.app.fetch(new Request(`http://hub.example.test${path}`, { headers: { host: "hub.example.test", authorization: `Bearer ${tok}` } }), { requestIP: () => ({ address: "10.0.0.9" }) });
+  return { status: r.status, json: JSON.parse(await r.text()) as any };
+};
+
+await leg("HUBQ loopback: a start for a repository with no folder here is queued with only the options the user set, never spawned", async () => {
+  const t = mkQ({ loopback: true }), before = spawned.length;
+  const r = await post(t, "/v1/start", { body: { target: "zeta/svc#7", provider: "claude" } });
+  eq([r.status, r.json.state, r.json.queued], [200, "queued", true], `answer ${JSON.stringify(r.json)}`);
+  ok(typeof r.json.item_id === "string" && r.json.poll === `/v1/queue/items/${r.json.item_id}`, "item id and poll path");
+  eq(spawned.length, before, "nothing spawned");
+  const g = await getJ(t, `/v1/queue/items/${r.json.item_id}`);
+  eq([g.item.kind, g.item.ref, g.item.repo, g.item.request], ["start", "zeta/svc#7", "zeta/svc", { via: "start", provider: "claude" }], "the item: no budget the user did not set");
+  eq([g.view.state, g.view.position, g.view.runner], ["queued", 1, null], "view");
+  const again = await post(t, "/v1/start", { body: { target: "zeta/svc#7" } });
+  eq([again.json.item_id, again.json.deduped], [r.json.item_id, true], "a second click answers the open item");
+  const free = await post(t, "/v1/start", { body: { target: "fix the login page", repo: join(T, "acme-api-checkout") } });
+  ok(free.json.state !== "queued", "a task in a folder here is not queued on a loopback Hub");
+  t.close();
+});
+
+await leg("HUBQ LOKI_HUB_WORK=queue: a loopback Hub queues a start even with the folder here; capability flags say so", async () => {
+  process.env.LOKI_HUB_WORK = "queue";
+  try {
+    const t = mkQ({ loopback: true }), before = spawned.length;
+    const r = await post(t, "/v1/start", { body: { target: "Acme/API#3", repo: userCo, budget: 5 } });
+    eq([r.status, r.json.state], [200, "queued"], `answer ${JSON.stringify(r.json)}`);
+    eq(spawned.length, before, "nothing spawned");
+    eq((await getJ(t, `/v1/queue/items/${r.json.item_id}`)).item.request.budget, "5", "the cap the user set is carried");
+    const h = await getJ(t, "/health");
+    eq([h.act, h.queue, h.hub_work], [true, true, "queue"], "health flags");
+    t.close();
+  } finally { delete process.env.LOKI_HUB_WORK; }
+});
+
+await leg("HUBQ remote: a non-loopback Hub queues start and start-issues for the owner token only, refuses a browser and a brief, and has no resume", async () => {
+  const t = mkQ({ loopback: false, token: QTOK }), before = spawned.length;
+  eq((await postR(t, "/v1/start", { body: { target: "zeta/svc#9" } })).status, 401, "no token");
+  eq((await postR(t, "/v1/start", { body: { target: "zeta/svc#9" }, tok: QTOK, origin: "https://evil.example" })).status, 403, "browser origin");
+  const r = await postR(t, "/v1/start", { body: { target: "zeta/svc#9", model: "sonnet" }, tok: QTOK });
+  eq([r.status, r.json.state], [200, "queued"], `start ${JSON.stringify(r.json)}`);
+  const brief = await postR(t, "/v1/start", { body: { target: "write a readme" }, tok: QTOK });
+  eq([brief.status, brief.json.code], [400, "not_queueable"], "a brief is not queueable");
+  const many = await postR(t, "/v1/repos/start-issues", { body: { repo: "zeta/svc", numbers: [10, 11], per_run_usd: 3 }, tok: QTOK });
+  eq([many.status, many.json.issues.map((i: any) => i.status)], [200, ["queued", "queued"]], `start-issues ${JSON.stringify(many.json)}`);
+  eq((await getR(t, `/v1/queue/items/${many.json.issues[0].item_id}`)).json.item.request.budget, "3", "per-run cap carried");
+  eq((await postR(t, "/v1/runs/s1/e10-x/resume", { tok: QTOK })).status, 404, "resume is not registered");
+  eq(spawned.length, before, "nothing spawned");
+  const h = await getR(t, "/health");
+  eq([h.json.act, h.json.hub_work], [false, "queue"], "health flags");
+  const st = await getR(t, "/v1/queue/stats");
+  ok(typeof st.json.runners.sentence === "string" && st.json.runners.quiet === true, `no runner sentence ${JSON.stringify(st.json.runners)}`);
+  t.close();
+});
+
+await leg("HUBQ stop and retry: stop of a remote run cancels its item and the stub worker's next heartbeat is refused; retry queues the issue in the same change", async () => {
+  const t = mkQ({ loopback: false, token: QTOK });
+  const q = await postR(t, "/v1/start", { body: { target: "zeta/svc#21", provider: "claude" }, tok: QTOK });
+  const lease = await postR(t, "/v1/queue/lease", { body: { owner: "pod-1", kinds: ["start", "answer"], repo: "zeta/svc" }, tok: QTOK });
+  eq(lease.json.item?.id, q.json.item_id, "the stub worker leased it");
+  const item = (await getR(t, `/v1/queue/items/${q.json.item_id}`)).json;
+  eq([item.view.state, item.view.runner], ["leased", "pod-1"], "leased view");
+  await put(t, "pod-src", "e10-remote1", { repo: "zeta/svc", issue: "zeta/svc#21", running: true, started: { change_id: item.item.change_id } }, QTOK);
+  eq((await getR(t, "/v1/runs/pod-src/e10-remote1")).json.local_repo, false, "local_repo false");
+  const s = await postR(t, "/v1/runs/pod-src/e10-remote1/stop", { tok: QTOK });
+  eq([s.status, s.json.cancelled, s.json.item_id], [200, true, q.json.item_id], `stop ${JSON.stringify(s.json)}`);
+  const hb = await postR(t, `/v1/queue/items/${q.json.item_id}/heartbeat`, { body: { lease_token: lease.json.lease_token }, tok: QTOK });
+  eq([hb.status, hb.json.code], [409, "lease_lost"], "the worker learns at its heartbeat");
+  await put(t, "pod-src", "e10-remote2", { repo: "zeta/svc", issue: "zeta/svc#21", verdict: "FAILED", started: { change_id: "chg-21", max_cost_usd: 4 } }, QTOK);
+  const rt = await postR(t, "/v1/runs/pod-src/e10-remote2/retry", { tok: QTOK });
+  eq([rt.status, rt.json.state, rt.json.where, rt.json.from_run], [200, "queued", "queue", "e10-remote2"], `retry ${JSON.stringify(rt.json)}`);
+  const ri = (await getR(t, `/v1/queue/items/${rt.json.item_id}`)).json.item;
+  eq([ri.change_id, ri.request.budget, ri.request.provider], ["chg-21", "4", "claude"], "same change, the run's own cap and provider");
+  t.close();
+});
+
+await leg("HUBQ answer: an answer for a run of another machine becomes an answer item for its repository's worker; the worker helpers build the argv", async () => {
+  const t = mkQ({ loopback: true });
+  await put(t, "pod-src", "e10-blocked1", { repo: "zeta/svc", issue: "zeta/svc#30", verdict: "SPEC_CONFLICT" });
+  const a = await post(t, "/v1/runs/pod-src/e10-blocked1/answer", { body: { answer: "use the v2 endpoint" } });
+  eq(a.status, 200, `answer ${JSON.stringify(a.json)}`);
+  ok(typeof a.json.queued?.item_id === "string", `queued ${JSON.stringify(a.json)}`);
+  const it = (await getJ(t, `/v1/queue/items/${a.json.queued.item_id}`)).item;
+  eq([it.kind, it.ref, it.repo, it.request], ["answer", "answer:e10-blocked1", "zeta/svc", { run: "e10-blocked1", source: "pod-src", answer: "use the v2 endpoint" }], "answer item");
+  const Q = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
+  const lk = join(T, "hubq-worker", ".loki");
+  eq("release" in Q.answerArgv(it, lk), true, "a run that is not in this checkout is handed back");
+  mkdirSync(join(lk, "runs", "e10-blocked1"), { recursive: true });
+  eq(Q.answerArgv(it, lk), { argv: ["answer", "e10-blocked1", "--text", "use the v2 endpoint"], run: "e10-blocked1" }, "answer argv");
+  eq(await Q.itemStartFlags({ provider: "claude", budget: "5" }), { flags: ["--provider", "claude", "--budget", "5"], env: {} }, "start flags");
+  eq(await Q.itemStartFlags({ via: "start" }), { flags: [], env: {} }, "no options, no flags (no cap added)");
+  ok("error" in (await Q.itemStartFlags({ budget: "-1" })), "a bad cap fails the item, never dropped");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

@@ -23,6 +23,7 @@ import { actorLabel } from "../actor.ts";
 import { loadEvents } from "../runs.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
 import type { RouteCtx } from "./index.ts";
+import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues } from "./queue.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const CHANGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -80,9 +81,12 @@ export function mount(ctx: RouteCtx): void {
     iv.unref();
   });
 
+  // HUB-QUEUE: on a non-loopback Hub with the work queue on and a token, stop and retry are also registered there, as queue actions only: owner
+  // token (tokenGuard; `machine` in auth.ts), no browser Origin, JSON. resume stays unregistered there (it runs loki answer on this machine).
+  const remote = ctx.queue && ctx.sqlite && ctx.token && ctx.act !== ctx.app ? ctx.app : null;
   const guarded = (kind: Kind, handler: (a: { source: string; run: string; repo: string; runDir: string; c: Context }, done: Done) => Promise<Response> | Response, o: { folderOptional?: boolean } = {}) =>
-    act.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
-      if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only", code: "loopback_only" }, 403);
+    [act, ...(remote && kind !== "resume" ? [remote] : [])].forEach((router) => router.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
+      if (router === act ? !ctx.local(c) : c.req.header("origin") !== undefined || !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: router === act ? "loopback JSON requests only" : "JSON requests without a browser origin only", code: "loopback_only" }, 403);
       const source = c.req.param("source"), id = c.req.param("run"), target = `${source}/${id}`;
       const done: Done = (status, result, body, detail) => { audit(db, { kind: `run.${kind}`, target, result, detail: detail ?? (typeof body.code === "string" ? `${body.code}: ${String(body.error ?? "")}`.slice(0, 500) : undefined) }); return c.json(body, status); };
       if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "invalid id");
@@ -92,14 +96,16 @@ export function mount(ctx: RouteCtx): void {
       const runsRoot = join(repo, ".loki", "runs"), runDir = repo ? resolve(runsRoot, id) : "";
       if (repo && !runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "path escape");
       return handler({ source, run: id, repo, runDir, c }, done);
-    });
+    }));
 
   guarded("stop", (a, done) => {
+    // HUB-QUEUE: a run that is not on this machine is stopped through its queue item (routes/queue.ts hubCancelRun); none open: as before
+    if (!a.repo) { const q = hubCancelRun(ctx, a.source, a.run); return q ? done(q.status as 200 | 404 | 409, q.status === 200 ? "cancelled" : "refused", q.body) : done(404, "refused", { error: notLocalSentence("stop", a.run), code: "repo_not_local" }); }
     const v = verifyRunPid(a.runDir, a.run);
     if (!v.ok) return done(409, "refused", { error: v.reason, code: "not_running" }, v.reason);
     try { process.kill(v.pid, "SIGTERM"); } catch (e) { return done(500, "error", { error: `could not signal the run: ${(e as Error).message}`, code: "signal_failed" }); }
     return done(200, "ok", { ok: true, pid: v.pid }, `SIGTERM pid ${v.pid}`);
-  });
+  }, { folderOptional: true });
 
   /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
   const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}): Promise<Response> => {
@@ -140,6 +146,13 @@ export function mount(ctx: RouteCtx): void {
     const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles });
     const shownCarry = { from: carry.from, ...carry.opts };
     const hub = hubEnv(a.c.req.url);
+    // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
+    const viaQueue = (): Response => {
+      const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
+      const x = hubQueuedAnswer(ctx.sqlite!, enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change }), { where: "queue", carried: shownCarry, note_carried: false, ...(note !== null ? { note_reason: "a note is not carried to a run on another machine yet; send it as a direction once the run has begun" } : {}), from_run: a.run });
+      return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
+    };
+    if (ref && hubQueues(ctx, true)) return viaQueue();
     if (ref) {
       const key = parseRemote(`https://github.com/${ref[1]}`)?.key ?? null, n = Number(ref[2]);
       const lease = key ? liveLease(recordOf(key), n) : null;
@@ -149,7 +162,7 @@ export function mount(ctx: RouteCtx): void {
       if (!a.repo || managedWorktree(a.repo)) {
         const rec = key ? recordOf(key) : null;
         const ranHere = !!rec && (!!a.repo || listRecordRuns(rec).some((x) => x.start.run_id === a.run && x.start.source_id === a.source));
-        if (!key || !rec || !ranHere) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
+        if (!key || !rec || !ranHere) return hubQueues(ctx, false) ? viaQueue() : done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
         const plan = planMany({ repo: ref[1], numbers: [n], where: "managed", per_run_usd: carry.opts.budget ?? null }, [rec], bin);
         if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
         if (!fl.ok) return done(400, "refused", { error: fl.error, code: "retry_unplannable" });

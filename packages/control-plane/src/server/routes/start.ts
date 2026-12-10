@@ -11,6 +11,7 @@ import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { checkMany, hubEnv, planMany, planStart, registryRepos, runCheck, spawnStart, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
 import { defaultGh, issueKey, liveLease, openLokiPrs, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
+import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 export { issueKey };
@@ -53,6 +54,17 @@ export function mount(ctx: RouteCtx): void {
   const inflight = ctx.inflight ?? new Set<string>();
   const requests = ctx.requests ?? new StartRequests(null), watch = { requests, spawnImpl: ctx.spawnImpl ?? spawnStart, watchMs: ctx.startWatchMs ?? 0 };
   // The guards and planning both routes share: loopback JSON only, same-origin, a bounded body, a validated plan. A Response is a refusal.
+  // HUB-QUEUE: after the loopback and origin guards, a start the queue takes (routes/queue.ts hubQueues) is enqueued, audited, and answered queued.
+  const queued = async (c: Context, kind: string, f: (b: unknown) => QueueResult | null): Promise<Response | null> => {
+    if (!ctx.queue || !local(c) || !originOk(c.req.header("origin"))) return null;
+    const text = await c.req.text();
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return null; }
+    const r = text.length > 20_000 ? null : f(body);
+    if (!r) return null;
+    audit(db, { kind, target: typeof (body as { target?: unknown; repo?: unknown } | null)?.target === "string" ? (body as { target: string }).target : String((body as { repo?: unknown } | null)?.repo ?? ""), result: r.status === 200 ? "queued" : "refused", detail: JSON.stringify(r.body).slice(0, 500) });
+    return c.json(r.body, r.status);
+  };
   const prepare = async (c: Context, kind: string): Promise<{ plan: Extract<StartPlan, { ok: true }>; target: string | undefined; body: unknown } | Response> => {
     if (!local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
     if (!originOk(c.req.header("origin"))) return c.json({ error: "origin not allowed" }, 403);
@@ -74,6 +86,8 @@ export function mount(ctx: RouteCtx): void {
     return { plan, target, body };
   };
   const handler = async (c: Context) => {
+    const q = await queued(c, "run.start", (b) => hubStart(ctx, b)); // HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here
+    if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
     const { plan, target } = p;
@@ -110,6 +124,8 @@ export function mount(ctx: RouteCtx): void {
   // open Loki pull request covers it (fail closed: no start when gh cannot list the open pull requests). One audit row per issue.
   act.post("/v1/repos/start-issues", async (c: Context) => {
     const kind = "run.start_issues";
+    const q = await queued(c, kind, (b) => hubStartIssues(ctx, b)); // HUB-QUEUE: one queue item per issue instead of a spawn here
+    if (q) return q;
     const refuse = (status: 400 | 403 | 413 | 500 | 502, error: string, target?: string) => { audit(db, { kind, target, result: status === 500 || status === 502 ? "error" : "refused", detail: error }); return c.json({ error }, status); };
     if (!local(c)) return refuse(403, "loopback JSON requests only");
     if (!originOk(c.req.header("origin"))) return refuse(403, "origin not allowed");
