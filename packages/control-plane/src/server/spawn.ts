@@ -127,9 +127,8 @@ export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: fals
 export const manyTotalUsd = (perRun: number, count: number): string => { const c = Math.round(perRun * 100) * count; return c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2); };
 /** Plans the one detached `loki start` of a Hub multi-issue start (plan 2026-12-09 section 10). recordDirs are the record directories of the
  *  repository the route resolved (the first that holds record.json is used). Two or more issues: `loki start <ref...> --parallel K --max-cost <total>`.
- *  A many-issue start reads --max-cost as ONE total shared by its runs (issues_run.ts startMany, budget_cap.ts groupEnv), and nothing in the engine
- *  reads a cap per run yet, so the total (per-run cap times the count) is what is enforced today; LOKI_START_RUN_CAP_USD still carries the per-run
- *  cap for the engine to apply once it does (plan section 15, Builder 2). One issue: `loki start <ref> --isolation worktree --max-cost <usd>`. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
+ *  --max-cost carries the total (per-run cap times the count) and LOKI_START_RUN_CAP_USD the cap per run: the CLI reads it (issues_run.ts
+ *  runCapPool) and gives each child its own cap, reserved against the total. One issue: `loki start <ref> --isolation worktree --max-cost <usd>`. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
  *  folder the record registered under that id (kind user, still a git repository, its source id unchanged). argv only, no shell. */
 export function planMany(body: unknown, recordDirs: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): { ok: true; argv: string[]; cwd: string; env: Record<string, string> } | { ok: false; error: string } {
   const m = checkMany(body);
