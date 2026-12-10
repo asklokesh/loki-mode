@@ -375,6 +375,16 @@ One mechanism, on by default, `LOKI_REPO_CARD=0` opts out (nothing read, nothing
 - **Show.** `loki knowledge` (`--json`), and `loki doctor --repo` prints the same lines after the repo profile.
 - **What it replaced.** `verified_command.json` (E-126): the brief read it on every run and nothing ever wrote it.
 
+### Committed project knowledge: `.loki-knowledge/KNOWLEDGE.md` (e10ext/knowledge_facts.ts)
+
+The repo card stays on one machine; committed knowledge travels with the repository, like a CLAUDE.md or AGENTS.md that writes itself.
+
+- **On by default.** A run that opens a pull request writes knowledge with no setup. Off when loki.yaml on the default branch says `knowledge: {write: false}` (`loki knowledge off` sets it in the working tree for you to commit), when `LOKI_KNOWLEDGE=off`, or when the run opens no pull request (`--no-pr`, local-only) unless loki.yaml says `write: true`. Nothing is written to the default branch: everything rides in the run's own commit and takes effect when a person merges it. The pull request body says so in one line.
+- **Layout.** `.loki-knowledge/runs/<YYYYMMDD>-<run id>.md`: one new file per run (front matter with one JSON fact per line), never edited by a later run, so two open pull requests never conflict on it. `.loki-knowledge/KNOWLEDGE.md`: a plain page with the sections How to set up, How to build and test, Layout, Conventions, Gotchas and Changes that taught us something, regenerated deterministically from every run file (one fact per line, sorted within each section, a short `<!-- loki: id kind source -->` comment per line) whenever the result differs. A page left stale by a merge is rebuilt by the next run's pull request. The checkout also gets `merge=union` for the page in `.git/info/attributes` (local only). Files directly under `.loki-knowledge/` (11.214.0) and `INDEX.md` are still read.
+- **Initial run.** When the default branch has no KNOWLEDGE.md, the run adds what intake already measured, with no extra model session: package roots and install, build and lint commands from the Project Model (`.loki/project.json`) and the check commands the repo card records as green, each a `code` fact cited to its manifest or script.
+- **Found by every agent.** The same pull request adds one pointer: a `## Project knowledge` section in AGENTS.md (created with only that section when missing) and the same line in an existing CLAUDE.md that neither imports AGENTS.md nor names the page. Never twice, never in a file the run itself changed, never in `.cursor` or `.github`. `knowledge: {pointer: false}` turns it off. The scope check exempts exactly that pointer edit.
+- **Read path.** Unchanged: Loki reads the facts as framed data from the default branch at the run's base commit, never the work branch; each fact is kept only while its cited symbol is in its cited file. KNOWLEDGE.md is a view and is never parsed. `loki knowledge show` prints the page as a run would generate it.
+
 ## Why runs fail: `loki improve` (v11.202.0)
 
 One command, one dashboard page and one counted loop over records Loki already writes. It reads and advises: no model call, no network call, no new table, and nothing it does changes a label, a check, a verdict, a run folder, a receipt or an event log. No engine10 label file (closure.ts, seal, output.ts outcomeOf, the hold labels) is edited by it.

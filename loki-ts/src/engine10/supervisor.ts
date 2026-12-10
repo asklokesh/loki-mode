@@ -676,6 +676,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (sealPatch === null) { const fc = claimFolder(repoDir, runId); if (!fc.ok) { process.stderr.write(`loki: ${folderBusyLine(repoDir, fc.owner, worktreeCommand(repoDir))}\n`); noteRefusal("other"); return 2; } if (fc.mode === "taken") process.env[RUN_OWNER_ENV] = runId; } // ONE RUN PER FOLDER (#745): before the base is read and before any spend; a run this folder's owner started passes
   const prPlan = noPr || sealPatch !== null ? null : prBasePlan(repoDir, { baseCurrent: process.env.LOKI_BASE_CURRENT === "1" });
   if (prPlan?.action === "refuse") { process.stderr.write(`loki: ${prPlan.line}\n`); noteRefusal("other"); return 2; }
+  if (noPr || sealPatch !== null) env.LOKI_KNOWLEDGE_NO_PR = "1"; // KNOWLEDGE: on by default only for a run that opens a pull request (knowledge_facts.ts writeConsent)
   if (prPlan?.target) env.LOKI_E10_PR_TARGET = prPlan.target; // intake records it, the seal measures against it
   if (prPlan?.start_sha) env.LOKI_E10_START_FROM = prPlan.start_sha;
   if (continueFrom) env.LOKI_E10_START_FROM = continueFrom; if (continueTarget) env.LOKI_E10_PR_TARGET = continueTarget; // BASE-SYNC: a continued draft is measured against its own pull request's base // #687: a continued draft starts on its own base; intake moves the run branch to the draft head after the baseline

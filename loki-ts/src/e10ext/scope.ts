@@ -11,6 +11,7 @@ import type { Staged } from "./commit_filter.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { defRe, extractSpecAtoms } from "../features/exec_spec.ts";
 import { releaseNoteConvention } from "../project_model/conventions.ts";
+import { pointerEdit } from "./knowledge_facts.ts";
 
 export const SCOPE_UNDETERMINED = "scope not determined; all edits committed";
 export const outsideNote = (f: string): string => `outside stated scope: ${f}`;
@@ -32,12 +33,12 @@ function contractText(o: Partial<Record<string, Obj>>): string {
  *  New files (A) are not edits; test files and intake-time user dirt are never flagged. When plan-scope.json names files (planFiles),
  *  that list is the scope: an edit to an existing file it does not name, and the plan, task or contract text does not name, is flagged;
  *  the relevant_files, directory and noun signals apply only without it (a plan naming "frontend/..." once put every frontend file in scope). */
-export function outsideScope(o: Partial<Record<string, Obj>>, staged: Staged[], planFiles: string[] = []): string[] | null {
+export function outsideScope(o: Partial<Record<string, Obj>>, staged: Staged[], planFiles: string[] = [], exempt: (f: string) => boolean = () => false): string[] | null { // exempt: the knowledge pointer edit (knowledge_facts.ts pointerEdit)
   const rel = Array.isArray(o.plan?.relevant_files) ? (o.plan.relevant_files as unknown[]).filter((x): x is string => typeof x === "string") : [];
   const plan = typeof o.plan?.plan === "string" ? o.plan.plan : "";
   if (rel.length === 0 && plan.trim() === "" && planFiles.length === 0) return null;
   const text = `${plan}\n${typeof o.intake?.task === "string" ? o.intake.task : ""}\n${contractText(o)}`, pre = (o.intake?.preexisting_dirty ?? {}) as Record<string, string>;
-  const kept = (f: string): boolean => isTestFile(f) || f.startsWith(".loki-knowledge/") || Object.hasOwn(pre, f) || mentions(text, f) || mentions(text, basename(f)); // KNOWLEDGE: committed repository knowledge (a resolve deletion, a hand edit) is in scope
+  const kept = (f: string): boolean => isTestFile(f) || f.startsWith(".loki-knowledge/") || exempt(f) || Object.hasOwn(pre, f) || mentions(text, f) || mentions(text, basename(f)); // KNOWLEDGE: committed repository knowledge (a resolve deletion, a hand edit) is in scope
   if (planFiles.length > 0) return staged.filter(({ st, f }) => st !== "A" && !kept(f) && !planFiles.includes(f)).map(({ f }) => f);
   const toks = surfaceTokens(text), plannedDirs = new Set(rel.map((r) => dirname(r)).filter((d) => d !== "."));
   return staged.filter(({ st, f }) => st !== "A" && !kept(f) && !rel.includes(f) && !plannedDirs.has(dirname(f)) && !dirSegs(f).some((d) => toks.has(d))).map(({ f }) => f);
@@ -62,7 +63,7 @@ export function anchoredPlanScope(files: string[], task: string, repoDir: string
 export function flagOutsideScope(o: Partial<Record<string, Obj>>, staged: Staged[], runDir?: string, repoDir?: string): string[] {
   const unit = unitFlags(staged, process.env, (o.intake?.preexisting_dirty ?? {}) as Record<string, string>); // D61-11: null unless a unit spec is active
   const asked = repoDir ? briefChangelog(repoDir) : null, mine = (f: string): boolean => f === asked; // CS: the changelog file the brief's release-note line asked the run to edit
-  const un = outsideScope(o, staged, runDir ? anchoredPlanScope(readPlanScope(runDir), typeof o.intake?.task === "string" ? o.intake.task : "", repoDir) : []), seen = new Set((unit ?? []).map(outsideNote));
+  const un = outsideScope(o, staged, runDir ? anchoredPlanScope(readPlanScope(runDir), typeof o.intake?.task === "string" ? o.intake.task : "", repoDir) : [], (f) => !!repoDir && !!runDir && pointerEdit(repoDir, runDir, f)), seen = new Set((unit ?? []).map(outsideNote));
   return [...(unit ?? []).filter((f) => !mine(f)).map(outsideNote), ...(un ? un.filter((f) => !mine(f)).map(outsideNote).filter((n) => !seen.has(n)) : staged.length > 0 ? [SCOPE_UNDETERMINED] : [])];
 }
 
