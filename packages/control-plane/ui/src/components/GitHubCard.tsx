@@ -1,8 +1,9 @@
 // The On GitHub card: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
 // records only open, merged or closed). New file: the card reads two sources the rest of the detail does not, and draws nothing it was not told.
-import type { MergeState, PrStateEntry } from "../api";
-import { ago, hostOf, safeHttpsHref } from "../lib/model";
-import { prNumber } from "../lib/detail";
+import type { Delivery, MergeState, PrStateEntry } from "../api";
+import { ago, hostOf, notOpenedPlain, safeHttpsHref } from "../lib/model";
+import { prNumber, shortSha } from "../lib/detail";
+import { CopyCommand } from "./CheckItems";
 
 function MergeRow({ m }: { m: MergeState }) {
   const behind = typeof m.behind === "number" && m.behind > 0 ? ` ${m.target} has ${m.behind} commit${m.behind === 1 ? "" : "s"} this branch does not.` : "";
@@ -36,6 +37,32 @@ export function GitHubCard({ merge, prUrl, prDraft, prState, checking }: { merge
       {merge ? <MergeRow m={merge} /> : null}
       {prUrl ? <PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} /> : null}
       {prState ? <p className="note">GitHub state read {ago(prState.checked_at)}.</p> : null}
+    </div>
+  );
+}
+
+/** Open the pull request: whether the server would take it (and why not), and its state on this page. */
+export interface PublishAction { can: boolean; whyNot: string | null; busy: boolean; msg: { t: string; bad: boolean } | null; onPublish: () => void }
+
+/** Delivery, at the top of a finished run on every tab: the pull request as a link with its state, or, when none was opened, that it was not, why
+ *  (the run's own words beside the plain sentence), the branch and commit the work is on, the command that publishes it, and Open the pull request. */
+export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, primary }: {
+  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; primary: boolean;
+}) {
+  if (prUrl) return <div className="card"><h3>Pull request</h3><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}</div>;
+  const why = delivery?.not_opened ?? null;
+  return (
+    <div className="card">
+      <h3>Pull request</h3>
+      <div className="gh"><span className="dot b" /><span><b>No pull request was opened.</b> {why ? notOpenedPlain(why) : "The run did not say why."}</span><span className="dim">{delivery?.branch ? <span className="mono">{delivery.branch}</span> : "branch not recorded"}</span></div>
+      {why ? <details><summary>What the run recorded</summary><div className="raw">{why}</div></details> : null}
+      <p className="plain">{delivery?.branch ? <>The work is on the branch <span className="mono">{delivery.branch}</span>{head ? <> at commit <span className="mono">{shortSha(head)}</span></> : null} in this machine's checkout.</> : "The run did not record its branch."}</p>
+      <div className="btns">
+        <button className={`btn${primary ? " pri" : ""}`} disabled={!publish.can || publish.busy} title={publish.can ? undefined : publish.whyNot ?? undefined} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</button>
+      </div>
+      {!publish.can && publish.whyNot ? <p className="note">{publish.whyNot}</p> : null}
+      {publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}
+      {delivery?.publish_command ? <><p className="note">Or from a terminal in the repository:</p><CopyCommand cmd={delivery.publish_command} /></> : null}
     </div>
   );
 }

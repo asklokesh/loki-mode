@@ -10,7 +10,8 @@ import { events, localRepos, prState, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { currentActor } from "../auth.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
-import { DISPLAY_TYPES, displayFor, liveInfo, parseRun, runDetail, titleOf } from "../runs.ts";
+import { displayFactsOf, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, titleOf } from "../runs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_RUNS = 500, WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
@@ -93,11 +94,11 @@ export function listWork(db: Db, q: WorkQuery) {
   const prs = new Map<string, string>();
   for (const urls of chunk(prUrls)) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, x.state);
 
-  const label = (r: Row): { label: string; reason: string | null } => {
+  const label = (r: Row): { label: string; reason: string | null; holds: { kind: string; raw: string }[] | null } => {
     const x = p.get(keyOf(r))!;
-    if (!r.endedAt) return { label: "RUNNING", reason: null };
+    if (!r.endedAt) return { label: "RUNNING", reason: null, holds: null };
     const d = displayFor(db, r.sourceId, r.runId, x.effective_verdict ?? null, displayEvs.get(keyOf(r)) ?? []);
-    return { label: d.display_label ?? x.effective_verdict ?? "UNKNOWN", reason: d.display_reason };
+    return { label: d.display_label ?? x.effective_verdict ?? "UNKNOWN", reason: d.display_reason, holds: d.holds };
   };
   const bucketOf = (r: Row): "needs" | "running" | "delivered" => {
     if (!r.endedAt) return "running";
@@ -118,7 +119,7 @@ export function listWork(db: Db, q: WorkQuery) {
     const costs = list.map((r) => p.get(keyOf(r))!.cost_usd);
     return {
       id, issue_ref: latest.issueRef, title, origin_repo: list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, bucket: bucketOf(latest), attempts: list.length,
+      label: l.label, reason: l.reason, holds: l.holds, bucket: bucketOf(latest), attempts: list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? Math.round((costs as number[]).reduce((a, b) => a + b, 0) * 1e6) / 1e6 : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
@@ -169,33 +170,59 @@ export function listRunners(db: Db, o: { repos?: string[]; owner: boolean }) {
 }
 
 // ---- GET /v1/runs/:source/:run/checks ----
-export interface CheckItem { kind: string; plain: string; file: string | null; holds: true; diff: FileDiff | null }
-/** The file or check a hold line names: the text after its first ": " when a known rule matched it (kind is not "other"), as displayLabel's items do. */
-const fileOfLine = (kind: string, raw: string): string | null => (kind !== "other" && kind !== "disclosure" && raw.includes(": ") ? raw.slice(raw.indexOf(": ") + 2).trim().slice(0, 160) || null : null);
+/** One item that holds the label. id and raw: the decisions route's id and the receipt's own line. A check that did not run also carries what the
+ *  run recorded about it (its test.result event): the command (cmd), the folder it runs in when the check's name and the command pin it (cwd), and
+ *  why it did not run (why), each null when the run did not record it. */
+export interface CheckItem { id: string; kind: string; plain: string; file: string | null; raw: string; holds: true; diff: FileDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
+/** The folder a check's command runs in, when its name ("vitest:backend/tests/x.test.ts") ends with the path its command names ("tests/x.test.ts"):
+ *  the part of the name before that path. Null when the two do not pin one folder (the command names no such path, or the name is the path). */
+export function checkFolder(name: string, cmd: string): string | null {
+  const path = name.includes(":") ? name.slice(name.indexOf(":") + 1) : name;
+  for (const tok of cmd.split(/\s+/).filter((t) => t.includes("/"))) {
+    if (tok !== path && path.endsWith(`/${tok}`)) { const dir = path.slice(0, path.length - tok.length - 1); return /^[A-Za-z0-9._@()[\]-][A-Za-z0-9._@()[\]/ -]{0,200}$/.test(dir) && !dir.split("/").includes("..") ? dir : null; }
+  }
+  return null;
+}
 export function runChecks(db: Db, source: string, run: string, withDiff: boolean) {
   const d = runDetail(db, source, run);
   if (!d) return null;
+  // The same holding items the decisions route and GET /v1/work read (runs.ts holdingItems): what the run's own label counts, nothing else.
+  let dlItems: ReturnType<typeof displayLabel>["items"] = [];
+  const evs = loadEvents(db, source, run);
+  if (d.effective_verdict === "PARTIAL") { try { dlItems = displayLabel(displayFactsOf(evs, null, "PARTIAL")).items; } catch { dlItems = []; } }
+  const hold = holdingItems(d.not_proven_plain, dlItems), held = new Set(hold.map((h) => h.raw));
+  const results = new Map<string, Record<string, unknown>>();
+  for (const e of evs) if (e.type === "test.result" && typeof e.data?.["name"] === "string") results.set(e.data["name"] as string, e.data as Record<string, unknown>);
   const items: CheckItem[] = [], seen = new Set<string>();
   const groups = new Map<string, { kind: string; plain: string; count: number }>();
   let disclosed = 0, diffs = 0, cut = 0;
   for (const h of d.not_proven_plain) {
-    if (h.holds !== "yes") {
-      disclosed++;
-      const g = groups.get(h.kind) ?? { kind: h.kind, plain: h.plain, count: 0 };
-      g.count++; groups.set(h.kind, g);
-      continue;
-    }
-    const file = fileOfLine(h.kind, h.raw);
-    const k = file !== null ? `file:${file}` : `plain:${h.kind}\n${h.plain}`;
+    if (held.has(h.raw)) continue;
+    disclosed++;
+    const g = groups.get(h.kind) ?? { kind: h.kind, plain: h.plain, count: 0 };
+    g.count++; groups.set(h.kind, g);
+  }
+  for (const h of hold) {
+    const file = h.file ?? fileOfLine(h.kind, h.raw);
+    const k = file !== null ? `file:${file}` : `plain:${h.kind}\n${h.raw}`;
     if (seen.has(k)) continue;
     seen.add(k);
     if (items.length >= CHECKS_MAX_ITEMS) { cut++; continue; }
-    const read = file !== null && withDiff && diffs < CHECKS_MAX_DIFFS;
+    const tr = h.kind === "check not run" && file ? results.get(file) : undefined;
+    if (tr) {
+      const cmd = typeof tr["cmd"] === "string" ? (tr["cmd"] as string).slice(0, 2000) : null, why = typeof tr["reason"] === "string" ? (tr["reason"] as string).slice(0, 600) : null;
+      items.push({ id: h.id, kind: h.kind, plain: h.plain, file, raw: h.raw, holds: true, diff: null, cmd, cwd: cmd ? checkFolder(file!, cmd) : null, why });
+      continue;
+    }
+    // A check name is not a file in the checkout: only a path is diffed.
+    const read = file !== null && h.kind !== "check not run" && withDiff && diffs < CHECKS_MAX_DIFFS;
     if (read) diffs++;
-    items.push({ kind: h.kind, plain: h.plain, file, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null });
+    items.push({ id: h.id, kind: h.kind, plain: h.plain, file, raw: h.raw, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null });
   }
   return { items, ...(cut ? { items_cut: cut } : {}), disclosed: { count: disclosed, groups: [...groups.values()] } };
 }
+/** The file or check a hold line names: the text after its first ": " when a known rule matched it (kind is not "other"), as displayLabel's items do. */
+const fileOfLine = (kind: string, raw: string): string | null => (kind !== "other" && kind !== "disclosure" && raw.includes(": ") ? raw.slice(raw.indexOf(": ") + 2).trim().slice(0, 160) || null : null);
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;

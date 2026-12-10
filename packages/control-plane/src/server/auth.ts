@@ -207,6 +207,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/decisions", "runs:read"],
   ["POST", "/v1/runs/:source/:run/decisions", "runs:write"],
   ["POST", "/v1/runs/:source/:run/ready", "machine"],
+  // publishing a run (push its branch, open the pull request) runs the installed loki in the run's checkout with this machine's gh login: the owner's
+  ["POST", "/v1/runs/:source/:run/publish", "machine"],
   // runner registry (routes/runners.ts RUNNER_ROUTE_SCOPES): a scoped token reads the list filtered to its organisation; report and forget are the owner's
   ["GET", "/v1/runners", "runs:read"],
   ["POST", "/v1/runners/report", "machine"],

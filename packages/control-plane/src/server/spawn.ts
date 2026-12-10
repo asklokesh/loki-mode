@@ -98,6 +98,28 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   return { ok: true, argv: issue ? [bin, "start", target, ...flags] : [bin, "start", "--brief", target, ...flags], cwd, env: runEnv };
 }
 
+/** Hub: the command that publishes a finished run whose pull request was not opened (push its branch, open the pull request). The one place its
+ *  argv is spelled: the publish route (routes/decisions.ts) runs it in the run's checkout and the run page shows it for a terminal. The engine
+ *  lane owns the command; adjust this line if its name or arguments change. */
+export const PUBLISH_ARGV = (bin: string, runId: string): string[] => [bin, "pr", runId];
+
+/** Run a command to completion (no shell, the stripped child env) and keep its exit code, stdout and stderr apart, each capped at 64 KB. Never
+ *  rejects: a command that cannot start or runs past timeoutMs gives exit null and says why in stderr. */
+export function runCollect(argv: string[], cwd: string, timeoutMs = 300_000): Promise<{ exit: number | null; stdout: string; stderr: string }> {
+  return new Promise((done) => {
+    const [cmd, ...args] = argv;
+    const cap = (s: string): string => (s.length > 65_536 ? s.slice(0, 65_536) : s);
+    try {
+      execFile(cmd!, args, { cwd, shell: false, timeout: timeoutMs, maxBuffer: 1 << 20, env: { ...childEnv(), LOKI_CONTROL: "0" } }, (e, stdout, stderr) => {
+        if (!e) return done({ exit: 0, stdout: cap(String(stdout)), stderr: cap(String(stderr)) });
+        const ex = e as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
+        if (ex.killed) return done({ exit: null, stdout: cap(String(stdout ?? "")), stderr: cap(`${stderr ?? ""}\nstopped after ${timeoutMs / 1000} seconds`.trim()) });
+        done({ exit: typeof ex.code === "number" ? ex.code : null, stdout: cap(String(stdout ?? "")), stderr: cap(String(stderr ?? "") || `could not run ${cmd}: ${ex.message}`) });
+      });
+    } catch (e) { done({ exit: null, stdout: "", stderr: `could not run ${cmd}: ${(e as Error).message}` }); }
+  });
+}
+
 /** Spawn detached with no shell; resolves with the pid once the process exists, or an error if it cannot be launched. */
 export function spawnStart(argv: string[], cwd: string, onExit: () => void = () => {}, extraEnv: Record<string, string> = {}): Promise<{ pid: number } | { error: string }> {
   return new Promise((done) => {

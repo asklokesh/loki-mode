@@ -208,6 +208,95 @@ export function groupHolds(list: readonly HoldItem[]): HoldGroup[] {
 export const holdCounts = (list: readonly HoldItem[]): { holding: number; unknown: number; info: number } => ({
   holding: list.filter((h) => h.holds === "yes").length, unknown: list.filter((h) => h.holds === "unknown").length, info: list.filter((h) => h.holds === "no").length,
 });
+// ---- Hub: what holds a run's label, grouped by kind. The one reading the work list row, the Overview headline, the To check badge and tab use. ----
+/** The receipt line seal writes when the pull request was not opened. A delivery fact, never a thing to check: it is never an item. */
+export const PR_NOT_OPENED = /^PR not opened:\s*/;
+/** A reviewer finding the fix round left open, as the receipt words it. */
+export const REVIEW_FINDING = /^reviewer finding still open after the fix:\s*/i;
+export type HoldKindKey = "finding" | "notrun" | "other";
+export interface HoldKindGroup<T> { key: string; kind: HoldKindKey; title: string; items: T[] }
+/** The words for a kind with n items: "2 reviewer findings are still open", "1 check did not run". */
+function kindWords(kind: HoldKindKey, n: number, first: { kind: string; plain?: string; raw?: string }): string {
+  if (kind === "finding") return n === 1 ? "1 reviewer finding is still open" : `${n} reviewer findings are still open`;
+  if (kind === "notrun") return n === 1 ? "1 check did not run" : `${n} checks did not run`;
+  const what = String(first.plain ?? first.raw ?? first.kind ?? "something else").replace(/[.\s]+$/, "").slice(0, 160);
+  return n === 1 ? what.charAt(0).toLowerCase() + what.slice(1) : `${what.charAt(0).toLowerCase() + what.slice(1)} (${n})`;
+}
+/** The kind an item belongs to: a reviewer finding, a check that did not run, or its own kind. */
+export function holdKindOf(h: { kind: string; raw?: string; plain?: string }): { key: string; kind: HoldKindKey } {
+  const raw = h.raw ?? h.plain ?? "";
+  if (REVIEW_FINDING.test(raw) || h.kind === "review block or UNMET" || h.kind === "review open") return { key: "finding", kind: "finding" };
+  if (h.kind === "check not run") return { key: "notrun", kind: "notrun" };
+  // "other" and "disclosure" name no kind (a line no rule knows): each such line is its own thing, never folded with another under one title.
+  return { key: h.kind && h.kind !== "other" && h.kind !== "disclosure" ? `kind:${h.kind}` : `line:${raw}`, kind: "other" };
+}
+/** The items that hold the label, grouped by kind: reviewer findings first, then checks that did not run, then every other kind in the run's own
+ *  order. "PR not opened" is never an item (it is shown as delivery). The number of groups is the one count the Hub shows for a run. */
+export function groupHolding<T extends { kind: string; raw?: string; plain?: string }>(items: readonly T[]): HoldKindGroup<T>[] {
+  const groups = new Map<string, HoldKindGroup<T>>();
+  for (const it of items) {
+    if (PR_NOT_OPENED.test(it.raw ?? it.plain ?? "")) continue;
+    const k = holdKindOf(it);
+    let g = groups.get(k.key);
+    if (!g) groups.set(k.key, (g = { key: k.key, kind: k.kind, title: "", items: [] }));
+    g.items.push(it);
+  }
+  const rank = (g: HoldKindGroup<T>): number => (g.kind === "finding" ? 0 : g.kind === "notrun" ? 1 : 2);
+  const out = [...groups.values()].sort((a, b) => rank(a) - rank(b));
+  for (const g of out) { const w = kindWords(g.kind, g.items.length, g.items[0]!); g.title = w.charAt(0).toUpperCase() + w.slice(1); }
+  return out;
+}
+/** One sentence that names every group: "2 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run." */
+export function holdingLine(groups: readonly HoldKindGroup<{ kind: string; raw?: string; plain?: string }>[]): string {
+  if (groups.length === 0) return "";
+  const parts = groups.map((g) => kindWords(g.kind, g.items.length, g.items[0]!));
+  const list = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+  return groups.length === 1 ? `One thing keeps it from verified: ${list}.` : `${groups.length} things keep it from verified: ${list}.`;
+}
+/** The work list row's sentence: the latest attempt's holding items named by kind (the same reading as its run page), else the server's reason. */
+export const workReason = (i: Pick<WorkItem, "reason" | "holds">): string | null => { const g = groupHolding(i.holds ?? []); return g.length ? holdingLine(g) : i.reason; };
+/** A reviewer finding as a person reads it: its tag (DEFECT, UNMET, ...) apart, the text without the engine's prefix, a short form cut at a word, and
+ *  whether the run's own record of it was cut short (it does not end a sentence), so the page can say there is no more to read. */
+export function findingOf(raw: string): { tag: string | null; text: string; short: string; more: boolean; cut: boolean } {
+  const body = raw.replace(REVIEW_FINDING, "").trim();
+  const m = /^([A-Z][A-Z ]{1,20}):\s*/.exec(body);
+  const tag = m ? m[1]!.trim() : null, text = m ? body.slice(m[0].length).trim() : body;
+  const first = /^(.{20,220}?[.!?])(\s|$)/.exec(text)?.[1] ?? null;
+  let short = first ?? text;
+  if (short.length > 220) { const at = short.lastIndexOf(" ", 200); short = `${short.slice(0, at > 80 ? at : 200).replace(/[,;:\s]+$/, "")}...`; }
+  return { tag, text, short, more: short !== text, cut: !/[.!?)"'`\]]$/.test(text) };
+}
+/** Why a check did not run, in plain words, from what the run recorded (test.result reason). Unknown wording is shown as recorded. */
+export function notRunWhy(why: string | null | undefined): string | null {
+  const w = (why ?? "").trim();
+  if (!w) return null;
+  if (/ran 0 tests|no tests executed/i.test(w)) return "The file ran, but no test in it ran: it has no tests, or every test in it was skipped.";
+  if (/timed? ?out|time limit/i.test(w)) return `It was stopped before it finished (${w}).`;
+  return `Loki recorded: ${w}`;
+}
+/** Why the pull request was not opened, in plain words, from the receipt's own line (the words themselves are shown beside it). */
+export function notOpenedPlain(line: string | null | undefined): string {
+  const w = (line ?? "").toLowerCase();
+  if (!w) return "The run did not say why.";
+  if (w.includes("secret")) return "The branch was not pushed because something in it looks like a secret.";
+  if (w.includes("push refused or failed") || w.includes("push failed") || w.includes("rejected")) return "Loki could not push the branch to GitHub: the push was refused or failed.";
+  if (w.includes("gh ") || w.includes("auth")) return "Loki could not reach GitHub with this machine's login.";
+  return "Loki could not open it.";
+}
+/** The single most useful next action for a finished run, in this order: open the pull request when none exists, have Loki fix the open reviewer
+ *  findings, check the items, mark the pull request ready. Null when none applies. */
+export type NextAction = "publish" | "fix" | "check" | "ready" | null;
+export function nextAction(o: { canPublish: boolean; canFix: boolean; findings: number; holding: number; canReady: boolean }): NextAction {
+  if (o.canPublish) return "publish";
+  if (o.canFix && o.findings > 0) return "fix";
+  if (o.holding > 0 && !o.canReady) return "check";
+  if (o.canReady) return "ready";
+  return null;
+}
+/** Whether a finished run has something to publish: a sealed result Loki stands behind (verified, ready for review, or partial) with a change.
+ *  files: the changed files counted, or 1 when the change was not measured (an unmeasured change is not called empty). */
+export const publishable = (label: string | null | undefined, files: number): boolean => files > 0 && ["VERIFIED", "READY FOR REVIEW", "PARTIAL"].includes(String(label ?? "").toUpperCase().replace(/_/g, " "));
+
 /** "17 of 17 promises proven": promises are the acceptance lines only, never the information lines. */
 export const promisedText = (proven: number, total: number): string => (total === 0 ? "No promise list" : `${proven} of ${total} promise${total === 1 ? "" : "s"} proven`);
 

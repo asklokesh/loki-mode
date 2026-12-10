@@ -361,6 +361,8 @@ export interface WorkLatest { source_id: string; run_id: string; status: string;
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
 export interface WorkItem {
   id: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
+  /** The items that hold a PARTIAL latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
+  holds?: HoldRef[] | null;
   bucket: Exclude<WorkBucket, "all">; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
 }
 export interface WorkCounts { needs: number; running: number; delivered: number; all: number }
@@ -380,7 +382,11 @@ export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
 
 /** One thing that holds the label (holds is always true here), with the named file's change between the run's base and head: at most 200 lines and 20 kB. */
 export interface CheckDiff { added: number; removed: number; truncated: boolean; lines: string[] }
-export interface CheckItem { kind: string; plain: string; file: string | null; holds: true; diff: CheckDiff | null }
+/** An item that holds the label, as the work list and the run read it: its kind and the receipt's own line. */
+export interface HoldRef { kind: string; raw: string }
+/** id and raw: the decisions route's item id and the receipt's own line (absent from an older server). A check that did not run carries what the run
+ *  recorded: cmd (the command), cwd (the folder it runs in, when its name pins one) and why (why it did not run); null when not recorded. */
+export interface CheckItem { id?: string; kind: string; plain: string; file: string | null; raw?: string; holds: true; diff: CheckDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
 /** items_cut: items past the route's cap of 200 that also hold the label but are not listed. Only the first 20 named files carry a diff. */
 export interface RunChecks { items: CheckItem[]; items_cut?: number; disclosed: { count: number; groups: { kind: string; plain: string; count: number }[] } }
 /** GET /v1/runs/:source/:run/checks. */
@@ -389,7 +395,13 @@ export const getRunChecks = (source: string, run: string): Promise<RunChecks> =>
 /** Whether the run's branch merges into its target, from the run's merge-state.json (branch_merges) or the receipt's pr_base.branch_merges. */
 export interface MergeState { state: boolean | "unknown"; target: string; conflicts: string[]; behind: number | null }
 // Optional: today's server does not send it, and null means neither source recorded it.
-export interface RunDetail { merge?: MergeState | null }
+export interface RunDetail { merge?: MergeState | null; delivery?: Delivery | null; holds?: HoldRef[] | null }
+/** Where the work is and how it reaches a pull request: the run's branch, why no pull request was opened (the receipt's own words, null when it
+ *  opened or the run did not say), and the command that publishes the run from a terminal. */
+export interface Delivery { branch: string | null; pr_url: string | null; not_opened: string | null; publish_command: string }
+/** POST /v1/runs/:source/:run/publish {}: runs the installed loki's publish command in the run's checkout (loopback, owner or approver). On success
+ *  pr_url is the pull request it opened. Refusals: pr_exists, run_not_finished, no_receipt, repo_not_local, busy, publish_failed, publish_unconfirmed. */
+export const publishRun = (source: string, run: string): Promise<{ ok: true; pr_url: string; command: string }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/publish`, {});
 
 /** One row of the runner registry (server routes/runners.ts RunnerRow). A reporting runner has identity "reported" and an rn_ id; runs no report
  *  claimed are grouped by source as one "unnamed runner (older Loki)" row (identity "none", id source:<16 hex>, kind "unknown"). capacity and holding

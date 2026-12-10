@@ -1,0 +1,587 @@
+{
+"note": "Trimmed from the events of a real PARTIAL run (asklokesh/FireLater#102, run e10-20261210T021033Z-d4f9) as the Control Plane served them: the review findings, the check that did not run and the PR not opened line are verbatim; disclosures are cut to a few of each kind; large check lists are dropped; the receipt is marked unsigned (this copy has no sealed log to check a signature against). Read by tests/min/fixtures/control-ui.ts and control-decisions.ts.",
+"run_id": "e10-20261210T021033Z-d4f9",
+"events": [
+{
+"type": "run.started",
+"stage": null,
+"ts": "2026-12-10T02:10:40.254Z",
+"data": {
+"task_source": "issue",
+"issue_ref": "asklokesh/FireLater#102",
+"provider": "claude",
+"model": "sonnet",
+"branch": "loki/e10-20261210T021033Z-d4f9",
+"origin_repo": "asklokesh/FireLater"
+}
+},
+{
+"type": "stage.started",
+"stage": "intake",
+"ts": "2026-12-10T02:10:40.427Z",
+"data": {}
+},
+{
+"type": "stage.completed",
+"stage": "intake",
+"ts": "2026-12-10T02:10:42.743Z",
+"data": {
+"title": "Add Business-Hours Calendars, Pause Conditions and Warning Thresholds to"
+}
+},
+{
+"type": "stage.started",
+"stage": "implement",
+"ts": "2026-12-10T02:10:43.271Z",
+"data": {}
+},
+{
+"type": "proof.rerun",
+"stage": "implement",
+"ts": "2026-12-10T02:45:51.387Z",
+"data": {
+"round": 1,
+"exit": 0,
+"proved": 117,
+"failed": 0,
+"seconds": 82,
+"entry": 9,
+"entry_failed": 0,
+"source": "issue",
+"statuses": [
+{
+"line": "With a Mon to Fri 09:00 to 17:00 America/New_York calendar and an 8 hour resolution target, an issue created Friday 16:00 gets `resolution_due` Monday 16:00.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "If that Monday is a configured holiday, `resolution_due` is Tuesday 16:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "An issue created Saturday 10:00 starts its clock Monday 09:00, so a 1 hour response target is due Monday 10:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "A policy with no `calendar_id` produces exactly the same due dates as today. A regression test locks this in.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "Moving an issue into a pause status and back out three business hours later extends both due dates by three business hours and records `sla_paused_minutes`.",
+"status": "met",
+"checks": 16
+},
+{
+"line": "No breach is flagged while an issue is paused, even if the original due time passes.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "A due date computed across a US daylight saving change lands on the correct local time.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "Warnings fire once each at 75% and 90% of elapsed business time and are not repeated on later sweeps.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The breach sweep still flags newly breached issues and does not re-flag issues already marked `sla_breached`.",
+"status": "met",
+"checks": 7
+},
+{
+"line": "Only one replica runs each sweep when several backend instances are up.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "Editing a calendar or policy does not change due dates on existing open issues.",
+"status": "met",
+"checks": 10
+},
+{
+"line": "Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check.",
+"status": "met",
+"checks": 23
+},
+{
+"line": "Unit tests cover weekend rollover, holiday skip, pause and resume, DST and the 24x7 fallback. The SLA policy screen has a frontend test for the new fields.",
+"status": "met",
+"checks": 5
+},
+{
+"line": "All acceptance criteria pass in CI.",
+"status": "met",
+"checks": 6
+},
+{
+"line": "The migration applies cleanly to a fresh tenant schema and to an existing one.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The SLA section of the docs describes calendars, pause statuses and warnings.",
+"status": "met",
+"checks": 1
+},
+{
+"line": "Fresh install (added by Loki): after this change, an empty database set up with the repository's own migrations or setup accepts a first account, tenant or record created through the product's own code path",
+"status": "met",
+"checks": 3
+}
+]
+}
+},
+{
+"type": "proof.rerun",
+"stage": "implement",
+"ts": "2026-12-10T02:49:46.568Z",
+"data": {
+"round": 2,
+"exit": 0,
+"proved": 117,
+"failed": 0,
+"seconds": 82,
+"entry": 9,
+"entry_failed": 0,
+"source": "issue",
+"statuses": [
+{
+"line": "With a Mon to Fri 09:00 to 17:00 America/New_York calendar and an 8 hour resolution target, an issue created Friday 16:00 gets `resolution_due` Monday 16:00.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "If that Monday is a configured holiday, `resolution_due` is Tuesday 16:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "An issue created Saturday 10:00 starts its clock Monday 09:00, so a 1 hour response target is due Monday 10:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "A policy with no `calendar_id` produces exactly the same due dates as today. A regression test locks this in.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "Moving an issue into a pause status and back out three business hours later extends both due dates by three business hours and records `sla_paused_minutes`.",
+"status": "met",
+"checks": 16
+},
+{
+"line": "No breach is flagged while an issue is paused, even if the original due time passes.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "A due date computed across a US daylight saving change lands on the correct local time.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "Warnings fire once each at 75% and 90% of elapsed business time and are not repeated on later sweeps.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The breach sweep still flags newly breached issues and does not re-flag issues already marked `sla_breached`.",
+"status": "met",
+"checks": 7
+},
+{
+"line": "Only one replica runs each sweep when several backend instances are up.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "Editing a calendar or policy does not change due dates on existing open issues.",
+"status": "met",
+"checks": 10
+},
+{
+"line": "Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check.",
+"status": "met",
+"checks": 23
+},
+{
+"line": "Unit tests cover weekend rollover, holiday skip, pause and resume, DST and the 24x7 fallback. The SLA policy screen has a frontend test for the new fields.",
+"status": "met",
+"checks": 5
+},
+{
+"line": "All acceptance criteria pass in CI.",
+"status": "met",
+"checks": 6
+},
+{
+"line": "The migration applies cleanly to a fresh tenant schema and to an existing one.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The SLA section of the docs describes calendars, pause statuses and warnings.",
+"status": "met",
+"checks": 1
+},
+{
+"line": "Fresh install (added by Loki): after this change, an empty database set up with the repository's own migrations or setup accepts a first account, tenant or record created through the product's own code path",
+"status": "met",
+"checks": 3
+}
+]
+}
+},
+{
+"type": "proof.rerun",
+"stage": "implement",
+"ts": "2026-12-10T02:52:50.019Z",
+"data": {
+"round": 3,
+"exit": 0,
+"proved": 117,
+"failed": 0,
+"seconds": 83,
+"entry": 9,
+"entry_failed": 0,
+"source": "issue",
+"statuses": [
+{
+"line": "With a Mon to Fri 09:00 to 17:00 America/New_York calendar and an 8 hour resolution target, an issue created Friday 16:00 gets `resolution_due` Monday 16:00.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "If that Monday is a configured holiday, `resolution_due` is Tuesday 16:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "An issue created Saturday 10:00 starts its clock Monday 09:00, so a 1 hour response target is due Monday 10:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "A policy with no `calendar_id` produces exactly the same due dates as today. A regression test locks this in.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "Moving an issue into a pause status and back out three business hours later extends both due dates by three business hours and records `sla_paused_minutes`.",
+"status": "met",
+"checks": 16
+},
+{
+"line": "No breach is flagged while an issue is paused, even if the original due time passes.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "A due date computed across a US daylight saving change lands on the correct local time.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "Warnings fire once each at 75% and 90% of elapsed business time and are not repeated on later sweeps.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The breach sweep still flags newly breached issues and does not re-flag issues already marked `sla_breached`.",
+"status": "met",
+"checks": 7
+},
+{
+"line": "Only one replica runs each sweep when several backend instances are up.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "Editing a calendar or policy does not change due dates on existing open issues.",
+"status": "met",
+"checks": 10
+},
+{
+"line": "Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check.",
+"status": "met",
+"checks": 23
+},
+{
+"line": "Unit tests cover weekend rollover, holiday skip, pause and resume, DST and the 24x7 fallback. The SLA policy screen has a frontend test for the new fields.",
+"status": "met",
+"checks": 5
+},
+{
+"line": "All acceptance criteria pass in CI.",
+"status": "met",
+"checks": 6
+},
+{
+"line": "The migration applies cleanly to a fresh tenant schema and to an existing one.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The SLA section of the docs describes calendars, pause statuses and warnings.",
+"status": "met",
+"checks": 1
+},
+{
+"line": "Fresh install (added by Loki): after this change, an empty database set up with the repository's own migrations or setup accepts a first account, tenant or record created through the product's own code path",
+"status": "met",
+"checks": 3
+}
+]
+}
+},
+{
+"type": "stage.completed",
+"stage": "implement",
+"ts": "2026-12-10T02:53:29.566Z",
+"data": {}
+},
+{
+"type": "stage.started",
+"stage": "verify",
+"ts": "2026-12-10T02:53:29.566Z",
+"data": {}
+},
+{
+"type": "test.result",
+"stage": "verify",
+"ts": "2026-12-10T02:53:33.032Z",
+"data": {
+"name": "vitest:backend/tests/unit/jobs/slaMonitor.test.ts",
+"cmd": "npx --no-install vitest run tests/unit/jobs/slaMonitor.test.ts",
+"result": "pass",
+"duration_s": 0.0816470588235294,
+"n": 20,
+"sk": 0
+}
+},
+{
+"type": "test.result",
+"stage": "verify",
+"ts": "2026-12-10T02:53:46.143Z",
+"data": {
+"name": "vitest:backend/tests/integration/sla-business-hours.test.ts",
+"cmd": "npx --no-install vitest run tests/integration/sla-business-hours.test.ts",
+"result": "not_run",
+"duration_s": 0.619,
+"reason": "no tests executed (ran 0 tests, empty or all skipped)"
+}
+},
+{
+"type": "stage.completed",
+"stage": "verify",
+"ts": "2026-12-10T02:54:53.917Z",
+"data": {
+"baseline_line": "baseline: 21 pre-existing failing check(s) (not blocking), 0 introduced; baseline: 2 pre-existing failing check(s) (not blocking), 0 introduced; edited test file red on base by every failing id with the same errors; the cases the change added or edited pass (excused, not blocking): vitest:frontend/src/app/(dashboard)/admin/sla/__tests__/page.test.tsx",
+"not_proven": []
+}
+},
+{
+"type": "stage.started",
+"stage": "commit",
+"ts": "2026-12-10T02:54:53.919Z",
+"data": {}
+},
+{
+"type": "stage.completed",
+"stage": "commit",
+"ts": "2026-12-10T02:54:54.497Z",
+"data": {
+"committed": true,
+"head_sha": "5742308f31f95baa5c1a28ed4ebab81758fa80fb"
+}
+},
+{
+"type": "stage.started",
+"stage": "seal",
+"ts": "2026-12-10T02:54:54.498Z",
+"data": {}
+},
+{
+"type": "receipt.sealed",
+"stage": "seal",
+"ts": "2026-12-10T03:02:14.743Z",
+"data": {
+"receipt_sha256": "89bfece78bf9ab7e0e871482f359462237f4597358f66afb7e2c5d7f79c489be",
+"signed": false,
+"verdict": "PARTIAL",
+"not_proven": [
+"one reviewer",
+"reviewer finding still open after the fix: DEFECT: GET , PATCH and DELETE /calendars/:id , and GET and POST /calendars/:id/holidays , do not validate :id ; only the holiday PATCH and DELETE routes validate params. A non-UUID id reaches Postgres, and from reading plugins/errorHandler.ts the resulting database error is returned as a 503 instea",
+"reviewer finding still open after the fix: UNMET: Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check. The calendar and holiday routes in backend/src/routes/sla.ts use only authenticate , so any signed-in tenant user can create, edit or del",
+"not run: vitest:backend/tests/integration/sla-business-hours.test.ts",
+"outside stated scope: README.md",
+"outside stated scope: backend/src/index.ts",
+"outside stated scope: backend/src/jobs/processors/notifications.ts",
+"outside stated scope: backend/src/jobs/processors/slaBreaches.ts",
+"pre red: displays Active Policies count",
+"pre red: defaults to Policies tab",
+"pre red: switches to Statistics tab",
+"baseline: 21 pre-existing failing check(s) (not blocking), 0 introduced; baseline: 2 pre-existing failing check(s) (not blocking), 0 introduced; edited test file red on base by every failing id with the same errors; the cases the change added or edited pass (excused, not blocking): vitest:frontend/src/app/(dashboard)/admin/sla/__tests__/page.test.tsx",
+"reviewer note, not handed back and not a hold: LIMIT: \"All acceptance criteria pass in CI\" is unverified because I could not run any tests or the migration. The new integration suite runs only when the ONCALL_IT_* variables are set, which ci.yml does and release.yml does not. (disclosed, does not cap: LIMIT)",
+"reviewer note, not handed back and not a hold: LIMIT: The new integration suite shares Redis with other suites and drains the notification queue and obliterates the sla-breaches and sla-monitor queues. I did not check whether this can interfere with the on-call suite when they run in parallel. (disclosed, does not cap: LIMIT)",
+"1 of 16 steps of the own proof fail without the change only where something the change adds is missing (disclosed, does not cap)",
+"visual evidence skipped: playwright not resolvable in the repo"
+],
+"path": null
+}
+},
+{
+"type": "stage.completed",
+"stage": "seal",
+"ts": "2026-12-10T03:02:14.751Z",
+"data": {
+"receipt_sha256": "89bfece78bf9ab7e0e871482f359462237f4597358f66afb7e2c5d7f79c489be",
+"signed": false,
+"verdict": "PARTIAL",
+"issue_acceptance": [
+{
+"line": "With a Mon to Fri 09:00 to 17:00 America/New_York calendar and an 8 hour resolution target, an issue created Friday 16:00 gets `resolution_due` Monday 16:00.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "If that Monday is a configured holiday, `resolution_due` is Tuesday 16:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "An issue created Saturday 10:00 starts its clock Monday 09:00, so a 1 hour response target is due Monday 10:00.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "A policy with no `calendar_id` produces exactly the same due dates as today. A regression test locks this in.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "Moving an issue into a pause status and back out three business hours later extends both due dates by three business hours and records `sla_paused_minutes`.",
+"status": "met",
+"checks": 16
+},
+{
+"line": "No breach is flagged while an issue is paused, even if the original due time passes.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "A due date computed across a US daylight saving change lands on the correct local time.",
+"status": "met",
+"checks": 4
+},
+{
+"line": "Warnings fire once each at 75% and 90% of elapsed business time and are not repeated on later sweeps.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The breach sweep still flags newly breached issues and does not re-flag issues already marked `sla_breached`.",
+"status": "met",
+"checks": 7
+},
+{
+"line": "Only one replica runs each sweep when several backend instances are up.",
+"status": "met",
+"checks": 2
+},
+{
+"line": "Editing a calendar or policy does not change due dates on existing open issues.",
+"status": "met",
+"checks": 10
+},
+{
+"line": "Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check.",
+"status": "met",
+"checks": 23
+},
+{
+"line": "Unit tests cover weekend rollover, holiday skip, pause and resume, DST and the 24x7 fallback. The SLA policy screen has a frontend test for the new fields.",
+"status": "met",
+"checks": 5
+},
+{
+"line": "All acceptance criteria pass in CI.",
+"status": "met",
+"checks": 6
+},
+{
+"line": "The migration applies cleanly to a fresh tenant schema and to an existing one.",
+"status": "met",
+"checks": 8
+},
+{
+"line": "The SLA section of the docs describes calendars, pause statuses and warnings.",
+"status": "met",
+"checks": 1
+},
+{
+"line": "Fresh install (added by Loki): after this change, an empty database set up with the repository's own migrations or setup accepts a first account, tenant or record created through the product's own code path",
+"status": "met",
+"checks": 3
+}
+],
+"issue_acceptance_source": "issue",
+"not_proven": [
+"one reviewer",
+"reviewer finding still open after the fix: DEFECT: GET , PATCH and DELETE /calendars/:id , and GET and POST /calendars/:id/holidays , do not validate :id ; only the holiday PATCH and DELETE routes validate params. A non-UUID id reaches Postgres, and from reading plugins/errorHandler.ts the resulting database error is returned as a 503 instea",
+"reviewer finding still open after the fix: UNMET: Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check. The calendar and holiday routes in backend/src/routes/sla.ts use only authenticate , so any signed-in tenant user can create, edit or del",
+"not run: vitest:backend/tests/integration/sla-business-hours.test.ts",
+"outside stated scope: README.md",
+"outside stated scope: backend/src/index.ts",
+"outside stated scope: backend/src/jobs/processors/notifications.ts",
+"outside stated scope: backend/src/jobs/processors/slaBreaches.ts",
+"pre red: displays Active Policies count",
+"pre red: defaults to Policies tab",
+"pre red: switches to Statistics tab",
+"baseline: 21 pre-existing failing check(s) (not blocking), 0 introduced; baseline: 2 pre-existing failing check(s) (not blocking), 0 introduced; edited test file red on base by every failing id with the same errors; the cases the change added or edited pass (excused, not blocking): vitest:frontend/src/app/(dashboard)/admin/sla/__tests__/page.test.tsx",
+"reviewer note, not handed back and not a hold: LIMIT: \"All acceptance criteria pass in CI\" is unverified because I could not run any tests or the migration. The new integration suite runs only when the ONCALL_IT_* variables are set, which ci.yml does and release.yml does not. (disclosed, does not cap: LIMIT)",
+"reviewer note, not handed back and not a hold: LIMIT: The new integration suite shares Redis with other suites and drains the notification queue and obliterates the sla-breaches and sla-monitor queues. I did not check whether this can interfere with the on-call suite when they run in parallel. (disclosed, does not cap: LIMIT)",
+"1 of 16 steps of the own proof fail without the change only where something the change adds is missing (disclosed, does not cap)",
+"visual evidence skipped: playwright not resolvable in the repo"
+]
+}
+},
+{
+"type": "run.completed",
+"stage": null,
+"ts": "2026-12-10T03:02:26.879Z",
+"data": {
+"verdict": "PARTIAL",
+"pr_url": null,
+"cost_usd": 9.954727900000002,
+"wall_s": 3105.245,
+"not_proven": [
+"one reviewer",
+"reviewer finding still open after the fix: DEFECT: GET , PATCH and DELETE /calendars/:id , and GET and POST /calendars/:id/holidays , do not validate :id ; only the holiday PATCH and DELETE routes validate params. A non-UUID id reaches Postgres, and from reading plugins/errorHandler.ts the resulting database error is returned as a 503 instea",
+"reviewer finding still open after the fix: UNMET: Calendar and holiday endpoints validate input (valid IANA time zone, non-overlapping windows, end after start) and are covered by the SLA permission check. The calendar and holiday routes in backend/src/routes/sla.ts use only authenticate , so any signed-in tenant user can create, edit or del",
+"not run: vitest:backend/tests/integration/sla-business-hours.test.ts",
+"outside stated scope: README.md",
+"outside stated scope: backend/src/index.ts",
+"outside stated scope: backend/src/jobs/processors/notifications.ts",
+"outside stated scope: backend/src/jobs/processors/slaBreaches.ts",
+"pre red: displays Active Policies count",
+"pre red: defaults to Policies tab",
+"pre red: switches to Statistics tab",
+"baseline: 21 pre-existing failing check(s) (not blocking), 0 introduced; baseline: 2 pre-existing failing check(s) (not blocking), 0 introduced; edited test file red on base by every failing id with the same errors; the cases the change added or edited pass (excused, not blocking): vitest:frontend/src/app/(dashboard)/admin/sla/__tests__/page.test.tsx",
+"reviewer note, not handed back and not a hold: LIMIT: \"All acceptance criteria pass in CI\" is unverified because I could not run any tests or the migration. The new integration suite runs only when the ONCALL_IT_* variables are set, which ci.yml does and release.yml does not. (disclosed, does not cap: LIMIT)",
+"reviewer note, not handed back and not a hold: LIMIT: The new integration suite shares Redis with other suites and drains the notification queue and obliterates the sla-breaches and sla-monitor queues. I did not check whether this can interfere with the on-call suite when they run in parallel. (disclosed, does not cap: LIMIT)",
+"1 of 16 steps of the own proof fail without the change only where something the change adds is missing (disclosed, does not cap)",
+"visual evidence skipped: playwright not resolvable in the repo",
+"PR not opened: engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1)"
+]
+}
+}
+]
+}

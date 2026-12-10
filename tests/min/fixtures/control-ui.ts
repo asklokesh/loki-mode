@@ -588,24 +588,27 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (over.includes("renders search input")) throw new Error("an information line is on the overview");
     for (const s of ["promised", "open", "cost"]) if (!over.includes(`#run/s/r/${s}`)) throw new Error(`no link to the ${s} section`);
     const open = page("open");
-    if (open.indexOf("Weakened or changed tests") > open.indexOf("Tests that were already failing before this change")) throw new Error("the holding group is not first");
-    if (!/<details class="grp hold" open="">/.test(open) || /<details class="grp " open="">/.test(open)) throw new Error("only the holding group is open by default");
+    const held = open.indexOf("An existing test was changed."), info = open.indexOf("Tests that were already failing before this change");
+    if (held < 0 || held > info) throw new Error("the holding item is not first");
+    if (/<details class="grp[^"]*" open="">/.test(open)) throw new Error("an information group is open by default (the holding item is listed above them, open)");
     if (!page("promised").includes("creates an alert") || page("promised").includes("renders search input")) throw new Error("the promised section mixes in other lines");
   });
   // Hub review fixes (2026-12-09): one count of what needs a person, a lead sentence that never contradicts the label, the Wall shown before Build,
   // and "Mark as seen" applied to the server's work list and the sidebar counts.
-  await leg("run page review: the tab badge, the To check tile and the lead card count the same items on a PARTIAL run with unclassed lines", async () => {
+  await leg("run page review: the tab badge, the To check tile and the lead card count the same items; a FAILED run counts its unclassed lines, a PARTIAL run only the server's items", async () => {
     const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
     const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
     const un = ["first unclassed line", "second unclassed line", "third unclassed line"].map((t) => ({ kind: "other", plain: t, holds: "unknown" as const, raw: t }));
-    const d = { ...row({ verdict: "PARTIAL", status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null, acceptance: [{ line: "a", status: "met", checks: 1, reason: null }],
-      not_proven: un.map((x) => x.raw), not_proven_plain: un };
-    const html: string = renderToStaticMarkup(createElement(wd.RunPage, { r: d, d, err: null, section: "overview", back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } } }));
-    if (!html.includes("Check the 3 items")) throw new Error("the lead card does not offer the 3 unclassed lines");
+    const at = (verdict: string) => { const d = { ...row({ verdict, status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null, acceptance: [{ line: "a", status: "met", checks: 1, reason: null }], not_proven: un.map((x) => x.raw), not_proven_plain: un };
+      return renderToStaticMarkup(createElement(wd.RunPage, { r: d, d, err: null, section: "overview", back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } } })) as string; };
+    const html = at("FAILED");
+    if (!html.includes("Check the 3 things")) throw new Error("the lead card does not offer the 3 unclassed lines of a FAILED run");
     if (html.includes("nothing holds the label")) throw new Error("the To check tile says nothing holds the label while the lead card lists 3 items");
     if (!/<div class="k">To check<\/div><div class="v warn">3<\/div>/.test(html)) throw new Error("the To check tile does not count 3");
-    if (html.includes("The work is done")) throw new Error("a PARTIAL run leads with the work is done");
+    if (html.includes("The work is done")) throw new Error("a FAILED run leads with the work is done");
+    const p = at("PARTIAL");
+    if (!/<div class="k">To check<\/div><div class="v">0<\/div>/.test(p) || p.includes("Check the")) throw new Error("a PARTIAL run counted lines the server does not hold");
   });
   await leg("run page review: the lead sentence follows the label and the promised lines, never the bare label", async () => {
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
@@ -812,7 +815,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const { displayFor } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
   const fx = JSON.parse(await Bun.file(join(ROOT, "tests/min/fixtures/display-label-run.json")).text()) as { events: { type: string; stage: string | null; data: Record<string, unknown> }[] };
   const evs = (edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => fx.events.map((e) => { const c = structuredClone(e); edit?.(c); return c; });
-  const at = (v: string | null, list = evs()) => displayFor(null as never, "s", "r", v, list as never);
+  // holds (the Hub's holding items) is checked by the hub actions legs; these legs read the label and its reason.
+  const at = (v: string | null, list = evs()) => { const { holds: _h, ...label } = displayFor(null as never, "s", "r", v, list as never); return label; };
   await leg("F2: the FireLater#101 run reads READY FOR REVIEW, 1 item to check", () => eq(at("PARTIAL"), { display_label: "READY FOR REVIEW", display_reason: "1 item to check" }, "display"));
   await leg("F2: an unmet acceptance line stays PARTIAL with the count", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.issue_acceptance as { status: string }[])[3]!.status = "unmet"; })), { display_label: "PARTIAL", display_reason: "1 of 17 acceptance lines not met" }, "unmet"));
   await leg("F2: a check failing on the change stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "verify" && e.type === "stage.completed") (e.data.checks as unknown[]).push({ name: "vitest:new.test.ts", result: "fail" }); })), { display_label: "PARTIAL", display_reason: "1 check fails on the change" }, "failing"));
@@ -825,6 +829,75 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "READY FOR REVIEW" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
     eq(model.chipText(row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed" })), "PARTIAL", "no display label: the verdict");
   });
+}
+
+// Hub actions (2026-12-09): the run a person looked at (hub-actions-run.json, a trimmed real PARTIAL run with two open reviewer findings, a check that
+// did not run and a pull request that was not opened), ingested into a scratch server and read through its own routes, then drawn. One count of
+// what holds the label everywhere, a reading and real controls per kind, delivery at the top, and the next action as the primary button.
+// Planted defects (run 2026-12-09, each applied alone, this driver run, the file restored from a copy; the legs that went red): A1 model.ts
+// groupHolding keeps the "PR not opened" line (count leg); A2 model.ts holdKindOf drops the reviewer-finding rule (count, controls and delivery
+// legs); A3 model.ts nextAction checks fix before publish (delivery leg); A4 CheckItems.tsx why() back to the one sentence for every kind (count leg).
+{
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const wd = await import(join(ui, "components/WorkDetail.tsx"));
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const fx = JSON.parse(await Bun.file(join(ROOT, "tests/min/fixtures/hub-actions-run.json")).text()) as { run_id: string; events: { type: string; stage: string | null; ts: string; data: Record<string, unknown> }[] };
+  const dir = mkdtempSync(join(tmpdir(), "loki-hubact-"));
+  const prevAllow = process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+  const t = createApp({ dbPath: ":memory:", repoDir: dir, answerDir: join(dir, "a"), loopbackOnly: true });
+  const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
+  const send = (method: string, path: string, body?: unknown) => t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }), LOOP);
+  await send("POST", "/v1/ingest", { source: "8fc4ef0141d25c4e", run_id: fx.run_id, events: fx.events.map((e, seq) => ({ v: 1, seq, ts: e.ts, run: fx.run_id, type: e.type, stage: e.stage, data: e.data })) });
+  const base = `/v1/runs/8fc4ef0141d25c4e/${fx.run_id}`;
+  const d = await (await send("GET", base)).json(), checks = await (await send("GET", `${base}/checks`)).json(), decisions = await (await send("GET", `${base}/decisions`)).json(), work = await (await send("GET", "/v1/work?bucket=all")).json();
+  const page = (section: string, over: Record<string, unknown> = {}): string => renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...over }, d: { ...d, ...over }, err: null, section, back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {}, checks, decisions, events: [] }));
+  const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  await leg("hub actions: one count everywhere: the list row, the headline, the tab badge, the To check tile and tab all read 2 kinds (2 reviewer findings, 1 check did not run); PR not opened is never an item", () => {
+    eq([d.display_reason, checks.items.length], ["2 items left to finish", 3], "the run's own reason and the server's three items");
+    const line = "2 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run.";
+    eq(model.workReason(work.work[0]), line, "the work list row");
+    const over = page("overview"), open = page("open");
+    if (!text(over).includes(line) || !text(open).includes(line)) throw new Error("the Overview or To check does not name the two kinds");
+    if (!/To check<i class="hot">2<\/i>/.test(over)) throw new Error("the tab badge is not 2");
+    if (!/<div class="k">To check<\/div><div class="v warn">2<\/div>/.test(over)) throw new Error("the To check tile is not 2");
+    if (!text(open).includes("2 things to check.")) throw new Error("the To check tab does not say 2 things");
+    eq((open.match(/<span class="num">/g) ?? []).length, 2, "two numbered entries on To check");
+    const g = model.groupHolding([...checks.items, { kind: "other", plain: "PR not opened: x", raw: "PR not opened: push failed" }]);
+    eq(g.map((x: { kind: string; items: unknown[] }) => [x.kind, x.items.length]), [["finding", 2], ["notrun", 1]], "groups, the delivery line left out");
+    eq(model.holdingLine(model.groupHolding([checks.items[0], checks.items[1]].filter((i: { kind: string }) => i.kind !== "other").concat(checks.items.filter((i: { kind: string }) => i.kind === "other").slice(0, 1)))), "2 things keep it from verified: 1 reviewer finding is still open, and 1 check did not run.", "1 finding and 1 check that did not run are 2 things (the engine's reason would say 1 item left to finish)");
+    for (const h of [over, open]) if (h.includes("Read it and decide whether it should keep the label where it is.")) throw new Error("the old sentence is still drawn");
+  });
+  await leg("hub actions: each kind reads plainly with its controls: findings as text with their tag and a fix action, the check with why and its command, decisions off with the reason on a PARTIAL run", () => {
+    const open = page("open"), t2 = text(open);
+    for (const want of [">DEFECT</span>", ">UNMET</span>", "Have Loki fix these 2 findings", "The start cannot carry a note", "Read the whole finding", "it ends here in the run&#x27;s own record",
+      "The file ran, but no test in it ran: it has no tests, or every test in it was skipped.", "cd backend &amp;&amp; npx --no-install vitest run tests/integration/sla-business-hours.test.ts", ">Copy the command</button>",
+      "Decisions are taken only on a run labelled READY FOR REVIEW. This one reads PARTIAL"]) if (!open.includes(want)) throw new Error(`To check lacks: ${want}`);
+    if (t2.includes("reviewer finding still open after the fix")) throw new Error("the engine prefix is shown");
+    if (!/<button class="btn" disabled="" title="Decisions are taken only[^"]*">It is fair as it is<\/button>/.test(open)) throw new Error("the finding's decision button is not off with its reason");
+    const f = model.findingOf("reviewer finding still open after the fix: UNMET: First sentence here is long enough. And a second part that the record cuts mid-wo");
+    eq([f.tag, f.short, f.more, f.cut], ["UNMET", "First sentence here is long enough.", true, true], "finding reading");
+    eq([model.notRunWhy("no tests executed (ran 0 tests, empty or all skipped)")?.startsWith("The file ran"), model.notRunWhy("odd reason"), model.notRunWhy(null)], [true, "Loki recorded: odd reason", null], "why a check did not run");
+  });
+  await leg("hub actions: delivery is at the top: no pull request names why, the branch, the command and Open the pull request as the primary button; with a pull request it is a link and the next action is the fix", () => {
+    const over = page("overview");
+    const top = over.indexOf("No pull request was opened."), lead = over.indexOf("Not verified yet.");
+    if (top < 0 || top > lead) throw new Error("the delivery card is not above the lead card");
+    for (const want of ["Loki could not push the branch to GitHub: the push was refused or failed.", "engine10-push: push refused or failed (rc=1)", `loki/${fx.run_id}`, `loki pr ${fx.run_id}`]) if (!over.includes(want)) throw new Error(`delivery lacks: ${want}`);
+    eq((over.match(/class="btn pri"/g) ?? []).length, 1, "one primary button");
+    if (!/<button class="btn pri"[^>]*>Open the pull request<\/button>/.test(over)) throw new Error("Open the pull request is not the primary button");
+    if (!page("promised").includes("No pull request was opened.")) throw new Error("delivery is not shown on another tab");
+    const withPr = page("overview", { pr_url: "https://github.com/asklokesh/FireLater/pull/120", pr_draft: true });
+    if (!withPr.includes(">draft pull request #120 on github.com</a>") || withPr.includes(">Open the pull request</button>")) throw new Error("with a pull request the card is not its link");
+    if (!/<button class="btn pri"[^>]*>Have Loki fix these 2 findings<\/button>/.test(withPr)) throw new Error("with a pull request the fix is not the primary action");
+    eq([model.nextAction({ canPublish: true, canFix: true, findings: 2, holding: 2, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: true }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 0, canReady: false })], ["publish", "check", "ready", null], "the order");
+    const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
+    if (!/<button class="btn" disabled="" title="Loki opens a pull request only for work labelled[^"]*">Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
+  });
+  t.close(); rmSync(dir, { recursive: true, force: true });
+  if (prevAllow === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = prevAllow;
 }
 
 // Hub wiring (rel-hub-final, 2026-12-09): the UI calls the four Hub routes (decisions.ts, steer.ts, contract.ts, runners.ts) with exactly the paths and
