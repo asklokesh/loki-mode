@@ -362,6 +362,7 @@ r="$(cd "$ROOT/loki-ts" && RC_DIR="$PP/canary" bun -e 'const { readFileSync } = 
 #   IF1a verify_cmd.ts checkLogSeal: drop the `done >= 0 &&` guard; every IF1 verdict reads "passport not issued: undefined is not an object".
 #   IF1b verify_cmd.ts checkLogSeal: drop the in-flight return; every IF1 verdict reads "receipt is UNCHECKED locally".
 #   IF1c receipt_surface.ts passportLines: print the missing reason under "## Proof passport" again; the IF1 not-signed leg fails.
+#   IF1d stages/pr.ts: drop the notProvenOut.push(unsigned); the IF1 pr-stage wiring leg fails.
 cat > "$PP/inflight.ts" <<'TS'
 // inflight.ts <out> <verdict>: a run directory as the pr stage sees it, then the comment built from it, checked as a reader would.
 import { createHash, createPublicKey, sign } from "node:crypto";
@@ -405,8 +406,12 @@ for V in VERIFIED PARTIAL FAILED; do
         && ok "IF1 $V run at the pr stage (checkpoint sealed, no run.completed yet): the comment carries an envelope that verifies; unchecked unlisted, verified listed" \
         || bad "IF1 $V in-flight comment gave: $r"
 done
-r="$(cd "$ROOT/loki-ts" && bun -e 'const s = await import("./src/util/receipt_surface.ts"); const c = s.renderReceiptComment({ verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: "e10-if1", passport: { missing: "no receipt signing key on this machine; passport not issued" } }); console.log([c.includes("## Not signed"), c.includes("This receipt is not signed, so anyone checking it reads it as unverified. Why: no receipt signing key"), c.includes("Proof passport")].join(","));' 2>&1 | tail -1)"
-[ "$r" = "true,true,false" ] && ok "IF1 not signed: the comment says in plain words that the receipt is not signed and why" || bad "IF1 not-signed comment gave: $r"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const s = await import("./src/util/receipt_surface.ts"); const c = s.renderReceiptComment({ verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: "e10-if1", passport: { missing: "no receipt signing key on this machine; passport not issued" } }); console.log([c.includes("## Not signed"), c.includes("This receipt is not signed, so anyone checking it reads it as unverified. Why: no receipt signing key"), c.includes("Proof passport"), s.unsignedReceiptNote({ missing: "why" }), s.unsignedReceiptNote({ envelope: "e", jwk: "j", kid: "k", head: "h" })].join(","));' 2>&1 | tail -1)"
+[ "$r" = "true,true,false,receipt comment not signed: why," ] && ok "IF1 not signed: the comment says in plain words that the receipt is not signed and why; the not-proven line names it" || bad "IF1 not-signed comment gave: $r"
+# The pr stage puts that line in the run's not-proven list and a receipt.unsigned event whenever a comment is posted to a pull request (static: runPr needs a forge).
+PRS="$ROOT/loki-ts/src/engine10/stages/pr.ts"
+grep -qF 'const unsigned = commentOn && !localOk ? unsignedReceiptNote(passport) : null;' "$PRS" && grep -qF 'if (unsigned) { notProvenOut.push(unsigned); ctx.emit("receipt.unsigned", "pr", { reason: unsigned }); }' "$PRS" && grep -qF 'buildPassport(ctx.runDir, process.env, { anyVerdict: true, inFlight: true })' "$PRS" && grep -qF '"receipt.unsigned",' "$ROOT/loki-ts/src/engine10/types.ts" \
+    && ok "IF1 pr stage: verifies in flight, and an unsigned comment adds the not-proven line and a receipt.unsigned event" || bad "IF1 pr stage wiring for an unsigned comment is missing"
 
 # Review queue: a fake gh serves 7 loki/* PRs and 1 other PR; the real CLI (from source) judges them.
 cat > "$PP/bin/gh" <<'GH'

@@ -125,6 +125,10 @@ const DSSE_MARK = "<!-- loki-passport:dsse -->", JWK_MARK = "<!-- loki-passport:
 function passportBlock(mark: string, file: string, body: string): string[] {
   return [mark, `<details><summary>${file}</summary>`, "", "```json", body, "```", "", "</details>"];
 }
+/** The one not-proven line (and receipt.unsigned reason) of a receipt comment that carries no signed envelope; null when it carries one. */
+export function unsignedReceiptNote(p: Passport): string | null {
+  return "missing" in p ? `receipt comment not signed: ${p.missing}` : null;
+}
 function passportLines(p: Passport | null | undefined): string[] {
   if (!p) return [];
   if ("missing" in p) return ["## Not signed", `- This receipt is not signed, so anyone checking it reads it as unverified. Why: ${p.missing}`];
