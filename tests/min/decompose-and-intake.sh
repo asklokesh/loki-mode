@@ -340,7 +340,7 @@ case "$OUT" in *"sizes large"*|*"split into"*|*"Split planning"*) wsplit=yes ;; 
     || { bad "whole-first: the epic did not run as one whole-issue run (split text: $wsplit, events: ${WEV:-none}, rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 wstages="$(python3 -I -c 'import json,sys
 ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-print(" ".join("%s:%s" % (e["stage"], e["type"].split(".")[1]) for e in ev if e["type"] in ("stage.completed", "stage.skipped") and e["stage"] in ("plan", "wall")))' "$WEV" 2>/dev/null)"
+print(" ".join(sorted("%s:%s" % (e["stage"], e["type"].split(".")[1]) for e in ev if e["type"] in ("stage.completed", "stage.skipped") and e["stage"] in ("plan", "wall"))))' "$WEV" 2>/dev/null)" # plan and wall run concurrently (machine.ts Promise.allSettled): their end events come in either order
 [ "$wsize" = large ] && [ "$wstages" = "plan:skipped wall:skipped" ] && ok "whole-first: the whole-issue run takes the measured LOKI_UNIT_ID=whole path: sized large by structure, no plan session (the epic lists its own acceptance criteria, #701), Wall off by default" \
     || bad "whole-first: the whole-issue run sized '${wsize:-none}' with stages '${wstages:-none}' (want large, plan:skipped wall:skipped)"
 
@@ -478,8 +478,9 @@ cat > "$T/bin-cont/gh" <<GH
 [ "\${1:-}" = "--version" ] && { echo "gh version 2.80.0 (stub)"; exit 0; }
 all="\$*"
 case "\$all" in
-  "pr list --repo acme/search --state open --json number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName --limit 500")
-    printf '[{"number":7,"headRefName":"%s","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$CB" "$CHEAD"; exit 0 ;;
+  "pr list --repo acme/search --state open --json number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title --limit 500") # title: CONTINUE-ANYWHERE (issues_run.ts rerunDecision) reads it
+    printf '[{"number":7,"title":"loki: search","headRefName":"%s","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$CB" "$CHEAD"; exit 0 ;;
+  "pr view 7 --repo acme/search --json author,comments") echo '{"author":{"login":"acme"},"comments":[]}'; exit 0 ;; # no receipt comment: the draft's holds come from the local receipt
   "pr list --repo acme/search --head $CB "*) echo "https://github.com/acme/search/pull/7"; exit 0 ;;
   "pr list --repo acme/search --head "*) exit 0 ;;
   "api repos/acme/search --jq .permissions.push") echo true; exit 0 ;;
@@ -862,9 +863,9 @@ PY
 )"
     echo "    prove $name: $PVS"
 }
-pv_kept() { # pv_kept: the PR leg's outcome is PARTIAL with one local PR whose pushed branch holds the change (never BLOCKED, FAILED or a dropped branch)
+pv_kept() { # pv_kept: the PR leg's outcome is PARTIAL (the display reason in parentheses since #760 F2, never READY FOR REVIEW) with one local PR whose pushed branch holds the change (never BLOCKED, FAILED or a dropped branch)
     local b; b="$(python3 -I -c 'import json,sys; print(next((json.loads(l)["data"].get("url","") for l in open(sys.argv[1]) if "\"pr.opened\"" in l), ""))' "$PVD/events.jsonl" 2>/dev/null)"
-    grep -Eq '^Outcome: +PARTIAL$' <<< "$OUT" && grep -Eq '^PR: +local:///' <<< "$OUT" && [ -n "$b" ] && grep -q 'export function multiply' <<< "$(git -C "$PVR-origin.git" show "${b##*#}:calc.ts" 2>/dev/null)"
+    grep -Eq '^Outcome: +PARTIAL( \([^()]+\))?$' <<< "$OUT" && grep -Eq '^PR: +local:///' <<< "$OUT" && [ -n "$b" ] && grep -q 'export function multiply' <<< "$(git -C "$PVR-origin.git" show "${b##*#}:calc.ts" 2>/dev/null)"
 }
 pv_run pass E2E_STUB_USAGE=10 E2E_STUB_REPLY_MARK=IMPLEMENTER_REPLY_7f3a E2E_STUB_PROVE_BRIEF_LOG="$T/pv-pass.brief"
 case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; base=run; events=1/2/1; wall; stages=intake,{plan,wall},implement,prove,verify,commit,seal; "*"; lines=") pv1=ok ;; *) pv1=bad ;; esac
