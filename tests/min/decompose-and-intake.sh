@@ -766,7 +766,7 @@ console.log([errCard === null, onPath.length === 1 && onPath[0].on_path === true
 # `bare ||` from skip (the bare rows read today's reasons).
 PLB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
-for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // hermetic: no judge call (lib.sh sets it; the wipe above removed it)
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), pr = await import(R + "/loki-ts/src/engine10/proof_rerun.ts");
 const errs = []; process.stderr.write = (s) => { errs.push(String(s)); return true; };
 const run = async (name, intake, mode) => {
@@ -790,10 +790,11 @@ console.log(out.join("|"));
 # A judged-smaller answer never lowers a task the rule sized large by structure (not a file count, not a fix run): it is still planned and the judgment unused.
 # Plants: (1) sizing.ts effectiveSize: drop "|| larger" (the up row reads skipped:small:true:false); (2) widen larger to any disagreement,
 # judged.size !== rule.size (the down row reads skipped:small:true:true). A2: a judged "plan" on a size the rule would not plan keeps the plan session (the
-# plan row). Plant (3): plan.ts: drop "!judgedPlan &&" from skip (the plan row reads skipped:small:true:false:false).
+# plan row), except under LOKI_ROUTER=auto, where that plan runs on Opus and hardReason decides (the preset row). Plant (3): plan.ts: drop "!judgedPlan &&"
+# from skip (the plan row reads skipped:small:true:false:false). Plant (4): plan.ts: drop "&& !pr.preset" from judgedPlan (the preset row reads planned).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
-for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // hermetic: no judge call (lib.sh sets it; the wipe above removed it)
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), sz = await import(R + "/loki-ts/src/engine10/sizing.ts");
 const run = async (name, task, judged) => {
   const d = T + "/jup-" + name, rd = d + "/.loki/runs/r"; fs.mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });
@@ -810,9 +811,10 @@ console.log([text.length < sz.smallMaxChars() ? "short" : "long",
   await run("none", text, null),
   await run("up", text, { size: "large", plan_or_skip: "plan", reason: "Two broad deliverables that should be planned first." }),
   await run("plan", text, { size: "small", plan_or_skip: "plan", reason: "Small, but the two parts need an order." }),
+  await (async () => { process.env.LOKI_ROUTER = "auto"; try { return await run("preset", text, { size: "small", plan_or_skip: "plan", reason: "Small, but the two parts need an order." }); } finally { delete process.env.LOKI_ROUTER; } })(),
   await run("down", epic, { size: "small", plan_or_skip: "skip", reason: "one page" })].join("|"));
 ' 2>&1)"
-[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|planned:small:false:false:false|planned:large:false:false:false" ] \
+[ "$JUP" = "short|skipped:small:true:none:false|planned:large:false:true:true|planned:small:false:false:false|skipped:small:true:false:false|planned:large:false:false:false" ] \
     && ok "JUDGE INTAKE up: a short free-text task the rule sizes small (0 named files) is planned as large when the judge says large, with the judged reason on the size, and is planned at its own size when the judge says plan; a judged-small answer does not lower a task the rule sized large by structure" \
     || bad "JUDGE INTAKE up gave: $JUP"
 # --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
