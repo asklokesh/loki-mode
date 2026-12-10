@@ -383,6 +383,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const r = await prRun(A, idP, rdP, `loki/${idP}`, baseA), modes = readFileSync(wlog, "utf8").split("\n").filter(Boolean);
     eq([r.status, tipOn(o2, "loki/issue-10"), modes], ["failed", tip, ["push-pr"]], `paused holder: ${r.reason}`);
     yes(/^claim lost: /.test(r.reason ?? "") && (r.reason ?? "").includes("loki claim --takeover 10") && (r.reason ?? "").includes(`kept on loki/${idP}`), `reason: ${r.reason}`);
+    yes(/ The holder(?:'s pull request: | is run (?:e10|takeover)-)/.test(r.reason ?? ""), `the stop names the holder (its pull request, else its run): ${r.reason}`);
     eq([ir.heldClaim(rdP), g(A, "rev-parse", `loki/${idP}`)], [null, paused], "the lost claim is no longer held; the local work is kept");
   });
   await leg("K2c a takeover between the push and the side effects: the branch is read again before each one, and none is made once it moved", async () => {
