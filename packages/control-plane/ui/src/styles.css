@@ -448,3 +448,19 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 .plainlist li{margin:4px 0}
 .steer{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
 .steer>h4{font-size:15px;margin:0 0 4px;font-weight:600}
+/* Repository page: the Open issues card (RepoIssues.tsx). Existing colours only. */
+.ihead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.ititle{font-weight:500;cursor:pointer}
+tr.off .ititle{color:var(--fg3);cursor:default}
+tr.on td{background:var(--acbg)}
+td input[type="checkbox"]{width:16px;height:16px}
+.lbl{display:inline-block;font-size:12px;color:var(--fg2);background:var(--sunk);border-radius:999px;padding:1px 8px;margin:2px 4px 2px 0;white-space:nowrap}
+.isel{align-self:center}
+.ibar{margin-top:16px;padding:16px 18px;border-radius:18px;background:var(--sunk)}
+.iwhere{border:0;padding:0;margin:0 0 12px;display:flex;flex-direction:column;gap:6px;font-size:13.5px}
+.iwhere legend{font-size:12.5px;color:var(--fg3);font-weight:500;margin-bottom:4px}
+.iwhere select{border:1px solid var(--line2);border-radius:14px;padding:7px 12px;background:var(--panel);max-width:360px}
+.itotal{margin-top:12px;font-size:13.5px;color:var(--fg2)}
+.ires{list-style:none;padding:0;margin:8px 0 0;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.ires .r-started b{color:var(--ok)}.ires .r-skipped b{color:var(--warn)}.ires .r-refused b{color:var(--bad)}
+.ikept{margin-top:18px}

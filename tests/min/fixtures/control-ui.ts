@@ -1071,6 +1071,106 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     m = ""; await api.forgetRunner("rn_abcdefghijklmnop").catch((e: Error) => { m = e.message; });
     eq(m, "runner not found", "a coded 404 reads the server's sentence");
   });
+  // ---- Repository page: Open issues card (RepoIssues.tsx, lib/issues.ts) against GET /v1/repos/issues and POST /v1/repos/start-issues ----
+  // Planted defects (Builder 4, 2026-12-10; each applied alone to a committed tree, run with a throwaway HOME, restored with git checkout):
+  //   I1 lib/issues.ts startBody always sends checkout (null with managed): the "sends exactly the route's fields" leg turns red.
+  //   I2 lib/issues.ts issueBlock ignores covered_by_pr: the "disabled rows say why" leg turns red.
+  //   I3 lib/issues.ts startBar total ignores the count (cap only): the "selection bar maths" leg turns red.
+  //   I4 api.ts startIssues throws on every 409: the "each result state" leg turns red.
+  {
+    const ri = await import(join(ui, "components/RepoIssues.tsx"));
+    const rp = await import(join(ui, "components/Repo.tsx"));
+    const li = await import(join(ui, "lib/issues.ts"));
+    const { checkMany } = await import(join(ROOT, "packages/control-plane/src/server/spawn.ts"));
+    const NOW = Date.parse("2026-12-10T12:00:00Z");
+    const iss = (n: number, o: Record<string, unknown> = {}) => ({ number: n, title: `Issue ${n}`, url: `https://github.com/acme/api/issues/${n}`, labels: [], updated_at: "2026-12-08T12:00:00Z", covered_by_pr: false, live: false, leased_by: null, last_run: null, ...o });
+    const data = { repo: "acme/api", key: "github.com/acme/api", prs_checked: true, issues: [
+      iss(11, { title: "Login fails on Safari", labels: ["bug", "p1"], updated_at: "2026-12-10T09:00:00Z" }), iss(12, { title: "Add CSV export", labels: ["feature"] }),
+      iss(13, { covered_by_pr: true, title: "Fix typo in README" }), iss(14, { live: true, leased_by: { run_id: "e10-run14", host_id: "h1", expires_at: "2026-12-10T12:10:00Z" }, title: "Slow search" }),
+      iss(15, { title: "Dark mode", updated_at: null, last_run: "e10-old15" })] };
+    const form = (o: Record<string, unknown> = {}) => ({ selected: [], cap: "", parallel: 3, where: "managed", checkout: null, ...o });
+    const noop = () => {};
+    const view = (o: Record<string, unknown> = {}) => html(createElement(ri.IssuesView, { repo: "acme/api", st: { data, err: null, loading: false }, form: form(), checkouts: [], busy: false, outcome: null, now: NOW, onToggle: noop, onAll: noop, onClear: noop, onForm: noop, onStart: noop, onRefresh: noop, ...o }));
+    const page = (issues: unknown) => html(createElement(rp.RepoView, { name: "acme/api", d: { work: [], workErr: null, workMissing: false, know: null, knowErr: null }, onShowWork: noop, issues }));
+
+    await leg("repo issues: the repository page lists open issues with a check box, labels and when each changed; covered and leased rows are disabled and say why", () => {
+      const h = page(createElement(ri.IssuesView, { repo: "acme/api", st: { data, err: null, loading: false }, form: form(), checkouts: [], busy: false, outcome: null, now: NOW, onToggle: noop, onAll: noop, onClear: noop, onForm: noop, onStart: noop, onRefresh: noop }));
+      for (const t of [">Open issues</h3>", "#11 Login fails on Safari", "<span class=\"lbl\">bug</span>", "<span class=\"lbl\">p1</span>", ">3h ago</time>", ">2d ago</time>", "last run e10-old15", "Being worked on now by run e10-run14", "An open Loki pull request already covers it", ">Select all</button>", ">Clear</button>"])
+        if (!h.includes(t)) throw new Error(`the page lacks: ${t}`);
+      eq((h.match(/type="checkbox"/g) ?? []).length, 5, "one check box per issue");
+      eq([...h.matchAll(/<input type="checkbox" id="iss-(\d+)"[^>]*disabled=""/g)].map((m) => m[1]), ["13", "14"], "covered and leased rows are disabled");
+      if (!h.includes('aria-describedby="iss-13-why"') || !h.includes('id="iss-13-why"')) throw new Error("a disabled row's reason is not tied to its check box");
+      eq(li.selectable(data.issues), [11, 12, 15], "select all picks only the rows that can start");
+      eq(li.keepSelected([11, 13, 99, 15], data.issues), [11, 15], "a refresh drops rows that are gone or can no longer start");
+      if (h.includes("Where to run")) throw new Error("the start bar shows with nothing selected");
+    });
+    await leg("repo issues: empty, loading and error read in plain words; unread pull requests turn Start off", () => {
+      if (!view({ st: { data: null, err: null, loading: true } }).includes("Loading the open issues from GitHub")) throw new Error("loading");
+      if (!view({ st: { data: { ...data, issues: [] }, err: null, loading: false } }).includes("acme/api has no open issues on GitHub.")) throw new Error("empty");
+      if (!view({ st: { data: null, err: "gh issue list failed: HTTP 401", loading: false } }).includes("gh issue list failed: HTTP 401")) throw new Error("error");
+      const unread = view({ st: { data: { ...data, prs_checked: false }, err: null, loading: false }, form: form({ selected: [11], cap: "5" }) });
+      if (!unread.includes("could not read the open pull requests of acme/api") || !/<button class="btn pri"[^>]*disabled=""[^>]*>Start 1 run<\/button>/.test(unread)) throw new Error("unread pull requests do not turn Start off");
+    });
+    await leg("repo issues: the selection bar maths and the reason Start is off", () => {
+      const b = (o: Record<string, unknown>, prs = true) => li.startBar(form(o), prs);
+      const three = b({ selected: [11, 12, 15], cap: "5.50" });
+      eq([three.count, three.cap, three.total, three.canStart, three.why], [3, 5.5, 16.5, true, null], "three at 5.50");
+      eq(b({ selected: [11], cap: "$2" }).total, 2, "one at $2");
+      eq(b({ selected: [], cap: "5" }).why, "Select at least one issue.", "nothing selected");
+      eq(b({ selected: [11, 12], cap: "" }).why, "Set a cost cap per run in USD.", "no cap");
+      for (const bad of ["0", "abc", "5.555", "-1"]) if (b({ selected: [11], cap: bad }).canStart) throw new Error(`cap ${bad} was accepted`);
+      eq(b({ selected: Array.from({ length: 21 }, (_, k) => k + 1), cap: "5" }).why, "Select 20 issues or fewer; this is the most Loki starts at once.", "over 20");
+      eq(b({ selected: Array.from({ length: 20 }, (_, k) => k + 1), cap: "5" }).canStart, true, "20 is allowed");
+      eq(b({ selected: [11], cap: "5", where: "checkout", checkout: null }).why, "Choose the folder to run in.", "checkout with no folder");
+      if (b({ selected: [11], cap: "5" }, false).canStart) throw new Error("Start is on while pull requests are unread");
+      const h = view({ form: form({ selected: [11, 12, 15], cap: "5" }) });
+      for (const t of ["Where to run", "In Loki&#x27;s own copy of the repository", "Cost cap per run (USD, required)", "How many at once", "3 runs at most $5.00 each: <b>$15.00</b> at most in total", ">Start 3 runs</button>"])
+        if (!h.includes(t)) throw new Error(`the bar lacks: ${t}`);
+      eq([...h.matchAll(/<option value="(\d)"/g)].map((m) => m[1]), ["1", "2", "3", "4"], "1 to 4 at once");
+      if (/disabled=""[^>]*>Start 3 runs/.test(h)) throw new Error("Start is disabled with a cap and three selected");
+      const nocap = view({ form: form({ selected: [11, 12, 15] }) });
+      if (!/<button class="btn pri"[^>]*disabled=""[^>]*>Start 3 runs<\/button><span id="iss-why" class="hint isel">Set a cost cap per run in USD.<\/span>/.test(nocap)) throw new Error("no cap does not disable Start with its reason");
+      if (!view({ form: form({ selected: [11], cap: "5" }) }).includes("In a folder on this machine that has run Loki on it</label><span class=\"hint\">No folder on this machine has run Loki")) throw new Error("the folder choice with no folder does not say why");
+    });
+    await leg("repo issues: Start sends exactly the route's fields, checkout only with a chosen folder, and the server's own check accepts it", async () => {
+      const m = li.startBody("acme/api", form({ selected: [11, 15], cap: "5", parallel: 2 }));
+      eq(m, { repo: "acme/api", numbers: [11, 15], where: "managed", per_run_usd: 5, parallel: 2 }, "managed body");
+      const c = li.startBody("acme/api", form({ selected: [12], cap: "2.50", where: "checkout", checkout: "0123456789abcdef" }));
+      eq(c, { repo: "acme/api", numbers: [12], where: "checkout", per_run_usd: 2.5, parallel: 3, checkout: "0123456789abcdef" }, "checkout body");
+      eq(li.startBody("acme/api", form({ selected: [11] })), null, "no body without a cap");
+      for (const x of [m, c]) { const r = checkMany(x); if (!r.ok) throw new Error(`the server refuses the UI's body: ${r.error}`); }
+      sent = []; answer = (s) => json(s.method === "GET" ? data : { ok: true, pid: 4242, command: "start acme/api#11 acme/api#15 --parallel 2", batch: "hub-1", issues: [{ number: 11, status: "started", reason: null, code: null }, { number: 15, status: "started", reason: null, code: null }] });
+      await api.getRepoIssues("Acme/API");
+      await api.startIssues(m);
+      eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [["GET", "/v1/repos/issues?repo=Acme%2FAPI", null, null], ["POST", "/v1/repos/start-issues", m, "application/json"]], "calls");
+      eq(li.checkoutChoices([{ runs: [{ source_id: "aaaaaaaaaaaaaaaa", started_at: "2026-12-01T00:00:00Z" }, { source_id: "bbbbbbbbbbbbbbbb", started_at: "2026-12-09T00:00:00Z" }, { source_id: "aaaaaaaaaaaaaaaa", started_at: "2026-12-05T00:00:00Z" }, { source_id: "not-a-source", started_at: null }] }] as never), [{ id: "bbbbbbbbbbbbbbbb", last: "2026-12-09T00:00:00Z" }, { id: "aaaaaaaaaaaaaaaa", last: "2026-12-05T00:00:00Z" }], "folders from the work list, newest first, one each");
+    });
+    await leg("repo issues: each result state reads in plain words: started, skipped with its reason, refused with its reason, nothing started, and a refusal", async () => {
+      const mixed = [{ number: 11, status: "started", reason: null, code: null }, { number: 13, status: "skipped", reason: "an open Loki pull request already covers this issue", code: "covered_by_pr" }, { number: 14, status: "refused", reason: "run e10-run14 holds this issue (until 2026-12-10T12:10:00Z)", code: "leased" }];
+      answer = () => json({ ok: true, pid: 1, command: "x", batch: null, issues: mixed });
+      const ok = await api.startIssues({ repo: "acme/api", numbers: [11, 13, 14], where: "managed", per_run_usd: 5, parallel: 3 });
+      eq([ok.ok, ok.issues.length], [true, 3], "200 answer");
+      const h = view({ outcome: { ok: true, text: ri.outcomeText(true, mixed), issues: mixed } });
+      for (const t of ["Started 1 run. They show under All work as they begin.", "<b>#11</b> Started", "<b>#13</b> Skipped: an open Loki pull request already covers this issue", "<b>#14</b> Refused: run e10-run14 holds this issue (until 2026-12-10T12:10:00Z)"])
+        if (!h.includes(t)) throw new Error(`the result lacks: ${t}`);
+      answer = () => json({ ok: false, error: "nothing was started", issues: [mixed[1], mixed[2]] }, 409);
+      const none = await api.startIssues({ repo: "acme/api", numbers: [13, 14], where: "managed", per_run_usd: 5, parallel: 3 });
+      eq([none.ok, none.issues.map((a: { status: string }) => a.status)], [false, ["skipped", "refused"]], "a 409 with issues is an answer, not a throw");
+      eq(ri.outcomeText(false, none.issues, (none as { error: string }).error), "Nothing was started.", "nothing started");
+      answer = () => json({ error: "per_run_usd is required: a positive USD amount per run such as 5 or 5.50" }, 400);
+      let m = ""; await api.startIssues({ repo: "acme/api", numbers: [11], where: "managed", per_run_usd: 0, parallel: 3 }).catch((e: Error) => { m = e.message; });
+      eq(m, "per_run_usd is required: a positive USD amount per run such as 5 or 5.50", "a 400 throws the server's sentence");
+      answer = () => json({ error: "a run is already starting" }, 409);
+      m = ""; await api.startIssues({ repo: "acme/api", numbers: [11], where: "managed", per_run_usd: 5, parallel: 3 }).catch((e: Error) => { m = e.message; });
+      eq(m, "a run is already starting", "a 409 without issues throws");
+      eq(li.answerText({ number: 1, status: "skipped", reason: null, code: "covered_by_pr" }), "Skipped: an open Loki pull request already covers it", "a reason from the code when none is sent");
+    });
+    await leg("repo issues: kept folders are listed with the path and the reason when given, and not drawn otherwise", () => {
+      const h = view({ kept: [{ run_id: "e10-k1", path: "/home/u/.loki/repos/github.com/acme/api/worktrees/e10-k1", kept_reason: "not_pushed", ended_at: null }] });
+      if (!h.includes("Folders kept after a run") || !h.includes("/home/u/.loki/repos/github.com/acme/api/worktrees/e10-k1") || !h.includes("run e10-k1: its branch was not pushed")) throw new Error("kept folder not listed with its reason");
+      if (view({ kept: [] }).includes("Folders kept after a run")) throw new Error("an empty kept list is drawn");
+    });
+  }
   globalThis.fetch = realFetch;
 }
 

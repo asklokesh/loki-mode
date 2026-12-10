@@ -481,3 +481,27 @@ export const startContract = (id: string): Promise<{ ok: true; pid: number; comm
 
 /** True when a call failed because this control service does not serve the route (an older server). */
 export const notServed = (e: unknown): boolean => e instanceof HttpError && (e.status === 404 || e.status === 405) && !e.code;
+
+// ---- Open issues of one repository and a start of several (server repos.ts and routes/start.ts, loopback only). ----
+/** GET /v1/repos/issues row. leased_by is set only while a run holds the issue (live); covered_by_pr when an open Loki pull request covers it. */
+export interface IssueRow { number: number; title: string; url: string; labels: string[]; updated_at: string | null; covered_by_pr: boolean; live: boolean; leased_by: { run_id: string; host_id: string; expires_at: string } | null; last_run: string | null }
+/** prs_checked false: gh could not list the open pull requests, so covered_by_pr is false on every row and the start route refuses until it can. */
+export interface IssuesResponse { repo: string; key: string; prs_checked: boolean; issues: IssueRow[] }
+export const getRepoIssues = (repo: string): Promise<IssuesResponse> => get<IssuesResponse>(`/v1/repos/issues?repo=${encodeURIComponent(repo)}`);
+/** POST /v1/repos/start-issues body. checkout (a 16-hex source id) only with where "checkout". per_run_usd is each run's own cap. */
+export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd: number; parallel: number }
+export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string }
+/** ok true (200): at least one issue started. ok false (409): nothing started, and issues says why for each. */
+export type StartIssuesResult = { ok: true; pid: number; command: string; batch: string | null; issues: IssueAnswer[] } | { ok: false; error: string; issues: IssueAnswer[] };
+/** A 409 that lists the issues is an answer (each one skipped or refused with its reason), not a failure; every other refusal throws HttpError. */
+export async function startIssues(body: StartIssuesBody): Promise<StartIssuesResult> {
+  const res = await fetch(`${base()}/v1/repos/start-issues`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+  if (res.status === 409) {
+    const j = (await res.clone().json().catch(() => null)) as { error?: unknown; issues?: unknown } | null;
+    if (j && Array.isArray(j.issues)) return { ok: false, error: typeof j.error === "string" ? j.error : "nothing was started", issues: j.issues as IssueAnswer[] };
+  }
+  await failIfNotOk(res);
+  return (await res.json()) as StartIssuesResult;
+}
+/** A managed worktree a finished run kept (repo_record.ts RunEnd worktree "kept"). No route serves these yet; the page draws them when given. */
+export interface KeptWorktree { run_id: string; path: string; kept_reason: string | null; ended_at: string | null }
