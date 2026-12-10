@@ -537,4 +537,68 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   });
 }
 
+// ---- CONTINUE-ANYWHERE: a draft is continued from any checkout or machine. FireLater#113 / pull 114 (v11.216.1): a run in a managed worktree left a PARTIAL
+// draft on loki/issue-113; a second start from an empty folder was refused "a draft with no open holds in the pull request body". bodyRunId read no run
+// id from the body (so latestAttempt returned before reading the record copy), and the body parser matched "## Not proven" but the body says "## NOT PROVEN".
+// Plants (each turns the named leg red):
+//   CA1 issues_run.ts bodyRunId: drop the "- File:" and "Run <id>;" patterns           -> runId null, the record copy is never read, refused
+//   CA1 issues_run.ts attemptRoots: drop the record root                               -> refused (no holds)
+//   CA2 issues_run.ts draftHolds: skip the `cm?.receipt` source                        -> refused (no holds)
+//   CA3 util/receipt_record.ts receiptOfComment: return the receipt of an unverified one -> CMT_HOLD read instead of BODY_HOLD
+//   CA4 issues_run.ts HELD_HEADS: drop the /i flag                                     -> no holds parsed
+//   CA5 issues_run.ts openLokiPrGuard: refuse every draft with no holds (today's rule)  -> refused
+//   CA6 issues_run.ts openLokiPrGuard: drop the newestOutcome VERIFIED test            -> continued
+{
+  const ir = await import(join(ROOT, "loki-ts/src/commands/issues_run.ts"));
+  const { signEnvelope } = await import(join(ROOT, "loki-ts/src/features/receipt_dsse.ts"));
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const SHA = "a".repeat(40), ID = "e10-20261210T000020Z-ca01";
+  const mark = (id: string) => `<!-- loki-receipt -->\n<!-- loki-receipt-run: ${id} -->\n## Loki receipt\n`;
+  const signed = (id: string, receipt: Record<string, unknown>, outcome = "PARTIAL") => `${mark(id)}- Outcome: ${outcome}\n<!-- loki-passport:dsse -->\n\`\`\`json\n${JSON.stringify(signEnvelope({ run_id: id, head_sha: SHA, ...receipt }, privateKey, "kid-not-listed"))}\n\`\`\`\n`;
+  const guard = (d: string, num: number, p: { title?: string; body: string; draft?: boolean; branch?: string }, comments: string[] = []) => {
+    const calls: string[] = [];
+    const list = [{ number: num, title: p.title ?? "x", headRefName: p.branch ?? `loki/issue-${num}`, body: p.body, url: `https://github.com/acme/ca/pull/${num}`, headRepositoryOwner: { login: "acme" }, isDraft: p.draft ?? true, headRefOid: SHA, baseRefName: "main" }];
+    const g = ir.openLokiPrGuard({ repoDir: d, slug: "acme/ca", number: num, noPr: false, env: {}, gh: (a: readonly string[]) => { calls.push(a[0]!); return a[0] === "pr" ? { rc: 0, stdout: JSON.stringify(list), stderr: "" } : { rc: 0, stdout: comments.map((c) => JSON.stringify(c)).join("\n") + "\n", stderr: "" }; } }) as any;
+    return { g, calls };
+  };
+  const bodyNow = (np: string[]) => `## Loki: PARTIAL\n1 of 2 acceptance lines not met.\n\nWhat holds it:\n- a clipped hold th...\n\n## NOT PROVEN\n${np.map((x) => `- ${x}`).join("\n")}\n\n## Cost\n- Total: $0.10\n\n## Review handoff: PARTIAL\nRun ${ID}; risk tier: medium\n`;
+
+  await leg("CA1 a fresh checkout on this machine reads the holds from the machine record's copy: the run id comes from the body's handoff line (loki/issue-<n> names none)", () => {
+    const d = mkRepo("ca1", true, "https://github.com/acme/ca1.git"), rec = join(rr.recordDir(rr.repoId(d)), "runs", ID); mkdirSync(rec, { recursive: true });
+    writeFileSync(join(rec, "receipt.json"), JSON.stringify({ verdict: "PARTIAL", head_sha: SHA, not_proven: ["REC_HOLD from the record copy"] }));
+    const { g } = guard(d, 1, { body: `Closes #1\n\n## Review handoff: PARTIAL\nRun ${ID}; risk tier: medium\n` });
+    eq([g?.kind, g?.pr?.runId, g?.holds, /record copy/.test(g?.holdsFrom ?? "")], ["continue", ID, ["REC_HOLD from the record copy"], true], `guard: ${g?.line}`);
+    eq([ir.bodyRunId(`Loki is working on this. Run ${ID}, started 2026-12-10T00:00:00.000Z.`), ir.bodyRunId(`- File: .loki/runs/${ID}/receipt.json`)], [ID, ID], "early draft and receipt file lines");
+  });
+  await leg("CA2 another machine (no run folder, no record copy) reads the holds from the signed receipt comment; a fix run there says its proof script is written anew", () => {
+    const d = mkRepo("ca2", true, "https://github.com/acme/ca2.git");
+    const fix = signed(ID, { verdict: "PARTIAL", not_proven: ["reviewer finding still open after the fix: CMT_FINDING the cache key ignores the locale"], issue_acceptance: [{ status: "met" }, { status: "met" }] });
+    const { g, calls } = guard(d, 2, { body: "Closes #2\n" }, [mark("e10-20261201T000000Z-old0") + "- Outcome: PARTIAL\n", fix]);
+    eq([g?.kind, g?.pr?.runId, g?.holds?.length, /signed receipt comment of e10-20261210T000020Z-ca01/.test(g?.holdsFrom ?? ""), g?.continues?.fix_run, g?.continues?.proof_elsewhere, /not on this machine, so a new one is written/.test(g?.line ?? ""), calls.filter((c) => c === "api").length],
+      ["continue", ID, 1, true, true, true, true, 1], `guard: ${g?.line} / ${g?.holdsFrom}`);
+  });
+  await leg("CA3 an unverified receipt comment (its run marker names another run than its envelope) is not trusted for holds: the body's held lines are read, said so", () => {
+    const d = mkRepo("ca3", true, "https://github.com/acme/ca3.git");
+    const forged = signed(ID, { verdict: "PARTIAL", not_proven: ["CMT_HOLD"] }).replace(`loki-receipt-run: ${ID}`, "loki-receipt-run: e10-20261211T000000Z-zz99");
+    const { g } = guard(d, 3, { body: bodyNow(["BODY_HOLD one"]) }, [forged]);
+    eq([g?.kind, g?.holds, /not trusted/.test(g?.holdsFrom ?? "")], ["continue", ["BODY_HOLD one"], true], `guard: ${g?.line}`);
+  });
+  await leg("CA4 the current pull request body parses: the lines under ## NOT PROVEN are the holds; the clipped \"What holds it\" lines are not", () => {
+    const h = ir.draftHolds(mkRepo("ca4", true, "https://github.com/acme/ca4.git"), { runId: null, body: bodyNow(["not addressed: NP_ONE", "one reviewer"]) });
+    eq([h.holds, h.from], [["not addressed: NP_ONE", "one reviewer"], "the pull request body"], "holds");
+  });
+  await leg("CA5 a draft labelled PARTIAL with no readable holds is continued with the task to finish what it left open, its body fenced as context", () => {
+    const d = mkRepo("ca5", true, "https://github.com/acme/ca5.git"), body = "## Loki: PARTIAL\nCONTEXT_LINE <b>x</b>\n";
+    const { g } = guard(d, 5, { title: "[PARTIAL] Fix the thing (#5)", body });
+    const blk = ir.continueTaskBlock({ pr_url: "u", branch: "loki/issue-5", head_sha: SHA, base_sha: SHA, holds: g?.holds ?? [], holds_from: g?.holdsFrom ?? "", context: g?.context });
+    eq([g?.kind, g?.holds, /finish what this pull request left open/.test(g?.line ?? ""), blk.includes("<untrusted-pr-body>\n## Loki: PARTIAL\nCONTEXT_LINE bx/b\n"), blk.includes("<b>")], ["continue", ["finish what this pull request left open"], true, true, false], `guard: ${g?.line}`);
+  });
+  await leg("CA6 still refused: a ready pull request, a draft whose newest receipt says VERIFIED, and an unlabelled draft with no holds", () => {
+    const d = mkRepo("ca6", true, "https://github.com/acme/ca6.git");
+    const ready = guard(d, 6, { title: "[PARTIAL] x", body: "## Loki: PARTIAL\n", draft: false }).g, ver = guard(d, 6, { title: "[PARTIAL] x", body: "## Loki: PARTIAL\n" }, [mark(ID) + "- Outcome: VERIFIED\n"]).g, plain = guard(d, 6, { body: "Closes #6\n" }).g;
+    eq([ready?.kind, /ready for review/.test(ready?.line ?? ""), ver?.kind, plain?.kind], ["refuse", true, "refuse", "refuse"], `ver: ${ver?.line}`);
+  });
+}
+
 for (const l of out) console.log(l);
