@@ -640,6 +640,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         const ir = await import("../commands/issues_run.ts"), g = ir.openLokiPrGuard({ repoDir, slug: ref.repo, number: ref.number, noPr, fresh });
         if (g?.kind === "refuse") { process.stdout.write(`${g.line}\n`); return g.code; }
         if (g?.kind === "continue") { const c = ir.prepareContinue(repoDir, runDir, g); if (!c.ok) { process.stdout.write(`${c.line}\n`); return 2; } continueFrom = c.rec.base_sha;
+          { const cc = ir.claimForContinue({ repoDir, runDir, runId, cont: c.rec }); if (cc?.kind === "held") { process.stdout.write(`${cc.line}\n`); noteRefusal("other"); return 2; } if (cc) process.stderr.write(`${cc.line}\n`); } // CLAIM-FENCE: continuing is a takeover of the draft's branch, leased on its head
           if (g.pr.baseRef && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(g.pr.baseRef) && !g.pr.baseRef.includes("..")) { continueTarget = `origin/${g.pr.baseRef}`; try { const sy = (await import("../util/base_guard.ts")).continueBaseSync(repoDir, runDir, c.rec, continueTarget); if (sy.merge) continueFrom = sy.merge.target_sha; syncLine = sy.line; } catch (err) { process.stderr.write(`loki: base sync skipped: ${err instanceof Error ? err.message : String(err)}\n`); } } } // BASE-SYNC (#762): the draft's own base branch, fetched once; a moved target is merged in before the build
         if (g?.kind === "fresh") process.env.LOKI_E10_REPLACES_PR = env.LOKI_E10_REPLACES_PR = g.pr.url;
         if (g) process.stderr.write(`${g.line}\n`);
@@ -683,6 +684,9 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (costEst && process.env.LOKI_COST_CONFIRM === "1" && process.stdin.isTTY && !json && !(await (await import("../commands/issues_run.ts")).askYesNo("Proceed with this run? [y/N] "))) { process.stdout.write("Run cancelled before start (LOKI_COST_CONFIRM).\n"); return 1; }
   const capLine = !json ? [disclosureLine(provider), unenforceableNote(provider, cap.usd)].filter(Boolean).join("\n") : null; if (capLine) process.stdout.write(`${capLine}\n`);
   try { writeStandardsStartLines(repoDir, env.LOKI_E10_START_FROM || "HEAD", env, json); } catch { /* D1: a start line is never a reason to stop */ } // D1 STANDARDS PACKS: nothing unless LOKI_STANDARDS=1 (or a stderr line when only LOKI_STANDARDS_PACKS is set) // LM-004: one line when the provider lacks a guarantee claude has; claude prints nothing extra
+  { const cl = irm.claimForRun({ repoDir, runDir, runId, noPr: noPr || sealPatch !== null || !!trackerRef || !isIssue, leaseIssue: recS && !("refused" in recS) ? recS.issue : null }); // CLAIM-FENCE (ADR-0007): the issue's branch on origin, created only when absent, before any model spend
+    if (cl?.kind === "held") { process.stdout.write(`${cl.line}\n`); noteRefusal("other"); return 2; } // the one deliberate stop: someone else holds the issue
+    if (cl) (json ? process.stderr : process.stdout).write(`${cl.line}\n`); }
   const t0 = Date.now();
   const eventsPath = join(repoDir, eventsRelPath(runId));
   const cand = new CandidateView({ repoDir, columns: terminalWidth() }); // AWE-1: verbose mode shows the candidate diff and check ticks too
@@ -755,10 +759,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     },
   }).catch((e) => { if (!(e instanceof PreflightError)) throw e; process.stderr.write(`${e.message}\n`); refusedAs = e.blocker; return null; });
   clearInterval(tailTimer); stopPlan();
-  if (!res) { stopTail(); liveStop(); noteRefusal(refusedAs); recS?.end({ verdict: null, prUrl: null }); return 2; } // preflight refused: exit 2 with the fatal line, before any run state
+  if (!res) { stopTail(); liveStop(); noteRefusal(refusedAs); recS?.end({ verdict: null, prUrl: null }); { const rl = irm.releaseForRun({ repoDir, runDir }); if (rl) process.stderr.write(`${rl}\n`); } return 2; } // preflight refused: exit 2 with the fatal line, before any run state; the claim is released
   await new Promise((r) => setTimeout(r, 300)); // let the tail flush the last lines
   stopTail(); liveStop();
 
+  if (!res.prUrl) { const rl = irm.releaseForRun({ repoDir, runDir }); if (rl) process.stderr.write(`${rl}\n`); } // CLAIM-FENCE: no pull request, so the claim is released and a rerun is not stopped by it
   const events = readEvents(eventsPath), f = fold(events); noteRefusalFromEvents(events); // AN-08: an intake refusal (dirty tracked tree) is named by the failed intake event
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
   const sawCost = events.some((e) => e.type === "cost"), cli = process.env.LOKI_E10_INVOKER === "cli";
