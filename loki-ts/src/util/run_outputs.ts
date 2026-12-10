@@ -489,7 +489,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
 
 /** The pull request stage of a sealed run, from its verified receipt: resumePublish and publishFinished share it. `allEvents` is the whole log; outputs() sees
  *  only the events up to the signed checkpoint (facts.trusted), since anything after it is unauthenticated. */
-async function publishPr(repoDir: string, runId: string, events0: readonly EventEnvelope[], allEvents: readonly EventEnvelope[], facts: { verdict: Verdict; trusted: number }, sealedData: Record<string, unknown>, notProven: string[], origin: string, draft: boolean, deps: ResumeDeps): ReturnType<RunPrFn> {
+async function publishPr(repoDir: string, runId: string, events0: readonly EventEnvelope[], allEvents: readonly EventEnvelope[], facts: { verdict: Verdict; trusted: number }, sealedData: Record<string, unknown>, notProven: string[], origin: string, draft: boolean, deps: ResumeDeps, finished?: { headSha: string }): ReturnType<RunPrFn> {
   const runDir = join(repoDir, ".loki", "runs", runId), started = events0.find((e) => e.type === "run.started")?.data ?? {};
   const runPr = deps.runPr ?? (async (c, s) => (await import("../engine10/stages/pr.ts")).runPr(c as never, s));
   const events = allEvents.slice(0, facts.trusted), baseSha = events0.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
@@ -497,7 +497,7 @@ async function publishPr(repoDir: string, runId: string, events0: readonly Event
     runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: origin,
     provider: String(started["provider"] ?? "claude"), model: String(started["model"] ?? ""), baseSha: typeof baseSha === "string" ? baseSha : safeGit(repoDir, ["rev-parse", "HEAD"]).trim(),
     outputs: () => ({ ...loadRunOutputs(runDir, events as EventEnvelope[]), seal: { ...sealedData, not_proven: notProven, verdict: facts.verdict, receipt_path: sealedData["path"] } }),
-    capHit: () => allEvents.some((e) => e.type === "cap.hit"), draft, emit: () => {},
+    capHit: () => allEvents.some((e) => e.type === "cap.hit"), draft, emit: () => {}, ...(finished ? { headSha: finished.headSha, noDeep: true } : {}),
   }, new AbortController().signal);
 }
 
@@ -529,7 +529,7 @@ export async function publishFinished(repoDir: string, runId: string, deps: Resu
   if (headProblem) { out(`publish: refused: ${headProblem}\n`); return 5; }
   const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
-  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps);
+  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps, { headSha: safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim() }); // the run branch tip (branchHeadProblem above: the sealed head, or only sealed Wall files on it), never the checkout's HEAD
   const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null };
   if (r.status !== "completed" || !d.pr_url) { out(`publish: failed: ${plainLine(r.reason ?? "no PR url", 600)}; the work is still on branch loki/${plainLine(runId, 80)}\n`); return 5; }
   try { writeFileSync(join(runDir, PUBLISHED_FILE), JSON.stringify({ run_id: runId, url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null, at: new Date().toISOString() }) + "\n"); } catch { /* the pull request is open; the record is a convenience */ }

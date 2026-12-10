@@ -4613,6 +4613,20 @@ case "$DEP_PR" in "PR:"*"not opened; the work is safe on branch loki/$DEP_ID"*"w
     ok "DELIVER-ENG B e2e: a run whose push the origin rejects prints the branch, git's words and the publish command on its PR line" ;;
     *) bad "DELIVER-ENG B e2e: PR line: $DEP_PR"; printf '%s\n' "$DEP_OUT" | tail -15 | sed 's/^/    | /' ;; esac
 [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref refs/heads/loki/)" ] && ok "DELIVER-ENG B e2e: nothing reached the origin while it rejected" || bad "DELIVER-ENG B e2e: the origin holds a loki branch after a rejected push"
+# The publish on a GitHub origin (a copy of this repo whose origin names github.com; a stub push script logs each call and answers with a pull request
+# URL): the commit statuses name the run branch's tip, never the checkout's HEAD (main after the run), and no pending loki/deep-verify status is set,
+# since no deep verify follows a publish. Planted defect: runPr without ctx.headSha (the status names main's commit).
+cp -R "$DEP/repo" "$DEP/repo-gh"; git -C "$DEP/repo-gh" remote set-url origin https://github.com/acme/fixture.git
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh-push.log"\ncase "$1" in push-pr) echo created; echo https://github.com/acme/fixture/pull/7 ;; esac\nexit 0\n' "$DEP" > "$DEP/push-stub.sh"; chmod +x "$DEP/push-stub.sh"
+DEP_GH="$(cd "$ROOT/loki-ts" && LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$DEP/ghcfg" bun -e '
+const ro = await import("./src/util/run_outputs.ts"), pr = await import("./src/engine10/stages/pr.ts"), [repo, id, stub] = process.argv.slice(1);
+const outs = []; const rc = await ro.publishFinished(repo, id, { out: (l) => outs.push(l), runPr: (c, s) => pr.runPr(c, s, { pushScriptPath: stub }) });
+console.log("rc=" + rc + " " + outs.join("").trim());' "$DEP/repo-gh" "$DEP_ID" "$DEP/push-stub.sh" 2>&1)"
+DEP_TIP="$(git -C "$DEP/repo-gh" rev-parse "refs/heads/loki/$DEP_ID")"; DEP_MAIN="$(git -C "$DEP/repo-gh" rev-parse HEAD)"
+[ "$DEP_TIP" != "$DEP_MAIN" ] && grep -q "^status $DEP_TIP success\|^status $DEP_TIP pending .*loki/receipt\|^status $DEP_TIP failure" "$DEP/gh-push.log" && ! grep -q "^status $DEP_MAIN" "$DEP/gh-push.log" \
+    && ! grep -q "deep verify pending" "$DEP/gh-push.log" && case "$DEP_GH" in "rc=0 published run $DEP_ID: PR https://github.com/acme/fixture/pull/7"*) true ;; *) false ;; esac \
+    && ok "DELIVER-ENG B: a publish on a GitHub origin sets the receipt status on the run branch tip, not on the checkout's HEAD, and no pending deep-verify status" \
+    || bad "DELIVER-ENG B: GitHub publish: $DEP_GH | tip ${DEP_TIP:0:12} main ${DEP_MAIN:0:12} | $(tr '\n' ';' < "$DEP/gh-push.log" 2>/dev/null | cut -c1-600)"
 DEP_SUM_BEFORE="$(shasum "$DEP/repo/.loki/runs/$DEP_ID/events.jsonl" | cut -d' ' -f1)"
 rm -f "$DEP/reject"
 DEP_PUB="$(de_loki start --resume "$DEP_ID"; echo "rc=$?")"
