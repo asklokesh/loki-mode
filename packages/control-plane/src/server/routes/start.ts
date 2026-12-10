@@ -9,12 +9,11 @@ import { basename, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { checkMany, planMany, planStart, registryRepos, runCheck, spawnStart } from "../spawn.ts";
-import { coveredByPr, defaultGh, liveLease, repoPathsByName, resolveRepo } from "../repos.ts";
+import { coveredByPr, defaultGh, issueKey, liveLease, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
-/** The in-flight key of one issue: its repository's record key and the number, whichever route or folder starts it. */
-export const issueKey = (repoKey: string, n: number): string => `issue:${repoKey}#${n}`;
+export { issueKey };
 /** /v1/start's in-flight keys. A plain task: the folder it runs in. An issue target: its repository in that folder (two issues of one repository
  *  planned from one folder would share that checkout), plus the issue's own key, which start-issues checks too. Every owner/repo#N target is
  *  planned from the same server folder, so keying it by the folder alone made one live start block every other repository. */
@@ -23,7 +22,21 @@ export function startKeys(target: string | undefined, cwd: string): string[] {
   const key = m ? parseRemote(`https://github.com/${m[1]}`)?.key : null;
   return key ? [`cwd:${cwd}|${key}`, issueKey(key, Number(m![2]))] : [`cwd:${cwd}`];
 }
-export type IssueAnswer = { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: string | null };
+/** True when keys clash with a start already in flight. Same key, or one folder twice: a plain task (`cwd:X`) clashes with any issue target planned in
+ *  X (`cwd:X|<repo>`) and the other way round, so one folder still runs one Hub start at a time; two issue targets of different repositories in X
+ *  do not clash with each other (each holds its own `cwd:X|<repo>`). */
+export function startClash(keys: readonly string[], inflight: ReadonlySet<string>): boolean {
+  for (const k of keys) {
+    if (inflight.has(k)) return true;
+    if (!k.startsWith("cwd:")) continue;
+    const bar = k.indexOf("|");
+    if (bar >= 0) { if (inflight.has(k.slice(0, bar))) return true; }
+    else for (const f of inflight) if (f.startsWith(`${k}|`)) return true;
+  }
+  return false;
+}
+/** One issue's answer. A leased issue also names the run holding it and when that lease runs out at the latest (the page words it). */
+export type IssueAnswer = { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: string | null; run_id?: string; until?: string };
 
 /** A browser always sends Origin on a cross-site POST. Absent is a non-browser client (allowed, the peer check still applies); present must be a loopback http(s) origin. */
 export function originOk(origin: string | undefined | null): boolean {
@@ -36,7 +49,8 @@ export function originOk(origin: string | undefined | null): boolean {
 
 export function mount(ctx: RouteCtx): void {
   const { act, db, repoDir, local } = ctx;
-  const inflight = new Set<string>();
+  // one registry for every Hub start (this file, control.ts retry and resume, and the issues list's "starting now" mark): routes/index.ts makes it
+  const inflight = ctx.inflight ?? new Set<string>();
   // The guards and planning both routes share: loopback JSON only, same-origin, a bounded body, a validated plan. A Response is a refusal.
   const prepare = async (c: Context, kind: string): Promise<{ plan: Extract<StartPlan, { ok: true }>; target: string | undefined } | Response> => {
     if (!local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
@@ -63,7 +77,7 @@ export function mount(ctx: RouteCtx): void {
     if (p instanceof Response) return p;
     const { plan, target } = p;
     const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
-    if (keys.some((k) => inflight.has(k))) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
+    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
     for (const k of keys) inflight.add(k);
     const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, free, plan.env);
     if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
@@ -112,7 +126,7 @@ export function mount(ctx: RouteCtx): void {
     for (const n of m.b.numbers) {
       const lease = liveLease(known.dir, n);
       if (inflight.has(issueKey(known.key, n))) answers.push({ number: n, status: "refused", reason: "this issue is already starting or running from this Hub", code: "in_flight" });
-      else if (lease) answers.push({ number: n, status: "refused", reason: `run ${lease.run_id} holds this issue (until ${lease.expires_at})`, code: "leased" });
+      else if (lease) answers.push({ number: n, status: "refused", reason: `run ${lease.run_id} holds this issue (until ${lease.expires_at})`, code: "leased", run_id: lease.run_id, until: lease.expires_at });
       else if (covered.has(n)) answers.push({ number: n, status: "skipped", reason: "an open Loki pull request already covers this issue", code: "covered_by_pr" });
       else { answers.push({ number: n, status: "started", reason: null, code: null }); go.push(n); }
     }

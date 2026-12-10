@@ -19,13 +19,20 @@
 //   P1 routes/start.ts /v1/start keys its in-flight lock by the folder alone again (the old lock): "B3 in flight".
 //   P2 repos.ts runFolderOf skips the findRun fallback: both "B3 run folder" legs.
 //   P3 routes/start.ts start-issues ignores a live lease: "B3 start-issues: a leased issue".
-//   P4 spawn.ts planMany adds --max-cost to a several-issue argv: "B3 start-issues: exact argv".
+//   P4 spawn.ts planMany adds --max-cost to a several-issue argv: "B3 start-issues: exact argv". (Superseded by the fixer's F1 below: a several-issue
+//   argv now carries --max-cost with the total, because the engine reads no per-run cap yet.)
 //   P5 spawn.ts checkMany checks parallel before per_run_usd: "B3 start-issues: each guard refuses in order".
 //   P6 routes/work.ts compares origin_repo exactly again: "B3 work".
 //   P7 repos.ts runFolderOf takes the start line's folder without checking it exists: "B3 run folder: a forged start line" (removed worktree).
 //   P8 routes/decisions.ts ready reads only local_repos again: the "B3 ready" leg in control-decisions.ts.
 //   Stays green, by design: P9 runFolderOf drops its own "under worktrees/ or registered" re-check, because findRun (repo_record.ts) refuses the
 //   same start lines first; the re-check is defence in depth.
+// Fixer legs (2026-12-10, review findings on 0b351cd34; each written first and seen red on that commit, with a throwaway HOME):
+//   F1 "B3 cap": a several-issue start had no dollar cap the engine reads (LOKI_START_RUN_CAP_USD has no reader); now --max-cost carries the total.
+//   F2 "B3 in flight" (folder): a plain task and an issue target in one folder both spawned.
+//   F3 "B3 retry": retry ignored start-issues' in-flight issue key and the live lease, and retried a managed worktree in place.
+//   F4 "B3 checkout": a checkout that is no longer a git repository answered with its path; one of another repository was accepted.
+//   F5 "B3 issues list" (fields): no starting mark, no truncated flag, no can_start for a repository with no record, no checkout list, raw gh error.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -305,7 +312,7 @@ await leg("B3 issues: owner/name and the record key list labels, updated_at, cov
       [[1, ["bug", "perf"], "2026-12-01T10:00:00Z", false, false, null, "hub-prev-1"], [2, [], "2026-12-02T10:00:00Z", true, false, null, null], [3, ["feature"], "2026-12-03T10:00:00Z", false, true, "hub-lease-3", null]], `${q} rows`);
     eq(Object.keys(r.json.issues[2].leased_by).sort(), ["expires_at", "host_id", "run_id"], "leased_by carries no pid and no folder");
     ok(!r.text.includes(T), "a local path leaked into the answer");
-    eq(ghState.calls[0], ["issue", "list", "--repo", "Acme/API", "--state", "open", "--json", "number,title,url,labels,updatedAt", "--limit", "200"], "gh issue list argv");
+    eq(ghState.calls[0], ["issue", "list", "--repo", "Acme/API", "--state", "open", "--json", "number,title,url,labels,updatedAt", "--limit", "201"], "gh issue list argv (one more than shown, to tell a cut list)");
   }
   eq((await call(t, "/v1/repos/issues?repo=nobody/nothing")).status, 400, "an unknown repository is a 400");
   eq((await call(t, "/v1/repos/issues?repo=github.com/Acme/API")).status, 400, "a key must be lower case");
@@ -367,9 +374,9 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
   const a = spawned[s0]!;
   eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3" }], "one issue");
   const many = await post(t, "/v1/repos/start-issues", { body: { repo: "Acme/API", numbers: [6, 7], where: "managed", per_run_usd: 3, parallel: 2 } });
-  eq([many.status, many.json.issues.map((i: any) => i.status), many.json.command], [200, ["started", "started"], "start Acme/API#6 Acme/API#7 --parallel 2"], `many ${many.text.slice(0, 200)}`);
+  eq([many.status, many.json.issues.map((i: any) => i.status), many.json.command], [200, ["started", "started"], "start Acme/API#6 Acme/API#7 --parallel 2 --max-cost 6"], `many ${many.text.slice(0, 200)}`);
   const b = spawned[s0 + 1]!;
-  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2" }], "several issues: no --max-cost (it would be one shared total)");
+  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
   const batch = JSON.parse(readFileSync(join(rec.dir, "batches", `${many.json.batch}.json`), "utf8"));
   eq([batch.numbers, batch.per_run_usd, batch.parallel, batch.pid, batch.where, batch.checkout], [[6, 7], 3, 2, many.json.pid, "managed", null], "batch file");
   const co = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [16], where: "checkout", checkout: ship.sourceId(userCo), per_run_usd: 1 } });
@@ -418,10 +425,18 @@ await leg("B3 in flight: an issue starting from this Hub is a 409 by repository 
   const a3 = await post(t, "/v1/start", { body: { target: "acme/api#18", repo: "repo" } });
   const cross = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [15], per_run_usd: 2 } });
   eq([a.status, b.status, a2.status, a3.status, cross.status, cross.json.issues?.[0]?.code], [200, 200, 409, 409, 409, "in_flight"], `start route ${a.text.slice(0, 120)} ${b.text.slice(0, 120)}`);
+  // F2: a plain task runs in the same checkout as an issue target planned in that folder, so one blocks the other, both ways
+  const f0 = await post(t, "/v1/start", { body: { target: "fix the login bug", repo: "repo" } });
+  eq(f0.status, 409, "free text while an issue target is starting in the same folder");
+  for (const s of spawned.slice(s0)) s.exit();
+  const s1 = spawned.length;
   const f1 = await post(t, "/v1/start", { body: { target: "fix the login bug", repo: "repo" } });
   const f2 = await post(t, "/v1/start", { body: { target: "tidy the readme", repo: "repo" } });
-  eq([f1.status, f2.status], [200, 409], "free text in one folder keeps the folder lock");
-  for (const s of spawned.slice(s0)) s.exit();
+  const f3 = await post(t, "/v1/start", { body: { target: "beta/web#2", repo: "repo" } });
+  eq([f1.status, f2.status, f3.status], [200, 409, 409], "free text in one folder keeps the folder lock, and an issue target in that folder waits for it");
+  ok(String(f3.json.error).includes("already starting or running"), `f3 says why: ${f3.text.slice(0, 160)}`);
+  eq(spawned.length - s1, 1, "only the first free-text start spawned");
+  for (const s of spawned.slice(s1)) s.exit();
   t.close();
 });
 
@@ -488,6 +503,96 @@ await leg("B3 work: grouping and the repo filter match Owner/Name and owner/name
   eq([item.length, item[0]?.attempts], [1, 2], "one piece of work across case");
   for (const q of ["acme/api", "Acme/API", "ACME/api"]) eq((await call(t, `/v1/work?repo=${encodeURIComponent(q)}`)).json.work.map((w: any) => w.attempts), [2], `repo=${q}`);
   t.close();
+});
+
+await leg("B3 cap (F1): a several-issue start's --max-cost reaches the engine's own cap reader as the total, in whole cents; one issue keeps its own cap", async () => {
+  const bc = await import(join(ROOT, "loki-ts/src/e10ext/budget_cap.ts"));
+  const capOf = (argv: string[]) => { const k = argv.indexOf("--max-cost"); return k < 0 ? null : argv[k + 1]!; };
+  const many = sp.planMany({ repo: "acme/api", numbers: [21, 22, 23], per_run_usd: 5.55, parallel: 3 }, [rec.dir], BIN);
+  ok(many.ok, `planMany ${JSON.stringify(many)}`);
+  const raw = capOf(many.argv);
+  ok(raw !== null, `a several-issue argv carries no --max-cost, so the engine falls back to no dollar cap: ${JSON.stringify(many.argv)}`);
+  // what the CLI does with it: supervisor.ts passes the --max-cost value to resolveCap, and startMany hands the result to groupEnv for every child
+  const scratch = join(T, "cap-scratch"); mkdirSync(scratch, { recursive: true });
+  const cap = bc.resolveCap(raw, scratch, { HOME: process.env.HOME });
+  eq(cap, { usd: 16.65, source: "--max-cost" }, "the engine reads the total from the flag, not from loki.yaml or LOKI_BUDGET_LIMIT");
+  const child = bc.groupEnv({ HOME: process.env.HOME }, cap.usd, scratch);
+  eq(child.LOKI_BUDGET_LIMIT, "16.65", "each child run gets the shared total as its LOKI_BUDGET_LIMIT");
+  ok(typeof child.LOKI_BUDGET_LEDGER === "string" && child.LOKI_BUDGET_LEDGER.length > 0, "one shared ledger for the children");
+  const one = sp.planMany({ repo: "acme/api", numbers: [24], per_run_usd: 5.55 }, [rec.dir], BIN);
+  eq(one.ok && capOf(one.argv), "5.55", "one issue: its own cap");
+  eq([sp.manyTotalUsd(5, 3), sp.manyTotalUsd(5.55, 3), sp.manyTotalUsd(0.1, 3), sp.manyTotalUsd(2.5, 2)], ["15", "16.65", "0.30", "5"], "totals");
+});
+
+await leg("B3 retry (F3): an issue retry holds the issue key start-issues checks (both ways), is refused under a live lease, and a run in Loki's own copy is not retried in place", async () => {
+  const t = mkHub(), s0 = spawned.length;
+  const R = join(T, "retry-co"); mkdirSync(R, { recursive: true }); git(R, "init", "-q");
+  await put(t, "srcRetry", "w-rt31", { repo: "Acme/API", issue: "Acme/API#31", verdict: "FAILED" });
+  await put(t, "srcRetry", "w-rt3", { repo: "Acme/API", issue: "Acme/API#3", verdict: "FAILED" });
+  t.db.insert(schema.localRepos).values({ sourceId: "srcRetry", realpath: R, name: "retry-co", discoveredAt: ts() }).run(); // after ingest, which refuses a temp-dir source
+  const first = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [31], per_run_usd: 2 } });
+  const rt = await post(t, "/v1/runs/srcRetry/w-rt31/retry");
+  eq([first.status, rt.status], [200, 409], `retry while start-issues starts the same issue: ${rt.text.slice(0, 160)}`);
+  spawned[s0]!.exit();
+  const rt2 = await post(t, "/v1/runs/srcRetry/w-rt31/retry");
+  const cross = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [31], per_run_usd: 2 } });
+  eq([rt2.status, cross.status, cross.json.issues?.[0]?.code], [200, 409, "in_flight"], `start-issues while a retry starts it: ${cross.text.slice(0, 160)}`);
+  const leased = await post(t, "/v1/runs/srcRetry/w-rt3/retry");
+  ok(leased.status === 409 && String(leased.json.error).includes("hub-lease-3"), `retry under a live lease: ${leased.status} ${leased.text.slice(0, 160)}`);
+  // a run whose folder is a managed worktree of the record: refused, nothing spawned there
+  const WR = join(rec.dir, "worktrees", "wt-rt9"); mkdirSync(WR, { recursive: true }); git(WR, "init", "-q");
+  const SR = ship.sourceId(WR);
+  startLine("hub-rt9", SR, WR, "managed", 9);
+  await put(t, SR, "hub-rt9", { repo: "Acme/API", issue: "Acme/API#9", verdict: "FAILED" });
+  const before = spawned.length;
+  const m = await post(t, `/v1/runs/${SR}/hub-rt9/retry`);
+  eq([m.status, spawned.length - before], [501, 0], `managed worktree retry ${m.text.slice(0, 200)}`);
+  ok(String(m.json.error).includes("repository page"), "the refusal says where to start it again");
+  for (const s of spawned.slice(s0)) s.exit();
+  t.close();
+});
+
+await leg("B3 checkout (F4): a registered folder that is no longer a git repository, or is a clone of another repository, is refused without its path", async () => {
+  const t = mkHub(), s0 = spawned.length;
+  const reg = (folder: string) => { const id = ship.sourceId(realpathSync(folder)); writeFileSync(join(rec.dir, "checkouts", `${id}.json`), JSON.stringify({ path: folder, source_id: id, kind: "user", head: null, last_seen: ts() })); return id; };
+  const gone = join(T, "co-no-git"); mkdirSync(gone, { recursive: true });
+  const other = join(T, "co-other-repo"); mkdirSync(other, { recursive: true });
+  git(other, "init", "-q"); git(other, "remote", "add", "origin", "https://github.com/Other/Thing.git");
+  for (const [folder, words] of [[gone, "no longer a git repository"], [other, "not a clone of this repository"]] as const) {
+    const r = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [41], where: "checkout", checkout: reg(folder), per_run_usd: 1 } });
+    ok(r.status === 400 && String(r.json.error).includes(words), `${folder}: ${r.status} ${r.text.slice(0, 200)}`);
+    ok(!r.text.includes(T) && !audits(t, "run.start_issues").some((a) => (a.detail ?? "").includes(T)), "a local path left the server in the answer or the audit row");
+  }
+  eq(spawned.length - s0, 0, "nothing spawned");
+  t.close();
+});
+
+await leg("B3 issues list (F5): starting now, truncated past 200, can_start with a reason for a repository with no record, the registered folders by name only, gh trouble in plain words", async () => {
+  const t = mkHub(), s0 = spawned.length;
+  const st = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [1], per_run_usd: 2 } });
+  const r = await call(t, "/v1/repos/issues?repo=acme/api");
+  eq([st.status, r.json.issues.map((i: any) => [i.number, i.starting])], [200, [[1, true], [2, false], [3, false]]], `starting mark ${r.text.slice(0, 200)}`);
+  eq([r.json.truncated, r.json.can_start, r.json.cannot_start_why], [false, true, null], "a repository with a record can start");
+  eq(r.json.checkouts.map((c: any) => [c.id, c.name]), [[ship.sourceId(realpathSync(userCo)), "acme-api-checkout"]], "registered user folders, name only");
+  ok(!r.text.includes(T), "a local path leaked into the answer");
+  spawned[s0]!.exit();
+  eq((await call(t, "/v1/repos/issues?repo=acme/api")).json.issues[0].starting, false, "the mark clears when the child exits");
+  const saved = ghState.issues;
+  ghState.issues = Array.from({ length: 201 }, (_, k) => ({ number: 1000 + k, title: `i${k}`, url: `https://github.com/Acme/API/issues/${1000 + k}`, labels: [], updatedAt: null }));
+  const big = await call(t, "/v1/repos/issues?repo=acme/api");
+  ghState.issues = saved;
+  eq([big.json.issues.length, big.json.truncated, ghState.calls.filter((c) => c[0] === "issue").at(-1)?.at(-1)], [200, true, "201"], "201 asked, 200 shown, truncated");
+  await put(t, "s9", "w-gw1", { repo: "Gamma/Web", issue: "Gamma/Web#1" });
+  const nr = await call(t, "/v1/repos/issues?repo=gamma/web");
+  ok(nr.status === 200 && nr.json.can_start === false && String(nr.json.cannot_start_why).includes("loki start once"), `no record: ${nr.text.slice(0, 240)}`);
+  eq(nr.json.checkouts, [], "no folders without a record");
+  const tr = repos.ghTrouble;
+  eq(tr("spawn gh ENOENT", 1), "Loki needs the GitHub CLI (gh) to list issues. Install it, then run gh auth login.", "gh missing");
+  ok(tr("HTTP 401: Bad credentials (https://api.github.com/graphql)", 1).includes("gh auth login"), "gh signed out");
+  const gh2 = createApp({ dbPath: join(T, "gh2.db"), repoDir: join(T, "app-1", "repo"), loopbackOnly: true, startBin: BIN, spawnImpl: spawnStub as never, ghImpl: async () => ({ code: 1, stdout: "", stderr: "spawn gh ENOENT" }) });
+  const e = await call(gh2, "/v1/repos/issues?repo=acme/api");
+  eq([e.status, e.json.error], [502, "Loki needs the GitHub CLI (gh) to list issues. Install it, then run gh auth login."], "the route answers in plain words");
+  gh2.close(); t.close();
 });
 
 await leg("B3 auth: the new route is declared machine (a scoped token never starts runs)", async () => {

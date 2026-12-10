@@ -6,8 +6,10 @@ import { join, resolve, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { runs } from "../../db/schema.ts";
-import { runFolderOf } from "../repos.ts";
+import { liveLease, managedWorktree, recordOf, runFolderOf } from "../repos.ts";
 import { planStart, spawnStart } from "../spawn.ts";
+import { startClash, startKeys } from "./start.ts";
+import { parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
 import { loadEvents } from "../runs.ts";
@@ -15,10 +17,12 @@ import type { RouteCtx } from "./index.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-const busy = new Set<string>();
+const ISSUE_REF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
 export function mount(ctx: RouteCtx): void {
   const { act, db } = ctx;
+  // the same in-flight registry as /v1/start and start-issues (routes/index.ts), so a retry and a start of one folder or one issue never both spawn
+  const busy = ctx.inflight ?? new Set<string>();
   const bin = ctx.startBin ?? "loki", spawnIt = ctx.spawnImpl ?? spawnStart, answerDir = ctx.answerDir ?? defaultAnswerDir();
   type Done = (status: 200 | 400 | 404 | 409 | 500 | 501, result: string, body: Record<string, unknown>, detail?: string) => Response;
 
@@ -43,11 +47,12 @@ export function mount(ctx: RouteCtx): void {
     return done(200, "ok", { ok: true, pid: v.pid }, `SIGTERM pid ${v.pid}`);
   });
 
-  const launch = async (a: { repo: string }, argv: string[], done: Done, env: Record<string, string> = {}): Promise<Response> => {
-    if (busy.has(a.repo)) return done(409, "refused", { error: "a run is already starting or running in this repo" });
-    busy.add(a.repo);
-    const r = await spawnIt(argv, a.repo, () => busy.delete(a.repo), env);
-    if ("error" in r) { busy.delete(a.repo); return done(500, "error", { error: r.error }); }
+  const launch = async (a: { repo: string }, argv: string[], done: Done, env: Record<string, string> = {}, keys: string[] = [`cwd:${a.repo}`]): Promise<Response> => {
+    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub" });
+    const free = (): void => { for (const k of keys) busy.delete(k); };
+    for (const k of keys) busy.add(k);
+    const r = await spawnIt(argv, a.repo, free, env);
+    if ("error" in r) { free(); return done(500, "error", { error: r.error }); }
     return done(200, "ok", { ok: true, pid: r.pid, command: argv.slice(1).join(" ") }, argv.slice(1).join(" "));
   };
 
@@ -58,9 +63,18 @@ export function mount(ctx: RouteCtx): void {
     if (!row) return done(404, "refused", { error: "run not found" });
     const task = loadEvents(db, a.source, a.run).find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.task;
     const target = row.issueRef || (typeof task === "string" ? task : "");
+    // A run in Loki's own copy (a managed worktree under the record) is not retried in place: that folder is on the old run's branch, so a fresh run
+    // there would start from the previous attempt. Start the issue again from the repository page, which makes a new copy.
+    if (managedWorktree(a.repo)) return done(501, "unsupported", { error: "retry is not supported for a run in Loki's own copy of the repository; start the issue again from the repository page" });
     const plan = target ? planStart({ target, repo: a.repo }, [a.repo], bin) : null;
     if (!plan || !plan.ok) return done(501, "unsupported", { error: `retry is not supported for this run: ${plan ? plan.error : "no issue ref or task text was recorded"}` });
-    return launch(a, plan.argv, done, plan.env);
+    // an issue retry also holds the issue's own key (start-issues and /v1/start check it) and is refused while a live lease in the record holds it
+    const ref = ISSUE_REF.exec(target.trim()), key = ref ? parseRemote(`https://github.com/${ref[1]}`)?.key ?? null : null;
+    if (key) {
+      const lease = liveLease(recordOf(key), Number(ref![2]));
+      if (lease) return done(409, "refused", { error: `run ${lease.run_id} is working on this issue now; wait for it to end or stop it first` });
+    }
+    return launch(a, plan.argv, done, plan.env, startKeys(target, a.repo));
   });
 
   // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts).

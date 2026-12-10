@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../loki-ts/src/runner/types.ts";
+import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 
 const ISSUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,8}$/;
@@ -122,20 +123,24 @@ export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: fals
   return { ok: true, b: { repo: b.repo, numbers: n as number[], where, checkout: checkout as string | null, per_run_usd: Number(usd), parallel: par } };
 }
 
+/** The shared total a several-issue start is held to: the per-run cap times the count, in whole cents (5.55 x 3 is 16.65, never 16.649999). */
+export const manyTotalUsd = (perRun: number, count: number): string => { const c = Math.round(perRun * 100) * count; return c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2); };
 /** Plans the one detached `loki start` of a Hub multi-issue start (plan 2026-12-09 section 10). recordDirs are the record directories of the
- *  repository the route resolved (the first that holds record.json is used). Two or more issues: `loki start <ref...> --parallel K`, each run's own cap
- *  in LOKI_START_RUN_CAP_USD (never --max-cost, which a many-issue start reads as one shared total). One issue: `loki start <ref> --isolation worktree
- *  --max-cost <usd>`. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
+ *  repository the route resolved (the first that holds record.json is used). Two or more issues: `loki start <ref...> --parallel K --max-cost <total>`.
+ *  A many-issue start reads --max-cost as ONE total shared by its runs (issues_run.ts startMany, budget_cap.ts groupEnv), and nothing in the engine
+ *  reads a cap per run yet, so the total (per-run cap times the count) is what is enforced today; LOKI_START_RUN_CAP_USD still carries the per-run
+ *  cap for the engine to apply once it does (plan section 15, Builder 2). One issue: `loki start <ref> --isolation worktree --max-cost <usd>`. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
  *  folder the record registered under that id (kind user, still a git repository, its source id unchanged). argv only, no shell. */
 export function planMany(body: unknown, recordDirs: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): { ok: true; argv: string[]; cwd: string; env: Record<string, string> } | { ok: false; error: string } {
   const m = checkMany(body);
   if (!m.ok) return m;
   const dir = recordDirs.find((d) => { try { return statSync(join(d, "record.json")).isFile(); } catch { return false; } });
   if (!dir) return { ok: false, error: "this repository has no record on this machine yet; run loki start once in a checkout of it" };
-  let slug: string;
+  let slug: string, recKey = "";
   try {
     const rec = JSON.parse(readFileSync(join(dir, "record.json"), "utf8")) as { id?: unknown; display?: unknown };
     const segs = typeof rec.id === "string" ? rec.id.split("/") : [];
+    recKey = typeof rec.id === "string" ? rec.id : "";
     if (segs[0] !== "github.com" || segs.length !== 3) return { ok: false, error: "starting issues needs a GitHub repository" };
     slug = typeof rec.display === "string" && rec.display.toLowerCase() === `${segs[1]}/${segs[2]}` ? rec.display : `${segs[1]}/${segs[2]}`;
   } catch { return { ok: false, error: "this repository's record cannot be read" }; }
@@ -150,12 +155,15 @@ export function planMany(body: unknown, recordDirs: string[], bin = "loki", env:
     let real = "";
     try { real = realpathSync(path); } catch { real = ""; }
     if (!real || !statSync(real).isDirectory() || shipSourceId(real) !== m.b.checkout) return { ok: false, error: "checkout is not a folder of this repository on this machine" };
-    const refusal = repoRefusal(real, env);
-    if (refusal) return { ok: false, error: refusal };
+    // never the folder's path in an answer (it goes back to the page and into the audit row); and the folder must still be a clone of THIS repository
+    if (repoRefusal(real, env)) return { ok: false, error: "the chosen folder is no longer a git repository; pick another folder or Loki's own copy" };
+    let key: string | null = null;
+    try { key = repoId(real).key; } catch { key = null; }
+    if (key !== recKey) return { ok: false, error: "the chosen folder is not a clone of this repository any more; pick another folder or Loki's own copy" };
     cwd = real;
   }
   const refs = m.b.numbers.map((n) => `${slug}#${n}`), usd = String(m.b.per_run_usd);
-  const argv = refs.length === 1 ? [bin, "start", refs[0]!, "--isolation", "worktree", "--max-cost", usd] : [bin, "start", ...refs, "--parallel", String(m.b.parallel)];
+  const argv = refs.length === 1 ? [bin, "start", refs[0]!, "--isolation", "worktree", "--max-cost", usd] : [bin, "start", ...refs, "--parallel", String(m.b.parallel), "--max-cost", manyTotalUsd(m.b.per_run_usd, refs.length)];
   return { ok: true, argv, cwd, env: { LOKI_START_RUN_CAP_USD: usd, LOKI_START_PARALLEL: String(m.b.parallel) } };
 }
 

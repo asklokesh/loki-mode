@@ -65,6 +65,9 @@ export interface RouteCtx {
   answerDir?: string;
   /** gh seam for GET /v1/repos/issues (tests stub it). */
   ghImpl?: GhRunner;
+  /** The keys of every Hub start in flight (start.ts startKeys and issueKey; control.ts retry and resume), shared so one route sees another's
+   *  start and the issues list can mark an issue that is starting now. registerRoutes makes one per app. */
+  inflight?: Set<string>;
   /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields). */
@@ -78,8 +81,9 @@ export interface ServiceCtl { keeperPid: number | null; stateFile?: string; star
 export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, sessionControl, config, providers, verify, integrations, notify, audit, mergeRisk, workspace, service, improve, changes, queue, campaigns, work, registerDecisions, registerRunners, registerContract, registerSteer];
 
 export function registerRoutes(ctx: RouteCtx): void {
-  mountRepos(ctx.act, ctx.db, ctx.peerIsLoopback, ctx.repoDir, ctx.ghImpl);
-  for (const m of routeModules) m(ctx);
+  const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>() };
+  mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight);
+  for (const m of routeModules) m(shared);
 }
 
 /** Spawning/probing read routes: with a token set the bearer (enforced by tokenGuard) is the gate; without one they are loopback-only (peer and Host), like the act routes. */
