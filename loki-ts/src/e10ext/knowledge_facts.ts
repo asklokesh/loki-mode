@@ -7,8 +7,9 @@
 // Read path: the default branch at the run's base commit (the merge base with origin/HEAD when there is one), never the working tree or the run branch.
 // A fact is kept only if its cited path exists and the cited symbol occurs in that file at that commit. Facts are data: they never change a verdict,
 // label, test selection or scope note.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -186,17 +187,18 @@ export function runKnowledge(repoDir: string, baseSha: string | undefined, env: 
 // ---------- consent and the write ----------
 
 /** Whether this run writes knowledge into the repository: LOKI_KNOWLEDGE is not off and loki.yaml (or loki.yml) at the read commit says
- *  knowledge: {write: true}. `refused` carries the plain message for a delivery this version does not build. */
-export function writeConsent(repoDir: string, baseSha: string, env: NodeJS.ProcessEnv = process.env): { on: boolean; ref: string | null; refused?: string } {
+ *  knowledge: {write: true}. delivery: "pr" (the default) commits the file with the work; "separate-pr" keeps it out of the work commit and opens
+ *  it as its own pull request (deliverSeparateKnowledge). `refused` carries the plain message for a delivery this version does not know. */
+export function writeConsent(repoDir: string, baseSha: string, env: NodeJS.ProcessEnv = process.env): { on: boolean; ref: string | null; refused?: string; delivery?: "pr" | "separate-pr" } {
   if (!knowledgeOn(env)) return { on: false, ref: null };
   const ref = readRef(repoDir, baseSha); if (!ref) return { on: false, ref: null };
   for (const f of ["loki.yaml", "loki.yml"]) {
     const t = blobAt(repoDir, ref, f); if (t === null) continue;
     if (!/^true$/i.test(yamlKey(t, "knowledge", "write") ?? "")) return { on: false, ref };
     const d = (yamlKey(t, "knowledge", "delivery") ?? "pr").trim();
-    if (d === "separate-pr") return { on: false, ref, refused: "knowledge.delivery: separate-pr is not available in this version, so no knowledge file was written; remove the key (or set it to pr) to keep what runs learn in their own pull requests" };
-    if (d !== "pr") return { on: false, ref, refused: `knowledge.delivery: ${d} is not a known delivery (pr), so no knowledge file was written` };
-    return { on: true, ref };
+    if (d === "separate-pr") return { on: true, ref, delivery: "separate-pr" };
+    if (d !== "pr") return { on: false, ref, refused: `knowledge.delivery: ${d} is not a known delivery (pr or separate-pr), so no knowledge file was written` };
+    return { on: true, ref, delivery: "pr" };
   }
   return { on: false, ref };
 }
@@ -283,9 +285,55 @@ export function knowledgeBeforeCommit(a: { repoDir: string; runDir: string; base
     if (!c.on || !c.ref) return null;
     const l = learnedFacts(a.repoDir, c.ref, Array.isArray(a.checks) ? (a.checks as { name?: unknown }[]) : []);
     const r = writeRunKnowledge(a.repoDir, c.ref, a.runId, l.facts);
-    try { writeFileSync(join(a.runDir, RUN_RESULT_FILE), JSON.stringify({ ...r, learned: l.facts.length, uncited: l.uncited }) + "\n", { mode: 0o600 }); } catch { /* evidence only */ }
+    const separate = c.delivery === "separate-pr" && r.file ? holdOut(a.repoDir, a.runDir, r.file, a.baseSha) : null; // separate-pr: the file leaves the working tree before the commit stage
+    try { writeFileSync(join(a.runDir, RUN_RESULT_FILE), JSON.stringify({ ...r, learned: l.facts.length, uncited: l.uncited, ...(separate ? { delivery: "separate-pr", separate } : {}) }) + "\n", { mode: 0o600 }); } catch { /* evidence only */ }
     return r;
   } catch { return null; }
+}
+
+// ---------- knowledge.delivery: separate-pr ----------
+
+export interface SeparateKnowledge { path: string; saved: string; base: string }
+/** Moves the run's knowledge file out of the working tree into <runDir>/knowledge-pr/, so the commit stage leaves it out of the work commit.
+ *  Null (the file stays and rides the work commit, as delivery pr) when the move fails. */
+function holdOut(repoDir: string, runDir: string, rel: string, baseSha: string): SeparateKnowledge | null {
+  try {
+    if (!/^[0-9a-f]{40,64}$/.test(baseSha)) return null;
+    const dir = join(runDir, "knowledge-pr"), saved = join(dir, rel.slice(KNOW_DIR.length + 1));
+    mkdirSync(dir, { recursive: true }); writeFileSync(saved, readFileSync(join(repoDir, rel)), { mode: 0o600 });
+    rmSync(join(repoDir, rel), { force: true });
+    try { rmdirSync(join(repoDir, KNOW_DIR)); } catch { /* the folder holds other files: it stays */ }
+    return { path: rel, saved, base: baseSha };
+  } catch { return null; }
+}
+export type KnowledgePush = (branch: string, title: string, bodyFile: string) => { ok: true; url: string } | { ok: false; reason: string };
+/** After the work pull request exists: the held-out knowledge file is committed alone on loki/knowledge-<run id>, made from the run's base commit
+ *  with git plumbing (no checkout, the working tree is untouched), and opened as its own pull request through the same push child and checks as
+ *  the work. Returns one line for the run's output, or null when this run holds no separate knowledge. Never throws: a failure never fails the run. */
+export function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; runId: string; workPrUrl: string; push: KnowledgePush }): string | null {
+  let sep: SeparateKnowledge | undefined;
+  try { sep = (JSON.parse(readFileSync(join(a.runDir, RUN_RESULT_FILE), "utf8")) as { separate?: SeparateKnowledge }).separate; } catch { return null; }
+  if (!sep || typeof sep.saved !== "string" || typeof sep.path !== "string" || !/^[0-9a-f]{40,64}$/.test(String(sep.base))) return null;
+  const fail = (why: string): string => `loki: the knowledge pull request was not opened (${why}); the file is kept at ${sep!.saved}`;
+  try {
+    if (!RUN_RE.test(a.runId)) return fail("the run id is not a plain run id");
+    const index = join(a.runDir, "knowledge-pr", "index"), env = { ...process.env, GIT_INDEX_FILE: index };
+    const git = (args: string[]): string => { const r = spawnSync("git", ["-C", a.repoDir, "-c", "core.hooksPath=/dev/null", ...args], { env, encoding: "utf8", timeout: 30_000 }); if (r.status !== 0) throw new Error(`git ${args[0]}: ${(r.stderr ?? "").trim().split("\n").pop() ?? r.status}`); return (r.stdout ?? "").trim(); };
+    rmSync(index, { force: true });
+    git(["read-tree", sep.base]);
+    const blob = git(["hash-object", "-w", "--no-filters", sep.saved]);
+    git(["update-index", "--add", "--cacheinfo", `100644,${blob},${sep.path}`]);
+    const tree = git(["write-tree"]); rmSync(index, { force: true });
+    const unset = (k: string): boolean => { try { return git(["config", k]) === ""; } catch { return true; } };
+    const ident = [...(unset("user.name") ? ["-c", "user.name=Loki"] : []), ...(unset("user.email") ? ["-c", "user.email=loki@autonomi.dev"] : [])];
+    const commit = git([...ident, "commit-tree", tree, "-p", sep.base, "-m", `Loki knowledge from run ${a.runId}`, "-m", `Loki-Run: ${a.runId}`]);
+    const branch = `loki/knowledge-${a.runId}`;
+    git(["update-ref", `refs/heads/${branch}`, commit]);
+    const body = join(a.runDir, "knowledge-pr", "body.md");
+    writeFileSync(body, `What Loki learned in run ${a.runId}, kept apart from the work so it can be reviewed on its own. It adds one file, ${sep.path}.\n\nThe work pull request: ${a.workPrUrl}\n`, "utf8");
+    const r = a.push(branch, `Loki knowledge from run ${a.runId}`, body);
+    return r.ok ? `loki: opened the knowledge pull request ${r.url} (branch ${branch})` : fail(r.reason.split("\n")[0]!.slice(0, 200));
+  } catch (e) { return fail(String((e as Error)?.message ?? e).slice(0, 200)); }
 }
 
 // ---------- loki knowledge compact | show ----------
