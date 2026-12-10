@@ -2,7 +2,7 @@
 // detail's merge field). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts drives the dashboard's view logic and control-tenancy.ts the auth and tokens; no fixture owns the Hub's read routes.
 // Everything runs in-process on SQLite files and git repositories under the temp directory given as argv[3]; no server is bound, nothing is
-// spawned but git in those scratch repositories.
+// spawned but git in those scratch repositories and, for the B3 legs, sleep children standing in for live runs (killed by their pids).
 // Usage: bun control-hub.ts <repo root> <temp dir>
 //
 // Planted defects used to prove these legs can fail (each applied to one file after the commit that added this driver, then restored; every
@@ -14,6 +14,18 @@
 //   H5 diffstat.ts fileDiffFor: drop the "is the file in git's changed list" check, the outside-path leg fails.
 //   H6 diffstat.ts mergeFor: read the receipt before merge-state.json, the merge leg fails.
 //   H7 routes/work.ts mount: pass no repos for a scoped token, the tenancy leg fails.
+// Builder 3 "B3" legs (run 2026-12-10 after commit 99333cc2f, each applied alone, this driver run with a throwaway HOME, the file restored with
+// git checkout and the tree confirmed clean; each turned only the legs named red):
+//   P1 routes/start.ts /v1/start keys its in-flight lock by the folder alone again (the old lock): "B3 in flight".
+//   P2 repos.ts runFolderOf skips the findRun fallback: both "B3 run folder" legs.
+//   P3 routes/start.ts start-issues ignores a live lease: "B3 start-issues: a leased issue".
+//   P4 spawn.ts planMany adds --max-cost to a several-issue argv: "B3 start-issues: exact argv".
+//   P5 spawn.ts checkMany checks parallel before per_run_usd: "B3 start-issues: each guard refuses in order".
+//   P6 routes/work.ts compares origin_repo exactly again: "B3 work".
+//   P7 repos.ts runFolderOf takes the start line's folder without checking it exists: "B3 run folder: a forged start line" (removed worktree).
+//   P8 routes/decisions.ts ready reads only local_repos again: the "B3 ready" leg in control-decisions.ts.
+//   Stays green, by design: P9 runFolderOf drops its own "under worktrees/ or registered" re-check, because findRun (repo_record.ts) refuses the
+//   same start lines first; the re-check is defence in depth.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -390,7 +402,7 @@ await leg("B3 start-issues: a leased issue is refused (409 when nothing starts),
   t.close();
 });
 
-await leg("B3 in flight: an issue starting from this Hub is a 409 by repository and number (either route); another issue or repository is not blocked; free text keeps its folder lock", async () => {
+await leg("B3 in flight: an issue starting from this Hub is a 409 by repository and number (either route); start-issues does not block another issue; /v1/start blocks its own repository in one folder, never another repository; free text keeps its folder lock", async () => {
   const t = mkHub(), s0 = spawned.length;
   const first = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [13], per_run_usd: 2 } });
   const again = await post(t, "/v1/repos/start-issues", { body: { repo: "Acme/API", numbers: [13], per_run_usd: 2 } });
@@ -398,12 +410,14 @@ await leg("B3 in flight: an issue starting from this Hub is a 409 by repository 
   eq((await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [14], per_run_usd: 2 } })).status, 200, "another issue of the same repository");
   spawned[s0]!.exit();
   eq((await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [13], per_run_usd: 2 } })).status, 200, "after the first child exits");
-  // /v1/start: every owner/repo#N target is planned in the server folder; the lock is per issue, so another repository's issue is not blocked
+  // /v1/start: every owner/repo#N target is planned in the server folder; the lock is per repository in that folder, so another repository's issue
+  // is not blocked, while a second issue of the same repository still is (it would share that checkout)
   const a = await post(t, "/v1/start", { body: { target: "acme/api#15", repo: "repo" } });
   const b = await post(t, "/v1/start", { body: { target: "beta/web#1", repo: "repo" } });
   const a2 = await post(t, "/v1/start", { body: { target: "Acme/API#15", repo: "repo" } });
+  const a3 = await post(t, "/v1/start", { body: { target: "acme/api#18", repo: "repo" } });
   const cross = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [15], per_run_usd: 2 } });
-  eq([a.status, b.status, a2.status, cross.status, cross.json.issues?.[0]?.code], [200, 200, 409, 409, "in_flight"], `start route ${a.text.slice(0, 120)} ${b.text.slice(0, 120)}`);
+  eq([a.status, b.status, a2.status, a3.status, cross.status, cross.json.issues?.[0]?.code], [200, 200, 409, 409, 409, "in_flight"], `start route ${a.text.slice(0, 120)} ${b.text.slice(0, 120)}`);
   const f1 = await post(t, "/v1/start", { body: { target: "fix the login bug", repo: "repo" } });
   const f2 = await post(t, "/v1/start", { body: { target: "tidy the readme", repo: "repo" } });
   eq([f1.status, f2.status], [200, 409], "free text in one folder keeps the folder lock");

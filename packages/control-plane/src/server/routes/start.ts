@@ -15,12 +15,13 @@ import type { RouteCtx } from "./index.ts";
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 /** The in-flight key of one issue: its repository's record key and the number, whichever route or folder starts it. */
 export const issueKey = (repoKey: string, n: number): string => `issue:${repoKey}#${n}`;
-/** /v1/start's in-flight key: an issue target is keyed by its repository and number (it runs in a checkout of that repository, not in the server
- *  folder every issue target is planned from), anything else by the folder it runs in. So one live start never blocks another repository. */
-export function startKey(target: string | undefined, cwd: string): string {
+/** /v1/start's in-flight keys. A plain task: the folder it runs in. An issue target: its repository in that folder (two issues of one repository
+ *  planned from one folder would share that checkout), plus the issue's own key, which start-issues checks too. Every owner/repo#N target is
+ *  planned from the same server folder, so keying it by the folder alone made one live start block every other repository. */
+export function startKeys(target: string | undefined, cwd: string): string[] {
   const m = target ? ISSUE_TARGET.exec(target.trim()) : null;
   const key = m ? parseRemote(`https://github.com/${m[1]}`)?.key : null;
-  return key ? issueKey(key, Number(m![2])) : `cwd:${cwd}`;
+  return key ? [`cwd:${cwd}|${key}`, issueKey(key, Number(m![2]))] : [`cwd:${cwd}`];
 }
 export type IssueAnswer = { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: string | null };
 
@@ -61,11 +62,11 @@ export function mount(ctx: RouteCtx): void {
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
     const { plan, target } = p;
-    const key = startKey(target, plan.cwd);
-    if (inflight.has(key)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: key.startsWith("issue:") ? "this issue is already starting or running from this Hub" : "a run is already starting or running in this repo" }, 409); }
-    inflight.add(key);
-    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, () => inflight.delete(key), plan.env);
-    if ("error" in r) { inflight.delete(key); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
+    const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
+    if (keys.some((k) => inflight.has(k))) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
+    for (const k of keys) inflight.add(k);
+    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, free, plan.env);
+    if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
     audit(db, { kind: "run.start", target, result: "started", detail: `pid ${r.pid}; ${plan.argv.slice(1).join(" ")}` });
     return c.json({ ok: true, pid: r.pid, command: plan.argv.slice(1).join(" ") });
   };

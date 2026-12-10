@@ -378,6 +378,7 @@ await leg("hub actions: a failed publish answers 502 in git's own words; one tha
 // Builder 3 (plan 2026-12-09 section 10): ready resolves the run's folder through repos.ts runFolderOf, so a run in a Loki-managed worktree of the
 // machine record (no local_repos row) can be marked ready; the head rule is unchanged. A start line whose folder is outside the record and not
 // registered is refused (404 repo_not_local). The record lives under the throwaway HOME control-ui.sh sets for this block ($T/decisions/home).
+// Planted defect (run 2026-12-10 after commit 99333cc2f, restored with git checkout): P8 ready reads only local_repos again; this leg turned red.
 await leg("B3 ready: a run whose folder is only a managed worktree in the record is marked ready; a forged start line outside the record is refused (404 repo_not_local)", async () => {
   if (!process.env.HOME || !realpathSync(process.env.HOME).startsWith(T)) throw new Error("HOME is not a throwaway directory under the temp dir; refusing to write a record");
   process.env.LOKI_RECORD_LOOKUP = "0";
