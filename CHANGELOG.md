@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.212.0 (2026-12-09)
+
+Loki Hub: the local dashboard rebuilt as one place to hand in work, watch it, decide on it and see what it cost, whether it runs on your laptop (`loki control serve`) or as a shared service that many CLIs, queue workers and CI jobs report to.
+
+### What you see
+
+- A new look: a light sidebar, a top bar with "Search or do anything" (Cmd or Ctrl K) and New work, large readable type, light and dark.
+- One row per piece of work. Every attempt at an issue is inside its row, with the total spent. Needs you, Running, Delivered and All work are filters of the same list, with search.
+- Commands that were recorded as failed runs (for example `doctor --json`) no longer appear as work. A line says how many are hidden and lets you show them.
+- A piece of work opens in tabs: Overview, To check, Promised, Change, Proof, Cost and time, Attempts.
+- Overview leads with one plain sentence for the label, then each thing that holds it, named by file, with what to do. A timeline shows each stage and how long it took.
+- To check shows the actual edit to each flagged file, with how many lines were added and removed.
+- An "On GitHub" card: whether the branch merges into its target, the pull request, and its checks.
+- A running build shows what it is doing in plain sentences. The stage bar, the label and the sentence come from one source, so they cannot disagree.
+- A page per repository: its work, attempts, spend, and what Loki knows about it.
+- Runners: every CLI, queue worker and CI job reporting to this Hub, with its version, what it is doing and when it was last heard from.
+- Get started, Deploy and connect, and "What is real today", which lists every part as live, preview or not built.
+
+### What you can now do from the Hub
+
+- Decide on a READY FOR REVIEW run: mark each flagged item fair or not fair. When every item is fair, an approver can mark the draft pull request ready. Loki comments who accepted what. The signed receipt does not change, and Loki's own status on GitHub stays pending: nothing here can turn a run VERIFIED.
+- Send a run back when an item is not fair.
+- Steer a running build with one sentence, up to 2000 characters, one at a time. It is task direction inside the fixed rules: it cannot change the acceptance checks, skip verification or change the label. The feed says whether it was applied.
+- Stop a build after its current step.
+- See the contract before spending: the acceptance lines, whether the branch merges, the estimate and what Loki cannot do, then start with exactly those options.
+- Forget a runner that has gone.
+
+These actions are available on the machine the Hub runs on (loopback), with the same guards as stop and retry, and every one is written to the audit log.
+
+### Running the Hub for a team
+
+- `deploy/hub/` has a Dockerfile and a compose file for the Hub alone, and the control-plane Helm chart can run it. It refuses to start on a public address without a token. The Hub holds no source code and no model keys: runners do.
+- A CLI reports to a Hub with `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN`. When it does, it sends a small runner identity: a random id, a name (`LOKI_RUNNER_NAME` or the host name), the Loki version and the kind. A local run with no `LOKI_CONTROL_URL` sends nothing new.
+- No image is published by this release: build it from `deploy/hub/Dockerfile`.
+
+### Fixed
+
+- Deep verify no longer posts "failure" on a pull request for things that are not the change's fault (#765): a check whose failing tests all already fail on the target is listed as already failing, a secret-scan match on lines the change did not add is attributed to the base, and neither turns the status red. The comment is plain English first, is edited in place instead of posted again, and lists a not-run check once.
+- The end-of-run summary prints the acceptance lines once, gives "Merges into main" its own line, keeps the Time line to time, and puts next steps on one Next line. The count of disclosures now matches the dashboard.
+- The Slack summary and the review handoff show the same display label as the terminal and the pull request.
+- A `--brief` that is entirely an issue reference stays words.
+- Two clients resuming the same half-created campaign no longer collide.
+
+### Not built
+
+- Editing a contract's acceptance lines in the Hub; a note carried by Send back; editing repository rules in the Hub; single sign-on; a database other than the local file; a published Hub image.
+
+### Checked and not checked
+
+- Checked: see the gate results recorded with this release. Two independent reviews of the interface and the new routes, and one safety review of the new actions, each followed by fixes.
+- Not checked: nothing here was run against a real company deployment, a real cluster or a real second machine. The To check diff view was not seen on a real repository's data. Dark mode and phone layout were checked on a few screens only.
+
 ## v11.211.2 (2026-12-09)
 
 ### Fixed
