@@ -1009,6 +1009,9 @@ function copyRun(record: string, runDir: string, runId: string): string | null {
   try { mkdirSync(join(record, "runs"), { recursive: true, mode: 0o700 }); const r = copyTree(runDir, join(record, "runs", runId)); return r === "none" || !existsSync(join(record, "runs", runId)) ? null : `runs/${runId}`; } catch { return null; }
 }
 
+/** The env for a record a run creates: its one optional `gh api` lookup (node_id, fork parent) only on a GitHub issue run, which talks to gh anyway; a
+ *  text goal, a --brief or a spec run never makes a gh call it did not make before (#765 words legs). */
+export const recordEnv = (isIssue: boolean, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => (isIssue ? env : { ...env, LOKI_RECORD_LOOKUP: "0" });
 /** Started from a user checkout (where=checkout): the record of that checkout's repository; worktrees come from its own object store. */
 export function checkoutBase(repoDir: string, env: NodeJS.ProcessEnv = process.env): ManagedBase {
   const top = realOr(safeGit(repoDir, ["rev-parse", "--show-toplevel"]).trim());
@@ -1084,7 +1087,7 @@ export function recordEnd(record: string, runId: string, e: Omit<RunEnd, "ev" | 
 export interface RecordSession { record: string; issue: number | null; start(branch: string): void; end(o: { verdict: string | null; prUrl: string | null }): void; release(): void }
 export function recordSession(o: { repoDir: string; runId: string; runDir: string; task: string; isIssue: boolean; parentEnds: boolean; env?: NodeJS.ProcessEnv }): RecordSession | { refused: string } | null {
   let rec: ReturnType<typeof repoRecord>;
-  try { rec = repoRecord(o.repoDir, { env: o.env ?? process.env }); } catch { return null; }
+  try { rec = repoRecord(o.repoDir, { env: recordEnv(o.isIssue, o.env ?? process.env) }); } catch { return null; }
   const record = rec.dir, n = o.isIssue ? issueOfRecord(o.task, rec.record) : null;
   let held = false, started = false, beat: ReturnType<typeof setInterval> | null = null;
   if (n !== null) {

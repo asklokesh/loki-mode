@@ -429,7 +429,8 @@ export async function runIsolated(o: { repoDir: string; args: string[]; task: st
   if (process.env.LOKI_BASE_CURRENT === "1") return refuse("cannot take --base-current (the run's branch is new, never your branch); drop one of them");
   const ir = await import("../commands/issues_run.ts");
   if (o.label !== null || (o.words !== true && ir.manyIssueRefs(o.task, o.label) !== null)) return null; // several issues: each already runs in its own worktree (startMany)
-  let base: import("../commands/issues_run.ts").ManagedBase; try { base = ir.checkoutBase(o.repoDir); } catch (e) { return refuse(`could not open this repository's record: ${e instanceof Error ? e.message : String(e)}`); }
+  const isIssue = o.words !== true && /#\d+$/.test((await import("../commands/queue.ts")).normalizeRef(o.task.trim()) ?? "");
+  let base: import("../commands/issues_run.ts").ManagedBase; try { base = ir.checkoutBase(o.repoDir, ir.recordEnv(isIssue)); } catch (e) { return refuse(`could not open this repository's record: ${e instanceof Error ? e.message : String(e)}`); }
   return runInManaged({ base, args: o.args, task: o.task, words: o.words === true, json: o.json, where: "checkout" });
 }
 /** One run in a new managed worktree of `base`, as a child engine10 that is told its run id; then the run end of issues_run.ts finishManaged (copy to
