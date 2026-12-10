@@ -22,6 +22,7 @@
 //   code); P1b the same with a 2 ms pause between the cap count and the update: the proof sees 4 leased against a cap of 3 (red); P1c the
 //   transaction kept with the same pause: green. The store race leg (four hammer processes) goes red under P2 (an item held twice) and stays
 //   green under P1b. Trigger server and consumer plants (trigger-server.sh): see its header; each turned its own leg red on 2026-12-09.
+//   Sealed replay (rel-hub-final, 2026-12-09): campaigns.ts addItems refusing a replayed batch on a sealed campaign again (the old 409) turns K2 red.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -820,7 +821,11 @@ await leg("K2 idempotent create (kill-half-way at the store): a replayed create 
   K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#1" }] });
   eq(K.addItems(db, d, { items: [{ seq: 0, ref: "acme/a#2" }] }).body.code, "item_conflict", "another ref at a stored seq");
   eq(K.transition(db, id, "start").body.changed, true, "start"); eq(K.transition(db, id, "start").body.changed, false, "a second start changes nothing");
-  eq(K.addItems(db, id, { items: [{ seq: 0, ref: "acme/api#1" }] }).body.code, "campaign_sealed", "sealed items cannot change");
+  eq(K.addItems(db, id, { items: [{ seq: 0, ref: refs[1]! }] }).body.code, "campaign_sealed", "sealed items cannot change");
+  // Two clients resuming one cut create: the slower one replays a batch after the other sealed it. Same refs at the same seqs: a no-op, not a 409.
+  const replay = K.addItems(db, id, { items: refs.slice(400, 450).map((ref, k) => ({ seq: 400 + k, ref })) });
+  eq([replay.status, replay.body.added], [200, 0], "a replayed batch on a sealed campaign is a no-op");
+  eq(K.addItems(db, id, { items: [{ seq: 449, ref: refs[449]! }, { seq: 448, ref: refs[449]! }] }).body.code, "campaign_sealed", "a changed item in a replayed batch is refused");
 });
 await leg("K3 item validation as the queue's: only owner/repo#N issues; flags, paths, text, bare #N, #0 and a secret-looking ref are refused (400 bad_ref) and nothing is stored", () => {
   const db = store(), tok = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB";

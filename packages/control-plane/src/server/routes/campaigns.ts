@@ -112,7 +112,15 @@ export function addItems(sqlite: Database, id: string, b: { items?: unknown }, o
   return aborting(() => { sqlite.transaction(() => {
     const c = getCamp(sqlite, id);
     if (!c) { out = { status: 404, body: { error: "campaign not found", code: "campaign_not_found" } }; return; }
-    if (c.sealed === 1 || c.state !== "draft") { out = { status: 409, body: { error: `campaign ${c.name} is ${c.sealed ? "sealed" : c.state}; its items cannot change`, code: "campaign_sealed" } }; return; }
+    const refused: QueueResult = { status: 409, body: { error: `campaign ${c.name} is ${c.sealed ? "sealed" : c.state}; its items cannot change`, code: "campaign_sealed" } };
+    // A batch replayed after another client sealed the campaign (two clients resuming one cut create) changes nothing: every item is already stored
+    // at its seq with the same ref and path, so it is answered as the no-op it is. Any other item on a sealed campaign is still refused.
+    if (c.sealed === 1) {
+      const same = (b.items as unknown[]).every((raw) => { const it = raw as { seq?: unknown; ref?: unknown; path?: unknown }; const at = Number.isInteger(it?.seq) ? (sqlite.query("select ref, path from campaign_items where campaign_id = ? and seq = ?").get(id, it.seq as number) as { ref: string; path: string | null } | null) : null; return !!at && at.ref === it.ref && at.path === (it.path ?? null); });
+      out = same ? { status: 200, body: { added: 0, stored: c.items_expected, items_expected: c.items_expected } } : refused;
+      return;
+    }
+    if (c.state !== "draft") { out = refused; return; }
     let added = 0;
     for (const raw of b.items as unknown[]) {
       const it = raw as { seq?: unknown; ref?: unknown; path?: unknown };
