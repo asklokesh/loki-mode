@@ -98,6 +98,9 @@ const phasesNote = (t: PreModelTiming): string => t.intake_phases ? ` [intake: $
 export const formatPreModelLine = (t: PreModelTiming | null, env: NodeJS.ProcessEnv = process.env): string => env.LOKI_SPEED === "0" || !t ? "" : `pre-model ${t.span_s.toFixed(1)}s (${Object.entries(t.stages).filter(([, v]) => v >= 0.05).map(([k, v]) => `${k} ${v.toFixed(1)}s`).join(", ")})${phasesNote(t)}\n`; // flag off: byte-identical output
 export interface SummaryInput {
   pr: { url: string; draft: boolean; draftReason?: string | null } | null;
+  /** DELIVER-ENG B: the pull request was due and could not be opened (prFailureOf). The PR line then says where the work is, why, and the command
+   *  that publishes it; the "PR not opened" note is not listed again with the items. Absent or null: "PR: none" as before. */
+  prFailed?: PrFailure | null;
   verdict: Verdict;
   /** A-110: the one name printed on the Outcome line; absent falls back to the receipt verdict. */
   outcome?: Outcome;
@@ -153,10 +156,25 @@ function cacheText(c: SummaryInput["cost"]): string {
   if (c.cacheReadTokens === undefined && c.cacheSavedUsd === undefined) return "";
   return c.cacheReadTokens == null || c.cacheSavedUsd == null ? "; cache not measured" : `; cache read ${formatTokens(c.cacheReadTokens)} tokens, saved $${c.cacheSavedUsd.toFixed(2)}`;
 }
+/** DELIVER-ENG B: a pull request that was due and not opened: the run's branch, why (the push script's own words, its wrapper prefixes cut), and
+ *  the command that publishes the finished run without building it again (util/run_outputs.ts publishFinished, reached by loki start --resume). */
+export interface PrFailure { branch: string; why: string; publish: string | null /* null: a second try would meet the same refusal (publishableNote) */ }
+export const PR_NOT_OPENED = "PR not opened: ";
+/** True for a "PR not opened" note a publish can fix (the push or the pull request call failed): never a policy deny, a moved draft (continue:) or a
+ *  refused stacked base, which a second try meets again. The one rule for the publish hint and for util/run_outputs.ts publishFinished. */
+export const publishableNote = (n: unknown): n is string => typeof n === "string" && n.startsWith(PR_NOT_OPENED) && !/^PR not opened: (policy denied|continue: )/.test(n);
+export function prFailureOf(notProven: readonly string[], runId: string): PrFailure | null {
+  const l = notProven.find((n) => typeof n === "string" && n.startsWith(PR_NOT_OPENED)); if (!l) return null;
+  const why = l.slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  return { branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
+}
 /** The final summary (Outcome first, A-130), section 11. Joined by "\n", no trailing newline. */
 export function formatSummary(input: SummaryInput): string {
+  const pf = input.pr ? null : input.prFailed ?? null, pad1 = " ".repeat(LABEL_WIDTH);
+  if (pf) input = { ...input, notProven: input.notProven.filter((n) => !n.startsWith(PR_NOT_OPENED)) }; // said once, on the PR line; never one of the items
   const prLine = input.pr
     ? `${labelCol("PR")}${input.pr.url}${input.pr.draft ? (input.pr.draftReason ? ` (draft: ${input.pr.draftReason})` : " (draft)") : ""}` // #760 (b): never "(draft: draft)"
+    : pf ? [`${labelCol("PR")}not opened; the work is safe on branch ${pf.branch}`, `${pad1}why: ${clipWords(pf.why, 300)}`, ...(pf.publish ? [`${pad1}publish it: ${pf.publish}`] : [])].join("\n")
     : `${labelCol("PR")}none`;
   const dl = input.verdict === "PARTIAL" && input.display ? input.display : null, pad0 = " ".repeat(LABEL_WIDTH);
   const verdictLine = dl ? `${labelCol("Outcome")}${dl.label}${dl.reason ? ` (${dl.reason})` : ""}` : `${labelCol("Outcome")}${input.outcome ?? input.verdict}${reviewerFlagsSuffix(input.notProven)}${couldNotRunSuffix(input.notProven)}`; // RW-03: the reviewer's open findings are counted beside the label; the label rule is unchanged

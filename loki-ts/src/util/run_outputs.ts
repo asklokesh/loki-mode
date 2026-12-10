@@ -20,7 +20,7 @@ import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
 import { runOwnerAlive } from "./run_pid.ts";
 import { safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
-import { formatPreModelLine, formatSummary, plainLine, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
+import { formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
 import { noteOf } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -362,6 +362,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { out("engine10: --resume: not inside a git repository\n"); return 2; }
   const id = runId && /^e10-[A-Za-z0-9-]+$/.test(runId) ? runId : undefined;
   const why: { reason?: string } = {}, it = answer === undefined ? findInterrupted(repoDir, id, true, why) : findBlocked(repoDir, id); // `loki answer`: a BLOCKED run is complete, so it is not "interrupted"
+  if (!it && id && answer === undefined) { const p = await publishFinished(repoDir, id, deps); if (p !== null) return p; } // DELIVER-ENG B: a finished run whose pull request was not opened is published, never rebuilt
   if (!it) { out(answer === undefined ? `engine10: --resume: no interrupted engine10 run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n` : "engine10: answer: no such engine10 run\n"); return 3; }
   let raw = "";
   try { raw = readFileSync(join(repoDir, eventsRelPath(it.runId)), "utf8"); } catch { return cannotResume(out, it.runId, "its event log is unreadable"); }
@@ -416,7 +417,7 @@ export interface ResumeDeps { fresh?: boolean; tty?: boolean; ask?: (q: string) 
 
 /** The facts a publish resume trusts, taken from the receipt file after its hash, its binding to the log and its signature check out. The log only locates the receipt:
  *  a forged receipt.sealed line (a second one, or one appended after a cancel seal) is refused, never believed. Fails closed: a missing, unsigned-while-a-key-exists or unverifiable receipt is a problem. */
-async function signedReceiptFacts(runDir: string, runId: string, events: readonly EventEnvelope[]): Promise<{ verdict: Verdict; seal: Record<string, unknown>; receipt: Record<string, unknown>; trusted: number } | { problem: string }> {
+async function signedReceiptFacts(runDir: string, runId: string, events: readonly EventEnvelope[], finished = false): Promise<{ verdict: Verdict; seal: Record<string, unknown>; receipt: Record<string, unknown>; trusted: number } | { problem: string }> {
   const sealedAt = events.flatMap((e, i) => (e.type === "receipt.sealed" ? [i] : [])), lastCancelSeal = events.findLastIndex((e, i) => e.type === "log.sealed" && i > (sealedAt[0] ?? -1) + 1); // the log.sealed right after receipt.sealed is the checkpoint, not a cancel seal
   if (sealedAt.length !== 1) return { problem: `event log holds ${sealedAt.length} receipt.sealed events; a run seals exactly one receipt` };
   const tail = events.slice(lastCancelSeal + 1).filter((e) => !(e.type === "run.resumed" && e.data["phase"] === "publish" && e.data["receipt_reused"] === true)); // only this resume's own marker may follow a seal
@@ -434,7 +435,7 @@ async function signedReceiptFacts(runDir: string, runId: string, events: readonl
   if (jwt === null) { if (loadSigningKey(false) !== null) return { problem: "receipt.json is unsigned although a signing key exists" }; }
   else if (typeof jwt !== "string" || checkAttestation(jwt, hash).status !== "verified") return { problem: "receipt.json signature does not verify" };
   const cp = checkpointProblem(runDir, events, r), signed = cp.signed; // the signed checkpoint right after receipt.sealed: without it, or with a tamper flag on it, nothing past the receipt is authenticated
-  const stateProblem = runStateProblem(runDir, runId, hash, signed && cp.problem === null); // the supervisor's own verdict lives outside the log tail, so a cut tail cannot hide a tamper or a failed finish; a crash in publish leaves it open, which a valid checkpoint makes safe to resume
+  const stateProblem = runStateProblem(runDir, runId, hash, signed && cp.problem === null, finished && cp.problem === null); // finished: a closed run is published only behind a valid checkpoint too // the supervisor's own verdict lives outside the log tail, so a cut tail cannot hide a tamper or a failed finish; a crash in publish leaves it open, which a valid checkpoint makes safe to resume
   if (stateProblem) return { problem: stateProblem };
   const logProblem = checkEventLog(file, r); // the receipt must bind a line-aligned prefix of THIS run's log
   if (logProblem) return { problem: `receipt.json is not bound to this run's event log (${logProblem})` };
@@ -476,15 +477,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   log.append("run.resumed", null, { phase: "publish", receipt_reused: true, receipt_sha256: sealedData["receipt_sha256"] ?? null });
   if (gate.policy) recordChangeEvent(log, "policy.decided", gate.policy as never, "pr"); // never throws; a deny returned above, before the log is reopened, so it is not recorded here
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), "publish phase resumed after an interruption", ...("note" in gate && gate.note ? [gate.note] : [])];
-  const runPr = deps.runPr ?? (async (c, s) => (await import("../engine10/stages/pr.ts")).runPr(c as never, s));
-  const allEvents = readEvents(log.path), events = allEvents.slice(0, facts.trusted); // outputs() sees only events up to the signed checkpoint; anything after it is unauthenticated
-  const baseSha = it.events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
-  const r = await runPr({
-    runId: it.runId, repoDir, runDir, branch: `loki/${it.runId}`, pinnedOrigin: origin,
-    provider: String(started["provider"] ?? "claude"), model: String(started["model"] ?? ""), baseSha: typeof baseSha === "string" ? baseSha : safeGit(repoDir, ["rev-parse", "HEAD"]).trim(),
-    outputs: () => ({ ...loadRunOutputs(runDir, events), seal: { ...sealedData, not_proven: notProven, verdict, receipt_path: sealedData["path"] } }),
-    capHit: () => allEvents.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: () => {},
-  }, new AbortController().signal);
+  const r = await publishPr(repoDir, it.runId, it.events, readEvents(log.path), facts, sealedData, notProven, origin, gate.draft, deps);
   const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null };
   if (r.status !== "completed" || !d.pr_url) { out(`resume: publish failed: ${r.reason ?? "no PR url"}\n`); return 5; }
   log.append("pr.opened", "pr", { url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null });
@@ -492,6 +485,61 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   log.sealLog();
   out(`resumed phase: publish (run ${plainLine(it.runId, 80)}); receipt reused; PR ${d.existing === true ? "reused " : ""}${d.pr_url}\n`);
   return 0;
+}
+
+/** The pull request stage of a sealed run, from its verified receipt: resumePublish and publishFinished share it. `allEvents` is the whole log; outputs() sees
+ *  only the events up to the signed checkpoint (facts.trusted), since anything after it is unauthenticated. */
+async function publishPr(repoDir: string, runId: string, events0: readonly EventEnvelope[], allEvents: readonly EventEnvelope[], facts: { verdict: Verdict; trusted: number }, sealedData: Record<string, unknown>, notProven: string[], origin: string, draft: boolean, deps: ResumeDeps, finished?: { headSha: string }): ReturnType<RunPrFn> {
+  const runDir = join(repoDir, ".loki", "runs", runId), started = events0.find((e) => e.type === "run.started")?.data ?? {};
+  const runPr = deps.runPr ?? (async (c, s) => (await import("../engine10/stages/pr.ts")).runPr(c as never, s));
+  const events = allEvents.slice(0, facts.trusted), baseSha = events0.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
+  return runPr({
+    runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: origin,
+    provider: String(started["provider"] ?? "claude"), model: String(started["model"] ?? ""), baseSha: typeof baseSha === "string" ? baseSha : safeGit(repoDir, ["rev-parse", "HEAD"]).trim(),
+    outputs: () => ({ ...loadRunOutputs(runDir, events as EventEnvelope[]), seal: { ...sealedData, not_proven: notProven, verdict: facts.verdict, receipt_path: sealedData["path"] } }),
+    capHit: () => allEvents.some((e) => e.type === "cap.hit"), draft, emit: () => {}, ...(finished ? { headSha: finished.headSha, noDeep: true } : {}),
+  }, new AbortController().signal);
+}
+
+/** DELIVER-ENG B: `loki start --resume <run id>` on a run that finished (run.completed) and never opened its pull request (the push failed, the
+ *  network was down): push its branch and open the pull request from its verified receipt, with the same checks as a publish resume (signed receipt
+ *  bound to the log, untampered supervisor record, the branch still at the sealed head, the PR policy). Nothing is built or checked again, and the
+ *  signed event log is never appended to: the result is written to published-pr.json in the run directory. null: not such a run (the caller goes on). */
+export async function publishFinished(repoDir: string, runId: string, deps: ResumeDeps = {}): Promise<number | null> {
+  const out = deps.out ?? ((s: string) => { process.stdout.write(s); });
+  const runDir = join(repoDir, ".loki", "runs", runId);
+  if (!existsSync(join(repoDir, eventsRelPath(runId)))) return null;
+  const events = readEvents(join(repoDir, eventsRelPath(runId))), done = events.findLast((e) => e.type === "run.completed");
+  if (!done || isCancelDone(done)) return null;
+  const opened = events.findLast((e) => e.type === "pr.opened")?.data["url"] ?? readPublished(runDir)?.url;
+  if (typeof opened === "string" && opened) { out(`publish: run ${plainLine(runId, 80)} already opened its pull request: ${plainLine(opened, 200)}\n`); return 0; }
+  if (!events.some((e) => e.type === "receipt.sealed")) return null; // a run that sealed nothing has nothing to publish
+  // Only a run whose own pull request step ran and failed in a way a second try can fix: never a --no-pr run, a secret-scan refusal, a policy deny or
+  // a run the supervisor kept local (none of those recorded such a note), so this path cannot publish what the run itself decided to keep.
+  const np = done.data["not_proven"], tried = Array.isArray(np) && np.some(publishableNote);
+  if (!tried) { out(`publish: refused: run ${plainLine(runId, 80)} did not fail to open its pull request (it was not asked to open one, kept its work local, or was refused by policy); nothing to publish\n`); return 2; }
+  const facts = await signedReceiptFacts(runDir, runId, events, true);
+  if ("problem" in facts) { out(`publish: refused: ${plainLine(facts.problem, 400)}\n`); return 5; }
+  if (facts.receipt["push_refused"] !== undefined) { out("publish: refused: the security scan refused the push of this run (push_refused in the receipt)\n"); return 5; }
+  const origin = readOriginUrl(repoDir);
+  if (!origin) { out("publish: no origin remote; nothing to publish\n"); return 2; }
+  const gate = prGate(repoDir, runId);
+  if ("deny" in gate) { out(`publish: ${gate.deny}\n`); return 5; }
+  const headProblem = branchHeadProblem(repoDir, runId, facts.receipt);
+  if (headProblem) { out(`publish: refused: ${headProblem}\n`); return 5; }
+  const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
+  const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
+  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps, { headSha: safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim() }); // the run branch tip (branchHeadProblem above: the sealed head, or only sealed Wall files on it), never the checkout's HEAD
+  const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null };
+  if (r.status !== "completed" || !d.pr_url) { out(`publish: failed: ${plainLine(r.reason ?? "no PR url", 600)}; the work is still on branch loki/${plainLine(runId, 80)}\n`); return 5; }
+  try { writeFileSync(join(runDir, PUBLISHED_FILE), JSON.stringify({ run_id: runId, url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null, at: new Date().toISOString() }) + "\n"); } catch { /* the pull request is open; the record is a convenience */ }
+  out(`published run ${plainLine(runId, 80)}: PR ${d.existing === true ? "reused " : ""}${d.pr_url}\n`);
+  return 0;
+}
+/** The record publishFinished writes (the signed log stays as the run sealed it). */
+export const PUBLISHED_FILE = "published-pr.json";
+export function readPublished(runDir: string): { url: string } | null {
+  try { const j = JSON.parse(readFileSync(join(runDir, PUBLISHED_FILE), "utf8")) as { url?: unknown }; return typeof j.url === "string" && j.url ? { url: j.url } : null; } catch { return null; }
 }
 
 export type RecoveryChoice = "resume" | "fresh" | "discard" | "details";

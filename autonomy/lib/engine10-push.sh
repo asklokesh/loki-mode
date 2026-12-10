@@ -45,7 +45,7 @@ _e10_region="$(awk '
     last && /^}$/ { done = 1; exit }
     END { if (!done) exit 3 }
 ' "$_e10_run_sh")" || die "run.sh trusted-push anchors not found; refusing to push" 3
-for _e10_fn in _loki_trusted_push _loki_with_github_tokens _loki_run_neutral _loki_github_repo_from_url; do
+for _e10_fn in _loki_trusted_push _loki_with_github_tokens _loki_run_neutral _loki_github_repo_from_url _loki_push_err_clean; do
     # No pipe into grep -q: under pipefail, grep exiting on its first match
     # SIGPIPEs the still-writing printf (rc 141), which read as "missing"
     # intermittently under CPU load and silently skipped the push.
@@ -115,12 +115,19 @@ _e10_local_push() {
         return 0
     fi
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || return 1
+    local errf="$tmp/.loki-push-stderr"
+    : >"$errf"
+    _LOKI_PUSH_ERR=""
     if _e10_git init -q --template= "$tmp" >/dev/null 2>&1 \
         && _e10_git -C "$tmp" fetch -q --no-tags --update-shallow "$dir" \
-            "+refs/heads/$branch:refs/heads/$branch" >/dev/null 2>&1 \
+            "+refs/heads/$branch:refs/heads/$branch" >/dev/null 2>>"$errf" \
         && _e10_git -C "$tmp" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
         rc=0
-        _e10_git -C "$tmp" push -q "$origin" "refs/heads/$branch:refs/heads/$branch" || rc=$?
+        : >"$errf"
+        _e10_git -C "$tmp" push -q "$origin" "refs/heads/$branch:refs/heads/$branch" 2>>"$errf" || rc=$?
+        [ "$rc" -eq 0 ] || _LOKI_PUSH_ERR="git push failed: $(_loki_push_err_clean <"$errf")"
+    else
+        _LOKI_PUSH_ERR="could not copy branch '$branch' into a clean repository for the push: $(_loki_push_err_clean <"$errf")"
     fi
     rm -rf "$tmp"
     return "$rc"
@@ -194,7 +201,7 @@ case "$mode" in
         done
         [ -f "$body" ] || die "body file not found: $body"
         if [ -n "$_e10_local" ]; then
-            _e10_local_push "$dir" "$branch" || die "push refused or failed (rc=$?)"
+            _e10_local_push "$dir" "$branch" || { _e10_rc=$?; die "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; }
             printf 'local://%s#%s\n' "$_LOKI_PINNED_ORIGIN" "$branch"
             exit 0
         fi
@@ -207,7 +214,7 @@ case "$mode" in
             _e10_fork_repo="$(_e10_fork "$_e10_me")" || { [ "$?" -eq 3 ] && die "no push access to $_e10_repo: the fork under $_e10_me is still being created on GitHub; rerun to push once it exists"
                 die "no push access to $_e10_repo and its fork under $_e10_me could not be created or verified"; }
             log_info "no push access to $_e10_repo: pushing to the fork $_e10_fork_repo"
-            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" "$_e10_fork_repo" || die "push to fork $_e10_fork_repo refused or failed (rc=$?)"
+            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" "$_e10_fork_repo" || { _e10_rc=$?; die "push to fork $_e10_fork_repo refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; }
             if [ "${#draft[@]}" -gt 0 ]; then
                 printf 'fork-only: pushed %s to %s; no draft PR is opened on %s, which you cannot push to. Open one yourself: gh pr create --repo %s --head %s:%s\n' \
                     "$branch" "$_e10_fork_repo" "$_e10_repo" "$_e10_repo" "$_e10_me" "$branch" >&2
@@ -234,7 +241,7 @@ case "$mode" in
         if [ -n "$_e10_want" ] && [ "$_e10_want" = "$_e10_have" ]; then
             log_info "push skipped: remote already has $branch at ${_e10_want:0:12}"
         else
-            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" || die "push refused or failed (rc=$?)"
+            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" || { _e10_rc=$?; die "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; } # PUSH-REASON: git's own words (credentials cut) ride on the die line
         fi
         url="$(_e10_find_pr "$branch")" || die "gh pr list failed"
         _e10_pr_state=reused

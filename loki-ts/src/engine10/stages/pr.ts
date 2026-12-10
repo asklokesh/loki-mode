@@ -32,6 +32,10 @@ export function resolvePrAuthor(repoDir: string, environ: NodeJS.ProcessEnv = pr
 export type PrContext = RunContext & {
   /** remote.origin.url, read once by the supervisor before any provider ran. */
   pinnedOrigin?: string;
+  /** DELIVER-ENG B (util/run_outputs.ts publishFinished): the sealed head commit, for a publish run after the checkout went back to its own branch, so
+   *  the commit statuses and the body's stat line name the run's commit, never the checkout's HEAD. noDeep: no deep verify follows this publish, so no
+   *  pending loki/deep-verify status is set that nothing would resolve. */
+  headSha?: string; noDeep?: boolean;
   /** True once the global cap (machine.ts) has fired for this run. */
   capHit?(): boolean;
   /** Review handoff markdown (util/run_summary.ts handoffSection); appended to the PR body. */
@@ -60,7 +64,7 @@ export function toPushShellArgs(args: PushArgs): string[] {
 /** TEN-STABILITY-50: every push/pr-ready/status child is bounded so one hung script cannot block the run. LOKI_PR_PUSH_TIMEOUT_MS overrides (default 50s, inside the 60s stage limit). */
 export function prChildTimeoutMs(environ: NodeJS.ProcessEnv = process.env): number { const n = Number(environ.LOKI_PR_PUSH_TIMEOUT_MS); return Number.isFinite(n) && n >= 100 ? Math.floor(n) : 50_000; }
 function spawnBounded(args: string[], env: NodeJS.ProcessEnv) { return spawnSync("bash", args, { env, encoding: "utf8", timeout: prChildTimeoutMs(), killSignal: "SIGKILL" }); }
-function failReason(script: string, mode: string, r: ReturnType<typeof spawnBounded>): string { const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"; return timedOut ? `${script} ${mode} timed out after ${prChildTimeoutMs()}ms (hung script killed)` : r.status === 4 && mode === "push-pr" && pushErrLine(r.stderr ?? "").startsWith("fork-only: ") ? pushErrLine(r.stderr ?? "") : `${script} ${mode} failed (exit ${r.status}): ${pushErrLine(r.stderr ?? "")}`; }
+function failReason(script: string, mode: string, r: ReturnType<typeof spawnBounded>): string { const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"; const last = timedOut ? pushErrLine(r.stderr ?? "") : ""; return timedOut ? `${script} ${mode} timed out after ${prChildTimeoutMs()}ms (hung script killed)${last ? `; its last words: ${last}` : ""}` : r.status === 4 && mode === "push-pr" && pushErrLine(r.stderr ?? "").startsWith("fork-only: ") ? pushErrLine(r.stderr ?? "") : `${script} ${mode} failed (exit ${r.status}): ${pushErrLine(r.stderr ?? "")}`; }
 function pushEnv(repoDir: string, pinnedOrigin: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: pinnedOrigin };
   if (resolvePrAuthor(repoDir) === "bot") {
@@ -310,7 +314,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   // DELIVER-WHAT-EXISTS: a blocked run and a run with no sealed receipt lead with their state; a sealed run that hit the cap says why it stopped after its own head
   const sealedOk = typeof seal.receipt_sha256 === "string" && seal.receipt_sha256 !== "", runEvents = ((): EventEnvelope[] => { try { return readEvents(join(ctx.repoDir, eventsRelPath(ctx.runId))); } catch { return []; } })();
   const intakeOut = ctx.outputs().intake as { base_sha?: unknown } | undefined, baseOf = typeof intakeOut?.base_sha === "string" && SHA_RE.test(intakeOut.base_sha) ? intakeOut.base_sha : null;
-  const stat = ((): string => { try { return baseOf ? safeGit(ctx.repoDir, ["diff", "--shortstat", baseOf, "HEAD", "--", ".", ":(exclude).loki"]).trim() : ""; } catch { return ""; } })();
+  const stat = ((): string => { try { return baseOf ? safeGit(ctx.repoDir, ["diff", "--shortstat", baseOf, ctx.headSha ?? "HEAD", "--", ".", ":(exclude).loki"]).trim() : ""; } catch { return ""; } })();
   const vchecks = (Array.isArray(vo?.checks) ? (vo.checks as { result?: unknown }[]) : []), vpass = vchecks.filter((c) => c.result === "pass").length, vfail = vchecks.filter((c) => c.result === "fail").length;
   const issueRef = ((): string | null => { try { const i = JSON.parse(readFileSync(join(ctx.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; return typeof i.repo === "string" && Number.isInteger(i.number) ? `${i.repo}#${i.number as number}` : null; } catch { return null; } })();
   const rerun = issueRef ? `loki start ${issueRef}` : 'loki start "<the same task>"';
@@ -333,9 +337,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   if (cont && existing === true && !localOk) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
   else if (cont && existing === false) contNotes.push(`the draft ${cont.pr_url} was no longer open, so this run opened ${url} from the same branch`);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
-  const headSha = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+  const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
   const notProvenOut: string[] = [];
-  if (verdict === "FAILED" || verdict === "SPEC_CONFLICT") {
+  if (ctx.noDeep) notProvenOut.push("commit status loki/deep-verify not set (published after the run; no deep verify follows)");
+  else if (verdict === "FAILED" || verdict === "SPEC_CONFLICT") {
     notProvenOut.push(`commit status loki/deep-verify not set (a ${verdict === "FAILED" ? "FAILED" : "blocked"} run gets no deep verify)`); // FAILED-PR: never a pending status nothing will ever resolve
   } else if (localOk) {
     // A local bare origin (the eval harness) has no commit status API.
