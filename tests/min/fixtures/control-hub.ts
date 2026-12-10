@@ -637,6 +637,8 @@ await leg("B3 auth: the new route is declared machine (a scoped token never star
 //   A6 routes/control.ts guarded: drop the repo_not_local code: "HUB coded".
 //   A7 routes/control.ts: never deliver the note (drop the found hook): "HUB send back".
 //   A8 routes/control.ts brief retry: drop LOKI_CHANGE_ID: "HUB retry carries".
+//   A9 routes/control.ts retry: take the managed fallback with no start line here (ranHere always true): "HUB coded" (after commit dc4cb6865).
+//   A10 spawn.ts beganIn: accept a run.started of any time (an old run folder touched after the click): "HUB true ack" (after commit dc4cb6865).
 // Run 2026-12-10 after commit 358443623, each alone: every plant turned only the legs named red (A1 also "B3 retry (F3)", which pins the same
 // managed retry). Stays green, by design: carrying a recorded max_cost_usd of 0 (">= 0" for "> 0" in carriedOpts), because the start route's own
 // budget check (spawn.ts runFlags) drops a zero cap a second time; the "never a zero cap" assertion holds either way.
