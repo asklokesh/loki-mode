@@ -23,8 +23,8 @@ spec:
   minReplicaCount: {{ .Values.keda.minReplicaCount }}
   maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
   triggers:
-    {{- if .Values.keda.triggers }}
-    {{- toYaml .Values.keda.triggers | nindent 4 }}
+    {{- with include "autonomi.kedaTriggers" . }}
+    {{- . | nindent 4 }}
     {{- else }}
     # HONESTY: no keda.triggers supplied. This object is inert and never scales
     # until you add at least one trigger (see keda.triggers in values.yaml).

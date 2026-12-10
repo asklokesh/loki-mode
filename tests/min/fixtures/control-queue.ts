@@ -23,7 +23,7 @@
 //   transaction kept with the same pause: green. The store race leg (four hammer processes) goes red under P2 (an item held twice) and stays
 //   green under P1b. Trigger server and consumer plants (trigger-server.sh): see its header; each turned its own leg red on 2026-12-09.
 //   Sealed replay (rel-hub-final, 2026-12-09): campaigns.ts addItems refusing a replayed batch on a sealed campaign again (the old 409) turns K2 red.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
@@ -1182,6 +1182,52 @@ await leg("KI5 a task item is queued only by its campaign: POST /v1/queue/items 
   K.transition(db, id, "pause", {}, { now: at(3) }); K.transition(db, id, "resume", {}, { now: at(4), limits: KLIM });
   const after = (db.query("select change_id from queue_items where kind = 'task' and state = 'queued'").get() as { change_id: string }).change_id;
   eq([after, before], [K.itemChangeId(id, 0), K.itemChangeId(id, 0)], "the same change id across a resume");
+});
+
+// GAP-PODS: runs in pods. A brief start is a queue item of the repository it names; an any-repository worker runs another repository's item from a
+// folder of its own (empty for an issue, a clone for a brief); the clone's credential is read from the environment, never put on a command line.
+type GpSeen = { ref: string; cwd: string | null; log: string | null };
+const gpRunner = (seen: GpSeen[]) => async (ref: string, o: { cwd?: string; logName?: string }) => { seen.push({ ref, cwd: o.cwd ?? null, log: o.logName ?? null }); return { rc: 0, output: "" }; };
+await leg("GP1 a brief start item: queued for its GitHub repository; a dash-leading brief, a hash of something else, no repository or a checkout with no GitHub origin is refused", () => {
+  const db = store();
+  const r = Q.enqueueHubBrief(db, { brief: "  Add a health check ", repo: "Acme/API", via: "start" });
+  const it = r.body.item as { ref: string; repo: string; request: { brief: string; via: string } };
+  eq([r.status, it.ref, it.repo, it.request.brief, it.request.via], [201, Q.briefRef("acme/api", "Add a health check"), "acme/api", "Add a health check", "start"], "queued");
+  eq(Q.enqueueHubBrief(db, { brief: "--help", repo: "acme/api", via: "start" }).body.code, "bad_brief", "dash-leading");
+  eq(Q.enqueue(db, { kind: "start", ref: "brief:0000000000000000", repo: "acme/api", request: { brief: "x" } }).body.code, "bad_brief", "a hash of something else");
+  eq(Q.enqueue(db, { kind: "start", ref: Q.briefRef("acme/api", "x"), repo: null, request: { brief: "x" } }).body.code, "bad_brief", "no repository");
+  eq(Q.enqueueHubBrief(db, { brief: "x", repo: "checkout.local/abc", via: "start" }).body.code, "not_queueable", "no GitHub origin");
+  eq(Q.enqueue(db, { kind: "start", ref: "Add a health check", repo: "acme/api" }).body.code, "bad_ref", "free text as a ref is still refused");
+});
+await leg("GP2 --any-repo: a worker of acme/api never leases an acme/web issue without the switch; with it, the issue runs from an empty folder of its own", async () => {
+  const a = mk({ queue: true }), d = checkout("gp2"), c = cli(a, d), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  ok([200, 201].includes(add(db, "acme/web#7").status), "queued");
+  const seen: GpSeen[] = [];
+  eq(await c.run(["work", "--once"], { runner: gpRunner(seen) }), 0, "nothing of this checkout");
+  eq(seen.length, 0, "not leased without the switch");
+  eq(await c.run(["work", "--once", "--any-repo"], { runner: gpRunner(seen) }), 0, "ran");
+  ok(seen.length === 1 && seen[0]!.ref === "acme/web#7" && !!seen[0]!.cwd && seen[0]!.cwd.startsWith(join(d, ".loki", "queue-items")) && readdirSync(seen[0]!.cwd).length === 0 && seen[0]!.log!.startsWith("item-"), JSON.stringify(seen));
+  const env = cli(a, d, { LOKI_QUEUE_ANY_REPO: "1" });
+  ok([200, 201].includes(add(db, "acme/web#8").status), "queued");
+  eq(await env.run(["work", "--once"], { runner: gpRunner(seen) }), 0, "LOKI_QUEUE_ANY_REPO=1 is the same switch");
+  eq(seen[1]?.ref, "acme/web#8", "ran");
+  a.close();
+});
+await leg("GP3 a brief of the checkout's repository runs `loki start <brief>` here; a brief of another repository is cloned with the environment credential helper, and a failed clone fails the item with git's reason", async () => {
+  const a = mk({ queue: true }), d = checkout("gp3"), c = cli(a, d), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  const id = ((Q.enqueueHubBrief(db, { brief: "Add a health check", repo: "acme/api", via: "start" }).body.item) as { id: string }).id;
+  const seen: GpSeen[] = [];
+  eq(await c.run(["work", "--once"], { runner: gpRunner(seen) }), 0, "ran");
+  eq(seen, [{ ref: "Add a health check", cwd: null, log: `brief-${id}` }], "here, the brief as the spec, a short log name");
+  const calls: string[][] = [];
+  const fake = ((argv: string[]) => { calls.push(argv); return { exitCode: argv.includes("clone") ? 128 : 0, stderr: Buffer.from("fatal: could not read Username for 'https://github.com'\n") }; }) as never;
+  const p = queueCmd.itemPlace(join(d, ".loki"), { id: "q-9", repo: "acme/web" }, "Add a check", { GITHUB_TOKEN: "planted-value-1234" }, fake) as { fail?: string };
+  ok(!!p.fail && p.fail.includes("could not clone acme/web") && p.fail.includes("could not read Username"), JSON.stringify(p));
+  ok(calls[0]!.some((x) => x.startsWith("credential.https://github.com.helper=!f()")) && !calls.flat().some((x) => x.includes("planted-value-1234")), JSON.stringify(calls));
+  const q = queueCmd.itemPlace(join(d, ".loki"), { id: "q-10", repo: "acme/web" }, null, {}, fake) as { cwd?: string };
+  ok(!!q.cwd && readdirSync(q.cwd).length === 0 && calls.length === 1, "an issue: an empty folder, nothing cloned");
+  eq(queueCmd.queueBrief({ kind: "start", ref: "brief:0123456789abcdef", request: { brief: "-rf" } }), null, "a dash-leading brief from the store is never run");
+  a.close();
 });
 
 for (const l of out) console.log(l);

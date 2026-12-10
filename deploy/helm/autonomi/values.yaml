@@ -267,6 +267,35 @@ worker:
   # Additional environment variables
   extraEnv: []
 
+  # Runs in pods: take work from the Hub's own work queue (docs/DEPLOYMENT.md, "Runs in pods").
+  # One switch. With enabled=true and worker.mode deployment or serverless:
+  #   - the worker Deployment and the KEDA ScaledJob get LOKI_QUEUE=control,
+  #     LOKI_QUEUE_BACKEND=control, LOKI_CONTROL_URL (this release's Hub) and
+  #     LOKI_CONTROL_TOKEN from tokenSecret, and run `loki queue work`;
+  #   - the Hub (controlplane) gets LOKI_QUEUE=control, so its start clicks
+  #     become queue items;
+  #   - with anyRepo=true (default) a worker serves every repository its git
+  #     credential can read: an issue runs in Loki's own copy of the repository,
+  #     a brief in a fresh clone, each in its own folder under /workspace/.loki;
+  #   - with scaleOnQueued=true (default) KEDA gets a metrics-api trigger on the
+  #     Hub's GET /v1/queue/stats (states.queued), authenticated with the same
+  #     token through a TriggerAuthentication. In deployment mode it applies
+  #     when keda.enabled=true; the serverless ScaledJob always renders.
+  # No effect in the default job mode. Put the git credential (GITHUB_TOKEN) and
+  # the model credential (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN) in the
+  # worker secret.
+  hubQueue:
+    enabled: false
+    anyRepo: true
+    # Secret holding the Hub owner token. Empty name: the chart's control token
+    # secret (secrets.controlToken / controlTokenFromExistingSecret).
+    tokenSecret:
+      name: ""
+      key: ""
+    scaleOnQueued: true
+    # Queued items per worker before KEDA adds one (metrics-api targetValue).
+    queuedPerWorker: "1"
+
   nodeSelector: {}
   tolerations: []
   affinity: {}

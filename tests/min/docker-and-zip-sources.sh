@@ -472,6 +472,24 @@ if command -v helm >/dev/null 2>&1; then
     else
         bad "default render failed: $(head -c 200 "$T/def.err")"
     fi
+    # GAP-PODS: worker.hubQueue.enabled is one switch for runs in pods: the Hub queue env on the Hub, the worker and the ScaledJob, the token
+    # from the named secret, and a metrics-api trigger on GET /v1/queue/stats with its TriggerAuthentication. Off (the default) renders none of it.
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.enabled=true --set worker.hubQueue.tokenSecret.name=hub-owner --set worker.hubQueue.tokenSecret.key=TOKEN > "$T/hubq.yaml" 2>"$T/hubq.err"; then
+        hq="$(cat "$T/hubq.yaml")"
+        has "hub queue: the worker takes Hub work (LOKI_QUEUE_BACKEND=control)" "$hq" "name: LOKI_QUEUE_BACKEND"
+        has "hub queue: the worker serves any repository" "$hq" "name: LOKI_QUEUE_ANY_REPO"
+        has "hub queue: KEDA scales on the Hub's queued count" "$hq" "valueLocation: states.queued"
+        has "hub queue: KEDA reads /v1/queue/stats on the in-cluster Hub" "$hq" "url: http://rel-autonomi-controlplane:47821/v1/queue/stats"
+        has "hub queue: a TriggerAuthentication hands KEDA the owner token" "$hq" "kind: TriggerAuthentication"
+        has "hub queue: the token comes from the named secret" "$hq" "name: hub-owner"
+    else
+        bad "hub queue render failed: $(head -c 200 "$T/hubq.err")"
+    fi
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless > "$T/hubq0.yaml" 2>/dev/null; then
+        case "$(cat "$T/hubq0.yaml")" in *LOKI_QUEUE_ANY_REPO*|*TriggerAuthentication*|*states.queued*) bad "hub queue off still renders Hub queue settings" ;; *) ok "hub queue off (the default) renders no Hub queue settings" ;; esac
+    else
+        bad "serverless render without the hub queue failed"
+    fi
     if helm template rel "$H" "${E[@]}" > "$T/ent.yaml" 2>"$T/ent.err"; then
         python3 -I - "$T/ent.yaml" > "$T/ent.res" 2>&1 <<'PY'
 import re, sys

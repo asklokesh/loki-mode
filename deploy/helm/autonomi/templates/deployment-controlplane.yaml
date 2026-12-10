@@ -93,6 +93,11 @@ spec:
             - name: LOKI_TENANCY
               value: "1"
             {{- end }}
+            {{- if include "autonomi.hubQueueOn" . }}
+            # worker.hubQueue: the Hub's start clicks become work queue items for the worker pods
+            - name: LOKI_QUEUE
+              value: "control"
+            {{- end }}
             {{- with .Values.controlplane.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -475,7 +475,9 @@ export function newestRecord(lokiDir: string, since: number): { verdict: string 
   return { verdict: null, costUsd: null };
 }
 
-/** The child `loki start` env: the run's own .loki for a worktree, and the PR asks (draft, stacked base, epic ref). */
+/** The child `loki start` env: the run's own .loki for a worktree, and the PR asks (draft, stacked base, epic ref). GAP-PODS: LOKI_CONTROL_TOKEN is
+ *  kept: the run's event shipper posts to /v1/ingest, which takes only the owner token, and the run reports itself and reads budgets with it. It
+ *  never reaches the model: engine10/session.ts childEnv removes it from every session's environment. */
 export function runnerEnv(opts: RunOpts, runLoki: string): NodeJS.ProcessEnv {
   return { ...(opts.env ?? process.env), LOKI_NO_BROWSER: "1", ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
 }
@@ -596,7 +598,7 @@ export function answerArgv(item: { ref: string; request: Record<string, unknown>
 }
 interface Cp { url: string; call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: Record<string, unknown> }> }
 
-const QUEUE_WORK_FLAGS = ["--no-pr", "--max-total-cost", "--once"] as const;
+const QUEUE_WORK_FLAGS = ["--no-pr", "--max-total-cost", "--once", "--any-repo"] as const;
 
 /** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
@@ -827,6 +829,40 @@ async function controlRemove(cp: Cp, refs: readonly string[] | null, d: QueueDep
   return 0;
 }
 
+/** GAP-PODS: whether a `loki queue work` worker takes start items of every repository (--any-repo, or LOKI_QUEUE_ANY_REPO=1). Never for
+ *  `loki queue run` (it drains this checkout's items) or a campaign worker (it already takes every repository's task items). */
+export function anyRepoOn(args: readonly string[], o: { drain: boolean; task?: boolean; env: NodeJS.ProcessEnv }): boolean {
+  if (o.drain || o.task) return false;
+  return args.includes("--any-repo") || /^(1|on|true|yes)$/i.test((o.env.LOKI_QUEUE_ANY_REPO ?? "").trim());
+}
+
+/** GAP-PODS: the brief text of a brief start item (ref brief:<hash>, request.brief), checked as the store checks it; null for any other item. */
+export function queueBrief(item: { kind: string; ref: string; request: Record<string, unknown> | null }): string | null {
+  if (item.kind !== "start" || !/^brief:[0-9a-f]{16}$/.test(item.ref)) return null;
+  const b = item.request?.brief;
+  return typeof b === "string" && b.trim() !== "" && b.length <= 8000 && !b.trim().startsWith("-") && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(b) ? b.trim() : null;
+}
+
+/** The git credential helper a worker's clone uses: it reads GH_TOKEN or GITHUB_TOKEN from the environment when git asks, so no token is ever
+ *  written to disk or put on a command line. With neither set, git falls through to any other helper (a `gh auth login` session). */
+export const ENV_TOKEN_HELPER = '!f() { t="${GH_TOKEN:-$GITHUB_TOKEN}"; test -n "$t" || exit 0; echo username=x-access-token; echo "password=$t"; }; f';
+
+/** GAP-PODS: the folder another repository's item runs from: <lokiDir>/queue-items/<item id>, empty for an issue (the run then works in Loki's own
+ *  copy of the repository), a clone of the item's repository for a brief. The clone keeps the environment credential helper so the run can push. */
+export function itemPlace(lokiDir: string, item: { id: string; repo: string | null }, brief: string | null, env: NodeJS.ProcessEnv, spawn: typeof Bun.spawnSync = Bun.spawnSync): { cwd: string } | { fail: string } {
+  if (!item.repo || !/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/.test(item.repo)) return { fail: "the item names no GitHub repository; not run" };
+  const cwd = join(lokiDir, "queue-items", item.id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120));
+  try { mkdirSync(cwd, { recursive: true }); } catch (e) { return { fail: `could not make the folder ${cwd}: ${e instanceof Error ? e.message : String(e)}` }; }
+  if (brief === null) return { cwd };
+  if (existsSync(join(cwd, ".git"))) return { cwd }; // a retried item: the clone from its earlier attempt
+  if (readdirSync(cwd).length > 0) return { fail: `the folder ${cwd} is not empty and is not a clone; not run` };
+  const helper = ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${ENV_TOKEN_HELPER}`];
+  const r = spawn(["git", ...helper, "clone", "--quiet", `https://github.com/${item.repo}.git`, cwd], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
+  if (r.exitCode !== 0) return { fail: `could not clone ${item.repo} (git said: ${String(r.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) || `exit ${r.exitCode}`}); give the worker a git credential that can read it (GITHUB_TOKEN)` };
+  spawn(["git", "-C", cwd, "config", "credential.https://github.com.helper", ENV_TOKEN_HELPER], { stdout: "pipe", stderr: "pipe", env });
+  return { cwd };
+}
+
 /** `loki queue work` (and `loki queue run` with the switch on): lease an item of this repository, run it with the same runner `loki queue run`
  *  uses, heartbeat while it runs, then complete it (exit 0) or fail it. drain: stop when nothing is left (run); once: at most one item (the Helm
  *  serverless consumer); else poll until SIGINT or SIGTERM. A signal stops the run's child and leaves the item leased: its lease expires and the
@@ -838,13 +874,17 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   const name = o.task ? "campaign work" : o.drain ? "run" : "work", leaseKind = o.task ? "task" : "start";
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
-    if (a === "--no-pr" || a.startsWith("--max-total-cost=") || (!o.drain && a === "--once")) continue;
+    if (a === "--no-pr" || a.startsWith("--max-total-cost=") || (!o.drain && a === "--once") || (!o.drain && !o.task && a === "--any-repo")) continue;
     if (a === "--max-total-cost") { i++; continue; }
     const guess = suggestWord(a.split("=")[0] as string, o.drain ? QUEUE_RUN_FLAGS : QUEUE_WORK_FLAGS);
     d.err(`loki queue ${name}: unknown argument '${a}'${guess ? ` (did you mean '${guess}'?)` : ""}\n`);
     return 2;
   }
   const pr = !args.includes("--no-pr"), once = !o.drain && args.includes("--once");
+  // GAP-PODS: --any-repo (or LOKI_QUEUE_ANY_REPO=1) makes a `loki queue work` worker take start items of every repository, not only its checkout's.
+  // An item of another repository runs from an empty folder of its own (an issue: Loki's own copy of that repository, as any `loki start owner/repo#N`
+  // outside a checkout does) or from a fresh clone (a brief); one of this checkout's repository runs here as before.
+  const anyRepo = anyRepoOn(args, o);
   const cap = parseMaxTotalCost(args);
   if (cap !== null && Number.isNaN(cap)) { d.err(`loki queue ${name}: --max-total-cost needs a positive USD amount, e.g. --max-total-cost 5\n`); return 2; }
   const leaseSec = itemLeaseSec(o.env.LOKI_QUEUE_LEASE_SEC, d.err);
@@ -874,7 +914,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       try {
         // queued items, or a lease that has expired (a lease call sweeps it back to the queue); a page of 50 covers the leased ones (the caps)
         // HUB-QUEUE: a start worker also takes answer items, so it asks for every kind of its repository and counts start and answer
-        const qs = new URLSearchParams({ state: "queued,leased", ...(o.task ? { kind: leaseKind } : {}), limit: "50", ...(repo ? { repo } : {}) });
+        const qs = new URLSearchParams({ state: "queued,leased", ...(o.task ? { kind: leaseKind } : {}), limit: "50", ...(repo && !anyRepo ? { repo } : {}) });
         const w = await cp.call("GET", `/v1/queue/items?${qs}`);
         const nowIso = new Date().toISOString();
         if (w.status === 200) waiting = ((w.body.items as CpItem[]) ?? []).some((it) => leaseKinds.includes(it.kind) && (it.state === "queued" || (it.lease_expires_at !== null && it.lease_expires_at <= nowIso))) || Number(w.body.total) > 50;
@@ -892,7 +932,9 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       // review S4: take this checkout's lock before leasing; while another worker holds it, wait (never lease, never fail an item)
-      const holder = o.task ? null : takeCheckoutLock(d.lokiDir, lockId, d.now());
+      // GAP-PODS: an any-repository worker takes no checkout lock (pods sharing one /workspace would otherwise run one item at a time); its items run
+      // in folders of their own, and an item of this checkout still meets the run's own shared-checkout guard (handed back, below)
+      const holder = o.task || anyRepo ? null : takeCheckoutLock(d.lokiDir, lockId, d.now());
       if (holder !== null) {
         if (holder !== lastHolder) { d.err(`loki queue ${name}: waiting: this checkout's queue lock is held by ${holder}\n`); lastHolder = holder; }
         if (o.drain || once) { end = `another queue worker holds this checkout (${holder})`; if (once) last = 75; break; }
@@ -902,8 +944,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       lastHolder = null;
       let lr: { status: number; body: Record<string, unknown> };
       try {
-        lr = await cp.call("POST", "/v1/queue/lease", o.task ? { owner, kinds: ["task"], lease_seconds: leaseSec } : { owner, kinds: leaseKinds, repo, lease_seconds: leaseSec });
-        if (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, repo, lease_seconds: leaseSec }); }
+        lr = await cp.call("POST", "/v1/queue/lease", o.task ? { owner, kinds: ["task"], lease_seconds: leaseSec } : { owner, kinds: leaseKinds, ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec });
+        if (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
       }
       catch (e) { lr = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
       if (lr.status !== 200 || !(lr.body.item && lr.body.lease_token)) dropCheckoutLock(d.lokiDir, lockId);
@@ -950,7 +992,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         }
         itemFlags = f;
       }
-      if (!o.task && !itemArgv && (normalizeRef(item.ref) !== item.ref || item.ref.startsWith("-"))) {
+      const brief = !o.task && !itemArgv ? queueBrief(item) : null; // GAP-PODS: a brief (text) start from the Hub
+      if (!o.task && !itemArgv && brief === null && (normalizeRef(item.ref) !== item.ref || item.ref.startsWith("-"))) {
         d.err(`loki queue ${name}: ${item.id} is not an issue reference; failed, not run\n`);
         try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: "not an issue reference (owner/repo#N or #N); not run" }); } catch { /* the lease expires */ }
         held = null;
@@ -958,7 +1001,20 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (once) { last = 2; break; }
         continue;
       }
-      let runRef = item.ref, itemLoki = d.lokiDir, taskRun: { cwd: string; logName: string } | null = null;
+      let runRef = brief ?? item.ref, itemLoki = d.lokiDir, taskRun: { cwd: string; logName: string } | null = null;
+      if (!o.task && !itemArgv && (brief !== null || anyRepo) && item.repo && item.repo !== repo && !isLocalRepo(item.repo)) {
+        // GAP-PODS: another repository's item runs from a folder of its own under this worker's .loki
+        const place = itemPlace(d.lokiDir, item, brief, o.ci.env ?? process.env);
+        if ("fail" in place) {
+          d.err(`loki queue ${name}: ${item.id} (${item.repo}): ${place.fail}\n`);
+          try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: place.fail }); } catch { /* the lease expires */ }
+          held = null;
+          dropCheckoutLock(d.lokiDir, lockId);
+          if (once) { last = 1; break; }
+          continue;
+        }
+        taskRun = { cwd: place.cwd, logName: `item-${item.id}` };
+      }
       if (o.task) {
         let prep: Awaited<ReturnType<typeof prepareTask>>;
         try { prep = await prepareTask(cp, item, o.ci.env ?? process.env); } catch (e) { prep = { fail: `could not prepare: ${e instanceof Error ? e.message : String(e)}` }; }
@@ -1006,7 +1062,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let res: RunResult;
       try {
         const itemPr = typeof item.request?.pr === "boolean" ? item.request.pr : pr;
-        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), ...(itemArgv ? { argv: itemArgv, logName: `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal, env: { ...(o.ci.env ?? process.env), ...itemFlags.env, ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}) } });
+        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal, env: { ...(o.ci.env ?? process.env), ...itemFlags.env, ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}) } });
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       } finally {

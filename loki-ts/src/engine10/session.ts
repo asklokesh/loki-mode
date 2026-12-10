@@ -108,6 +108,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const env: NodeJS.ProcessEnv = { ...process.env };
   const bare = bareSession(opts, cfg);
   if (bare) env[BARE_SESSION_ENV] = "1"; else delete env[BARE_SESSION_ENV]; // BARE-SESSION F5: set only for a bare call, deleted for every other call and provider
+  delete env["LOKI_CONTROL_TOKEN"]; // GAP-PODS: the Hub owner token stays with the run process (its event shipper, runner report and budget read); no model session gets it
   delete env["LOKI_E10_SEAL_EXISTING_PATCH"]; // CW-12 B2: defense in depth, no session env ever carries the external diff path
   env["LOKI_ITERATION"] = opts.iterationId;
   env["LOKI_E10_STAGE"] = opts.stage;

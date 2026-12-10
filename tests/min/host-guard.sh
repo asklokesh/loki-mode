@@ -534,6 +534,9 @@ say("no-stage-no-hook", await hook({ LOKI_E10_STAGE: "" }, "Write", ".loki/runs/
   say("outputs-filtered", harnessOutputs(cwd, pe).map((p: string) => p.replace(cwd + "/", "")));
   const base = { stage: "plan", brief: "b", tier: "fast", iterationId: "itO", limitS: 30, signal: new AbortController().signal, cwd };
   say("outputs-env", [childEnv({ ...base, outputs: [po, ".loki/runs/r1/plan-scope.json"] }, { provider: "stub" })["LOKI_E10_WRITE_OUTPUTS"] === JSON.stringify([po, ps]), childEnv(base, { provider: "stub" })["LOKI_E10_WRITE_OUTPUTS"] ?? "unset"]);
+  { const had = process.env.LOKI_CONTROL_TOKEN; process.env.LOKI_CONTROL_TOKEN = "hub-owner-token-planted"; // GAP-PODS: the run keeps the Hub token, no session gets it
+    say("session-no-hub-token", ["stub", "opencode"].map((p) => childEnv(base, { provider: p })["LOKI_CONTROL_TOKEN"] ?? "unset"));
+    if (had === undefined) delete process.env.LOKI_CONTROL_TOKEN; else process.env.LOKI_CONTROL_TOKEN = had; }
   // CLI route: deny rules beat allow rules, so the exception is the absence of a rule for exactly the outputs
   mkdirSync(join(cwd, ".loki/state"), { recursive: true }); mkdirSync(join(cwd, ".loki/runs/r0"), { recursive: true }); mkdirSync(rd2, { recursive: true }); writeFileSync(join(rd2, "events.jsonl"), ""); writeFileSync(join(rd2, "notes.txt"), ""); writeFileSync(po, ""); // po exists already: a plan retry rewrites it
   const rules: string[] = stateDenyRules(cwd, harnessOutputs(cwd, pe)), has = (p: string) => rules.includes(`Edit(/${p})`);
@@ -677,6 +680,7 @@ fchk "without declared outputs the plan file is denied" "outputs-unset-denied de
 fchk "a relative or malformed output list allows nothing" 'outputs-relative-or-bad-ignored ["deny","deny"]'
 fchk "run record names are dropped from the output list" 'outputs-filtered [".loki/runs/r1/plan-output.txt",".loki/runs/r1/plan-scope.json"]'
 fchk "session env carries the outputs resolved against cwd, and only for the call that sets them" 'outputs-env [true,"unset"]'
+fchk "a model session never inherits the Hub owner token (LOKI_CONTROL_TOKEN), for any provider" 'session-no-hub-token ["unset","unset"]'
 fchk "CLI route: no deny rule for the outputs and no whole-tree rule" "cli-outputs-not-denied [false,false,false]"
 fchk "CLI route: run records, siblings and other .loki entries keep a deny rule" "cli-records-denied [true,true,true,true,true,true]"
 fchk "CLI route without outputs denies the whole .loki tree" "cli-no-outputs-whole-tree true"

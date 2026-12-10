@@ -449,3 +449,73 @@ to reading the key from the user's existingSecret.
 {{- include "autonomi.secretName" . }}
 {{- end }}
 {{- end }}
+
+{{/*
+GAP-PODS: the worker's Hub queue settings (worker.hubQueue). hubQueueOn is
+"true" only when the switch is on and the worker takes queue work (deployment
+or serverless mode).
+*/}}
+{{- define "autonomi.hubQueueOn" -}}
+{{- if and .Values.worker.hubQueue .Values.worker.hubQueue.enabled (has (include "autonomi.workerMode" .) (list "deployment" "serverless")) }}true{{- end }}
+{{- end }}
+
+{{- define "autonomi.hubQueueTokenSecretName" -}}
+{{- if and .Values.worker.hubQueue .Values.worker.hubQueue.tokenSecret .Values.worker.hubQueue.tokenSecret.name }}
+{{- .Values.worker.hubQueue.tokenSecret.name }}
+{{- else }}
+{{- include "autonomi.controlTokenSecretName" . }}
+{{- end }}
+{{- end }}
+
+{{- define "autonomi.hubQueueTokenKey" -}}
+{{- if and .Values.worker.hubQueue .Values.worker.hubQueue.tokenSecret .Values.worker.hubQueue.tokenSecret.key }}
+{{- .Values.worker.hubQueue.tokenSecret.key }}
+{{- else }}
+{{- .Values.secrets.controlTokenKey | default "LOKI_CONTROL_TOKEN" }}
+{{- end }}
+{{- end }}
+
+{{/*
+The worker's LOKI_CONTROL_TOKEN: from worker.hubQueue.tokenSecret when the Hub
+queue is on and a secret is named there, else the chart's control token.
+*/}}
+{{- define "autonomi.workerControlTokenEnv" -}}
+{{- if include "autonomi.hubQueueOn" . -}}
+- name: LOKI_CONTROL_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "autonomi.hubQueueTokenSecretName" . }}
+      key: {{ include "autonomi.hubQueueTokenKey" . | quote }}
+{{- else -}}
+{{- include "autonomi.controlTokenEnv" . }}
+{{- end }}
+{{- end }}
+
+{{/* The worker's Hub queue switches; empty when the Hub queue is off. */}}
+{{- define "autonomi.hubQueueEnv" -}}
+{{- if include "autonomi.hubQueueOn" . -}}
+- name: LOKI_QUEUE
+  value: "control"
+- name: LOKI_QUEUE_BACKEND
+  value: "control"
+{{- if .Values.worker.hubQueue.anyRepo }}
+- name: LOKI_QUEUE_ANY_REPO
+  value: "1"
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+The KEDA triggers: keda.triggers as given, then, with the Hub queue on and
+scaleOnQueued, a metrics-api trigger on the Hub's queued count.
+*/}}
+{{- define "autonomi.kedaTriggers" -}}
+{{- $t := list }}
+{{- range .Values.keda.triggers }}{{- $t = append $t . }}{{- end }}
+{{- if and (include "autonomi.hubQueueOn" .) .Values.worker.hubQueue.scaleOnQueued }}
+{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" (printf "http://%s-controlplane:%v/v1/queue/stats" (include "autonomi.fullname" .) .Values.service.port) "valueLocation" "states.queued" "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
+{{- end }}
+{{- if $t }}
+{{- toYaml $t }}
+{{- end }}
+{{- end }}

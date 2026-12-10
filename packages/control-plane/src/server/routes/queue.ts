@@ -88,6 +88,15 @@ function secretKey(v: unknown, depth = 0): string | null {
 export const normRepo = (r: string): string => r.toLowerCase().replace(/\.git$/, "");
 const canonicalStartRef = (ref: string): string => { const m = /^([^#]+)#(.+)$/.exec(ref); return m ? `${normRepo(m[1]!)}#${m[2]}` : ref; };
 
+/** GAP-PODS: a brief (text) start item: ref brief:<16 hex of sha256(repo, newline, brief)>, request.brief the text, repo the GitHub repository it runs in.
+ *  The worker runs `loki start <brief>` in a clone of that repository. The text is one argv element: never dash-leading, no control characters but
+ *  newline and tab, at most 8000 characters. */
+export const BRIEF_REF_RE = /^brief:[0-9a-f]{16}$/;
+export const briefRef = (repo: string, brief: string): string => `brief:${sha(`${normRepo(repo)}\n${brief}`).slice(0, 16)}`;
+export function briefTextOk(brief: unknown): brief is string {
+  return typeof brief === "string" && brief.trim() !== "" && brief.length <= 8000 && !brief.trim().startsWith("-") && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(brief);
+}
+
 export function startRefOk(ref: string): boolean {
   const m = /^(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})\/([A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}))?#([1-9][0-9]{0,9})$/.exec(ref);
   return !!m && m[2] !== "." && m[2] !== "..";
@@ -132,10 +141,16 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   // review M2: what reaches a command line. kind start: the worker runs `loki start <ref>`, so the ref is an issue (owner/repo#N or #N, the forms
   // `loki queue add` accepts), never a flag, a path or free text. kind trigger.job: the trigger server runs request.spec through its own
   // valid_spec and handle_job_event (one argv element); it is refused here too when it could not pass there (dash-leading, control characters).
-  if (kind === "start" && !startRefOk(ref)) return bad("a start item's ref must be an issue: owner/repo#N or #N (a flag, a path or free text is refused)", "bad_ref");
+  const briefItem = kind === "start" && BRIEF_REF_RE.test(ref);
+  if (briefItem) {
+    const text = (request as { brief?: unknown }).brief;
+    if (!briefTextOk(text)) return bad("a brief start item carries request.brief: 1 to 8000 characters, not starting with a dash, no control characters", "bad_brief");
+    if (repo === null || repo.startsWith("checkout.local/") || ref !== briefRef(repo, text)) return bad("a brief start item needs the GitHub repository it runs in and ref brief:<hash of that repository and the brief>", "bad_brief");
+  }
+  if (kind === "start" && !briefItem && !startRefOk(ref)) return bad("a start item's ref must be an issue: owner/repo#N or #N (a flag, a path or free text is refused)", "bad_ref");
   // review S2: an owner/repo#N item belongs to that repository; a bare #N item to one checkout with no GitHub origin (checkout.local/<hash>, set by
   // `loki queue`), so a bare issue number is never shared between checkouts.
-  if (kind === "start") {
+  if (kind === "start" && !briefItem) {
     const named = /^([^#]+)#/.exec(ref)?.[1] ?? null;
     if (named ? repo !== named : !(repo ?? "").startsWith("checkout.local/")) return bad(named ? `a start item for ${named} must have repo ${named}` : "a bare #N start item needs the repo of its checkout (checkout.local/<id>)", "bad_repo");
   }
@@ -487,6 +502,23 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
   return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, s.changeId ? { internal: { changeId: s.changeId } } : {});
 }
 
+/** GAP-PODS: a brief (text) start from the Hub as a queue item of the GitHub repository it names (owner/name). The options are checked as for an issue. */
+export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: string; opts?: RunOpts; via: string }): QueueResult {
+  const brief = s.brief.trim();
+  if (!briefTextOk(brief)) return bad("a brief for a run on another machine is 1 to 8000 characters, does not start with a dash and has no control characters", "bad_brief");
+  if (!REPO_RE.test(s.repo) || s.repo.startsWith("checkout.local/")) return bad("a brief for a run on another machine needs the GitHub repository it runs in (owner/name)", "not_queueable");
+  const o = s.opts ?? {};
+  const fl = runFlags({ provider: o.provider, model: o.model, budget: o.budget, roles: o.roles });
+  if (!fl.ok) return bad(fl.error, "bad_options");
+  const request: Record<string, unknown> = { via: s.via, brief };
+  if (fl.provider) request.provider = fl.provider;
+  if (fl.model) request.model = fl.model;
+  if (fl.budget) request.budget = fl.budget;
+  if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
+  const repo = normRepo(s.repo);
+  return enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request });
+}
+
 /** The click's answer for an enqueue: 200 {ok, state: "queued", queued: true, item_id, poll, item: itemView, deduped, ...extra}, else the refusal. */
 export function hubQueuedAnswer(sqlite: Database, r: QueueResult, extra: Record<string, unknown> = {}): QueueResult {
   if (r.status !== 200 && r.status !== 201) return { status: r.status, body: { ok: false, ...r.body, ...extra } };
@@ -502,6 +534,13 @@ export function hubStart(ctx: RouteCtx, body: unknown, loopback = true): QueueRe
   const target = typeof b.target === "string" ? b.target.trim() : "", m = HUB_ISSUE.exec(target);
   const localFolder = (typeof b.repo === "string" && b.repo !== "") || (!!m && !!resolveRepo(ctx.db, m[1]!)?.dir);
   if (!hubQueues(ctx, localFolder)) return null;
+  // GAP-PODS: a brief (text) start is queued for the GitHub repository it names (body.repo as owner/name, or a known folder's GitHub name); with
+  // none, a loopback Hub spawns it here as before and any other Hub refuses it as before.
+  if (!m && target !== "") {
+    const named = typeof b.repo === "string" ? b.repo.trim() : "";
+    const gh = REPO_RE.test(named) && !named.startsWith("/") && !named.startsWith(".") ? named : named !== "" ? resolveRepo(ctx.db, named)?.ownerName ?? null : null;
+    if (gh) return hubQueuedAnswer(ctx.sqlite, enqueueHubBrief(ctx.sqlite, { brief: target, repo: gh, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles }, via: "start" }));
+  }
   if (!m && loopback) return null;
   return hubQueuedAnswer(ctx.sqlite, enqueueHubStart(ctx.sqlite, { ref: target, opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles }, via: "start" }));
 }
