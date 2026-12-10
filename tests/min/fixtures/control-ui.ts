@@ -844,6 +844,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
   const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const wd = await import(join(ui, "components/WorkDetail.tsx"));
+  const ci = await import(join(ui, "components/CheckItems.tsx"));
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const fx = JSON.parse(await Bun.file(join(ROOT, "tests/min/fixtures/hub-actions-run.json")).text()) as { run_id: string; events: { type: string; stage: string | null; ts: string; data: Record<string, unknown> }[] };
@@ -869,7 +870,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!text(open).includes("3 things to check.") || !text(over).includes("Check the 3 things") || !text(over).includes("3 things need your eyes")) throw new Error("To check, the button or the headline does not say 3 things");
     const nums = (h: string): string[] => [...h.matchAll(/<span class="num">(\d+)<\/span>/g)].map((m) => m[1]!);
     eq([nums(open), nums(over)], [["1", "2", "3"], ["1", "2", "3"]], "each item numbered 1, 2, 3 on To check and the Overview");
-    if ((open.match(/Have Loki fix these 2 findings/g) ?? []).length !== 1 || open.indexOf("2 reviewer findings are still open</div>") > open.indexOf(">DEFECT</span>")) throw new Error("the two findings are not shown together under their kind with one fix button");
+    // Since the three item groups (60edd9558), the two findings and the check that did not run are all under "Loki can fix 3", with one fix button
+    // for the group after its last item; the findings still stand together under their kind's title.
+    if ((open.match(/>Have Loki fix these 3<\/button>/g) ?? []).length !== 1 || !text(open).includes("Loki can fix 3") || open.indexOf("2 reviewer findings are still open</div>") > open.indexOf(">DEFECT</span>") || open.indexOf(">Have Loki fix these 3</button>") < open.indexOf("sla-business-hours.test.ts")) throw new Error("the two findings are not shown together under their kind with one fix button");
     const g = model.groupHolding([...checks.items, { kind: "other", plain: "PR not opened: x", raw: "PR not opened: push failed" }]);
     eq(g.map((x: { kind: string; items: unknown[] }) => [x.kind, x.items.length]), [["finding", 2], ["notrun", 1]], "groups, the delivery line left out");
     eq(model.holdingLine(model.groupHolding([checks.items[0], checks.items[1]].filter((i: { kind: string }) => i.kind !== "other").concat(checks.items.filter((i: { kind: string }) => i.kind === "other").slice(0, 1)))), "2 things keep it from verified: 1 reviewer finding is still open, and 1 check did not run.", "1 finding and 1 check that did not run are 2 things");
@@ -877,11 +880,16 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   await leg("hub actions: each kind reads plainly with its controls: findings as text with their tag and a fix action, the check with why and its command, decisions off with the reason on a PARTIAL run", () => {
     const open = page("open"), t2 = text(open);
-    for (const want of [">DEFECT</span>", ">UNMET</span>", "Have Loki fix these 2 findings", "The start cannot carry a note", "Read the whole finding", "it ends here in the run&#x27;s own record",
+    for (const want of [">DEFECT</span>", ">UNMET</span>", ">Have Loki fix these 3</button>", "This starts fresh from the issue, because there is no draft pull request to continue.", "Read the whole finding", "it ends here in the run&#x27;s own record",
       "The file ran, but no test in it ran: it has no tests, or every test in it was skipped.", "cd backend &amp;&amp; npx --no-install vitest run tests/integration/sla-business-hours.test.ts", ">Copy the command</button>",
-      "Decisions are taken only on a run labelled READY FOR REVIEW. This one reads PARTIAL"]) if (!open.includes(want)) throw new Error(`To check lacks: ${want}`);
+      ]) if (!open.includes(want)) throw new Error(`To check lacks: ${want}`);
     if (t2.includes("reviewer finding still open after the fix")) throw new Error("the engine prefix is shown");
-    if (!/<button class="btn" disabled="" title="Decisions are taken only[^"]*">It is fair as it is<\/button>/.test(open)) throw new Error("the finding's decision button is not off with its reason");
+    // Since the three item groups (60edd9558) a finding another run can help is under "Loki can fix" with no decision buttons; decision buttons, off
+    // with the reason on a run that cannot take decisions, belong to "Needs your decision".
+    if (open.includes("It is fair") || open.includes("Decisions are taken only")) throw new Error("a fixable finding draws decision buttons");
+    const off = "Decisions are taken only on a run labelled READY FOR REVIEW. This one reads PARTIAL, so the decision buttons are off.";
+    const q = renderToStaticMarkup(createElement(ci.ItemSections, { items: [{ id: "q1", kind: "weakened or changed tests", plain: "An existing test was changed.", file: "src/x.test.ts", raw: "weakened test: src/x.test.ts", holds: true, diff: null }], full: true, decideOff: off }));
+    if (!q.includes(off) || !/<button class="btn" disabled="" title="Decisions are taken only[^"]*">It is fair<\/button>/.test(q)) throw new Error("a decision item's buttons are not off with their reason");
     const f = model.findingOf("reviewer finding still open after the fix: UNMET: First sentence here is long enough. And a second part that the record cuts mid-wo");
     eq([f.tag, f.short, f.more, f.cut], ["UNMET", "First sentence here is long enough.", true, true], "finding reading");
     eq([model.notRunWhy("no tests executed (ran 0 tests, empty or all skipped)")?.startsWith("The file ran"), model.notRunWhy("odd reason"), model.notRunWhy(null)], [true, "Loki recorded: odd reason", null], "why a check did not run");
@@ -898,7 +906,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!page("promised").includes("No pull request was opened.")) throw new Error("delivery is not shown on another tab");
     const withPr = page("overview", { pr_url: "https://github.com/asklokesh/FireLater/pull/120", pr_draft: true });
     if (!withPr.includes(">draft pull request #120 on github.com</a>") || withPr.includes(">Open the pull request</button>")) throw new Error("with a pull request the card is not its link");
-    if (!/<button class="btn pri"[^>]*>Have Loki fix these 2 findings<\/button>/.test(withPr)) throw new Error("with a pull request the fix is not the primary action");
+    if (!/<button class="btn pri"[^>]*>Have Loki fix these 3<\/button>/.test(withPr)) throw new Error("with a pull request the fix is not the primary action");
     eq([model.nextAction({ canPublish: true, canFix: true, findings: 2, holding: 2, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: true }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 0, canReady: false })], ["publish", "check", "ready", null], "the order");
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
     if (!/<button class="btn" disabled="" title="Loki opens a pull request only for work labelled[^"]*">Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
@@ -965,7 +973,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const stale = view(dec({ decisions: [{ id: 1, item_id: "a1b2c3d4e5f60718", item_kind: "k", item_file: null, decision: "fair", note: null, by: "local", at: "2026-12-08T09:00:00Z", receipt_sha256: "e".repeat(64), stale: true }] }));
     if (!stale.includes("Stale:") || !stale.includes("decide again")) throw new Error("a decision on an earlier receipt is not shown as stale");
     const nf = view(dec({ items: [item({ decision: "not_fair", decided_by: "local", decided_at: "2026-12-09T10:00:00Z" })] }), { retry: { a1b2c3d4e5f60718: { method: "POST", path: "/v1/runs/s/r/retry", headers: {}, body: {}, note: "", note_carried: false } } });
-    if (!nf.includes("Send back: restore the original test and rerun") || !nf.includes("does not carry a note")) throw new Error("Not fair does not offer Send back, or hides that the note is not carried");
+    // The retry route carries the decision's note to the new run as a direction (decisions.ts retryPayload, note_carried true), and the page says so.
+    if (!nf.includes("Send back: restore the original test and rerun") || !nf.includes("the note on this decision goes to the new run as a direction")) throw new Error("Not fair does not offer Send back, or does not say the note goes to the new run");
     if (view(dec({ decidable: false, display_label: "PARTIAL" })).includes(">It is fair</button>")) throw new Error("decide buttons on a run that cannot take decisions");
     const text = "only a finished run labelled READY FOR REVIEW with a sealed receipt can be marked ready";
     answer = () => json({ error: text, code: "not_ready_for_review" }, 409);
@@ -1232,7 +1241,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
 }
 
 // ---- HUB work page (model level; the work route's legs are in control-hub.ts) ----
-const hubRouter = await import(join(ui, "lib/hubRouter.ts"));
+const hubRouter = await import(join(ui, "lib/router.ts"));
 const must = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 await leg("HUB work page: #work/<id> parses and round-trips; #run keeps working", () => {
   eq(hubRouter.parse("#work/chg-1").work, { id: "chg-1", section: "overview" }, "work route");
@@ -1309,6 +1318,7 @@ await leg("loki answer --accept writes the Hub's fair decision once, only into a
   const errs: string[] = [], d = { repoDir: dir, env: {}, answerDir: dir, resume: async () => { throw new Error("resumed"); }, out: () => {}, err: (l: string) => errs.push(l) };
   eq([await ba.runAnswer(["--accept"], d), await ba.runAnswer([rv.runId, "--accept", "--decide"], d)], [2, 2], "usage");
   eq([errs[0]?.includes("--accept needs the run id"), errs[1]?.includes("--accept")], [true, true], `messages: ${JSON.stringify(errs)}`);
+});
 await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help, why} from the display label, absent when there is none", async () => {
   const { holdingItems } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
   const a = { next: "Rename the field and rerun the check.", can_another_run_help: false, why: "the issue names the field" };
