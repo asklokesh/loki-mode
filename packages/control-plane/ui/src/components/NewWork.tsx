@@ -143,7 +143,7 @@ export function ContractCard({ c, busy, onStart, onChange }: { c: ContractView; 
       </div>
       <div className="grid2">
         <div className="fact"><div className="k">Merge</div><div className="s">{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</div></div>
-        <div className="fact"><div className="k">Estimate</div><div className="s">{c.estimate ? `${usd2(c.estimate.usd_low)} to ${usd2(c.estimate.usd_high)}${typeof c.estimate.minutes === "number" ? `, about ${Math.max(1, Math.round(c.estimate.minutes))} minute${Math.max(1, Math.round(c.estimate.minutes)) === 1 ? "" : "s"}` : ""}.` : "No estimate: no earlier run to measure from."}</div></div>
+        <div className="fact"><div className="k">Estimate</div><div className="s">{c.estimate ? `${usd2(c.estimate.usd_low)} to ${usd2(c.estimate.usd_high)}${c.estimate.size === "large" ? " for a large issue" : ""}${typeof c.estimate.minutes === "number" ? `, about ${Math.max(1, Math.round(c.estimate.minutes))} minute${Math.max(1, Math.round(c.estimate.minutes)) === 1 ? "" : "s"}` : ""}.` : "No estimate: no earlier run to measure from."}</div></div>
       </div>
       {c.cannot.length ? <div className="blk"><h4>What it cannot do</h4><ul className="plainlist">{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
       <div className="btns">

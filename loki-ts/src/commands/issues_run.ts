@@ -17,7 +17,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { partialCostText } from "../engine10/output.ts";
-import { estimateFor, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
+import { estimateFor, issueEstimate, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
 import { clearOutcome, epicOutcome, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
@@ -54,7 +54,7 @@ export interface IssuesRunDeps {
   triage: (slug: string, issue: GhIssue) => Promise<Triage>;
   decompose: (slug: string, issue: GhIssue, triageReason: string, note?: string) => Promise<string>; // the model's JSON split, validated here
   runner: QueueDeps["runner"];
-  estimate: () => EstimateResult;
+  estimate: (issue?: GhIssue) => EstimateResult; // COST-SIZE: with an issue, the quote for that issue's size (cost_preview.ts issueEstimate); with none, the unsized quote
   confirm: (question: string) => Promise<boolean>;
   isTTY: boolean;
   worktree: { create: (name: string, base: string) => string; remove: (name: string, path: string, keep?: string) => void /* keep: the dir whose receipts/<id> gets this worktree's runs again after a live deep verify ends */ };
@@ -399,10 +399,14 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const est = d.estimate();
   const per = perRun(est);
   const extra = a.triage ? (a.split ? ", plus one triage call each and one Opus split call per too-large issue" : ", plus one triage call each") : (a.split ? ", plus one Opus split call per issue whose whole run fails" : "");
-  const estLine = per
-    ? `estimated total: ${per.tilde}$${(per.usd[0] * todo.length).toFixed(2)}-$${(per.usd[1] * todo.length).toFixed(2)} for ${todo.length} issue${todo.length === 1 ? "" : "s"} (${startText(est)} per issue)${extra}`
+  // COST-SIZE: each issue is quoted at its own size, so a large issue is never priced as a usual one; the total is the sum of the per-issue quotes
+  const each = todo.map((i) => ({ i, e: d.estimate(i) })), sized = each.filter((x) => x.e.sized), pers = each.map((x) => perRun(x.e));
+  const sum = (k: 0 | 1): number => pers.reduce((t, p) => t + (p ? p.usd[k] : 0), 0), tilde = pers.some((p) => p?.tilde) ? "~" : "";
+  const estLine = per && pers.every((p) => p !== null)
+    ? `estimated total: ${tilde}$${sum(0).toFixed(2)}-$${sum(1).toFixed(2)} for ${todo.length} issue${todo.length === 1 ? "" : "s"} (${startText(est)} per issue${sized.length ? `; ${sized.length} large issue${sized.length === 1 ? "" : "s"} quoted below` : ""})${extra}`
     : `estimated total: NOT AVAILABLE (${est.ok ? "" : est.reason})`;
   d.out(`${estLine}\n`);
+  for (const x of sized) d.out(`  #${x.i.number}: ${startText(x.e)}\n`);
   // --json --dry-run: the plan as data; no triage call is made, so todo issues are "pending"
   const planJson = (): void => {
     const plan = issues.map((i) => (covered.has(i.number)
@@ -915,7 +919,7 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
     decompose: inject?.decompose ?? makeSessionDecompose(repoDir, lokiDir, provider),
     // A worktree slice keeps its run branch: a dependent slice stacks on it. The sweep after the batch saves and removes them.
     runner: inject?.runner ?? ((ref, opts) => base(ref, { ...opts, env: opts.cwd ? { ...userEnv, LOKI_KEEP_RUN_BRANCH: "1" } : userEnv })),
-    estimate: inject?.estimate ?? (() => estimateFor(repoDir, undefined, { model: resolveModel(provider), env: process.env })), // F2: rough prior when no history
+    estimate: inject?.estimate ?? ((issue) => issueEstimate(estimateFor(repoDir, undefined, { model: resolveModel(provider), env: process.env }), repoDir, issue)), // F2: rough prior when no history; COST-SIZE: sized by the issue
     confirm: inject?.confirm ?? askYesNo,
     isTTY: inject?.isTTY ?? (!!process.stdin.isTTY && !!process.stdout.isTTY),
     worktree: inject?.worktree ?? makeWorktrees(repoDir),
