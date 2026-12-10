@@ -1,12 +1,12 @@
 // Driver for the dashboard legs of tests/min/cli-entrypoints.sh: which running Control Plane `loki dashboard`,
 // `loki control open` and the console's `o` key may reuse, and what replaces one that is stale.
-// Every leg runs against a throwaway HOME (the caller's, tests/min/lib.sh), LOKI_CONTROL_PORT=0 (the default port
-// 47821 is never probed) and a stand-in server on a free port; the only processes signalled are the `sleep` children
-// this file starts and records. No real server is started here and no browser is opened.
+// Every leg runs against a throwaway HOME (the caller's, tests/min/lib.sh), LOKI_CONTROL_PORT=0 or a free test port as
+// LOKI_CONTROL_DEFAULT_PORT (the default port 47821 is never probed) and a stand-in server on a free port; the only processes
+// signalled are the children this file starts and records (the hub-port legs start real `loki control serve` wrappers). No browser is opened.
 // (New file: these legs need live stand-in servers and child processes, which no existing fixture provides.)
 // Usage: bun control-open.js <repo root> [leg ...]   prints "PASS <leg>" or "FAIL <leg>: <why>" per leg.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.argv[2], only = process.argv.slice(3);
@@ -53,6 +53,42 @@ function sup(exits, o = {}) {
   };
   return r;
 }
+
+// hub-port helpers. denv: the default port is a free test port (LOKI_CONTROL_DEFAULT_PORT), never 47821, and no LOKI_CONTROL_PORT (that would be
+// an explicit port). hubStart: a real `loki control serve` wrapper from this checkout, recorded in `mine` with its server. oldHub: /health exactly as
+// an 11.212.0 Hub answers it (no db), its keeper a process this file started; it stops answering once that keeper is gone.
+const freePort = () => { const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const p = s.port; s.stop(true); return p === 47821 ? freePort() : p; };
+const denv = (port) => { if (port === 47821) throw new Error("a test must never use port 47821"); return { HOME, PATH: process.env.PATH, LOKI_CONTROL: "1", LOKI_CONTROL_DEFAULT_PORT: String(port), LOKI_CONTROL_AUTOINGEST: "0", LOKI_NO_BROWSER: "1", LOKI_CONTROL_ORPHAN_CHECK_MS: "500", LOKI_CONTROL_START_WAIT_MS: "30000" }; };
+const health = async (url) => { try { const h = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) })).json(); return h?.service === "loki-control" ? h : null; } catch { return null; } };
+const recPid = () => { try { return JSON.parse(readFileSync(join(HOME, ".loki/control/instance.json"), "utf8")).pid; } catch { return null; } };
+const cliArgv = (args) => ["bun", "--no-env-file", "--config=/dev/null", join(ROOT, "loki-ts/src/cli.ts"), ...args];
+/** Runs one CLI command to its end, at most 30 s: a `serve` that wrongly starts a second Hub runs in the foreground, so it is stopped (code "timeout"). */
+async function cliRun(e, ...args) {
+  const p = Bun.spawn(cliArgv(args), { cwd: HOME, env: e, stdin: "ignore", stdout: "pipe", stderr: "pipe" }); mine.push(p.pid);
+  let late = false; const t = setTimeout(() => { late = true; try { p.kill("SIGTERM"); } catch { /* gone */ } }, 30_000);
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]); clearTimeout(t);
+  return { out, err, code: late ? "timeout" : code };
+}
+async function hubStart(e, ...args) {
+  const log = join(HOME, `hub.${process.hrtime.bigint()}.log`), fd = openSync(log, "a"), argv = cliArgv(args);
+  const p = spawn(argv[0], argv.slice(1), { cwd: HOME, env: e, stdio: ["ignore", fd, fd] }); closeSync(fd); mine.push(p.pid);
+  const text = () => { try { return readFileSync(log, "utf8"); } catch { return ""; } };
+  const r = { pid: p.pid, url: null, server: null, why: () => text().slice(-400) };
+  for (let i = 0; i < 300 && alive(p.pid) && !r.url; i++) {
+    const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(text()), h = m ? await health(m[1]) : null;
+    if (h && h.keeper_pid === p.pid) { r.url = m[1]; r.server = h.pid; mine.push(h.pid); } else await new Promise((res) => setTimeout(res, 100));
+  }
+  return r;
+}
+async function hubStop(r) { if (!r) return; for (const pid of [r.pid, r.server]) if (pid && alive(pid)) { process.kill(pid, "SIGTERM"); if (!(await gone(pid))) process.kill(pid, "SIGKILL"); } }
+function oldHub(port, o = {}) {
+  const k = o.ignoreTerm ? spawn("sh", ["-c", "trap '' TERM; echo ready; exec sleep 300"], { stdio: ["ignore", "pipe", "ignore"] }) : spawn("sleep", ["300"], { stdio: "ignore" }); mine.push(k.pid);
+  const ready = o.ignoreTerm ? new Promise((res) => { k.stdout.once("data", () => res()); setTimeout(res, 5000); }) : Promise.resolve();
+  const srv = Bun.serve({ port, hostname: "127.0.0.1", fetch: (req) => (new URL(req.url).pathname === "/health" ? Response.json({ service: "loki-control", pid: k.pid, install_path: join(ROOT, "packages/control-plane/dist"), version: "11.212.0", installed_version: "11.212.1", ui: true, keeper_pid: k.pid, supervised: true }) : new Response("not found", { status: 404 })) });
+  const t = setInterval(() => { if (!alive(k.pid)) { srv.stop(true); clearInterval(t); } }, 50);
+  return { keeper: k.pid, ready, stop: () => { clearInterval(t); srv.stop(true); if (alive(k.pid)) process.kill(k.pid, "SIGKILL"); } };
+}
+const logListening = (port) => appendFileSync(join(HOME, ".loki/control/serve.log"), `loki-control listening on http://127.0.0.1:${port}/\n`);
 
 const legs = {
   // The founder's case: the install the server was started from was deleted; /health still answers, same version.
@@ -509,6 +545,94 @@ const legs = {
     if (![...n.split("\n"), ...n2.split("\n")].filter(Boolean).every((l) => l.startsWith("loki dashboard: "))) errs.push("a line without the loki dashboard: prefix run.sh keeps");
     if (cp.publishNotice({ url: "http://127.0.0.1:1" }) !== null) errs.push("a loopback record printed a notice");
     return errs.length ? errs.join("; ") : null;
+  },
+  // ---- One Hub per database on one fixed port (hub-port). The "default port" here is a free test port given as LOKI_CONTROL_DEFAULT_PORT
+  // (never 47821); real Hubs are `loki control serve` wrappers from this checkout, old Hubs answer /health exactly as 11.212.0 does (no db). ----
+  "hub-port-a-second-serve-uses-the-running-one": async () => {
+    const P = freePort(), e = denv(P), a = await hubStart(e, "control", "serve");
+    try {
+      if (!a.url) return `the first serve did not answer on ${P}: ${a.why()}`;
+      const r = await cliRun(e, "control", "serve"), o = await cliRun(e, "control", "open", "--no-open");
+      if (r.code !== 0 || !r.out.includes(`the Hub is already running at http://127.0.0.1:${P}/`)) return `second serve: exit ${r.code}: ${(r.out + r.err).slice(0, 300)}`;
+      if (o.code !== 0 || o.out.split("\n")[0] !== `http://127.0.0.1:${P}/`) return `control open: exit ${o.code}: ${(o.out + o.err).slice(0, 300)}`;
+      return alive(a.pid) && recPid() === a.pid ? null : `the first Hub (pid ${a.pid}) was replaced: record ${recPid()}`;
+    } finally { await hubStop(a); }
+  },
+  "hub-port-another-version-is-replaced-for-real": async () => {
+    const P = freePort(), e = denv(P), a = await hubStart(e, "control", "serve");
+    try {
+      if (!a.url) return `the Hub did not answer on ${P}: ${a.why()}`;
+      const child = (await health(a.url))?.pid;
+      const plan = await quiet(() => cp.claimHubPort(e, cp.controlDb(e), { current: "9.9.9", throwaway: false, replaceWaitMs: 8000 }));
+      if (plan.kind !== "bind" || plan.port !== P) return `plan ${JSON.stringify(plan)}`;
+      if (alive(a.pid) || (child && alive(child)) || !(await cp.portFree(P))) return `the old Hub is still there: wrapper ${alive(a.pid)}, server ${child && alive(child)}, port free ${await cp.portFree(P)}`;
+      const st = disc.readService(svcMain);
+      if (st.stopped !== null) return `the replacement was recorded as a user stop: ${JSON.stringify(st.stopped)}`;
+    } finally { await hubStop(a); }
+    // An old Hub whose wrapper ignores the stop: one sentence with its pid and the command, and nothing else is started.
+    const old = oldHub(P, { ignoreTerm: true }); logListening(P);
+    try {
+      await old.ready; // the keeper ignores SIGTERM only once its shell has run the trap
+      const plan = await quiet(() => cp.claimHubPort(e, cp.controlDb(e), { current: "9.9.9", throwaway: false, replaceWaitMs: 1000 }));
+      if (plan.kind !== "blocked" || !new RegExp(`^the Hub on port ${P} \\(pid ${old.keeper}, version 11\\.212\\.0\\) is out of date and did not stop within 1 s; stop it with: kill ${old.keeper}$`).test(plan.reason)) return `a Hub that will not stop: ${JSON.stringify(plan)}`;
+      return alive(old.keeper) ? null : "the stubborn keeper is gone";
+    } finally { old.stop(); rmSync(join(HOME, ".loki/control/serve.log"), { force: true }); rmSync(svcMain, { force: true }); }
+  },
+  "hub-port-a-port-held-by-something-else-is-one-sentence": async () => {
+    const P = freePort(), e = denv(P), other = Bun.serve({ port: P, hostname: "127.0.0.1", fetch: () => new Response("not a hub", { status: 404 }) });
+    try {
+      const plan = await cp.claimHubPort(e, cp.controlDb(e), { throwaway: false });
+      const want = new RegExp(`^port ${P} is in use by (pid ${process.pid} \\(bun\\)|another program), which is not a Loki Hub; choose another port: loki control serve --port N \\(or set LOKI_CONTROL_PORT=N\\)$`);
+      if (plan.kind !== "blocked" || !want.test(plan.reason)) return `claim: ${JSON.stringify(plan)}`;
+      const r = await cliRun(e, "control", "serve");
+      if (r.code !== 1 || r.err.trim() !== `loki control: ${plan.reason}` || existsSync(join(HOME, ".loki/control/instance.json"))) return `serve: exit ${r.code}, stderr ${JSON.stringify(r.err.slice(0, 300))}, record ${existsSync(join(HOME, ".loki/control/instance.json"))}`;
+      const lines = [];
+      const stop = cp.startKeeping({ ...e, LOKI_CONTROL_ALLOW_TMP: "1" }, HOME, { throwaway: false, waitMs: 3000, write: (t) => lines.push(t) });
+      for (let i = 0; i < 100 && lines.length === 0; i++) await new Promise((res) => setTimeout(res, 50));
+      stop();
+      return lines.length === 1 && lines[0] === `loki: the dashboard did not start: ${plan.reason} (log: ~/.loki/control/serve.log). The run continues. Start it: loki dashboard\n` ? null : `loki start printed ${JSON.stringify(lines)}`;
+    } finally { other.stop(true); }
+  },
+  "hub-port-one-hub-per-database": async () => {
+    const P = freePort(), P1 = freePort(), e = denv(P), a = await hubStart(e, "control", "serve", "--port", String(P1));
+    let b = null;
+    try {
+      if (!a.url) return `the Hub on --port ${P1} did not answer: ${a.why()}`;
+      const r = await cliRun(e, "control", "serve");
+      if (r.code !== 0 || !r.out.includes(`the Hub is already running at http://127.0.0.1:${P1}/`)) return `a second serve on the same database: exit ${r.code}: ${(r.out + r.err).slice(0, 300)}`;
+      if (!(await cp.portFree(P)) || recPid() !== a.pid) return `a second Hub was started on ${P} (record ${recPid()})`;
+      b = await hubStart(e, "control", "serve", "--db", join(HOME, "other.db")); // another database is another Hub: it takes the default port
+      const hb = b.url ? await health(b.url) : null;
+      return b.url === `http://127.0.0.1:${P}` && typeof hb?.db === "string" && hb.db.endsWith("/other.db") ? null : `--db other.db: ${b.url} ${JSON.stringify(hb)} ${b.why()}`;
+    } finally { await hubStop(b); await hubStop(a); }
+  },
+  "hub-port-unproven-hub-is-named-and-left-alone": async () => {
+    const P = freePort(), e = denv(P), old = oldHub(P);
+    let signals = 0;
+    try {
+      const plan = await quiet(() => cp.claimHubPort(e, cp.controlDb(e), { current: "9.9.9", throwaway: false, replaceWaitMs: 1000, kill: () => { signals++; } }));
+      if (plan.kind !== "blocked" || !plan.reason.startsWith(`port ${P} is used by a Loki Hub (pid ${old.keeper}, version 11.212.0) that this install cannot prove is yours, so it was left running; stop it with: kill ${old.keeper}, or choose another port`)) return `claim: ${JSON.stringify(plan)}`;
+      return signals === 0 && alive(old.keeper) ? null : `${signals} signals, keeper alive ${alive(old.keeper)}`;
+    } finally { old.stop(); }
+  },
+  // The founder's machine after the upgrade: an old Hub on the default port that no record names, another found only in serve.log, and the
+  // one the record names on a third port. The next start retires the three and binds the default port: exactly one Hub, on it.
+  "hub-port-three-hubs-after-upgrade-end-as-one": async () => {
+    const P = freePort(), e = denv(P), a = await hubStart(e, "control", "serve");
+    const P2 = freePort(), P3 = freePort(), b = oldHub(P2), c = oldHub(P3);
+    let n = null;
+    try {
+      if (!a.url) return `the Hub on ${P} did not answer: ${a.why()}`;
+      logListening(P2);
+      writeFileSync(join(HOME, ".loki/control/instance.json"), `${JSON.stringify({ pid: c.keeper, port: P3, url: `http://127.0.0.1:${P3}`, version: "11.212.0", install_path: ROOT, supervised: true, state_file: svcMain })}\n`);
+      const plan = await quiet(() => cp.claimHubPort(e, cp.controlDb(e), { current: "9.9.9", throwaway: false, replaceWaitMs: 8000 }));
+      if (plan.kind !== "bind" || plan.port !== P) return `plan ${JSON.stringify(plan)}`;
+      if (alive(a.pid) || alive(b.keeper) || alive(c.keeper)) return `left running: A ${alive(a.pid)}, B ${alive(b.keeper)}, C ${alive(c.keeper)}`;
+      rmSync(join(HOME, ".loki/control/instance.json"), { force: true });
+      n = await hubStart(e, "control", "serve");
+      const h = n.url ? await health(n.url) : null;
+      return n.url === `http://127.0.0.1:${P}` && h?.keeper_pid === n.pid && recPid() === n.pid ? null : `after: ${n.url} ${JSON.stringify(h)} record ${recPid()} ${n.why()}`;
+    } finally { b.stop(); c.stop(); await hubStop(n); await hubStop(a); rmSync(join(HOME, ".loki/control/serve.log"), { force: true }); rmSync(svcMain, { force: true }); }
   },
 };
 const out = [];

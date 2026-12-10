@@ -63,7 +63,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // on) only the owner gets it: the owner token holder, or on a server with no token anyone without an API token. Tenancy off, or no token
   // created yet: /health is unchanged (keying it on the switch alone would change a tokenless server with nothing created, against 11.208.0).
   const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (opts.token ? tokenMatches(c.req.header("authorization"), opts.token) : !/^Bearer lkt_/i.test(c.req.header("authorization") ?? ""));
-  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
+  // db: the database file this server uses (owner only, as install_path), so a second start on the same database finds this one and uses it.
+  const dbFile = opts.dbPath === ":memory:" ? null : resolve(opts.dbPath);
+  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: dbFile } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number" }));
   app.get("/ready", (c) => {
     try { sqlite.query("select 1").get(); } catch { ready = false; }
     return ready ? c.json({ ready: true }) : c.json({ ready: false }, 503);

@@ -130,12 +130,12 @@ export function render(s: ModernStatus): string {
   return lines.join("\n");
 }
 
-const CONTROL_DEFAULT_PORT = 47821; // mirrors commands/control.ts DEFAULT_PORT
+const CONTROL_DEFAULT_PORT = 47821; // mirrors commands/control.ts DEFAULT_PORT (and its LOKI_CONTROL_DEFAULT_PORT test knob, below)
 
 /** Fallback when instance.json is missing or stale (a CP started outside `loki control serve`): probe the configured loopback port and accept it only if /health says loki-control. */
 async function probeConfiguredControl(env: NodeJS.ProcessEnv): Promise<string | null> {
   if (env.LOKI_CONTROL === "0") return null;
-  const port = env.LOKI_CONTROL_PORT || String(CONTROL_DEFAULT_PORT);
+  const port = env.LOKI_CONTROL_PORT || env.LOKI_CONTROL_DEFAULT_PORT || String(CONTROL_DEFAULT_PORT);
   if (!/^\d+$/.test(port)) return null;
   const url = `http://127.0.0.1:${port}`;
   try {

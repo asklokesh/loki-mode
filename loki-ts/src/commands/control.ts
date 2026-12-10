@@ -3,7 +3,8 @@
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -19,12 +20,18 @@ import { suggestWord } from "../cli/registry.ts";
 const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
+/** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
+ *  LOKI_CONTROL_PORT it keeps the default's rules: one Hub per database, the running one is used, nothing moves to a random port. */
+export const defaultPort = (env: NodeJS.ProcessEnv): number => { const v = env.LOKI_CONTROL_DEFAULT_PORT ?? ""; return /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535 ? Number(v) : DEFAULT_PORT; };
+/** The server exits with this code when its port is taken (packages/control-plane/src/server/serve.ts): the wrapper reports it, never a crash. */
+export const PORT_IN_USE_EXIT = 3;
 export const OFF_LINE = "loki control is off (LOKI_CONTROL=0). Unset it to turn the Control Plane back on.";
 
 const HELP = `Usage: loki control <command> [options]   (on by default; LOKI_CONTROL=0 turns it off)
 
 Commands:
-  serve [--port N] [--db PATH]   Run the control plane + UI on 127.0.0.1 (default port ${DEFAULT_PORT}, 0 = any free port)
+  serve [--port N] [--db PATH]   Run the control plane + UI on 127.0.0.1 (default port ${DEFAULT_PORT}, 0 = any free port). One per
+                                 database: when it already runs, its URL is printed. It never moves to another port by itself
   open [--no-open]               Open the dashboard in your browser and print its URL; starts it first when needed (also: loki dashboard)
   backfill [DIR]                 Ship DIR/.loki/runs (default: current directory) to the control plane
   prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]
@@ -90,7 +97,7 @@ export async function restartStaleControlPlane(env: NodeJS.ProcessEnv, current: 
   return (await stopStale(pid, why, opts, stateFileOf(inst, recordFile(env, opts)))) ? pid : null;
 }
 
-export interface Health { service?: string; pid?: number; version?: string; install_path?: string; ui?: boolean; /** #743: the serve wrapper that owns this server (null: not started by loki) */ keeper_pid?: number | null; supervised?: boolean }
+export interface Health { service?: string; pid?: number; version?: string; install_path?: string; /** the database file (owner only; servers before the one-Hub-per-database change do not report it) */ db?: string | null; ui?: boolean; /** #743: the serve wrapper that owns this server (null: not started by loki) */ keeper_pid?: number | null; supervised?: boolean }
 export interface StaleOpts { alive?: (pid: number) => boolean; waitMs?: number; fetchImpl?: typeof fetch; /** does this path exist (tests) */ exists?: (p: string) => boolean; /** this install has a built dashboard page (tests) */ ownUi?: boolean; /** this install lives in a throwaway path (tests) */ throwaway?: boolean; /** false: never stop a stale server here (a keep-alive tick only starts one when none is alive) */ replace?: boolean; /** sends the one signal (tests record it) */ kill?: (pid: number, sig: NodeJS.Signals) => void }
 const UI_INDEX = "packages/control-plane/ui/dist/index.html";
 
@@ -261,15 +268,127 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
     if (h && !staleReason(h, inst, current, o)) return found;
   }
   // No usable record: a server may still answer on the configured port (its record was removed, or it was started by hand).
-  const port = env.LOKI_CONTROL_PORT || String(DEFAULT_PORT);
+  const port = env.LOKI_CONTROL_PORT || String(defaultPort(env));
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) return null;
   const url = `http://127.0.0.1:${port}`;
   if (url === found) return null;
   const h = await healthOf(url, 300, o.fetchImpl);
   if (!h) return null;
-  // A stale server with no record is not reused and not signalled (only a PID recorded in instance.json is ever stopped): the caller starts its
-  // own, and `control serve` takes another free port when the default one is still held.
+  // A stale server with no record is not reused and not signalled here: the caller starts its own through claimHubPort, which retires it
+  // only when it can prove the server is this person's Hub (hubIsOurs), and otherwise names it and binds nothing.
   return staleReason(h, null, current, o) ? null : url;
+}
+
+/** The database a `loki control serve` here uses: --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db. */
+export const controlDb = (env: NodeJS.ProcessEnv, dbFlag?: string): string => resolve(dbFlag ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+const realOf = (p: string): string => { try { return realpathSync(p); } catch { try { return join(realpathSync(dirname(p)), basename(p)); } catch { return resolve(p); } } };
+const installRootOf = (h: Health, rec: { install_path?: unknown } | null): string | null => {
+  if (typeof rec?.install_path === "string" && rec.install_path) return rec.install_path;
+  if (typeof h.install_path !== "string" || !h.install_path) return null;
+  const i = h.install_path.indexOf("/packages/control-plane/");
+  return i > 0 ? h.install_path.slice(0, i) : h.install_path;
+};
+
+/** Ports this HOME's own dashboard servers said they listen on: the "listening on" lines of ~/.loki/control/serve.log (where every server
+ *  `loki start` and `loki dashboard` start writes), newest first, at most 16, from the last 64 KiB. Evidence for a server too old to report its
+ *  database: it was started from this HOME. */
+export function loggedHubPorts(env: NodeJS.ProcessEnv): number[] {
+  let text = "";
+  try {
+    const f = join(env.HOME || homedir(), ".loki", "control", "serve.log"), size = statSync(f).size, fd = openSync(f, "r");
+    try { const n = Math.min(size, 65_536), b = Buffer.alloc(n); readSync(fd, b, 0, n, size - n); text = b.toString("utf8"); } finally { closeSync(fd); }
+  } catch { return []; }
+  const out: number[] = [];
+  for (const m of [...text.matchAll(/listening on http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\b/g)].reverse()) { const p = Number(m[1]); if (p >= 1 && p <= 65535 && !out.includes(p)) out.push(p); if (out.length >= 16) break; }
+  return out;
+}
+
+/** A Loki Hub that answered GET /health, and what this install may do with it. */
+export interface HubSeen { url: string; port: number; h: Health; rec: { pid?: unknown; install_path?: unknown; version?: unknown; state_file?: unknown } | null; recPath: string | null; ours: boolean; supervised: boolean; stale: string | null; otherDb: string | null }
+
+/** Proof that a Hub serves this person's database, from evidence under this HOME only (never a process name, a pattern, the install directory
+ *  or the user id alone). A Hub that reports its database: that file is this one. One too old to report it: this HOME's record names it (the
+ *  same PID it reports as its wrapper) or this HOME's serve.log says a server listened on its port. A throwaway install (a test or CI copy)
+ *  claims only Hubs of its own install, so it can never stop the person's real one. */
+export function hubIsOurs(s: Pick<HubSeen, "h" | "rec" | "port">, db: string, o: { logged: number[]; throwaway: boolean; repoRoot?: string }): boolean {
+  const root = installRootOf(s.h, s.rec);
+  if (o.throwaway && root !== (o.repoRoot ?? REPO_ROOT)) return false;
+  if (typeof s.h.db === "string" && s.h.db) return realOf(s.h.db) === realOf(db);
+  const keeper = s.h.keeper_pid;
+  if (s.rec && typeof keeper === "number" && s.rec.pid === keeper) return true;
+  return o.logged.includes(s.port);
+}
+
+/** Is a TCP port on 127.0.0.1 free to bind right now. */
+export function portFree(port: number): Promise<boolean> {
+  return new Promise((r) => { const srv = createServer(); srv.once("error", () => r(false)); srv.listen({ port, host: "127.0.0.1", exclusive: true }, () => srv.close(() => r(true))); });
+}
+
+/** Who listens on a port, when this user's own process does ("pid N (name)"); null when it cannot be read. One port, this user only. */
+export function portHolder(port: number): string | null {
+  try {
+    const uid = process.getuid?.();
+    const r = Bun.spawnSync(["lsof", "-nP", "-a", ...(uid !== undefined ? ["-u", String(uid)] : []), `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"], { stdout: "pipe", stderr: "ignore", timeout: 2000 });
+    const out = r.stdout.toString(), pid = /^p(\d+)$/m.exec(out)?.[1], cmd = /^c(.+)$/m.exec(out)?.[1];
+    return pid ? `pid ${pid}${cmd ? ` (${cmd})` : ""}` : null;
+  } catch { return null; }
+}
+
+export type HubPlan = { kind: "use"; url: string; pid: number | null } | { kind: "bind"; port: number } | { kind: "blocked"; reason: string };
+export interface ClaimOpts extends StaleOpts { current?: string; /** the wait for a retired Hub to let its port go (default LOKI_CONTROL_REPLACE_WAIT_MS or 10 s) */ replaceWaitMs?: number; log?: (line: string) => void; /** names the holder of a port (tests) */ holder?: (port: number) => string | null; /** is the port free (tests) */ free?: (port: number) => Promise<boolean> }
+
+/** One Hub per database on one fixed port. What a start without an explicit port does (`loki control serve`, and the serve `loki start`,
+ *  `loki dashboard` and the o key start): look at the default port, this HOME's record and the ports this HOME's serve.log names (GET /health
+ *  only); retire every Hub it can prove is this person's (hubIsOurs) that is out of date or whose install is gone, by the one stop its wrapper
+ *  understands (SIGTERM to the wrapper PID the Hub itself reports, announced first in the state file), waiting until the port is free; then
+ *  use the one of this version on this database that still runs, else bind the default port when it is free. Anything it cannot prove is
+ *  left running and named. A port held by something else is one plain sentence (blocked); nothing ever moves to a random port. */
+export async function claimHubPort(env: NodeJS.ProcessEnv, db: string, o: ClaimOpts = {}): Promise<HubPlan> {
+  const port = defaultPort(env), current = o.current ?? installedVersion(), alive = o.alive ?? pidAlive, log = o.log ?? ((l: string) => void process.stderr.write(`${l}\n`));
+  const throwaway = o.throwaway ?? isThrowawayInstall(env), logged = loggedHubPorts(env);
+  const recs: { path: string; rec: HubSeen["rec"] & { url?: unknown } }[] = [];
+  for (const path of [...new Set([recordFile(env, o), instancePath(env)])]) { try { recs.push({ path, rec: JSON.parse(readFileSync(path, "utf8")) }); } catch { /* none */ } }
+  const ports = [port];
+  for (const r of recs) { if (typeof r.rec.url === "string" && isLoopbackHttp(r.rec.url)) { const p = Number(new URL(r.rec.url).port); if (p && !ports.includes(p)) ports.push(p); } }
+  for (const p of logged) if (!ports.includes(p)) ports.push(p);
+  const seen: HubSeen[] = [];
+  await Promise.all(ports.map(async (p) => {
+    const url = `http://127.0.0.1:${p}`, h = await healthOf(url, 1000, o.fetchImpl);
+    if (!h) return;
+    const hit = recs.find((r) => typeof r.rec.url === "string" && isLoopbackHttp(r.rec.url) && Number(new URL(r.rec.url).port) === p) ?? null;
+    const keeper = h.keeper_pid, supervised = h.supervised === true && typeof keeper === "number" && Number.isInteger(keeper) && keeper > 1 && keeper !== process.pid && alive(keeper);
+    const s: HubSeen = { url, port: p, h, rec: hit?.rec ?? null, recPath: hit?.path ?? null, ours: false, supervised, stale: null, otherDb: null };
+    s.ours = hubIsOurs(s, db, { logged, throwaway });
+    if (typeof h.db === "string" && h.db && realOf(h.db) !== realOf(db)) s.otherDb = h.db;
+    s.stale = staleReason(h, s.rec, current, o);
+    seen.push(s);
+  }));
+  seen.sort((a, b) => (a.port === port ? -1 : b.port === port ? 1 : 0));
+  const kill = (s: HubSeen): string => `kill ${s.supervised ? s.h.keeper_pid : s.h.pid}`;
+  const waitMs = o.replaceWaitMs ?? (intEnv(env.LOKI_CONTROL_REPLACE_WAIT_MS, 10_000) || 10_000);
+  let stuck: HubSeen | null = null;
+  for (const s of seen) {
+    if (!s.ours || !s.stale) continue;
+    if (!s.supervised || o.replace === false) { if (s.port === port) stuck = s; else log(`loki control: left running: the out-of-date Hub at ${s.url} (pid ${s.h.pid}); stop it with: ${kill(s)}`); continue; }
+    const keeper = s.h.keeper_pid as number;
+    const stateFile = s.rec && s.recPath && s.rec.pid === keeper ? stateFileOf(s.rec, s.recPath) : join(dirname(instancePath(env)), isThrowawayPath(installRootOf(s.h, s.rec) ?? "") ? "service.throwaway.json" : "service.json");
+    let gone = await stopStale(keeper, `${s.stale} (the Hub at ${s.url}, pid ${keeper})`, { ...o, waitMs }, stateFile);
+    if (gone) { const until = Date.now() + waitMs; while ((await healthOf(s.url, 300, o.fetchImpl)) && Date.now() < until) await sleep(100); gone = !(await healthOf(s.url, 300, o.fetchImpl)); }
+    if (gone) { s.stale = "retired"; continue; }
+    if (s.port === port) stuck = s; else log(`loki control: the out-of-date Hub at ${s.url} (pid ${keeper}) did not stop within ${Math.round(waitMs / 1000)} s; stop it with: ${kill(s)}`);
+  }
+  const live = seen.filter((s) => s.stale !== "retired");
+  if (stuck) return { kind: "blocked", reason: `the Hub on port ${port} (pid ${stuck.h.pid}, version ${stuck.h.version ?? "unknown"}) is out of date and ${o.replace === false ? "is replaced by the next loki start or loki dashboard" : stuck.supervised ? `did not stop within ${Math.round(waitMs / 1000)} s` : "has no loki wrapper to ask"}; stop it with: ${kill(stuck)}` };
+  const usable = live.find((s) => s.ours && !s.stale);
+  if (usable) return { kind: "use", url: usable.url, pid: typeof usable.h.keeper_pid === "number" ? usable.h.keeper_pid : null };
+  for (const s of live) if (s.port !== port && !s.ours && !s.otherDb) log(`loki control: left running: a Loki Hub at ${s.url} (pid ${s.h.pid}) that this install cannot prove is yours; stop it with: ${kill(s)}`);
+  const onDefault = live.find((s) => s.port === port);
+  const choose = "choose another port: loki control serve --port N (or set LOKI_CONTROL_PORT=N)";
+  if (onDefault?.otherDb) return { kind: "blocked", reason: `port ${port} is used by another Loki Hub (pid ${onDefault.h.pid}) on a different database (${onDefault.otherDb}); to run one for ${db} as well, ${choose}` };
+  if (onDefault) return { kind: "blocked", reason: `port ${port} is used by a Loki Hub (pid ${onDefault.h.pid}, version ${onDefault.h.version ?? "unknown"}) that this install cannot prove is yours, so it was left running; stop it with: ${kill(onDefault)}, or ${choose}` };
+  if (await (o.free ?? portFree)(port)) return { kind: "bind", port };
+  const who = (o.holder ?? portHolder)(port);
+  return { kind: "blocked", reason: `port ${port} is in use by ${who ?? "another program"}, which is not a Loki Hub; ${choose}` };
 }
 
 /** `loki control stop`: SIGTERMs only the PID recorded in instance.json, and only after that instance's /health answers as loki-control and
@@ -392,6 +511,11 @@ export async function ensureControlPlane(env: NodeJS.ProcessEnv, o: EnsureOpts =
       if (o.mayStart && !o.mayStart()) throw new Error("it was stopped by you (it stays down until the next loki start or loki dashboard)");
       const already = await recordedUrl(recordFile(env, o), o); // a start that finished while this one waited for the lock
       if (already) return { url: already, started: false };
+      if (!env.LOKI_CONTROL_PORT) { // the default port: the Hub already on this database is used; a port held by anything else is the reason
+        const plan = await claimHubPort(env, controlDb(env), o);
+        if (plan.kind === "use") return { url: plan.url, started: false };
+        if (plan.kind === "blocked") throw new Error(plan.reason);
+      }
       try {
         pid = (o.startImpl ?? startDetached)(["bun", ...SAFE_BUN_FLAGS, entry, "control", "serve"], { cwd: o.cwd ?? process.cwd(), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1", LOKI_CONTROL_SPAWNED_BY: "ensure" }, log });
         if (pid) writeFileSync(join(dir, "serve.pid"), `${pid}\n`);
@@ -470,17 +594,19 @@ export interface SuperviseDeps {
 }
 
 /** #743 layer 1: the `loki control serve` wrapper keeps its server child up. Exit 0 (install gone, a stop from the dashboard) and a stopping
- *  wrapper or a stop record end it with 0; exit 2 (a configuration refusal) ends it with 2 and a recorded give-up; exit 75 is a requested restart
+ *  wrapper or a stop record end it with 0; exit 2 (a configuration refusal) ends it with 2 and a recorded give-up; the first server finding its
+ *  port taken (exit 3) ends it with 3 and records nothing (a respawn finding it taken is a crash like any other); exit 75 is a requested restart
  *  (respawned after 200 ms, not counted). Anything else, a signal death included, is a crash: recorded, then respawned after 1, 2, 4, 8, 16 s
  *  (base * 2^(n-1), at most 30 s; n = crashes in the last 10 minutes). More than `max` crashes in 10 minutes or `dayMax` in 24 hours is a
  *  give-up: `failed` is recorded and it returns 1. The stop record and the stopping flag are read again after every wait, before any spawn. */
 export async function superviseChild(d: SuperviseDeps): Promise<number> {
   const max = d.max ?? 5, dayMax = d.dayMax ?? 20, base = d.baseMs ?? 1000, crashes: number[] = [];
   const halted = (): boolean => d.stopping() || d.readState().stopped !== null;
-  for (;;) {
+  for (let spawned = 1; ; spawned++) {
     const { code, signal } = await d.spawn().exited;
     const t = d.now(), at = new Date(t).toISOString();
     if (halted()) return 0;
+    if (signal === null && code === PORT_IN_USE_EXIT && spawned === 1) return PORT_IN_USE_EXIT; // never bound: the caller says who holds the port
     if (signal === null && code === 0) return 0;
     if (signal === null && code === 2) {
       d.writeState({ failed: { at, reason: "the server refused its configuration (exit 2)" }, pending: null });
@@ -524,7 +650,7 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     if (missingValue(args, f)) { process.stderr.write(`loki control serve: ${f} needs a value\nUsage: loki control serve [--port N] [--db PATH]\n`); return 2; }
   }
   const explicit = flag(args, "--port") ?? env.LOKI_CONTROL_PORT;
-  const port = explicit ?? String(DEFAULT_PORT);
+  const port = explicit ?? String(defaultPort(env));
   if (!/^\d+$/.test(port) || Number(port) > 65535) { process.stderr.write(`loki control: invalid --port ${port}\n`); return 2; }
   const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
   const cmd = serverCmd();
@@ -546,7 +672,15 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     published = { host: plan.host, port: Number(port), token_file: env.LOKI_CONTROL_TOKEN ? null : plan.tokenFile, public_url: plan.publicUrl };
   }
   mkdirSync(dirname(db), { recursive: true });
-  await restartStaleControlPlane(env);
+  // The default port (no --port, no LOKI_CONTROL_PORT, not a container publish): one Hub per database. The running one is used, an out-of-date
+  // one of this person's is retired first, and a port held by anything else is one plain sentence; it never moves to another port by itself.
+  const byDefault = explicit === undefined && !published;
+  const already = (url: string, pid: number | null): number => { process.stdout.write(`loki control: the Hub is already running at ${url}/${pid ? ` (pid ${pid})` : ""}; open it with: loki dashboard\n`); return 0; };
+  if (byDefault) {
+    const plan = await claimHubPort(env, db);
+    if (plan.kind === "use") return already(plan.url, plan.pid);
+    if (plan.kind === "blocked") { process.stderr.write(`loki control: ${plan.reason}\n`); return 1; }
+  } else await restartStaleControlPlane(env);
   const inst = recordFile(env); // a throwaway install never rewrites another install's live record
   const rmInst = (): void => { try { if ((JSON.parse(readFileSync(inst, "utf8")) as { pid?: number }).pid === process.pid) rmSync(inst, { force: true }); } catch { /* none */ } };
   let stopping = false, current: ChildHandle | null = null, watcher: { stop: () => void } | null = null, bound: string | null = null;
@@ -604,6 +738,13 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   (watcher as { stop: () => void } | null)?.stop(); watcher = null;
   writeService(svc, { pending: null });
   rmInst();
+  if (code === PORT_IN_USE_EXIT) {
+    // Another start took the port between the check and the bind (two serves at once): the winner is used, as if it had been running.
+    const again = byDefault ? await claimHubPort(env, db) : null;
+    if (again?.kind === "use") return already(again.url, again.pid);
+    process.stderr.write(`loki control: ${again?.kind === "blocked" ? again.reason : `port ${port} is in use by ${portHolder(Number(port)) ?? "another program"}; choose another port: loki control serve --port N (or set LOKI_CONTROL_PORT=N)`}\n`);
+    return 1;
+  }
   return code;
 }
 

@@ -1,6 +1,6 @@
 // Entry for `loki control serve` (bundled to dist/server.js). Config comes from env: PORT, LOKI_CONTROL_DB.
-// Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). LOKI_CONTROL_PORT_FALLBACK=1 (set for the default port, never for an explicit --port)
-// retries on any free port when PORT is taken; the URL printed below is always the real one.
+// Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). It binds PORT or nothing: a taken port is never swapped for a
+// random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
 import { existsSync } from "node:fs";
 import { createApp } from "./app.ts";
 import { queueOn } from "./routes/queue.ts";
@@ -41,7 +41,8 @@ let s: ReturnType<typeof serve>;
 try {
   s = serve(Number(process.env.PORT ?? 0));
 } catch (e) {
-  if ((e as { code?: string }).code !== "EADDRINUSE" || process.env.LOKI_CONTROL_PORT_FALLBACK !== "1") throw e;
-  s = serve(0);
+  if ((e as { code?: string }).code !== "EADDRINUSE") throw e;
+  console.error(`loki-control: port ${process.env.PORT} is already in use`);
+  process.exit(3); // PORT_IN_USE_EXIT in loki-ts/src/commands/control.ts
 }
 console.log(`loki-control listening on ${s.url}`);
