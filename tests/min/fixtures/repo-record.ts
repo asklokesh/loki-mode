@@ -458,7 +458,8 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const again = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0003"), runId: "e10-20261210T000007Z-0003", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: true });
     eq([first.kind, noLease.kind, again.kind, ir.parseClaimTrailers(g(d, "log", "-1", "--format=%B", tipOn(o7, "loki/issue-5"))).run], ["claimed", "held", "claimed", "e10-20261210T000007Z-0003"], `stale: ${noLease.line}`);
     const h = { tip: "a".repeat(40), prKnown: true, trailers: { run: "r", machine: ir.machineId(), base: "b", issue: 5 }, bare: true, kind: "claim", time: null };
-    eq([ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }, true), ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "a".repeat(40) } }, false) !== null, ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "c".repeat(40) }, bare: false }, true), ir.staleClaim({ ...h, pr: null, trailers: { ...h.trailers, machine: "0000000000000000" } }, true)], [null, true, null, null], "staleClaim rules");
+    eq([ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "c".repeat(40) } }, true), ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "a".repeat(40) } }, false) !== null, ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "c".repeat(40) }, bare: false }, true), ir.staleClaim({ ...h, pr: null, trailers: { ...h.trailers, machine: "0000000000000000" } }, true)], [null, true, null, null], "staleClaim rules");
+    eq([ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }, true)?.includes("early draft"), ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }, false), ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) }, trailers: { ...h.trailers, machine: "0000000000000000" } }, true)], [true, null, null], "an open early draft on a bare claim this machine made is stale only with the lease held (plant: drop the leaseHeld check)");
   });
   await leg("K8 a run that opened no pull request releases its claim only while the branch is still at its tip; a claim another run moved is left and never advised for deletion", () => {
     const o8 = mkOrigin("k8o"), d = cloneOf(o8, "k8"), head = g(d, "rev-parse", "HEAD"), rd1 = runDirOf(d, "e10-20261210T000008Z-0001"), rd2 = runDirOf(d, "e10-20261210T000008Z-0002");
@@ -477,6 +478,27 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const head = g(d, "rev-parse", "HEAD"), run = (a: string[]) => spawnSync("git", ["-C", d, ...a], { encoding: "utf8" }) as any;
     const p = buildPlan(id, "VERIFIED", { base: b0, head }, d, null, (_r: string, a: readonly string[]) => run([...a]));
     eq(p.commits.map((c: any) => c.sha), [head], "planned commits");
+  });
+  await leg("K11 pr.draft_early: the draft opens right after the claim from the claim branch with no push; a refusal, draft_early false, a bot author or a stacked slice open nothing; the end of a run with nothing to deliver closes it before the release (plant: release before pr-close)", async () => {
+    const rr = await import(join(ROOT, "loki-ts/src/util/receipt_record.ts"));
+    const d = mkRepo("k11", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000011Z-0011"); mkdirSync(rd, { recursive: true });
+    const calls: string[][] = [], sh = (status: number, stdout: string) => (a: readonly string[]) => { calls.push([...a]); return { status, stdout, stderr: "" }; };
+    const o = { repoDir: d, runDir: rd, runId: "e10-20261210T000011Z-0011", branch: "loki/issue-11", issue: 11, title: "Fix the thing", env: {} as NodeJS.ProcessEnv, now: new Date("2026-12-10T00:00:00Z") };
+    const opened = rr.openEarlyDraft({ ...o, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/31\n") });
+    const body = readFileSync(join(rd, "early-draft-body.md"), "utf8");
+    eq([calls[0]?.[0], calls[0]?.[1], calls[0]?.[2], opened?.includes("pull/31"), JSON.parse(readFileSync(join(rd, "early-draft.json"), "utf8")).url], ["pr-draft-open", "loki/issue-11", "Loki in progress: Fix the thing", true, "https://github.com/acme/fixture/pull/31"], "opened");
+    yes(body.startsWith("Loki is working on this. Run e10-20261210T000011Z-0011, started 2026-12-10T00:00:00.000Z.") && body.includes("#11") && body.includes(rr.EARLY_DRAFT_MARK), body);
+    const rd2 = runDirOf(d, "e10-20261210T000011Z-0012"); mkdirSync(rd2, { recursive: true });
+    eq([rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(4, "skipped: local origin\n") }), existsSync(join(rd2, "early-draft.json")), rr.openEarlyDraft({ ...o, runDir: rd2, env: { LOKI_PR_AUTHOR: "bot" }, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/32\n") }), rr.openEarlyDraft({ ...o, runDir: rd2, env: { LOKI_PR_BASE: "loki/e10-parent" }, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/33\n") })], [null, false, null, null], "refused, bot, stacked");
+    writeFileSync(join(d, "loki.yaml"), "pr:\n  draft_early: false\n");
+    eq(rr.openEarlyDraft({ ...o, runDir: rd2, sh: sh(0, "created\nhttps://github.com/acme/fixture/pull/34\n") }), null, "draft_early false");
+    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-11", issue: 11, tip: "b".repeat(40), base: "c".repeat(40), run_id: o.runId, mode: "created", at: "t" }));
+    calls.length = 0; const rl = ir.releaseClaim(rd, sh(0, "released\n")) ?? "";
+    eq([calls.map((c) => c[0]), calls[0]?.[1], rl.includes("released the claim")], [["pr-close", "release"], "31", true], `close then release: ${JSON.stringify(calls)}`);
+    yes(readFileSync(join(rd, "draft-close.md"), "utf8").startsWith("Loki closed this draft because the run ended with nothing to deliver"), "one plain sentence");
+    const list = [{ headRefName: "loki/issue-11", body: `Loki is working on this.\n\n${rr.EARLY_DRAFT_MARK}\n`, url: "https://github.com/acme/fixture/pull/31", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }];
+    eq(ir.openLokiPrGuard({ repoDir: d, slug: "acme/fixture", number: 11, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list), stderr: "" }) }), null, "the rerun guard leaves an early draft to the claim step");
+    yes(/^    pr-draft-open\)$/m.test(readFileSync(join(ROOT, "autonomy/lib/engine10-push.sh"), "utf8")), "push script has pr-draft-open");
   });
   await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
     const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));

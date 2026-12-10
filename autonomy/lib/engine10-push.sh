@@ -7,6 +7,7 @@
 #   engine10-push.sh comment [--update] <pr-number> <body-file>   (--update: edit the one <!-- loki-deep-verify --> comment in place)
 #   engine10-push.sh issue-comment [--update] <issue-ref> <body-file>
 #   engine10-push.sh pr-close <pr-number> <body-file>   (close this user's open draft with the body as one comment)
+#   engine10-push.sh pr-draft-open <loki/branch> <title> <body-file>   (no push: open a draft from a branch already on origin, or reuse its open PR)
 #   engine10-push.sh status  <sha> <pending|success|failure|error> <description> [loki/deep-verify|loki/receipt]
 #   engine10-push.sh claim <repo-dir> <loki/branch> <src-ref>          (create the branch only when absent: landed <sha> | lost <tip> exit 6 | no push access exit 5)
 #   engine10-push.sh lease-push <repo-dir> <loki/branch> <sha> <src-ref> (fast-forward leased on <sha>: landed | lost exit 6 | not a fast-forward exit 7)
@@ -506,6 +507,25 @@ case "$mode" in
         [ "$_e10_pr" = "$(printf 'open\ttrue\t%s' "$_e10_me")" ] || { log_info "pull request $1 is not an open draft of $_e10_me: left as it is"; exit 0; }
         _e10_gh pr close "$1" --repo "$_e10_repo" --comment "$(cat -- "$2")" >/dev/null || die "gh pr close failed"
         ;;
+    pr-draft-open)
+        # ADR-0007 pr.draft_early: the claim branch is already on origin (one empty claim commit, so there is nothing for a secret check to
+        # read); open the draft from it without pushing anything. Prints created|reused then the URL; local origin and fork mode do nothing.
+        [ "$#" -eq 3 ] || die "usage: pr-draft-open <loki/branch> <title> <body-file>"
+        branch="$1" title="$2" body="$3"
+        case "$branch" in loki/?*) git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch: $branch" ;; *) die "refusing a branch outside loki/: $branch" ;; esac
+        [ -f "$body" ] || die "body file not found: $body"
+        [ -z "$_e10_local" ] || { echo "skipped: local origin"; exit 4; }
+        [ "$(_e10_can_push)" = "true" ] || { echo "skipped: push access to $_e10_repo not confirmed"; exit 4; }
+        url="$(_e10_find_pr "$branch")" || die "gh pr list failed"
+        _e10_pr_state=reused
+        if [ -z "$url" ]; then
+            _e10_pr_state=created
+            url="$(_e10_gh pr create --repo "$_e10_repo" --head "$branch" --title "$title" --body-file "$body" --draft)" || die "gh pr create failed"
+            url="$(printf '%s\n' "$url" | tail -n 1)"
+        fi
+        printf '%s\n' "$_e10_pr_state"
+        printf '%s\n' "$url"
+        ;;
     status)
         [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || die "usage: status <sha> <state> <description> [context]"
         [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "sha must be 40 lowercase hex characters"
@@ -517,5 +537,5 @@ case "$mode" in
         _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=$_e10_ctx" \
             -f "description=$3" >/dev/null || die "gh api status failed"
         ;;
-    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|pr-close|status|claim|lease-push|release|ref-tip ..." ;;
+    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|pr-close|pr-draft-open|status|claim|lease-push|release|ref-tip ..." ;;
 esac
