@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.219.0 (2026-12-10)
+
+Two fixes from a real run started in the Hub: Loki's own reading of a task is no longer discarded, and a run with no acceptance list writes down what it promises before it builds.
+
+### Added
+- A run with no acceptance list of its own now writes down what it promises before it builds: the plan's lines, or a short model reading of the task and repository. Each line says what can check it (a test, a command, a read of the code), or that nothing can.
+- The Hub's Promised card shows that list, and says plainly that this run does not yet prove those lines one by one.
+- A skipped stage on the run strip now says why.
+
+### Fixed
+- When the intake judge reads a task as bigger than the size rule did, the run uses the bigger size, so a short description of broad work gets a plan session. Before, a 586-character description of two large deliverables was sized "small" by its length, the judge's "large, plan first" was recorded and not used, and the run went straight to building.
+- When the judge says a task should be planned, the plan session runs even if the size rule would have skipped it. A setting that turns planning off, and an issue that brings its own acceptance list, still skip it.
+- Under the cost preset (`--haiku`), the Opus plan still runs only for a hard task, including one the judge sized large.
+- A judge can never talk a run out of a plan the rule kept: a "smaller" or "skip" answer stays advice.
+
+### Limits
+- The promise list is recorded and shown only. On a free-text run it is not yet proved line by line and does not decide the label; that is the next release.
+- Checked by typecheck and by running the changed functions directly, including on the description that was mis-sized. The test suites were not run on these changes, and no real run has been made on this version.
+- The quality of the model-written lines is not measured. With the judge off, or when its call fails, the run records why and has no list.
+- A task the judge says should be split is still run as one plan and one build session.
+- More runs will have a plan session and one more small model call. The added cost is not measured.
+
+### Truth meter
+- Truth meter: not measured on this candidate (e42da05f7); no score exists on this machine.
+
 ## v11.218.0 (2026-12-10)
 
 Roadmap item 2, finish in one run: reviewer findings now go back to the builder inside the same run until they are resolved or the run stops making progress, instead of ending the run with "run loki start again".
