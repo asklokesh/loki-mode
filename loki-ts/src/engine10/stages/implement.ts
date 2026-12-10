@@ -107,13 +107,13 @@ export function readerFor(s: { reviewOn: boolean; reviewed: boolean; changedSinc
 }
 /** True when the round must also run the acceptance line check: always for the "line-check" reader, and for any reader whose review did not run (no reviewer, no room, a provider without one), so no tree is left unread. */
 export const needsLineCheck = (reader: "review" | "follow" | "line-check", reviewRan: boolean): boolean => reader === "line-check" || !reviewRan;
-/** LOKI_E10_REVIEW_FOLLOW_MAX: how many times review findings are handed back to the session (default 1; 0 means they are never handed back). Every fix made in answer to one is read again. */
-export const followMax = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_E10_REVIEW_FOLLOW_MAX"] ?? "").trim()); return (env["LOKI_E10_REVIEW_FOLLOW_MAX"] ?? "").trim() !== "" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 1; };
+/** LOKI_E10_REVIEW_FOLLOW_MAX: how many times review findings are handed back to the session (default unlimited (1 with LOKI_E10_DEFAULT_BUDGETS=1); the loop is bounded by the no-progress stop; 0 means they are never handed back). Every fix made in answer to one is read again. */
+export const followMax = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number((env["LOKI_E10_REVIEW_FOLLOW_MAX"] ?? "").trim()); return (env["LOKI_E10_REVIEW_FOLLOW_MAX"] ?? "").trim() !== "" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : defaultBudgetsOn(env) ? 1 : Infinity; };
 /** REVIEW-ROUNDS (FireLater#102, DELIVER-ENG D): on the thin route, how many more author turns a fix turn gets while the follow-up review of it still names DEFECT or
- *  UNMET findings (new ones, or earlier ones it lists as still open). LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1 and at most 1 (the fix of the first review is
- *  read and, when findings remain, handed back once more; the closing read then reads that turn); 0 gives the one-turn route. LOKI_E10_REVIEW_FOLLOW_MAX=0
+ *  UNMET findings (new ones, or earlier ones it lists as still open). LOKI_E10_REVIEW_EXTRA_ROUNDS, default no count limit; 1 when any limit is set (a hand-back
+ *  limit or LOKI_E10_DEFAULT_BUDGETS=1); a number the user sets is honoured; 0 gives the one-turn route. LOKI_E10_REVIEW_FOLLOW_MAX=0
  *  turns it off too. The turn starts only while the run's dollar cap is not reached (ctx.overCap) and the implement window has room. */
-export const reviewExtraRounds = (env: NodeJS.ProcessEnv = process.env): number => { const v = (env["LOKI_E10_REVIEW_EXTRA_ROUNDS"] ?? "").trim(), n = Number(v); return followMax(env) === 0 ? 0 : v !== "" && Number.isFinite(n) ? Math.min(1, Math.max(0, Math.floor(n))) : 1; }; // lead decision 2026-12-10: at most one extra turn (two author turns in all), never a loop
+export const reviewExtraRounds = (env: NodeJS.ProcessEnv = process.env): number => { const v = (env["LOKI_E10_REVIEW_EXTRA_ROUNDS"] ?? "").trim(), n = Number(v); return followMax(env) === 0 ? 0 : v !== "" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : Number.isFinite(followMax(env)) ? 1 : Infinity; }; // unset and with no hand-back limit set: no count limit; the thin loop ends on noProgressRounds() (decision reversed 2026-12-10, item 2)
 /** True while the review findings may still be handed back: handBacks counts the hand-backs that carried review findings. An unmet acceptance line is handed back whatever this says. Pure. */
 export const mayHandBack = (s: { handBacks: number; max: number }): boolean => s.handBacks < s.max;
 /** SEAL-REUSE: the fields of a model read that seal needs to rebuild the review (notes already capped by xreview). */
@@ -340,11 +340,12 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   }
   // T6b REVIEW-ROUNDS (FireLater#102: two concrete reviewer findings were still open after the one fix turn, and the user was told to run loki start again):
   // while the follow-up review of the last author turn still names findings, up to extraRounds more author turns, each measured and undone like T6 when a
-  // check that passed before it fails after it. Bounded by the count and by the run's own room (an author turn that cannot resume ends it).
-  const revRounds: NonNullable<ThinProofResult["review_rounds"]> = [];
+  // check that passed before it fails after it. Bounded by noProgressRounds() reads without fewer findings, the count, and the run's own room (an author turn that cannot resume ends it).
+  const revRounds: NonNullable<ThinProofResult["review_rounds"]> = []; let best = handFound.length, still = 0;
   for (let k = 0; k < (d.extraRounds ?? 0) && d.follow && d.author && fix && !fix.undone && !signal.aborted && ctx.overCap?.() !== true; k++) {
     const t = await worktreeTree(ctx.repoDir); if (!t || signal.aborted) break;
     const again = await d.follow(t); if (!again.length || signal.aborted || ctx.overCap?.() === true) break; // the follow-up read itself costs: check the cap again before the author turn
+    if (again.length < best) { best = again.length; still = 0; } else if (++still >= noProgressRounds()) break;
     const text = thinHandBack(again, ""), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), before = pr2 ?? pr1;
     if (!text || !(await d.author(again, "", text))) break;
     const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = [...wrong, ...checkWrongLines(d.reply())];
@@ -565,8 +566,8 @@ export const implementStage: Stage = {
     let reviewedEarly = false, earlyReviewCost: string | null = null; const discardedCosts: string[] = []; let proofFails = 0, lineTurns = 0; const LINE_TURNS_MAX = 2;
     // NO-DEFAULT-BUDGET: with no time limit the proof and acceptance turn counts are not the bound. A round makes progress when Loki's own proof run fails fewer
     // checks, or fewer acceptance lines are unmet, than the best round so far; noProgressRounds() rounds in a row without either end the loop.
-    const noBudget = !defaultBudgetsOn(); let proofBest = { failed: Infinity, unmet: Infinity }, proofStill = 0;
-    const proofStep = (failed: number, unmet: number): void => { if (failed < proofBest.failed || unmet < proofBest.unmet) { proofBest = { failed: Math.min(failed, proofBest.failed), unmet: Math.min(unmet, proofBest.unmet) }; proofStill = 0; } else proofStill++; }; // the acceptance check has its own two turns: a session that used every proof turn to get the script passing (Haiku did) used to get no acceptance feedback at all
+    const noBudget = !defaultBudgetsOn(); let proofBest = { failed: Infinity, unmet: Infinity, open: Infinity }, proofStill = 0;
+    const proofStep = (failed: number, unmet: number, open = Infinity): void => { if (failed < proofBest.failed || unmet < proofBest.unmet || open < proofBest.open) { proofBest = { failed: Math.min(failed, proofBest.failed), unmet: Math.min(unmet, proofBest.unmet), open: Math.min(open, proofBest.open) }; proofStill = 0; } else proofStill++; }; // the acceptance check has its own two turns: a session that used every proof turn to get the script passing (Haiku did) used to get no acceptance feedback at all
     // One independent review during the run (a read-only call): returns the findings to hand back, [] when it found none, was off or already ran.
     // REVIEW-BESIDE-PROOF: the record of the first review, split from its model call so the thin route can start the call beside the prover (thinProof)
     const reviewRecord = (xr: CrossReview | null, tree: string, beside = false): string[] => {
@@ -609,7 +610,7 @@ export const implementStage: Stage = {
     const followOpen = async (tree: string): Promise<string[]> => {
       if (!lastRead || !reviewedTree) return [];
       const q0 = questions.length, found0 = await followFound(tree, proofRounds.length), r = lastRead as { follow: boolean; still_open: string[] | null } | null;
-      const asked = questions.slice(q0).map((q) => q.finding), found = asked.length ? found0.filter((f) => !carriedFinding(f, asked, convAsks)) : found0; // REVIEW-CONVERGE: a restatement of a finding this read made a question is not handed back again
+      const asked = questions.slice(q0).map((q) => q.finding), before = questions.slice(0, q0).map((q) => q.finding), found = found0.filter((f) => !(asked.length && carriedFinding(f, asked, convAsks)) && !(before.length && carriedFinding(f, before, []))); // REVIEW-CONVERGE: a restatement of a finding this read made a question is not handed back again
       const open = r?.follow && Array.isArray(r.still_open) ? r.still_open.map((x) => fullOf.get(x) ?? x) : [], all = [...found, ...open.filter((x) => !found.some((f) => f.slice(0, 300) === x.slice(0, 300)))];
       if (lastReviewRan) { lastReadFound = all; lastFound = all; }
       return all;
@@ -690,19 +691,18 @@ export const implementStage: Stage = {
         let lc: LineCheckRecord | null = null, found: string[] = [];
         if (reader === "line-check") lc = lastRead ? null : await lcRun(); // after a model review has read a tree no later round runs the line check; the closing read reads what changed
         else if (followMax() === 0) [lc, found] = await Promise.all([lcRun(), reviewFound(tree)]);
-        else { found = reader === "review" ? await reviewFound(tree) : await followFound(tree, round + 1); if (needsLineCheck(reader, lastReviewRan) && !lastRead) lc = await lcRun(); }
+        else { found = reader === "review" ? await reviewFound(tree) : await (noBudget ? followOpen(tree) : followFound(tree, round + 1)); if (needsLineCheck(reader, lastReviewRan) && !lastRead) lc = await lcRun(); }
         if (!mayHandBack({ handBacks, max: followMax() })) { const capped = found; found = []; if (capped.length && await judgedFixTurn(capped, tree, round)) { proofStill = 0; continue; } } // the review's findings are handed back only while handBacks < max; unmet lines below still are. JUDGE SAME-RUN FIX: past that limit the judge's fixable ones get one more turn, and the proof reruns on it
         const byRule = ruleStatus(la.asks, pr), empty = new Set(provesNothing(la.asks, pr, pb)), unmetAll = la.asks.flatMap<{ line: string; reason: string; gap?: number; raw?: string }>((line, i) => { if (optionalAsk(line)) return []; if (byRule[i]!.status !== "met") return [{ line: `${i + 1}. ${line}`, reason: byRule[i]!.reason ?? "" }]; if (empty.has(i + 1)) return [{ line: `${i + 1}. ${line}`, reason: `${provesNothingReason(pb!, i + 1)}. ${PROVES_NOTHING_FIX}` }]; return lc?.marks && !lc.marks.met.includes(i + 1) ? [{ line: `${i + 1}. ${line}`, reason: `it has a passing check, but a reviewer found a gap: ${lc.reasons?.[String(i + 1)] ?? "not stated"}`, gap: i + 1, raw: lc.reasons?.[String(i + 1)] ?? "not stated" }] : []; }); // the count decides; the reviewer's gaps are handed back too, as advice the session should close
         const go = gapOnce(handedGaps, unmetAll.filter((u) => u.gap !== undefined).map((u) => ({ n: u.gap!, line: u.line, reason: u.raw! })), round + 1), again = new Set(go.handBack.map((g) => g.n)); disputes.push(...go.disputes); // the second time a reviewer names the same line it is recorded, not handed back
         const unmet: { line: string; reason: string }[] = unmetAll.filter((u) => u.gap === undefined || again.has(u.gap)).map((u) => ({ line: u.line, reason: u.reason }));
         const lineUnmet = unmet.length; // the acceptance count is about the lines actually handed back
-        proofStep(pr.failed, lineUnmet);
+        proofStep(pr.failed, lineUnmet, found.length); if (noBudget && proofStill >= noProgressRounds()) break;
         for (const f of await unusedNewFiles(ctx.repoDir, ctx.baseSha, tree)) unmet.push({ line: `(not an acceptance line) ${f}`, reason: "no other file in the repository imports or names this new file, so a user cannot reach what it does. Mount it where it belongs (a page, a route, a registry, a menu) and prove that path, or remove it" });
         lineRounds.push(lc ? { met: lc.marks?.met.length ?? 0, unmet: unmet.length, usd: lc.usd } : { met: la.asks.length - lineUnmet, unmet: unmet.length, usd: null, ...(reader === "line-check" ? {} : { reader }) }); // no line check ran: the count is the round's own ctx.emit("acceptance.round", "implement", { round: round + 1, met: la.asks.length - lineUnmet, unmet: lineUnmet, ...(empty.size ? { pass_on_base_too: empty.size } : {}), ...(unmet.length > lineUnmet ? { unused_new_files: unmet.length - lineUnmet } : {}), ...(go.disputes.length ? { disputed: go.disputes.length } : {}) });
-        if (!unmet.length) { if (await handBackTurn(found, "", round)) { if (found.length) proofStill = 0; continue; } break; } // a hand-back that carried review findings is not a still round: the proof must rerun on the last fix // REVIEW-THEN-FIX, then the proof again on the fixed tree
+        if (!unmet.length) { if (await handBackTurn(found, "", round)) continue; break; } // with budgets off, proofStep counts the open review findings, so a round that hands back no fewer is a still round // REVIEW-THEN-FIX, then the proof again on the fixed tree
         const stray = Object.keys(pr.lines).filter((k) => Number(k) > la.asks.length || Number(k) < 1); // checks filed under a number that is no acceptance item
         if (!await handBackTurn(found, unmetBrief(unmet, stray.length ? `Your proof script passes, but ${stray.length} of its check numbers (${stray.slice(0, 6).join(", ")}) are not acceptance item numbers, so those checks count for no item. The first argument of loki_http and loki_cmd is the item's number in $LOKI_SCRATCH/acceptance.txt (1 to ${la.asks.length}), never a line number of the script. Renumber them.` : ""), round)) break;
-        if (found.length) proofStill = 0; // as above: review findings were handed back, so the proof reruns before any still-round count
         lineTurns++; // only a hand-back that carried unmet lines counts toward the acceptance turns
         continue;
       }

@@ -1324,8 +1324,8 @@ RH3="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts");
 console.log([x.followMax({}), x.followMax({ LOKI_E10_REVIEW_FOLLOW_MAX: "2" }), x.followMax({ LOKI_E10_REVIEW_FOLLOW_MAX: "0" })].join(" | "));
 ' 2>&1)"
-[ "$RH3" = '1 | 2 | 0' ] \
-    && ok "REVIEW-HOLDS unit 3: followMax defaults to 1 hand-back and honors 2 and 0" || bad "REVIEW-HOLDS unit 3 gave: $RH3"
+[ "$RH3" = 'Infinity | 2 | 0' ] \
+    && ok "REVIEW-HOLDS unit 3: followMax has no default limit (1 with default budgets) and honours 2 and 0" || bad "REVIEW-HOLDS unit 3 gave: $RH3"
 RH4="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), m = (handBacks, max) => x.mayHandBack({ handBacks, max });
 console.log([m(0, 1), m(1, 1), m(0, 0), m(1, 2)].join(" | "));
@@ -4937,9 +4937,9 @@ case "$DEP_NOPR" in *"publish: refused: run $DEP_ID2 did not fail to open its pu
     && ok "DELIVER-ENG B e2e: a --no-pr run is never published by loki start --resume (refused, nothing pushed)" || bad "DELIVER-ENG B e2e: the --no-pr run's branch reached the origin" ;;
     *) bad "DELIVER-ENG B e2e: --no-pr publish: $DEP_NOPR" ;; esac
 # D. REVIEW-ROUNDS (FireLater#102: the implement stage ended with two concrete reviewer findings open after the thin route's one fix turn, and the
-#    closing read hands nothing back). On the thin route a fix turn whose follow-up review still names findings gets one more author turn
-#    (LOKI_E10_REVIEW_EXTRA_ROUNDS, default 1, at most 1, never past the dollar cap), measured and undone like T6 when a passing check breaks; the
-#    closing read reads it. The stub reviewer
+#    closing read hands nothing back). On the thin route a fix turn whose follow-up review still names findings gets another author turn
+#    (LOKI_E10_REVIEW_EXTRA_ROUNDS, default no count limit, ends when two follow-up reads in a row do not lower the open count, never past the
+#    dollar cap), measured and undone like T6 when a passing check breaks. The stub reviewer
 #    FLAGs every read, so every follow-up still names its finding.
 de_rr() { python3 -I - "$TWRUN" <<'DEPY'
 import json, os, sys
@@ -4954,9 +4954,9 @@ DEPY
 }
 tw_cfg; echo note > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 tw_engine rounds LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; DE_RR="$(de_rr)"; DE_FIX2="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf-pf$' | head -1)"
-[ "$DE_RR" = "rounds=1 undone=false reads=3 follows=2 closing=1 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix author-fix prover-resume " ] \
+[ "$DE_RR" = "rounds=1 undone=false reads=3 follows=2 closing=0 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix author-fix prover-resume " ] \
     && [ -n "$DE_FIX2" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$DE_FIX2" && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$DE_FIX2" \
-    && ok "DELIVER-ENG D: a fix turn the follow-up review still flags gets one more author turn with the finding; the closing read reads that turn ($DE_RR)" \
+    && ok "DELIVER-ENG D: a fix turn the follow-up review still flags gets one more author turn with the finding; the next follow-up read that does not lower the count ends the loop ($DE_RR)" \
     || bad "DELIVER-ENG D: extra round: $DE_RR sessions '$TWSESS' fix2 '$DE_FIX2'"
 rm -f "$TWD/cfg/fix2"; tw_engine rounds0 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_E10_REVIEW_EXTRA_ROUNDS=0; DE_RR0="$(de_rr)"
 [ "$DE_RR0" = "rounds=0 undone=- reads=2 follows=1 closing=1 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix prover-resume " ] \
@@ -4973,7 +4973,7 @@ fs.writeFileSync(rd + "/receipt.json", JSON.stringify({ verdict: "PARTIAL", not_
 fs.writeFileSync(rd + "/events.jsonl", JSON.stringify({ type: "stage.completed", stage: "implement", data: { review_state: { still_open: [cut], still_open_full: [full] } } }) + "\n");
 const h = ir.draftHolds(R, { runId: id, body: "" }); console.log(h.holds[0] === "reviewer finding still open after the fix: " + full && h.holds[1] === "not run: x" ? "ok" : JSON.stringify(h.holds).slice(0, 300));' 2>&1)"
 [ "$DE_DH" = ok ] && ok "DELIVER-ENG: continuing a draft hands its open reviewer findings to the run uncut (still_open_full from the prior implement event), other holds unchanged" || bad "DELIVER-ENG: draftHolds uncut findings: $DE_DH"
-[ "$DE_KN" = "1,1,0,0" ] && ok "DELIVER-ENG D: one extra turn by default, never more than one (=5 reads 1), and =0 or LOKI_E10_REVIEW_FOLLOW_MAX=0 turn it off" || bad "DELIVER-ENG D: reviewExtraRounds gave $DE_KN"
+[ "$DE_KN" = "Infinity,5,0,0" ] && ok "DELIVER-ENG D: no extra-round limit by default, the user's number honoured (=5 reads 5), =0 or LOKI_E10_REVIEW_FOLLOW_MAX=0 turn it off" || bad "DELIVER-ENG D: reviewExtraRounds gave $DE_KN"
 # Planted defects (each red on this commit, then restored): reviewExtraRounds returns 0 (the extra-round leg reads rounds=0); the T6b undo branch
 #    removed (the undone leg finds the break committed).
 # ---- DELIVER-ENG end ----
