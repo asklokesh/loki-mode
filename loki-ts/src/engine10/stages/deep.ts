@@ -3,7 +3,7 @@ import { installOwned } from "../../project_model/install.ts";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { appProbe, type AppProbeResult } from "../../util/app_probe.ts";
 import { secureScanChanged } from "../../util/secure_scan.ts";
 import { postDeepResults, type DeepCommentFacts } from "../../util/receipt_surface.ts";
@@ -12,9 +12,10 @@ import { run } from "../../util/shell.ts";
 import { harnessLoad } from "../../runner/load_owner.ts";
 import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
-import { changedFiles } from "./verify.ts";
-import { NA_PREFIX, naNote, naText, runPackageSuites, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
-import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { attributeFullSuite, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase } from "../../runner/repo_profile.ts";
+import { baseMemo, changedFiles } from "./verify.ts";
+import { fullSuiteSpecs, NA_PREFIX, naNote, naText, runPackageSuites, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
+import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { asyncShellRunner, attributeFullSuite, baselineSuiteOnDemand, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase, type AsyncBaselineRunner } from "../../runner/repo_profile.ts";
+import { baseDepsLinker, baseDepsView, manifestBlocksBaseLink, zeroGate } from "../../util/base_guard.ts"; import { safeGit } from "../../util/safe_git.ts"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts";
 import { defaultBudgetsOn, cmdSilenceS, deepCapS, type ReceiptCheck, type RunContext, type RunnerName, type SessionRunner, type Stage, type StageResult, STAGE_BUDGETS } from "../types.ts";
 import { safeGitRun } from "../../util/safe_git.ts"; import { REPO_ROOT } from "../../util/paths.ts";
 import { addedLineNumbers } from "../../features/self_review.ts";
@@ -41,6 +42,7 @@ export interface DeepOptions {
   appProbe?: (repoDir: string, lokiDir: string) => Promise<AppProbeResult>; // TEN-GATES-06: defaults to util/app_probe.ts appProbe (boots via app-runner.sh, always stops)
   secureScanPath?: string; // secure-scan.py override, tests only
   changed?: string[]; symbols?: readonly string[]; proofFiles?: string[]; wallBaseRed?: boolean; targetPassed?: boolean; /* a Wall or task-named check already passed with n>0 */ // FC-SEAL-NA-AS-UNPROVEN: the diff and the Wall verdict decide whether a package without tests is N/A
+  noBaseMeasure?: boolean; baseRunner?: AsyncBaselineRunner; // DEEP-BASE: units only (skip the base run, or stand in for the shell)
   attributeBase?: boolean; // #765 (deep only, with scanAddedSince): also scan the whole head file of each changed file the base had, and record its matches on lines the change did not add as base_matches (never a failure); the secret-name path check also covers each base file the change added text to
   scanAddedSince?: string; // PR-FIRST-4 (verify only): scan just the lines added since this commit, and the path of a file new since it, so a match already on base never fails the run
   fullSuiteTimeoutMs?: number;
@@ -209,6 +211,47 @@ export function deepCommentFacts(runDir: string, baseSha: string | null): DeepCo
   try { label = /^## Loki: ([A-Z][A-Z _]{2,30})$/m.exec(readFileSync(join(runDir, "pr-body.md"), "utf8").slice(0, 4000))?.[1] ?? null; } catch { /* no body: the label is not named */ }
   return { base: target && sha ? `${target} (${sha})` : target ?? (sha ? `base ${sha}` : null), label };
 }
+/** DEEP-BASE (lead review of DEEP-BLAME): a red full suite whose base was never measured (verify scoped it out, so baseline.json kept it "deferred") is
+ *  measured now: the same command once (plus the flaky probe baselineSuiteOnDemand runs) in a detached worktree of the run's base commit, with the head's
+ *  dependency dirs linked under the same guards verify's base tree uses (baseDepsLinker, baseDepsView, BASE-LINK-SCOPE), bounded by the head run's own
+ *  timeout (none by default: the silence guard and deep's stage cap, as on head). The record goes to the repo profile (what attributeFullSuite and baseRedIds read) and to base-runs.json in
+ *  the BASE-MEMO format. A suite whose deps cannot be linked is not run: a base run without them measures nothing. The worktree is removed on every path. */
+export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], timeoutMs: number, runner0?: AsyncBaselineRunner): Promise<void> {
+  const red = checks.filter((c) => c.result === "fail" && c.cmd && baseRedIds(ctx.repoDir, ctx.baseSha, c.cmd) === null);
+  if (!red.length || signal.aborted) return;
+  let specs: { name: string; cmd: string; cwd: string; run: string }[] = [];
+  try { specs = fullSuiteSpecs(ctx.repoDir, (await ctx.tests.detect(ctx.repoDir)).runners); } catch { return; }
+  const todo = red.flatMap((c) => { const sp = specs.find((x) => x.name === c.name && x.cmd === c.cmd); return sp ? [{ c, sp }] : []; });
+  if (!todo.length) return;
+  const dir = mkdtempSync(join(tmpdir(), "e10-deepbase-")), git = (args: string[]): void => { safeGit(ctx.repoDir, args, { stdio: "ignore", repoDrivers: true }); };
+  const memo = baseMemo(ctx.runDir, ctx.baseSha);
+  try {
+    git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", dir, ctx.baseSha]);
+    const g0 = zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), gate = { ...g0, ignored: [] as string[] };
+    const linker = baseDepsLinker(dir, ctx.repoDir, gate), view = baseDepsView(dir, ctx.repoDir, gate);
+    const link = (cwd: string): boolean => !manifestBlocksBaseLink(changed, relative(dir, cwd) || ".", (f) => MANIFESTS.test(f)) && (linker(cwd) || view(cwd));
+    for (const { sp } of todo) {
+      if (signal.aborted) break;
+      const cwd = join(dir, sp.cwd), linked = link(cwd) && (cwd === dir || link(dir));
+      if (!linked && [sp.cwd, "."].some((d) => ["node_modules", ".venv"].some((x) => existsSync(join(ctx.repoDir, d, x))))) continue; // not_measured: its deps cannot be given to the base run
+      const shell = runner0 ?? asyncShellRunner(signal);
+      const rec: AsyncBaselineRunner = async (cmd, at, ms) => { const r = await shell(cmd, at, ms); if (!r.timedOut && !r.missing && !signal.aborted) memo.put(memo.key(dir, { cmd: "sh", args: ["-c", cmd], cwd: at }, linked), { ok: r.code === 0, out: r.out } as never); return r; };
+      await baselineSuiteOnDemand(ctx.repoDir, ctx.baseSha, sp, dir, rec, Number.isFinite(timeoutMs) ? Math.floor(timeoutMs / 1000) : Infinity, () => signal.aborted);
+    }
+    memo.save();
+  } catch { /* no base worktree: every red suite stays not_measured */ } finally {
+    try { git(["worktree", "remove", "--force", dir]); } catch { /* pruned below */ }
+    rmSync(dir, { recursive: true, force: true });
+    try { git(["worktree", "prune"]); } catch { /* best effort */ }
+  }
+}
+/** DEEP-BASE: the full-suite checks' base side, in order: measure a red suite never measured on base, then the same base attribution verify uses (L003), so a
+ *  suite already red on base never marks the PR red. Exported for the units: runDeep's own wiring. */
+export async function attributeDeep(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: string[], opts: DeepOptions = {}): Promise<void> {
+  if (!opts.noBaseMeasure) await measureSuiteBases(ctx, signal, checks, changed, opts.fullSuiteTimeoutMs ?? fullSuiteMs(), opts.baseRunner);
+  const fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, checks, [], changed);
+  for (const c of checks) if (fa.preExistingChecks.includes(c.name)) Object.assign(c, { base_red: true, reason: `every failing test id already failed on base ${ctx.baseSha.slice(0, 12)}` });
+}
 /** DEEP-BLAME (FireLater PRs 112, 114, 115 on 11.216.1): deep verify ran every package suite, the frontend suite was red on this machine, verify had never
  *  measured it on base (scoped verify ran only the backend suite, so baseline.json kept it "deferred"), attributeFullSuite could not compare it, and deep
  *  called it "fails on this change" with a red loki/deep-verify on backend-only pull requests whose own Frontend CI passed. A full-suite fail that the base
@@ -224,9 +267,14 @@ export function suiteBlame(repoDir: string, baseSha: string, c: Pick<DeepCheck, 
  *  suiteBlame; any other fail (the secret scan reads only lines the change added; app boot) is measured on the change itself. Only an attributed fail is
  *  "failure": a fail whose cause is not known is success with a description that names it (GitHub statuses have no neutral, "error" is a red X too, and a
  *  "pending" nothing resolves is the DEEP-POST bug). */
-export function blameDeepChecks(repoDir: string, baseSha: string, checks: DeepCheck[], suiteNames: ReadonlySet<string>): "success" | "failure" {
+export function blameDeepChecks(repoDir: string, baseSha: string, checks: DeepCheck[], suiteNames: ReadonlySet<string>): "success" | "failure" | "error" {
   for (const c of checks) if (c.result === "fail" && !c.base_red) Object.assign(c, suiteNames.has(c.name) ? suiteBlame(repoDir, baseSha, c) : { attributed: true });
-  return checks.some((c) => c.result === "fail" && c.attributed === true) ? "failure" : "success";
+  if (checks.some((c) => c.result === "fail" && c.attributed === true)) return "failure";
+  const open = checks.filter((c) => c.result === "fail" && c.base_compare === "not_measured");
+  if (!open.length) return "success";
+  // DEEP-BASE: a suite red here whose base could not be measured is green only when every other check passed (or was measured red on base); otherwise
+  // "error" (Loki could not finish its check), never "failure" (that says the change broke it) and never a quiet green beside an unchecked app boot.
+  return checks.every((c) => open.includes(c) || c.result === "pass" || (c.result === "fail" && (c.base_red === true || c.base_compare === "differs"))) ? "success" : "error";
 }
 export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepOptions = {}): Promise<StageResult> {
   if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before deep verify started" };
@@ -236,8 +284,7 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   const checks: DeepCheck[] = [];
   const notProven = new Set<string>();
   await runFullSuite(ctx, signal, { ...opts, changed }, checks, notProven);
-  const fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, checks, [], changed); // L003: the same base attribution verify uses, so a suite already red on base never marks the PR red
-  for (const c of checks) if (fa.preExistingChecks.includes(c.name)) Object.assign(c, { base_red: true, reason: `every failing test id already failed on base ${ctx.baseSha.slice(0, 12)}` });
+  await attributeDeep(ctx, signal, checks, changed, opts);
   const suiteNames = new Set(checks.map((c) => c.name)); // the full-suite checks: the only ones compared with a base run
   await runAppBoot(ctx, opts, checks, notProven);
   await runSecretScan(ctx, changed, { ...opts, scanAddedSince: ctx.baseSha, attributeBase: true }, checks, notProven); // #765: only lines the change added or modified can fail; a match already on the base is base_matches
@@ -324,9 +371,9 @@ export async function deepPost(args: string[], deps: { pushScriptPath?: string; 
   const receipt = read("receipt.json"), headSha = typeof receipt?.head_sha === "string" && SHA_RE.test(receipt.head_sha) ? receipt.head_sha : "";
   let prUrl: string | undefined;
   try { for (const l of readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n")) { if (!l.includes('"pr.opened"')) continue; const u = (JSON.parse(l) as { data?: { url?: unknown } }).data?.url; if (typeof u === "string") prUrl = u; } } catch { /* no events: no comment */ }
-  const add = read("receipt-addendum-1.json"), ok = add !== null && add.run_id === runId && (add.status_state === "success" || add.status_state === "failure");
-  const still = alive(), state: "success" | "failure" | "error" = ok ? (add!.status_state as "success" | "failure") : "error";
-  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string; attributed?: boolean; base_compare?: "not_measured" | "differs"; names_changed?: boolean }[]) : [];
+  const add = read("receipt-addendum-1.json"), ok = add !== null && add.run_id === runId && (add.status_state === "success" || add.status_state === "failure" || add.status_state === "error");
+  const still = alive(), state: "success" | "failure" | "error" = ok ? (add!.status_state as "success" | "failure" | "error") : "error";
+  const checks = ok && Array.isArray(add!.checks) ? (add!.checks as { name: string; result: string; reason?: string; base_red?: boolean; base_matches?: string[]; secret_matches?: string[]; load_note?: string; attributed?: boolean; base_compare?: "not_measured" | "differs"; names_changed?: boolean; cmd?: string }[]) : [];
   const notProven = ok && Array.isArray(add!.not_proven) ? (add!.not_proven as unknown[]).map(String) : [still ? "deep verify still running after its time limit; no result recorded" : "deep verify ended without writing its addendum; no result recorded"];
   const out = await postDeepResults({ scriptPath: deps.pushScriptPath ?? DEFAULT_PUSH_SH, extraEnv: deps.pushExtraEnv, pinnedOrigin: origin || undefined, prUrl, headSha, repoDir, runDir, checks, notProven, statusState: state, facts: deepCommentFacts(runDir, null) });
   for (const n of out) process.stderr.write(`engine10 deep-post: ${n}\n`);
