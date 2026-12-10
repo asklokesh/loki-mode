@@ -4269,6 +4269,9 @@ iso_e_run() { # iso_e_run <arm> <cwd> [loki flags...]: stdout to $ISOE/<arm>.out
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --json "$@" > "$ISOE/$arm.out" 2> "$ISOE/$arm.err"); echo "$?" > "$ISOE/$arm.rc"
 }
 iso_e_run plain "$ISOE/repo"
+# CLAIM-FENCE (ADR-0007): the plain run holds issue 7 as loki/issue-7 on origin; the second arm runs the same issue, so the first one's claim is
+# cleared the way a person clears it (its pull request closed, the branch deleted). Without this the second arm stops with the holder's link.
+git --git-dir "$ISOE/origin.git" update-ref -d refs/heads/loki/issue-7
 iso_e_run managed "$ISOE/nowhere" --isolation worktree --max-cost 5
 iso_e_facts() { # iso_e_facts <arm> <runs dir>: verdict | display label | acceptance | holds | base
     python3 -I - "$ISOE/$1.out" "$2" <<'PY'
@@ -4305,6 +4308,7 @@ grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\".*\"worktree\":\"removed\"" "$IS
     && ok "ISOLATION e: once its deep verify ends, the managed run's pushed worktree is removed through the checks (one end line: removed), issue 7 reads pr_open, and loki/<run id> stays in the mirror" \
     || bad "ISOLATION e: managed worktree $([ -e "$ISOE_REC/worktrees/$ISOE_MID" ] && echo still there || echo gone), end line: $(grep "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null)"
 # leg f: the Hub's several-issue start from a folder that is not a checkout: per-run caps, one worktree, lease and record line pair per issue
+git --git-dir "$ISOE/origin.git" update-ref -d refs/heads/loki/issue-7 # the managed arm's claim, cleared as above (CLAIM-FENCE)
 mkdir -p "$ISOE/home-many"
 (cd "$ISOE/nowhere" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER \
     -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE -u LOKI_ISOLATION -u LOKI_BUDGET_LIMIT -u LOKI_BUDGET_LEDGER \
@@ -4353,6 +4357,7 @@ PY
     && ok "ISOLATION e: the plain-checkout run records one start line (kind user) and one end line (worktree none, copied to runs/<run id>, its pull request), issue 7 reads pr_open, no lease is left" \
     || bad "ISOLATION e: plain record: '$ISOE_PLN' for run '$ISOE_PID'"
 # leg g: SIGTERM to a managed issue run in its session: the child cancels, its lease is released, and the parent writes the one end line (kept)
+git --git-dir "$ISOE/origin.git" update-ref -d refs/heads/loki/issue-7 # leg f's claim on issue 7, cleared as in leg e (CLAIM-FENCE)
 mkdir -p "$ISOE/home-sig"
 (cd "$ISOE/nowhere" && exec env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_PROVIDER -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
     HOME="$ISOE/home-sig" GIT_CONFIG_GLOBAL="$ISOE/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$ISOE/ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$ISOE/ghcfg-sig" \

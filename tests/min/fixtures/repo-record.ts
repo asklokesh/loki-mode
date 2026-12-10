@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 const [, self, a1, a2, a3, a4, a5] = process.argv;
-const ROOT = a1 === "--child-lease" || a1 === "--child-append" ? join(self!, "../../../..") : a1!;
+const ROOT = a1 === "--child-lease" || a1 === "--child-append" || a1 === "--child-claim" ? join(self!, "../../../..") : a1!;
 const rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
 const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
 const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
@@ -22,6 +22,14 @@ if (a1 === "--child-lease") {
   const r = rr.takeLease(a2!, Number(a3), a4!, "/tmp/run-" + a4);
   process.stdout.write(r.ok ? "WON\n" : "LOST\n");
   await sleep(1500); // stay alive so the winner's lease is still live when the other taker judges it
+  process.exit(0);
+}
+if (a1 === "--child-claim") { // --child-claim <clone> <run dir> <run id> <go file>: one racer of K1, through the real engine10-push.sh against the clone's local bare origin
+  const ir = await import(join(ROOT, "loki-ts/src/commands/issues_run.ts"));
+  await waitFor(a5!);
+  const head = spawnSync("git", ["-C", a2!, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), origin = spawnSync("git", ["-C", a2!, "config", "--get", "remote.origin.url"], { encoding: "utf8" }).stdout.trim();
+  const r = ir.takeClaim({ repoDir: a2!, runDir: a3!, runId: a4!, issue: 7, parent: head, slug: null, sh: ir.claimSh(a2!, origin), leaseHeld: false });
+  process.stdout.write(`${r.kind.toUpperCase()} ${a4} ${r.line}\n`);
   process.exit(0);
 }
 if (a1 === "--child-append") {
@@ -318,5 +326,162 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   c.kill();
   eq(got, ["live1"], "from base"); eq(fromClone, [], "the folder itself is not 'other'");
 });
+
+// ---- claims (ADR-0007 items 1 and 2: loki-ts/src/commands/issues_run.ts CLAIM-FENCE, autonomy/lib/engine10-push.sh claim/lease-push/release/ref-tip,
+// push-pr --lease, stages/pr.ts). Every leg runs the real engine10-push.sh against a local bare origin (plain git, rung L1), so no network is touched.
+{
+  const ir = await import(join(ROOT, "loki-ts/src/commands/issues_run.ts"));
+  const PUSH = join(ROOT, "autonomy/lib/engine10-push.sh");
+  const mkOrigin = (name: string) => { const o = join(T, `${name}.git`); g(T, "init", "-q", "--bare", "-b", "main", o); const seed = mkRepo(`${name}-seed`); g(seed, "branch", "-M", "main"); g(seed, "remote", "add", "origin", o); g(seed, "push", "-q", "origin", "main"); return o; };
+  const cloneOf = (o: string, name: string) => { const d = join(T, name); g(T, "clone", "-q", o, d); return realpathSync(d); };
+  const tipOn = (o: string, b: string) => spawnSync("git", ["--git-dir", o, "rev-parse", "-q", "--verify", `refs/heads/${b}`], { encoding: "utf8" }).stdout.trim();
+  const pushSh = (repo: string, o: string, args: string[]) => spawnSync("bash", [PUSH, ...args], { cwd: repo, env: { ...gitEnv, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: o }, encoding: "utf8" });
+  const commit = (d: string, f: string, txt: string) => { writeFileSync(join(d, f), txt); g(d, "add", f); g(d, "commit", "-qm", f); return g(d, "rev-parse", "HEAD"); };
+  const runDirOf = (d: string, id: string) => { const r = join(d, ".loki", "runs", id); mkdirSync(r, { recursive: true }); return r; };
+
+  await leg("K1 two processes race to claim one issue: exactly one wins, the other stops with the holder's run named (three rounds)", async () => {
+    for (let round = 0; round < 3; round++) {
+      const o = mkOrigin(`k1o${round}`), a = cloneOf(o, `k1a${round}`), b = cloneOf(o, `k1b${round}`), go = join(T, `k1go${round}`);
+      const kids = [[a, "e10-20261210T000000Z-aaa" + round], [b, "e10-20261210T000000Z-bbb" + round]].map(([d, id]) => { const c = spawn(process.execPath, [self!, "--child-claim", d!, runDirOf(d!, id!), id!, go], { stdio: ["ignore", "pipe", "pipe"], env: { ...gitEnv } }); let t = ""; c.stdout!.on("data", (x) => { t += String(x); }); return new Promise<string>((res) => c.on("close", () => res(t.trim()))); });
+      await sleep(300); writeFileSync(go, "go");
+      const got = await Promise.all(kids), won = got.filter((x) => x.startsWith("CLAIMED ")), held = got.filter((x) => x.startsWith("HELD "));
+      eq([won.length, held.length], [1, 1], `round ${round}: ${JSON.stringify(got)}`);
+      const winner = won[0]!.includes("aaa") ? a : b, tip = tipOn(o, "loki/issue-7"), rec = ir.readClaim(join(winner, ".loki", "runs", won[0]!.includes("aaa") ? "e10-20261210T000000Z-aaa" + round : "e10-20261210T000000Z-bbb" + round));
+      eq(rec?.tip, tip, "the winner's claim record is the branch tip"); yes(held[0]!.includes(`held by run ${rec!.run_id}`) && held[0]!.includes("loki claim --takeover 7"), `holder line: ${held[0]}`);
+      const msg = g(winner, "log", "-1", "--format=%B", tip), tr = ir.parseClaimTrailers(msg);
+      eq([tr.run, tr.machine, tr.issue, g(winner, "rev-parse", `${tip}^`) === tr.base], [rec!.run_id, ir.machineId(), 7, true], "claim trailers: run id, host-free machine id, base");
+      yes(!msg.includes((await import("node:os")).hostname()), "the claim commit names no host");
+    }
+  });
+
+  // K2..K4 share one claimed run: A claims #8, builds on its claim commit, pushes once through runPr.
+  const o2 = mkOrigin("k2o"), A = cloneOf(o2, "k2a"), B = cloneOf(o2, "k2b"), idA = "e10-20261210T000001Z-aaaa", rdA = runDirOf(A, idA);
+  writeFileSync(join(rdA, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 8, title: "t", body: "b" }));
+  const baseA = g(A, "rev-parse", "HEAD"), c2 = ir.takeClaim({ repoDir: A, runDir: rdA, runId: idA, issue: 8, parent: baseA, slug: null, sh: ir.claimSh(A, o2), leaseHeld: false });
+  g(A, "checkout", "-q", "-b", `loki/${idA}`); g(A, "merge", "--ff-only", "-q", (c2 as any).rec?.tip ?? "HEAD"); const workA = commit(A, "w.txt", "work\n");
+  // a wrapper push script that logs every mode it is asked for, then runs the real one; MOVE_AFTER_PUSH moves the branch right after push-pr (a takeover between the push and the side effects)
+  const wrap = join(T, "k-wrap.sh"), wlog = join(T, "k-wrap.log");
+  writeFileSync(wrap, `#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> "${wlog}"\nbash "${PUSH}" "$@"; rc=$?\nif [ "$1" = push-pr ] && [ -n "\${MOVE_AFTER_PUSH:-}" ] && [ "$rc" = 0 ]; then git --git-dir "${o2}" update-ref refs/heads/"$3" "\${MOVE_AFTER_PUSH}"; fi\nexit $rc\n`); chmodSync(wrap, 0o755);
+  const { runPr } = await import(join(ROOT, "loki-ts/src/engine10/stages/pr.ts"));
+  const prRun = async (repo: string, runId: string, runDir: string, branch: string, base: string) => { writeFileSync(wlog, ""); return await runPr({ runId, repoDir: repo, runDir, baseSha: base, branch, provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: o2, emit: () => {}, noDeep: true, outputs: () => ({ seal: { verdict: "PARTIAL", not_proven: [], receipt_path: null, receipt_sha256: null }, intake: { task: "t", base_sha: base }, verify: { changed_files: [] } }) } as never, new AbortController().signal, { pushScriptPath: wrap }) as { status: string; reason?: string; data: Record<string, unknown> }; };
+
+  await leg("K2a a claimed run pushes its work to loki/issue-<n> as a fast-forward of its claim, keeps its local branch name, and records the pushed tip as its next lease", async () => {
+    eq(c2.kind, "claimed", `claim: ${c2.line}`);
+    const r = await prRun(A, idA, rdA, `loki/${idA}`, baseA);
+    eq([r.status, tipOn(o2, "loki/issue-8"), tipOn(o2, `loki/${idA}`)], ["completed", workA, ""], `pr stage: ${r.reason ?? ""}`);
+    eq(ir.readClaim(rdA)?.tip, workA, "claim.json tip after the push"); eq(ir.pushedBranchOf(rdA, idA), "loki/issue-8", "pushedBranchOf");
+  });
+  await leg("K2b loki claim --takeover pushes one empty fast-forward commit leased on the tip it showed; the paused holder's next push is then refused (exit 6) and it makes no further side effect", async () => {
+    const idP = "e10-20261210T000001Z-pppp", rdP = runDirOf(A, idP); g(A, "checkout", "-q", "main");
+    writeFileSync(join(rdP, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 10, title: "t", body: "b" }));
+    const cp = ir.takeClaim({ repoDir: A, runDir: rdP, runId: idP, issue: 10, parent: baseA, slug: null, sh: ir.claimSh(A, o2), leaseHeld: false });
+    g(A, "checkout", "-q", "-b", `loki/${idP}`, (cp as any).rec.tip); const paused = commit(A, "p.txt", "paused work\n"), claimTip = (cp as any).rec.tip as string;
+    const said: string[] = [], rc = await ir.runClaim(["--takeover", "10", "--yes"], { repoDir: B, out: (x: string) => { said.push(x); } });
+    const tip = tipOn(o2, "loki/issue-10");
+    eq([rc, g(B, "rev-parse", `${tip}^`), g(B, "rev-parse", `${tip}^{tree}`) === g(B, "rev-parse", `${claimTip}^{tree}`)], [0, claimTip, true], `takeover: ${said.join("")}`);
+    yes(said.join("").includes(`is at ${claimTip.slice(0, 12)}, committed `) && said.join("").includes(`by run ${idP} (this machine)`), `takeover shows the tip, its time and holder: ${said.join("")}`);
+    const r = await prRun(A, idP, rdP, `loki/${idP}`, baseA), modes = readFileSync(wlog, "utf8").split("\n").filter(Boolean);
+    eq([r.status, tipOn(o2, "loki/issue-10"), modes], ["failed", tip, ["push-pr"]], `paused holder: ${r.reason}`);
+    yes(/^claim lost: /.test(r.reason ?? "") && (r.reason ?? "").includes("loki claim --takeover 10") && (r.reason ?? "").includes(`kept on loki/${idP}`), `reason: ${r.reason}`);
+    yes(/ The holder(?:'s pull request: | is run (?:e10|takeover)-)/.test(r.reason ?? ""), `the stop names the holder (its pull request, else its run): ${r.reason}`);
+    eq([ir.heldClaim(rdP), g(A, "rev-parse", `loki/${idP}`)], [null, paused], "the lost claim is no longer held; the local work is kept");
+  });
+  await leg("K2c a takeover between the push and the side effects: the branch is read again before each one, and none is made once it moved", async () => {
+    const o3 = mkOrigin("k2co"), C = cloneOf(o3, "k2c"), id = "e10-20261210T000002Z-cccc", rd = runDirOf(C, id), b0 = g(C, "rev-parse", "HEAD");
+    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 9, title: "t", body: "b" }));
+    const cl = ir.takeClaim({ repoDir: C, runDir: rd, runId: id, issue: 9, parent: b0, slug: null, sh: ir.claimSh(C, o3), leaseHeld: false });
+    g(C, "checkout", "-q", "-b", `loki/${id}`); g(C, "merge", "--ff-only", "-q", (cl as any).rec.tip); commit(C, "x.txt", "x\n");
+    const w3 = join(T, "k-wrap3.sh"); writeFileSync(w3, readFileSync(wrap, "utf8").replaceAll(o2, o3)); chmodSync(w3, 0o755);
+    writeFileSync(wlog, ""); process.env["MOVE_AFTER_PUSH"] = (cl as any).rec.tip;
+    const r = await runPr({ runId: id, repoDir: C, runDir: rd, baseSha: b0, branch: `loki/${id}`, provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: o3, emit: () => {}, noDeep: true, outputs: () => ({ seal: { verdict: "PARTIAL", not_proven: [], receipt_path: null, receipt_sha256: null }, intake: { task: "t", base_sha: b0 }, verify: { changed_files: [] } }) } as never, new AbortController().signal, { pushScriptPath: w3 }) as { status: string; data: { not_proven?: string[] } };
+    delete process.env["MOVE_AFTER_PUSH"];
+    const modes = readFileSync(wlog, "utf8").split("\n").filter(Boolean);
+    yes(r.status === "completed" && (r.data.not_proven ?? []).some((n) => n.startsWith("claim taken over after this run's push")), `not proven: ${JSON.stringify(r.data.not_proven)}`);
+    eq(modes.filter((m) => m !== "push-pr" && m !== "ref-tip"), [], `side effects after the takeover: ${JSON.stringify(modes)}`);
+  });
+  await leg("K3 no rewrite of a claimed branch: a leased push that is not a fast-forward is refused (exit 7) even when the lease matches, and the claim code never rebases, amends or force-pushes", () => {
+    const tip = tipOn(o2, "loki/issue-8"); g(B, "fetch", "-q", "origin", "loki/issue-8"); g(B, "checkout", "-q", "-b", "side", "origin/main"); commit(B, "s.txt", "s\n");
+    const r = pushSh(B, o2, ["lease-push", B, "loki/issue-8", tip, "refs/heads/side"]);
+    eq([r.status, tipOn(o2, "loki/issue-8")], [7, tip], `lease-push: ${r.stderr}`);
+    const r2 = pushSh(B, o2, ["push-pr", B, "loki/issue-8", "t", wlog, "--lease", tip, "--src", "refs/heads/side"]);
+    eq([r2.status, tipOn(o2, "loki/issue-8")], [7, tip], `push-pr --lease: ${r2.stderr}`);
+    const src = readFileSync(join(ROOT, "loki-ts/src/commands/issues_run.ts"), "utf8"), part = src.slice(src.indexOf("// ---- CLAIM-FENCE"), src.indexOf("function originSlug(")), sh = readFileSync(PUSH, "utf8");
+    for (const w of ['"rebase"', '"--amend"', '"--force"', '"-f"', "reset --hard"]) yes(!part.includes(w), `issues_run.ts claim code holds ${w}`);
+    yes(!/push -q "\$origin" "\+|push[^\n]*--force[ "]/.test(sh), "engine10-push.sh holds a plain force push");
+  });
+  await leg("K4 continuing a draft is a takeover of its branch leased on the head it read: it is said in the output, a moved branch stops the run before any spend, and the push is leased", async () => {
+    const o4 = mkOrigin("k4o"), D = cloneOf(o4, "k4d"), id = "e10-20261210T000003Z-dddd", rd = runDirOf(D, id), b0 = g(D, "rev-parse", "HEAD");
+    g(D, "checkout", "-q", "-b", "loki/e10-20261201T000000Z-abcd"); const h = commit(D, "d.txt", "draft\n"); g(D, "push", "-q", "origin", "loki/e10-20261201T000000Z-abcd");
+    const cont = { pr_url: "https://github.com/acme/fixture/pull/3", branch: "loki/e10-20261201T000000Z-abcd", head_sha: h, base_sha: b0, holds: ["x"], holds_from: "the pull request body" };
+    const ok = ir.continueClaim({ runDir: rd, runId: id, issue: 3, cont, sh: ir.claimSh(D, o4) });
+    yes(ok.kind === "claimed" && ok.line.includes("continuing is a takeover of loki/e10-20261201T000000Z-abcd, leased on its head"), `line: ${ok.line}`);
+    eq([ir.readClaim(rd)?.mode, ir.readClaim(rd)?.tip], ["continue", h], "claim record");
+    const next = commit(D, "d2.txt", "more\n"), r = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
+    eq([r.status, tipOn(o4, cont.branch)], [0, next], `leased continue push: ${r.stderr}`);
+    const stale = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
+    commit(D, "d3.txt", "again\n"); const stale2 = pushSh(D, o4, ["push-pr", D, cont.branch, "t", wlog, "--lease", h]);
+    eq([stale.status, stale2.status], [0, 6], "same tip again is a no-op; a newer commit leased on the old head is refused");
+    const moved = ir.continueClaim({ runDir: runDirOf(D, id + "x"), runId: id + "x", issue: 3, cont, sh: ir.claimSh(D, o4) });
+    yes(moved.kind === "held" && moved.line.includes("moved to") && moved.line.includes("Nothing was run"), `moved: ${moved.line}`);
+  });
+  await leg("K5 old run branches stay readable: an open loki/e10-<id> draft still names its run, a loki/issue-<n> draft names the run from its body, and a run with no claim pushes loki/<run id>", () => {
+    const list = (head: string, body: string) => [{ headRefName: head, body, url: "https://github.com/acme/fixture/pull/4", headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: "a".repeat(40), baseRefName: "main" }];
+    const kRepo = mkRepo("k5", true, "https://github.com/acme/fixture.git");
+    const old = ir.openLokiPrGuard({ repoDir: kRepo, slug: "acme/fixture", number: 4, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list("loki/e10-20261201T000000Z-abcd", "Closes #4\n## What is open\n- a hold\n")), stderr: "" }) });
+    const neu = ir.openLokiPrGuard({ repoDir: kRepo, slug: "acme/fixture", number: 4, noPr: false, gh: () => ({ rc: 0, stdout: JSON.stringify(list("loki/issue-4", "AI-Generated: true (Loki Mode, claude, sonnet, run e10-20261209T000000Z-beef)\n## What is open\n- a hold\n")), stderr: "" }) });
+    eq([old?.kind, (old as any)?.pr.runId, neu?.kind, (neu as any)?.pr.runId, (neu as any)?.pr.branch], ["continue", "e10-20261201T000000Z-abcd", "continue", "e10-20261209T000000Z-beef", "loki/issue-4"], "guard");
+    const rd = runDirOf(kRepo, "e10-20261201T000009Z-0000");
+    eq(ir.pushedBranchOf(rd, "e10-20261201T000009Z-0000"), "loki/e10-20261201T000009Z-0000", "no claim, no continue");
+    writeFileSync(join(rd, "claim.json"), JSON.stringify({ branch: "loki/issue-4", issue: 4, tip: "b".repeat(40), base: "c".repeat(40), run_id: "e10-20261201T000009Z-0000", mode: "created", released: true, at: "t" }));
+    eq(ir.pushedBranchOf(rd, "e10-20261201T000009Z-0000"), "loki/e10-20261201T000009Z-0000", "a released claim");
+    eq([...ir.coveredIssues("acme/fixture", [{ headRefName: "loki/issue-11" }, { headRefName: "loki/e10-x", body: "Closes #12" }])].sort(), [11, 12], "coveredIssues");
+  });
+  await leg("K6 rung L0 and runs with no claim: no push access, an unreadable answer or a failed forge call go on with the local lease only; text, --no-pr and other-repository runs take no claim", () => {
+    const d = mkRepo("k6", true, "https://github.com/acme/fixture.git"), rd = runDirOf(d, "e10-20261210T000006Z-6666"), head = g(d, "rev-parse", "HEAD");
+    const fake = (status: number, stdout: string) => () => ({ status, stdout, stderr: "engine10-push: stub" });
+    const l0 = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", issue: 6, parent: head, slug: "acme/fixture", sh: fake(5, "no push access to acme/fixture\n"), leaseHeld: true });
+    const junk = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", issue: 6, parent: head, slug: "acme/fixture", sh: fake(0, "something else\n"), leaseHeld: true });
+    const down = ir.takeClaim({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", issue: 6, parent: head, slug: "acme/fixture", sh: fake(1, ""), leaseHeld: true });
+    eq([l0.kind, junk.kind, down.kind, existsSync(join(rd, "claim.json"))], ["l0", "l0", "l0", false], "L0");
+    yes(l0.line.includes("rung L0") && l0.line.includes("no push access"), l0.line);
+    eq(g(d, "for-each-ref", "refs/loki-claim/"), "", "no claim ref left behind");
+    eq(ir.claimForRun({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", noPr: false, leaseIssue: null }), null, "text run (no issue.json)");
+    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "other/repo", number: 6, title: "t", body: "b" }));
+    eq(ir.claimForRun({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", noPr: false, leaseIssue: null }), null, "an issue of another repository");
+    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 6, title: "t", body: "b" }));
+    eq(ir.claimForRun({ repoDir: d, runDir: rd, runId: "e10-20261210T000006Z-6666", noPr: true, leaseIssue: null }), null, "--no-pr");
+  });
+  await leg("K7 a stale claim is released and taken again (a bare claim this machine made while it holds the lease; a closed pull request at the tip); a live holder's claim never is", () => {
+    const o7 = mkOrigin("k7o"), d = cloneOf(o7, "k7"), head = g(d, "rev-parse", "HEAD");
+    const first = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0001"), runId: "e10-20261210T000007Z-0001", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: true });
+    const noLease = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0002"), runId: "e10-20261210T000007Z-0002", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: false });
+    const again = ir.takeClaim({ repoDir: d, runDir: runDirOf(d, "e10-20261210T000007Z-0003"), runId: "e10-20261210T000007Z-0003", issue: 5, parent: head, slug: null, sh: ir.claimSh(d, o7), leaseHeld: true });
+    eq([first.kind, noLease.kind, again.kind, ir.parseClaimTrailers(g(d, "log", "-1", "--format=%B", tipOn(o7, "loki/issue-5"))).run], ["claimed", "held", "claimed", "e10-20261210T000007Z-0003"], `stale: ${noLease.line}`);
+    const h = { tip: "a".repeat(40), prKnown: true, trailers: { run: "r", machine: ir.machineId(), base: "b", issue: 5 }, bare: true, kind: "claim", time: null };
+    eq([ir.staleClaim({ ...h, pr: { url: "u", state: "OPEN", head: "a".repeat(40) } }, true), ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "a".repeat(40) } }, false) !== null, ir.staleClaim({ ...h, pr: { url: "u", state: "CLOSED", head: "c".repeat(40) }, bare: false }, true), ir.staleClaim({ ...h, pr: null, trailers: { ...h.trailers, machine: "0000000000000000" } }, true)], [null, true, null, null], "staleClaim rules");
+  });
+  await leg("K8 a run that opened no pull request releases its claim only while the branch is still at its tip; a claim another run moved is left and never advised for deletion", () => {
+    const o8 = mkOrigin("k8o"), d = cloneOf(o8, "k8"), head = g(d, "rev-parse", "HEAD"), rd1 = runDirOf(d, "e10-20261210T000008Z-0001"), rd2 = runDirOf(d, "e10-20261210T000008Z-0002");
+    ir.takeClaim({ repoDir: d, runDir: rd1, runId: "e10-20261210T000008Z-0001", issue: 2, parent: head, slug: null, sh: ir.claimSh(d, o8), leaseHeld: false });
+    const l1 = ir.releaseClaim(rd1, ir.claimSh(d, o8));
+    eq([tipOn(o8, "loki/issue-2"), ir.heldClaim(rd1)], ["", null], `released: ${l1}`);
+    ir.takeClaim({ repoDir: d, runDir: rd2, runId: "e10-20261210T000008Z-0002", issue: 2, parent: head, slug: null, sh: ir.claimSh(d, o8), leaseHeld: false });
+    const moved = commit(d, "m.txt", "m\n"); g(d, "push", "-q", "origin", `${moved}:refs/heads/loki/issue-2`, "--force");
+    const l2 = ir.releaseClaim(rd2, ir.claimSh(d, o8)) ?? "";
+    eq([tipOn(o8, "loki/issue-2"), ir.heldClaim(rd2), l2.includes("now belongs to another run"), l2.includes("--delete")], [moved, null, true, false], `moved: ${l2}`);
+  });
+  await leg("K10 loki undo plans no revert of the empty claim commit (git revert stops on an empty commit); the run's work commit is still planned", async () => {
+    const { buildPlan } = await import(join(ROOT, "loki-ts/src/commands/undo.ts"));
+    const d = mkRepo("k10"); g(d, "branch", "-M", "main"); const b0 = g(d, "rev-parse", "HEAD"), id = "e10-20261210T000010Z-0010";
+    const cl = ir.claimCommit(d, b0, 10, id, "claim"); g(d, "merge", "--ff-only", "-q", cl); writeFileSync(join(d, "u.txt"), "u\n"); g(d, "add", "u.txt"); g(d, "commit", "-qm", "work", "-m", `Loki-Run: ${id}`);
+    const head = g(d, "rev-parse", "HEAD"), run = (a: string[]) => spawnSync("git", ["-C", d, ...a], { encoding: "utf8" }) as any;
+    const p = buildPlan(id, "VERIFIED", { base: b0, head }, d, null, (_r: string, a: readonly string[]) => run([...a]));
+    eq(p.commits.map((c: any) => c.sha), [head], "planned commits");
+  });
+  await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
+    const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));
+    yes(calls.length >= 1 && calls.every((l) => l.includes("--match-head-commit")), `merge calls: ${JSON.stringify(calls)}`);
+  });
+}
 
 for (const l of out) console.log(l);

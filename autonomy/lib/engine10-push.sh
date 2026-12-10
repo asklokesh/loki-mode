@@ -8,6 +8,13 @@
 #   engine10-push.sh issue-comment [--update] <issue-ref> <body-file>
 #   engine10-push.sh pr-close <pr-number> <body-file>   (close this user's open draft with the body as one comment)
 #   engine10-push.sh status  <sha> <pending|success|failure|error> <description> [loki/deep-verify|loki/receipt]
+#   engine10-push.sh claim <repo-dir> <loki/branch> <src-ref>          (create the branch only when absent: landed <sha> | lost <tip> exit 6 | no push access exit 5)
+#   engine10-push.sh lease-push <repo-dir> <loki/branch> <sha> <src-ref> (fast-forward leased on <sha>: landed | lost exit 6 | not a fast-forward exit 7)
+#   engine10-push.sh release <loki/branch> <sha>                        (delete the branch only while it is at <sha>: released | lost <tip> exit 6)
+#   engine10-push.sh ref-tip <branch>                                   (tip <sha> | absent; exit 1 when the remote cannot be read)
+#   push-pr also takes [--lease <sha>] [--src <ref>]: the push is leased on <sha> (lost exit 6) and <ref> is pushed as <branch>.
+#   _LOKI_CLAIM_FENCE="<branch> <sha>": pr-ready, comment, issue-comment and status first read <branch> again and do nothing (exit 6)
+#   when it moved off <sha> (ADR-0007 item 2).
 #
 # Fork mode: when gh reports the authenticated user cannot push to the pinned
 # repo (permissions.push false), push-pr pushes to that user's fork (created
@@ -31,7 +38,7 @@ set -o pipefail
 
 log_warn() { printf 'WARN: %s\n' "$*" >&2; }
 log_info() { printf 'INFO: %s\n' "$*" >&2; }
-die() { printf 'engine10-push: %s\n' "$*" >&2; exit "${2:-2}"; }
+die() { printf 'engine10-push: %s\n' "$1" >&2; exit "${2:-2}"; } # the message only: the exit code is not part of it
 
 # Capture the pin before sourcing: the region resets both variables to "".
 _e10_pinned="${_LOKI_ORIGIN_PINNED:-}"
@@ -94,9 +101,12 @@ _e10_git() {
         GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null "$@"
 }
 _e10_local_push() {
-    local dir="$1" branch="$2" origin="$_LOKI_PINNED_ORIGIN" def tmp rc=1
+    local dir="$1" branch="$2" lease="${3:-}" src="${4:-}" origin="$_LOKI_PINNED_ORIGIN" def tmp rc=1 lopt=()
     dir="$(cd "$dir" 2>/dev/null && pwd -P)" || return 1
     git check-ref-format --branch "$branch" >/dev/null 2>&1 || return 1
+    [ -n "$src" ] || src="refs/heads/$branch"
+    case "$src" in refs/heads/* | refs/loki-claim/*) git check-ref-format "$src" >/dev/null 2>&1 || return 1 ;; *) return 1 ;; esac
+    case "$lease" in '') ;; create) lopt=("--force-with-lease=refs/heads/$branch:") ;; *) _e10_sha "$lease" || return 1; lopt=("--force-with-lease=refs/heads/$branch:$lease") ;; esac
     case "$branch" in
         main | master | HEAD)
             log_warn "Not pushing branch '$branch': Loki never pushes directly to a default branch."
@@ -109,7 +119,7 @@ _e10_local_push() {
     fi
     # RECOVERY: remote already at the local commit means a prior attempt landed; push nothing.
     local want have
-    want="$(_e10_git -C "$dir" rev-parse -q --verify "refs/heads/$branch" 2>/dev/null)" || want=""
+    want="$(_e10_git -C "$dir" rev-parse -q --verify "$src" 2>/dev/null)" || want=""
     have="$(_e10_git ls-remote "$origin" "refs/heads/$branch" 2>/dev/null | awk '{print $1; exit}')" || have=""
     if [ -n "$want" ] && [ "$want" = "$have" ]; then
         log_info "push skipped: remote already has $branch at ${want:0:12}"
@@ -121,11 +131,16 @@ _e10_local_push() {
     _LOKI_PUSH_ERR=""
     if _e10_git init -q --template= "$tmp" >/dev/null 2>&1 \
         && _e10_git -C "$tmp" fetch -q --no-tags --update-shallow "$dir" \
-            "+refs/heads/$branch:refs/heads/$branch" >/dev/null 2>>"$errf" \
+            "+$src:refs/heads/$branch" >/dev/null 2>>"$errf" \
         && _e10_git -C "$tmp" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
         rc=0
         : >"$errf"
-        _e10_git -C "$tmp" push -q "$origin" "refs/heads/$branch:refs/heads/$branch" 2>>"$errf" || rc=$?
+        if [ "${#lopt[@]}" -gt 0 ] && [ "$lease" != create ] && ! _e10_git -C "$tmp" merge-base --is-ancestor "$lease" "refs/heads/$branch" >/dev/null 2>&1; then
+            rm -rf "$tmp"
+            _LOKI_PUSH_ERR="not a fast-forward of this run's last pushed tip ${lease:0:12}; Loki never rewrites a claimed branch"
+            return 7
+        fi
+        _e10_git -C "$tmp" push -q ${lopt[@]+"${lopt[@]}"} "$origin" "refs/heads/$branch:refs/heads/$branch" 2>>"$errf" || rc=$?
         [ "$rc" -eq 0 ] || _LOKI_PUSH_ERR="push failed: $(_loki_push_err_clean <"$errf")"
     else
         _LOKI_PUSH_ERR="local fetch failed: $(_loki_push_err_clean <"$errf")" # the same step names as _loki_trusted_push
@@ -135,6 +150,53 @@ _e10_local_push() {
 }
 
 _e10_gh() { _loki_with_github_tokens _loki_run_neutral "$_e10_repo" command gh "$@"; }
+
+# ---- CLAIM-FENCE (ADR-0007 items 1 and 2) -------------------------------------------------------------------------------
+# The claim of an issue is its work branch on the remote, created only when absent; every later push is leased on the run's own
+# last pushed tip and must be a fast-forward of it. A lease that git refuses is never guessed at: the ref is read again and the
+# result is one of landed (the remote is at the pushed commit), lost (the remote is at another commit: someone else holds the
+# branch, exit 6) or failed (the remote is unchanged, exit 1). Exit 7: the pushed commit does not descend from the lease.
+_e10_sha() { [[ "${1:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; }
+# Prints the remote tip of <branch>, nothing when the branch does not exist; returns 1 when the remote could not be read.
+_e10_remote_tip() {
+    local b="$1" out
+    git check-ref-format --branch "$b" >/dev/null 2>&1 || return 1
+    if [ -n "$_e10_local" ]; then
+        out="$(_e10_git ls-remote "$_LOKI_PINNED_ORIGIN" "refs/heads/$b" 2>/dev/null)" || return 1
+    else
+        out="$(_loki_with_github_tokens _loki_run_neutral "$_e10_repo" env GIT_TERMINAL_PROMPT=0 git ls-remote "$_LOKI_PINNED_ORIGIN" "refs/heads/$b" 2>/dev/null)" || return 1
+    fi
+    printf '%s\n' "$out" | awk -v r="refs/heads/$b" '$2 == r { print $1; exit }'
+}
+# _e10_lease_push <dir> <dest-branch> <create|sha> <src-ref>: prints "landed <sha>" (exit 0), "lost <tip>" (exit 6), or fails.
+_e10_lease_push() {
+    local dir="$1" dest="$2" lease="$3" src="$4" want rc=0 tip
+    want="$(_e10_git -C "$dir" rev-parse -q --verify "$src^{commit}" 2>/dev/null)" || want=""
+    _e10_sha "$want" || { _LOKI_PUSH_ERR="the source $src is not a commit"; return 1; }
+    if [ -n "$_e10_local" ]; then _e10_local_push "$dir" "$dest" "$lease" "$src" || rc=$?
+    else _loki_trusted_push _loki_with_github_tokens "$dir" "$dest" "" "$lease" "$src" || rc=$?; fi
+    [ "$rc" -ne 7 ] || return 7
+    if [ "$rc" -ne 0 ]; then
+        # unknown is not lost (a 500 or a timeout may have landed): read the ref again before deciding
+        tip="$(_e10_remote_tip "$dest")" || { _LOKI_PUSH_ERR="${_LOKI_PUSH_ERR:-push failed}; the branch could not be read again"; return 1; }
+        if [ "$tip" = "$want" ]; then rc=0
+        elif [ "$lease" = create ] && [ -n "$tip" ]; then printf 'lost %s\n' "$tip"; return 6
+        elif [ "$lease" != create ] && [ "$tip" != "$lease" ]; then printf 'lost %s\n' "${tip:-none}"; return 6
+        else return "$rc"; fi
+    fi
+    printf 'landed %s\n' "$want"
+}
+# _LOKI_CLAIM_FENCE="<branch> <sha>" (set by stages/pr.ts on a claimed run only): before a pull request side effect the branch is
+# read again; when it is no longer at this run's last pushed tip the run has been taken over and nothing is done (exit 6). A
+# branch that cannot be read is not a takeover: the side effect goes on (each one is idempotent: edited in place, never stacked).
+_e10_fence() {
+    local f="${_LOKI_CLAIM_FENCE:-}" b s tip
+    [ -n "$f" ] || return 0
+    b="${f%% *}" s="${f#* }"
+    _e10_sha "$s" && git check-ref-format --branch "$b" >/dev/null 2>&1 || die "bad _LOKI_CLAIM_FENCE: $f"
+    tip="$(_e10_remote_tip "$b")" || { log_warn "fence: $b could not be read again; going on"; return 0; }
+    [ "$tip" = "$s" ] || die "fence: $b is at ${tip:-nothing}, not this run's last pushed tip ${s:0:12}: the claim was taken over; no side effect" 6
+}
 
 # The one open-PR lookup for push-pr reuse and pr-ready. gh cannot filter --head by owner, so a stranger's fork PR with the
 # same branch name would match; select only a same-repo PR from the pinned owner. Prints the URL, or nothing.
@@ -184,9 +246,44 @@ case "$mode" in
         # The origin validation above already ran and died on a refusal; reaching here means push-pr would accept it.
         exit 0
         ;;
+    claim | lease-push)
+        # CLAIM-FENCE: only a loki/ branch is ever claimed or leased; the source is a local ref of <repo-dir>, never a remote name.
+        if [ "$mode" = claim ]; then [ "$#" -eq 3 ] || die "usage: claim <repo-dir> <loki/branch> <src-ref>"; dir="$1" branch="$2" lease=create src="$3"
+        else [ "$#" -eq 4 ] || die "usage: lease-push <repo-dir> <loki/branch> <sha> <src-ref>"; dir="$1" branch="$2" lease="$3" src="$4"; _e10_sha "$lease" || die "lease must be a commit id"; fi
+        case "$branch" in loki/?*) git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch: $branch" ;; *) die "refusing to $mode a branch outside loki/: $branch" ;; esac
+        if [ -z "$_e10_local" ] && [ "$mode" = claim ] && [ "$(_e10_can_push)" = "false" ]; then
+            printf 'no push access to %s\n' "$_e10_repo"
+            exit 5
+        fi
+        _e10_rc=0; _e10_out="$(_e10_lease_push "$dir" "$branch" "$lease" "$src")" || _e10_rc=$?
+        [ -z "$_e10_out" ] || printf '%s\n' "$_e10_out"
+        case "$_e10_rc" in 0 | 6) exit "$_e10_rc" ;; 7) die "$branch: the pushed commit is not a fast-forward of ${lease:0:12}; Loki never rewrites a claimed branch" 7 ;; *) die "$mode of $branch failed${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}" 1 ;; esac
+        ;;
+    release)
+        [ "$#" -eq 2 ] || die "usage: release <loki/branch> <sha>"
+        branch="$1" lease="$2"
+        case "$branch" in loki/?*) git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch: $branch" ;; *) die "refusing to release a branch outside loki/: $branch" ;; esac
+        _e10_sha "$lease" || die "lease must be a commit id"
+        _e10_tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || die "mktemp failed"
+        if [ -n "$_e10_local" ]; then
+            _e10_git init -q --template= "$_e10_tmp" >/dev/null 2>&1 && _e10_git -C "$_e10_tmp" push -q "--force-with-lease=refs/heads/$branch:$lease" "$_LOKI_PINNED_ORIGIN" ":refs/heads/$branch" >/dev/null 2>&1
+        else
+            git init -q --template= "$_e10_tmp" >/dev/null 2>&1 && _loki_with_github_tokens env GIT_TERMINAL_PROMPT=0 git -C "$_e10_tmp" -c core.hooksPath=/dev/null push -q "--force-with-lease=refs/heads/$branch:$lease" "$_LOKI_PINNED_ORIGIN" ":refs/heads/$branch" >/dev/null 2>&1
+        fi
+        rm -rf "$_e10_tmp"
+        _e10_tip="$(_e10_remote_tip "$branch")" || die "release of $branch: the branch could not be read again"
+        if [ -z "$_e10_tip" ]; then echo released; exit 0; fi
+        [ "$_e10_tip" = "$lease" ] && die "release of $branch failed; it is still at ${lease:0:12}" 1
+        printf 'lost %s\n' "$_e10_tip"; exit 6
+        ;;
+    ref-tip)
+        [ "$#" -eq 1 ] || die "usage: ref-tip <branch>"
+        _e10_tip="$(_e10_remote_tip "$1")" || die "could not read $1 on the remote" 1
+        if [ -n "$_e10_tip" ]; then printf 'tip %s\n' "$_e10_tip"; else echo absent; fi
+        ;;
     push-pr)
-        [ "$#" -ge 4 ] && [ "$#" -le 7 ] || die "usage: push-pr <repo-dir> <branch> <title> <body-file> [--draft] [--base <branch>]"
-        dir="$1" branch="$2" title="$3" body="$4" draft=() base=()
+        [ "$#" -ge 4 ] && [ "$#" -le 11 ] || die "usage: push-pr <repo-dir> <branch> <title> <body-file> [--draft] [--base <branch>] [--lease <sha>] [--src <ref>]"
+        dir="$1" branch="$2" title="$3" body="$4" draft=() base=() lease="" src=""
         shift 4
         # MASS-2: --base stacks the PR on a parent slice's branch; a name git would not accept is refused.
         while [ "$#" -gt 0 ]; do
@@ -197,12 +294,27 @@ case "$mode" in
                     case "$2" in -* | '') die "invalid base branch: $2" ;; esac
                     git check-ref-format --branch "$2" >/dev/null 2>&1 || die "invalid base branch: $2"
                     base=(--base "$2"); shift 2 ;;
+                --lease) [ "$#" -ge 2 ] && _e10_sha "$2" || die "--lease needs a commit id"; lease="$2"; shift 2 ;;
+                --src) [ "$#" -ge 2 ] || die "--src needs a ref"; case "$2" in refs/heads/?*) git check-ref-format "$2" >/dev/null 2>&1 || die "invalid --src: $2" ;; *) die "invalid --src: $2" ;; esac; src="$2"; shift 2 ;;
                 *) die "unknown flag: $1" ;;
             esac
         done
         [ -f "$body" ] || die "body file not found: $body"
+        [ -z "$lease" ] || case "$branch" in loki/?*) ;; *) die "refusing a leased push to a branch outside loki/: $branch" ;; esac
+        # CLAIM-FENCE: a leased push lands, or stops the run with exit 6 (the branch moved: someone else holds it now) or 7 (not a fast-forward).
+        _e10_leased() {
+            local o rc=0
+            o="$(_e10_lease_push "$dir" "$branch" "$lease" "${src:-refs/heads/$branch}")" || rc=$?
+            case "$rc" in
+                0) return 0 ;;
+                6) die "claim lost: $branch is at ${o#lost }, not this run's last pushed tip ${lease:0:12}; another run took it over; nothing was pushed" 6 ;;
+                7) die "not pushed: ${src:-refs/heads/$branch} is not a fast-forward of this run's last pushed tip ${lease:0:12}; Loki never rewrites a claimed branch" 7 ;;
+                *) die "push refused or failed (rc=$rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}" ;;
+            esac
+        }
         if [ -n "$_e10_local" ]; then
-            _e10_local_push "$dir" "$branch" || { _e10_rc=$?; die "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; }
+            if [ -n "$lease" ]; then _e10_leased
+            else _e10_local_push "$dir" "$branch" "" "$src" || { _e10_rc=$?; die "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; }; fi
             printf 'local://%s#%s\n' "$_LOKI_PINNED_ORIGIN" "$branch"
             exit 0
         fi
@@ -215,7 +327,7 @@ case "$mode" in
             _e10_fork_repo="$(_e10_fork "$_e10_me")" || { [ "$?" -eq 3 ] && die "no push access to $_e10_repo: the fork under $_e10_me is still being created on GitHub; rerun to push once it exists"
                 die "no push access to $_e10_repo and its fork under $_e10_me could not be created or verified"; }
             log_info "no push access to $_e10_repo: pushing to the fork $_e10_fork_repo"
-            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" "$_e10_fork_repo" || { _e10_rc=$?; die "push to fork $_e10_fork_repo refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; }
+            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" "$_e10_fork_repo" "" "$src" || { _e10_rc=$?; die "push to fork $_e10_fork_repo refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; }
             if [ "${#draft[@]}" -gt 0 ]; then
                 printf 'fork-only: pushed %s to %s; no draft PR is opened on %s, which you cannot push to. Open one yourself: gh pr create --repo %s --head %s:%s\n' \
                     "$branch" "$_e10_fork_repo" "$_e10_repo" "$_e10_repo" "$_e10_me" "$branch" >&2
@@ -234,15 +346,17 @@ case "$mode" in
             exit 0
         fi
         # RECOVERY: a resumed publish skips the push when the remote branch is already at the local commit.
-        _e10_want="$(_e10_git -C "$dir" rev-parse -q --verify "refs/heads/$branch" 2>/dev/null)" || _e10_want=""
+        _e10_want="$(_e10_git -C "$dir" rev-parse -q --verify "${src:-refs/heads/$branch}" 2>/dev/null)" || _e10_want=""
         _e10_have=""
         case "$branch" in main | master | HEAD) ;; *)
             _e10_have="$(_e10_gh api "repos/$_e10_repo/git/ref/heads/$branch" --jq .object.sha 2>/dev/null)" || _e10_have="" ;;
         esac
         if [ -n "$_e10_want" ] && [ "$_e10_want" = "$_e10_have" ]; then
             log_info "push skipped: remote already has $branch at ${_e10_want:0:12}"
+        elif [ -n "$lease" ]; then
+            _e10_leased
         else
-            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" || { _e10_rc=$?; die "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; } # PUSH-REASON: git's own words (credentials cut) ride on the die line
+            _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" "" "" "$src" || { _e10_rc=$?; die "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; } # PUSH-REASON: git's own words (credentials cut) ride on the die line
         fi
         url="$(_e10_find_pr "$branch")" || die "gh pr list failed"
         _e10_pr_state=reused
@@ -271,6 +385,7 @@ case "$mode" in
         [ -f "$body" ] || die "body file not found: $body"
         git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch: $branch"
         case "$branch" in main | master | HEAD) die "refusing to edit a PR for default branch: $branch" ;; esac
+        _e10_fence
         [ -z "$_e10_local" ] || { log_info "local origin: no PR to mark ready (no-op)"; exit 0; }
         url="$(_e10_find_pr "$branch")" || die "gh pr list failed"
         [ -n "$url" ] || die "no open PR from $_e10_repo for branch: $branch"
@@ -288,6 +403,7 @@ case "$mode" in
         [ "$#" -eq 2 ] || die "usage: comment [--update] <pr-number> <body-file>"
         case "$1" in '' | *[!0-9]*) die "pr number must be digits" ;; esac
         [ -f "$2" ] || die "body file not found: $2"
+        _e10_fence
         [ -z "$_e10_local" ] || { log_info "local origin: no PR to comment on (no-op)"; exit 0; }
         if [ -n "$_e10_cupd" ]; then
             [ "$(tail -n 1 -- "$2")" = '<!-- loki-deep-verify -->' ] || die "comment --update: the body must end with <!-- loki-deep-verify -->"
@@ -319,6 +435,7 @@ case "$mode" in
         num="${1##*#}"
         case "$num" in '' | *[!0-9]*) die "cannot extract issue number from: $1" ;; esac
         [ -f "$2" ] || die "body file not found: $2"
+        _e10_fence
         [ -z "$_e10_local" ] || { log_info "local origin: no issue to comment on (no-op)"; echo "skipped: local origin"; exit 0; }
         # Status and backstop comments are for a repo the user maintains; on one they cannot push to they would land on
         # someone else's issue. The receipt comment rides the user's own PR and is still posted.
@@ -389,9 +506,10 @@ case "$mode" in
         case "$2" in pending | success | failure | error) ;; *) die "bad state: $2" ;; esac
         _e10_ctx="${4:-loki/deep-verify}"
         case "$_e10_ctx" in loki/deep-verify | loki/receipt) ;; *) die "bad context: $_e10_ctx" ;; esac
+        _e10_fence
         [ -z "$_e10_local" ] || { log_info "local origin: no commit status to set (no-op)"; exit 0; }
         _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=$_e10_ctx" \
             -f "description=$3" >/dev/null || die "gh api status failed"
         ;;
-    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|pr-close|status ..." ;;
+    *) die "usage: engine10-push.sh push-pr|pr-ready|comment|issue-comment|pr-close|status|claim|lease-push|release|ref-tip ..." ;;
 esac

@@ -276,7 +276,8 @@ export async function postDeepResults(a: {
     out.push("push refused: no pinned origin (Rule of Two)");
     return out;
   }
-  const env = { ...process.env, ...a.extraEnv, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: a.pinnedOrigin };
+  const env = { ...process.env, ...a.extraEnv, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: a.pinnedOrigin } as Record<string, string>;
+  { const c = (await import("../commands/issues_run.ts").catch(() => null))?.heldClaim(a.runDir); if (c) env._LOKI_CLAIM_FENCE = `${c.branch} ${c.tip}`; } // CLAIM-FENCE (ADR-0007 item 2): the deep comment and status are made only while the claim is still this run's
   const prNumber = a.prUrl ? PR_NUMBER_RE.exec(a.prUrl)?.[1] : undefined;
   if (prNumber) {
     mkdirSync(a.runDir, { recursive: true });

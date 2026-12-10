@@ -948,6 +948,12 @@ const LOKI_TEXT = "<!-- loki-"; // any Loki-authored text is never an item
 
 /** The Loki 10 run id a pull request head branch names (loki/<run id>, engine10/supervisor.ts), else null. */
 export function lokiRunOfBranch(ref: string): string | null { const m = E10_BRANCH_RE.exec(ref); return m ? m[1]! : null; }
+/** CLAIM-FENCE (ADR-0007): a Loki pull request's head is its run branch loki/e10-<run> (every run before the claim) or the issue's claim branch
+ *  loki/issue-<n>. The run of a claim branch is the one its body names (issues_run.ts bodyRunId); the receipt check that follows still decides. */
+export const isLokiPrBranch = (ref: string): boolean => E10_BRANCH_RE.test(ref) || /^loki\/issue-\d+$/.test(ref);
+export function lokiRunOfPr(ref: string, body: string): string | null {
+  return lokiRunOfBranch(ref) ?? (/^loki\/issue-\d+$/.test(ref) ? /\(Loki Mode, [^)\n]*, run (e10-[A-Za-z0-9-]{1,80})\)/.exec(body)?.[1] ?? /^- Run:[ \t]*(e10-[A-Za-z0-9-]{1,80})[ \t]*$/m.exec(body)?.[1] ?? null : null);
+}
 /** The PR carries a Loki receipt for that run: a local .loki/runs/<run>/receipt.json, or a receipt comment naming `loki verify <run>` posted by
  *  the PR author (stages/pr.ts posts it with the identity that opened the PR). A fresh trigger clone has no .loki, so the comment is the usual proof there. */
 export function hasLokiReceipt(repoDir: string, runId: string, prAuthor: string, issueComments: ReadonlyArray<Record<string, any>>): boolean {
@@ -1224,8 +1230,8 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
   if (!headRef) throw new GhError(`Cannot resolve the head branch of ${ref}; refusing to push.`);
   if (!proofHead) throw new GhError(`Cannot resolve the head commit (headRefOid) of ${ref}; refusing to push.`);
   if (state !== "open") throw new GhError(`${ref} is not open (state '${state || "unknown"}'); refusing to push.`);
-  const runId = lokiRunOfBranch(headRef);
-  if (!runId) throw new GhError(`${ref} is not a Loki pull request: its head branch '${headRef}' is not loki/<run id>. loki address answers reviews only on pull requests Loki opened.`);
+  const runId = lokiRunOfPr(headRef, String(prJson["body"] ?? ""));
+  if (!runId) throw new GhError(`${ref} is not a Loki pull request: its head branch '${headRef}' is not loki/<run id> or a loki/issue-<n> whose body names its run. loki address answers reviews only on pull requests Loki opened.`);
   const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${pr.repo}/issues/${pr.num}/comments`]));
   if (!hasLokiReceipt(repoDir, runId, prAuthor, issueComments)) throw new GhError(`${ref} carries no Loki receipt for ${runId} (no .loki/runs/${runId}/receipt.json here and no receipt comment from the PR author ${prAuthor || "(unknown)"}); refusing.`);
   const origin = readOrigin(); // read ONCE before any fix: the fixer runs in this repo and must not choose the push destination
