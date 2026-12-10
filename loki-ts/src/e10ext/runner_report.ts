@@ -5,7 +5,7 @@
 // local instance (no LOKI_CONTROL_URL) sends nothing new and creates no id file. Never throws; a server without the route (404) is ignored.
 import { randomBytes } from "node:crypto";
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { getVersion } from "../version.ts";
 
@@ -57,7 +57,7 @@ export function runnerBaseId(env: NodeJS.ProcessEnv): string | null {
 export function runnerIdentity(env: NodeJS.ProcessEnv, kind: RunnerKind, extra: { capacity?: number; holding?: number } = {}, version: () => string = getVersion): RunnerIdentity | null {
   const base = runnerBaseId(env);
   if (!base) return null;
-  const name = cleanName(env.LOKI_RUNNER_NAME ?? "") || cleanName(hostname()) || "unnamed";
+  const name = cleanName(env.LOKI_RUNNER_NAME ?? "") || "unnamed"; // never the machine hostname: the name goes to a remote Control Plane only when the person sets it
   return { id: kind === "cli" ? base : `${base}.${kind}`, name, kind, version: version(), ...extra };
 }
 

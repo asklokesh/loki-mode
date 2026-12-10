@@ -14,6 +14,7 @@
 //   without LOKI_CONTROL_URL: RN14. P15 Q the worker reports holding 0: RN13. P16 C no prompt report when the held item changes: RN13.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { hostname } from "node:os";
 
 const ROOT = process.argv[2]!, T = process.argv[3]!;
 const CP = join(ROOT, "packages/control-plane/src");
@@ -208,6 +209,9 @@ await leg("RN10 the reporting side: no LOKI_CONTROL_URL sends nothing and writes
   eq((statSync(join(home, ".loki", "runner-id")).mode & 0o777).toString(8), "600", "mode");
   eq(RR.runnerKind({ CI: "true" }), "ci", "ci"); eq(RR.runnerIdentity({ ...e, CI: "1" }, "ci")!.id, `${i1!.id}.ci`, "ci id");
   eq(Object.keys(i1!).sort(), ["id", "kind", "name", "version"], "nothing else about the machine");
+  const anon = RR.runnerIdentity({ HOME: home, LOKI_CONTROL_URL: "http://cp.example/" }, "cli")!;
+  eq(anon.name, "unnamed", "no LOKI_RUNNER_NAME: unnamed, never the hostname");
+  ok(anon.name !== hostname(), "not the hostname");
 });
 
 // ---------- end to end through the real ship hook and a real server ----------

@@ -10,7 +10,7 @@
 // 500: L4. commands/start.ts accepts --json without --dry-run: D1. bin/loki ignores LOKI_CONTRACT_PREVIEW: B1. The expiry check is skipped: L3.
 // Any option key is accepted: L6. A refused start leaves the preview "starting": L9. dry_run_contract.ts drops the issue's acceptance list: D2.
 // The preview owner is always "owner": L5. The acceptance-edit refusal is removed: L7. The re-plan at start is skipped: L8. The already-started
-// short-circuit is removed: L2.
+// short-circuit is removed: L2. The concurrent dry-run cap is skipped (review SHOULD, 2026-12-09): L10.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -199,6 +199,21 @@ await leg("L9 a start the Start route refuses (a run already in flight there) pa
 // The CLI half: `loki start ... --dry-run --json` (commands/dry_run_contract.ts) with its inputs stubbed, then through bin/loki for real.
 const S = await import(join(ROOT, "loki-ts/src/commands/start.ts"));
 const DC = await import(join(ROOT, "loki-ts/src/commands/dry_run_contract.ts"));
+await leg("L10 at most MAX_DRY_RUNS dry runs at once: a third concurrent preview is a 429 dry_runs_busy (no dry run); once one ends a new one runs", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const a = mk({ dry: (() => gate.then(okDry)) as never });
+  const first = [a.req("POST", "/v1/contract", { input: "acme/api#7", repo: R }), a.req("POST", "/v1/contract", { input: "acme/api#8", repo: R })];
+  for (let i = 0; i < 50 && a.dries.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+  const third = await a.req("POST", "/v1/contract", { input: "acme/api#9", repo: R });
+  const tj = await third.json() as { code: string };
+  eq([C.MAX_DRY_RUNS, third.status, tj.code, a.dries.length], [2, 429, "dry_runs_busy", 2], "third while two run");
+  release();
+  eq((await Promise.all(first)).map((r) => r.status), [200, 200], "the two held previews finish");
+  eq((await a.req("POST", "/v1/contract", { input: "acme/api#10", repo: R })).status, 200, "a new preview runs after they end");
+  yes(a.rows().some((r) => r.kind === "contract.preview" && r.result === "refused"), "the busy refusal is audited");
+});
+
 await leg("D1 parse: --json is accepted only with --dry-run (exit 2 as before without it)", () => {
   const errs: string[] = [];
   eq(S.parseStartArgs(["--brief", "fix it", "--json"], (e: string) => errs.push(e), () => {}, () => {}), 2, "without --dry-run");

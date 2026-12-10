@@ -11,16 +11,21 @@
 // engine10/stages/pr.ts defines no human-accepted state, so the status stays pending); start a run (not_fair returns the retry route's request,
 // it does not send it). The run and its holding items come from this server's own records (runDetail, the stored events), never from the caller.
 // Decisions are keyed by the receipt sha they applied to: a later receipt.sealed on the run makes every older decision stale.
-// Storage: tables run_decisions and run_ready (migration 0015), through the raw SQLite handle (they are not in schema.ts).
+// ready acts only on the commit the receipt sealed: the pull request head must be the receipt's head_sha, or this run's own Wall child of it (the
+// commit seal publishes after it computes head_sha, checked by the engine's own wallChild rule against the receipt's wall.files). A later push by
+// anyone else emits no receipt.sealed, so without this check the decisions would stay current and be applied to code the receipt never covered.
+// Storage: tables run_decisions and run_ready (migration 0015, declared in schema.ts too), read and written through the raw SQLite handle.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { DISPLAY_READY, displayFactsOf, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runReceiptStatus } from "../../../../../loki-ts/src/engine10/stages/pr.ts";
+import { computeReceiptHash } from "../../../../../loki-ts/src/engine10/verify_cmd.ts";
+import { wallChild } from "../../../../../loki-ts/src/util/check_result.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run_outputs.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -35,7 +40,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SHA256 = /^[0-9a-f]{64}$/, SHA1 = /^[0-9a-f]{40}$/;
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
-export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000;
+export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000, MAX_RECEIPT_BYTES = 20_000_000;
 export const DECISIONS = ["fair", "not_fair"] as const;
 export type Decision = (typeof DECISIONS)[number];
 /** Roles whose scoped token may mark a run ready (approve). The owner of this Control Plane always may. A member may decide items, not approve. */
@@ -111,11 +116,78 @@ export function retryPayload(source: string, run: string, item: HoldingItem, not
   return { method: "POST", path: `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, headers: { "content-type": "application/json" }, body: {}, note: ask, note_carried: false };
 }
 
+/** Text from the receipt or an actor label in a GitHub comment: cleaned, and put in a code span when it holds @ or # (or a backtick), so a name in it
+ *  never notifies anyone and a #N never links an issue. */
+export const quiet = (s: string, max: number): string => { const t = clean(s, max); return /[@#`]/.test(t) ? `\`${t.replace(/`/g, "'")}\`` : t; };
+
 /** The comment the ready route posts on the pull request: who accepted which items, for which receipt. Item text is the receipt's own, cleaned. */
 export function acceptedComment(who: string, receipt: string, items: readonly { kind: string; file: string | null; plain: string }[], at: string): string {
-  const line = (i: { kind: string; file: string | null; plain: string }) => `- ${clean(i.plain, 200)}${i.file ? ` (${clean(i.file, 160)})` : ""}: decided fair`;
+  const line = (i: { kind: string; file: string | null; plain: string }) => `- ${quiet(i.plain, 200)}${i.file ? ` (${quiet(i.file, 160)})` : ""}: decided fair`;
+  who = quiet(who, 200);
   return [`Loki Hub: ${who} checked ${items.length === 1 ? "the item" : `the ${items.length} items`} that held this pull request and accepted ${items.length === 1 ? "it" : "them"} on ${at.slice(0, 10)}, for receipt sha256:${receipt.slice(0, 12)}.`, "", ...items.map(line), "",
     "The signed receipt is unchanged (its verdict stays PARTIAL). The loki/receipt status stays pending: it is ready to merge on your review."].join("\n");
+}
+
+export type SealedHead = { head: string; wallFiles: { path: string; sha256: string }[] };
+/** The commit the run's receipt sealed, read from this server's own copy of the run (<repo>/.loki/runs/<run>/receipt.json, contained as the verify
+ *  route contains it), never from the caller or GitHub. The receipt must hash to its own receipt_sha256, that sha must be the run's current receipt
+ *  (the last receipt.sealed this server recorded), and it must name this run. Anything else is an error: ready fails closed. */
+export function sealedHeadOf(repoDir: string, run: string, receiptSha: string): SealedHead | { error: string } {
+  let file: string;
+  try {
+    const root = realpathSync(join(repoDir, ".loki", "runs")), runDir = realpathSync(join(root, run));
+    if (runDir !== join(root, run)) return { error: "the run directory is not where this server expects it" };
+    file = realpathSync(join(runDir, "receipt.json"));
+    if (!file.startsWith(runDir + sep)) return { error: "the receipt is outside the run directory" };
+  } catch { return { error: "the run's receipt.json is not on this machine" }; }
+  let text: string;
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const size = fstatSync(fd).size;
+      if (size > MAX_RECEIPT_BYTES) return { error: "the run's receipt.json is too large" };
+      const buf = Buffer.alloc(size); let got = 0;
+      while (got < size) { const n = readSync(fd, buf, got, size - got, got); if (n <= 0) break; got += n; }
+      text = buf.subarray(0, got).toString("utf8");
+    } finally { closeSync(fd); }
+  } catch { return { error: "the run's receipt.json cannot be read" }; }
+  let r: Record<string, unknown>;
+  try { const p = JSON.parse(text) as unknown; if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "the run's receipt.json is not a receipt" }; r = p as Record<string, unknown>; } catch { return { error: "the run's receipt.json is not valid JSON" }; }
+  let computed: string;
+  try { computed = computeReceiptHash(r); } catch { return { error: "the run's receipt.json cannot be hashed" }; }
+  if (r["receipt_sha256"] !== computed) return { error: "the run's receipt.json does not hash to its receipt_sha256" };
+  if (computed !== receiptSha) return { error: "the run's receipt.json is not the receipt this server recorded as current" };
+  if (r["run_id"] !== run) return { error: "the run's receipt.json names another run" };
+  const head = r["head_sha"];
+  if (typeof head !== "string" || !SHA1.test(head)) return { error: "the receipt names no commit" };
+  const w = (r["wall"] as { files?: unknown } | undefined)?.files;
+  const wallFiles = Array.isArray(w) ? (w as unknown[]).filter((f): f is { path: string; sha256: string } => !!f && typeof (f as { path?: unknown }).path === "string" && typeof (f as { sha256?: unknown }).sha256 === "string").map((f) => ({ path: f.path, sha256: f.sha256 })) : [];
+  return { head, wallFiles };
+}
+
+/** Read-only git in the run's checkout: argv only, no hooks or pager, GIT_* from the server's environment dropped. */
+function readGit(repoDir: string, args: readonly string[]): { out: string; code: number } {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("GIT_") && k !== "LOKI_CONTROL_TOKEN") env[k] = v;
+  env.GIT_TERMINAL_PROMPT = "0"; env.GIT_OPTIONAL_LOCKS = "0";
+  try {
+    const r = spawnSync("git", ["-C", repoDir, "-c", "core.hooksPath=/dev/null", "--no-pager", ...args], { env, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 });
+    return { out: r.stdout ?? "", code: r.status ?? 1 };
+  } catch { return { out: "", code: 1 }; }
+}
+
+/** Whether a pull request head is the commit the receipt sealed: the sealed head itself, or this run's Wall child of it (present in this checkout,
+ *  one parent which is the sealed head, the Loki-Wall-Publish trailer of this run, and only the receipt's Wall files with their sealed bytes, which is
+ *  the engine's own wallChild rule run against that commit). Anything else, a commit this checkout does not have included, is not covered. */
+export async function headCovered(repoDir: string, run: string, sealed: SealedHead, prHead: string): Promise<boolean> {
+  if (!SHA1.test(prHead)) return false;
+  if (prHead === sealed.head) return true;
+  if (sealed.wallFiles.length === 0) return false;
+  if (readGit(repoDir, ["cat-file", "-e", `${prHead}^{commit}`]).code !== 0) return false;
+  const parents = readGit(repoDir, ["rev-list", "--parents", "-n", "1", prHead]);
+  if (parents.code !== 0 || parents.out.trim() !== `${prHead} ${sealed.head}`) return false;
+  const at = (a: string): string => (a === "HEAD" ? prHead : a === "HEAD^" ? `${prHead}^` : a.startsWith("HEAD:") ? `${prHead}:${a.slice(5)}` : a);
+  return wallChild(async (args) => readGit(repoDir, args.map(at)), run, repoDir, sealed.wallFiles);
 }
 
 export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void {
@@ -218,7 +290,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const st = itemState(sql, v);
     if (!st.all_fair) return done(409, "refused", { error: "every item that holds the label must be decided fair on the current receipt first", code: "not_all_fair", open: st.items.filter((i) => i.decision !== "fair").map((i) => ({ id: i.id, kind: i.kind, file: i.file, decision: i.decision })) });
     const prev = sql.query("select * from run_ready where source_id = ? and run_id = ? and receipt_sha256 = ?").get(k.source, k.run, v.receipt) as ReadyRow | null;
-    if (prev) return done(200, "unchanged", { ok: true, existing: true, pr_url: prev.pr_url, by: prev.actor, at: prev.created_at, comment_posted: prev.comment_posted === 1, status_set: prev.status_set === 1 });
+    // Done before (comment and status both set): answered as before. A ready whose comment or status failed is retried: only the missing part is redone.
+    if (prev && prev.comment_posted === 1 && prev.status_set === 1) return done(200, "unchanged", { ok: true, existing: true, pr_url: prev.pr_url, by: prev.actor, at: prev.created_at, comment_posted: true, status_set: true });
     const pm = PR_URL.exec(v.prUrl ?? "");
     if (!pm) return done(409, "refused", { error: "the run has no GitHub pull request", code: "no_pull_request" });
     const repoRow = sql.query("select realpath from local_repos where source_id = ?").get(k.source) as { realpath: string } | null;
@@ -229,6 +302,9 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const gate = (deps.policy ?? ((dir, run) => policyGate(dir, "pr", process.env, undefined, undefined, run)))(repoRow.realpath, k.run);
     if (gate.decision === "deny") return done(403, "refused", { error: `the policy denies it: ${clean(gate.reason, 300)}`, code: "policy_denied" });
     if (gate.decision === "approval") return done(409, "refused", { error: `the policy requires an approval first: ${clean(gate.reason, 300)}`, code: "policy_requires_approval", ...(gate.record ? { decision_id: gate.record.id, approve: `loki policy approve ${gate.record.id}` } : {}) });
+    // The commit the receipt sealed, from this machine's copy of the receipt; without it nothing is marked (fail closed), and GitHub is not called.
+    const sealed = sealedHeadOf(repoRow.realpath, k.run, v.receipt);
+    if ("error" in sealed) return done(409, "refused", { error: `the sealed commit cannot be confirmed: ${sealed.error}`, code: "receipt_unverifiable" });
     const key = `${k.source}/${k.run}`;
     if (busy.has(key)) return done(409, "refused", { error: "this run is already being marked ready", code: "busy" });
     busy.add(key);
@@ -242,6 +318,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       const branch = typeof pr.headRefName === "string" ? pr.headRefName : "", head = typeof pr.headRefOid === "string" ? pr.headRefOid : "";
       if (pr.url !== v.prUrl || String(pr.number) !== pm[2] || !BRANCH.test(branch) || branch.includes("..") || !SHA1.test(head)) return done(502, "error", { error: "gh pr view did not describe this pull request", code: "github_failed" });
       if (String(pr.state).toUpperCase() !== "OPEN") return done(409, "refused", { error: "the pull request is not open", code: "pr_not_open" });
+      // Head drift: a push after the seal (by anyone) is code the receipt never covered, so nothing is marked, commented or given a status.
+      if (!(await headCovered(repoRow.realpath, k.run, sealed, head))) return done(409, "refused", { error: "the pull request head is not the commit the receipt sealed; a push after the run is not covered by its receipt", code: "head_moved", sealed_head: sealed.head, pr_head: head }, `head_moved sealed ${sealed.head} pr ${head}`);
       const env: NodeJS.ProcessEnv = { ...process.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
       delete env.LOKI_CONTROL_TOKEN;
       const script = deps.pushScript ?? DEFAULT_PUSH_SH;
@@ -252,15 +330,19 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
         if (!r.ok) return done(502, "error", { error: `the pull request was not marked ready: ${clean(r.reason, 300)}`, code: "github_failed" });
       }
       const who = actorLabel("local"), shown = who === "local" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
-      const commentFile = join(dir, "comment.md"); writeFileSync(commentFile, acceptedComment(shown, v.receipt, st.items, at));
-      let commented = false;
-      try { commented = spawnSync("bash", [script, "comment", pm[2]!, commentFile], { env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }).status === 0; } catch { commented = false; }
-      const statusSet = runReceiptStatus({ repoDir: repoRow.realpath, sha: head, state: "pending", description: acceptedDescription(shown), pinnedOrigin: origin, scriptPath: script, env });
+      // A retry redoes only what failed before: a comment already posted is never posted twice.
+      let commented = prev?.comment_posted === 1;
+      if (!commented) {
+        const commentFile = join(dir, "comment.md"); writeFileSync(commentFile, acceptedComment(shown, v.receipt, st.items, at));
+        try { commented = spawnSync("bash", [script, "comment", pm[2]!, commentFile], { env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }).status === 0; } catch { commented = false; }
+      }
+      const statusSet = prev?.status_set === 1 || runReceiptStatus({ repoDir: repoRow.realpath, sha: head, state: "pending", description: acceptedDescription(shown), pinnedOrigin: origin, scriptPath: script, env });
       const accepted = st.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file, by: i.decided_by, at: i.decided_at }));
-      sql.query("insert or ignore into run_ready (source_id, run_id, receipt_sha256, pr_url, head_sha, actor, items, comment_posted, status_set, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      if (prev) sql.query("update run_ready set comment_posted = ?, status_set = ?, head_sha = ? where source_id = ? and run_id = ? and receipt_sha256 = ?").run(commented ? 1 : 0, statusSet ? 1 : 0, head, k.source, k.run, v.receipt);
+      else sql.query("insert or ignore into run_ready (source_id, run_id, receipt_sha256, pr_url, head_sha, actor, items, comment_posted, status_set, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(k.source, k.run, v.receipt, v.prUrl!, head, who, JSON.stringify(accepted), commented ? 1 : 0, statusSet ? 1 : 0, at);
-      return done(200, "ok", { ok: true, existing: false, pr_url: v.prUrl, was_draft: pr.isDraft === true, comment_posted: commented, status_set: statusSet, status: { context: "loki/receipt", state: "pending", description: acceptedDescription(shown) }, accepted },
-        `marked ready ${v.prUrl} receipt ${v.receipt.slice(0, 12)} items ${accepted.map((a) => a.id).join(",")} comment ${commented} status ${statusSet}`);
+      return done(200, "ok", { ok: true, existing: false, ...(prev ? { retried: true } : {}), pr_url: v.prUrl, was_draft: pr.isDraft === true, comment_posted: commented, status_set: statusSet, status: { context: "loki/receipt", state: "pending", description: acceptedDescription(shown) }, accepted },
+        `${prev ? "retried" : "marked"} ready ${v.prUrl} receipt ${v.receipt.slice(0, 12)} head ${head.slice(0, 12)} items ${accepted.map((a) => a.id).join(",")} comment ${commented} status ${statusSet}`);
     } finally {
       busy.delete(key);
       rmSync(dir, { recursive: true, force: true });
