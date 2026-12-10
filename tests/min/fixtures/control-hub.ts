@@ -33,9 +33,9 @@
 //   F3 "B3 retry": retry ignored start-issues' in-flight issue key and the live lease, and retried a managed worktree in place.
 //   F4 "B3 checkout": a checkout that is no longer a git repository answered with its path; one of another repository was accepted.
 //   F5 "B3 issues list" (fields): no starting mark, no truncated flag, no can_start for a repository with no record, no checkout list, raw gh error.
-// NOCAP legs (2026-12-10, founder rule: never stop for cost unless the user set a cap). Plant N1: checkMany requires per_run_usd again (the old
-//   `!BUDGET.test(usd)` refusal for an absent cap) turns "NOCAP" and the guard-order leg's audit count red. Plant N2: planMany always adds
-//   --max-cost (String(cap)) turns "NOCAP" red.
+// NOCAP legs (2026-12-10, founder rule: never stop for cost unless the user set a cap). Plant N1: checkMany requires per_run_usd again (noCap forced
+//   false, so an absent cap is refused) turns only "NOCAP" red. Plant N2: planMany adds --max-cost 0 when no cap is given turns only "NOCAP"
+//   red. Both run 2026-12-10 after commit 5736beda4 with a throwaway HOME, restored with git checkout.
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

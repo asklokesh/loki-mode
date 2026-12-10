@@ -1077,8 +1077,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   //   I2 lib/issues.ts issueBlock ignores covered_by_pr: the "disabled rows say why" leg turns red.
   //   I3 lib/issues.ts startBar total ignores the count (cap only): the "selection bar maths" leg turns red.
   //   I4 api.ts startIssues throws on every 409: the "each result state" leg turns red.
-  //   N3 (NOCAP, 2026-12-10) lib/issues.ts startBar requires a cap again ("Set a cost cap per run in USD." when empty): the "selection bar maths"
-  //   leg turns red; N4 startBody returns null without a cap: the "sends exactly the route's fields" leg turns red.
+  //   N3 (NOCAP, 2026-12-10, after commit 5736beda4) lib/issues.ts startBar requires a cap again ("Set a cost cap per run in USD." when empty):
+  //   the "selection bar maths" and "sends exactly the route's fields" legs turn red; N4 startBody returns null without a cap: only the "sends
+  //   exactly the route's fields" leg turns red.
   // Fixer legs (2026-12-10, review findings on 0b351cd34; each written first and seen red on that commit with a throwaway HOME):
   //   U1 "repo change": the card was not keyed by repository, so a start in flight filled the next repository's page with the old one's issues.
   //   U2 "list state": no starting mark, no can_start, no truncated note, Select all past 20, the start bar live under a failed list.
