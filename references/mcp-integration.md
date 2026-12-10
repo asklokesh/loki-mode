@@ -147,6 +147,60 @@ See `skills/documentation.md` for documentation generation using Repowise.
 
 ---
 
+### 4. Floo (Deploy and Run Apps)
+
+**Purpose:** Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP.
+
+**Why Floo:**
+- Loki Mode agents can build an app locally but still need somewhere production-grade to run it
+- One remote MCP server covers the full deploy surface, so no separate hosting, database, and cron tools are needed
+- Works without human intervention once the API key is configured, which fits autonomous runs
+
+**When to use:**
+- Deployment phase: Ship the app Loki Mode built to a live URL
+- Development phase: Provision managed Postgres, auth, storage, and secrets for the app
+- Operations: Schedule recurring jobs and read production logs
+
+**Configuration:**
+```json
+{
+  "mcpServers": {
+    "floo": {
+      "type": "http",
+      "url": "https://api.getfloo.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FLOO_KEY}"
+      }
+    }
+  }
+}
+```
+
+Get a Floo API key from your Floo account, then export it before starting Claude Code:
+
+```bash
+export FLOO_KEY="your-floo-api-key"
+```
+
+**Tools provided:** 40 tools covering the deploy and run surface, including:
+
+| Area | Purpose | Use Case |
+|------|---------|----------|
+| Apps and deploys | Create, deploy, and manage web apps | Ship the built app to production |
+| Postgres | Provision and query managed databases | App data, with auth and user records |
+| Auth | Sign-in for people and agents | Protect the deployed app |
+| Scheduled jobs | Create and manage cron jobs | Recurring tasks the app runs on its own |
+| Storage | Upload and serve files | User uploads and generated artifacts |
+| Secrets and logs | Set env vars and secrets, read logs | Configure and debug the running app |
+
+**SDLC Phases:** Development, Deployment, Operations
+
+**Pricing:** Usage-based. See https://getfloo.com/pricing
+
+**Documentation:** https://getfloo.com/docs/guides/mcp
+
+---
+
 ## Built-in Hybrid Codebase Search (loki_code_search)
 
 Loki Mode ships its own codebase search that does not require any third-party MCP
@@ -237,6 +291,13 @@ Example full configuration:
     "repowise": {
       "command": "repowise",
       "args": ["mcp", "--path", "."]
+    },
+    "floo": {
+      "type": "http",
+      "url": "https://api.getfloo.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FLOO_KEY}"
+      }
     }
   }
 }
@@ -308,3 +369,4 @@ When evaluating new MCP servers for Loki Mode integration, assess:
 - [Parallel AI Documentation](https://docs.parallel.ai/)
 - [Playwright MCP](https://github.com/anthropics/anthropic-quickstarts/tree/main/mcp-playwright)
 - [Repowise](https://repowise.dev/)
+- [Floo MCP Documentation](https://getfloo.com/docs/guides/mcp)
