@@ -1,4 +1,4 @@
-// Loki Hub read routes: GET /v1/work (runs grouped into pieces of work), GET /v1/runners (one runner per reporting source) and
+// Loki Hub read routes: GET /v1/work (runs grouped into pieces of work), GET /v1/work/:id (one piece of work with its attempts), GET /v1/runners (one runner per reporting source) and
 // GET /v1/runs/:source/:run/checks (what holds a run's label, with the named file's diff).
 // New file: no existing route module owns work grouping, runners or the checks view; runs.ts and diffstat.ts keep the per-run reads they share.
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
@@ -10,7 +10,8 @@ import { events, localRepos, prState, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { currentActor } from "../auth.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
-import { displayFactsOf, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayFactsOf, displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, titleOf } from "../runs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
@@ -54,7 +55,9 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 }
 
 // ---- GET /v1/work ----
-export interface WorkQuery { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[] }
+/** change: only the piece of work one of whose attempts carries this change id (or whose item id is this), for GET /v1/work/:id. */
+export interface WorkQuery { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string }
+const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
 
@@ -109,23 +112,25 @@ export function listWork(db: Db, q: WorkQuery) {
     return "delivered";
   };
 
-  // Group, newest first: one item per issue ref (compared lower case: Owner/Name#1 and owner/name#1 are one issue), a run with none is its own item.
+  // Group, newest first: one item per issue ref (compared lower case: Owner/Name#1 and owner/name#1 are one issue). A run with none is its own item,
+  // unless it carries a change id of its own (a brief's retry joins the change of the run it retries): then every run of that change is one item.
   const groups = new Map<string, Row[]>();
-  for (const r of rows) { const g = r.issueRef ? `issue:${r.issueRef.toLowerCase()}` : `run:${keyOf(r)}`; const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
+  for (const r of rows) { const g = r.issueRef ? `issue:${r.issueRef.toLowerCase()}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
+  if (q.change !== undefined) for (const [g, list] of groups) if (g !== q.change && !list.some((r) => changeOf(r) === q.change)) groups.delete(g);
   const all: (ReturnType<typeof item> & { hidden: boolean })[] = [];
   function item(id: string, list: Row[]) {
     const latest = list[0]!, lp = p.get(keyOf(latest))!, l = label(latest);
     const title = list.map((r) => titles.get(keyOf(r)) ?? null).find((t) => !!t) ?? latest.issueRef ?? latest.runId;
     const costs = list.map((r) => p.get(keyOf(r))!.cost_usd);
     return {
-      id, issue_ref: latest.issueRef, title, origin_repo: list.map((r) => r.originRepo).find((o) => !!o) ?? null,
+      id, change_id: changeOf(latest), issue_ref: latest.issueRef, title, origin_repo: list.map((r) => r.originRepo).find((o) => !!o) ?? null,
       label: l.label, reason: l.reason, holds: l.holds, bucket: bucketOf(latest), attempts: list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? Math.round((costs as number[]).reduce((a, b) => a + b, 0) * 1e6) / 1e6 : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
         started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, pr_draft: lp.pr_draft,
       },
-      runs: list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = p.get(keyOf(r))!; return { source_id: r.sourceId, run_id: r.runId, started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s }; }),
+      runs: list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = p.get(keyOf(r))!; return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s }; }),
     };
   }
   for (const [id, list] of groups) {
@@ -173,7 +178,7 @@ export function listRunners(db: Db, o: { repos?: string[]; owner: boolean }) {
 /** One item that holds the label. id and raw: the decisions route's id and the receipt's own line. A check that did not run also carries what the
  *  run recorded about it (its test.result event): the command (cmd), the folder it runs in when the check's name and the command pin it (cwd), and
  *  why it did not run (why), each null when the run did not record it. */
-export interface CheckItem { id: string; kind: string; plain: string; file: string | null; raw: string; holds: true; diff: FileDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
+export interface CheckItem { id: string; kind: string; class: string; plain: string; file: string | null; raw: string; holds: true; diff: FileDiff | null; cmd?: string | null; cwd?: string | null; why?: string | null }
 /** The folder a check's command runs in, when its name ("vitest:backend/tests/x.test.ts") ends with the path its command names ("tests/x.test.ts"):
  *  the part of the name before that path. Null when the two do not pin one folder (the command names no such path, or the name is the path). */
 export function checkFolder(name: string, cmd: string): string | null {
@@ -211,28 +216,44 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
     const tr = h.kind === "check not run" && file ? results.get(file) : undefined;
     if (tr) {
       const cmd = typeof tr["cmd"] === "string" ? (tr["cmd"] as string).slice(0, 2000) : null, why = typeof tr["reason"] === "string" ? (tr["reason"] as string).slice(0, 600) : null;
-      items.push({ id: h.id, kind: h.kind, plain: h.plain, file, raw: h.raw, holds: true, diff: null, cmd, cwd: cmd ? checkFolder(file!, cmd) : null, why });
+      items.push({ id: h.id, kind: h.kind, class: holdClassOf(h.kind), plain: h.plain, file, raw: h.raw, holds: true, diff: null, cmd, cwd: cmd ? checkFolder(file!, cmd) : null, why });
       continue;
     }
     // A check name is not a file in the checkout: only a path is diffed.
     const read = file !== null && h.kind !== "check not run" && withDiff && diffs < CHECKS_MAX_DIFFS;
     if (read) diffs++;
-    items.push({ id: h.id, kind: h.kind, plain: h.plain, file, raw: h.raw, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null });
+    items.push({ id: h.id, kind: h.kind, class: holdClassOf(h.kind), plain: h.plain, file, raw: h.raw, holds: true, diff: read ? fileDiffFor(db, source, run, file!) : null });
   }
   return { items, ...(cut ? { items_cut: cut } : {}), disclosed: { count: disclosed, groups: [...groups.values()] } };
 }
 /** The file or check a hold line names: the text after its first ": " when a known rule matched it (kind is not "other"), as displayLabel's items do. */
 const fileOfLine = (kind: string, raw: string): string | null => (kind !== "other" && kind !== "disclosure" && raw.includes(": ") ? raw.slice(raw.indexOf(": ") + 2).trim().slice(0, 160) || null : null);
 
+/** What this Hub can do from the page that asked: act (the run action routes are registered here and the caller is on this machine), queue (the
+ *  work queue routes are on) and, for one attempt, repo_local (its repository folder is on this machine; null when no attempt was named). The UI's
+ *  canDo reads these to draw a control that cannot succeed as disabled, with the reason. */
+export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
+  const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => ({
+    act: ctx.act === ctx.app && ctx.peerIsLoopback(c), queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null,
+  });
   const scopedRepos = (): string[] | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? orgRepos(db, a.orgId) : undefined; };
   app.get("/v1/work", (c) => {
     const q = c.req.query();
     if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered or all" }, 400);
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
-    return c.json(listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos: scopedRepos() }));
+    return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos: scopedRepos() }), caps: capsOf(c, null) });
+  });
+  // One piece of work by its change id (any attempt's, so the page still opens after a retry that took a new id) or its item id, with every
+  // attempt, newest first, and what this Hub can do for it (caps). The same rows and rules as GET /v1/work; a scoped token sees only its repositories.
+  app.get("/v1/work/:id", (c) => {
+    const id = c.req.param("id");
+    if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
+    const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: id }).work[0];
+    if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+    return c.json({ work: w, caps: capsOf(c, w.latest) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.
