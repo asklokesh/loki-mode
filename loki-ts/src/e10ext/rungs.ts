@@ -62,7 +62,7 @@ export async function probeRungs(repoDir: string, env: NodeJS.ProcessEnv = proce
   const remote = hostKind(url, env["GH_HOST"]);
   const quiet: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_SSH_COMMAND: env["GIT_SSH_COMMAND"] || "ssh -o BatchMode=yes -o ConnectTimeout=5" };
   let l1 = false, l2 = false;
-  const p1 = remote.kind === "none" ? Promise.resolve(null) : exec("git", ["push", "--dry-run", "--porcelain", "origin", `HEAD:refs/heads/loki/rung-probe-${process.pid}`], { cwd: repoDir, env: quiet, timeoutMs });
+  const p1 = remote.kind === "none" ? Promise.resolve(null) : exec("git", ["push", "--dry-run", "--no-verify", "--porcelain", "origin", `HEAD:refs/heads/loki/rung-probe-${process.pid}`], { cwd: repoDir, env: quiet, timeoutMs });
   const forge = remote.kind === "github" || remote.kind === "ghes";
   const p2 = forge && remote.slug ? exec("gh", ["api", `repos/${remote.slug}`, "--jq", ".permissions.push"], { cwd: repoDir, env: { ...env, ...(remote.kind === "ghes" && remote.host ? { GH_HOST: remote.host } : {}), GH_PROMPT_DISABLED: "1" }, timeoutMs }) : Promise.resolve(null);
   const [r1, r2] = await Promise.all([p1, p2]);

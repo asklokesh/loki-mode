@@ -13,7 +13,6 @@
 // The dispatch table always returns an invoker; an unknown name throws.
 
 import { mkdirSync, existsSync, readFileSync, realpathSync, appendFileSync, writeFileSync, lstatSync, readdirSync } from "node:fs";
-import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { stripInvisible } from "../util/redact.ts";
 import { delimiter, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { run as shellRun, shellQuote } from "../util/shell.ts";
 import { envWithPwd, MAX_TURNS_EXIT } from "./worker_proc.ts";
@@ -59,6 +58,7 @@ import { PROVIDER_DEFAULT_MODEL, canonicalSessionPin, claudeContextWindow, claud
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeProvider } from "./provider_opencode.ts";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
+import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { stripInvisible } from "../util/redact.ts";
 
 // Q18-04: the stage deny list (LOKI_E10_DISALLOWED_TOOLS) is added to the policy deny list, never replaces it.
 /** ULTRACODE (LOKI_E10_ULTRACODE=1, off by default): the main implement session asks Claude Code for `--effort ultracode`, which sets xhigh and lets

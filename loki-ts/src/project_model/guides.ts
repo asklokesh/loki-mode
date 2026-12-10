@@ -16,7 +16,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
-import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
 
 export const guidesOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REPO_GUIDES"] ?? "").trim());
 
@@ -212,12 +211,12 @@ const statePath = (repoDir: string): string => join(repoDir, ".loki", "state", "
 const headOf = (repoDir: string): string => { try { const r = spawnSync("git", ["-C", repoDir, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }); return r.status === 0 ? r.stdout.trim() : ""; } catch { return ""; } };
 /** Intake: read the guides of the repository root and of each directory in `dirs` (repo-relative package dirs), keep the reading for this process and
  *  write it to .loki/state/repo-guides.json (Loki's own state, excluded from every diff) for a later process of the same run. Never throws. */
-export function snapshotGuides(repoDir: string, dirs: readonly string[] = []): GuideFacts {
+/** `atBase`: READ PATH (ADR-0007 section 5), the guide texts of one repo-relative folder at the run's base on the default branch (intake builds it
+ *  with knowledge_facts.ts filesAtRef; this module stays free of imports); absent or undefined for a folder: the working tree. */
+export function snapshotGuides(repoDir: string, dirs: readonly string[] = [], atBase?: (rel: string) => ReadonlyMap<string, string> | undefined): GuideFacts {
   const root = real(repoDir), rec: Record<string, GuideFacts> = {};
   try {
-    let ref: string | null = null; try { ref = instructionRef(root); } catch { ref = null; } // READ PATH (ADR-0007 section 5): AGENTS.md and the other guides at the base on the default branch, never the run branch; null (no repository or no commit): the tree
-    const atBase = (rel: string): Map<string, string> | undefined => ref ? new Map(filesAtRef(root, ref, GUIDE_FILES.map((f) => (rel === "." ? f : `${rel}/${f}`))).map((x) => [x.path.slice(rel === "." ? 0 : rel.length + 1), x.text])) : undefined;
-    for (const d of [...new Set([".", ...dirs])].slice(0, 200)) { const abs = d === "." ? root : real(join(root, d)); if (abs !== root && !abs.startsWith(`${root}/`)) continue; const f = guidesOn() ? readGuides(abs, atBase(relative(root, abs) || ".")) : EMPTY; snap.set(abs, f); rec[relative(root, abs) || "."] = f; }
+    for (const d of [...new Set([".", ...dirs])].slice(0, 200)) { const abs = d === "." ? root : real(join(root, d)); if (abs !== root && !abs.startsWith(`${root}/`)) continue; const f = guidesOn() ? readGuides(abs, atBase?.(relative(root, abs) || ".")) : EMPTY; snap.set(abs, f); rec[relative(root, abs) || "."] = f; }
     roots.add(root); used.delete(root); noState.delete(root);
     mkdirSync(join(root, ".loki", "state"), { recursive: true });
     const tmp = `${statePath(root)}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify({ version: 1, head: headOf(root), dirs: rec }, null, 2) + "\n"); renameSync(tmp, statePath(root));
