@@ -859,7 +859,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
   await leg("hub actions: one count everywhere: the list row, the headline, the tab badge, the To check tile and tab all count 3 items, grouped by kind (2 reviewer findings, 1 check did not run); PR not opened is never an item", () => {
-    eq([d.display_reason, checks.items.length], ["3 items left to finish", 3], "the run's own reason and the server's three items");
+    eq([d.display_reason, checks.items.length], ["2 left to finish, 1 to check", 3], "the run's own reason and the server's three items");
     const line = "3 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run.";
     eq(model.workReason(work.work[0]), line, "the work list row");
     const over = page("overview"), open = page("open");
