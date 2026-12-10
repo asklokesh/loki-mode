@@ -17,6 +17,7 @@ import { noteRoleModel, providerOf, resolveClaudeModel, roleModel, type Role } f
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
 import { keptUnderLean } from "../util/cost_profile.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { withChildLedger } from "../util/child_ledger.ts";
@@ -211,27 +212,34 @@ export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.Proc
  *  passing checks, which adviceOf requires an already_done answer to quote. A judge that saw none of this answered "run again so it makes X do Y" for a line
  *  whose two passing steps showed X already does Y. Never throws. */
 const ADVICE_DIFF_CHARS = 6000, ADVICE_CHECKS_MAX = 60;
-export function adviceEvidence(runDir: string): { blocks: string[]; passing: string[] } {
-  const blocks: string[] = [], passing: string[] = [], lines: string[] = [];
+export function adviceEvidence(runDir: string): { blocks: string[]; passing: Record<number, string[]>; failed: Set<number>; lines: string[] } {
+  const blocks: string[] = [], passing: Record<number, string[]> = {}, failed = new Set<number>(), lines: string[] = [], asked: string[] = [];
   try {
     const evs = readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n").filter((l) => l.includes('"proof.rerun"'));
     const st = (JSON.parse(evs[evs.length - 1] ?? "{}") as { data?: { statuses?: { line?: unknown; status?: unknown; checks?: unknown; reason?: unknown }[] } }).data?.statuses;
+    if (Array.isArray(st)) for (const x of st) asked.push(String(x.line ?? ""));
     if (Array.isArray(st) && st.length) blocks.push(`Acceptance lines as Loki's own proof run read them (status, passing checks, reason):\n${st.map((x, i) => `${i + 1}. ${String(x.status)} (${Number(x.checks) || 0} passing check(s))${x.reason ? `, reason: ${String(x.reason).slice(0, 300)}` : ""}: ${String(x.line).slice(0, 200)}`).join("\n")}`);
   } catch { /* no events: the other blocks still go */ }
   let facts: { repo?: unknown; base?: unknown } | undefined;
   try {
     const r = (JSON.parse(readFileSync(join(runDir, "proof-rerun.json"), "utf8")) as { result?: { tail?: unknown; checks?: { item?: unknown; what?: unknown; ok?: unknown }[]; facts?: { repo?: unknown; base?: unknown } } }).result;
     facts = r?.facts;
-    for (const l of String(r?.tail ?? "").split("\n")) { const m = /^(PROVED|FAILED) (\d{1,3}): ([^|]+)/.exec(l.trim()); if (m) { lines.push(`${m[1]} ${m[2]}: ${m[3]!.trim()}`); if (m[1] === "PROVED") passing.push(m[3]!.trim()); } }
-    if (!lines.length) for (const c of r?.checks ?? []) { const w = String(c.what ?? ""); lines.push(`${c.ok ? "PROVED" : "FAILED"} ${String(c.item)}: ${w}`); if (c.ok) passing.push(w); }
+    const note = (ok: boolean, item: number, what: string): void => { lines.push(`${ok ? "PROVED" : "FAILED"} ${item}: ${what}`); if (!ok) failed.add(item); else (passing[item] ??= []).push(what); };
+    for (const l of String(r?.tail ?? "").split("\n")) { const m = /^(PROVED|FAILED) (\d{1,3}): ([^|]+)/.exec(l.trim()); if (m) note(m[1] === "PROVED", Number(m[2]), m[3]!.trim()); }
+    if (!lines.length) for (const c of r?.checks ?? []) note(c.ok === true, Number(c.item), String(c.what ?? ""));
+    for (const c of r?.checks ?? []) if (c.ok === false) failed.add(Number(c.item)); // the tail can lose early lines: a failing check in the full list still counts
   } catch { /* no proof run */ }
   blocks.push(lines.length ? `Checks Loki ran itself (its own proof run, one per line):\n${lines.slice(0, ADVICE_CHECKS_MAX).join("\n")}${lines.length > ADVICE_CHECKS_MAX ? `\n(${lines.length - ADVICE_CHECKS_MAX} more not shown)` : ""}` : "Checks Loki ran itself: none recorded");
   let diff = "";
   if (typeof facts?.repo === "string" && typeof facts.base === "string" && /^[0-9a-f]{7,64}$/i.test(facts.base)) {
-    try { diff = execFileSync("git", ["-C", facts.repo, "diff", "--no-color", "--no-ext-diff", "-U3", facts.base, "--", ".", ":(exclude)*lock*", ":(exclude)*.lock"], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); } catch { diff = ""; }
+    try {
+      const g = (args: string[]): string => execFileSync("git", ["-C", facts.repo as string, ...args], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+      const files = g(["diff", "--name-only", "-z", "--no-renames", facts.base, "--"]).split("\0").filter((f) => f && !LOCKFILE_RE.test(f)).slice(0, 200); // lock files left out (util/lock_ecosystems.ts)
+      diff = files.length ? g(["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U3", facts.base, "--", ...files]) : "";
+    } catch { diff = ""; }
   }
   blocks.push(diff ? `The change (diff against the base, cut to ${ADVICE_DIFF_CHARS} characters):\n${diff.slice(0, ADVICE_DIFF_CHARS)}${diff.length > ADVICE_DIFF_CHARS ? "\n(diff cut)" : ""}` : "The change: the diff could not be read (the checkout is gone)");
-  return { blocks, passing: [...new Set(passing)] };
+  return { blocks, passing, failed, lines: asked };
 }
 /** JUDGE END-OF-RUN ADVICE: one judge call per run after the label is known, over the held items of class work and decision and the run's facts. Cached in
  *  <runDir>/advice.json, so the pull request stage and the terminal ask once. Returns the advice by item key (engine10/hold_labels.ts adviceKey), or null
@@ -242,8 +250,9 @@ export async function endOfRunAdvice(ctx: JudgeCtx, dl: import("../engine10/hold
     if (cached) return cached;
     const held = dl.items.filter((i) => i.class === "work" || i.class === "decision");
     if (!held.length || judgeOff(env)) return null;
-    const keys = held.map((i) => h.adviceKey(i)), ev = adviceEvidence(ctx.runDir);
-    const advice = await judge(ctx, { key: h.ADVICE_KEY, schema: (v) => h.adviceOf(v, keys, ev.passing), eventData: (a) => ({ advice: a }), timeoutMs: 45_000, maxTokens: 1500,
+    const keys = held.map((i) => h.adviceKey(i)), ev = adviceEvidence(ctx.runDir), passing: Record<string, string[]> = {};
+    for (const it of held) { if (it.kind !== "acceptance line not addressed" || !it.file) continue; const n = ev.lines.findIndex((l) => l === it.file || l.slice(0, 160) === it.file || l.trim().slice(0, 160) === it.file) + 1; if (n > 0 && !ev.failed.has(n)) passing[h.adviceKey(it)] = ev.passing[n] ?? []; } // ALREADY-DONE: only the item's own line, only with no failing check
+    const advice = await judge(ctx, { key: h.ADVICE_KEY, schema: (v) => h.adviceOf(v, keys, passing), eventData: (a) => ({ advice: a }), timeoutMs: 45_000, maxTokens: 1500,
       question: "A coding run ended and the items below still hold its result. For each item say whether another run of the same task with the same inputs can help, " +
         "the one next step for the person in one plain sentence, and why. Say \"run loki start again\" only when another run can help. " +
         "Read the per-line proof statuses, the checks Loki ran and the diff first. Set already_done true only when the diff shows the code does what the item asks " +

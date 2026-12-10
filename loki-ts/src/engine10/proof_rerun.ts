@@ -855,12 +855,12 @@ const recordedBase = (repoDir: string, runDir: string): { repo: string; base: st
 };
 /** LITERAL-DATA (e10-20261210T173128Z-1a40): the text of a backtick span with its quoted string literals blanked, and escape sequences such as \\n with them. A
  *  string literal in a code span is the data an example passes to the code (`new Error('database exploded')`), never a product the change must integrate:
- *  read as names, 'database exploded' held a proved line as "names exploded" and 'Invalid input\\nSELECT' as "names nselect". A literal that is a module
- *  specifier (after require(, import(, import or from) is kept: `require('stripe')` still names stripe. A quote with a letter or digit beside it is an
- *  apostrophe, not a literal. Off with LOKI_E10_OWN_CODE_NAMES=0 (the 11.197.0 reading). Pure. */
+ *  read as names, 'database exploded' held a proved line as "names exploded" and 'Invalid input\\nSELECT' as "names nselect". Only a literal with a space
+ *  or an escape in it (a phrase of example data) is blanked: a one-token literal ('stripe', provider: 'sendgrid', a URL) and a module specifier (after
+ *  require(, import(, import or from) are still read. A quote with a letter or digit beside it is an apostrophe, not a literal. Off with LOKI_E10_OWN_CODE_NAMES=0 (the 11.197.0 reading). Pure. */
 export function codeSpanNames(span: string, env: NodeJS.ProcessEnv = process.env): string {
   if (!ownCodeNamesOn(env)) return span;
-  return span.replace(/(\brequire\s*\(\s*|\bimport\s*\(\s*|\bfrom\s+|\bimport\s+)?(?<![A-Za-z0-9_$])(['"])((?:\\.|(?!\2)[^\\\n])*)\2(?![A-Za-z0-9_$])/g, (m, pre: string | undefined) => (pre ? m : " ")).replace(/\\+[nrtvf0]/g, " ");
+  return span.replace(/(\brequire\s*\(\s*|\bimport\s*\(\s*|\bfrom\s+|\bimport\s+)?(?<![A-Za-z0-9_$])(['"])((?:\\.|(?!\2)[^\\\n])*)\2(?![A-Za-z0-9_$])/g, (m, pre: string | undefined, _q: string, body: string) => (pre || !/[\s\\]/.test(body) ? m : " ")).replace(/\\+[nrtvf0]/g, " ");
 }
 /** The whole line with every backtick span read through codeSpanNames, so the capitalized-word rule does not read a literal's words either. */
 const blankLiterals = (line: string, env: NodeJS.ProcessEnv = process.env): string => line.replace(/`([^`]+)`/g, (_m, span: string) => `\`${codeSpanNames(span, env)}\``);

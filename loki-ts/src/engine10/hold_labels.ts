@@ -142,14 +142,17 @@ export const NO_RERUN_NEXT = "Fix or decide it in the pull request before you me
 const cleanText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
 /** The advice schema check: {items: [{key, can_another_run_help, next, why}]} for the keys asked, or null. A next sentence that tells the person to run loki
  *  start again while can_another_run_help is false is dropped (that item keeps the fixed sentence). Pure. */
-export function adviceOf(v: unknown, keys: readonly string[], passing: readonly string[] = []): Record<string, ItemAdvice> | null {
+/** `passing` is by item key: the passing check names of THAT item's own acceptance line, given only for an "acceptance line not addressed" item whose line has
+ *  no failing check (features/opus_consult.ts endOfRunAdvice). Any other item, or a quote of another line's check, never reads already done. */
+export function adviceOf(v: unknown, keys: readonly string[], passing: Readonly<Record<string, readonly string[]>> = {}): Record<string, ItemAdvice> | null {
   const xs = (v as { items?: unknown } | null)?.items; if (!Array.isArray(xs)) return null;
-  const out: Record<string, ItemAdvice> = {}, pass = passing.map((p) => p.toLowerCase().trim()).filter((p) => p.length >= 8);
+  const out: Record<string, ItemAdvice> = {};
   for (const x of xs as Record<string, unknown>[]) {
     const k = Number.isInteger(x?.["n"]) ? keys[(x["n"] as number) - 1] : undefined, can = x?.["can_another_run_help"], next = cleanText(x?.["next"], 300), why = cleanText(x?.["why"], 300);
     if (k === undefined || typeof can !== "boolean" || !next || !why) continue;
     // ALREADY-DONE: accepted only when the judge's evidence quotes a passing check Loki itself gave it (`passing`); a claim with no such check is dropped
     const ev = Array.isArray(x?.["evidence"]) ? (x["evidence"] as unknown[]).map((e) => cleanText(e, 300)).filter((e): e is string => !!e).slice(0, 4) : [];
+    const pass = (passing[k] ?? []).map((p) => p.toLowerCase().trim()).filter((p) => p.length >= 8);
     if (x?.["already_done"] === true && ev.length && ev.some((e) => pass.some((p) => e.toLowerCase().includes(p)))) { out[k] = { can_another_run_help: false, next: alreadyDoneNext(ev), why, already_done: true, evidence: ev }; continue; }
     out[k] = { can_another_run_help: can, next: !can && RERUN_TEXT.test(next) ? NO_RERUN_NEXT : next, why }; // never "run loki start again" when another run cannot help
   }

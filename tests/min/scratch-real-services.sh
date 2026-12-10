@@ -225,8 +225,9 @@ OBC o19 '"met"' && ok "O19 the release rule A accepts: the list writes \`stripe(
 # ---- Literal data (e10-20261210T173128Z-1a40): words inside a string literal of a code span are the example's data, not an outside product. ----
 # The real run: lines 3 and 4 had 2 PROVED steps each and were held as "names nselect" and "names exploded" (proof_rerun.ts codeSpanNames). O20 replays both
 # lines on a git fixture whose base lacks the literal words; O21 is the same with LOKI_E10_OWN_CODE_NAMES=0 (PLANT: codeSpanNames returns the span unchanged,
-# the 11.211-era reading, so both read unmet again). O22 pure: a module specifier literal still names its product (PLANT: blanking every literal, require('stripe')
-# loses stripe), an apostrophe is not a literal, and a capitalized word inside a literal is not read by the capitalized rule either.
+# the 11.197.0 reading, so both read unmet again). O22 pure: a module specifier literal still names its product (PLANT: blanking every literal, require('stripe')
+# loses stripe; PLANT: blanking one-token literals too, 'stripe' and provider: 'sendgrid' lose their product), an apostrophe is not a literal, and a
+# capitalized word inside a phrase literal is not read by the capitalized rule either.
 echo "TEST: string literal words in a code span are not outside product names"
 LF="$T/literal-fixture"; mkdir -p "$LF/src"; git -C "$LF" init -q
 printf 'export function getSafeErrorMessage(error, defaultMsg = "An error occurred") { if (error instanceof Error && /Invalid|required/.test(error.message)) return error.message; return defaultMsg; }\n// database errors and users are hidden; a new error is wrapped\n' > "$LF/src/errorUtils.ts"
@@ -240,14 +241,14 @@ const asks = ["`getSafeErrorMessage(new Error(\x27Invalid input\\\\nSELECT * FRO
 const rr = { exit: 0, seconds: 1, proved: 4, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 2, failed: 0, http: 0 }, "2": { proved: 2, failed: 0, http: 0 } }, facts: { repo: process.env.LF, base } };
 const r = { o20: m.ruleStatus(asks, rr).map((x) => x.status) };
 process.env.LOKI_E10_OWN_CODE_NAMES = "0"; const off = m.ruleStatus(asks, rr); r.o21 = off.map((x) => x.status); r.o21why = [/the line names [^;]*nselect/.test(off[0].reason ?? ""), /the line names [^;]*exploded/.test(off[1].reason ?? "")]; delete process.env.LOKI_E10_OWN_CODE_NAMES;
-r.o22 = [m.outsideNames("`require(\x27stripe\x27)` loads"), m.outsideNames("`don\x27t call sendgrid`"), m.outsideNames("`log(\x27Database Exploded\x27)` is written")];
+r.o22 = [m.outsideNames("`require(\x27stripe\x27)` loads"), m.outsideNames("`don\x27t call sendgrid`"), m.outsideNames("`log(\x27Database Exploded\x27)` is written"), m.outsideNames("Use `\x27stripe\x27` for payments"), m.outsideNames("`provider: \x27sendgrid\x27` is set"), m.outsideNames("`fetch(\x27https://api.stripe.com/v1\x27)` is called")];
 console.log(JSON.stringify(r));' 2>&1)"
 echo "    $OL"
 OLC() { python3 -I -c 'import json, sys
 o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OL" "$1" "$2" 2>/dev/null; }
 OLC o20 '["met", "met"]' && ok "O20 replay of e10-20261210T173128Z-1a40 lines 3 and 4: two passing steps each and only literal words absent from base: met" || bad "O20: $OL"
 OLC o21 '["unmet", "unmet"]' && OLC o21why '[true, true]' && ok "O21 plant (LOKI_E10_OWN_CODE_NAMES=0, literals read as names): both lines held again on nselect and exploded" || bad "O21: $OL"
-OLC o22 '[["require", "stripe"], ["don", "t", "call", "sendgrid"], ["log"]]' && ok "O22 require('stripe') still names stripe; an apostrophe is not a literal; 'Database Exploded' is read by neither rule" || bad "O22: $OL"
+OLC o22 '[["require", "stripe"], ["don", "t", "call", "sendgrid"], ["log"], ["stripe"], ["provider", "sendgrid"], ["fetch", "https", "api", "stripe", "com", "v1"]]' && ok "O22 one-token literals and specifiers still name their product (require('stripe'), 'stripe', provider: 'sendgrid', a URL); an apostrophe is not a literal; the phrase 'Database Exploded' is read by neither rule" || bad "O22: $OL"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----
 # L1: a script run through util/shell.ts run wrapped in withScratchMarker (the marker on descriptor 3) makes a directory directly under /tmp and starts a python
 # listener that double-forks, setsids and runs under env -i, then exits. After cleanupSessionScratch it is stopped (why: the marker), its directory is gone, and
