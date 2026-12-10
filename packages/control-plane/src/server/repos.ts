@@ -1,8 +1,13 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
 import { execFile } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, resolve, sep } from "node:path";
+import { coveredIssues } from "../../../../loki-ts/src/commands/issues_run.ts";
+import { findRun, parseRemote, readIssue, readLease, recordDir } from "../../../../loki-ts/src/util/repo_record.ts";
+import { sourceId as shipSourceId } from "../shipper/ship.ts";
+import { registryRepos } from "./spawn.ts";
 import { and, asc, desc, eq, gt, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
@@ -199,22 +204,111 @@ export function mountPrState(act: Hono, db: Db, peerIsLoopback: (c: Context) => 
   });
 }
 
+// ---- the machine record (loki-ts/src/util/repo_record.ts, plan 2026-12-09 section 5): repositories known by key, and run folders found through it ----
+
+/** A repository the Hub can act on: its record key, its GitHub owner/name (null for a local or non-GitHub key) and its record directory (null when
+ *  this machine has no record for it yet, for example a repository known only from runs another machine shipped). */
+export interface KnownRepo { key: string; ownerName: string | null; dir: string | null }
+const HOST_KEY = /^[a-z0-9_][a-z0-9_.-]{0,99}\/[^/]/;
+/** The record directory of a key when record.json is there and names that key; null otherwise (a bad key never throws). */
+export function recordOf(key: string): string | null {
+  try {
+    const dir = recordDir(key);
+    const j = JSON.parse(readFileSync(join(dir, "record.json"), "utf8")) as { id?: unknown; display?: unknown };
+    return j.id === key ? dir : null;
+  } catch { return null; }
+}
+const recordDisplay = (dir: string): string | null => {
+  try { const d = (JSON.parse(readFileSync(join(dir, "record.json"), "utf8")) as { display?: unknown }).display; return typeof d === "string" && OWNER_NAME.test(d) ? d : null; } catch { return null; }
+};
+/** Resolves what the Hub page sends: "owner/name" (the GitHub name, any case), a record key ("github.com/owner/name", "local/<root>"), or a registered
+ *  folder's display name (the older form). Known means a record exists for the key, or a run recorded that origin_repo (compared case-insensitively).
+ *  Null for anything else. The record wins for the spelling of owner/name; the path never leaves the server. */
+export function resolveRepo(db: Db, repo: string): KnownRepo | null {
+  const r = repo.trim();
+  if (!r || r.length > 300 || r.includes("\0")) return null;
+  let key: string | null = null, given: string | null = null;
+  if (OWNER_NAME.test(r) && r.split("/").length === 2) { key = parseRemote(`https://github.com/${r}`)?.key ?? null; given = r; }
+  else if (HOST_KEY.test(r) && r.split("/").length >= 2) { key = r === r.toLowerCase() ? r : null; }
+  else { const o = registeredOwnerName(db, r); if (o) { key = parseRemote(`https://github.com/${o}`)?.key ?? null; given = o; } }
+  if (!key) return null;
+  const dir = recordOf(key);
+  const segs = key.split("/"), github = segs[0] === "github.com" && segs.length === 3;
+  const slug = github ? `${segs[1]}/${segs[2]}` : null;
+  const seen = slug ? db.selectDistinct({ o: runs.originRepo }).from(runs).where(sql`lower(${runs.originRepo}) = ${slug}`).all().map((x) => x.o).find((o): o is string => !!o && OWNER_NAME.test(o)) ?? null : null;
+  if (!dir && !seen) return null;
+  return { key, ownerName: slug ? (dir ? recordDisplay(dir) : null) ?? seen ?? given ?? slug : null, dir };
+}
+
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const realDir = (p: string): string | null => { try { const r = realpathSync(p); return statSync(r).isDirectory() ? r : null; } catch { return null; } };
+/** The folder a run ran in, for stop, retry, resume, steer, ready and publish. local_repos first (filled by local discovery); else the record index:
+ *  the run's start line in a record's runs.jsonl (findRun), accepted only when the record is under ~/.loki/repos, the folder exists and is a managed
+ *  worktree of that record (under <record>/worktrees/) or a folder registered for this source (the record's checkouts/<source>.json, local_repos or
+ *  the projects registry), and sourceId(folder) equals the source asked for. Anything else is null. Never throws. */
+export function runFolderOf(db: Db, source: string, run: string): string | null {
+  if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return null;
+  try {
+    const row = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
+    const known = row ? realDir(row.p) : null;
+    if (known) return known;
+    const hit = findRun(source, run);
+    if (!hit) return null;
+    const root = realDir(join(process.env.HOME || homedir(), ".loki", "repos")), rec = realDir(hit.dir), folder = realDir(hit.start.path);
+    if (!root || !rec || !folder || !rec.startsWith(root + sep)) return null;
+    const wt = realDir(join(rec, "worktrees"));
+    const managed = !!wt && folder.startsWith(wt + sep);
+    let registered = false;
+    try { const j = JSON.parse(readFileSync(join(rec, "checkouts", `${source}.json`), "utf8")) as { path?: unknown; source_id?: unknown }; registered = j.source_id === source && typeof j.path === "string" && realDir(j.path) === folder; } catch { /* not registered there */ }
+    if (!registered) registered = [...db.select({ p: localRepos.realpath }).from(localRepos).all().map((x) => x.p), ...registryRepos()].some((p) => realDir(p) === folder);
+    if (!managed && !registered) return null;
+    return shipSourceId(folder) === source ? folder : null;
+  } catch { return null; }
+}
+
+/** GET /v1/repos/issues row. updated_at is gh's updatedAt; leased_by is a live lease from the record (never its folder); last_run from the record's issue file. */
+export type IssueRow = { number: number; title: string; url: string; labels: string[]; updated_at: string | null; covered_by_pr: boolean; live: boolean; leased_by: { run_id: string; host_id: string; expires_at: string } | null; last_run: string | null };
+export const ISSUES_LIMIT = 200, PRS_LIMIT = 500;
+/** The open issue numbers an open Loki pull request already covers (issues_run.ts coveredIssues, the rule `loki issues run` dedupes by), or null when
+ *  gh could not list them. */
+export async function coveredByPr(gh: GhRunner, ownerName: string): Promise<Set<number> | null> {
+  const r = await gh(["pr", "list", "--repo", ownerName, "--state", "open", "--json", "number,headRefName,body,url", "--limit", String(PRS_LIMIT)]);
+  if (r.code !== 0) return null;
+  try { const j = JSON.parse(r.stdout) as unknown; return Array.isArray(j) ? coveredIssues(ownerName, j as { headRefName?: string; body?: string }[]) : null; } catch { return null; }
+}
+/** The live lease on issue n in a record, as the Hub may show it (no pid, no folder), or null. */
+export function liveLease(dir: string | null, n: number): { run_id: string; host_id: string; expires_at: string } | null {
+  if (!dir) return null;
+  const l = readLease(dir, n);
+  return l && l.live ? { run_id: l.lease.run_id, host_id: l.lease.host_id, expires_at: l.lease.expires_at } : null;
+}
+
 export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, repoDir?: string, gh: GhRunner = defaultGh): void {
   mountPrState(act, db, peerIsLoopback, gh);
+  // GET /v1/repos/issues?repo=<owner/name | record key | folder name>: { repo, key, issues: IssueRow[], prs_checked }. Open issues, newest gh order,
+  // at most ISSUES_LIMIT. A repository with no local folder works when a record or a shipped run names it. prs_checked false: gh could not list the
+  // open pull requests, so covered_by_pr is false for every row and the start route refuses until it can.
   act.get("/v1/repos/issues", async (c) => {
     if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
-    const repo = c.req.query("repo") ?? "";
-    const ownerName = repo ? registeredOwnerName(db, repo) : null;
-    if (!ownerName) return c.json({ error: "repo is not a registered repo with a known owner/name" }, 400);
-    const r = await gh(["issue", "list", "--repo", ownerName, "--state", "open", "--json", "number,title,url", "--limit", "50"]);
+    const known = resolveRepo(db, c.req.query("repo") ?? "");
+    if (!known) return c.json({ error: "repo is not a repository this machine knows (give owner/name of a repository Loki has run on)" }, 400);
+    if (!known.ownerName) return c.json({ error: "issue listing needs a GitHub repository; this one has no GitHub remote" }, 400);
+    const r = await gh(["issue", "list", "--repo", known.ownerName, "--state", "open", "--json", "number,title,url,labels,updatedAt", "--limit", String(ISSUES_LIMIT)]);
     if (r.code !== 0) return c.json({ error: `gh issue list failed: ${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}` }, 502);
-    try {
-      const j = JSON.parse(r.stdout) as unknown;
-      if (!Array.isArray(j)) throw new Error("not an array");
-      const issues = j.filter((i): i is { number: number; title: string; url: string } => !!i && Number.isInteger((i as { number?: unknown }).number) && typeof (i as { title?: unknown }).title === "string" && typeof (i as { url?: unknown }).url === "string")
-        .map((i) => ({ number: i.number, title: i.title, url: i.url }));
-      return c.json({ issues });
-    } catch (e) { return c.json({ error: `gh returned unreadable output: ${(e as Error).message}` }, 502); }
+    let raw: unknown;
+    try { raw = JSON.parse(r.stdout); if (!Array.isArray(raw)) throw new Error("not an array"); } catch (e) { return c.json({ error: `gh returned unreadable output: ${(e as Error).message}` }, 502); }
+    const covered = await coveredByPr(gh, known.ownerName);
+    const issues: IssueRow[] = (raw as unknown[]).filter((i): i is { number: number; title: string; url: string; labels?: unknown; updatedAt?: unknown } => !!i && Number.isSafeInteger((i as { number?: unknown }).number) && (i as { number: number }).number > 0 && typeof (i as { title?: unknown }).title === "string" && typeof (i as { url?: unknown }).url === "string")
+      .slice(0, ISSUES_LIMIT).map((i) => {
+        const lease = liveLease(known.dir, i.number);
+        return {
+          number: i.number, title: i.title, url: i.url,
+          labels: Array.isArray(i.labels) ? i.labels.map((l) => (l && typeof (l as { name?: unknown }).name === "string" ? (l as { name: string }).name : null)).filter((x): x is string => x !== null) : [],
+          updated_at: typeof i.updatedAt === "string" ? i.updatedAt : null, covered_by_pr: !!covered?.has(i.number), live: lease !== null, leased_by: lease,
+          last_run: known.dir ? readIssue(known.dir, i.number)?.last_run ?? null : null,
+        };
+      });
+    return c.json({ repo: known.ownerName, key: known.key, issues, prs_checked: covered !== null });
   });
   // default_repo is the folder name of the directory the service was launched from (what a run with no repo chip uses); the path itself is never sent.
   const defaultRepo = repoDir ? basename(resolve(repoDir)) || null : null;

@@ -124,8 +124,9 @@ case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$re
 
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
-mkdir -p "$T/decisions"
-res="$(bun "$ROOT/tests/min/fixtures/control-decisions.ts" "$ROOT" "$T/decisions" 2>&1)"
+mkdir -p "$T/decisions/home"
+# its own throwaway HOME: the B3 ready leg writes a machine record (~/.loki/repos) that no other block should see
+res="$(env HOME="$T/decisions/home" bun "$ROOT/tests/min/fixtures/control-decisions.ts" "$ROOT" "$T/decisions" 2>&1)"
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "decisions: ${l#PASS }" ;; FAIL\ *) bad "decisions: ${l#FAIL }" ;; esac
 done <<< "$res"

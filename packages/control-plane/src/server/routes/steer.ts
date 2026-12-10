@@ -20,14 +20,15 @@
 // Every accepted or refused request writes one actions row (audit) with the actor and time. The text never reaches a shell; it is capped at
 // 2000 characters, cleaned, quoted line by line and marked as user direction, so it cannot forge a directive header or close the guidance block.
 import { createHash, randomBytes } from "node:crypto";
-import { linkSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { readRunControl, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { actions, events, localRepos, runs } from "../../db/schema.ts";
+import { actions, events, runs } from "../../db/schema.ts";
+import { runFolderOf } from "../repos.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -149,9 +150,7 @@ type Fail = { status: 400 | 404; code: string; error: string };
 /** Resolves :source/:run through the server's records only. */
 export function resolveRun(db: Db, source: string, run: string): Resolved | Fail {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return { status: 400, code: "invalid_run_id", error: "invalid run id" };
-  const repoRow = db.select().from(localRepos).where(eq(localRepos.sourceId, source)).get();
-  let repo = "";
-  try { repo = repoRow ? realpathSync(repoRow.realpath) : ""; } catch { repo = ""; }
+  const repo = runFolderOf(db, source, run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
   if (!repo) return { status: 404, code: "repo_not_local", error: "this run's repository is not known on this machine" };
   if (!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()) return { status: 404, code: "run_not_found", error: "run not found" };
   const lokiDir = join(repo, ".loki"), runsRoot = join(lokiDir, "runs"), runDir = resolve(runsRoot, run);

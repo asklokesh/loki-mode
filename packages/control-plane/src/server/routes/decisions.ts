@@ -30,7 +30,7 @@ import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run
 import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
-import { defaultGh, type GhRunner } from "../repos.ts";
+import { defaultGh, runFolderOf, type GhRunner } from "../repos.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
@@ -301,9 +301,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt, so there is nothing to publish", code: "no_receipt" });
     if (v.prUrl) return done(409, "refused", { error: "this run already has a pull request", code: "pr_exists", pr_url: v.prUrl });
     if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or PARTIAL is published; this one reads ${v.label ?? "no label"}`, code: "not_publishable", display_label: v.label });
-    const repoRow = sql.query("select realpath from local_repos where source_id = ?").get(k.source) as { realpath: string } | null;
-    let repo = "";
-    try { repo = repoRow ? realpathSync(repoRow.realpath) : ""; } catch { repo = ""; }
+    const repo = runFolderOf(db, k.source, k.run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
     if (!repo) return done(404, "refused", { error: "this run's repository is not known on this machine", code: "repo_not_local" });
     const key = `publish:${k.source}/${k.run}`;
     if (busy.has(key)) return done(409, "refused", { error: "this run is already being published", code: "busy" });
@@ -342,7 +340,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (prev && prev.comment_posted === 1 && prev.status_set === 1) return done(200, "unchanged", { ok: true, existing: true, pr_url: prev.pr_url, by: prev.actor, at: prev.created_at, comment_posted: true, status_set: true });
     const pm = PR_URL.exec(v.prUrl ?? "");
     if (!pm) return done(409, "refused", { error: "the run has no GitHub pull request", code: "no_pull_request" });
-    const repoRow = sql.query("select realpath from local_repos where source_id = ?").get(k.source) as { realpath: string } | null;
+    const folder = runFolderOf(db, k.source, k.run); // local_repos, else the record index (a run in a Loki-managed worktree); the head rule below is unchanged
+    const repoRow = folder ? { realpath: folder } : null;
     if (!repoRow) return done(404, "refused", { error: "this run's repository is not known on this machine", code: "repo_not_local" });
     // The pinned origin: this checkout's remote.origin.url, which must name the repository the run recorded in its signed prefix and the pull request's.
     const origin = (deps.originOf ?? readOriginUrl)(repoRow.realpath), originRepo = githubRepoFromUrl(origin);

@@ -119,6 +119,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/pr-state", "machine"],
   ["GET", "/v1/repos", "machine"],
   ["GET", "/v1/repos/issues", "machine"],
+  ["POST", "/v1/repos/start-issues", "machine"], // Hub multi-issue start (routes/start.ts): spawns loki start on this machine, as /v1/start does
   ["GET", "/v1/ask/threads", "machine"],
   ["GET", "/v1/ask/threads/:id", "machine"],
   ["GET", "/v1/ask/messages/:id/stream", "machine"],

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../loki-ts/src/runner/types.ts";
+import { sourceId as shipSourceId } from "../shipper/ship.ts";
 
 const ISSUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,8}$/;
 // A free-text task: letters, digits, spaces and a small punctuation set. No colon, quotes, backticks, $, ;, &, |, <, >, parens, braces, backslash or control chars.
@@ -96,6 +97,66 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (workspace !== undefined) return { ok: true, argv: [bin, "workspace", "run", workspace, target], cwd, env: runEnv };
   const flags = [...(provider !== undefined ? ["--provider", provider] : []), ...(budget !== undefined ? ["--budget", budget] : []), ...roleArgs];
   return { ok: true, argv: issue ? [bin, "start", target, ...flags] : [bin, "start", "--brief", target, ...flags], cwd, env: runEnv };
+}
+
+export const MANY_MAX = 20, PARALLEL_MAX = 4, PARALLEL_DEFAULT = 3;
+/** A start-issues request with its numbers and options checked. Order of the refusals: numbers, per_run_usd, parallel, where, checkout. */
+export type ManyBody = { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout: string | null; per_run_usd: number; parallel: number };
+export function checkMany(body: unknown): { ok: true; b: ManyBody } | { ok: false; error: string } {
+  const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+  if (typeof b.repo !== "string" || b.repo === "") return { ok: false, error: "repo must be owner/name of a known repository" };
+  const n = b.numbers;
+  if (!Array.isArray(n) || n.length === 0) return { ok: false, error: "numbers must list at least one issue number" };
+  if (n.length > MANY_MAX) return { ok: false, error: `numbers lists at most ${MANY_MAX} issues at once` };
+  if (!n.every((x) => typeof x === "number" && Number.isSafeInteger(x) && x > 0 && x < 1e9)) return { ok: false, error: "numbers must be positive whole issue numbers" };
+  if (new Set(n).size !== n.length) return { ok: false, error: "numbers must not repeat an issue" };
+  const usd = typeof b.per_run_usd === "number" && Number.isFinite(b.per_run_usd) ? String(b.per_run_usd) : typeof b.per_run_usd === "string" ? b.per_run_usd : "";
+  if (!BUDGET.test(usd) || !(Number(usd) > 0)) return { ok: false, error: "per_run_usd is required: a positive USD amount per run such as 5 or 5.50" };
+  const par = b.parallel === undefined || b.parallel === null ? PARALLEL_DEFAULT : b.parallel;
+  if (typeof par !== "number" || !Number.isInteger(par) || par < 1 || par > PARALLEL_MAX) return { ok: false, error: `parallel must be a whole number from 1 to ${PARALLEL_MAX}` };
+  const where = b.where === undefined ? "managed" : b.where;
+  if (where !== "managed" && where !== "checkout") return { ok: false, error: "where must be managed or checkout" };
+  const checkout = b.checkout === undefined || b.checkout === null || b.checkout === "" ? null : b.checkout;
+  if (where === "checkout" && (typeof checkout !== "string" || !/^[0-9a-f]{16}$/.test(checkout))) return { ok: false, error: "checkout must be the id of a folder that has run Loki on this repository" };
+  if (where === "managed" && checkout !== null) return { ok: false, error: "checkout is only for where: checkout" };
+  return { ok: true, b: { repo: b.repo, numbers: n as number[], where, checkout: checkout as string | null, per_run_usd: Number(usd), parallel: par } };
+}
+
+/** Plans the one detached `loki start` of a Hub multi-issue start (plan 2026-12-09 section 10). recordDirs are the record directories of the
+ *  repository the route resolved (the first that holds record.json is used). Two or more issues: `loki start <ref...> --parallel K`, each run's own cap
+ *  in LOKI_START_RUN_CAP_USD (never --max-cost, which a many-issue start reads as one shared total). One issue: `loki start <ref> --isolation worktree
+ *  --max-cost <usd>`. cwd is the record directory (not a git repository, so the CLI takes the managed worktree path) or, for where: checkout, the
+ *  folder the record registered under that id (kind user, still a git repository, its source id unchanged). argv only, no shell. */
+export function planMany(body: unknown, recordDirs: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): { ok: true; argv: string[]; cwd: string; env: Record<string, string> } | { ok: false; error: string } {
+  const m = checkMany(body);
+  if (!m.ok) return m;
+  const dir = recordDirs.find((d) => { try { return statSync(join(d, "record.json")).isFile(); } catch { return false; } });
+  if (!dir) return { ok: false, error: "this repository has no record on this machine yet; run loki start once in a checkout of it" };
+  let slug: string;
+  try {
+    const rec = JSON.parse(readFileSync(join(dir, "record.json"), "utf8")) as { id?: unknown; display?: unknown };
+    const segs = typeof rec.id === "string" ? rec.id.split("/") : [];
+    if (segs[0] !== "github.com" || segs.length !== 3) return { ok: false, error: "starting issues needs a GitHub repository" };
+    slug = typeof rec.display === "string" && rec.display.toLowerCase() === `${segs[1]}/${segs[2]}` ? rec.display : `${segs[1]}/${segs[2]}`;
+  } catch { return { ok: false, error: "this repository's record cannot be read" }; }
+  if (!ISSUE.test(`${slug}#1`)) return { ok: false, error: "this repository's name cannot be used in an issue reference" };
+  let cwd = dir;
+  if (m.b.where === "checkout") {
+    let path = "";
+    try {
+      const j = JSON.parse(readFileSync(join(dir, "checkouts", `${m.b.checkout}.json`), "utf8")) as { path?: unknown; source_id?: unknown; kind?: unknown };
+      if (j.source_id === m.b.checkout && j.kind === "user" && typeof j.path === "string") path = j.path;
+    } catch { /* not registered */ }
+    let real = "";
+    try { real = realpathSync(path); } catch { real = ""; }
+    if (!real || !statSync(real).isDirectory() || shipSourceId(real) !== m.b.checkout) return { ok: false, error: "checkout is not a folder of this repository on this machine" };
+    const refusal = repoRefusal(real, env);
+    if (refusal) return { ok: false, error: refusal };
+    cwd = real;
+  }
+  const refs = m.b.numbers.map((n) => `${slug}#${n}`), usd = String(m.b.per_run_usd);
+  const argv = refs.length === 1 ? [bin, "start", refs[0]!, "--isolation", "worktree", "--max-cost", usd] : [bin, "start", ...refs, "--parallel", String(m.b.parallel)];
+  return { ok: true, argv, cwd, env: { LOKI_START_RUN_CAP_USD: usd, LOKI_START_PARALLEL: String(m.b.parallel) } };
 }
 
 /** Hub: the command that publishes a finished run whose pull request was not opened (push its branch, open the pull request). The one place its

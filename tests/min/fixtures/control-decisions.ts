@@ -375,6 +375,41 @@ await leg("hub actions: a failed publish answers 502 in git's own words; one tha
   eq([dec.prUrlIn("see https://github.com/a/b/pull/12."), dec.prUrlIn("https://github.com/a/b/pull/12x"), dec.prUrlIn("none")], ["https://github.com/a/b/pull/12", null, null], "link parsing");
   pubOut = { exit: 0, stdout: "", stderr: "" };
 });
+// Builder 3 (plan 2026-12-09 section 10): ready resolves the run's folder through repos.ts runFolderOf, so a run in a Loki-managed worktree of the
+// machine record (no local_repos row) can be marked ready; the head rule is unchanged. A start line whose folder is outside the record and not
+// registered is refused (404 repo_not_local). The record lives under the throwaway HOME control-ui.sh sets for this block ($T/decisions/home).
+await leg("B3 ready: a run whose folder is only a managed worktree in the record is marked ready; a forged start line outside the record is refused (404 repo_not_local)", async () => {
+  if (!process.env.HOME || !realpathSync(process.env.HOME).startsWith(T)) throw new Error("HOME is not a throwaway directory under the temp dir; refusing to write a record");
+  process.env.LOKI_RECORD_LOOKUP = "0";
+  const RR = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const ship = await import(join(CP, "shipper/ship.ts"));
+  const rdir = RR.recordDir("github.com/o/r"), W = join(rdir, "worktrees", "wt-hub-rw");
+  mkdirSync(join(rdir, "worktrees"), { recursive: true });
+  const g2 = (cwd: string, ...a: string[]) => { const r = spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: T, GIT_CONFIG_NOSYSTEM: "1" } }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  g2(T, "clone", "-q", REPO, W); g2(W, "remote", "set-url", "origin", "https://github.com/o/r.git");
+  RR.repoRecord(W);
+  const run = "hub-rw", body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: HEAD, wall: { files: [{ path: join(W, WALL_REL), sha256: createHash("sha256").update(WALL_BYTES).digest("hex") }], passed: true }, not_proven: [] };
+  const hash = computeReceiptHash(body) as string;
+  mkdirSync(join(W, ".loki", "runs", run), { recursive: true });
+  writeFileSync(join(W, ".loki", "runs", run, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: hash, verification: { jwt: null, kid: null } }, null, 2) + "\n");
+  const O = join(T, "outside-rw"); mkdirSync(O, { recursive: true });
+  const SW = ship.sourceId(W), SO = ship.sourceId(O);
+  for (const [src, path, kind] of [[SW, W, "managed"], [SO, O, "user"]] as const) {
+    RR.appendRun(rdir, { ev: "start", run_id: run, host_id: "h-test", source_id: src, path, kind, issue: 101, branch: `loki/${run}`, started_at: "2026-12-09T15:37:21.000Z" });
+    const r = await call(t.app, "POST", "/v1/ingest", { tok: OWNER, body: { source: src, run_id: run, events: runEvents(run, (e) => { if (e.type === "receipt.sealed") e.data.receipt_sha256 = hash; }) } });
+    ok(r.status === 200, `ingest ${src}: ${r.status} ${r.text}`);
+    eq((await call(t.app, "POST", `/v1/runs/${src}/${run}/decisions`, { tok: OWNER, body: { item: itemId, decision: "fair" } })).status, 200, `decide ${src}`);
+  }
+  const before = prState;
+  prState = { ...prState, isDraft: true, headRefOid: HEAD };
+  const n0 = pushCalls().length;
+  const forged = await call(t.app, "POST", `/v1/runs/${SO}/${run}/ready`, { tok: OWNER, body: {} });
+  eq([forged.status, forged.json.code, pushCalls().length - n0], [404, "repo_not_local", 0], `forged ${forged.text.slice(0, 200)}`);
+  const r = await call(t.app, "POST", `/v1/runs/${SW}/${run}/ready`, { tok: OWNER, body: {} });
+  prState = before;
+  eq([r.status, r.json.comment_posted, r.json.status_set], [200, true, true], `managed worktree ready ${r.text.slice(0, 300)}`);
+  eq(pushCalls().slice(n0).map((c) => c[0]), ["pr-ready", "comment", "status"], "pushed through the script once");
+});
 await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/:run is identical with and without the module registered", async () => {
   const with1 = (await call(t.app, "GET", "/v1/runs/srcH/hub-r2", { tok: OWNER })).text;
   mods.splice(decAt, 1);

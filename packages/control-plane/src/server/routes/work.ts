@@ -74,7 +74,7 @@ function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<strin
 
 export function listWork(db: Db, q: WorkQuery) {
   const where = and(
-    q.repo ? eq(runs.originRepo, q.repo) : undefined,
+    q.repo ? sql`lower(${runs.originRepo}) = ${q.repo.toLowerCase()}` : undefined, // Owner/Name and owner/name are one repository (GitHub ignores case)
     q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
   );
   const fetched = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(WORK_MAX_RUNS + 1).all();
@@ -109,9 +109,9 @@ export function listWork(db: Db, q: WorkQuery) {
     return "delivered";
   };
 
-  // Group, newest first: one item per issue ref, a run with none is its own item.
+  // Group, newest first: one item per issue ref (compared lower case: Owner/Name#1 and owner/name#1 are one issue), a run with none is its own item.
   const groups = new Map<string, Row[]>();
-  for (const r of rows) { const g = r.issueRef ? `issue:${r.issueRef}` : `run:${keyOf(r)}`; const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
+  for (const r of rows) { const g = r.issueRef ? `issue:${r.issueRef.toLowerCase()}` : `run:${keyOf(r)}`; const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
   const all: (ReturnType<typeof item> & { hidden: boolean })[] = [];
   function item(id: string, list: Row[]) {
     const latest = list[0]!, lp = p.get(keyOf(latest))!, l = label(latest);

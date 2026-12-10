@@ -1,12 +1,28 @@
 // CPE-07: POST /v1/runs (and the /v1/start alias) starts a run. Registered on the loopback-only router, so a non-loopback bind never has it.
+// Hub multi-issue start: POST /v1/repos/start-issues (plan 2026-12-09 section 10), on the same router and behind the same guards, in the same order.
+import { randomBytes } from "node:crypto";
 import type { Context } from "hono";
 import type { StartPlan } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { audit } from "../audit.ts";
 import { basename, resolve } from "node:path";
-import { planStart, registryRepos, runCheck, spawnStart } from "../spawn.ts";
-import { repoPathsByName } from "../repos.ts";
+import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
+import { checkMany, planMany, planStart, registryRepos, runCheck, spawnStart } from "../spawn.ts";
+import { coveredByPr, defaultGh, liveLease, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
+
+const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+/** The in-flight key of one issue: its repository's record key and the number, whichever route or folder starts it. */
+export const issueKey = (repoKey: string, n: number): string => `issue:${repoKey}#${n}`;
+/** /v1/start's in-flight key: an issue target is keyed by its repository and number (it runs in a checkout of that repository, not in the server
+ *  folder every issue target is planned from), anything else by the folder it runs in. So one live start never blocks another repository. */
+export function startKey(target: string | undefined, cwd: string): string {
+  const m = target ? ISSUE_TARGET.exec(target.trim()) : null;
+  const key = m ? parseRemote(`https://github.com/${m[1]}`)?.key : null;
+  return key ? issueKey(key, Number(m![2])) : `cwd:${cwd}`;
+}
+export type IssueAnswer = { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: string | null };
 
 /** A browser always sends Origin on a cross-site POST. Absent is a non-browser client (allowed, the peer check still applies); present must be a loopback http(s) origin. */
 export function originOk(origin: string | undefined | null): boolean {
@@ -45,10 +61,11 @@ export function mount(ctx: RouteCtx): void {
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
     const { plan, target } = p;
-    if (inflight.has(plan.cwd)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: "a run is already starting or running in this repo" }, 409); }
-    inflight.add(plan.cwd);
-    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, () => inflight.delete(plan.cwd), plan.env);
-    if ("error" in r) { inflight.delete(plan.cwd); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
+    const key = startKey(target, plan.cwd);
+    if (inflight.has(key)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: key.startsWith("issue:") ? "this issue is already starting or running from this Hub" : "a run is already starting or running in this repo" }, 409); }
+    inflight.add(key);
+    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, () => inflight.delete(key), plan.env);
+    if ("error" in r) { inflight.delete(key); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
     audit(db, { kind: "run.start", target, result: "started", detail: `pid ${r.pid}; ${plan.argv.slice(1).join(" ")}` });
     return c.json({ ok: true, pid: r.pid, command: plan.argv.slice(1).join(" ") });
   };
@@ -65,4 +82,58 @@ export function mount(ctx: RouteCtx): void {
   });
   act.post("/v1/runs", handler);
   act.post("/v1/start", handler);
+
+  // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd, parallel?}
+  //   -> 200 {ok: true, pid, command, batch, issues: IssueAnswer[]} when at least one issue started (one detached loki start for all of them),
+  //   -> 409 {ok: false, error, issues: IssueAnswer[]} when none did (each refused or skipped with its reason), other refusals {error} with 400/403/413/502/500.
+  // Per issue: refused when it is already starting from this Hub (key: repository and number) or a live lease in the record holds it; skipped when an
+  // open Loki pull request covers it (fail closed: no start when gh cannot list the open pull requests). One audit row per issue.
+  act.post("/v1/repos/start-issues", async (c: Context) => {
+    const kind = "run.start_issues";
+    const refuse = (status: 400 | 403 | 413 | 500 | 502, error: string, target?: string) => { audit(db, { kind, target, result: status === 500 || status === 502 ? "error" : "refused", detail: error }); return c.json({ error }, status); };
+    if (!local(c)) return refuse(403, "loopback JSON requests only");
+    if (!originOk(c.req.header("origin"))) return refuse(403, "origin not allowed");
+    const text = await c.req.text();
+    if (text.length > 20_000) return refuse(413, "body too large");
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return refuse(400, "invalid JSON"); }
+    const repo = (body as { repo?: unknown } | null)?.repo;
+    const known = typeof repo === "string" ? resolveRepo(db, repo) : null;
+    if (!known || !known.ownerName) return refuse(400, "repo is not a GitHub repository this machine knows", typeof repo === "string" ? repo.slice(0, 200) : undefined);
+    const target = known.ownerName;
+    const first = planMany(body, known.dir ? [known.dir] : [], ctx.startBin);
+    if (!first.ok) return refuse(400, first.error, target);
+    const m = checkMany(body);
+    if (!m.ok) return refuse(400, m.error, target);
+    const covered = await coveredByPr(ctx.ghImpl ?? defaultGh, known.ownerName);
+    if (!covered) return refuse(502, "could not list the open pull requests with gh, so a start could open a duplicate; nothing was started", target);
+    const answers: IssueAnswer[] = [], go: number[] = [];
+    for (const n of m.b.numbers) {
+      const lease = liveLease(known.dir, n);
+      if (inflight.has(issueKey(known.key, n))) answers.push({ number: n, status: "refused", reason: "this issue is already starting or running from this Hub", code: "in_flight" });
+      else if (lease) answers.push({ number: n, status: "refused", reason: `run ${lease.run_id} holds this issue (until ${lease.expires_at})`, code: "leased" });
+      else if (covered.has(n)) answers.push({ number: n, status: "skipped", reason: "an open Loki pull request already covers this issue", code: "covered_by_pr" });
+      else { answers.push({ number: n, status: "started", reason: null, code: null }); go.push(n); }
+    }
+    const each = (result: (a: IssueAnswer) => string, detail: (a: IssueAnswer) => string) => { for (const a of answers) audit(db, { kind: "run.start_issue", target: `${target}#${a.number}`, result: result(a), detail: detail(a) }); };
+    if (go.length === 0) {
+      each((a) => a.status, (a) => a.reason ?? "");
+      return c.json({ ok: false, error: "nothing was started", issues: answers }, 409);
+    }
+    const plan = planMany({ ...(body as object), numbers: go }, [known.dir!], ctx.startBin);
+    if (!plan.ok) return refuse(400, plan.error, target);
+    const keys = go.map((n) => issueKey(known.key, n));
+    for (const k of keys) inflight.add(k);
+    const r = await (ctx.spawnImpl ?? spawnStart)(plan.argv, plan.cwd, () => { for (const k of keys) inflight.delete(k); }, plan.env);
+    if ("error" in r) {
+      for (const k of keys) inflight.delete(k);
+      each((a) => (a.status === "started" ? "error" : a.status), (a) => (a.status === "started" ? r.error : a.reason ?? ""));
+      return c.json({ error: r.error }, 500);
+    }
+    const shown = plan.argv.slice(1).join(" ");
+    let batch: string | null = `hub-${new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15)}-${randomBytes(3).toString("hex")}`;
+    try { writeBatch(known.dir!, { id: batch, numbers: go, per_run_usd: m.b.per_run_usd, parallel: m.b.parallel, pid: r.pid, pid_start: processStartTime(r.pid) ?? "", created_at: new Date().toISOString(), where: m.b.where, checkout: m.b.checkout }); } catch { batch = null; }
+    each((a) => a.status, (a) => (a.status === "started" ? `pid ${r.pid}; batch ${batch ?? "not written"}; ${shown}` : a.reason ?? ""));
+    return c.json({ ok: true, pid: r.pid, command: shown, batch, issues: answers });
+  });
 }

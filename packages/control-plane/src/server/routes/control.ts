@@ -1,11 +1,12 @@
 // CPE-09 run control: POST /v1/runs/:source/:run/stop | retry | resume. Loopback-only (registered on `act`, real peer checked by ctx.local), every action audited.
 // stop signals only the pid recorded in <run dir>/run.pid after three checks (see verifyRunPid); it never kills by name or pattern.
 // retry and resume spawn `loki` through the same argv-only, stripped-env path as /v1/start (spawnStart).
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
-import { localRepos, runs } from "../../db/schema.ts";
+import { runs } from "../../db/schema.ts";
+import { runFolderOf } from "../repos.ts";
 import { planStart, spawnStart } from "../spawn.ts";
 import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
@@ -27,9 +28,8 @@ export function mount(ctx: RouteCtx): void {
       const source = c.req.param("source"), id = c.req.param("run"), target = `${source}/${id}`;
       const done: Done = (status, result, body, detail) => { audit(db, { kind: `run.${kind}`, target, result, detail }); return c.json(body, status); };
       if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id" }, "invalid id");
-      const repoRow = db.select().from(localRepos).where(eq(localRepos.sourceId, source)).get();
-      let repo = "";
-      try { repo = repoRow ? realpathSync(repoRow.realpath) : ""; } catch { repo = ""; }
+      // local_repos, else the record index (a run in a Loki-managed worktree): repos.ts runFolderOf
+      const repo = runFolderOf(db, source, id) ?? "";
       if (!repo) return done(404, "refused", { error: "this run's repo is not known on this machine" });
       const runsRoot = join(repo, ".loki", "runs"), runDir = resolve(runsRoot, id);
       if (!runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id" }, "path escape");
