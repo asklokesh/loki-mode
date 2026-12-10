@@ -10,6 +10,7 @@ import { STALE_S, STAGE_ORDER, controlRunLink, statusNextStep, workItemBlockers,
 import { readRunControl, writeRunControl, type RunControlAction } from "../util/run_control.ts";
 import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
+import { otherFoldersLine } from "./status.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
 
 export const NO_RUN_HINT = "No Loki 10 runs here yet. Start one with: loki \"<task>\" or loki owner/repo#N";
@@ -194,6 +195,8 @@ export async function followRun(path: string, json: boolean, signal: AbortSignal
   return 0;
 }
 
+/** The repository record's live runs of this repository in other folders (commands/status.ts otherFoldersLine), one line, or "" when none. */
+const otherFolders = (repoDir: string): string => { const l = otherFoldersLine(repoDir); return l ? `${l}\n` : ""; };
 export async function runModernStatus(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv.includes("--badge")) return (await import("./status.ts")).runStatus(["--badge"]);
   if (argv.includes("--probe")) return (await import("./status.ts")).runStatus(["--probe"]);
@@ -231,7 +234,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   if (!hit) {
     process.stdout.write(json
       ? `${JSON.stringify({ engine: "loki10", run_id: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT })}\n`
-      : `${NO_RUN_HINT}\n${cp ? `  Control Plane: ${cp}\n` : ""}`);
+      : `${NO_RUN_HINT}\n${cp ? `  Control Plane: ${cp}\n` : ""}${otherFolders(repoDir)}`);
     return 0;
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
@@ -247,7 +250,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
-  process.stdout.write(json ? `${JSON.stringify(withDeploys ?? s)}\n` : `${render(s)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n`);
+  process.stdout.write(json ? `${JSON.stringify(withDeploys ?? s)}\n` : `${render(s)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${otherFolders(repoDir)}`);
   return 0;
 }
 

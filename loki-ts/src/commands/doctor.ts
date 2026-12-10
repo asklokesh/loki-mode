@@ -32,6 +32,7 @@ import { routerEnabled } from "../runner/router/flag.ts";
 import { classifyFailure } from "../runner/retry_class.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
+import { doctorLines } from "../util/repo_record.ts";
 import { GATEWAY_LANE_LOSS, gatewayLaneLabel } from "../providers/model_routes.ts";
 import { stripJsonc } from "../util/js_resolve.ts";
 import { PROVIDERS } from "../runner/types.ts";
@@ -2061,6 +2062,15 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     process.stdout.write(`  ${badge("warn")}  Python 3 not on PATH -- memory + MCP integrations disabled. The rest of Loki works without them.\n`);
   }
   process.stdout.write(`\n`);
+
+  // The machine record of this folder's repository (util/repo_record.ts, ~/.loki/repos/<host>/<owner>/<name>/). Informational only: never
+  // tallied, read only (doctor never creates a record), and printed only inside a git work tree.
+  const recordLines = doctorLines(process.cwd());
+  if (recordLines.length > 0) {
+    process.stdout.write(`${CYAN}Repository record:${NC}\n`);
+    for (const l of recordLines) process.stdout.write(`  ${l}\n`);
+    process.stdout.write(`\n`);
+  }
 
   // Model catalog freshness -- mirrors autonomy/loki:cmd_doctor byte for byte.
   // The bun-parity matrix diffs this section (it is NOT stripped by the

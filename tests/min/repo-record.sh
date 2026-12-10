@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# The repository record (loki-ts/src/util/repo_record.ts, plan 2026-12-09 section 5): ~/.loki/repos/<host>/<owner>/<name>/ keyed by the remote's
+# identity. Driver tests/min/fixtures/repo-record.ts runs every leg against throwaway git repositories under this suite's throwaway HOME (lib.sh);
+# gh is a stub on PATH and the only remotes are fake hosts, so nothing reaches the network. Then the CLI: `loki status` names a live run of this
+# repository in another folder, and `loki doctor` prints the record section without creating a record.
+#   identity  A1-A3 one key from ssh/https/git:///scp, case, .git, userinfo, port; bad segments, 1 or 5 segments, path remotes, host "local" refused
+#   local     B1-B2 clones with no remote unify by root commit; no-commit local/path-* links to local/<root> after the first commit
+#   record    C1-C6 fields, no token in record.json, upstream remote, checkout registered, modes 0700/0600, corrupt record rebuilt, gh node_id alias
+#   import    D1 legacy card and improve copied once (binary safe), legacy left in place, import.done makes a second call a no-op
+#   runs      E1-E2 start/end pairing, corrupt line skipped, two processes appending 300 lines each keep all 600 intact
+#   findRun   F1-F2 checkout and managed worktree runs found; unregistered folder and forged source refused
+#   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
+#             corrupt lease, two racing takers: exactly one wins, three rounds); I1-I6 limits, mirror lock, batch, no directory deletion,
+#             read-only doctorLines, otherLiveRuns
+#
+# Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
+#   P1 parseRemote: host not lower-cased                         -> A1 red
+#   P2 leaseLive: a same-host holder always reads as dead          -> H1, H2, H7 red (lease taken while its holder pid is alive)
+#   P3 writeAtomic: mode 0644 instead of 0600                      -> C3, I3 red
+#   P4 copyTree: the legacy file is moved (renameSync) not copied  -> D1 red
+#   P5 repoRecord: remote stored with its userinfo                 -> C1 red
+#   P6 findRun: the registered-or-worktree folder check dropped    -> F2 red
+
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+need bun
+need git
+need jq
+[ -d "$ROOT/loki-ts/node_modules" ] || { echo "repo-record: run 'bun install --cwd loki-ts --frozen-lockfile' first" >&2; exit 2; }
+umask 022 # a file written without an explicit mode would come out 0644 and fail the mode leg
+
+echo "TEST: repository record (identity, record, import, runs, issues, leases)"
+res="$(bun "$ROOT/tests/min/fixtures/repo-record.ts" "$ROOT" "$T" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+echo "TEST: loki status and loki doctor read the record"
+gx() { git -c user.name=t -c user.email=t@e "$@" >/dev/null 2>&1; }
+A="$T/cli-a"; B="$T/cli-b"
+mkdir -p "$A" && gx -C "$A" init -q && echo a > "$A/f" && gx -C "$A" add f && gx -C "$A" commit -qm init
+gx -C "$A" remote add origin https://ghe.example.com/team/cli.git
+gx clone -q "$A" "$B" && gx -C "$B" remote set-url origin git@ghe.example.com:Team/CLI.git
+rec="$HOME/.loki/repos/ghe.example.com/team/cli"
+
+out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" doctor 2>&1)"
+has "doctor prints the record section" "$out" "Repository record:"
+has "doctor says the record is not created yet" "$out" "not created yet"
+[ ! -e "$rec" ] && ok "doctor created no record" || bad "doctor created $rec"
+
+sleep 30 & live=$!
+start="$(LC_ALL=C ps -o lstart= -p "$live" | awk '{$1=$1};1')"
+(cd "$A" && bun -e "
+const rr = await import('$ROOT/loki-ts/src/util/repo_record.ts');
+const { rawHostId } = await import('$ROOT/loki-ts/src/util/outbox.ts');
+const { sourceId } = await import('$ROOT/packages/control-plane/src/shipper/ship.ts');
+const r = rr.repoRecord('$B');
+rr.appendRun(r.dir, { ev: 'start', run_id: 'e10-live', host_id: rawHostId(), source_id: sourceId('$B'), path: '$B', kind: 'user', issue: 5, branch: 'loki/e10-live', started_at: new Date().toISOString() });
+") || bad "could not seed the record"
+mkdir -p "$B/.loki"
+printf '{"pid":%s,"start":"%s","argv":[],"run_id":"e10-live"}\n' "$live" "$start" > "$B/.loki/run.lock"
+out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" status 2>&1)"
+has "status in folder A names the live run in folder B" "$out" "Other folders: 1 live run of this repository: $B (run e10-live, issue #5)"
+out="$(cd "$B" && bun "$ROOT/loki-ts/src/cli.ts" status 2>&1)"
+case "$out" in *"Other folders:"*) bad "status in folder B lists its own run as another folder's" ;; *) ok "status in the run's own folder adds no line" ;; esac
+kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" status 2>&1)"
+case "$out" in *"Other folders:"*) bad "status names a run whose process is gone" ;; *) ok "status drops the run once its process is gone" ;; esac
+out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" doctor 2>&1)"
+has "doctor shows the record path once it exists" "$out" "record: $rec"
+has "doctor reports the legacy import" "$out" "legacy import: done"
+
+finish

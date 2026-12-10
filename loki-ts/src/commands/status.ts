@@ -17,6 +17,7 @@ import { commandExists, run } from "../util/shell.ts";
 import { findPython3 } from "../util/python.ts";
 import { BOLD, CYAN, GREEN, YELLOW, RED, DIM, NC } from "../util/colors.ts";
 import { lokiDir, REPO_ROOT } from "../util/paths.ts";
+import { otherLiveRuns } from "../util/repo_record.ts";
 import { budgetNext, lastBudgetStop } from "../e10ext/budget_cap.ts";
 
 // ---------------------------------------------------------------------------
@@ -709,6 +710,16 @@ async function runStatusText(): Promise<number> {
   process.stdout.write(`${DIM}  Tip: loki analyze context show   - detailed token breakdown${NC}\n`);
   process.stdout.write(`${DIM}  Tip: loki analyze code overview  - codebase intelligence${NC}\n`);
   return 0;
+}
+
+// Live runs of this folder's repository in other folders (the repository record's runs.jsonl and issue leases, util/repo_record.ts), as one line
+// for `loki status` (printed by commands/run_status.ts runModernStatus). null when there are none, so status output elsewhere is unchanged.
+// Read only: never creates a record. Never throws.
+export function otherFoldersLine(repoDir: string): string | null {
+  const runs = otherLiveRuns(repoDir);
+  if (runs.length === 0) return null;
+  const shown = runs.slice(0, 3).map((r) => `${r.path} (run ${r.run_id}${r.issue !== null ? `, issue #${r.issue}` : ""})`).join(", ");
+  return `Other folders: ${runs.length} live run${runs.length === 1 ? "" : "s"} of this repository: ${shown}${runs.length > 3 ? `, and ${runs.length - 3} more` : ""}`;
 }
 
 // 133-F4: newest sealed receipt's verdict, read from the receipt field only
