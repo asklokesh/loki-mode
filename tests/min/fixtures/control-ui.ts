@@ -1299,8 +1299,10 @@ await leg("HUB work cost and earlier attempts; the older-server list buckets by 
 
 // loki answer on a PARTIAL run's review question: --accept writes the Hub's own "It is fair" row (run_decisions, the item id holdItemId gives) into an
 // existing Hub database once, and never creates one; --accept needs the run id and never mixes with another answer. Plant: recordFair skips the
-// idempotency read (the second call writes a second row).
-await leg("loki answer --accept writes the Hub's fair decision once, only into an existing Hub database that holds the finished run", async () => {
+// idempotency read (the second call writes a second row). TRIAGE: --accept applies the Hub decision route's rule (only a run labelled READY FOR REVIEW takes
+// decisions), read with the Hub's own display label; a run whose only held item is the review question reads READY FOR REVIEW and is accepted. Plant: answerReview
+// skips the label check: the run with a failing check besides the question is accepted (rc 0) and the leg goes red.
+await leg("loki answer --accept writes the Hub's fair decision once, only into an existing Hub database that holds the finished run, and only on a READY FOR REVIEW run", async () => {
   const { mkdtempSync, existsSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const ba = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
@@ -1318,6 +1320,19 @@ await leg("loki answer --accept writes the Hub's fair decision once, only into a
   const errs: string[] = [], d = { repoDir: dir, env: {}, answerDir: dir, resume: async () => { throw new Error("resumed"); }, out: () => {}, err: (l: string) => errs.push(l) };
   eq([await ba.runAnswer(["--accept"], d), await ba.runAnswer([rv.runId, "--accept", "--decide"], d)], [2, 2], "usage");
   eq([errs[0]?.includes("--accept needs the run id"), errs[1]?.includes("--accept")], [true, true], `messages: ${JSON.stringify(errs)}`);
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { displayFor } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const q = "reviewer finding still open after the fix: QUESTION: does the issue ask for rounding?", runEvs = (id: string, np: string[]) => [
+    { type: "stage.completed", stage: "seal", data: { issue_acceptance: [{ status: "met", line: "adds multiply" }], not_proven: np } },
+    { type: "receipt.sealed", stage: null, data: { receipt_sha256: "a".repeat(64), verdict: "PARTIAL", not_proven: np } }, { type: "run.completed", stage: null, data: { verdict: "PARTIAL" } },
+  ].map((e, i) => ({ v: 1, seq: i + 1, ts: "2026-12-10T00:00:00Z", run: id, ...e }));
+  const ready = "e10-20261210T000000Z-rq02", held = "e10-20261210T000000Z-rq03", got: Record<string, unknown> = {};
+  for (const [id, np] of [[ready, [q]], [held, [q, "a check fails: calc.test.ts"]]] as const) {
+    const rd = join(dir, ".loki", "runs", id), evs = runEvs(id, [...np]); mkdirSync(rd, { recursive: true }); writeFileSync(join(rd, "events.jsonl"), evs.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const e2: string[] = [], rc = await ba.runAnswer([id, "--accept"], { ...d, err: (l: string) => e2.push(l), recordFair: async () => ({ written: 1, existing: 0 }) });
+    got[id] = [displayFor(null, "src1", id, "PARTIAL", evs).display_label, rc, e2.join(" ")];
+  }
+  eq(got, { [ready]: ["READY FOR REVIEW", 0, ""], [held]: ["PARTIAL", 2, `loki answer: run ${held} reads PARTIAL (1 left to finish, 1 to check), not READY FOR REVIEW, so --accept cannot decide it; finish or answer what else holds it first.`] }, "the Hub's label decides --accept");
 });
 await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help, why} from the display label, absent when there is none", async () => {
   const { holdingItems } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
