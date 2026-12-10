@@ -162,6 +162,9 @@
 #  MW16. issues_run.ts finishManaged: call managedCleanup whatever copyRun returned (drop the copy gate); the MW copy leg fails (the pushed and the
 #        satisfied worktrees are removed with their .loki/runs/<id>). Make copyRun skip the read-back (events.jsonl size) check: the same leg still holds
 #        through the unwritable dir, so the read-back is covered only by reading the code.
+#  R7. issues_run.ts finishManaged: drop the managedTargetRefusal gate at its top; the MW gate leg fails (the other repository's worktree is removed).
+#  R10. issues_run.ts copyRun: accept a "partial" copy again (r === "none"); the MW partial-copy leg fails (the worktree is removed).
+#  R12. issues_run.ts finishManaged: fall through to the cleanup when the reaper cannot be spawned; the MW verify_running leg fails (removed).
 #  MW6. issues_run.ts addManaged: put the worktree root outside <record>/worktrees (a temp-style dir); the MW removed leg fails (not_managed) and the
 #       fixture stops before its last line.
 
@@ -2411,6 +2414,8 @@ done
 # and takes a bare mirror as its source. Lead rulings 2026-12-10: a continued draft is checked against the draft branch it pushed (continue.json), an
 # unreadable one is kept (branch_unknown); an ALREADY_SATISFIED run at exactly its base with a clean tree is removed, one with a commit is kept.
 # Ruling 6: with <record>/runs unwritable the pushed, the satisfied and the reaper's runs keep their worktree and run dir (copy_failed), end line written.
+# Rulings 7, 10, 12: another repository's clean worktree survives the never-started exception and the reaper argv (not_managed); a partial copy keeps
+# the worktree (copy_failed); a live deep verify whose reaper cannot start keeps it (verify_running).
 unit_managed() {
     local D="$T/mw" real_git
     real_git="$(command -v git)"; mkdir -p "$D/shim" "$D/home"

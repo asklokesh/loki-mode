@@ -163,7 +163,8 @@ export function planMany(body: unknown, recordDirs: string[], bin = "loki", env:
   }
   const refs = m.b.numbers.map((n) => `${slug}#${n}`), usd = String(m.b.per_run_usd);
   const argv = refs.length === 1 ? [bin, "start", refs[0]!, "--isolation", "worktree", "--max-cost", usd] : [bin, "start", ...refs, "--parallel", String(m.b.parallel), "--max-cost", manyTotalUsd(m.b.per_run_usd, refs.length)];
-  return { ok: true, argv, cwd, env: { LOKI_START_RUN_CAP_USD: usd, LOKI_START_PARALLEL: String(m.b.parallel) } };
+  // a managed start's cwd is the record directory: git must never find an enclosing work tree above it (a HOME that is itself a repository)
+  return { ok: true, argv, cwd, env: { LOKI_START_RUN_CAP_USD: usd, LOKI_START_PARALLEL: String(m.b.parallel), ...(m.b.where === "managed" ? { GIT_CEILING_DIRECTORIES: cwd } : {}) } };
 }
 
 /** Hub: the command that publishes a finished run whose pull request was not opened (push its branch, open the pull request): `loki start --resume

@@ -146,6 +146,24 @@ if (SET === "cleanup") {
   const cfEnds = [cfPr, cfSat, cfRp].map((w) => `${endOf(w.id)?.worktree}/${endOf(w.id)?.kept_reason}/${endOf(w.id)?.copy}`);
   check(cfOut.join(",") === "kept,copy_failed,kept,copy_failed,words" && [cfPr, cfSat, cfRp].every(survived) && cfEnds.every((e) => e === "kept/copy_failed/null"),
     "MW copy: with <record>/runs unwritable, a pushed run, an ALREADY_SATISFIED run and the reaper's run all keep their worktree and .loki/runs/<id> (copy_failed), each with its end line", `${cfOut} ${cfEnds}`);
+  // lead ruling 7: the never-started exception and the reaper's hidden argv refuse a worktree that is not a direct child of <record>/worktrees of a
+  // trusted base before anything is removed: a clean linked worktree of another repository survives both
+  const other = join(T, "other-wt"); g(user, "worktree", "add", "-q", "-b", "other-branch", other, "HEAD");
+  const otherCount = g(user, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length;
+  const r7a = ir.finishManaged({ kind: "checkout", git: user, record: rec }, other, "e10-20990103T000000Z-7a7a", { deepPids: () => [] });
+  const r7b = await ir.reapManaged([rec, user, other, "e10-20990103T000000Z-7b7b"], { alive: () => false, sleep: async () => {} });
+  const r7c = ir.finishManaged(base, other, "e10-20990103T000000Z-7c7c", { deepPids: () => [] });
+  check(existsSync(join(other, "calc.ts")) && g(user, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length === otherCount && r7a.reason === "not_managed" && r7c.reason === "not_managed" && r7b === 0,
+    "MW gate: a clean linked worktree of another repository is never removed through finishManaged's never-started exception or the reaper's argv (not_managed, before anything is read or removed)", `${r7a.line} | ${r7c.line}`);
+  // lead ruling 10: a partial copy (one file that cannot be read) is a failed copy: the worktree is kept (copy_failed)
+  const pc = made(base, sha, true); startLine(pc, 50); events(pc, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  const locked = join(pc.wt, ".loki", "runs", pc.id, "locked.txt"); writeFileSync(locked, "x\n"); chmodSync(locked, 0o000);
+  let pcr: ReturnType<typeof ir.finishManaged>; try { pcr = ir.finishManaged(base, pc.wt, pc.id, { deepPids: () => [] }); } finally { chmodSync(locked, 0o600); }
+  check(pcr.worktree === "kept" && pcr.reason === "copy_failed" && existsSync(pc.wt) && endOf(pc.id)?.kept_reason === "copy_failed", "MW copy: a partial copy of the run directory (one unreadable file) keeps the worktree (copy_failed)", `${pcr.line}`);
+  // lead ruling 12: a live deep verify whose reaper cannot be started keeps the worktree (verify_running), never removed under it
+  const vr = made(base, sha, true); startLine(vr, 51); events(vr, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
+  const vrr = ir.finishManaged(base, vr.wt, vr.id, { deepPids: () => [process.pid], spawn: () => null });
+  check(vrr.worktree === "kept" && vrr.reason === "verify_running" && existsSync(vr.wt) && endOf(vr.id)?.kept_reason === "verify_running", "MW reaper: a deep verify still running whose reaper cannot be started keeps the worktree (verify_running)", `${vrr.line}`);
   // never --force, never rm, never branch -D on a managed path
   const removes = gl().filter((l) => / worktree remove /.test(` ${l} `));
   check(removes.length >= 3 && removes.every((l) => !/(^| )(--force|-f)( |$)/.test(l)) && !gl().some((l) => / branch -D /.test(` ${l} `)), "MW cleanup: every git worktree remove ran without --force, and no branch was deleted", removes.join(" | "));
@@ -276,12 +294,25 @@ if (SET === "mirror") {
   check(i2.ok && i2.source === "gh" && i2.name === "octo-cat" && i2.email === "42+octo-cat@users.noreply.github.com" && g(mi.base.git, "config", "--local", "user.email") === i2.email && readFileSync(noId, "utf8") === noIdBefore,
     "MW identity: a mirror run with no global identity takes the gh login and its noreply address, written only into Loki's mirror.git config", JSON.stringify(i2));
   process.env.GIT_CONFIG_GLOBAL = gitconfig;
+  // lead rulings 8 and 9: same host, a live pid: a matching start time keeps the lease live past expires_at (a suspended run); an unknown start time
+  // (written as such, or ps cannot answer now) is live until expires_at and then dead; a lease is never written with an empty pid_start
+  const sl = spawn("sleep", ["60"]), spid = sl.pid!, sstart = processStartTime(spid)!;
+  const writeL = (n: number, start: string, expiresIn: number): void => writeFileSync(join(rec, "issues", `${n}.lease`), JSON.stringify({ v: 1, host_id: host, pid: spid, pid_start: start, run_id: `e10-20990104T000000Z-${String(n).padStart(4, "0")}`, run_dir: join(T, "x"), heartbeat_at: new Date().toISOString(), expires_at: new Date(Date.now() + expiresIn).toISOString() }) + "\n");
+  writeL(71, sstart, -600_000); writeL(72, rr.START_UNKNOWN, 600_000); writeL(73, rr.START_UNKNOWN, -1000);
+  const l71 = rr.readLease(rec, 71)?.live, l72 = rr.readLease(rec, 72)?.live, l73 = rr.readLease(rec, 73)?.live, t71 = rr.takeLease(rec, 71, "e10-20990104T000000Z-ffff", join(T, "y")).ok;
+  check(l71 === true && t71 === false && l72 === true && l73 === false, "MW lease: same host, the holder alive with its start time: live past expires_at and not taken; an unknown start time: live until expires_at, then dead", JSON.stringify([l71, t71, l72, l73]));
+  writeL(74, sstart, 600_000);
+  const savedPath = process.env.PATH; const nops = join(T, "nops"); mkdirSync(nops, { recursive: true }); symlinkSync((execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" })).trim(), join(nops, "git"));
+  process.env.PATH = nops; // no ps: the start time cannot be read
+  let l74: boolean | undefined, newStart = "";
+  try { l74 = rr.readLease(rec, 74)?.live; const tk = rr.takeLease(rec, 75, "e10-20990104T000000Z-0075", join(T, "z")); newStart = tk.ok ? tk.lease.pid_start : "refused"; } finally { process.env.PATH = savedPath; }
+  check(l74 === true && newStart === rr.START_UNKNOWN, "MW lease: with ps failing, a live holder's lease reads live (unknown, not dead) and a new lease is written with pid_start unknown, never empty", JSON.stringify([l74, newStart]));
+  rr.releaseLease(rec, 75, "e10-20990104T000000Z-0075"); sl.kill();
   // a dead holder's lease is taken over: same host, a pid that has exited
   const dead = spawn("true"); const dpid = dead.pid!; await new Promise((r) => dead.on("exit", r));
   writeFileSync(join(rec, "issues", "61.lease"), JSON.stringify({ v: 1, host_id: host, pid: dpid, pid_start: "Mon Jan  1 00:00:00 2024", run_id: "e10-20990101T000000Z-dead", run_dir: join(T, "gone"), heartbeat_at: new Date().toISOString(), expires_at: new Date(Date.now() + 600_000).toISOString() }) + "\n");
   await startOne([61], 1, 0, {});
   const d6 = seen.splice(0);
   check(ir.leaseHolderLine(rec, 61) === null && d6.length === 1 && d6[0]!.leaseLive && rr.readLease(rec, 61) === null, "MW lease: a dead holder's lease (same host, its process gone) is taken over by the next start, which then releases it", JSON.stringify(d6));
-  void processStartTime;
 }
 process.stdout.write("MW-DONE\n");

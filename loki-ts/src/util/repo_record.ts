@@ -406,11 +406,24 @@ function asLease(j: unknown): Lease | null {
   if (!Number.isFinite(Date.parse(j["expires_at"])) || !Number.isFinite(Date.parse(j["heartbeat_at"]))) return null;
   return { v: 1, host_id: j["host_id"], pid: j["pid"] as number, pid_start: j["pid_start"], run_id: j["run_id"], run_dir: j["run_dir"], heartbeat_at: j["heartbeat_at"], expires_at: j["expires_at"] };
 }
-/** Live: not expired, and either held on another host (only the expiry speaks for it) or held here by a process whose start time still matches. */
+/** pid_start when the start time could not be read twice (ps failed or timed out): such a lease or lock is live until it expires (lead ruling 8). */
+export const START_UNKNOWN = "unknown";
+/** This process's start time, read twice before giving up; START_UNKNOWN when both reads fail. Never "". */
+const startOf = (pid: number): string => processStartTime(pid) ?? processStartTime(pid) ?? START_UNKNOWN;
+/** Only a certain answer: the kernel says no such process. EPERM or any other error is not "gone". */
+const pidGone = (pid: number): boolean => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; } };
+/** Liveness of a holder (lead rulings 8 and 9). Another host: only the expiry speaks. This host: a pid the kernel says is gone is dead; a known start
+ *  time decides alone (match: live even past expires_at, so a suspended or blocked run keeps its lease; differ: the pid was reused, dead); an unknown
+ *  start time, written or read now, means live until expires_at, never dead. */
+function holderLive(host: string, pid: number, start: string, expired: boolean): boolean {
+  if (host !== rawHostId()) return !expired;
+  if (pidGone(pid)) return false;
+  if (start === "" || start === START_UNKNOWN) return !expired;
+  const cur = processStartTime(pid);
+  return cur === null ? !expired : cur === start;
+}
 function leaseLive(l: Lease, now: Date): boolean {
-  if (!(Date.parse(l.expires_at) > now.getTime())) return false;
-  if (l.host_id !== rawHostId()) return true;
-  return l.pid_start !== "" && processStartTime(l.pid) === l.pid_start;
+  return holderLive(l.host_id, l.pid, l.pid_start, !(Date.parse(l.expires_at) > now.getTime()));
 }
 const leasePath = (dir: string, n: number): string => join(dir, "issues", `${n}.lease`);
 const mine = (l: Lease, runId: string): boolean => l.host_id === rawHostId() && l.pid === process.pid && l.run_id === runId;
@@ -426,7 +439,7 @@ export function readLease(dir: string, n: number, now: Date = new Date()): { lea
 export function takeLease(dir: string, n: number, runId: string, runDir: string, now: Date = new Date()): { ok: true; lease: Lease } | { ok: false; holder: Lease } {
   if (!issueNum(n)) throw new Error(`repo_record: invalid issue number: ${n}`);
   const path = join(ensureSub(dir, "issues"), `${n}.lease`);
-  const lease: Lease = { v: 1, host_id: rawHostId(), pid: process.pid, pid_start: processStartTime(process.pid) ?? "", run_id: runId, run_dir: resolve(runDir), heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString() };
+  const lease: Lease = { v: 1, host_id: rawHostId(), pid: process.pid, pid_start: startOf(process.pid), run_id: runId, run_dir: resolve(runDir), heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString() };
   let holder: Lease | null = null;
   for (let i = 0; i < 40; i++) {
     if (createExclusive(path, JSON.stringify(lease) + "\n")) return { ok: true, lease };
@@ -484,18 +497,18 @@ export function limits(dir: string): { global: number; repo: number } {
 
 const heldMirror = new Set<string>();
 /** Runs f while holding <record>/mirror.lock (fetch, worktree add and worktree remove happen only under it). Re-entrant within one process. A lock
- *  whose holder is gone (same host, process start time differs) or that is older than 6 hours is taken over. Waits up to LOKI_MIRROR_LOCK_WAIT_MS
+ *  is taken over only when its holder is dead by the lease rule (holderLive: same host, gone or a differing start time; else older than 6 hours). Waits up to LOKI_MIRROR_LOCK_WAIT_MS
  *  (default 15 minutes), then throws naming the holder. */
 export function withMirrorLock<T>(dir: string, f: () => T): T {
   const path = join(dir, "mirror.lock");
   if (heldMirror.has(path)) return f();
-  const me = { pid: process.pid, start: processStartTime(process.pid) ?? "", host: rawHostId(), at: new Date().toISOString(), nonce: Math.random().toString(16).slice(2) };
+  const me = { pid: process.pid, start: startOf(process.pid), host: rawHostId(), at: new Date().toISOString(), nonce: Math.random().toString(16).slice(2) };
   const body = JSON.stringify(me) + "\n", waitMs = Number(process.env["LOKI_MIRROR_LOCK_WAIT_MS"] ?? "") || 15 * 60_000, t0 = Date.now();
   const dead = (j: unknown): boolean => {
     if (!isObj(j)) { try { return Date.now() - statSync(path).mtimeMs > 30_000; } catch { return true; } }
-    const at = Date.parse(String(j["at"]));
-    if (!(at > Date.now() - 6 * 3600_000)) return true;
-    return j["host"] === rawHostId() && (typeof j["pid"] !== "number" || processStartTime(j["pid"]) !== j["start"]);
+    const at = Date.parse(String(j["at"])), old = !(at > Date.now() - 6 * 3600_000);
+    if (typeof j["pid"] !== "number" || typeof j["host"] !== "string") return old;
+    return !holderLive(j["host"], j["pid"], typeof j["start"] === "string" ? j["start"] : START_UNKNOWN, old); // the same rule as a lease: 6 hours is its expiry
   };
   for (;;) {
     if (createExclusive(path, body)) break;

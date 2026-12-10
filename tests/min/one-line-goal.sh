@@ -35,6 +35,10 @@
 #   MW11. supervisor.ts runInManaged: drop the managedIdentity refusal; the MW CLI identity leg fails (the run starts, fetches the issue).
 #   MW12. issues_run.ts managedIdentity: skip the gh login; the MW identity gh leg fails. Write the identity with git config --global: the includeIf leg fails.
 #   MW13. util/base_guard.ts sweepRunBranches: drop held.has(id); the MW sweep leg fails (the kept and the unfinished run branches are deleted).
+#   R11. supervisor.ts main ANYWHERE: drop the inRecords test; the MW CLI records leg fails (the run takes the HOME repository: a worktree and a
+#        local/ record appear there).
+#   R8. repo_record.ts holderLive: read an unknown start time now (ps failing) as dead; the MW lease ps-failing leg fails. Write "" for an unread start: it fails too.
+#   R9. repo_record.ts holderLive: apply expires_at first for this host too; the MW lease past-expiry leg fails (the suspended holder's lease is taken).
 #   MW10. issues_run.ts finishManaged: key "never started" on the run directory instead of events.jsonl; the MW CLI never-started leg fails (kept).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -385,5 +389,15 @@ MWC_OUT3="$(cd "$MWC/nowhere" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKE
     && [ -z "$(ls -A "$MWC/home-noid/.loki/repos/github.com/acme/fixture/worktrees" 2>/dev/null)" ] && ! grep -q '^issue view' "$MWC/gh.log" && [ ! -s "$MWC/stub.log" ] && [ -z "$(git config --file "$MWC/noid.gitconfig" --get user.name)" ] \
     && ok "MW CLI identity: no git identity and no gh sign-in: exit 2 with one plain sentence, before the issue fetch; no worktree, no session, no identity written" \
     || { bad "MW CLI identity: rc $MWC_RC3"; printf '%s\n' "$MWC_OUT3" | tail -4 | sed 's/^/    | /'; }
+# MW CLI records (lead ruling 11): HOME is itself a git repository with no GitHub remote; a start from inside <HOME>/.loki/repos/<record> takes Loki's
+# own mirror (as the Hub needs), never the enclosing HOME repository: HOME gets no worktree, no local/ record, no loki/ branch
+MWH="$MWC/home-git"; mkdir -p "$MWH"; git -C "$MWH" init -q -b main && git -C "$MWH" -c user.name=h -c user.email=h@example.invalid commit -q --allow-empty -m home
+mkdir -p "$MWH/.loki/repos/github.com/acme/fixture"; chmod -R 700 "$MWH/.loki"
+MWC_OUT4="$(cd "$MWH/.loki/repos/github.com/acme/fixture" && env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN HOME="$MWH" GIT_CONFIG_GLOBAL="$MWC/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$MWC/ghbin:$FIX/bin:$PATH" \
+    E2E_STUB_MODE=done E2E_STUB_LOG="$MWC/stub-h.log" LOKI_RECORD_LOOKUP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/fixture#7 --isolation worktree </dev/null 2>&1)"; MWC_RC4=$?
+grep -q "^loki: this folder is not a checkout of acme/fixture; the run works in a worktree of Loki's own copy under $MWH/.loki/repos/github.com/acme/fixture\$" <<< "$MWC_OUT4" \
+    && [ "$(git -C "$MWH" worktree list --porcelain | grep -c '^worktree ')" = 1 ] && [ ! -e "$MWH/.loki/repos/local" ] && [ -z "$(git -C "$MWH" for-each-ref refs/heads/loki/)" ] && [ -d "$MWH/.loki/repos/github.com/acme/fixture/mirror.git" ] \
+    && ok "MW CLI records: a start from inside a record under a HOME that is a git repository uses Loki's mirror, never the HOME repository (no worktree, record or branch there)" \
+    || { bad "MW CLI records: rc $MWC_RC4"; printf '%s\n' "$MWC_OUT4" | head -4 | sed 's/^/    | /'; git -C "$MWH" worktree list | sed 's/^/    wt| /'; }
 
 finish

@@ -1022,7 +1022,7 @@ export const RUN_ID_RE = /^e10-\d{8}T\d{6}Z-[0-9a-f]{4}$/;
 export const freshRunId = (now: Date = new Date()): string => `e10-${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`;
 
 export interface ManagedBase { kind: "mirror" | "checkout"; git: string; record: string }
-export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown" | "copy_failed";
+export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown" | "copy_failed" | "verify_running";
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } => {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -1035,7 +1035,7 @@ export function copyRun(record: string, runDir: string, runId: string): string |
   try {
     mkdirSync(join(record, "runs"), { recursive: true, mode: 0o700 });
     const r = copyTree(runDir, join(record, "runs", runId)), src = join(runDir, "events.jsonl"), dst = join(record, "runs", runId, "events.jsonl");
-    if (r === "none" || !existsSync(join(record, "runs", runId))) return null;
+    if (r !== "ok" || !existsSync(join(record, "runs", runId))) return null; // lead ruling 10: a partial copy is a failed copy
     if (existsSync(src) && (!existsSync(dst) || statSync(dst).size !== statSync(src).size)) return null;
     return `runs/${runId}`;
   } catch { return null; }
@@ -1215,6 +1215,17 @@ function trustedBase(record: string, base: string): boolean {
   } catch { return false; }
 }
 
+/** Lead ruling 7: the one gate before ANY removal of a managed worktree, on every path (the cleanup, the never-started exception, the reaper's
+ *  hidden argv): the worktree is not a symlink, is a directory, its realpath is a direct child of <record>/worktrees, and the base is the record's own
+ *  mirror.git or a user checkout registered in it. null: it may be considered; else why not. */
+export function managedTargetRefusal(record: string, base: string, wt: string): string | null {
+  let st; try { st = lstatSync(wt); } catch { return `${wt} does not exist`; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return `${wt} is a symbolic link or not a directory`;
+  const real = realOr(wt), root = realOr(join(record, "worktrees")) + sep;
+  if (!real.startsWith(root) || real.slice(root.length).includes(sep) || real.length === root.length) return `${wt} is not a worktree Loki made under ${root}`;
+  if (!trustedBase(record, base)) return `${base} is neither this record's mirror.git nor a checkout registered in it`;
+  return null;
+}
 /** The five cleanup checks of plan section 5, in order, then `git worktree remove` WITHOUT --force and `git worktree prune`; the local branch stays.
  *  1. the worktree is not a symlink and its realpath is under <record>/worktrees/ (and the base is the record's mirror or a registered checkout);
  *  2. `git -C <base> worktree list --porcelain` names it; 3. the run recorded a pull request URL; 4. after a fetch of the branch the run PUSHED (its
@@ -1223,12 +1234,9 @@ function trustedBase(record: string, base: string): boolean {
  *  request replaces checks 3 and 4 with "HEAD is exactly the base commit": nothing unique is in it, so checks 1, 2 and 5 decide. */
 export function managedCleanup(o: { record: string; base: string; wt: string; branch: string | null; prUrl: string | null; satisfied?: string | null }): { removed: true; pushed: boolean | null } | { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } {
   const keep = (reason: KeptReason, detail: string, pushed: boolean | null = null): { removed: false; reason: KeptReason; pushed: boolean | null; detail: string } => ({ removed: false, reason, pushed, detail });
-  let st; try { st = lstatSync(o.wt); } catch { return keep("not_managed", `${o.wt} does not exist`); }
-  if (st.isSymbolicLink() || !st.isDirectory()) return keep("not_managed", `${o.wt} is a symbolic link or not a directory`);
-  const real = realOr(o.wt), root = realOr(join(o.record, "worktrees")) + sep;
-  if (!real.startsWith(root) || real.slice(root.length).includes(sep)) return keep("not_managed", `${o.wt} is not a worktree Loki made under ${root}`);
-  if (!trustedBase(o.record, o.base)) return keep("not_managed", `${o.base} is neither this record's mirror.git nor a checkout registered in it`);
-  const listed = run1(o.base, ["worktree", "list", "--porcelain"]);
+  const refused = managedTargetRefusal(o.record, o.base, o.wt);
+  if (refused) return keep("not_managed", refused);
+  const real = realOr(o.wt), listed = run1(o.base, ["worktree", "list", "--porcelain"]);
   if (listed.code !== 0 || !listed.out.split("\n").some((l) => l.startsWith("worktree ") && realOr(l.slice("worktree ".length)) === real)) return keep("not_managed", `git does not list ${o.wt} as a worktree of ${o.base}`);
   const head = run1(o.wt, ["rev-parse", "--verify", "HEAD"]).out;
   if (o.satisfied && !o.prUrl) {
@@ -1264,7 +1272,7 @@ function cleanRemove(o: { record: string; base: string; wt: string }, keep: (r: 
   });
 }
 
-const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory", copy_failed: "its run directory could not be copied to the record, so the worktree still holds the only receipt and events" };
+const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory", copy_failed: "its run directory could not be copied to the record, so the worktree still holds the only receipt and events", verify_running: "its background deep verify is still running there and the process that would remove it later could not be started" };
 export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused"; reason: KeptReason | null; detail: string; verdict: string | null; prUrl: string | null; copy: string | null; line: string };
 
 /** Run end for a managed worktree, by the parent that made it: copy the run directory to <record>/runs/<runId>, then the cleanup (or, while the run's
@@ -1274,6 +1282,8 @@ export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused";
  *  and gets no end line. */
 export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { spawn?: (argv: string[]) => number | null; deepPids?: (wt: string) => number[] } = {}): ManagedEnd {
   const runDir = join(wt, ".loki", "runs", runId), branch = `loki/${runId}`;
+  const refused = managedTargetRefusal(b.record, b.git, wt); // before anything is read, copied or removed (lead ruling 7)
+  if (refused) return { worktree: "kept", reason: "not_managed", detail: refused, verdict: null, prUrl: null, copy: null, line: `Worktree: left as it is: ${refused}` };
   if (!existsSync(join(runDir, "events.jsonl"))) { // never started: no event was ever written (an issue fetch or a guard refused first); git still has to call it clean
     const r = withMirrorLock(b.record, () => run1(b.git, ["worktree", "remove", wt]));
     if (r.code === 0) run1(b.git, ["worktree", "prune"]);
@@ -1286,11 +1296,14 @@ export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { sp
   const copy = copyRun(b.record, runDir, runId);
   const receipt = copy ? join(b.record, copy, "receipt.json") : join(runDir, "receipt.json");
   const pids = (o.deepPids ?? deepPids)(wt);
-  if (pids.length && prUrl) {
+  if (pids.length) {
     const argv = [process.execPath, ...SAFE_BUN_FLAGS, process.argv[1] ?? "", "issues", "reap-managed", b.record, b.git, wt, runId, ...pids.map(String)];
     if ((o.spawn ?? ((a: string[]) => spawnDetached(a[0]!, a.slice(1), { cwd: b.record, env: process.env })))(argv)) {
       return { worktree: "deferred", reason: null, detail: "", verdict, prUrl, copy, line: `Worktree: ${wt} is checked and removed once the background deep verify ends; receipt kept at ${receipt}` };
     }
+    // lead ruling 12: never removed under a running verify; the reaper could not be started, so it stays
+    recordEnd(b.record, runId, { verdict, pr_url: prUrl, pushed: null, worktree: "kept", kept_reason: "verify_running", copy });
+    return { worktree: "kept", reason: "verify_running", detail: `deep verify pid ${pids.join(", ")}`, verdict, prUrl, copy, line: `Worktree: kept at ${wt} (branch ${branch}): ${KEPT_WORDS.verify_running} (verify_running); remove it after that verify ends with: git -C ${b.git} worktree remove ${wt}` };
   }
   // lead ruling 6: `git worktree remove` takes the ignored .loki/ with it, so a run whose copy in <record>/runs cannot be read back keeps its worktree
   // (every removal below, the reaper's and the ALREADY_SATISFIED one included, goes through this point)

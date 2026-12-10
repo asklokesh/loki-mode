@@ -523,7 +523,10 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     const inOwn = ((): boolean => { try { return realpathSync(process.cwd()).startsWith(realpathSync(root) + sep); } catch { return false; } })(); // already inside one of Loki's clones: never clone again (a renamed repository would otherwise loop)
     if (slug && !inOwn) {
       let remotes: string[] | null = null;
-      try { const top = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); remotes = safeGit(top, ["remote"]).split("\n").map((r) => r.trim()).filter(Boolean).map((r) => { try { return safeGit(top, ["remote", "get-url", r]).trim(); } catch { return ""; } }).filter(Boolean); } catch { /* not a git checkout */ }
+      // lead ruling 11: a folder of Loki's repository records (the Hub starts in <record>, not a git repository) is outside every checkout, also when
+      // HOME itself is a git work tree that would otherwise enclose it; only a managed worktree under <record>/worktrees/<run id> is a checkout there
+      const inRecords = ((): boolean => { try { const rr = realpathSync(join(process.env.HOME || homedir(), ".loki", "repos")) + sep, here = realpathSync(process.cwd()) + sep; return here.startsWith(rr) && !/\/worktrees\/e10-[A-Za-z0-9-]+\//.test(here.slice(rr.length - 1)); } catch { return false; } })();
+      if (!inRecords) try { const top = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); remotes = safeGit(top, ["remote"]).split("\n").map((r) => r.trim()).filter(Boolean).map((r) => { try { return safeGit(top, ["remote", "get-url", r]).trim(); } catch { return ""; } }).filter(Boolean); } catch { /* not a git checkout */ }
       if (g.startPlace(slug, remotes) === "clone") {
         const { runOwnerAlive } = await import("../util/run_pid.ts"), { findInterrupted } = await import("../util/run_outputs.ts"), { spawn } = await import("node:child_process");
         // Legacy, read only: an interrupted run in Loki's old clone (~/.loki/checkouts/<owner>__<name>) is resumed there, never reset; nothing is cloned or reset there any more

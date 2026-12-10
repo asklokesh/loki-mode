@@ -33,6 +33,7 @@
 //   F3 "B3 retry": retry ignored start-issues' in-flight issue key and the live lease, and retried a managed worktree in place.
 //   F4 "B3 checkout": a checkout that is no longer a git repository answered with its path; one of another repository was accepted.
 //   F5 "B3 issues list" (fields): no starting mark, no truncated flag, no can_start for a repository with no record, no checkout list, raw gh error.
+//   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -367,20 +368,20 @@ await leg("B3 start-issues: each guard refuses in order (peer, origin, size, JSO
   t.close();
 });
 
-await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation worktree --max-cost in the record dir, several take --parallel and the per-run cap in env; batch file; one audit row per issue", async () => {
+await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation worktree --max-cost in the record dir, several take --parallel and the per-run cap in env, a managed start sets GIT_CEILING_DIRECTORIES to the record dir (lead ruling 11); batch file; one audit row per issue", async () => {
   const t = mkHub(), s0 = spawned.length;
   const one = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [5], where: "managed", per_run_usd: 2.5 } });
   eq([one.status, one.json.issues], [200, [{ number: 5, status: "started", reason: null, code: null }]], `one ${one.text.slice(0, 200)}`);
   const a = spawned[s0]!;
-  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3" }], "one issue");
+  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY) }], "one issue");
   const many = await post(t, "/v1/repos/start-issues", { body: { repo: "Acme/API", numbers: [6, 7], where: "managed", per_run_usd: 3, parallel: 2 } });
   eq([many.status, many.json.issues.map((i: any) => i.status), many.json.command], [200, ["started", "started"], "start Acme/API#6 Acme/API#7 --parallel 2 --max-cost 6"], `many ${many.text.slice(0, 200)}`);
   const b = spawned[s0 + 1]!;
-  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
+  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY) }], "several issues: --max-cost is the shared total (per-run cap times the count)");
   const batch = JSON.parse(readFileSync(join(rec.dir, "batches", `${many.json.batch}.json`), "utf8"));
   eq([batch.numbers, batch.per_run_usd, batch.parallel, batch.pid, batch.where, batch.checkout], [[6, 7], 3, 2, many.json.pid, "managed", null], "batch file");
   const co = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [16], where: "checkout", checkout: ship.sourceId(userCo), per_run_usd: 1 } });
-  eq([co.status, spawned[s0 + 2]?.cwd], [200, realpathSync(userCo)], `the chosen checkout ${co.text.slice(0, 200)}`);
+  eq([co.status, spawned[s0 + 2]?.cwd, spawned[s0 + 2]?.env?.["GIT_CEILING_DIRECTORIES"]], [200, realpathSync(userCo), undefined], `the chosen checkout (no git ceiling: it is a checkout) ${co.text.slice(0, 200)}`);
   const bad = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [17], where: "checkout", checkout: "0123456789abcdef", per_run_usd: 1 } });
   eq([bad.status, bad.json.error], [400, "checkout is not a folder of this repository on this machine"], "an unregistered checkout id");
   eq(spawned.length - s0, 3, "one spawn per accepted request");
