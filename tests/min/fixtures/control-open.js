@@ -62,7 +62,13 @@ const denv = (port) => { if (port === 47821) throw new Error("a test must never 
 const health = async (url) => { try { const h = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) })).json(); return h?.service === "loki-control" ? h : null; } catch { return null; } };
 const recPid = () => { try { return JSON.parse(readFileSync(join(HOME, ".loki/control/instance.json"), "utf8")).pid; } catch { return null; } };
 const cliArgv = (args) => ["bun", "--no-env-file", "--config=/dev/null", join(ROOT, "loki-ts/src/cli.ts"), ...args];
-async function cliRun(e, ...args) { const p = Bun.spawn(cliArgv(args), { cwd: HOME, env: e, stdin: "ignore", stdout: "pipe", stderr: "pipe" }); const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]); return { out, err, code }; }
+/** Runs one CLI command to its end, at most 30 s: a `serve` that wrongly starts a second Hub runs in the foreground, so it is stopped (code "timeout"). */
+async function cliRun(e, ...args) {
+  const p = Bun.spawn(cliArgv(args), { cwd: HOME, env: e, stdin: "ignore", stdout: "pipe", stderr: "pipe" }); mine.push(p.pid);
+  let late = false; const t = setTimeout(() => { late = true; try { p.kill("SIGTERM"); } catch { /* gone */ } }, 30_000);
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]); clearTimeout(t);
+  return { out, err, code: late ? "timeout" : code };
+}
 async function hubStart(e, ...args) {
   const log = join(HOME, `hub.${process.hrtime.bigint()}.log`), fd = openSync(log, "a"), argv = cliArgv(args);
   const p = spawn(argv[0], argv.slice(1), { cwd: HOME, env: e, stdio: ["ignore", fd, fd] }); closeSync(fd); mine.push(p.pid);
