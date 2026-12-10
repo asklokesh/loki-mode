@@ -110,6 +110,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runModernStatus(rest);
     }
 
+    case "onboard": { // ADR-0007: bin/loki routes only `loki onboard pr` here; plain `loki onboard` is the bash codebase tour
+      if (rest[0] !== "pr") { process.stderr.write("loki onboard: the codebase tour runs in the bash CLI; the onboarding pull request is: loki onboard pr\n"); return 2; }
+      const { runOnboardPr } = await import("./commands/onboard.ts");
+      return runOnboardPr(rest.slice(1));
+    }
+
     case "runs": {
       const { runRunsList } = await import("./commands/run_status.ts");
       return runRunsList(rest);

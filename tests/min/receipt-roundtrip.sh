@@ -260,6 +260,71 @@ r="$(pp "$PP/leak" "$PP/k.pem")"
 case "$r" in MISSING*"local paths"*) ok "passport: a receipt holding \$HOME is not published" ;; *) bad "leaked-path passport leg gave: $r" ;; esac
 r="$(pp "$PP/good" "$PP/k.pem" LOKI_PR_PASSPORT=0)"
 case "$r" in MISSING*"LOKI_PR_PASSPORT=0"*) ok "passport: LOKI_PR_PASSPORT=0 turns it off" ;; *) bad "disabled passport leg gave: $r" ;; esac
+
+# ADR-0007 receipt record (receipt_record.ts, receipt_surface.ts): the per-run marker, cost only on a private repository, the trust
+# classification against receipts.trusted_keys, the loki.yaml switches, the remote run list with a fake gh, and anyVerdict passports.
+cat > "$PP/rr.ts" <<'TS'
+import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, pp = process.env.PP!;
+const s = await import(`${root}/loki-ts/src/util/receipt_surface.ts`), rr = await import(`${root}/loki-ts/src/util/receipt_record.ts`), b = await import(`${root}/loki-ts/src/util/receipt_bundle.ts`);
+const out: string[] = [], say = (k: string, v: unknown): void => { out.push(`${k}=${String(v)}`); };
+const base = { verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: "e10-fr08-r1" };
+const c0 = s.renderReceiptComment({ ...base, costUsd: 1.5, publicRepo: false }), c1 = s.renderReceiptComment({ ...base, costUsd: 1.5, publicRepo: true }), c2 = s.renderReceiptComment({ ...base, costUsd: 1.5, publicRepo: null });
+say("line1", c0.split("\n")[0]); say("line2", c0.split("\n")[1]); say("runid", s.runIdOfComment(c0));
+say("costPrivate", c0.includes("- Cost: $1.50")); say("costPublic", c1.includes("Cost")); say("costUnknown", c2.includes("Cost"));
+say("badIdNoMark", s.renderReceiptComment({ ...base, runId: "a b\"c" }).includes("loki-receipt-run"));
+const pub = readFileSync(`${pp}/pub.jwk`, "utf8").trim(), pub2 = readFileSync(`${pp}/pub2.jwk`, "utf8").trim();
+const good = readFileSync(`${pp}/good/comment.md`, "utf8");
+const k1 = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - '${pub}'\n`]).keys, k2 = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - '${pub2}'\n`]).keys;
+say("verified", rr.classifyReceiptComment(good, k1).trust); say("unchecked", rr.classifyReceiptComment(good, k2).trust);
+say("noEnvelope", rr.classifyReceiptComment(c0, k1).trust);
+const env = s.passportsIn(good)[0]!.envelope, e = JSON.parse(env), i = Math.floor(e.payload.length / 2);
+e.payload = e.payload.slice(0, i) + (e.payload[i] === "B" ? "C" : "B") + e.payload.slice(i + 1);
+say("tampered", rr.classifyReceiptComment(good.replace(env, JSON.stringify(e)), k1).trust);
+say("otherRun", rr.classifyReceiptComment(good.replace("<!-- loki-receipt-run: e10-fr08-r1 -->", "<!-- loki-receipt-run: other-run -->"), k1).trust);
+const j = JSON.parse(pub) as { x: string };
+const flow = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - {kty: OKP, crv: Ed25519, x: ${j.x}}\n    - {kty: OKP, crv: Ed25519, x: ${j.x}, d: secret}\n    - not a key\n`]);
+say("flowKeys", flow.keys.size); say("flowBad", flow.bad.length);
+const yd = `${pp}/yaml`; mkdirSync(yd, { recursive: true });
+say("defaults", `${rr.receiptCommentOn(yd)},${rr.draftEarlyOn(yd)}`);
+writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: false\npr:\n  draft_early: false\n");
+say("off", `${rr.receiptCommentOn(yd)},${rr.draftEarlyOn(yd)}`);
+const gh = (args: string[]): { ok: boolean; out: string } => args[1]!.startsWith("repos/o/r/pulls") ? { ok: true, out: "7\thttps://github.com/o/r/pull/7\topen\ttrue\t\tloki/issue-3\t2026-12-10T00:00:00Z\n8\thttps://github.com/o/r/pull/8\tclosed\tfalse\t2026-12-09T00:00:00Z\tloki/e10-x\t2026-12-09T00:00:00Z\n" }
+  : args[1]!.startsWith("repos/o/r/issues/7/") ? { ok: true, out: `${JSON.stringify(good)}\n` } : { ok: true, out: "" };
+const lr = rr.listRemoteRuns("o/r", k1, gh);
+say("remote", "error" in lr ? lr.error : lr.runs.map((r: { pr: number; state: string; runId: string | null; trust: string }) => `${r.pr}:${r.state}:${r.runId}:${r.trust}`).join(","));
+const down = rr.listRemoteRuns("o/r", k1, () => ({ ok: false, out: "" }));
+say("down", "error" in down);
+const pa = await b.buildPassport(`${pp}/bad/.loki/runs/e10-fr08-r1`, process.env, { anyVerdict: true });
+say("anyVerdict", "missing" in pa ? `missing:${pa.missing}` : `ok:${pa.verdict}`);
+if (!("missing" in pa)) say("recordHead", s.renderReceiptComment({ ...base, verdict: "PARTIAL", passport: pa }).includes("## Signed run record"));
+console.log(out.join("\n"));
+TS
+r="$(cd "$ROOT/loki-ts" && env PP="$PP" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bun "$PP/rr.ts" 2>&1)"
+want='line1=<!-- loki-receipt -->
+line2=<!-- loki-receipt-run: e10-fr08-r1 -->
+runid=e10-fr08-r1
+costPrivate=true
+costPublic=false
+costUnknown=false
+badIdNoMark=false
+verified=verified
+unchecked=unchecked
+noEnvelope=unverified
+tampered=unverified
+otherRun=unverified
+flowKeys=1
+flowBad=2
+defaults=true,true
+off=false,false
+remote=7:draft:e10-fr08-r1:verified,8:merged:null:unverified
+down=true
+anyVerdict=ok:PARTIAL
+recordHead=true'
+[ "$r" = "$want" ] && ok "receipt record: per-run marker, private-only cost, verified/unchecked/unverified, loki.yaml switches, remote list, signed record for PARTIAL" || bad "receipt record legs gave: $r"
+# The push script keys the receipt upsert on the run marker and has a pr-close mode (static: the gh calls need a network).
+grep -qF '_e10_key="$_e10_rk"' "$ROOT/autonomy/lib/engine10-push.sh" && grep -qF 'select(.body | contains(\"$_e10_key\"))' "$ROOT/autonomy/lib/engine10-push.sh" && grep -qE '^    pr-close\)$' "$ROOT/autonomy/lib/engine10-push.sh" \
+    && ok "push script: receipt upsert keyed on the run marker; pr-close mode present" || bad "push script: run-keyed receipt upsert or pr-close missing"
 # R1 (#682, OUTBOUND-EVIDENCE-MASK): a receipt whose evidence fields were built from proof output holding a JWT and a GitHub-shaped token. The fields are masked
 # (no canary in the receipt), the receipt still verifies (the passport is issued only for a receipt that verifies locally), receipt_sha256 recomputes, the
 # signature is still a JWT, and the passport in the rendered comment verifies offline and decodes to the same receipt. Plant M1 above.

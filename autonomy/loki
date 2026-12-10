@@ -23010,6 +23010,11 @@ main() {
             cmd_analyze "$@"
             ;;
         onboard)
+            # ADR-0007: `loki onboard pr` is Bun-only; bin/loki routes here only when bun is absent.
+            if [ "${1:-}" = "pr" ]; then
+                echo "loki onboard pr needs the Bun runtime (install bun, then re-run: loki onboard pr)" >&2
+                exit 2
+            fi
             # CLI consolidation (Phase B): 'onboard' -> 'analyze onboard'.
             _deprecated_alias onboard "analyze onboard" "$@"
             cmd_analyze onboard "$@"

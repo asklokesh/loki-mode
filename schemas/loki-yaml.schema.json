@@ -89,6 +89,31 @@
         "delivery": { "type": "string", "enum": ["pr", "separate-pr"], "description": "pr (default): the file rides in the run's own work pull request. separate-pr is not available in this version: a run with it writes no knowledge file and says so." }
       }
     },
+    "receipts": {
+      "description": "The run's receipt on its pull request (ADR-0007). One comment per run holds the signed receipt and a short summary, edited in place on later pushes; cost is shown only on a private repository.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pr_comment": { "type": "boolean", "default": true, "description": "false: no receipt comment on the pull request (the receipt stays in the local run record)." },
+        "trusted_keys": {
+          "description": "Public Ed25519 keys (JWK, from loki keys export) whose receipts count as verified in loki runs --remote. Each item is a one-line JSON object or flow map with kty OKP, crv Ed25519 and x. Add keys by reviewed pull request.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kty", "crv", "x"],
+            "properties": { "kty": { "const": "OKP" }, "crv": { "const": "Ed25519" }, "x": { "type": "string", "minLength": 1 }, "kid": { "type": "string" }, "alg": { "type": "string" }, "use": { "type": "string" } },
+            "not": { "required": ["d"] }
+          }
+        }
+      }
+    },
+    "pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_early": { "type": "boolean", "default": true, "description": "true: the run's draft pull request is opened at its first push and that same pull request is updated at the end; a run that ends with nothing to deliver closes it with one sentence. false: a reused pull request keeps its body." }
+      }
+    },
     "workspaces": {
       "description": "Named groups of repos for cross-repo runs (`loki workspace run`). On by default; LOKI_WORKSPACES=0 disables. Unknown or mistyped keys fail validation.",
       "type": "object",

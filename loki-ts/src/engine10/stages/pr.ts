@@ -18,7 +18,7 @@ import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLin
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine } from "../../util/term_width.ts";
 import { parseSliceHead, sealAccuracyOfFile, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
 import { postReceiptComment, renderReceiptComment } from "../../util/receipt_surface.ts";
-import { buildPassport } from "../../util/receipt_bundle.ts";
+import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, draftEarlyOn, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { idempotencyKey, runOnce } from "../../util/outbox.ts";
 import { failedCheckNames } from "../../util/failure_memory.ts";
 import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
@@ -290,7 +290,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   if (base === null) return { status: "failed", data: {}, reason: "LOKI_PR_BASE is not a valid branch name: refusing to push" };
   { // EMPTY-PUSH: never push a branch that changes nothing against the run's base (FireLater#24 on 11.162.0 pushed one, then gh pr create failed); unknown goes on
     const b0 = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha, runBase = typeof b0 === "string" && /^[0-9a-f]{40,64}$/.test(b0) ? b0 : typeof ctx.baseSha === "string" && /^[0-9a-f]{40,64}$/.test(ctx.baseSha) ? ctx.baseSha : null;
-    if (runBase && diffAgainstBase(ctx.repoDir, runBase, `refs/heads/${ctx.branch}`) === false) return { status: "skipped", data: {}, reason: `nothing to push: ${ctx.branch} has no change against the base ${runBase.slice(0, 12)}` };
+    if (runBase && diffAgainstBase(ctx.repoDir, runBase, `refs/heads/${ctx.branch}`) === false) { const why = `nothing to push: ${ctx.branch} has no change against the base ${runBase.slice(0, 12)}`, miss = closeRunDraft({ runDir: ctx.runDir, scriptPath: opts.pushScriptPath ?? DEFAULT_PUSH_SH, env: pushEnv(ctx.repoDir, pinnedOrigin), reason: "it made no change against the base branch", timeoutMs: prChildTimeoutMs() }); return { status: "skipped", data: miss ? { not_proven: [miss] } : {}, reason: why }; } // ADR-0007: this run's own draft is closed with one sentence
   }
   mkdirSync(ctx.runDir, { recursive: true });
   // #687 CONTINUE: a run that continued a draft (commands/issues_run.ts prepareContinue) publishes on that draft's branch, so the same pull request
@@ -337,6 +337,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const contNotes: string[] = []; // #687: the same pull request gets this run's body and title; a draft stays a draft until a run proves it
   if (cont && existing === true && !localOk) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
   else if (cont && existing === false) contNotes.push(`the draft ${cont.pr_url} was no longer open, so this run opened ${url} from the same branch`);
+  else if (!cont && existing === true && !localOk && !isGitlabOrigin(pinnedOrigin) && draftEarlyOn(ctx.repoDir)) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007 pr.draft_early: the one pull request of this branch is rewritten at the end, never a second one
+  if (draft && !localOk && !isGitlabOrigin(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
   const notProvenOut: string[] = [];
@@ -361,10 +363,12 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const receiptComment = renderReceiptComment({
     verdict, draft, draftReason: draftReason(verdict, capHit), notProven: [...notProven, ...notProvenOut],
     receiptSha256: seal.receipt_sha256 ?? null, runId: ctx.runId, mutationProof: seal.mutation_line ?? null, display: dl ? `${dl.label}${dl.reason ? ` (${dl.reason})` : ""}` : null,
-    passport: await buildPassport(ctx.runDir),
+    passport: await buildPassport(ctx.runDir, process.env, { anyVerdict: true }),
+    costUsd: typeof (sealedReceipt?.["cost"] as { usd?: unknown } | undefined)?.usd === "number" ? (sealedReceipt!["cost"] as { usd: number }).usd : null,
+    publicRepo: localOk || isGitlabOrigin(pinnedOrigin) ? null : repoIsPublic(pinnedOrigin, env, prChildTimeoutMs()),
   }); // the same items as the PR body (no new exposure), plus this stage's own commit-status misses
   if (!localOk && !isGitlabOrigin(pinnedOrigin) && process.env["LOKI_PR_LABEL"] !== "0") { const miss = applyLokiLabel({ verdict, url, runDir: ctx.runDir, env, timeoutMs: prChildTimeoutMs(), display: dl?.label ?? null }); if (miss) notProvenOut.push(miss); } // the green or red label on the pull request and the issue; LOKI_PR_LABEL=0 opts out
-  const commentMiss = postReceiptComment({ scriptPath, env, runDir: ctx.runDir, url, timeoutMs: prChildTimeoutMs(), comment: receiptComment });
+  const commentMiss = !receiptCommentOn(ctx.repoDir) ? null : postReceiptComment({ scriptPath, env, runDir: ctx.runDir, url, timeoutMs: prChildTimeoutMs(), comment: receiptComment });
   if (commentMiss) notProvenOut.push(commentMiss);
   if (verdict !== "SPEC_CONFLICT") await (await import("../../integrations/writeback.ts")).writeBack({ phase: verdict === "FAILED" ? "failed" : "done", ...(verdict === "FAILED" ? { reason: `failing: ${failing.join(", ") || "see the receipt"}` } : {}), verdict, prUrl: url, receiptSha256: seal.receipt_sha256 ?? null, task: String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? "") }); // B6: opt-in, never throws
   notProvenOut.push(...contNotes);

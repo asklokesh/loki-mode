@@ -315,8 +315,16 @@ _loki_completion() {
             ;;
 
         onboard)
+            if [[ "${words[2]:-}" == "pr" ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run --help" -- "$cur") )
+                return 0
+            fi
             if [[ "$cur" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--depth --format --output --stdout --update --help" -- "$cur") )
+                return 0
+            fi
+            if [[ "$cword" -eq 2 && "$cur" != -* && "$cur" == p* ]]; then
+                COMPREPLY=( $(compgen -W "pr" -- "$cur") )
                 return 0
             fi
             if [[ "$prev" == "--depth" ]]; then
