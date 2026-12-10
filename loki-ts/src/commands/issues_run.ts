@@ -422,7 +422,7 @@ export function continueTaskBlock(c: ContinueRecord): string {
 export const CLAIM_FILE = "claim.json";
 export const claimBranch = (n: number): string => `loki/issue-${n}`;
 export const CLAIM_BRANCH_RE = /^loki\/issue-(\d+)$/;
-export interface ClaimRecord { branch: string; issue: number; tip: string; base: string; run_id: string; mode: "created" | "continue" | "takeover"; released?: boolean; at: string }
+export interface ClaimRecord { branch: string; issue: number; tip: string; base: string; run_id: string; mode: "created" | "continue" | "takeover"; released?: boolean; at: string; claim_sha?: string } // claim_sha: the bare claim commit this run pushed (tip moves on to the work it pushes)
 const SHA_ANY = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function readClaim(runDir: string): ClaimRecord | null {
   try {
@@ -506,26 +506,37 @@ export function holderLine(n: number, branch: string, h: Holder): string {
   const who = h.pr?.state === "OPEN" ? `its pull request ${h.pr.url}` : h.trailers?.run ? `run ${h.trailers.run}${h.pr ? ` (last pull request ${h.pr.url}, ${h.pr.state.toLowerCase()})` : ", no pull request yet"}` : `no Loki run (the branch has no claim trailer and ${h.pr ? `its pull request ${h.pr.url} is ${h.pr.state.toLowerCase()}` : "no pull request"}: possibly a squat, see loki claim list)`;
   return `issue #${n} is already claimed: branch ${branch} on origin is at ${h.tip === "none" ? "nothing" : h.tip.slice(0, 12)}, held by ${who}. Nothing was run, and your local work is untouched. Review it there, or take it over with: loki claim --takeover ${n}`;
 }
+/** Minutes after which another machine's bare claim (no work, no pull request) counts as stale: LOKI_CLAIM_STALE_MIN, default 60; 0 turns it off. */
+export const CLAIM_STALE_MIN_DEFAULT = 60;
+export function claimStaleMin(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env["LOKI_CLAIM_STALE_MIN"] ?? "").trim(), n = Number(raw);
+  return raw !== "" && /^\d+(?:\.\d+)?$/.test(raw) && Number.isFinite(n) ? n : CLAIM_STALE_MIN_DEFAULT;
+}
 /** A claim nobody can still be working on, released before a new one: its newest pull request was closed or merged at the branch tip (ADR: Loki deletes
- *  the branch after a close), or it is a bare claim this machine made whose run is no longer alive (the caller holds the machine-local lease). */
-export function staleClaim(h: Holder, leaseHeld: boolean): string | null {
+ *  the branch after a close), or it is a bare claim this machine made whose run is no longer alive (the caller holds the machine-local lease), or a bare
+ *  claim from another machine with no pull request whose claim commit is older than the stale limit (its committer time; o.staleMin minutes, 0 = never).
+ *  A claim with an open pull request or with work on it is never stale by age. A failed pull request lookup (prKnown false) never counts as "none". */
+export function staleClaim(h: Holder, leaseHeld: boolean, o: { now?: Date; staleMin?: number } = {}): string | null {
   if (h.pr?.state === "OPEN") return null;
   if (h.pr && h.pr.head === h.tip && (h.pr.state === "CLOSED" || h.pr.state === "MERGED")) return `its pull request ${h.pr.url} is ${h.pr.state.toLowerCase()} at that tip`;
   if (leaseHeld && h.bare === true && h.trailers?.machine === machineId() && h.pr === null && h.prKnown) return `it is a bare claim this machine made (run ${h.trailers.run}) whose run has ended`;
   if (leaseHeld && h.kind === "takeover" && h.trailers?.machine === machineId() && h.prKnown) return `this machine took it over (loki claim --takeover) and it has no open pull request`;
+  const min = o.staleMin ?? CLAIM_STALE_MIN_DEFAULT, t = h.time ? Date.parse(h.time) : NaN, ageMin = (((o.now ?? new Date()).getTime()) - t) / 60_000;
+  if (min > 0 && h.bare === true && h.pr === null && h.prKnown && h.trailers?.machine !== machineId() && Number.isFinite(ageMin) && ageMin >= min)
+    return `it is a bare claim (no work, no pull request) from run ${h.trailers?.run ?? "unknown"} on another machine, made ${Math.floor(ageMin)} minutes ago, past the ${min} minute limit (LOKI_CLAIM_STALE_MIN); this run takes the issue over`;
   return null;
 }
 export type ClaimOutcome = { kind: "claimed"; rec: ClaimRecord; line: string } | { kind: "held"; line: string } | { kind: "l0"; line: string };
 /** The supervisor's claim of a fresh issue run, before any model spend: claim commit on <parent>, create-only push, one release-and-retry of a stale
  *  claim. Writes <runDir>/claim.json on success. Never throws. */
-export function takeClaim(o: { repoDir: string; runDir: string; runId: string; issue: number; parent: string; slug: string | null; sh: ClaimSh; leaseHeld: boolean; gh?: (args: readonly string[]) => GhResult; now?: Date }): ClaimOutcome {
+export function takeClaim(o: { repoDir: string; runDir: string; runId: string; issue: number; parent: string; slug: string | null; sh: ClaimSh; leaseHeld: boolean; gh?: (args: readonly string[]) => GhResult; now?: Date; staleMin?: number }): ClaimOutcome {
   const branch = claimBranch(o.issue), l0 = (why: string): ClaimOutcome => ({ kind: "l0", line: `loki: ${why}; the run goes on with this machine's lease only (rung L0): a run of #${o.issue} on another machine is not stopped` });
   let sha: string; try { sha = claimCommit(o.repoDir, o.parent, o.issue, o.runId, "claim"); } catch (e) { return l0(`could not make the claim commit (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`); }
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = pushVia(o.repoDir, o.runId, sha, (src) => o.sh(["claim", o.repoDir, branch, src]));
     const landed = landedOf(r);
     if (landed === sha) {
-      const rec: ClaimRecord = { branch, issue: o.issue, tip: sha, base: o.parent, run_id: o.runId, mode: "created", at: (o.now ?? new Date()).toISOString() };
+      const rec: ClaimRecord = { branch, issue: o.issue, tip: sha, base: o.parent, run_id: o.runId, mode: "created", at: (o.now ?? new Date()).toISOString(), claim_sha: sha };
       writeClaim(o.runDir, rec);
       return { kind: "claimed", rec, line: `loki: claimed issue #${o.issue} as branch ${branch} on origin (claim commit ${sha.slice(0, 12)}); a run of #${o.issue} on any other machine now stops with a link to this one` };
     }
@@ -533,7 +544,7 @@ export function takeClaim(o: { repoDir: string; runDir: string; runId: string; i
     const tip = lostOf(r);
     if (tip === null) return l0(`could not claim ${branch} on origin (${shWhy(r)})`);
     const h = readHolder({ repoDir: o.repoDir, slug: o.slug, branch, tip, ...(o.gh ? { gh: o.gh } : {}) });
-    const stale = attempt === 0 && tip !== "none" ? staleClaim(h, o.leaseHeld) : null;
+    const stale = attempt === 0 && tip !== "none" ? staleClaim(h, o.leaseHeld, { ...(o.now ? { now: o.now } : {}), ...(o.staleMin !== undefined ? { staleMin: o.staleMin } : {}) }) : null;
     if (!stale) return { kind: "held", line: `loki: ${holderLine(o.issue, branch, h)}` };
     const rel = o.sh(["release", branch, tip]);
     if (rel.status !== 0) return { kind: "held", line: `loki: ${holderLine(o.issue, branch, h)} (Loki tried to release it because ${stale}, and could not: ${shWhy(rel)})` };
@@ -551,11 +562,14 @@ export function continueClaim(o: { runDir: string; runId: string; issue: number;
   writeClaim(o.runDir, rec);
   return { kind: "claimed", rec, line: `loki: continuing is a takeover of ${o.cont.branch}, leased on its head ${o.cont.head_sha.slice(0, 12)}: if anything else is pushed there first this run stops before its push, and a run still holding that branch is refused at its next push${m ? "" : ` (origin could not be read now: ${shWhy(r)}; the push is still leased)`}` };
 }
-/** Run end with no pull request: the claim branch is deleted while it is still at this run's last pushed tip, so a rerun is not stopped by its own
- *  leftover. A claim the run continued (a draft's branch) is never deleted. Returns a line, or null. */
+/** Run end with no pull request: the claim branch is deleted while it is still at this run's bare claim commit (the lease of the delete), so a rerun is
+ *  not stopped by its own leftover. A claim the run continued (a draft's branch) is never deleted, and neither is one that holds work this run pushed
+ *  (its tip moved on from the claim commit) or a record from before claim_sha was kept. Returns a line, or null. */
 export function releaseClaim(runDir: string, sh: ClaimSh): string | null {
   const c = heldClaim(runDir);
   if (!c || c.mode === "continue") return null;
+  if (!c.claim_sha) return `loki: the claim ${c.branch} is kept: its record is from an older Loki and does not name the claim commit, so Loki cannot tell it holds no work; once you are sure no run holds it, remove it with: git push origin --delete ${c.branch}`;
+  if (c.claim_sha !== c.tip) return `loki: the claim ${c.branch} is kept: it holds work this run pushed (at ${c.tip.slice(0, 12)}), so it is not deleted; continue it, or take it over with: loki claim --takeover ${c.issue}`;
   const r = sh(["release", c.branch, c.tip]);
   if (r.status === 0) { writeClaim(runDir, { ...c, released: true }); return `loki: released the claim ${c.branch} (no pull request was opened)`; }
   if (r.status === 6) { writeClaim(runDir, { ...c, released: true }); return `loki: the claim ${c.branch} now belongs to another run (it is at ${(lostOf(r) ?? "another commit").slice(0, 12)}); left as it is`; }
@@ -584,7 +598,7 @@ export function claimForRun(o: { repoDir: string; runDir: string; runId: string;
   let parent = /^[0-9a-f]{40}$/.test(from) ? from : stackedOnLokiRun(o.repoDir)?.base_sha ?? "";
   if (!SHA_ANY.test(parent)) { try { parent = safeGit(o.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { parent = ""; } }
   if (!SHA_ANY.test(parent)) return { kind: "l0", line: `loki: could not read the base commit to claim #${issue.number} on; the run goes on with this machine's lease only (rung L0)` };
-  return takeClaim({ repoDir: o.repoDir, runDir: o.runDir, runId: o.runId, issue: issue.number, parent, slug: where.slug, sh: claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env }), leaseHeld: o.leaseIssue === issue.number, ...(o.gh ? { gh: o.gh } : {}) });
+  return takeClaim({ repoDir: o.repoDir, runDir: o.runDir, runId: o.runId, issue: issue.number, parent, slug: where.slug, sh: claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env }), leaseHeld: o.leaseIssue === issue.number, staleMin: claimStaleMin(env), ...(o.gh ? { gh: o.gh } : {}) });
 }
 /** The supervisor's call for a continued draft (right after prepareContinue): the takeover of the draft's branch leased on its head, or null (no origin Loki pushes to). */
 export function claimForContinue(o: { repoDir: string; runDir: string; runId: string; cont: ContinueRecord; env?: NodeJS.ProcessEnv; scriptPath?: string }): ClaimOutcome | null {
@@ -592,10 +606,13 @@ export function claimForContinue(o: { repoDir: string; runDir: string; runId: st
   if (!issue || !where) return null;
   return continueClaim({ runDir: o.runDir, runId: o.runId, issue: issue.number, cont: o.cont, sh: claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env: o.env ?? process.env }) });
 }
-/** The supervisor's run end: a run that opened no pull request releases its claim. */
-export function releaseForRun(o: { repoDir: string; runDir: string; env?: NodeJS.ProcessEnv; scriptPath?: string }): string | null {
-  const c = heldClaim(o.runDir), issue = runIssue(o.runDir), where = c && issue ? claimOrigin(o.repoDir, issue.repo) : null;
-  return c && where ? releaseClaim(o.runDir, claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env: o.env ?? process.env })) : null;
+/** The supervisor's run end: a run that opened no pull request releases its claim (also on a thrown error, SIGINT or SIGTERM: supervisor.ts main calls
+ *  it from a finally and an exit listener, so it must stay synchronous). Never throws. */
+export function releaseForRun(o: { repoDir: string; runDir: string; env?: NodeJS.ProcessEnv; scriptPath?: string; timeoutMs?: number }): string | null {
+  try {
+    const c = heldClaim(o.runDir), issue = runIssue(o.runDir), where = c && issue ? claimOrigin(o.repoDir, issue.repo) : null;
+    return c && where ? releaseClaim(o.runDir, claimSh(o.repoDir, where.origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env: o.env ?? process.env, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) })) : null;
+  } catch (e) { return `loki: the claim was not released (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; }
 }
 
 export const CLAIM_USAGE = `usage: loki claim list [--json]

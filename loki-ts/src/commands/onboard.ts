@@ -15,7 +15,7 @@ export function onboardYaml(): string {
     "knowledge:",
     "  write: true        # each run that learned something adds one .loki-knowledge/<date>-<run id>.md file to its pull request",
     "receipts:",
-    "  pr_comment: true   # one comment per run on its pull request with the signed receipt; cost is shown only on a private repository",
+    "  pr_comment: true   # one comment per run on its pull request with the signed receipt; its summary shows cost only on a private repository (the signed envelope includes it)",
     "  trusted_keys: []   # public keys from `loki keys export` whose receipts count as verified; add them by reviewed pull request",
     "pr:",
     "  draft_early: true  # open the run's draft pull request at its first push and update that same pull request at the end",

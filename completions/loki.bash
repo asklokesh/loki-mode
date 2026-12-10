@@ -125,6 +125,19 @@ _loki_completion() {
             COMPREPLY=( $(compgen -W "${syslog_cmds}" -- "$cur") )
             ;;
 
+        claim)
+            # loki claim list [--json] | loki claim --takeover <n> [--yes] (hidden command, ADR-0007 issue claims)
+            if [[ "$prev" == "--takeover" ]]; then
+                return 0
+            fi
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--takeover --yes --json --help" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "list --takeover" -- "$cur") )
+            fi
+            return 0
+            ;;
+
         cost)
             if [[ "$cur" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--json --last --month --csv --detail --help" -- "$cur") )
