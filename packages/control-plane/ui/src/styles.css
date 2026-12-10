@@ -446,3 +446,5 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 .contract .grid2{margin-top:12px}
 .plainlist{margin:6px 0 0;padding-left:18px;color:var(--fg2);font-size:14px}
 .plainlist li{margin:4px 0}
+.steer{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+.steer>h4{font-size:15px;margin:0 0 4px;font-weight:600}

@@ -24,6 +24,10 @@
 #   "bad" for READY FOR REVIEW (chip leg); runs.ts displayFor ignores pre_red_checks in hold_labels.ts displayFactsOf (the FireLater#101 leg
 #   reads PARTIAL, 2 checks fail).
 #   Work queue (lane B1, fixtures/control-queue.ts and the two-process proof below; plants listed in fixtures/control-queue.ts).
+#   Hub wiring (fixtures/control-ui.ts "hub wiring" legs, run 2026-12-09 on rel-hub-final after commit 87d7cdf43, each turned only its own leg red):
+#   api.ts postDecision drops the note (H1); CheckItems.tsx canReady ignores all_fair (H2); api.ts postSteer sends { message } (H3); api.ts
+#   previewContract spreads options into the body, which the contract route refuses (H4); previewContract always sends repo (H5); Runners.tsx
+#   canForget ignores the gone state (H6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun

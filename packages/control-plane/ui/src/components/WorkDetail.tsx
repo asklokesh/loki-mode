@@ -184,8 +184,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
                   <p className="plain"><b>{money(r)}.</b>{earlierRange(work, r.run_id)}</p></div>
               </div>
             </div>
-            <Actions r={r} d={d} running bucket={bucket} reason={null} items={[]} why={[]} onDismiss={onDismiss} onGone={onGone} />
-            <Steer source={r.source_id} run={r.run_id} events={events} />
+            <Actions r={r} d={d} running bucket={bucket} reason={null} items={[]} why={[]} onDismiss={onDismiss} onGone={onGone} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} />
           </>
         ) : null}
 
@@ -339,8 +338,8 @@ export function leadSentence(r: RunRow, holding: number, unmet: number, waiting 
   return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
 }
 
-function Actions({ r, d, running, bucket, reason, items, holding = items.length, why, onDismiss, onGone, openHref }: {
-  r: RunRow; d: RunDetail | null; running: boolean; bucket: Bucket | null; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onDismiss: (k: string) => void; onGone: () => void; openHref?: string;
+function Actions({ r, d, running, bucket, reason, items, holding = items.length, why, onDismiss, onGone, openHref, steer = null }: {
+  r: RunRow; d: RunDetail | null; running: boolean; bucket: Bucket | null; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onDismiss: (k: string) => void; onGone: () => void; openHref?: string; steer?: React.ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
@@ -359,7 +358,7 @@ function Actions({ r, d, running, bucket, reason, items, holding = items.length,
   return (
     <div className={running ? "card" : "card lead"}>
       {card ? <QuestionCard card={card} source={r.source_id} run={r.run_id} />
-        : running ? <><h3>Step in</h3><p className="plain">You do not have to. Stopping ends the run; usage so far is kept and any work stays on its branch.</p></>
+        : running ? <><h3>Step in</h3><p className="plain">You do not have to. Stopping ends the run; usage so far is kept and any work stays on its branch.</p>{steer}</>
         : <><div className="verdict">{leadSentence(r, holding, unmet, waiting)}</div>{reason ? <p className="plain">{reason}</p> : null}</>}
       {why.length > 0 ? <div className="blk"><h4>Why this label</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
       {items.length > 0 ? <CheckItems items={items} full={false} /> : null}

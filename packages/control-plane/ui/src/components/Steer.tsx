@@ -1,5 +1,5 @@
 // Tell a running run something, and ask it to stop after its current step (server routes/steer.ts, loopback only). New file: no component owns
-// steering; WorkDetail.tsx places this card on a running run's overview. The box reads GET /v1/runs/:source/:run/steer for what the server allows
+// steering; WorkDetail.tsx places it in the Step in card of a running run's overview. The box reads GET /v1/runs/:source/:run/steer for what the server allows
 // (can_steer, why_not, can_stop_after_step) and its direction feed, and reads it again whenever the run's event stream brings events, so "direction
 // received" turns into applied or not applied without a timer of its own. A server that does not serve the route (a non-loopback bind) shows nothing.
 import { useEffect, useState } from "react";
@@ -24,8 +24,8 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
   const n = steerLength(text), over = n > STEER_MAX, pending = st.feed.filter((f) => f.kind === "direction" && f.status === "received");
   const stopAsked = st.feed.find((f) => f.kind === "stop_after_step");
   return (
-    <div className="card steer">
-      <h3>Tell the run something</h3>
+    <div className="steer">
+      <h4>Tell the run something</h4>
       <p className="plain">Say it in a sentence. Loki reads it once, before the run's next plan or build session, and the feed below says whether it was applied.</p>
       {st.can_steer ? (
         <>
