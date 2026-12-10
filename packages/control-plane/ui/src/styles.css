@@ -463,4 +463,3 @@ td input[type="checkbox"]{width:16px;height:16px}
 .itotal{margin-top:12px;font-size:13.5px;color:var(--fg2)}
 .ires{list-style:none;padding:0;margin:8px 0 0;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
 .ires .r-started b{color:var(--ok)}.ires .r-skipped b{color:var(--warn)}.ires .r-refused b{color:var(--bad)}
-.ikept{margin-top:18px}

@@ -483,19 +483,31 @@ export const startContract = (id: string): Promise<{ ok: true; pid: number; comm
 export const notServed = (e: unknown): boolean => e instanceof HttpError && (e.status === 404 || e.status === 405) && !e.code;
 
 // ---- Open issues of one repository and a start of several (server repos.ts and routes/start.ts, loopback only). ----
-/** GET /v1/repos/issues row. leased_by is set only while a run holds the issue (live); covered_by_pr when an open Loki pull request covers it. */
-export interface IssueRow { number: number; title: string; url: string; labels: string[]; updated_at: string | null; covered_by_pr: boolean; live: boolean; leased_by: { run_id: string; host_id: string; expires_at: string } | null; last_run: string | null }
-/** prs_checked false: gh could not list the open pull requests, so covered_by_pr is false on every row and the start route refuses until it can. */
-export interface IssuesResponse { repo: string; key: string; prs_checked: boolean; issues: IssueRow[] }
-export const getRepoIssues = (repo: string): Promise<IssuesResponse> => get<IssuesResponse>(`/v1/repos/issues?repo=${encodeURIComponent(repo)}`);
+/** GET /v1/repos/issues row. leased_by is set only while a run holds the issue (live); starting while this Hub is starting a run of it (no lease yet);
+ *  covered_by_pr when an open Loki pull request covers it. */
+export interface IssueRow { number: number; title: string; url: string; labels: string[]; updated_at: string | null; covered_by_pr: boolean; live: boolean; starting?: boolean; leased_by: { run_id: string; host_id: string; expires_at: string } | null; last_run: string | null }
+/** A folder on this machine that ran Loki on the repository and that the start route takes for where "checkout": its id and folder name (no path). */
+export interface IssueCheckout { id: string; name: string; last_seen: string | null }
+/** prs_checked false: gh could not list the open pull requests, so covered_by_pr is false on every row and the start route refuses until it can.
+ *  truncated: GitHub has more open issues than the list shows. can_start false: this machine cannot start runs of the repository yet (cannot_start_why
+ *  says why). Older servers send none of the last four, which reads as: not cut, can start, no folders. */
+export interface IssuesResponse { repo: string; key: string; prs_checked: boolean; issues: IssueRow[]; truncated?: boolean; can_start?: boolean; cannot_start_why?: string | null; checkouts?: IssueCheckout[] }
+/** The browser's own text for a request that never reached the service ("Failed to fetch", "Load failed") becomes a sentence a person can act on. */
+const unreachable = (e: unknown, what: string): unknown => (e instanceof TypeError ? new Error(`Could not reach the Loki service. Check that it is running (loki dashboard). ${what}`) : e);
+export const getRepoIssues = (repo: string): Promise<IssuesResponse> => get<IssuesResponse>(`/v1/repos/issues?repo=${encodeURIComponent(repo)}`).catch((e: unknown) => { throw unreachable(e, "Then refresh."); });
 /** POST /v1/repos/start-issues body. checkout (a 16-hex source id) only with where "checkout". per_run_usd is each run's own cap. */
 export interface StartIssuesBody { repo: string; numbers: number[]; where: "managed" | "checkout"; checkout?: string; per_run_usd: number; parallel: number }
-export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string }
+/** One issue's answer; a leased issue also names the run that holds it (run_id) and its lease's end (until). */
+export interface IssueAnswer { number: number; status: "started" | "skipped" | "refused"; reason: string | null; code: "in_flight" | "leased" | "covered_by_pr" | null | string; run_id?: string; until?: string }
 /** ok true (200): at least one issue started. ok false (409): nothing started, and issues says why for each. */
 export type StartIssuesResult = { ok: true; pid: number; command: string; batch: string | null; issues: IssueAnswer[] } | { ok: false; error: string; issues: IssueAnswer[] };
-/** A 409 that lists the issues is an answer (each one skipped or refused with its reason), not a failure; every other refusal throws HttpError. */
+/** Said when the start request may have reached the service but its answer did not come back. */
+export const START_UNREACHABLE = "Runs may have started: refresh to see.";
+/** A 409 that lists the issues is an answer (each one skipped or refused with its reason), not a failure; every other refusal throws HttpError. A
+ *  request that cannot reach the service throws a plain sentence that says runs may have started. */
 export async function startIssues(body: StartIssuesBody): Promise<StartIssuesResult> {
-  const res = await fetch(`${base()}/v1/repos/start-issues`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+  let res: Response;
+  try { res = await fetch(`${base()}/v1/repos/start-issues`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) }); } catch (e) { throw unreachable(e, START_UNREACHABLE); }
   if (res.status === 409) {
     const j = (await res.clone().json().catch(() => null)) as { error?: unknown; issues?: unknown } | null;
     if (j && Array.isArray(j.issues)) return { ok: false, error: typeof j.error === "string" ? j.error : "nothing was started", issues: j.issues as IssueAnswer[] };
@@ -503,5 +515,3 @@ export async function startIssues(body: StartIssuesBody): Promise<StartIssuesRes
   await failIfNotOk(res);
   return (await res.json()) as StartIssuesResult;
 }
-/** A managed worktree a finished run kept (repo_record.ts RunEnd worktree "kept"). No route serves these yet; the page draws them when given. */
-export interface KeptWorktree { run_id: string; path: string; kept_reason: string | null; ended_at: string | null }

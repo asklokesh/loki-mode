@@ -14,6 +14,10 @@ const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFix
 
 export interface RepoData { work: WorkItem[] | null; workErr: string | null; workMissing: boolean; know: RepoKnowledge | null; knowErr: string | null }
 
+/** The Open issues card of one repository, keyed by it: going to another repository's page mounts a new card (fresh list, selection and result),
+ *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
+export const issuesCard = (name: string): ReactNode => (name ? <IssuesCard key={name} repo={name} /> : null);
+
 /** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Open issues card (IssuesCard, or IssuesView in a test). */
 export function RepoView({ name, d, onShowWork, onHandIn, issues }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode }) {
   const t = d.work ? workTotals(d.work) : null;
@@ -98,5 +102,5 @@ export function Repo({ name, onShowWork, onHandIn, tick = 0 }: { name: string; o
       .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? "Loki has no checkout of this repository on the machine that serves this page, so it cannot read its instructions here." : (e as Error).message }));
     return () => { alive = false; };
   }, [name]);
-  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} issues={name ? <IssuesCard repo={name} work={d.work} /> : null} />;
+  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} issues={issuesCard(name)} />;
 }
