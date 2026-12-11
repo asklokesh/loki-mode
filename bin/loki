@@ -881,15 +881,13 @@ case "v10" in
                     done
                     unset _pk
                 fi
-                # Bare `loki verify` follows the newest run: a v10 run newer than the newest
-                # legacy proof is verified by v10, so a FAILED default run is never VERIFIED.
-                # Only a bare call or a v10 run id (e10-*) goes there; any flag (--fast, --pr, --json, unknown) stays on legacy verify.
+                # Bare `loki verify` (or a v10 run id, e10-*) follows the newest run when one exists, so a
+                # FAILED default run is never VERIFIED. Any flag (--fast, --pr, --json, unknown) stays on legacy verify.
                 if [ "$1" = "verify" ] && [ "$_e10" = "0" ] && case "${2:-}" in ""|e10-*) true ;; *) false ;; esac; then
-                    _r10=""; _p10=""
+                    _r10=""
                     for _d in "${LOKI_DIR:-.loki}"/runs/e10-*/; do [ -d "$_d" ] && _r10="$_d"; done
-                    for _d in "${LOKI_DIR:-.loki}"/proofs/*/proof.json; do [ -f "$_d" ] && { [ -z "$_p10" ] || [ "$_d" -nt "$_p10" ]; } && _p10="$_d"; done
-                    if [ -n "$_r10" ] && { [ -z "$_p10" ] || [ "$_r10" -nt "$_p10" ]; }; then _e10=1; fi
-                    unset _r10 _p10 _d
+                    if [ -n "$_r10" ]; then _e10=1; fi
+                    unset _r10 _d
                 fi
                 ;;
             # SPEC-FIRST-INTENT: only `plan ... --spec` is a v10 command; every other plan call stays on the legacy CLI.

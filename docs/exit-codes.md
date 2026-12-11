@@ -124,15 +124,13 @@ not rank above UNCHECKED.
 |---|---|---|
 | Engine10 (`loki-ts`, `verify_cmd.ts`) | exit 3, `attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)` | exit 0, `attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)` |
 
-### Legacy proofs on the shell verifier (D76)
+### Receipts on the shell verifier
 
-Legacy `loki verify` (`autonomy/verify.sh`) checks no `.loki/proofs` receipt:
-nothing records which proof belongs to the run. If proofs exist under
-`.loki/proofs` the run is `receipt: NOT VERIFIED` (exit 2). A tree that never
-recorded a proof prints `receipt: NONE (no proof was recorded in this tree; no
-receipt was checked)` and is not failed for it, because there is nothing to
-verify; that line is not a receipt pass. A Loki 10 run receipt is checked by
-`loki verify <run-id>` (`--pubkey FILE` checks it against the signer's public key).
+Legacy `loki verify` (`autonomy/verify.sh`: `--fast`, `--pr`, `--json` and the
+other flags) checks the diff in front of it, not a run's receipt, and its banner
+says `receipt: not checked by this verifier (a run's receipt is checked by: loki
+verify <run id>)`. A Loki 10 run receipt is checked by `loki verify <run-id>`
+(`--pubkey FILE` checks it against the signer's public key).
 
 Engine10 `loki verify [run-id]` exits: 0 verified, 1 tampered, 2 unchecked,
 3 unsigned (refused), 4 run outcome not verified (a sealed receipt of a FAILED or

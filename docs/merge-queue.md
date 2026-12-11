@@ -17,8 +17,7 @@ exits nonzero. Nothing is force-pushed and no check is bypassed.
 One PR through the same gate. It is refused (PR left open) when it is a draft,
 when `gh pr checks` is not green after polling, or, with --require-verified,
 when the run is not VERIFIED for the PR's head commit. The refusal names the gate.
---require-verified accepts either a legacy proof in `.loki/proofs` whose head
-commit is the PR head, or a Loki 10 receipt in `.loki/runs` whose `head_sha` is the
+--require-verified accepts a Loki 10 receipt in `.loki/runs` whose `head_sha` is the
 PR head and which `loki verify <run-id>` reports VERIFIED (a run outcome that is
 not VERIFIED, or a receipt that does not verify, refuses with `gate: verdict`; no
 receipt for that head refuses with `gate: head`). It reads local runs, so run it on

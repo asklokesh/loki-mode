@@ -8,8 +8,8 @@ runs `loki "<task>"`, `loki owner/repo#N` (issue mode) and `loki quick
 summary below. `loki start <issue ref | issue URL | "multi-word task">` takes
 the same v10 path as `loki <ref>`. `loki keys` and `loki verify --pubkey`
 always run on Loki 10. Bare `loki verify` (or `loki verify e10-<id>`)
-follows the newest run: when .loki/runs/ holds a v10 run and no
-.loki/proofs/*/proof.json is newer, it re-checks that run's signed receipt;
+follows the newest run: when .loki/runs/ holds a v10 run, it re-checks that
+run's signed receipt;
 otherwise, and for a bare call with no bun, it runs the bash verifier
 (autonomy/verify.sh), a check of the working tree against a base ref
 (default origin/main). If bun is missing or

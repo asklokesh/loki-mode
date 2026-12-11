@@ -2994,15 +2994,9 @@ PYEOF
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
-# A tree that holds legacy proofs under .loki/proofs is NOT VERIFIED: nothing records which
-# proof belongs to this run, so no receipt can be checked. A tree that never recorded a proof
-# says so aloud and does not claim a receipt check.
+# This verifier checks the diff in front of it, not a run's receipt; the banner says so and names the command that does.
 _verify_receipt_digest() {
-    if compgen -G ".loki/proofs/*/proof.json" >/dev/null 2>&1; then
-        echo "receipt: NOT VERIFIED (proofs exist under .loki/proofs, but none is recorded for this run; the receipt was not checked)"
-        return 1
-    fi
-    echo "receipt: NONE (no proof was recorded in this tree; no receipt was checked)"
+    echo "receipt: not checked by this verifier (a run's receipt is checked by: loki verify <run id>)"
     return 0
 }
 
