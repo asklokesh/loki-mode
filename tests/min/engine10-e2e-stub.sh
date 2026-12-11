@@ -5407,4 +5407,106 @@ case "$BSP" in *"read all of it with your own tools"*"Spec file: $BSPR"*) ;; *) 
 case "$BSF" in *" tail=True") ok "BIG-SPEC: an acceptance line at the very end of the file reaches intake's acceptance list" ;; *) bad "BIG-SPEC: the tail acceptance line was lost ($BSF)" ;; esac
 # ---- BIG-SPEC end ----
 
+# ---- L3 (#827) judges and continue after a kill ----
+# No default judge or consult count (a user's LOKI_JUDGE_MAX / LOKI_E10_CONSULT_MAX and LOKI_E10_DEFAULT_BUDGETS=1 restore one); judge() answers the same
+# question over the same evidence on an unchanged git tree from judgments.jsonl with no new call; a user's LOKI_E10_CONTINUE_MAX above 10 is kept; a session
+# the watchdog stopped is continued, and those resumes count only measured progress (never the words rule or a churning tree); SessionResult.killCause names
+# the watchdog kill; a pause sends a session.waiting heartbeat so the supervisor's hang rule never ends it. Fake clocks where the code takes one.
+# Plants (each turns a leg red):
+#   L3-P1. opus_consult.ts countOf: return dflt when unset (the old default of 6 / 1): the no-count leg.
+#   L3-P2. opus_consult.ts judge(): drop the reuse lookup (hit always undefined): the reuse leg counts 2 calls.
+#   L3-P3. conflict_resume.ts continueMax: Math.min(n, 10) again: the count leg.
+#   L3-P4. conflict_resume.ts resumeToFinish: `if (afterKill)` -> `if (false)`: the looping-churn leg runs on past one resume.
+#   L3-P5. session.ts: dogCause = "stalled" for the loop kill too: the looping-cause leg.
+#   L3-P6. run_control.ts: drop the session.waiting emit: the pause-beat leg.
+cat > "$T/l3kill.ts" <<'TS'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const root = process.argv[2]!;
+const oc = await import(root + "/loki-ts/src/features/opus_consult.ts"), cr = await import(root + "/loki-ts/src/util/conflict_resume.ts"), ty = await import(root + "/loki-ts/src/engine10/types.ts");
+const rc = await import(root + "/loki-ts/src/util/run_control.ts"), ss = await import(root + "/loki-ts/src/engine10/session.ts");
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const B = { LOKI_E10_DEFAULT_BUDGETS: "1" };
+const d = mkdtempSync(join(tmpdir(), "l3-"));
+try {
+  // judge and consult counts: none by default
+  let calls = 0; oc.__setJudgeCallForTests(async () => { calls++; return { text: '{"size":"small","plan_or_skip":"skip","reason":"r"}', usd: 0.01, outcome: "ok" }; });
+  const sz = await import(root + "/loki-ts/src/engine10/sizing.ts"), on = { LOKI_JUDGE: "on" };
+  const ask = (e: string) => ({ key: "intake-size", question: "q", evidence: [e], schema: sz.judgedSizeOf });
+  const plain = join(d, "plain"); mkdirSync(plain, { recursive: true }); // not a git tree: nothing is reused, every ask is a call
+  let got = 0; for (let i = 0; i < 9; i++) if (await oc.judge({ runDir: join(plain, "run"), repoDir: plain }, ask("e"), on)) got++;
+  let gotB = 0; for (let i = 0; i < 9; i++) if (await oc.judge({ runDir: join(plain, "runB"), repoDir: plain }, ask("e"), { ...on, ...B })) gotB++;
+  let gotU = 0; for (let i = 0; i < 4; i++) if (await oc.judge({ runDir: join(plain, "runU"), repoDir: plain }, ask("e"), { ...on, LOKI_JUDGE_MAX: "2" })) gotU++;
+  const cdir = join(d, "consult"); mkdirSync(cdir, { recursive: true }); writeFileSync(join(cdir, oc.CONSULT_FILE), JSON.stringify([1, 2, 3].map(() => ({ trigger: "stop", stage: "fix2", model: "m", outcome: "ok", usd: 0, advice: null }))));
+  const cOn = { LOKI_E10_OPUS_CONSULT: "1" };
+  res("L3 no default judge or consult count: 9 judge calls all answer; budgets on restores 6; a user's LOKI_JUDGE_MAX=2 is kept; a fourth consult is available unless budgets are on or the user set a count", got === 9 && gotB === 6 && gotU === 2 && oc.consultAvailable(cdir, cOn) && !oc.consultAvailable(cdir, { ...cOn, ...B }) && !oc.consultAvailable(cdir, { ...cOn, LOKI_E10_CONSULT_MAX: "3" }) && oc.consultAvailable(cdir, { ...cOn, LOKI_E10_CONSULT_MAX: "4" }));
+  // reuse on an unchanged git tree
+  const repo = join(d, "repo"); mkdirSync(repo, { recursive: true });
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...a], { cwd: repo, stdio: ["ignore", "pipe", "ignore"] });
+  git("init", "-q"); writeFileSync(join(repo, "a.txt"), "one\n"); git("add", "a.txt"); git("commit", "-q", "-m", "c");
+  const ev: { type: string; data: Record<string, unknown> }[] = [], ctx = { runDir: join(repo, ".loki", "runs", "r"), repoDir: repo, stage: "fix", emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }) };
+  calls = 0;
+  const j1 = await oc.judge(ctx, ask("same"), on), j2 = await oc.judge(ctx, ask("same"), on), afterSame = calls;
+  const j3 = await oc.judge(ctx, ask("other evidence"), on), afterOther = calls;
+  writeFileSync(join(repo, "a.txt"), "two\n"); const j4 = await oc.judge(ctx, ask("same"), on), afterEdit = calls;
+  writeFileSync(join(repo, "new.txt"), "x\n"); const j5 = await oc.judge(ctx, ask("same"), on), afterNew = calls;
+  const j6 = await oc.judge(ctx, ask("same"), { ...on, LOKI_JUDGE_MAX: "0" }); // a reused answer is not a call: a user count of 0 still gets it
+  const recs = oc.readJudgments(ctx.runDir), reusedRecs = recs.filter((r) => r.outcome === "reused");
+  res("L3 judge reuse: the same question on an unchanged tree is answered from judgments.jsonl with no call and a measured $0; other evidence, a tracked edit or a new untracked file asks again; a reuse is not counted against LOKI_JUDGE_MAX", j1?.size === "small" && j2?.size === "small" && afterSame === 1 && j3 !== null && afterOther === 2 && j4 !== null && afterEdit === 3 && j5 !== null && afterNew === 4 && j6?.size === "small" && calls === 4 && reusedRecs.length === 2 && reusedRecs.every((r) => r.usd === 0 && r.used === "model") && recs.filter((r) => r.outcome === "started").length === 4 && ev.filter((e) => e.data["outcome"] === "reused").length === 2);
+  calls = 0; let bad = true; oc.__setJudgeCallForTests(async () => { calls++; return { text: bad ? '{"size":"huge"}' : '{"size":"normal","plan_or_skip":"plan","reason":"r"}', usd: 0.01, outcome: "ok" }; });
+  const sctx = { ...ctx, runDir: join(repo, ".loki", "runs", "s") }; const s1 = await oc.judge(sctx, ask("s"), on); bad = false; const s2 = await oc.judge(sctx, ask("s"), on);
+  res("L3 judge reuse: an answer that failed the schema is never reused (the next ask calls again)", s1 === null && s2?.size === "normal" && calls === 2);
+  oc.__setJudgeCallForTests(null);
+  res("L3 a user's LOKI_E10_CONTINUE_MAX is honoured at any size (no clamp at 10)", cr.continueMax({ LOKI_E10_CONTINUE_MAX: "25" }) === 25 && cr.continueMax({ LOKI_E10_CONTINUE_MAX: "11" }) === 11);
+  // continue after a watchdog kill (fake session runner)
+  const unfinished = (o: Record<string, unknown> = {}) => ({ exit: null, killed: false, durationS: 1, markers: { done: true, alreadyDone: null, specConflict: null, finishLine: null }, summary: "x", ...o });
+  const loop = async (first: Record<string, unknown>, reply: (k: number) => Record<string, unknown>, counts: (number | null)[] | null, env: Record<string, string> = {}) => {
+    let tree = 0, k = 0, m = 0; const briefs: string[] = [];
+    const fx = { provider: "claude", repoDir: d, runDir: d, runId: "e10-x", emit: () => {}, sessions: { run: async (o: { brief: string }) => { await Bun.sleep(1); tree++; briefs.push(o.brief); return reply(k++); } } } as never;
+    const r = await cr.resumeToFinish(fx, { iterationId: "it", brief: "B" } as never, first as never, { fingerprint: () => String(tree), spentUsd: () => null, compactions: () => null, signal: AbortSignal.timeout(5000), env, ...(counts ? { measure: async () => counts[Math.min(m++, counts.length - 1)] ?? null } : {}) });
+    return { ...r, briefs };
+  };
+  const words = ["alpha remains", "bravo remains", "charlie remains", "delta remains", "echo remains", "foxtrot remains"];
+  const churn = await loop(unfinished({ killed: true, killCause: "looping" }), (k) => unfinished({ killed: true, killCause: "looping", summary: words[k % words.length] }), null);
+  const churnCount = await loop(unfinished({ killed: true, killCause: "looping" }), (k) => unfinished({ exit: 0, summary: words[k % words.length] }), null, { LOKI_E10_CONTINUE_MAX: "5" });
+  res("L3 a looping session the watchdog stopped is resumed once; with no measured progress (each reply changes the tree and names new work) the loop ends and the stage keeps its killed result, under no count and under a user count", churn.iterationIds.length === 1 && churn.record.ended === "killed or error" && churn.session.killed === true && churn.session.killCause === "looping" && churn.record.after_kill === "looping" && churnCount.iterationIds.length === 1 && churnCount.session.killed === true && /kept producing output/.test(churn.briefs[0] ?? ""));
+  const falling = await loop(unfinished({ killed: true, killCause: "stalled" }), () => unfinished({ killed: true, killCause: "stalled", summary: "same words" }), [5, 4, 3, 3, 3]);
+  res("L3 a stalled session is continued while the measured failing count falls (each resume stopped by the watchdog too), and ends killed at the first resume that does not lower it", falling.iterationIds.length === 3 && falling.record.ended === "killed or error" && falling.session.killed === true && /no output and changed no file/.test(falling.briefs[0] ?? ""));
+  const done = await loop(unfinished({ killed: true, killCause: "stalled" }), () => ({ ...unfinished({ exit: 0 }), markers: { done: true, alreadyDone: null, specConflict: null, finishLine: "done" } }), null);
+  res("L3 a stalled session whose resume ends with a finish line goes on as finished (not killed)", done.record.ended === "finish line" && done.session.killed === false && done.record.after_kill === "stalled");
+  const later = await loop(unfinished({ exit: 0 }), (k) => k === 0 ? unfinished({ exit: 0, summary: "alpha remains" }) : unfinished({ killed: true, killCause: "looping", summary: words[k % words.length] }), null);
+  res("L3 a resume the watchdog stops mid-loop switches the loop to the measured rule: with no measurement it ends killed at the next resume without progress", later.record.ended === "killed or error" && later.session.killed === true && later.iterationIds.length === 2);
+  res("L3 only a watchdog kill is continued: a limit, cancel or cap kill (no killCause) and a clean exit are not", cr.watchdogKilled(unfinished({ killed: true, killCause: "stalled" }) as never) && cr.watchdogKilled(unfinished({ killed: true, killCause: "looping" }) as never) && !cr.watchdogKilled(unfinished({ killed: true }) as never) && !cr.watchdogKilled(unfinished({ exit: 0 }) as never));
+  // session.ts: the cause on the result
+  const one = async (name: string, script: string, env: Record<string, string>) => {
+    const sd = join(d, `sess-${name}`); mkdirSync(join(sd, ".loki"), { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: sd });
+    const saved: Record<string, string | undefined> = {}; for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+    try { const rn = ss.createSessionRunner({ provider: "stub", lokiRoot: join(sd, ".loki"), heartbeatMs: 100, childCommand: ["bash", ["-c", script]] }); return await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: Infinity, signal: new AbortController().signal, cwd: sd }); }
+    finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  };
+  const silent = await one("s", "sleep 20", { LOKI_E10_STALL_KILL_S: "0.5", LOKI_E10_LOOP_KILL_S: "60" }), chatty = await one("l", "while true; do echo x; sleep 0.05; done", { LOKI_E10_STALL_KILL_S: "60", LOKI_E10_LOOP_KILL_S: "0.5" }), clean = await one("c", "echo LOKI_DONE", {});
+  res("L3 SessionResult.killCause: stalled for the silence kill, looping for the loop kill, absent on a clean exit", silent.killed && silent.killCause === "stalled" && chatty.killed && chatty.killCause === "looping" && !clean.killed && clean.killCause === undefined && silent.durationS < 15 && chatty.durationS < 15);
+  // pause heartbeat (fake clock): a pause far past the hang window sends a session.waiting beat at least every beatMs, and ends when the user resumes
+  res("L3 session.waiting is an event type", (ty.EVENT_TYPES as readonly string[]).includes("session.waiting"));
+  const pd = join(d, "pause"); mkdirSync(pd, { recursive: true }); rc.writeRunControl(pd, "pause");
+  let now = 0, n = 0; const out: { type: string; data?: Record<string, unknown> }[] = [], at: number[] = [];
+  const prevHang = process.env.LOKI_E10_HANG_SILENCE_S; process.env.LOKI_E10_HANG_SILENCE_S = "60";
+  const stop = await rc.runControlBoundary(pd, (type, data) => { out.push({ type, data }); at.push(now); }, { now: () => now, alive: () => true, timeoutMs: 0, sleep: async () => { now += 5_000; if (++n === 400) rc.writeRunControl(pd, "resume"); } });
+  if (prevHang === undefined) delete process.env.LOKI_E10_HANG_SILENCE_S; else process.env.LOKI_E10_HANG_SILENCE_S = prevHang;
+  const gaps = at.slice(1).map((t, i) => t - at[i]!);
+  res("L3 a 2000 s pause (hang window 60 s) sends a paused heartbeat every 30 s, each heartbeat:true, and returns to the run on resume", stop === false && out.length >= 60 && out.every((e) => e.type === "session.waiting" && e.data?.["reason"] === "paused" && e.data?.["heartbeat"] === true) && gaps.every((g) => g <= 30_000) && at[0] === 0);
+  rc.writeRunControl(pd, "cancel"); const out2: string[] = [];
+  res("L3 a cancel with no pause sends no heartbeat (the event list is unchanged)", (await rc.runControlBoundary(pd, (t) => out2.push(t), { alive: () => true })) === true && out2.join(",") === "cancel_requested,cancel_effective");
+} finally { rmSync(d, { recursive: true, force: true }); }
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/l3kill.ts" "$ROOT" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || { bad "L3 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$out")" = 13 ] || bad "L3 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 13"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+# ---- L3 end ----
+
 finish
