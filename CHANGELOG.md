@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.222.0 (2026-12-10)
+
+Every run now has acceptance lines that are proved and that decide its label, however the work was described. Before, only a GitHub issue with a checklist, or a long description that carried its own checklist, got that; a short description was built and labelled without one.
+
+### Changed
+- A run with no acceptance list of its own writes 1 to 5 checkable promise lines before it builds. Those same lines are what Loki proves, what the receipt lists line by line, what the label is computed from, and what the Hub's Promised card shows.
+- A line that cannot be checked holds the run at PARTIAL, as an unproved issue line does. Nothing reads VERIFIED on "nothing failed" alone.
+- Free-text tasks take the proof and acceptance road by default. `LOKI_E10_ONE_ROAD=0` opts out. The old rule (more than 600 characters and its own checklist) is gone.
+- Each run records which road it took and why.
+
+### What this can change for you
+- A short free-text run that read VERIFIED before can now read PARTIAL, when a promised line has no passing check. That is the more honest reading.
+- Cost: a prior measurement, made when this road was chosen by length alone, found it cost 4 to 6 times more per run than the plain road on the same model. The cost of today's default has not been measured.
+
+### Limits
+- Checked by typecheck and by running the changed functions directly. The test suites were not run, and they do not yet cover the new default (the test setup keeps the old road until its stand-in model writes proofs). No real run has been made on this version.
+- A large spec with several deliverables keeps its own road: its promise list is shown, not proved.
+- With the judge off, or when its call fails, the run falls back to the task's first line as its one line.
+- A task the judge says should be split still runs as one plan and one build session.
+
+### Truth meter
+- Truth meter: not measured on this candidate (d5fc6e6fc); no score exists on this machine.
+
 ## v11.221.0 (2026-12-10)
 
 Roadmap item 8, first part: verify stops wasting the run and stops blaming a change for failures that were already there. Found on a blind comparison run where Loki ended FAILED on a change that broke nothing, after two hours and eight times the cost of plain Claude Code.
