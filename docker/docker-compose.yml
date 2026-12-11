@@ -26,21 +26,19 @@
 #       Nothing is listening; nothing runs when you are not looking.
 #
 #   docker compose -f docker/docker-compose.yml --profile service up -d
-#       The single-node BUILD SERVICE: a webhook receiver that enqueues builds,
-#       a worker that consumes them, and Redis between the two. This is the
-#       docker-compose equivalent of helm/loki-mode, for one machine.
-#       See docs/DEPLOYMENT.md for what actually starts a build once it is up.
-#
-# The service profile needs two secrets in .env before it will do anything:
-#   GITHUB_WEBHOOK_SECRET=...   # same value you paste into the GitHub webhook
-#   ANTHROPIC_API_KEY=...       # the worker needs it; the receiver does not
-# Without the first, the receiver starts and rejects every webhook with 503. It
-# will not silently accept unauthenticated builds.
+#       A single-node build queue: a worker that runs each item pushed onto
+#       Redis (`redis-cli RPUSH loki-builds owner/repo#123`), and Redis. It
+#       needs ANTHROPIC_API_KEY (and GITHUB_TOKEN for pull requests) in .env.
+#       There is no webhook receiver here: the one this file used to run never
+#       put anything on Redis and ran each webhook build in its own container,
+#       which had no model key. For GitHub webhooks use the receiver of the
+#       deploy/helm/autonomi chart (it enqueues on the Hub queue), or run
+#       `loki trigger` on a machine that holds the credentials (it runs each
+#       build itself). See docs/DEPLOYMENT.md.
 # ---------------------------------------------------------------------------
 
-# Fixed project name: keeps the named volumes (redis-data, receiver-state,
-# worker-workspace) the same as when this file lived at the root of a
-# loki-mode clone.
+# Fixed project name: keeps the named volumes (redis-data, worker-workspace)
+# the same as when this file lived at the root of a loki-mode clone.
 name: loki-mode
 
 services:
@@ -115,96 +113,8 @@ services:
     restart: unless-stopped
 
   # =========================================================================
-  # Build service (profile: service). Receiver + worker + queue.
+  # Build queue (profile: service). Worker + Redis.
   # =========================================================================
-
-  # Webhook receiver. Validates the GitHub HMAC and enqueues. Never builds.
-  receiver:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    image: loki-mode:latest
-    profiles: ["service"]
-    # The image ENTRYPOINT is `loki`, which does not start the webhook server,
-    # and `loki trigger start` nohups it into the background and returns --
-    # which would exit PID 1 immediately. Run the server in the foreground so
-    # the container lifecycle tracks the real process.
-    entrypoint: ["python3", "/opt/loki-mode/autonomy/trigger-server.py"]
-    command: ["--port", "7373", "--workers", "4", "--queue-size", "64"]
-    env_file:
-      - path: ../.env
-        required: false
-    environment:
-      # Read by trigger-server.py. Never passed as --secret: an argv secret is
-      # readable by any process on the host via /proc.
-      - GITHUB_WEBHOOK_SECRET
-      # Bearer token for POST /jobs. Separate value from the webhook HMAC on
-      # purpose: different callers, different rotation, and a leak of one does
-      # not compromise the other.
-      - LOKI_API_TOKEN
-      - LOKI_QUEUE_BACKEND=redis
-      - LOKI_QUEUE_KEY=loki-builds
-      - LOKI_QUEUE_URL=redis://redis:6379
-      - LOKI_NOTIFICATIONS=false
-      # Ed25519 key that attests each served Evidence Receipt, so a submitter
-      # can verify WHO produced a receipt against /.well-known/jwks.json --
-      # no gpg key import over a side channel. Points at the read-only mount
-      # below rather than carrying the PEM inline: a multi-line private key in
-      # an env var survives shells and process listings poorly.
-      #
-      # RECEIVER ONLY. The worker must never hold this: it runs model-directed
-      # code, so a key there would let a build sign its own receipt, and a
-      # self-attested receipt attests to nothing.
-      #
-      # Unset the mount and receipts are served UNSIGNED, which is honest --
-      # they keep their existing verdict. Generate a key with:
-      #   openssl genpkey -algorithm ed25519 -out ./receipt-signing-key.pem
-      # - LOKI_RECEIPT_SIGNING_KEY_FILE=/etc/loki/receipt-signing-key
-      # NOTE: the receiver holds NO provider credential. It cannot start a
-      # build directly, so a receiver compromise cannot spend your budget.
-    ports:
-      # Bound to loopback. Put a TLS-terminating reverse proxy in front before
-      # letting GitHub reach this; publishing 0.0.0.0:7373 puts an unencrypted
-      # webhook endpoint on every interface the host has.
-      - "127.0.0.1:7373:7373"
-    volumes:
-      # trigger-server.py resolves .loki/triggers relative to CWD and writes
-      # config.json, events.log and server.pid there at startup. Named volume,
-      # not a bind: receiver state has no business in your source tree.
-      - receiver-state:/workspace
-      # RECEIPT SIGNING (optional). Uncomment BOTH this mount and the
-      # LOKI_RECEIPT_SIGNING_KEY_FILE line above to attest served receipts.
-      #
-      # Left commented rather than made conditional because Docker has no
-      # optional bind mount: a bind to a missing path is a HARD START FAILURE
-      # ("bind source path does not exist"), verified here, and
-      # `create_host_path: false` prevents directory creation without making
-      # the mount optional. Shipping it enabled would stop the receiver from
-      # starting for every user who has not generated a key -- strictly worse
-      # than not offering the feature.
-      #
-      #   openssl genpkey -algorithm ed25519 -out ./receipt-signing-key.pem
-      #
-      # NEVER commit that file. Without it, receipts are served UNSIGNED and
-      # /.well-known/jwks.json returns an empty key set, which is honest: they
-      # keep their existing verdict.
-      # - ../receipt-signing-key.pem:/etc/loki/receipt-signing-key:ro
-    working_dir: /workspace
-    # /health is a real route on this server and does not touch the queue.
-    healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://localhost:7373/health').read()\""]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    restart: unless-stopped
-    depends_on:
-      redis:
-        condition: service_healthy
 
   # Worker. Pulls one item at a time and runs it. This is where builds happen.
   worker:
@@ -258,7 +168,7 @@ services:
       redis:
         condition: service_healthy
 
-  # Queue between the two halves.
+  # The queue the worker reads.
   #
   # HONESTY (autonomy/queue-consumer.sh:29-40): the shipped redis consumer is
   # AT-MOST-ONCE. It LPOPs an item and then runs it, with no visibility timeout
@@ -286,7 +196,6 @@ services:
 
 volumes:
   chroma-data:
-  receiver-state:
   worker-workspace:
   redis-data:
 

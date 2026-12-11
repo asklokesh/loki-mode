@@ -167,24 +167,12 @@ worker pod signs with a machine-local key it generates on first use
 those signatures cannot be checked against a key you hold. A cluster-wide
 signer that is not the worker is not offered yet.
 
-Left unset, the receiver never auto-generates a key (a container-layer key would be lost on `docker compose down/up`, orphaning old receipts). It serves receipts unsigned and `/.well-known/jwks.json`
-returns an empty key set -- honest, but a `--remote` submitter then has no way
-to prove who produced their receipt without an out-of-band key import.
-
 ### With docker-compose
 
-Opt-in, and deliberately shipped commented out. Docker has no optional bind
-mount: a bind to a missing path is a hard container start failure, so enabling
-it by default would stop the receiver from starting for everyone who has not
-generated a key.
-
-```bash
-openssl genpkey -algorithm ed25519 -out ./receipt-signing-key.pem
-```
-
-Then uncomment the two lines the compose file points at (the
-`LOKI_RECEIPT_SIGNING_KEY_FILE` env var and the `receipt-signing-key.pem`
-mount) on the `receiver` service. Never commit that key file.
+The Compose worker (`docker/docker-compose.yml`, profile `service`) seals the
+receipts of the runs it executes. To sign them with your own key instead of a
+per-container key, set `LOKI_RECEIPT_SIGNING_KEY_FILE` on the `worker` service
+and mount the key file read-only; the compose file does not do this for you.
 
 ### Configuration
 
@@ -204,9 +192,10 @@ the receipt directly, so a laptop or CI receipt is checkable by the same
 `--jwks` path a cluster receipt uses. Publish the matching JWKS wherever your
 consumers can reach it (or hand them `jwks.json` alongside the receipt).
 
-**In a cluster, the receiver signs -- never the worker.** A worker runs
-model-directed code and already holds provider credentials, so a key there would
-let a build sign its own receipt, which attests to nothing. The local case is
+**In a cluster, the worker that ran the build seals and signs its receipt**
+(see "In a Kubernetes cluster" above). A worker runs model-directed code and
+holds provider credentials, so a key there lets a build sign its own receipt;
+a signer separate from the worker is not offered yet. The local case is
 different in kind, not an exception to this: there is no separation between
 submitter and builder on your own machine, and the attestation says "this
 receipt came from a holder of this key" rather than "an independent party

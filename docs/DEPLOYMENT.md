@@ -84,21 +84,18 @@ helm upgrade --install loki deploy/helm/autonomi \
 The workers need the model key and a GitHub token in the chart's Secret
 (`secrets.existingSecret`); the receiver never gets them.
 
-Compose: put both in `.env` at the repo root (`docker/docker-compose.yml` reads `../.env`).
-
-```
-GITHUB_WEBHOOK_SECRET=<that value>
-ANTHROPIC_API_KEY=<your key>
-```
+Compose has no webhook receiver (see [Single node](#single-node-docker-compose)).
+On one machine without Kubernetes, run `loki trigger` where the model key and
+GitHub token are available, with `GITHUB_WEBHOOK_SECRET` set: it receives the
+webhook and runs each build itself.
 
 ### 2. Expose the receiver to GitHub
 
 GitHub has to reach `POST /webhook` from the internet. The chart's receiver
 Service (`<release>-autonomi-receiver`, port 7373) is ClusterIP; put an Ingress
 or a load balancer with TLS in front of its `/webhook` path. The chart does not
-render one for the receiver. On Compose the receiver binds to `127.0.0.1:7373`
-deliberately: put a reverse proxy in front rather than publishing an
-unencrypted webhook endpoint on every interface the host has.
+render one for the receiver. `loki trigger` on a single machine listens on port
+7373: put a reverse proxy with TLS in front of it.
 
 ### 3. Create the webhook
 
@@ -222,7 +219,7 @@ redis-cli LLEN loki-builds
 `POST /jobs` with a bearer token, for submitting a build from your own tooling
 without involving GitHub at all.
 
-Set `LOKI_API_TOKEN` on the receiver (`receiver.extraEnv` in the chart, or Compose). A `/jobs` build runs inside the receiver, so on Kubernetes, where the receiver has no credentials, it fails; use Path 2 there. If it is unset the
+Set `LOKI_API_TOKEN` on the receiver (`receiver.extraEnv` in the chart) or on `loki trigger`. A `/jobs` build runs inside the receiver, so on Kubernetes, where the receiver has no credentials, it fails; use Path 2 there. If it is unset the
 receiver still starts, and rejects every `/jobs` request with 503 -- the same
 fail-closed rule the webhook path follows.
 
@@ -390,15 +387,18 @@ The default `job` mode ignores `worker.hubQueue`.
 
 ```bash
 cp docker/.env.example .env
-# set GITHUB_WEBHOOK_SECRET and ANTHROPIC_API_KEY
+# set ANTHROPIC_API_KEY (and GITHUB_TOKEN for pull requests)
 
 docker compose -f docker/docker-compose.yml --profile service up -d
 docker compose -f docker/docker-compose.yml --profile service ps
 ```
 
-The Compose receiver does not put anything on Redis: it runs each webhook build
-in its own container, which has no model key, so those builds fail. Feed the
-Compose worker through Redis (Path 2) until that is wired.
+The `service` profile runs a worker and Redis: push an issue ref onto the
+`loki-builds` list (Path 2) and the worker runs `loki start` for it. There is
+no webhook receiver in Compose: the one it used to run never put anything on
+Redis and ran each webhook build in its own container without a model key.
+For webhooks use the chart's receiver, or `loki trigger` on a machine with the
+credentials.
 
 The `service` profile is what separates the build service from the one-shot
 path. Without it, `docker compose -f docker/docker-compose.yml run loki start prd.md` still does exactly
