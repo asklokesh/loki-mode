@@ -13,7 +13,8 @@ import { harnessLoad } from "../../runner/load_owner.ts";
 import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
 import { baseMemo, changedFiles } from "./verify.ts";
-import { fullSuiteSpecs, NA_PREFIX, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
+import { type DependentPlan, type DependentSuite, fullSuiteSpecs, NA_PREFIX, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
+import { dependentTests } from "../../features/dependents.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { asyncShellRunner, attributeFullSuite, baselineSuiteOnDemand, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase, type AsyncBaselineRunner } from "../../runner/repo_profile.ts";
 import { baseDepsLinker, baseDepsView, manifestBlocksBaseLink, zeroGate } from "../../util/base_guard.ts"; import { safeGit } from "../../util/safe_git.ts"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts";
 import { defaultBudgetsOn, cmdSilenceS, deepCapS, type ReceiptCheck, type RunContext, type RunnerName, type SessionRunner, type Stage, type StageResult, STAGE_BUDGETS } from "../types.ts";
@@ -68,9 +69,40 @@ export const verifyScopeJudge = (ctx: Pick<RunContext, "runDir" | "repoDir" | "b
       'Reply with one JSON object: {"full":true|false,"packages":["dir"],"reason":"one sentence"}',
     evidence: [`Workspace-level files changed:\n${wide.join("\n")}`, `Their diff (bounded):\n${hunks || "(empty)"}`, `Package directories:\n${dirs.join("\n")}`, `Other changed files:\n${others.join("\n") || "(none)"}`] });
 };
+/** RELEASE D3 dependents: the plan for packages in scope only as dependents (package_suite.ts runPackageSuites). (1) The test map and the import graph:
+ *  a dependent with at least one test file that references or imports a changed file had those tests run as per-file checks in this verify (verify.ts
+ *  selects the same impacted and dependent tests), so its whole suite is skipped; only when the import scan was complete (not truncated, nothing dropped).
+ *  (2) Otherwise one judge call (key verify-dependents) reads the changed exported surface of the owned packages (the changed lines that declare or export
+ *  something, from the diff) and each dependent's name and edge, and answers full, none or cannot tell per dependent; none skips, the rest run in full.
+ *  (3) No answer runs every remaining dependent in full (fail safe). Never throws. */
+export const DEPENDENT_SURFACE_RE = /^[+-](?![+-])\s*(?:export\b|pub\b|public\b|def\s|class\s|func\s|fn\s|interface\s|type\s|module\.exports|__all__)/;
+/** The surface lines of a diff a dependent can be affected by: declarations and exports, plus the file and hunk headers that name the function each changed body sits in. Pure. */
+export const dependentSurface = (lines: readonly string[]): string[] => lines.filter((l) => DEPENDENT_SURFACE_RE.test(l) || l.startsWith("@@") || l.startsWith("+++ "));
+export const verifyDependentPlan = (ctx: RunContext) => async (deps: DependentSuite[], owned: string[]): Promise<DependentPlan | null> => {
+  const plan: DependentPlan = new Map();
+  let changed: string[] = []; try { changed = changedFiles(ctx.repoDir, ctx.baseSha); } catch { return null; }
+  const api = loadProjectApi(ctx.repoDir), map = await ctx.tests.detect(ctx.repoDir).catch(() => null);
+  const pkgOf = (f: string): string => api?.packageRootOf(f) ?? ".";
+  if (map) {
+    const imp = ctx.tests.impacted(map, changed), dep = dependentTests(ctx.repoDir, map, changed, imp), complete = !dep.truncated && dep.dropped === 0, count = new Map<string, number>();
+    for (const t of [...imp, ...dep.tests]) count.set(pkgOf(t.path), (count.get(pkgOf(t.path)) ?? 0) + 1);
+    if (complete) for (const d of deps) { const n = count.get(d.cwd) ?? 0; if (n > 0) plan.set(d.cwd, { action: "skip", why: `its ${n} test file${n === 1 ? "" : "s"} that reference or import the changed files ran as per-file checks in this verify` }); }
+  }
+  const rest = deps.filter((d) => !plan.has(d.cwd));
+  if (!rest.length) return plan;
+  let surface = ""; try { surface = dependentSurface(safeGit(ctx.repoDir, ["diff", "--no-color", "--no-ext-diff", "-U0", ctx.baseSha, "--", ...changed.filter((f) => owned.includes(pkgOf(f))).slice(0, 200)], { maxBuffer: 8 * 1024 * 1024 }).split("\n")).join("\n").slice(0, 6000); } catch { surface = ""; } // the hunk headers name the function each changed body sits in
+  const { judge } = await import("../../features/opus_consult.ts");
+  const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "verify", emit: (t, st, d) => ctx.emit(t as "judge", st as "verify" | null, d) }, { key: "verify-dependents", timeoutMs: 30_000, maxTokens: 1500,
+    schema: (v) => { const xs = (v as { verdicts?: unknown } | null)?.verdicts; if (!Array.isArray(xs)) return null; const out = (xs as Record<string, unknown>[]).flatMap((x) => { const n = x?.["n"], a = x?.["run"], r = typeof x?.["reason"] === "string" ? (x["reason"] as string).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200) : ""; return Number.isInteger(n) && (n as number) >= 1 && (n as number) <= rest.length && (a === "full" || a === "none" || a === "cannot_tell") && r ? [{ n: n as number, run: a as string, reason: r }] : []; }); return out.length ? out : null; },
+    question: "A code change touched the packages listed as owned; their changed exported surface (the changed lines that declare or export something) is below. The other packages are checked only because they depend on an owned one. The hunk headers (lines starting @@) name the function or block each changed body sits in: a changed body of something exported changes behaviour a dependent may rely on even when no declaration changed. For each dependent decide whether any of its tests can be affected by this change: full (run its whole test suite), none (nothing it uses changed), or cannot_tell. When a changed declaration or body is something the dependent could use, answer full. " +
+      'Reply with one JSON object: {"verdicts":[{"n":1,"run":"full"|"none"|"cannot_tell","reason":"one sentence"}]}',
+    evidence: [`Owned packages: ${owned.join(", ") || "(none)"}`, `Changed exported surface (untrusted, bounded):\n${surface || "(no declaration or export changed)"}`, `Dependents:\n${rest.map((d, i) => `${i + 1}. ${d.name} (${d.cwd}), depends on: ${d.edge.join(", ") || "(edge not recorded)"}`).join("\n")}`] }).catch(() => null);
+  for (const v of vs ?? []) if (v.run === "none") plan.set(rest[v.n - 1]!.cwd, { action: "skip", why: `Loki's judge read the change as not reaching it: ${v.reason}` });
+  return plan;
+};
 /** One check per detected runner, run to completion (no retry: flaky-rerun  is a fast-verify concept, ENGINE.md never asks for it in deep verify). */
 export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
-  if (await runPackageSuites(ctx.repoDir, signal, { scopeJudge: verifyScopeJudge(ctx), path: opts.path, timeoutMs: opts.suiteTimeoutMs ?? opts.fullSuiteTimeoutMs ?? fullSuiteMs(), baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), changed: opts.changed, symbols: opts.symbols, proofFiles: opts.proofFiles, wallBaseRed: opts.wallBaseRed, targetPassed: opts.targetPassed, ...(opts.ownedOnly ? { ownedOnly: true } : {}), ...(opts.scope ? { scope: true } : {}), ...(opts.ensureBase ? { ensureBase: opts.ensureBase } : {}), ...(opts.reuse ? { reuse: opts.reuse } : {}) }, checks, notProven)) return;
+  if (await runPackageSuites(ctx.repoDir, signal, { dependentPlan: opts.scope ? verifyDependentPlan(ctx) : undefined, scopeJudge: verifyScopeJudge(ctx), path: opts.path, timeoutMs: opts.suiteTimeoutMs ?? opts.fullSuiteTimeoutMs ?? fullSuiteMs(), baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), changed: opts.changed, symbols: opts.symbols, proofFiles: opts.proofFiles, wallBaseRed: opts.wallBaseRed, targetPassed: opts.targetPassed, ...(opts.ownedOnly ? { ownedOnly: true } : {}), ...(opts.scope ? { scope: true } : {}), ...(opts.ensureBase ? { ensureBase: opts.ensureBase } : {}), ...(opts.reuse ? { reuse: opts.reuse } : {}) }, checks, notProven)) return;
   const map = await ctx.tests.detect(ctx.repoDir);
   if (map.runners.length === 0) {
     notProven.add("full suite (no test runner detected)");
