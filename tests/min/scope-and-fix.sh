@@ -6915,5 +6915,105 @@ done <<< "$out"
 l4s="$(grep -c '^OK ' <<< "$out")"
 [ "$l4s" = 9 ] || bad "L4 sleep unit script produced $l4s passing legs, want 9"
 # L4 HOST-SLEEP end
+# L5 NO-LIMITS (#827) proof and acceptance scope: a large goal is planned, proved and reviewed in full, never silently cut. Unit legs, no model call:
+# prove (script limit, ask count, repair, the driver's silence watch), the proof loop default, the plan brief and its pointer form, the promise call room and
+# its parts, every acceptance and card line, the line check and the review in parts, and the config fence over the whole task. Each leg also checks that
+# LOKI_E10_DEFAULT_BUDGETS=1 gives the old bound back.
+cat > "$T/l5-scope.ts" <<'TS'
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = process.argv[2]!, W = join(process.argv[3]!, "l5-scope"); rmSync(W, { recursive: true, force: true }); mkdirSync(W, { recursive: true });
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const B = { LOKI_E10_DEFAULT_BUDGETS: "1" };
+const pv = await import(root + "/loki-ts/src/engine10/stages/prove.ts"), pr = await import(root + "/loki-ts/src/engine10/proof_rerun.ts");
+const pl = await import(root + "/loki-ts/src/engine10/stages/plan.ts"), ic = await import(root + "/loki-ts/src/util/intent_card.ts");
+const xr = await import(root + "/loki-ts/src/engine10/stages/xreview.ts"), fe = await import(root + "/loki-ts/src/util/config_fence.ts"), oc = await import(root + "/loki-ts/src/features/opus_consult.ts");
+// 1. prove: no script limit, ask count or repair count of Loki's own; the old bounds with budgets; a user value kept.
+res("L5 prove: no script limit by default; 120 s with budgets; a user value kept", pv.scriptLimitS({}) === Infinity && pv.scriptLimitS(B) === 120 && pv.scriptLimitS({ LOKI_E10_PROVE_SCRIPT_S: "30" }) === 30);
+res("L5 prove: every listed ask is run by default; 12 only with budgets", pv.maxAsks({}) === Infinity && pv.maxAsks(B) === 12);
+res("L5 prove: the prover may write one script per ask, past 12", pv.proverOutputs("/d", 20).filter((f: string) => /ask-\d+\.sh$/.test(f)).length === 20);
+res("L5 prove: with no limit the brief names the silence rule, never Infinity", !pv.scriptRule(Infinity).includes("Infinity") && /prints nothing for \d+ seconds/.test(pv.scriptRule(Infinity)) && pv.scriptRule(120) === "Each script gets 120 seconds.");
+res("L5 prove: the driver gets 0 (no limit) and the silence seconds, never Infinity", JSON.stringify(pv.limArgs(Infinity)) === JSON.stringify(["0", "1800"]) && pv.limArgs(120)[0] === "120");
+{ // the driver on a real pass: a silent ask is stopped by the silence rule, a talking one that runs longer than the silence runs to its end
+  process.env["LOKI_E10_CMD_SILENCE_S"] = "3";
+  const run = join(W, "run"), dir = join(run, "prove"), repo = join(W, "repo"); mkdirSync(dir, { recursive: true }); mkdirSync(repo, { recursive: true });
+  writeFileSync(join(dir, "setup.sh"), "echo up\n"); writeFileSync(join(dir, "teardown.sh"), "echo down\n");
+  writeFileSync(join(dir, "ask-1.sh"), "echo start; sleep 20\n"); writeFileSync(join(dir, "ask-2.sh"), "for i in 1 2 3 4 5 6 7 8 9 10; do echo t$i; sleep 0.5; done\n");
+  const t0 = Date.now(), p = await pv.runPass(repo, dir, join(dir, "run-0"), ["1", "2"], new AbortController().signal, { scriptS: Infinity, passS: 120 }), secs = (Date.now() - t0) / 1000;
+  const v1 = pv.headVerdict(p, "1", Infinity);
+  res("L5 prove driver: a silent ask script is stopped by the silence rule and reads not proved, naming it", p.asks["1"]?.exit === "timeout" && v1.result === "not proved" && v1.reason.startsWith("stopped after 3s with no output"));
+  res("L5 prove driver: an ask that keeps printing runs past the silence time and passes", p.asks["2"]?.exit === 0 && secs < 60);
+  delete process.env["LOKI_E10_CMD_SILENCE_S"];
+}
+// 2. the proof loop: no count by default (implement.ts ends it on no progress), 3 with budgets, a user value kept.
+res("L5 proof loop: no hand-back count by default; 3 with budgets; a user value kept", pr.proofLoopMax({}) === Infinity && pr.proofLoopMax(B) === 3 && pr.proofLoopMax({ LOKI_E10_PROOF_LOOP_MAX: "1" }) === 1 && pr.proofLoopMax({ LOKI_E10_PROOF_LOOP_MAX: "0" }) === 0);
+// 3. plan: every line reaches the brief; a long plan is its head plus the plan file; the old 10-line cut with budgets; the promise call is never skipped for time.
+const twelve = Array.from({ length: 12 }, (_, i) => `step ${i + 1}`).join("\n");
+res("L5 plan: a 12-line plan reaches the brief whole by default; 10 lines with budgets", pl.planForBrief(twelve, "/r/plan-output.txt", {}) === twelve && pl.planForBrief(twelve, "/r/plan-output.txt", B).split("\n").length === 10);
+const long = Array.from({ length: 4000 }, (_, i) => `step ${i + 1}: change module ${i + 1}`).join("\n"), lb = pl.planForBrief(long, "/r/plan-output.txt", {});
+res("L5 plan: a plan longer than a brief carries is its head plus the plan file to read, naming its line count", lb.length < pl.PLAN_INLINE_MAX && lb.includes("/r/plan-output.txt") && lb.includes("4000 lines") && lb.includes("step 1: change module 1"));
+res("L5 plan: the brief asks for every step by default and at most 10 lines with budgets", (() => { const d = pl.buildPlanBrief("t", [], "/x/plan-output.txt"); process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const b = pl.buildPlanBrief("t", [], "/x/plan-output.txt"); delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return !d.includes("at most 10") && d.includes("every step the task needs") && b.includes("at most 10 short lines"); })());
+res("L5 plan: the promise call is never skipped for time by default; with budgets past 65 s it is", (() => { const a = pl.promiseRoom(80); process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const b = pl.promiseRoom(80), c = pl.promiseRoom(10); delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return a === true && b === false && c === true; })());
+{ const t = Array.from({ length: 900 }, (_, i) => `line ${i} `.padEnd(99, "x")).join("\n"), ps = pl.textParts(t, pl.PROMISE_PART_CHARS);
+  res("L5 plan: a long task splits into parts that hold all of it, line ranges in order", ps.length === 4 && ps.map((p: { text: string }) => p.text).join("\n") === t && ps[0].from === 1 && ps[ps.length - 1].to === 900); }
+{ // the promise judge over a long task, in parts; a part with no usable answer becomes a line marked not checkable naming it
+  process.env["LOKI_JUDGE"] = "on"; let calls = 0;
+  oc.__setJudgeCallForTests(async () => { calls++; return { text: calls === 2 ? "no json here" : JSON.stringify({ lines: [{ line: `part answer ${calls}`, check: "test" }] }), usd: 0, outcome: "ok" }; });
+  const task = Array.from({ length: 700 }, (_, i) => `- requirement ${i}: `.padEnd(99, "r")).join("\n"), mk = (n: string) => { const x = join(W, `prm-${n}`); mkdirSync(x, { recursive: true }); return { runDir: x, repoDir: x, emit: () => {} }; };
+  const r = await pl.promiseFor(mk("parts"), { source: "text" }, task, null, null, null, true), lines = r.promise?.lines ?? [];
+  res("L5 promise: a long task is read in parts, the same call per part, and every part's lines are kept", calls === 3 && lines.some((l: { line: string }) => l.line === "part answer 1") && lines.some((l: { line: string }) => l.line === "part answer 3"));
+  res("L5 promise: a part with no usable answer is a not checkable line naming it, so the run cannot read VERIFIED over it", lines.some((l: { line: string; check: string }) => l.check === "none" && l.line.includes("part 2 of 3")));
+  calls = 0; process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; await pl.promiseFor(mk("budgets"), { source: "text" }, task, null, null, null, true); delete process.env["LOKI_E10_DEFAULT_BUDGETS"];
+  res("L5 promise: with budgets one call, as before", calls === 1);
+  oc.__setJudgeCallForTests(null); delete process.env["LOKI_JUDGE"];
+}
+// 4. acceptance lines: none cut.
+const seventy = "Do it\n\n## Acceptance criteria\n" + Array.from({ length: 70 }, (_, i) => `- line ${i + 1} works`).join("\n");
+res("L5 acceptance: every one of an issue's 70 acceptance lines is kept (no 50-line cut)", ic.issueAcceptance(seventy).length === 70);
+const eight = { lines: Array.from({ length: 8 }, (_, i) => ({ line: `promise ${i}`, check: "test" })) };
+res("L5 acceptance: a promise of 8 lines is kept whole by default; 5 with budgets", ic.promiseOf(eight)?.length === 8 && (() => { process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const n = ic.promiseOf(eight)?.length; delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return n === 5; })());
+const card = ["What I think you want: x", ...Array.from({ length: 12 }, (_, i) => `Acceptance: check ${i}`)];
+res("L5 acceptance: a 13-line card keeps every line and all 12 Acceptance lines by default; 5 and 10 with budgets", ic.parseIntentCard(card.join("\n")).card?.length === 13 && ic.acceptanceLines({ intent_card: card }).length === 12 && (() => { process.env["LOKI_E10_DEFAULT_BUDGETS"] = "1"; const a = ic.parseIntentCard(card.join("\n")).card?.length, b = ic.acceptanceLines({ intent_card: card }).length; delete process.env["LOKI_E10_DEFAULT_BUDGETS"]; return a === 5 && b === 10; })());
+res("L5 acceptance: the promise question asks for every line by default and 1 to 5 with budgets, and names the part", ic.promiseQuestion({}).includes("one acceptance line for each thing") && ic.promiseQuestion(B).includes("Write 1 to 5 acceptance lines") && ic.promiseQuestion({}, { k: 2, n: 3 }).includes("below is part 2"));
+res("L5 acceptance: the card brief asks for one Acceptance line per thing asked by default; 3 to 5 lines with budgets", ic.intentCardInstruction(false, {}).includes("3 or more lines") && ic.intentCardInstruction(false, B).includes("3 to 5 lines") && ic.intentCardInstruction(true, {}).includes("they are the scope"));
+// 5. the line check and the review: a large diff in parts by file, nothing dropped; merged with today's meaning.
+const sec = (f: string, n: number) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -0,0 +1,${n} @@\n` + Array.from({ length: n }, (_, i) => `+${f} line ${i}`).join("\n") + "\n";
+const big = sec("a.ts", 9000) + sec("b.ts", 9000) + sec("c.ts", 3), parts = xr.diffParts(big, xr.LINE_CHECK_DIFF_MAX);
+const plus = (t: string) => (t.match(/^\+[abc]\.ts line/gm) ?? []).length;
+res("L5 review: a diff over the bound is split by file into parts under it, and every changed line is in a part", parts.length > 1 && parts.every((p: { text: string }) => p.text.length <= xr.LINE_CHECK_DIFF_MAX) && parts.reduce((n: number, p: { text: string }) => n + plus(p.text), 0) === 18003 && ["a.ts", "b.ts", "c.ts"].every((f) => parts.some((p: { files: string[] }) => p.files.includes(f))));
+res("L5 review: a diff under the bound is one part, byte for byte", xr.diffParts(sec("c.ts", 3), xr.LINE_CHECK_DIFF_MAX).length === 1 && xr.diffParts(sec("c.ts", 3), xr.LINE_CHECK_DIFF_MAX)[0].text === sec("c.ts", 3));
+{ const one = xr.diffParts(sec("huge.ts", 30000), 100_000);
+  res("L5 review: one file larger than a part is split at line ends, each piece with its header, nothing cut", one.length > 1 && one.every((p: { text: string }) => p.text.startsWith("diff --git a/huge.ts") && p.text.length <= 100_000) && one.reduce((n: number, p: { text: string }) => n + (p.text.match(/^\+huge\.ts line/gm) ?? []).length, 0) === 30000); }
+{ // the line check in parts: UNMET in any part wins, MET in a part is met, a line no part holds is unmet, a part that never answers is not_reviewed
+  const dps = [{ text: "diff A", files: ["a.ts"] }, { text: "diff B", files: ["b.ts"] }];
+  const call = async (_s: string, p: string) => ({ text: p.includes("diff A") ? "MET 1: a.ts adds it\nUNMET 2: a.ts breaks it\nABSENT 3\nABSENT 4" : "ABSENT 1\nMET 2: b.ts has it\nABSENT 3\nMET 4: b.ts adds it", usd: 0.01, outcome: "ok" });
+  const r = await xr.lineCheckInParts(call, "m", ["one", "two", "three", "four"], dps, [{ from: 1, asks: ["one", "two", "three", "four"] }], ["a.ts", "b.ts"], [], "", [], []);
+  res("L5 line check in parts: MET in one part is met, UNMET in any part wins, a line no part holds is unmet, and the record says 2 parts", JSON.stringify(r.marks) === JSON.stringify({ met: [1, 4], unmet: [2, 3] }) && r.parts === 2 && !r.not_reviewed && r.calls === 2);
+  const dead = async (_s: string, p: string) => ({ text: p.includes("diff A") ? "MET 1: x\nMET 2: y\nMET 3: z\nMET 4: w" : null, usd: null, outcome: "failed" });
+  const r2 = await xr.lineCheckInParts(dead, "m", ["one", "two", "three", "four"], dps, [{ from: 1, asks: ["one", "two", "three", "four"] }], ["a.ts", "b.ts"], [], "", [], []);
+  res("L5 line check in parts: a part that never answers makes the whole check not_reviewed, naming the part", !!r2.not_reviewed && r2.not_reviewed.includes("part 2 of 2") && !r2.marks);
+  const grp = async (_s: string, p: string) => ({ text: Array.from({ length: (p.match(/^\d+\. /gm) ?? []).length }, (_, i) => `MET ${i + 1}: ok`).join("\n"), usd: 0, outcome: "ok" });
+  const asks = Array.from({ length: 90 }, (_, i) => `ask ${i}`), groups = [0, 40, 80].map((s) => ({ from: s + 1, asks: asks.slice(s, s + 40) }));
+  const r3 = await xr.lineCheckInParts(grp, "m", asks, [{ text: "diff A", files: ["a.ts"] }], groups, ["a.ts"], [], "", [], []);
+  res("L5 line check in groups: 90 lines in groups of 40 are each answered, numbered back to the whole list", r3.marks?.met.length === 90 && r3.line_groups === 3); }
+const rv = (level: string, notes: string[], extra: Record<string, unknown> = {}) => ({ provider: "claude", level, notes, ...extra });
+res("L5 review merge: a part that did not run is never a pass; a block in any part blocks; every note is kept with its kind", xr.mergeReviews("claude", [rv("pass", []), rv("not_run", ["cross-review not run: claude exited 1 (part 2 of 2)"])], null).level === "not_run" && (() => { const m = xr.mergeReviews("claude", [rv("flag", ["cross-review flag (claude): DEFECT: a"], { kinds: ["DEFECT"] }), rv("block", ["cross-review block (claude): b"])], null); return m.level === "block" && m.notes.length === 2 && m.kinds?.[0] === "DEFECT" && m.kinds?.[1] === null && m.parts === 2; })());
+res("L5 review merge: STILL OPEN is the union of the parts, and unknown when one part gave none", JSON.stringify(xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [], { still_open: [3] })], 3).still_open) === "[1,3]" && xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [])], 3).still_open === null);
+res("L5 review: the parts' cost is summed into the one cost file seal reads", JSON.parse(xr.summedCostJson([JSON.stringify({ total_cost_usd: 0.5, usage: { input_tokens: 10 } }), JSON.stringify({ total_cost_usd: 0.25, usage: { input_tokens: 5 } })])).total_cost_usd === 0.75);
+res("L5 review: the receipt says the diff was reviewed in parts", (xr.reviewReceipt("claude", { provider: "claude", level: "pass", notes: [], parts: 3, reviewed_by: "model" } as never, {}).review?.observations ?? []).some((o: string) => o.includes("reviewed in 3 parts")));
+// 6. the config fence reads the whole task, a spec handed over as its file included.
+res("L5 fence: the task is not cut at 8000 characters; a name past it allows the edit", fe.fenceTask({ LOKI_E10_TASK_TEXT: "y".repeat(9000) + " now enable tsconfig strict" }).length === 9027 && fe.allowFor("y".repeat(9000) + " now enable tsconfig strict")("tsconfig.json") === true);
+{ const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), f = join(W, "spec.md"), text = "# Spec\n" + "filler line\n".repeat(12000) + "Then enable tsconfig strict mode.\n"; writeFileSync(f, text);
+  const pointer = sp.specTaskText(f, text);
+  res("L5 fence: a spec handed over as its file is matched over the whole file, not its head", pointer.length < text.length && !pointer.includes("strict") && fe.allowFor(pointer)("tsconfig.json") === true && fe.allowFor(pointer)("vitest.config.ts") === false); }
+TS
+out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l5-scope.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+[ "$(grep -c '^OK ' <<< "$out")" = 33 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 33"
+# L5 end
 
 finish
