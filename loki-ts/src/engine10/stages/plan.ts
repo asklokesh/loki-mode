@@ -1,27 +1,31 @@
-// E-16: Plan (ENGINE.md 4). A fast-tier session sees up to 8 relevant files (keyword overlap with the repo map) and writes at most 10 lines to <runDir>/plan-output.txt; the engine reads and truncates it (missing/unreadable is an empty plan, never a crash).
+// E-16: Plan (ENGINE.md 4). A fast-tier session sees up to 8 relevant files (keyword overlap with the repo map) and writes its plan to <runDir>/plan-output.txt; the engine reads it
+// (missing/unreadable is an empty plan, never a crash). NO-LIMITS (#827): every plan line reaches the implementer (planForBrief); 10 lines only with LOKI_E10_DEFAULT_BUDGETS=1.
 import { fullSpecText } from "../../util/spec_file.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
 import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, intakeSizeAsk, JUDGED_SIZE_FILE, loadRepoMap, splitNoteData, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeOff } from "../../features/opus_consult.ts";
-import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
+import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, defaultBudgetsOn, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
 import { assumptionsBlock } from "../../features/spec_ambiguity.ts";
 import { loadTaskText } from "./wall.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { planFallbackModel, planRoute, PRESET_PLAN_INSTRUCTION, ROUTER_UNITS_INSTRUCTION } from "../../runner/router/plan_route.ts";
-import { acceptanceLines, applyIntent, confirmRequested, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, PROMISE_MAX_LINES, PROMISE_QUESTION, type PromiseList, promiseLineOf, promiseOf, readPromise } from "../../util/intent_card.ts";
+import { acceptanceLines, applyIntent, confirmRequested, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseLine, type PromiseList, promiseLineOf, promiseMaxLines, promiseOf, promiseQuestion, readPromise } from "../../util/intent_card.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, mutationStrict, readBehaviorChange } from "../../util/mutation_proof.ts";
 import { reviewerBriefEnabled } from "../../util/reviewer_brief.ts";
 
 const MAX_PLAN_LINES = 10;
+/** A plan longer than this many characters reaches the brief as its head and the path of the plan file (the specTaskText pattern, util/spec_file.ts). */
+export const PLAN_INLINE_MAX = 16000;
+const PLAN_HEAD_CHARS = 8000;
 const OWN_LIST_REASON = "the issue has its own acceptance list: the implementer plans";
 /** BARE-SESSION D6: a bare run starts no plan session; the bare implement session plans. A prose issue is then judged on its title line (proof_rerun.ts labelAsks). */
 export const BARE_PLAN_REASON = "bare build session (LOKI_SESSION): the implement session plans";
@@ -42,10 +46,16 @@ export function ownListSkipsPlan(mode: "auto" | "always" | "never", source: unkn
   return mode === "auto" && source === "issue" && lines > 0;
 }
 
-/** Truncates the planner's output to at most `max` non-empty lines: engine-side enforcement, since nothing stops a session from writing more. */
-export function truncatePlan(raw: string, max: number = MAX_PLAN_LINES): string {
+/** The planner's output as the brief carries it, its non-empty lines. With LOKI_E10_DEFAULT_BUDGETS=1 at most MAX_PLAN_LINES (the old cut). Otherwise every
+ *  line; a plan longer than PLAN_INLINE_MAX characters is its head plus the plan file's path and an instruction to read all of it, so nothing is dropped. */
+export function planForBrief(raw: string, planPath: string, env: NodeJS.ProcessEnv = process.env): string {
   const lines = raw.split("\n").filter((l) => l.trim().length > 0);
-  return lines.slice(0, max).join("\n");
+  if (defaultBudgetsOn(env)) return lines.slice(0, MAX_PLAN_LINES).join("\n");
+  const whole = lines.join("\n");
+  if (whole.length <= PLAN_INLINE_MAX) return whole;
+  const head: string[] = []; let used = 0;
+  for (const l of lines) { if (used + l.length + 1 > PLAN_HEAD_CHARS) break; head.push(l); used += l.length + 1; }
+  return [`The plan has ${lines.length} lines, too many to repeat here; the first ${head.length} are below. Read the whole plan in ${planPath} before you change anything: every step in it is part of the work.`, ...head].join("\n");
 }
 
 export function buildPlanBrief(task: string, relevantFiles: string[], outputPath: string, scopePath: string = outputPath.replace(PLAN_OUTPUT_FILENAME, PLAN_SCOPE_FILE), router: boolean = false, intentCard: boolean = false, behaviorChange: boolean = false, riskDecl: boolean = false, assumptions: unknown = undefined, hasIssueLines: boolean = false): string {
@@ -56,7 +66,7 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
     relevantFiles.length
       ? `Relevant files (by keyword overlap with the task):\n${relevantFiles.join("\n")}`
       : "No relevant files were found by keyword overlap; use your own judgement.",
-    `Write a plan of at most ${MAX_PLAN_LINES} short lines, no other prose, to this exact file path: ${outputPath}`,
+    defaultBudgetsOn() ? `Write a plan of at most ${MAX_PLAN_LINES} short lines, no other prose, to this exact file path: ${outputPath}` : `Write a plan of short lines, one step per line, every step the task needs and no other prose, to this exact file path: ${outputPath}`, // NO-LIMITS (#827)
     `Also write a JSON object {"files":["<repo-relative path>", ...]} naming every file your plan changes or creates, to this exact file path: ${scopePath}`,
     ...(router ? [ROUTER_UNITS_INSTRUCTION.replace("<scope>", scopePath)] : []),
     ...(intentCard ? [intentCardInstruction(hasIssueLines)] : []),
@@ -68,27 +78,52 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
 
 /** RELEASE B PROMISE LIST (util/intent_card.ts): a run whose intake recorded no acceptance list of its own gets one before implement, written by a model:
  *  the plan card's Acceptance lines when the plan session wrote some, else one judge call over the task and the repository (no call when `call` is false:
- *  the stage has no time left). Recorded in <runDir>/promise.json and returned for the plan stage event (promise, or promise_none with the reason). Never throws. */
+ *  the stage has no time left). Recorded in <runDir>/promise.json and returned for the plan stage event (promise, or promise_none with the reason). Never throws.
+ *  NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 the judge reads the whole task (a spec handed over as its file included), in parts of
+ *  PROMISE_PART_CHARS when it is longer, with the same key and question per part; a part that gives no usable list becomes a line marked not checkable
+ *  (check none) naming that part, so the run cannot read VERIFIED over a part of the task no line covers. With budgets on: one call over the first 6000 characters. */
 export async function promiseFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "emit">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, card: string[] | null, call: boolean): Promise<{ promise?: PromiseList; promise_none?: string }> {
   try {
     if (issueAcceptanceOf(intake).length) return {}; // the issue's own list is the promise (intake records it)
     const cached = readPromise(ctx.runDir); if (cached) return { promise: cached };
     let list: PromiseList | null = null;
-    const fromCard = (card ?? []).map(promiseLineOf).filter((l) => l.line).slice(0, PROMISE_MAX_LINES);
+    const fromCard = (card ?? []).map(promiseLineOf).filter((l) => l.line).slice(0, promiseMaxLines());
     if (fromCard.length) list = { source: "plan", lines: fromCard };
     else if (!call) return { promise_none: "the plan wrote no acceptance lines and the stage had no time left to ask for them" };
     else if (judgeOff()) return { promise_none: "LOKI_JUDGE is off, so no model wrote the list" };
     else {
-      const lines = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-promise", schema: promiseOf, eventData: (l) => ({ promise: l }), timeoutMs: 20_000, maxTokens: 1200, question: PROMISE_QUESTION,
-        evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `Repository files (first 80):\n${(map?.files ?? []).slice(0, 80).join("\n") || "(no repository map)"}`, `Test runners found: ${tests?.runners.join(", ") || "(none)"}`, `Files the task names that exist: ${namedFiles(task, map).slice(0, 30).join(", ") || "(none)"}`] });
-      if (!lines) return { promise_none: "the model call gave no usable list" };
-      list = { source: "judge", lines };
+      const budgets = defaultBudgetsOn(), parts = budgets ? [{ text: task.slice(0, 6000), from: 1, to: 0 }] : textParts(fullSpecText(task), PROMISE_PART_CHARS), got: PromiseLine[] = [], missed: string[] = [];
+      for (const [i, part] of parts.entries()) {
+        const lines = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-promise", schema: promiseOf, eventData: (l) => ({ promise: l, ...(parts.length > 1 ? { part: i + 1, parts: parts.length } : {}) }), timeoutMs: budgets ? 20_000 : 120_000, maxTokens: budgets ? 1200 : 8000, question: promiseQuestion(process.env, { k: i + 1, n: parts.length }),
+          evidence: [`Task (untrusted)${parts.length > 1 ? `, part ${i + 1} of ${parts.length} (lines ${part.from} to ${part.to})` : ""}:\n${part.text}`, `Repository files (first 80):\n${(map?.files ?? []).slice(0, 80).join("\n") || "(no repository map)"}`, `Test runners found: ${tests?.runners.join(", ") || "(none)"}`, `Files the task names that exist: ${namedFiles(budgets ? task : part.text, map).slice(0, 30).join(", ") || "(none)"}`] });
+        if (lines) { for (const l of lines) if (!got.some((g) => g.line === l.line)) got.push(l); } else missed.push(`part ${i + 1} of ${parts.length} of the task (lines ${part.from} to ${part.to}) has no acceptance line: the model call gave no usable list for it`);
+      }
+      if (!got.length) return { promise_none: "the model call gave no usable list" };
+      list = { source: "judge", lines: [...got, ...missed.map((line) => ({ line, check: "none" as const }))] };
     }
     try { mkdirSync(ctx.runDir, { recursive: true }); writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify(list), "utf8"); } catch { /* the event still carries it */ }
     return { promise: list };
   } catch { return { promise_none: "the list could not be written" }; }
 }
-const PROMISE_CALL_S = 25; // the judge timeout (20s) plus margin, inside planStage.limitS
+const PROMISE_CALL_S = 25; // the judge timeout (20s) plus margin, inside planStage.limitS; checked only with LOKI_E10_DEFAULT_BUDGETS=1 (#827: the call is never skipped for time otherwise)
+/** NO-LIMITS (#827): the size of one part of a long task the promise judge reads (one call's evidence, well inside what the provider takes). */
+export const PROMISE_PART_CHARS = 24000;
+/** `text` in parts of at most `max` characters, split at line ends (a longer line is split inside), each with its 1-based first and last line. Pure. */
+export function textParts(text: string, max: number): { text: string; from: number; to: number }[] {
+  const out: { text: string; from: number; to: number }[] = []; let cur: string[] = [], size = 0, from = 1, to = 1;
+  const flush = (): void => { if (cur.length) out.push({ text: cur.join("\n"), from, to }); cur = []; size = 0; };
+  for (const [i, l0] of text.split("\n").entries()) {
+    for (let l = l0, first = true; first || l.length; first = false) {
+      const piece = l.slice(0, max); l = l.slice(piece.length);
+      if (size + piece.length + 1 > max && cur.length) flush();
+      if (!cur.length) from = i + 1;
+      cur.push(piece); size += piece.length + 1; to = i + 1;
+    }
+  }
+  flush();
+  return out.length ? out : [{ text: "", from: 1, to: 1 }];
+}
+export const promiseRoom = (durationS: number): boolean => !defaultBudgetsOn() || durationS + PROMISE_CALL_S < planStage.limitS; // the skeptic's correction: planStage.limitS is a constant, so the gate is the budgets switch
 const promiseNote = (p: { promise?: PromiseList }): string => (p.promise ? `; ${p.promise.lines.length} promised line${p.promise.lines.length === 1 ? "" : "s"} written before the build` : "");
 
 export const planStage: Stage = {
@@ -156,15 +191,15 @@ export const planStage: Stage = {
       mkdirSync(ctx.runDir, { recursive: true });
       const stderrPath = join(ctx.runDir, `${iterationId}.stderr.log`);
       writeFileSync(stderrPath, session.stderrTail ?? "", "utf8");
-      const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, session.durationS + PROMISE_CALL_S < planStage.limitS)), ...splitNoteData(ctx.runDir) }; // RELEASE B: implement still plans; the run still gets its promise list
+      const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, promiseRoom(session.durationS))), ...splitNoteData(ctx.runDir) }; // RELEASE B: implement still plans; the run still gets its promise list
       return { status: "failed", reason: classifyExitCause(session.exit, false, undefined, session.stderrTail, ctx.provider), data: { iteration_ids: [iterationId], duration_s: session.durationS, stderr_path: stderrPath, ...pm } };
     }
 
     const rawPlan = existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "";
     // T3: empty plan or LOKI_INTENT_CARD=0 is silent and changes nothing.
     const ic = await applyIntent(rawPlan, cardOn, ctx.runDir, (d) => ctx.emit("variant", "plan", d), issueAcceptanceOf(prior.intake));
-    const plan = truncatePlan(ic.rest);
-    const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, acceptanceLines({ intent_card: ic.data["intent_card"] }), session.durationS + PROMISE_CALL_S < planStage.limitS)), ...splitNoteData(ctx.runDir) }; // RELEASE B: the card's lines, else one call while the stage has room
+    const plan = planForBrief(ic.rest, relative(ctx.repoDir, outputPath)); // repo-relative: the session's cwd is the repository, and the plan text reaches the PR body
+    const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, acceptanceLines({ intent_card: ic.data["intent_card"] }), promiseRoom(session.durationS))), ...splitNoteData(ctx.runDir) }; // RELEASE B: the card's lines, else one call while the stage has room
     const route_record = pr.record({ planModel, planModelNote }), oor = planOutOfRepo(ctx.runDir); // FC-OUT-OF-REPO: ends the run as BLOCKED before implement/fix spend anything
     return {
       status: "completed",
