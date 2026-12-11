@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.223.0 (2026-12-10)
+
+Three roadmap pieces: labels only from measurements (item 3), what is not proven is shown as experimental (item 10, first part), and verify no longer runs the whole suite of every package that merely depends on a change (item 8).
+
+### Changed: labels only from measurements
+- When an acceptance line's checks pass in Loki's own run and the run changed tracked code, the outside-product rule no longer marks the line NOT MET. It asks you a question in the pull request instead. Before, a guess from the text (two ordinary words read as product names) could override a passing measurement and hand the line back for more rounds.
+- A run held only by such questions shows READY FOR REVIEW with each question as an item to decide. The signed verdict is unchanged.
+- A NOT MET line now names the failed check and its record file, and the exit code when the step was a command.
+- A run that found the work already done is still held when a line names a product the repository never used.
+
+### Changed: what is proven, and what is not
+- One evidence registry covers commands, start flags, Hub parts and release-note features. Each is marked as shown on a real run, passed a test suite, or code only.
+- `loki --help` lists chat, receipt, undo, deploy and config under "Experimental (not yet proven on a real run)" and says which commands were shown on real runs and which passed suites only. `loki help all` names the same.
+- The Hub page "What is real today" reads the same registry and has an Evidence column.
+- Nothing was removed or renamed. Every command still runs when called.
+
+### Changed: verify
+- A package the change touched always runs its full suite. A package in scope only because it depends on a changed one no longer runs its whole suite by default: when its tests that reach the changed files already ran, it is skipped; otherwise a model reading the changed declarations and function names says per package whether to run it, and "cannot tell" runs it in full. Each skipped package gets a receipt line with the reason.
+
+### Limits
+- Checked by typecheck and by running the changed functions directly. The test suites were not run, and no real run has been made on this version.
+- Suite evidence in the registry comes from the 11.213.0 test logs; code changed since then under those rows has not been rechecked.
+- During a build, a line whose only change so far is a new file not yet added to git is handed back once more, as before.
+- The time saved in verify is an estimate (between nothing and 10 minutes on the one measured run), not a measurement.
+- Hub navigation, the docs index, shell completions and `loki start --help` are not grouped by evidence yet.
+
+### Truth meter
+- Truth meter: not measured on this candidate (efda58419); no score exists on this machine.
+
 ## v11.222.0 (2026-12-10)
 
 Every run now has acceptance lines that are proved and that decide its label, however the work was described. Before, only a GitHub issue with a checklist, or a long description that carried its own checklist, got that; a short description was built and labelled without one.
