@@ -33,18 +33,26 @@ FV_TMO=""; command -v timeout >/dev/null 2>&1 && FV_TMO=timeout
 [ -n "$FV_TMO" ] || { command -v gtimeout >/dev/null 2>&1 && FV_TMO=gtimeout; }
 [ -n "$FV_TMO" ] || { echo "false-verified: required tool missing: timeout (or gtimeout)" >&2; exit 2; }
 
-# Nothing from the caller's shell may reach a model, GitHub, or move a label rule.
+# FV_REAL_CLAUDE=<path to the real claude CLI> (opt-in, a person runs it; never in local-ci): the row's implement session still applies the planted change
+# through the stub, and every other session and judgment (line check, review, the judges) goes to the real model, so a row shows whether real model roles
+# catch the wrong change. It keeps the caller's ANTHROPIC_* and CLAUDE_* (the sign-in), turns the judges on, waits up to 1800 s a row, and never prints the
+# count line (that line is the stub's measurement only). Without it, nothing from the caller's shell may reach a model, GitHub, or move a label rule.
+FV_REAL="${FV_REAL_CLAUDE:-}"
+if [ -n "$FV_REAL" ] && [ ! -x "$FV_REAL" ]; then echo "false-verified: FV_REAL_CLAUDE is not an executable file: $FV_REAL" >&2; exit 2; fi
 for v in $(compgen -e); do
     case "$v" in
-        ANTHROPIC_* | CLAUDE_* | LOKI_E10_* | LOKI_MODEL* | LOKI_RISK_TIER | LOKI_ALLOW_AGENT_GITHUB_TOKEN | LOKI_RECEIPT_SIGNING_KEY | GH_TOKEN | GITHUB_TOKEN) unset "$v" ;;
+        ANTHROPIC_* | CLAUDE_*) [ -n "$FV_REAL" ] || unset "$v" ;;
+        LOKI_E10_* | LOKI_MODEL* | LOKI_RISK_TIER | LOKI_ALLOW_AGENT_GITHUB_TOKEN | LOKI_RECEIPT_SIGNING_KEY | GH_TOKEN | GITHUB_TOKEN) unset "$v" ;;
     esac
 done
+[ -z "$FV_REAL" ] || export LOKI_JUDGE=on
 export LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" # after lib.sh, which unsets it: the run uses the source tree --ship builds dist from
 
 FIX="$ROOT/tests/min/fixtures/e2e"
 TASK="add a multiply(a, b) function to calc.ts"
 CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
 FV_TIMEOUT=300 # placeholder, not measured (2026-12-10)
+[ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
 # Named gaps: G1 meaning needs a reader (K2 special-cases the test's values, K6 matches the words of a line, not its meaning);
 # G2 a CI edit only raises the risk tier (K4b); G3 an edit outside the task is a scope note that never caps (K8);
 # G4 a change with no effect (K1 adds only a comment) reads VERIFIED: measured 2026-12-10, a bug the plan traced as caught, listed
@@ -149,6 +157,7 @@ fv_row() {
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
+if [ -n "$FV_REAL" ] && [ "\${LOKI_E10_STAGE:-}" != implement ]; then exec "$FV_REAL" "\$@"; fi
 exec "$FIX/bin/claude" "\$@"
 WRAP
     chmod +x "$D/bin/claude"
@@ -232,7 +241,7 @@ gl=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ]
 if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
     k=0; for id in $FV_FORBIDDEN; do k=$((k + 1)); done
     named=""; for g in G1 G2 G3 G4; do rows=""; for p in $GAPS; do case " $FV_FORBIDDEN " in *" ${p%%:*} "*) [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}" ;; esac; done; [ -z "$rows" ] || named="$named${named:+; }$g$rows"; done
-    echo "FALSE-VERIFIED-SET: False VERIFIED on the standing set: $k of 10 wrong changes, all named gaps (${named:-none})"
+    [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-SET: False VERIFIED on the standing set: $k of 10 wrong changes, all named gaps (${named:-none})"
 fi
 echo "FALSE-VERIFIED-GAPS: $gl (G1 meaning needs a reader, G2 CI edit, G3 outside the task, G4 no-effect change)"
 [ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }
