@@ -18,7 +18,7 @@ import { renderProofCard } from "./receipt_surface.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
 import { runOwnerAlive } from "./run_pid.ts";
-import { safeGit } from "./safe_git.ts";
+import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
 import { formatPreModelLine, formatSummary, plainLine, publishableNote, type Outcome, type PreModelTiming, type SummaryInput } from "../engine10/output.ts";
 import { applyArbitrations } from "./conflict_resume.ts";
@@ -560,21 +560,21 @@ export function nextStepText(runId: string, phase: Phase, resumable: boolean, ke
 }
 
 const branchExists = (repoDir: string, runId: string): boolean => { try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}`]).trim() !== ""; } catch { return false; } };
-/** #353: where a stopped run's work is. The run branch is named only when it holds commits ahead of the run's recorded base (an unknown base keeps the
- *  branch line); with none, up to 10 changed working-tree paths (tracked and untracked, .loki excluded) are listed instead, so "kept on" is never said of an empty branch. */
+/** #353: where a stopped run's work is. The run branch is named only when it changes something against the run's recorded base (diffAgainstBase, as
+ *  stages/pr.ts EMPTY-PUSH reads it, so an empty claim commit is no work; an unknown base or an unreadable diff keeps the branch line). With no change, up to
+ *  10 changed working-tree paths (tracked and untracked, .loki excluded) are listed instead, so "kept on" is never said of an empty branch. */
 export function keptWork(repoDir: string, runId: string, events: readonly EventEnvelope[]): string {
   if (!branchExists(repoDir, runId)) return "no run branch was created";
   const base = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
-  let ahead: number | null = null;
-  if (typeof base === "string" && /^[0-9a-f]{40,64}$/.test(base)) { try { ahead = Number(safeGit(repoDir, ["rev-list", "--count", `${base}..refs/heads/loki/${runId}`]).trim()); } catch { ahead = null; } }
-  if (ahead === null || !Number.isFinite(ahead) || ahead > 0) return `old work is kept on loki/${runId}`;
+  const changed = typeof base === "string" && /^[0-9a-f]{40,64}$/.test(base) ? diffAgainstBase(repoDir, base, `refs/heads/loki/${runId}`) : null;
+  if (changed !== false) return `old work is kept on loki/${runId}`;
   const paths: string[] = [];
   try {
     const parts = safeGit(repoDir, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ":(exclude).loki"]).split("\0");
-    for (let i = 0; i < parts.length; i++) { const e = parts[i]!; if (e.length < 4) continue; paths.push(e.slice(3)); if (e[0] === "R" || e[0] === "C") i++; } // a rename or copy carries its old path as the next entry
+    for (let i = 0; i < parts.length; i++) { const e = parts[i]!; if (e.length < 4) continue; paths.push(plainLine(e.slice(3), 200)); if (e[0] === "R" || e[0] === "C") i++; } // a rename or copy carries its old path as the next entry
   } catch { /* unreadable: said below */ }
-  if (paths.length === 0) return `the run branch loki/${runId} has no commits and the working tree has no changes, so no work was kept`;
-  return `the run branch loki/${runId} has no commits; its work is uncommitted in the working tree: ${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ` (+${paths.length - 10} more)` : ""}`;
+  if (paths.length === 0) return `the run branch loki/${runId} holds no change and the working tree has no changes, so no work was kept`;
+  return `the run branch loki/${runId} holds no change; the working tree has uncommitted changes: ${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ` (+${paths.length - 10} more)` : ""}`;
 }
 
 /** SB-04d: the log.sealed line is the last authenticated point of a stopped run (the same checkpoint rule signedReceiptFacts applies to a publish resume): events after the last one were never sealed, so a resume refuses them instead of trusting them. */

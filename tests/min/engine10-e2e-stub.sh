@@ -5289,6 +5289,23 @@ print("%s|%s|%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for
 case "$L801" in "0|gh is not signed in"*"|noted") ok "#801 rungs reason: gh not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
 # ---- #801 RUNGS REASON end ----
 
+# ---- #353 KEPT WORK: the stop line names the run branch only when it changes something against the run's base; an empty branch (or one holding only an
+# empty claim commit) lists the changed working-tree paths instead. Plant: return the branch line whenever the branch exists in run_outputs.ts keptWork.
+l353_d="$(mktemp -d "$T/l353.XXXXXX")"
+L353="$(bun --no-env-file --config=/dev/null -e 'const [root, d] = process.argv.slice(1), { keptWork } = await import(root + "/loki-ts/src/util/run_outputs.ts");
+const { execFileSync } = await import("node:child_process"), { writeFileSync } = await import("node:fs");
+const g = (...a) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" }).trim(), id = "e10-20261211T000000Z-0353";
+g("init", "-q", "-b", "main"); g("config", "user.name", "e2e"); g("config", "user.email", "e2e@example.invalid");
+writeFileSync(d + "/a.txt", "a\n"); g("add", "a.txt"); g("commit", "-q", "-m", "base");
+const base = g("rev-parse", "HEAD"), ev = [{ type: "stage.completed", stage: "intake", data: { base_sha: base } }];
+const out = [keptWork(d, id, ev)];
+g("branch", "loki/" + id, g("commit-tree", base + "^{tree}", "-p", base, "-m", "loki: claim")); out.push(keptWork(d, id, ev));
+writeFileSync(d + "/a.txt", "b\n"); writeFileSync(d + "/new.ts", "x\n"); out.push(keptWork(d, id, ev));
+g("checkout", "-q", "loki/" + id); g("add", "a.txt", "new.ts"); g("commit", "-q", "-m", "work"); out.push(keptWork(d, id, ev));
+console.log(out.join("|"));' "$ROOT" "$l353_d" 2>&1)"
+case "$L353" in "no run branch was created|the run branch loki/"*" holds no change and the working tree has no changes, so no work was kept|the run branch loki/"*" holds no change; the working tree has uncommitted changes: a.txt, new.ts|old work is kept on loki/"*) ok "#353 kept work: an empty branch and a claim-commit-only branch list the changed paths, a branch with a change is named ($L353)" ;; *) bad "#353 kept work gave '$L353'" ;; esac
+# ---- #353 KEPT WORK end ----
+
 # ---- #683 DEEP STATUS BESIDE THE RECEIPT: a green loki/deep-verify on a PARTIAL receipt says the receipt verdict first; VERIFIED and no verdict read as
 # before. Plant: drop a.facts?.verdict from the deepStatusDescription call in receipt_surface.ts postDeepResults, or the lead in deepStatusDescription.
 L683="$(bun -e 'const rs = await import(process.argv[1] + "/loki-ts/src/util/receipt_surface.ts"); const c = [{ name: "full suite: unit", result: "pass" }];
