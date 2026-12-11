@@ -228,7 +228,7 @@ function resetTo(wt: string, sha: string): void {
 
 /** Build, verify, seal and open the one PR for a split issue. Never throws: a failure falls back to per-slice PRs with the reason. */
 export async function combineSlices(o: CombineInput): Promise<CombineResult> {
-  const { io } = o, n = o.issue.number, branch = combinedBranch(n), dir = join(o.runDir, "combined");
+  const { io } = o, n = o.issue.number, branch = combinedBranch(n, n > 0 ? "" : rerunTag(o.runDir)), dir = join(o.runDir, "combined"), tag = n > 0 ? `#${n}` : "task"; // #815: a split text task (n 0) names its branch after its run, never loki/0-combined
   mkdirSync(dir, { recursive: true });
   const res: CombineResult = { branch, pr: null, verdict: "PARTIAL", commits: [], fallback: [], notProven: [], receiptPath: null, resolveUsd: [] };
   const byId = new Map(o.slices.map((s) => [s.id, s]));
@@ -269,7 +269,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
         if (resolves >= MAX_RESOLVES) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the ${MAX_RESOLVES} resolve sessions are spent` };
         else {
           resolves++;
-          io.say(`#${n} ${s.id} conflicts with an earlier slice in ${clip(conflicted.join(", "), 120)}; one resolve session\n`);
+          io.say(`${tag} ${s.id} conflicts with an earlier slice in ${clip(conflicted.join(", "), 120)}; one resolve session\n`);
           try { res.resolveUsd.push((await io.resolve({ cwd: wt, slice: s, files: conflicted, hunks: markerHunks(wt, conflicted) })).usd); } catch { res.resolveUsd.push(null); }
           const marked = conflicted.filter((f) => { try { return MARKER_RE.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } });
           if (marked.length === 0) git(wt, ["add", "-A", "--", ...conflicted]);
@@ -336,7 +336,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     const sections = res.commits.map((c) => { const s = byId.get(c.id)!, rec = readReceipt(s.receiptDir); return sliceSection(s, { commit: c.sha, files: filesOf(s), wall: wallRes[c.id], resolved: c.resolved, notProven: receiptNotProven(rec), receiptSha: typeof rec?.["receipt_sha256"] === "string" ? rec["receipt_sha256"] as string : null }); });
     const left = [...o.excluded.map((x) => `- ${x.id} ${one(x.title)}: not included, ${clip(one(x.outcome), 200)}`), ...[...dropped].map(([id, why]) => `- ${id} ${one(byId.get(id)?.title ?? "")}: opened as its own PR, ${clip(one(why), 240)}`)];
     const body = [
-      `This pull request delivers ${o.slug}#${n} as one change. The issue was split into ${o.slices.length + o.excluded.length} slices; each ran and verified on its own branch, and ${res.commits.length} ${res.commits.length === 1 ? "is" : "are"} applied here in dependency order, one commit per slice.`,
+      `This pull request delivers ${n > 0 ? `${o.slug}#${n}` : "the task"} as one change. The ${n > 0 ? "issue" : "task"} was split into ${o.slices.length + o.excluded.length} ${n > 0 ? "slices" : "parts"}; each ran and verified on its own branch, and ${res.commits.length} ${res.commits.length === 1 ? "is" : "are"} applied here in dependency order, one commit per slice.`,
       "",
       "## Combined proof",
       `Verdict: ${res.verdict} (the weakest slice verdict${res.notProven.length ? ", lowered by what the combined tree did not prove" : ""}).${receiptSha ? ` Combined receipt sha256 ${receiptSha.slice(0, 16)}, over ${ids.length} slice receipt${ids.length === 1 ? "" : "s"}.` : ""}`,
@@ -363,7 +363,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
         const earlier = earlierCombinedPrs(io.gh, o.slug, n, alt);
         if (earlier.length) writeFileSync(bodyFile, body + supersedesText(earlier));
         const again = io.push({ ...pushArgs, branch: alt });
-        if (again.ok) { io.say(`#${n} ${branch} already exists on the origin from an earlier run; this run's change is on ${alt}\n`); pushed = again; res.branch = alt; }
+        if (again.ok) { io.say(`${tag} ${branch} already exists on the origin from an earlier run; this run's change is on ${alt}\n`); pushed = again; res.branch = alt; }
         else git(o.repoDir, ["branch", "-D", alt]); // only the branch this run just created
       }
     }
@@ -381,7 +381,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
         const url = byId.get(c.id)!.pr;
         if (url && url !== pushed.url && GH_PR_RE.test(url)) {
           const g = io.gh(["pr", "close", url, "--comment", `Combined into ${prNumber(pushed.url)}.`]);
-          if (g.rc !== 0) io.say(`#${n} could not close ${url} (gh exit ${g.rc})\n`);
+          if (g.rc !== 0) io.say(`${tag} could not close ${url} (gh exit ${g.rc})\n`);
         }
       }
     }
@@ -401,13 +401,13 @@ async function publishFallback(o: CombineInput, dropped: Map<string, string>, re
   for (const s of o.slices) {
     const why = dropped.get(s.id);
     if (why === undefined) continue;
-    o.io.say(`#${o.issue.number} ${s.id} opens its own PR: ${clip(why, 200)}\n`);
+    o.io.say(`${o.issue.number > 0 ? `#${o.issue.number}` : "task"} ${s.id} opens its own PR: ${clip(why, 200)}\n`);
     if (!o.pinnedOrigin) { res.fallback.push({ id: s.id, pr: null, reason: why }); continue; }
     const base = s.parent && pushedBranch.has(s.parent) ? pushedBranch.get(s.parent)! : null;
     const rec = readReceipt(s.receiptDir), dir = join(o.runDir, "combined"), bodyFile = join(dir, `pr-body-${s.id}.md`);
     const files = lines(out(o.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", s.parent && o.slices.some((x) => x.id === s.parent) ? o.slices.find((x) => x.id === s.parent)!.branch : o.baseSha, s.branch, "--", ".", ":(exclude).loki"]));
     mkdirSync(dir, { recursive: true });
-    writeFileSync(bodyFile, [`Slice ${s.id} of ${o.slug}#${o.issue.number}, opened as its own pull request because ${one(why)}.${s.parent && !base ? ` This branch also holds slice ${s.parent}${res.pr ? `, which is in ${res.pr}` : ""}; merge that first.` : ""}`, "", sliceSection(s, { files, notProven: receiptNotProven(rec), receiptSha: typeof rec?.["receipt_sha256"] === "string" ? rec["receipt_sha256"] as string : null }), o.io.link("PARTIAL").trim()].join("\n") + "\n");
+    writeFileSync(bodyFile, [`${o.issue.number > 0 ? `Slice ${s.id} of ${o.slug}#${o.issue.number}` : `Part ${s.id} of a split task`}, opened as its own pull request because ${one(why)}.${s.parent && !base ? ` This branch also holds slice ${s.parent}${res.pr ? `, which is in ${res.pr}` : ""}; merge that first.` : ""}`, "", sliceSection(s, { files, notProven: receiptNotProven(rec), receiptSha: typeof rec?.["receipt_sha256"] === "string" ? rec["receipt_sha256"] as string : null }), o.io.link("PARTIAL").trim()].join("\n") + "\n");
     const p = s.pr ? { ok: true as const, url: s.pr } : o.io.push({ repoDir: o.repoDir, branch: s.branch, title: o.io.title(s.verdict, s.task), bodyFile, draft: true, pinnedOrigin: o.pinnedOrigin, base });
     if (p.ok) pushedBranch.set(s.id, s.branch);
     res.fallback.push({ id: s.id, pr: p.ok ? p.url : null, reason: p.ok ? why : `${why}; its PR was not opened (${clip(one(p.reason), 160)})` });

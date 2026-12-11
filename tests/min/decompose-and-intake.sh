@@ -108,6 +108,7 @@
 #  29c. discover.ts fanOutSessionEnabled: always false; the diet check fails (fan-on false).
 #  30. manifestModel: members only from tracked package.json files; the diet check fails (packages/gen missing).
 #  33. runner/repo_profile.ts isPackagingSetupPy: `return true`; the setup-py check fails (cli, a module named setup.py, is a package with a pip install).
+#  40-46. #815 TEXT SPLIT plants: listed beside the TEXT SPLIT legs at the end of this file.
 # PROVE (each planted, rebuilt, the prove legs run, reverted):
 #  P1. machine.ts: drop the proveNow call before verify; every e2e prove leg fails (no stage, no record).
 #  P2. seal.ts: drop ...proveNotes from openNotes; the listing, exit-3, setup, base, no-script, timeout and port legs fail (VERIFIED).
@@ -2371,5 +2372,89 @@ if [ "$RC" != 0 ] && [ "$(printf '%s\n' "$MSFR" | grep -c .)" = 1 ] && [ -n "$MS
 else
     bad "#676 milestones stop: rc $RC, receipts '$MSFR', head moved $([ "$(git -C "$MSF" rev-parse HEAD)" = "$MSFBASE" ] && echo n || echo y)"; printf '%s\n' "$OUT" | grep -E 'milestone|Milestone|PRD|Stopped|Outcome' | tail -10 | sed 's/^/    | /'
 fi
+
+# --- #815 TEXT SPLIT (source level, injected judge answer and split; no model, no engine run) ---
+# A text task the intake judge reads as several independent deliverables: with the split on (LOKI_TEXT_SPLIT=1, --split) startTextEpic plans the parts with the
+# issue split, shows them before any build and runs them (one PR through the epic path with an origin, else in order in this folder); with the split off
+# (the default) the run says one sentence before the build and records it for the Hub. Plants (each makes the named leg fail):
+#  40. sizing.ts judgedSizeOf: keep pieces for any size (TS1 reads pieces on a normal answer).
+#  41. sizing.ts splitSuggestion: drop the "several" fallback (TS1 reads "undefined separate pieces").
+#  42. issues_run.ts startTextEpic: drop the SPLIT_PART_ENV test (TS2 part run splits again: rc is not null).
+#  43. issues_run.ts runEpicCore: drop `if (o.preview) d.out(splitPreview(...))` (TS3 shows no acceptance lines before the first part runs).
+#  44. issues_run.ts runPartsLocal: drop the SKIPPED rows for parts never run (TS3 reads 1 part in epic.json).
+#  45. supervisor.ts: gate the split on `!sz.textSplitOn(process.env)` (TS5 wiring fails).
+#  46. server/runs.ts runDetail: drop split_note (TS6 fails).
+#  47. supervisor.ts textIntakeSize: drop the LOKI_E10_RUN_ID set around the call (TS7 reads the judge's ledger line outside the run's total).
+#  48. control-plane spawn.ts runFlags: drop the --split push, or accept a non-boolean split (TS7 fails).
+TS="$(ROOT="$ROOT" PT="$T/ts" bun --no-env-file --config=/dev/null -e '
+const sz = await import(process.env.ROOT + "/loki-ts/src/engine10/sizing.ts");
+const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
+const { mkdirSync, readFileSync } = await import("node:fs");
+const { execFileSync } = await import("node:child_process");
+const j = (v) => JSON.stringify(sz.judgedSizeOf(v));
+console.log("judged " + j({ size: "large", plan_or_skip: "plan", reason: "two products", pieces: 2 }) + " " + j({ size: "normal", plan_or_skip: "skip", reason: "one", pieces: 3 }) + " " + j({ size: "large", plan_or_skip: "plan", reason: "x", pieces: 1 }));
+console.log("note2 " + sz.splitSuggestion({ size: "large", plan_or_skip: "plan", reason: "r", pieces: 2 }));
+console.log("noteN " + sz.splitSuggestion({ size: "large", plan_or_skip: "plan", reason: "r" }));
+console.log("noteS " + sz.splitSuggestion({ size: "normal", plan_or_skip: "plan", reason: "r" }));
+console.log("on " + sz.textSplitOn({}) + " " + sz.textSplitOn({ LOKI_TEXT_SPLIT: "1" }));
+const sl = (id, deps = []) => ({ id, title: "part " + id, acceptance: ["criterion of " + id], depends_on: deps, files: [] });
+const repo = (name) => { const d = process.env.PT + "/" + name; mkdirSync(d + "/run", { recursive: true }); execFileSync("git", ["init", "-q", "-b", "main", d]); return d; };
+// part run: never splits again
+const d2 = repo("part");
+let asked2 = 0;
+const rc2 = await ir.startTextEpic({ repoDir: d2, runDir: d2 + "/run", noPr: true, provider: "claude", task: "redesign the UI and add a chat agent", reason: "two products", env: { LOKI_DIR: d2 + "/.loki", LOKI_SPLIT_PART: "1" }, inject: {
+  decompose: async () => { asked2++; return JSON.stringify({ slices: [sl("s1"), sl("s2")] }); }, runner: async () => ({ rc: 0, output: "Outcome:    VERIFIED\n", verdict: "VERIFIED", costUsd: 0.1, runId: "e10-x" }), out: () => {}, err: () => {} } });
+console.log("part " + rc2 + " asked " + asked2);
+// no origin: the parts run in order in this folder; part 1 PARTIAL stops the rest
+const d3 = repo("local");
+let out = "", calls = [];
+const rc3 = await ir.startTextEpic({ repoDir: d3, runDir: d3 + "/run", noPr: false, provider: "claude", task: "Redesign the whole UI and add a multi-provider AI chat agent", reason: "a UI redesign and a chat agent are separate products", pieces: 2,
+  env: { LOKI_DIR: d3 + "/.loki", LOKI_EPIC_PARALLEL: "1" }, inject: {
+  decompose: async () => JSON.stringify({ slices: [sl("s1"), sl("s2", ["s1"])] }),
+  runner: async (task, o) => { calls.push({ first: task.split("\n")[0], before: out.includes("criterion of s2"), part: o.env && o.env.LOKI_SPLIT_PART }); return { rc: 6, output: "Outcome:    PARTIAL\n", verdict: "PARTIAL", costUsd: 0.25, runId: "e10-p1" }; },
+  out: (s) => { out += s; }, err: () => {} } });
+const ep = JSON.parse(readFileSync(d3 + "/run/epic.json", "utf8"));
+console.log("local rc" + rc3 + " calls " + calls.length + " first " + JSON.stringify(calls[0]) + " | " + out.split("\n").filter((l) => /^(Outcome|loki: the intake judge|task split into)/.test(l)).join(" | ") + " | rows " + ep.results.map((r) => r.id + ":" + r.outcome.split(" ")[0]).join(","));
+// refused split: null, the reason and the planning cost printed
+const d4 = repo("refused");
+let out4 = "";
+const rc4 = await ir.startTextEpic({ repoDir: d4, runDir: d4 + "/run", noPr: true, provider: "claude", task: "migrate every date to Temporal", reason: "large", env: { LOKI_DIR: d4 + "/.loki" }, inject: {
+  decompose: async () => JSON.stringify({ slices: [sl("s1")] }), runner: async () => { throw new Error("must not run"); }, out: (s) => { out4 += s; }, err: () => {} } });
+console.log("refused " + rc4 + " | " + out4.split("\n").filter((l) => /split refused/.test(l)).join(" | "));
+' 2>&1)"
+printf '%s\n' "$TS" | sed 's/^/    text split: /'
+grep -qxF 'judged {"size":"large","plan_or_skip":"plan","reason":"two products","pieces":2} {"size":"normal","plan_or_skip":"skip","reason":"one"} {"size":"large","plan_or_skip":"plan","reason":"x"}' <<< "$TS" \
+    && grep -qxF 'note2 Loki reads this as 2 separate pieces of work; it is building them as one. Start it with --split to build them as ordered parts.' <<< "$TS" \
+    && grep -qxF 'noteN Loki reads this as several separate pieces of work; it is building them as one. Start it with --split to build them as ordered parts.' <<< "$TS" \
+    && grep -qxF 'noteS null' <<< "$TS" && grep -qxF 'on false true' <<< "$TS" \
+    && ok "text split TS1: the judge's piece count is kept only on a large answer of 2 to 20; the sentence names the count or says several; no sentence below large; the split is off by default" || bad "text split TS1: judged size or sentence wrong"
+grep -qxF 'part null asked 0' <<< "$TS" && ok "text split TS2: a part run of a split task never asks for a split again" || bad "text split TS2: a part run split again"
+grep -q '^local rc6 calls 1 first {"first":"Milestone 1 of 2: part s1.","before":true,"part":"1"} | loki: the intake judge read it as 2 independent deliverables: a UI redesign and a chat agent are separate products; asking for a split into ordered parts, each built and proved on its own | task split into 2 parts: s1, s2<-s1; up to 1 at once | Outcome: *PARTIAL | rows s1:PARTIAL,s2:SKIPPED$' <<< "$TS" \
+    && ok "text split TS3: with no origin the parts are shown with their acceptance lines before the first part runs, run in order in this folder as part runs, part 1 PARTIAL stops part 2, and the whole reads PARTIAL with both parts recorded" || bad "text split TS3: local path wrong: $(grep '^local' <<< "$TS")"
+grep -q '^refused null | task split refused (.*); asking once more | loki: split refused (.*); running the task as one run$' <<< "$TS" && ! grep -q '#0' <<< "$TS" && ok "text split TS4: a split into one part is asked once more, then refused with the reason, nothing runs, the task runs as one run, and no line says #0" || bad "text split TS4: refusal wrong: $(grep '^refused' <<< "$TS")"
+awk '/^  const road = runRoad\(task,/{r=NR} /textIntakeSize\(repoDir, runDir, task\)/{j=NR} /if \(sz\.textSplitOn\(process\.env\)\) \{ const ep = await irm\.startTextEpic/{s=NR} /sz\.splitSuggestion\(judged\)/{n=NR} /writeFileSync\(join\(runDir, sz\.SPLIT_NOTE_FILE\)/{w=NR} /^  const headLines = /{h=NR} END{exit !(r && j && s && n && w && h && r < j && j < s && s < n && n <= w && w < h)}' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
+    && grep -q '"--split"' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q ' --split "' "$ROOT/autonomy/route.sh" && grep -q 'bool("--split"' "$ROOT/loki-ts/src/cli/registry.ts" \
+    && grep -q 'intakeSizeAsk(task, rule, namedFiles(task, loaded))' "$ROOT/loki-ts/src/engine10/stages/plan.ts" && [ "$(grep -c 'splitNoteData(ctx.runDir)' "$ROOT/loki-ts/src/engine10/stages/plan.ts")" = 3 ] \
+    && ok "text split TS5: after the road is decided and before the header, the supervisor asks the intake judge once, splits only when the split is on, else says the sentence and records it; --split crosses the shell router and the registry; the plan stage reuses the recorded answer and puts the sentence on every plan event" || bad "text split TS5: wiring wrong"
+TS6="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const r = await import(process.env.ROOT + "/packages/control-plane/src/server/runs.ts");
+console.log(r.splitNoteView([{ type: "stage.completed", stage: "plan", data: { split_note: "Loki reads this as 2 separate pieces of work" } }]) + " | " + r.splitNoteView([{ type: "stage.completed", stage: "plan", data: {} }]));' 2>&1)"
+[ "$TS6" = "Loki reads this as 2 separate pieces of work | null" ] && grep -q '...(splitNote ? { split_note: splitNote } : {})' "$ROOT/packages/control-plane/src/server/runs.ts" && grep -q 'd?.split_note ? <p className="sub">{d.split_note}</p>' "$ROOT/packages/control-plane/ui/src/components/WorkDetail.tsx" \
+    && ok "text split TS6: the Hub reads the sentence from the plan event and shows it on the Promised card" || bad "text split TS6: Hub wiring wrong: $TS6"
+
+TS7="$(cd "$T" && mkdir -p ts7 && git -C ts7 init -q -b main && cd ts7 && ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const oc = await import(process.env.ROOT + "/loki-ts/src/features/opus_consult.ts");
+const cl = await import(process.env.ROOT + "/loki-ts/src/util/child_ledger.ts");
+const sv = await import(process.env.ROOT + "/loki-ts/src/engine10/supervisor.ts");
+const sp = await import(process.env.ROOT + "/packages/control-plane/src/server/spawn.ts");
+const run = "e10-20261211T000000Z-abcd";
+let seen = "";
+oc.__setJudgeCallForTests(async (sys, prompt, phase) => { seen = process.env.LOKI_E10_RUN_ID ?? "unset"; cl.appendChildLedger(process.cwd() + "/.loki", { phase, model: "m", usd: 0.0123, input_tokens: 10, output_tokens: 5, source: "ts-spawn" }); return { text: "{\"size\":\"large\",\"plan_or_skip\":\"plan\",\"reason\":\"two products\",\"pieces\":2}", usd: 0.0123, outcome: "ok" }; });
+delete process.env.LOKI_JUDGE; delete process.env.LOKI_E10_RUN_ID;
+const j = await sv.textIntakeSize(process.cwd(), process.cwd() + "/.loki/runs/" + run, "redesign the UI and add a chat agent");
+console.log("cost " + (j && j.pieces) + " " + seen + " " + (process.env.LOKI_E10_RUN_ID ?? "unset") + " " + cl.sumChildLedger(process.cwd() + "/.loki", run).partialUsd);
+console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
+grep -qxF 'cost 2 e10-20261211T000000Z-abcd unset 0.0123' <<< "$TS7" && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
+    && ok "text split TS7: the pre-worker intake judge's ledger line carries the run's id (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
 
 finish

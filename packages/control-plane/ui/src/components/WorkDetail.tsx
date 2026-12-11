@@ -196,7 +196,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
   const rest = groupHolds(open.filter((h) => !itemRaws.has(h.raw) && !delivery(h) && (h.holds === "no" || (h.holds === "unknown" && (!bad || partial)))));
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
-  const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0 || !!promise, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
+  const has: Record<Tab, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0 };
   const shown: Tab = extra && has[extra] ? extra : has[section] ? section : "overview";
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
@@ -290,6 +290,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               </div>
               <div>
                 <div className="card"><h3>Promised</h3>
+                  {d?.split_note ? <p className="sub">{d.split_note}</p> : null}
                   <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                 <div className="card"><h3>Spend so far</h3>
                   <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p></div>
@@ -341,6 +342,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
           </>
         ) : null}
 
+        {shown === "promised" && d?.split_note ? <div className="card"><p className="sub">{d.split_note}</p></div> : null}
         {shown === "promised" && promise ? (
           <div className="card">
             <h3>What it promised before the build</h3>

@@ -156,10 +156,13 @@ export const overCapNote = (got: number, env: NodeJS.ProcessEnv = process.env): 
 export const invalidSplitNote = (reason: string): string =>
   `Your previous split was refused: ${oneLine(reason)}. Fix that and write the corrected JSON object to the file, in the same form.`;
 
+/** #815: issue number 0 is a split text task (startTextEpic): no GitHub issue, so no "#0" anywhere a person reads. */
+export const TEXT_TASK_N = 0;
+export const epicTag = (n: number): string => (n > 0 ? `#${n}` : "task");
 export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, outPath: string, note = "", env: NodeJS.ProcessEnv = process.env): string {
   const MAX_SLICES = maxSlices(env);
   return [
-    "You are planning how an autonomous coding agent should deliver one GitHub issue that is too large for a single pull request.",
+    i.number > 0 ? "You are planning how an autonomous coding agent should deliver one GitHub issue that is too large for a single pull request." : "You are planning how an autonomous coding agent should deliver one task that holds several independent deliverables, too large for a single build session.",
     `A triage pass judged it too large: ${oneLine(triageReason)}`,
     "Split it into an ordered list of independently verifiable, PR-sized slices. Each slice becomes one pull request, opened as a stack:",
     "a slice that depends on another is built on top of that slice's branch.",
@@ -172,7 +175,7 @@ export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, o
     '{"slices":[{"id":"s1","title":"<short title>","acceptance":["<checkable criterion>"],"depends_on":[],"files":["<path if known>"]}]}',
     `Rules: ${MIN_SLICES}-${MAX_SLICES} slices; id matches ${ID_RE.source}; depends_on lists slice ids; no cycles; files may be empty.`,
     "",
-    `Issue ${slug}#${i.number}: ${i.title}`,
+    i.number > 0 ? `Issue ${slug}#${i.number}: ${i.title}` : `Task: ${i.title}`,
     i.labels.length ? `Labels: ${i.labels.join(", ")}` : "",
     "",
     i.body.slice(0, 12000),
@@ -184,12 +187,12 @@ export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, o
 export function sliceTask(slug: string, epic: GhIssue, s: Slice, index: number, total: number, parent: string | null): string {
   return [
     sliceHeadLine(s.id, total, slug, epic.number, s.title),
-    `This is slice ${index + 1} of a larger issue that was split into ${total} pull requests. Implement only this slice.` +
-      (parent ? ` The branch already contains slice ${parent} and everything it depends on.` : ""),
+    (epic.number > 0 ? `This is slice ${index + 1} of a larger issue that was split into ${total} pull requests. Implement only this slice.` : `This is part ${index + 1} of a larger task that was split into ${total} ordered parts. Implement only this part.`) +
+      (parent ? ` The branch already contains ${epic.number > 0 ? "slice" : "part"} ${parent} and everything it depends on.` : ""),
     `Acceptance criteria: ${s.acceptance.map((a, k) => `(${k + 1}) ${a}`).join("; ")}`,
     s.files.length ? `Likely files: ${s.files.join(", ")}` : "",
     s.files_dropped ? `${s.files_dropped} more ${s.files_dropped === 1 ? "path was" : "paths were"} listed for this slice and dropped (past the 50-path cap, or too long to be a path); find the rest from the criteria.` : "",
-    `Parent issue: ${oneLine(epic.title)}`,
+    epic.number > 0 ? `Parent issue: ${oneLine(epic.title)}` : `Whole task: ${oneLine(epic.title)}`,
   ].filter(Boolean).join("\n\n");
 }
 
@@ -245,10 +248,10 @@ export async function runEpicSlices(
 
 export interface EpicProgress { done: number; running: number; waiting: number; total: number }
 /** One line for the terminal while an epic's slices run. */
-export const progressLine = (n: number, p: EpicProgress): string => `#${n} epic: ${p.done}/${p.total} slices done, ${p.running} running, ${p.waiting} waiting`;
+export const progressLine = (n: number, p: EpicProgress): string => `${n > 0 ? `#${n} epic` : "split task"}: ${p.done}/${p.total} ${n > 0 ? "slices" : "parts"} done, ${p.running} running, ${p.waiting} waiting`;
 
 export function renderEpicTree(n: number, title: string, rows: readonly SliceResult[]): string {
-  const L = [`### #${n} ${oneLine(title)}`, ""];
+  const L = [`### ${n > 0 ? `#${n} ` : ""}${oneLine(title)}`, ""];
   const kids = new Map<string | null, SliceResult[]>();
   for (const r of rows) kids.set(r.parent, [...(kids.get(r.parent) ?? []), r]);
   const walk = (p: string | null, lvl: number): void => {

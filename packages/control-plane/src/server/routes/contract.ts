@@ -27,7 +27,7 @@ export const MAX_PREVIEWS = 500;
 export const MAX_DRY_RUNS = 2;
 export const MAX_INPUT = TASK_MAX; // the same free-text limit /v1/start applies
 const MAX_BODY = 20_000, MAX_STDOUT = 256 * 1024, MAX_STDERR = 16 * 1024, MAX_REPO = 4096;
-const OPTION_KEYS = ["provider", "model", "budget", "roles"] as const;
+const OPTION_KEYS = ["provider", "model", "budget", "roles", "split"] as const;
 const ID = /^ctr_[0-9a-f]{24}$/;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/; // tab and newline are text: a description may run over several lines
 const SOURCES = new Set(["issue", "task", "contract"]);

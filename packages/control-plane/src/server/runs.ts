@@ -323,6 +323,12 @@ export function promiseView(evs: readonly { type: string; stage?: string | null;
   if (lines.length) return { source: raw?.source === "plan" ? "plan" : "judge", lines };
   return typeof pe?.promise_none === "string" && pe.promise_none ? { none: pe.promise_none.slice(0, 300) } : null;
 }
+/** #815: the plan stage's split sentence (engine10/sizing.ts splitSuggestion): the judge read a text task as several pieces of work and the run builds
+ *  them as one. Display only; null when the stage recorded none. */
+export function splitNoteView(evs: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): string | null {
+  const n = evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data["split_note"];
+  return typeof n === "string" && n.trim() ? n.slice(0, 300) : null;
+}
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -352,6 +358,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const intakeAcc = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data as Record<string, unknown> | undefined;
   const accRows: Record<string, unknown>[] = Array.isArray(sealAcc?.issue_acceptance) ? (sealAcc!.issue_acceptance as Record<string, unknown>[]) : Array.isArray(proofEv?.statuses) ? (proofEv!.statuses as Record<string, unknown>[]) : Array.isArray(intakeAcc?.issue_acceptance) ? (intakeAcc!.issue_acceptance as unknown[]).map((l): Record<string, unknown> => ({ line: String(l), status: "waiting" })) : [];
   const acceptance = accRows.map((x) => ({ line: String(x.line ?? ""), status: x.status === "met" ? "met" : x.status === "unmet" ? "unmet" : "waiting", checks: typeof x.checks === "number" ? x.checks : 0, reason: typeof x.reason === "string" ? x.reason : null }));
+  const splitNote = splitNoteView(evs); // #815
   const promise = promiseView(evs); // RELEASE B: a run with no acceptance list of its own: what a model promised before the build, never mixed into acceptance
   const proof = proofEv ? { round: Number(proofEv.round ?? 1), exit: typeof proofEv.exit === "number" ? proofEv.exit : null, proved: Number(proofEv.proved ?? 0), failed: Number(proofEv.failed ?? 0), seconds: Number(proofEv.seconds ?? 0) } : null;
   return {
@@ -363,7 +370,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     stages_completed: f.completed,
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
-    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}),
+    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
     delivery: deliveryOf(evs, notProven, runId, r.prUrl ?? null, r.prUrl ? null : (() => { const loc = runDirFor(db, sourceId, runId); return loc ? readRunJson(loc.runDir, "published-pr.json") : null; })()),

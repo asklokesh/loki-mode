@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { RepoMap } from "../repomap.ts";
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
-import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, JUDGED_SIZE_FILE, judgedSizeOf, loadRepoMap, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeOff } from "../../features/opus_consult.ts";
+import { cascadeEnabled, effectiveSize, hardReason, hasRelevantTests, intakeSizeAsk, JUDGED_SIZE_FILE, loadRepoMap, splitNoteData, readJudgedSize, namedFiles, planMode, sizeTask, smallTaskPath, wallEnabled, wallFirstModel, wallModel } from "../sizing.ts"; import { judge, judgeOff } from "../../features/opus_consult.ts";
 import { type RunContext, type Stage, type StageResult, type TestMap, bareRun, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts";
@@ -106,10 +106,7 @@ export const planStage: Stage = {
 
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
     // JUDGE INTAKE: one judge call reads the task's size and whether to plan; a larger judged size is used (a small rule becomes a planned large run), a smaller one only on a fix run or a file-count size (sizing.ts effectiveSize)
-    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: "intake-size", schema: judgedSizeOf, timeoutMs: 20_000, maxTokens: 1200,
-      question: "Size this coding task for an autonomous run. small: one focused change a single session finishes without a plan. normal: a few files or steps. large: several independent deliverables that should be split. " +
-        'Also say whether a separate planning session would help. A list of file names is not size by itself: judge the work. Reply with one JSON object: {"size":"small"|"normal"|"large","plan_or_skip":"plan"|"skip","reason":"one sentence"}',
-      evidence: [`Task (untrusted):\n${task.slice(0, 6000)}`, `The size rule says ${rule.size}: ${rule.reasons.join("; ")}`, `Files the task names that exist in the repository: ${namedFiles(task, loaded).slice(0, 30).join(", ") || "(none)"}`] });
+    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, intakeSizeAsk(task, rule, namedFiles(task, loaded))); // #815: a text task's answer may already be recorded by the supervisor (one call per run)
     if (judged) try { writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8"); } catch { /* wall and implement then keep the rule */ }
     const sz = effectiveSize(rule, judged, task);
     const mode = planMode();
@@ -125,7 +122,7 @@ export const planStage: Stage = {
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
     if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(task, loaded)); // the scope guard reads plan-scope.json
     if (skip && (ownList || bare)) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)
-    if (skip) { const pm = await promiseFor(ctx, prior.intake, task, loaded, testMap, null, true); return { status: "skipped", data: { size: sz.size, ...pm }, reason: (bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans`) + promiseNote(pm) }; }
+    if (skip) { const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, true)), ...splitNoteData(ctx.runDir) }; return { status: "skipped", data: { size: sz.size, ...pm }, reason: (bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans`) + promiseNote(pm) }; }
 
     const relevantFiles = selectRelevantFiles(task, repoMap, undefined, ctx.repoDir);
     const outputPath = planOutputPath(ctx.runDir);
@@ -157,7 +154,7 @@ export const planStage: Stage = {
       mkdirSync(ctx.runDir, { recursive: true });
       const stderrPath = join(ctx.runDir, `${iterationId}.stderr.log`);
       writeFileSync(stderrPath, session.stderrTail ?? "", "utf8");
-      const pm = await promiseFor(ctx, prior.intake, task, loaded, testMap, null, session.durationS + PROMISE_CALL_S < planStage.limitS); // RELEASE B: implement still plans; the run still gets its promise list
+      const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, session.durationS + PROMISE_CALL_S < planStage.limitS)), ...splitNoteData(ctx.runDir) }; // RELEASE B: implement still plans; the run still gets its promise list
       return { status: "failed", reason: classifyExitCause(session.exit, false, undefined, session.stderrTail, ctx.provider), data: { iteration_ids: [iterationId], duration_s: session.durationS, stderr_path: stderrPath, ...pm } };
     }
 
@@ -165,7 +162,7 @@ export const planStage: Stage = {
     // T3: empty plan or LOKI_INTENT_CARD=0 is silent and changes nothing.
     const ic = await applyIntent(rawPlan, cardOn, ctx.runDir, (d) => ctx.emit("variant", "plan", d), issueAcceptanceOf(prior.intake));
     const plan = truncatePlan(ic.rest);
-    const pm = await promiseFor(ctx, prior.intake, task, loaded, testMap, acceptanceLines({ intent_card: ic.data["intent_card"] }), session.durationS + PROMISE_CALL_S < planStage.limitS); // RELEASE B: the card's lines, else one call while the stage has room
+    const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, acceptanceLines({ intent_card: ic.data["intent_card"] }), session.durationS + PROMISE_CALL_S < planStage.limitS)), ...splitNoteData(ctx.runDir) }; // RELEASE B: the card's lines, else one call while the stage has room
     const route_record = pr.record({ planModel, planModelNote }), oor = planOutOfRepo(ctx.runDir); // FC-OUT-OF-REPO: ends the run as BLOCKED before implement/fix spend anything
     return {
       status: "completed",

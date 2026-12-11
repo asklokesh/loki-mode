@@ -13,18 +13,18 @@ import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { partialCostText } from "../engine10/output.ts";
 import { estimateFor, issuesEstimate, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
-import { clearOutcome, epicOutcome, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
+import { clearOutcome, epicOutcome, epicTag, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
 import { safeGit } from "../util/safe_git.ts"; import { deepPid, stackedOnLokiRun } from "../util/base_guard.ts"; import { SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveModel } from "../engine10/session.ts";
 import { resolveRunProvider } from "../runner/state.ts";
-import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD } from "../engine10/sizing.ts";
+import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, listRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
@@ -1072,7 +1072,7 @@ export async function splitWithReask(d: Pick<IssuesRunDeps, "decompose" | "out">
       return { ok: false, reason: `${p.reason}${o ? ` (reply from ${o.source}, ${o.bytes} chars, exit ${o.exit ?? "killed"}); not re-asked, the same brief would fail the same way` : "; not re-asked"}` };
     }
     if (!p.ok) {
-      d.out(p.over !== undefined ? `#${i.number} split had ${p.over} slices, over the cap; asking once more\n` : `#${i.number} split refused (${clip(p.reason, 160)}); asking once more\n`);
+      d.out(p.over !== undefined ? `${epicTag(i.number)} split had ${p.over} slices, over the cap; asking once more\n` : `${epicTag(i.number)} split refused (${clip(p.reason, 160)}); asking once more\n`);
       p = parseDecomposition(await d.decompose(slug, i, reason, p.over !== undefined ? overCapNote(p.over) : invalidSplitNote(p.reason)));
     }
     return p;
@@ -1101,15 +1101,15 @@ type EpicDeps = Pick<IssuesRunDeps, "runner" | "sleep" | "out" | "err" | "worktr
 /** MASS-2: one epic's slices, concurrently where dependencies allow (up to `parallel`), each a normal engine10 run in its own worktree. With `pr`
  *  each slice opens a draft PR stacked on its parent's; without, a dependent slice stacks on its parent's kept run branch. Shared by `loki issues run`
  *  and `loki start owner/repo#N` (startIssueEpic). */
-async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: Extract<Decomposition, { ok: true }> }, parallel: number, receiptsDir: string, pr: boolean, combine?: (results: SliceResult[]) => Promise<CombineResult>): Promise<{ results: SliceResult[]; outcome: string; cost: string; time: string; tree: string; combined?: CombineResult }> {
+async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: Extract<Decomposition, { ok: true }>; key?: string /* #815: names the part worktrees of a split text task (its run id) */ }, parallel: number, receiptsDir: string, pr: boolean, combine?: (results: SliceResult[]) => Promise<CombineResult>): Promise<{ results: SliceResult[]; outcome: string; cost: string; time: string; tree: string; combined?: CombineResult }> {
   // ONE-PR: with `combine` the slices run PR-less on their kept run branches and the combine step opens the one PR for the issue
   if (combine) pr = false;
-  const n = e.issue.number;
+  const n = e.issue.number, tag = epicTag(n);
   const t0 = Date.now();
   const runSlice = async (s: Slice, k: number, base: string | null): Promise<SliceResult> => {
-    const name = `epic-${n}-s${k + 1}`;
+    const name = `epic-${e.key ?? n}-s${k + 1}`;
     const parent = e.plan.parent[s.id] ?? null;
-    d.out(`#${n} ${s.id} running${base ? ` (stacked on ${base})` : ""}\n`);
+    d.out(`${tag} ${s.id} running${base ? ` (stacked on ${base})` : ""}\n`);
     let wt: string;
     try {
       wt = d.worktree.create(name, base ?? "HEAD");
@@ -1119,8 +1119,8 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     let res: RunResult;
     const task = sliceTask(slug, e.issue, s, k, e.plan.slices.length, parent);
     try {
-      const opts: RunOpts = pr ? { pr: true, draft: true, prRefs: `${slug}#${n}`, logName: name, ...(base ? { prBase: base } : {}) } : { pr: false, logName: name };
-      res = await runWithRetry(d, receiptsDir, `#${n} ${s.id}`, task, opts, wt);
+      const opts: RunOpts = pr ? { pr: true, draft: true, ...(n > 0 ? { prRefs: `${slug}#${n}` } : {}), logName: name, ...(base ? { prBase: base } : {}) } : { pr: false, logName: name };
+      res = await runWithRetry(d, receiptsDir, `${tag} ${s.id}`, task, opts, wt);
     } catch (err) {
       res = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` };
     } finally {
@@ -1130,10 +1130,10 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     const budget = res.rc === 3 || /^Outcome:\s+BUDGET_STOP\b/m.test(res.output);
     const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
     const r: SliceResult = { id: s.id, title: s.title, parent, outcome: verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", branch: res.runId ? `loki/${res.runId}` : null, rc: res.rc, usd: typeof res.costUsd === "number" ? res.costUsd : null, ...(typeof res.costUsd !== "number" && res.partial ? { partial: res.partial } : {}), budget, ...(/^SPEC_CONFLICT\b/.test(verdict) && slicePrintedReason(res.output) ? { reason: slicePrintedReason(res.output) } : {}), ...(res.runId ? { runId: res.runId } : {}), worktree: wt, task };
-    d.out(`#${n} ${s.id} ${verdict}  pr ${prUrl ?? "none"}  cost ${r.cost}\n`);
+    d.out(`${tag} ${s.id} ${verdict}  pr ${prUrl ?? "none"}  cost ${r.cost}\n`);
     return r;
   };
-  const results = await runEpicSlices(e.plan, runSlice, (r) => d.out(`#${n} ${r.id} ${r.title}: ${r.outcome}\n`), parallel, (p) => d.out(`${progressLine(n, p)}\n`), pr);
+  const results = await runEpicSlices(e.plan, runSlice, (r) => d.out(`${tag} ${r.id} ${r.title}: ${r.outcome}\n`), parallel, (p) => d.out(`${progressLine(n, p)}\n`), pr);
   let combined: CombineResult | undefined;
   if (combine) {
     combined = await combine(results);
@@ -1145,7 +1145,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
   const skipped = results.filter((r) => r.outcome.startsWith("SKIPPED")).length;
   const c = splitCost(results); // the one sum (issues_epic.ts), unrounded slice figures
   const cost = c.slices === 0 ? "-" : c.measured < c.parts ? `NOT RECORDED${c.usd ? ` (at least $${c.usd.toFixed(2)})` : ""}` : `$${(c.usd ?? 0).toFixed(2)}`;
-  return { results, outcome: `split: ${results.length} slices, ${prs} PRs, ${failed} failed, ${skipped} skipped`, cost, time: secs((Date.now() - t0) / 1000), tree: renderEpicTree(n, e.issue.title, results), ...(combined ? { combined } : {}) };
+  return { results, outcome: `split: ${results.length} ${n > 0 ? "slices" : "parts"}, ${prs} PRs, ${failed} failed, ${skipped} skipped`, cost, time: secs((Date.now() - t0) / 1000), tree: renderEpicTree(n, e.issue.title, results), ...(combined ? { combined } : {}) };
 }
 
 /**
@@ -1169,13 +1169,81 @@ export async function startIssueEpic(o: { repoDir: string; runDir: string; noPr:
   const issue: GhIssue = { number: raw.number, title: typeof raw.title === "string" ? raw.title : "", body: typeof raw.body === "string" ? raw.body : "", labels: Array.isArray(raw.labels) ? raw.labels.filter((l): l is string => typeof l === "string") : [] };
   const st = deliverables([issue.title, issue.body].filter(Boolean).join("\n\n"), issue.labels);
   if (!st.large) return null;
-  const size = { size: "large" as const, reasons: [`${st.reason}: decompose`] };
+  const why = `${st.reason}: decompose`;
+  return runEpicCore({ ...o, env, parallel, slug: raw.repo, issue, why, announce: `loki: ${raw.repo}#${issue.number} sizes large (${why}); asking for a split into slices that each run on their own\n` });
+}
+
+type EpicCoreIn = { repoDir: string; runDir: string; noPr: boolean; provider: string; capUsd?: number; env: NodeJS.ProcessEnv; parallel: number; inject?: Partial<EpicDeps & { decompose: IssuesRunDeps["decompose"]; combineIo: Partial<CombineIo> }>;
+  slug: string; issue: GhIssue; why: string; announce: string; childEnv?: NodeJS.ProcessEnv; key?: string; preview?: boolean; local?: boolean; priorUsd?: (number | null)[] };
+/** #815: the parts as a person reads them before any build: order, what each waits for, and its acceptance lines. */
+export function splitPreview(slices: readonly Slice[]): string {
+  return slices.map((s, k) => `  ${k + 1}. ${s.id} ${oneLineText(s.title)}${s.depends_on.length ? ` (after ${s.depends_on.join(", ")})` : ""}\n${s.acceptance.map((a) => `       - ${oneLineText(a)}`).join("\n")}`).join("\n") + "\n";
+}
+const oneLineText = (t: string): string => t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+/** Dependency order, keeping the model's order among parts that are ready at the same time. Pure. */
+export function partsInOrder(slices: readonly Slice[]): Slice[] {
+  const done = new Set<string>(), out: Slice[] = [], left = [...slices];
+  while (left.length) {
+    const i = left.findIndex((s) => s.depends_on.every((d) => done.has(d)));
+    const s = left.splice(i < 0 ? 0 : i, 1)[0]!; // a cycle is refused by parseDecomposition; i < 0 never happens, and would keep the model's order
+    done.add(s.id); out.push(s);
+  }
+  return out;
+}
+/** #815 with no origin or --no-pr: each part is one local run in this folder, in dependency order, on top of the ones before (features/speed/run_group.ts
+ *  runMilestonesLocal: a VERIFIED part lands, the first part that is not VERIFIED stops the rest). The whole's label is epicOutcome over the parts. */
+async function runPartsLocal(o: EpicCoreIn, d: EpicDeps, plan: Extract<Decomposition, { ok: true }>, planUsd: (number | null)[]): Promise<number> {
+  const { runMilestonesLocal } = await import("../features/speed/run_group.ts");
+  const order = partsInOrder(plan.slices), N = order.length, rows: SliceResult[] = [], t0 = Date.now();
+  const missions = order.map((s, i) => ({ n: i + 1, title: s.title, body: sliceTask(o.slug, o.issue, s, i, N, null) }));
+  const spec = [`split task: ${o.issue.title}`, ...order.map((s) => `${s.id} ${s.title} ${s.acceptance.join(" | ")}`)].join("\n"); // the resume record is keyed by these parts
+  await runMilestonesLocal(missions, { repoDir: o.repoDir, env: { ...o.env, ...o.childEnv }, provider: o.provider, spec, specPath: null, say: d.out, out: () => {},
+    run: async (task, ro) => {
+      const s = order[rows.length]!;
+      let r: RunResult;
+      try { r = await d.runner(task, { pr: false, cwd: ro.cwd, logName: ro.logName, env: { ...ro.env, ...o.childEnv } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
+      const verdict = r.verdict || (r.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${r.rc})`);
+      rows.push({ id: s.id, title: s.title, parent: null, outcome: verdict, pr: null, cost: typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "NOT RECORDED", branch: r.runId ? `loki/${r.runId}` : null, rc: r.rc, usd: typeof r.costUsd === "number" ? r.costUsd : null, ...(r.runId ? { runId: r.runId } : {}) });
+      d.out(`task ${s.id} ${verdict}  cost ${rows[rows.length - 1]!.cost}\n`);
+      return { rc: r.rc, verdict: r.verdict ?? null, runId: r.runId ?? null };
+    } });
+  for (const s of order.slice(rows.length)) rows.push({ id: s.id, title: s.title, parent: null, outcome: "SKIPPED (an earlier part did not pass)", pr: null, cost: "-", branch: null });
+  try { writeFileSync(join(o.runDir, "epic.json"), JSON.stringify({ issue: null, task: o.issue.title, size: "large", reasons: [o.why], slices: plan.slices, results: rows }, null, 2) + "\n"); } catch { /* the printed tree still reports every part */ }
+  d.out(`\n${renderEpicTree(o.issue.number, o.issue.title, rows)}split: ${N} parts run in order in this folder; ${secs((Date.now() - t0) / 1000)}\n`);
+  const agg = epicOutcome(rows, planUsd, process.env);
+  d.out(agg.lines);
+  return agg.rc;
+}
+
+/** #815 TEXT SPLIT (opt-in: LOKI_TEXT_SPLIT=1 or `loki start --split`): a text task the intake judge read as several independent deliverables is split by
+ *  the same model split an issue gets, the parts shown before any build, each part its own run (its own promise lines, verify and receipt), one PR through
+ *  the ONE-PR combine when there is an origin and a PR, else the parts run in order in this folder. null: not split (a part run, the split refused or one
+ *  part), and the caller runs the task as one run, as before. */
+export async function startTextEpic(o: { repoDir: string; runDir: string; noPr: boolean; provider: string; capUsd?: number; task: string; reason: string; pieces?: number; env?: NodeJS.ProcessEnv; inject?: Partial<EpicDeps & { decompose: IssuesRunDeps["decompose"]; combineIo: Partial<CombineIo> }> }): Promise<number | null> {
+  const env = o.env ?? process.env;
+  if (env["LOKI_SPEED"] === "0" || env["LOKI_UNIT_ID"] || env[SPLIT_PART_ENV] || env["LOKI_MILESTONE"]) return null;
+  const title = oneLineText(o.task.split("\n").find((l) => l.trim() !== "") ?? o.task).replace(/^#+\s*/, "");
+  const issue: GhIssue = { number: 0, title, body: o.task, labels: [] };
+  const { originSlug } = await import("../features/speed/run_group.ts");
+  const slug = originSlug(o.repoDir) ?? "";
+  const why = `the intake judge read it as ${o.pieces ?? "several"} independent deliverables: ${oneLineText(o.reason)}`;
+  const { readJudgments } = await import("../features/opus_consult.ts"), priorUsd = readJudgments(o.runDir).filter((r) => r.key === "intake-size" && r.outcome !== "started").map((r) => r.usd);
+  return runEpicCore({ ...o, env, parallel: epicParallel(env, o.provider), slug: slug || "local", issue, why, priorUsd, key: `t-${basename(o.runDir).replace(/[^A-Za-z0-9-]+/g, "-")}`, preview: true, local: o.noPr || !slug,
+    childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}; asking for a split into ordered parts, each built and proved on its own\n` });
+}
+
+/** The split shared by startIssueEpic (an issue) and startTextEpic (#815, a text task the judge read as several deliverables): one model split, the slices
+ *  in dependency order, one PR through the ONE-PR combine when there is an origin and a PR, and the standard Outcome lines (epicOutcome). null: the split was
+ *  refused, and the caller runs the single path. */
+async function runEpicCore(o: EpicCoreIn): Promise<number | null> {
+  const { env, parallel, issue } = o, n = issue.number, tag = epicTag(n);
+  const size = { size: "large" as const, reasons: [o.why] };
   const lokiDir = env["LOKI_DIR"] ?? join(o.repoDir, ".loki");
   const userEnv: NodeJS.ProcessEnv = groupEnv({ ...env }, o.capUsd ?? 0, o.repoDir); // one cap and one ledger for the whole issue: slices share the total, never a cap each
   const base = makeDefaultRunner(lokiDir), planUsd: (number | null)[] = []; // one entry per decompose session, the re-ask included
   const d: EpicDeps & { decompose: IssuesRunDeps["decompose"] } = {
     // A slice keeps its run branch: a dependent slice stacks on it (MASS-2); the next run's sweep saves and removes it.
-    runner: (ref, opts) => base(ref, { ...opts, env: opts.cwd ? { ...userEnv, LOKI_KEEP_RUN_BRANCH: "1" } : userEnv }),
+    runner: (ref, opts) => base(ref, { ...opts, env: opts.cwd ? { ...userEnv, ...o.childEnv, LOKI_KEEP_RUN_BRANCH: "1" } : { ...userEnv, ...o.childEnv } }),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     out: (s) => void process.stdout.write(s),
     err: (s) => void process.stderr.write(s),
@@ -1186,17 +1254,21 @@ export async function startIssueEpic(o: { repoDir: string; runDir: string; noPr:
   const why = size.reasons.join("; ");
   // ONE-PR: the base every root slice starts on and the origin, both read before any provider session runs (Rule of Two: a slice cannot redirect the push)
   const one = !o.noPr && onePrEnabled(env), baseSha = one ? (() => { try { return safeGit(o.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })() : "", pinnedOrigin = one ? readOriginUrl(o.repoDir) : null;
-  d.out(`loki: ${raw.repo}#${issue.number} sizes large (${why}); asking for a split into slices that each run on their own\n`);
-  const plan = await splitWithReask(d, raw.repo, issue, `deterministic sizing: ${why}`);
+  d.out(o.announce);
+  const plan = await splitWithReask(d, o.slug, issue, n > 0 ? `deterministic sizing: ${why}` : why);
   if (!plan.ok) {
-    d.out(`loki: split refused (${clip(plan.reason, 160)}); running the issue as one run\n`);
+    d.out(`loki: split refused (${clip(plan.reason, 160)}); running the ${n > 0 ? "issue" : "task"} as one run\n`);
     if (planUsd.length) d.out(`Split planning: ${splitCostText(splitCost([], planUsd))}\n`); // the single run's own Cost line never includes it
     return null;
   }
-  d.out(`#${issue.number} split into ${plan.slices.length} slices: ${plan.slices.map((s) => s.id + (plan.parent[s.id] ? `<-${plan.parent[s.id]}` : "")).join(", ")}; up to ${parallel} at once\n`);
-  const slicesDir = join(o.runDir, "slices"), slug = raw.repo;
+  planUsd.push(...(o.priorUsd ?? [])); // #815: the intake judge that asked for this split is part of the split's one cost sum (on a refusal it stays on the single run's own Cost line)
+  d.out(`${tag} split into ${plan.slices.length} ${n > 0 ? "slices" : "parts"}: ${plan.slices.map((s) => s.id + (plan.parent[s.id] ? `<-${plan.parent[s.id]}` : "")).join(", ")}; up to ${parallel} at once\n`);
+  if (o.preview) d.out(splitPreview(plan.slices));
+  if (o.local) return runPartsLocal(o, d, plan, planUsd); // #815: no origin or --no-pr: the parts run in order in this folder (the milestone runner)
+  const slicesDir = join(o.runDir, "slices"), slug = o.slug;
   const combine = one && /^[0-9a-f]{40}$/.test(baseSha) ? async (results: SliceResult[]): Promise<CombineResult> => {
     const io: CombineIo = { ...(await defaultCombineIo({ repoDir: o.repoDir, lokiDir, provider: o.provider, runDir: o.runDir, say: d.out, gh: (args) => { const g = spawnSync("gh", [...args], { cwd: o.repoDir, env: userEnv, encoding: "utf8", timeout: ghTimeoutMs(), killSignal: "SIGKILL" }); return { rc: g.status ?? 1, stdout: g.stdout ?? "", stderr: g.stderr ?? "" }; } })), ...o.inject?.combineIo };
+    if (n === 0 && !o.inject?.combineIo?.title) { const t = io.title; io.title = (v, task) => t(v, task || issue.title); } // #815: no issue.json, so the combined PR is titled from the task's first line
     const ok = results.filter((r) => stacksOn(r, false));
     return combineSlices({
       repoDir: o.repoDir, runDir: o.runDir, slug, issue, baseSha, pinnedOrigin, draft: env["LOKI_PR_DRAFT"] === "1", env, io,
@@ -1205,9 +1277,9 @@ export async function startIssueEpic(o: { repoDir: string; runDir: string; noPr:
       costText: (resolveUsd) => splitCostText(splitCost(results, [...planUsd, ...resolveUsd])),
     });
   } : undefined;
-  const r = await runOneEpic(d, raw.repo, { issue, plan }, parallel, slicesDir, !o.noPr, combine);
+  const r = await runOneEpic(d, slug, { issue, plan, ...(o.key ? { key: o.key } : {}) }, parallel, slicesDir, !o.noPr, combine);
   if (r.combined) planUsd.push(...r.combined.resolveUsd); // the resolve sessions are part of the issue's one cost sum
-  try { writeFileSync(join(o.runDir, "epic.json"), JSON.stringify({ issue: `${raw.repo}#${issue.number}`, size: size.size, reasons: size.reasons, slices: plan.slices, results: r.results, ...(r.combined ? { combined: r.combined } : {}) }, null, 2) + "\n"); } catch { /* the printed tree still reports every slice */ }
+  try { writeFileSync(join(o.runDir, "epic.json"), JSON.stringify({ issue: n > 0 ? `${slug}#${n}` : null, ...(n > 0 ? {} : { task: issue.title }), size: size.size, reasons: size.reasons, slices: plan.slices, results: r.results, ...(r.combined ? { combined: r.combined } : {}) }, null, 2) + "\n"); } catch { /* the printed tree still reports every slice */ }
   d.out(`\n${r.tree}${r.outcome}; ${r.time}\n`);
   const agg = epicOutcome(r.results, planUsd, process.env, r.combined); // the standard Outcome/Reason/PR/Cost lines (the one cost sum), so `loki backlog` reads the true verdict and cost
   d.out(agg.lines);

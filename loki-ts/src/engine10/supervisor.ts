@@ -11,7 +11,7 @@ import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stag
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
 import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, wallEnabled } from "./sizing.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
-import { dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
+import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
@@ -409,6 +409,26 @@ export function roadReason(road: string, task: string, o: { spec: boolean; sealP
   if (!proveByRunningOn(env)) return "LOKI_E10_PROVE_BY_RUNNING=0"; if (deliverables(task, []).large) return "a large spec (several deliverables): its own road and the group split";
   return "plain road";
 }
+/** #815: the intake-size judgment of a text task, asked once before the worker starts and recorded where the plan stage reads it (sizing.ts JUDGED_SIZE_FILE).
+ *  The same question and evidence the plan stage would send (sizing.ts intakeSizeAsk), with the repository's file list for the named files. null: no answer
+ *  (LOKI_JUDGE=off, a failed call), and the plan stage then asks as before. Never throws. */
+export async function textIntakeSize(repoDir: string, runDir: string, task: string): Promise<import("./sizing.ts").JudgedSize | null> {
+  try {
+    const sz = await import("./sizing.ts"), { judge, judgeOff } = await import("../features/opus_consult.ts");
+    if (judgeOff()) return null;
+    const recorded = sz.readJudgedSize(runDir); if (recorded) return recorded;
+    let map: import("./repomap.ts").RepoMap | null = null; try { map = (await import("./repomap.ts")).buildRepoMap(repoDir); } catch { /* sized from the text alone */ }
+    mkdirSync(runDir, { recursive: true });
+    // The call's ledger line must carry this run's id (util/child_ledger.ts appendChildLedger reads LOKI_E10_RUN_ID), or the run's Cost line and ledger
+    // total would leave it out: the worker sets the id only later. Set for the call alone, then put back.
+    const prevRun = process.env["LOKI_E10_RUN_ID"]; process.env["LOKI_E10_RUN_ID"] = basename(runDir);
+    let judged: import("./sizing.ts").JudgedSize | null;
+    try { judged = await judge({ runDir, repoDir }, sz.intakeSizeAsk(task, sz.sizeTask(task, map, null), sz.namedFiles(task, map))); }
+    finally { if (prevRun === undefined) delete process.env["LOKI_E10_RUN_ID"]; else process.env["LOKI_E10_RUN_ID"] = prevRun; }
+    if (judged) writeFileSync(join(runDir, sz.JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8");
+    return judged;
+  } catch { return null; }
+}
 export function runRoad(task: string, o: { isIssue: boolean; spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): "issue" | "spec" | "work" | "text" {
   const supplied = env["LOKI_E10_ISSUE_JSON"];
   return o.isIssue || (!!supplied && existsSync(supplied)) ? "issue" : o.spec ? "spec" : workRoad(task, o, env) ? "work" : "text";
@@ -500,6 +520,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a === "--resume") resume = true;
     else if (a === WORDS_FLAG) briefWords = true; // #765: the router marked the task as the words of a --brief, never an issue reference
     else if (a === "--fresh") fresh = true; // SB-12: skip the interrupted-run offer
+    else if (a === "--split") process.env.LOKI_TEXT_SPLIT = "1"; // #815: one switch with LOKI_TEXT_SPLIT=1 (engine10/sizing.ts textSplitOn)
     else if (!eoo && /^--isolation(=|$)/.test(a)) { const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --isolation needs a value: none or worktree\n"); noteRefusal("unsupported_flag"); return 2; } isoFlag = v; isoDrop.add(i); if (!a.includes("=")) isoDrop.add(++i); } // ISOLATION (#232): the run's own worktree
     else if (a === "--base-current") process.env.LOKI_BASE_CURRENT = "1"; // PR-BASE (1 of 2): build on the current branch; the pull request then targets that branch (util/base_guard.ts prBasePlan)
     else if (a === "--label") { const v = args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --label needs a value\n"); noteRefusal("unsupported_flag"); return 2; } label = v; i++; } // MANY: `loki start owner/repo --label L` runs every open issue carrying the label
@@ -665,6 +686,19 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   }
   if (!isIssue) for (const e of [env, process.env]) delete e[ISSUE_LABELS_ENV]; // a text goal never inherits an issue's labels
   const road = runRoad(task, { isIssue, spec: spec !== null, sealPatch: sealPatch !== null, provider }); for (const e of [env, process.env]) { if (road === "work") e[WORK_ROAD_ENV] = "1"; else delete e[WORK_ROAD_ENV]; } // RW-02 ONE ROAD: decided once, after the group entry above, and carried to every worker of the run; an inherited value never decides
+  { // #815 TEXT SPLIT: a text task the intake judge reads as several independent deliverables. The judge is the plan stage's one intake-size call, asked here
+    // and recorded (judged-size.json), so the plan stage reads it instead of asking again. Split on (LOKI_TEXT_SPLIT=1, --split): the parts are planned, shown
+    // and built (commands/issues_run.ts startTextEpic); null runs the task as one run. Split off (the default): one plain sentence before the build, and the same
+    // sentence on the plan stage's event for the Hub (split-note.json). Never for an issue, a spec, a sealed patch, --deep, --json, a continued draft or a part run.
+    const sz = await import("./sizing.ts");
+    if ((road === "work" || road === "text") && !isIssue && spec === null && sealPatch === null && !deep && !json && continueFrom === null && process.env.LOKI_SPEED !== "0" && !process.env.LOKI_UNIT_ID && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) {
+      const judged = await textIntakeSize(repoDir, runDir, task);
+      if (judged?.size === "large") {
+        if (sz.textSplitOn(process.env)) { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: judged.reason, ...(judged.pieces ? { pieces: judged.pieces } : {}) }); if (ep !== null) return ep; }
+        else { const note = sz.splitSuggestion(judged); if (note) { process.stdout.write(`${note}\n`); try { writeFileSync(join(runDir, sz.SPLIT_NOTE_FILE), JSON.stringify({ note }), "utf8"); } catch { /* the terminal line was said */ } } }
+      }
+    }
+  }
   // BARE-SESSION: the build-session mode, decided once from the final provider, the implement model and the road, and carried to every worker (SESSION_MODE_ENV);
   // an inherited value never decides, and the per-call marker (runner/providers.ts BARE_SESSION_ENV) is never inherited. The warning was printed above.
   const cmb = await import("../util/claude_model.ts"), implModel = cmb.roleModel("dev", process.env, provider) ?? model, sScope = sessionRunScope(process.env, provider, { isIssue, sealPatch: sealPatch !== null });
