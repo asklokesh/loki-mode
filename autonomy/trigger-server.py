@@ -963,6 +963,15 @@ def handle_issues_event(payload, dry_run=False):
         ref = "%s#%s" % (repo_full_name, issue_number)
     args = ["start", ref, "--pr"]
     summary = "issue #%s opened in %s" % (issue_number, repo_full_name)
+    # With LOKI_QUEUE=control the issue becomes a `start` item on the Control Plane queue, which `loki queue work` workers run with --pr
+    # (the receiver itself runs nothing, so it needs no model or GitHub credentials). A refused or unanswered enqueue is an error, never a
+    # silent run in this process.
+    cpq = ControlQueue.from_env()
+    if cpq is not None and repo_full_name and not dry_run:
+        got = cpq.enqueue_start(ref, repo_full_name)
+        if got != "ok":
+            logging.warning("Control Plane work queue did not take %s (%s); not run here", ref, got)
+        return summary + " (Control Plane queue)", "fired" if got == "ok" else "error"
     success = run_loki_command(args, dry_run=dry_run)
     status = "fired" if success else "error"
     if success:
@@ -2341,6 +2350,14 @@ class ControlQueue:
                 return "ok"
         logging.warning("Control Plane work queue refused a job (HTTP %s); keeping it in memory", status or "no answer")
         return "error"
+
+    def enqueue_start(self, ref, repo):
+        """A GitHub issue as a `start` item that `loki queue work` runs with --pr: "ok", "full" (429) or "error"."""
+        repo = re.sub(r"\.git$", "", repo.lower())
+        status, _ = self._call("POST", "/v1/queue/items", {
+            "kind": "start", "ref": ref, "repo": repo, "request": {"pr": True}, "dedupe_key": "gh-issue:%s" % ref.lower(),
+        })
+        return "ok" if status in (200, 201) else "full" if status == 429 else "error"
 
     @staticmethod
     def local_repo():

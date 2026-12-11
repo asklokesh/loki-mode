@@ -671,6 +671,23 @@ check("store-refused: Dispatcher.submit refuses the incident job instead of queu
       dq.submit(m.JOB_EVENT, {"spec": "x", "job_id": "j", "incident": {"id": "Q1", "service": "PSVC1"}}) is False and dq.queue.qsize() == 0)
 dq.shutdown()
 
+# issue to the Hub: with LOKI_QUEUE=control an `issues opened` delivery is a `start` item the queue workers run with --pr; a refused or
+# unanswered enqueue is an error and runs nothing in this process
+sent, ran = [], []
+saved_call, saved_run = m.ControlQueue._call, m.run_loki_command
+m.run_loki_command = lambda *a, **k: ran.append(a) or True
+os.environ.update(LOKI_QUEUE="control", LOKI_CONTROL_URL="http://127.0.0.1:9")
+issue_ev = {"action": "opened", "issue": {"number": 7, "author_association": "OWNER"}, "repository": {"full_name": "Acme/Repo"}}
+m.ControlQueue._call = lambda self, method, path, body=None: (sent.append((method, path, body)) or (201, {}))
+got_ok = m.handle_issues_event(issue_ev)
+m.ControlQueue._call = lambda self, method, path, body=None: (0, {})
+got_down = m.handle_issues_event(issue_ev)
+m.ControlQueue._call, m.run_loki_command = saved_call, saved_run
+os.environ.pop("LOKI_QUEUE"); os.environ.pop("LOKI_CONTROL_URL")
+check("issue-to-hub: an opened issue is one start item (ref, repo, pr) on the Hub queue and nothing runs here; no answer is an error, still nothing runs",
+      got_ok[1] == "fired" and sent == [("POST", "/v1/queue/items", {"kind": "start", "ref": "Acme/Repo#7", "repo": "acme/repo", "request": {"pr": True}, "dedupe_key": "gh-issue:acme/repo#7"})]
+      and got_down[1] == "error" and ran == [])
+
 # storm caps: 2 at once (third dropped while two run), 2 per service per hour (third dropped)
 calls.write_text(""); os.environ.update(LOKI_INCIDENT_MAX_ACTIVE="2", STUB_SLEEP="3"); m.INCIDENT_SLOTS = m.IncidentSlots()
 sts = [intake(ev(svc="PSVC3"))[1] for _ in range(3)]
