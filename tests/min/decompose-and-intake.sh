@@ -3093,4 +3093,91 @@ grep -qxF 'RP9 400 200 worker-a:trusted,worker-b:claimed 0 0 done true true 130 
 grep -qxF 'RP10 0 true 1 true 0 true true 0 true 2 true true true true' <<< "$RP" \
     && ok "remote RP10: loki control runners keys lists runner, key id and state; trust and revoke need the reported kid (a wrong kid exits 1, bad usage 2); the held-program line names that command; --hub crosses the router, the registry (experimental) and the supervisor" || bad "RP10: $(grep '^RP10 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
+# Fleet lane 10 (#828): the program's one pull request (issues_run.ts programPublish over engine10/stages/pr.ts runPushPr and runPrReady). Source level: the
+# planner, the part runs and the proof re-run are stubs; git, the push script and the local bare origins are real; a github.com origin goes through a
+# stub gh (state files under $T/mp) that answers the push recovery lookup from the local checkout and logs every pull request write.
+mkdir -p "$T/mp/bin"
+cat > "$T/mp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# stub gh for the program pull request legs: state files under $MP_DIR (gh-repo: the local checkout, gh-open: the open pull request url or empty)
+D="${MP_DIR:?}"
+[ "${1:-}" = "--version" ] && { echo "gh version 2.80.0 (stub)"; exit 0; }
+all="$*"
+case "$all" in
+  "api repos/acme/prog --jq .permissions.push") echo true; exit 0 ;;
+  "api repos/acme/prog/git/ref/heads/"*) b="${2#repos/acme/prog/git/ref/heads/}"; git -C "$(cat "$D/gh-repo")" rev-parse -q --verify "refs/heads/$b"; exit 0 ;;
+  "pr list --repo acme/prog --head "*) cat "$D/gh-open"; exit 0 ;;
+  "pr create "*|"pr edit "*|"pr ready "*)
+    { echo "$all"; prev=""; for a in "$@"; do [ "$prev" = "--body-file" ] && cat "$a"; prev="$a"; done; } >> "$D/gh-writes.log"
+    case "$all" in "pr create "*) printf '%s\n' "https://github.com/acme/prog/pull/8" > "$D/gh-open"; echo "https://github.com/acme/prog/pull/8" ;; esac; exit 0 ;;
+esac
+echo "stub gh: unsupported: $all" >> "$D/gh-writes.log"; exit 1
+GH
+chmod +x "$T/mp/bin/gh"
+cat > "$T/mp.js" <<'MPJS'
+const ROOT = process.env.ROOT, D = process.env.MP_DIR, f = [];
+const ir = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), rg = await import(ROOT + "/loki-ts/src/features/speed/run_group.ts"), ev = await import(ROOT + "/loki-ts/src/engine10/events.ts");
+const fs = require("node:fs"), cp = require("node:child_process"), path = require("node:path");
+const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const gok = (d, ...a) => { try { cp.execFileSync("git", ["-C", d, ...a], { stdio: "ignore" }); return true; } catch { return false; } };
+const repo = (name, origin) => { const R = D + "/" + name; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
+  fs.writeFileSync(R + "/README.md", "r\n"); g(R, "add", "README.md"); g(R, "commit", "-q", "-m", "base");
+  if (origin === "bare") { const B = R + "-origin.git"; cp.execFileSync("git", ["init", "-q", "--bare", "-b", "main", B]); g(R, "remote", "add", "origin", B); g(R, "push", "-q", "origin", "main"); g(R, "fetch", "-q", "origin"); }
+  else if (origin) { g(R, "remote", "add", "origin", origin); }
+  return R; };
+const S = (id, more = {}) => ({ id, title: "part " + id, acceptance: ["own check of " + id], depends_on: [], files: [id + ".txt"], ...more });
+const mkPlan = (seq) => { const fn = async (o) => { fn.calls.push(o.program.wave); const x = seq.shift(); if (!x) throw new Error("the planner was asked once too often"); return { wave: o.program.wave, dropped: [], parent: {}, ...x }; }; fn.calls = []; return fn; };
+const W = (slices, more = {}) => ({ kind: "wave", slices, ...more }), DONE = { kind: "complete", account: "done" };
+const runner = async (task, o) => { const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1], runId = o.env.LOKI_E10_PRESET_RUN_ID, cwd = o.cwd;
+  const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
+  new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
+  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
+  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; };
+const mkReprove = (fail = () => false) => async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = fail(r.line) ? { proved: 0, failed: 1 } : { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
+const go = async (R, goal, plan, more = {}) => { const out = []; const rc = await ir.startProgram({ repoDir: R, noPr: more.noPr ?? false, provider: "claude", goal, explicit: true,
+  env: { ...process.env, HOME: process.env.MP_HOME || process.env.HOME, LOKI_E10_NO_PROGRESS_ROUNDS: "2", LOKI_EPIC_PARALLEL: "1" },
+  inject: { plan, runner, out: (s) => out.push(s), verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove: more.reprove ?? mkReprove(), runCheck: async () => ({ exitCode: 0 }) } }); return { rc, out: out.join("") }; };
+const rec = (R, goal) => rg.readProgram(R, goal).rec;
+const ghlog = () => { try { return fs.readFileSync(D + "/gh-writes.log", "utf8"); } catch { return ""; } };
+
+// MPR1 a program with a local bare origin: the driver pushes the program branch and opens its one pull request (local:// for a bare origin); the target
+// branch on origin does not move; the record keeps the url and head; the body names receipts without this machine's paths
+{ const R = repo("mpr1", "bare"), goal = "one pr for the program", B = R + "-origin.git", main0 = g(B, "rev-parse", "main");
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] }), DONE])), q = rec(R, goal), tip = g(R, "rev-parse", "refs/heads/" + q.branch);
+  const body = fs.readFileSync(rg.programRecordPath(R, goal).replace(/\.json$/, ".pr-body.md"), "utf8");
+  f.push("MPR1 " + [r.rc, new RegExp("^Pull request: local://" + B.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "#" + q.branch + " \\(ready for review; pushed\\)$", "m").test(r.out), g(B, "rev-parse", q.branch) === tip, g(B, "rev-parse", "main") === main0,
+    q.publish && q.publish.origin === B && q.publish.head === tip && q.publish.draft === false, /^## Loki program prog-[0-9a-f]{16}: VERIFIED$/m.test(body), /^- L1 proven by part a, run e10-[^ ]+ \(receipt sha256:[0-9a-f]{16}\), on tree [0-9a-f]{12}: a works$/m.test(body),
+    !body.includes(process.env.MP_HOME || process.env.HOME) && !body.includes(D)].join(" ")); }
+
+// MPR2 a github.com origin through the stub gh: the first end creates one pull request (a draft when the label is PARTIAL); after a crash that lost the url,
+// an explicit start of the complete program asks no planner, finds the open pull request for the branch, updates its body and creates no second one
+{ const R = repo("mpr2", "https://github.com/acme/prog.git"), goal = "partial program pr";
+  fs.writeFileSync(D + "/gh-repo", R); fs.writeFileSync(D + "/gh-open", ""); fs.writeFileSync(D + "/gh-writes.log", "");
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["a works", "b works"] }), DONE, DONE]), { reprove: mkReprove((l) => / b works$/.test(l)) }), q = rec(R, goal);
+  const w1 = ghlog(), creates1 = (w1.match(/^pr create /mg) || []).length;
+  f.push("MPR2a " + [r.rc, /^Outcome: +PARTIAL/m.test(r.out), creates1, new RegExp("^pr create --repo acme/prog --head " + q.branch + " .*--draft( |$)", "m").test(w1), /^Pull request: https:\/\/github\.com\/acme\/prog\/pull\/8 \(draft; opened\)$/m.test(r.out), q.publish && q.publish.url, /^### Not proven$/m.test(w1)].join(" "));
+  // the crash: the program completes, but the url was never written; the open pull request is on GitHub
+  const p = rg.readProgram(R, goal); p.rec.complete = true; p.rec.wanted = "stopped"; delete p.rec.publish.url; rg.writeProgram(p.path, p.rec); fs.writeFileSync(D + "/gh-open", "https://github.com/acme/prog/pull/8"); fs.writeFileSync(D + "/gh-writes.log", "");
+  const plan2 = mkPlan([]), r2 = await go(R, goal, plan2), w2 = ghlog(), q2 = rec(R, goal);
+  f.push("MPR2b " + [plan2.calls.length, (w2.match(/^pr create /mg) || []).length, /^pr edit https:\/\/github\.com\/acme\/prog\/pull\/8 --repo acme\/prog --body-file /m.test(w2), /^pr ready /m.test(w2), /^Pull request: https:\/\/github\.com\/acme\/prog\/pull\/8 \(draft; the open pull request for this branch, its body updated\)$/m.test(r2.out), q2.publish.url].join(" ")); }
+
+// MPR3 --no-pr: nothing is pushed and no line about a pull request is added; with an origin that appeared only after the start, the account says why
+{ const R = repo("mpr3", "bare"), goal = "no pr wanted", B = R + "-origin.git";
+  const r = await go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] }), DONE]), { noPr: true }), q = rec(R, goal);
+  f.push("MPR3 " + [r.rc, !/^Pull request:/m.test(r.out), q.publish === undefined, !gok(B, "rev-parse", "--verify", "-q", "refs/heads/" + q.branch)].join(" ")); }
+
+for (const l of f) console.log(l);
+process.exit(0);
+MPJS
+MP="$(cd "$T/mp" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_PR_BOT_TOKEN GIT_CONFIG_GLOBAL=/dev/null PATH="$T/mp/bin:$PATH" ROOT="$ROOT" MP_DIR="$T/mp" bun --no-env-file --config=/dev/null "$T/mp.js" 2>&1)"
+grep -qxF 'MPR1 0 true true true true true true true' <<< "$MP" \
+    && ok "program MPR1: with a local bare origin the driver pushes the program branch and opens its one pull request (local://), never moves the target on origin, records url, head and draft, and the body names each goal line's receipt by run and sha256 with no local path" || bad "MPR1: $(grep '^MPR1 ' <<< "$MP" || printf '%s' "$MP" | tail -5)"
+grep -qxF 'MPR2a 6 true 1 true true https://github.com/acme/prog/pull/8 true' <<< "$MP" \
+    && ok "program MPR2a: a PARTIAL program opens exactly one pull request, as a draft, whose body lists what is not proven" || bad "MPR2a: $(grep '^MPR2a ' <<< "$MP" || printf '%s' "$MP" | tail -5)"
+grep -qxF 'MPR2b 0 0 true false true https://github.com/acme/prog/pull/8' <<< "$MP" \
+    && ok "program MPR2b: after a crash that lost the url, a start of the complete program asks no planner, finds the open pull request for the branch, updates its body (kept a draft) and creates no second one" || bad "MPR2b: $(grep '^MPR2b ' <<< "$MP" || printf '%s' "$MP" | tail -5)"
+grep -qxF 'MPR3 0 true true true' <<< "$MP" \
+    && ok "program MPR3: --no-pr pins no origin, pushes nothing and prints no pull request line" || bad "MPR3: $(grep '^MPR3 ' <<< "$MP" || printf '%s' "$MP" | tail -5)"
+
 finish

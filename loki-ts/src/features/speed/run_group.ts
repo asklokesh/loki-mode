@@ -531,6 +531,10 @@ export interface ProgramRecord extends MilestoneRecord {
   /** Fleet lane 5: parts run on Hub workers (loki start --program --remote): the Hub the driver enqueues to and the origin the workers fetch from and
    *  push to. A bare start that continues the program keeps this mode. The integrator and the label stay with this driver. */
   remote?: { hub: string; origin: string; repo: string } | null;
+  /** Fleet lane 10: the one pull request of the program branch. `origin` is pinned when the program first runs with a pull request wanted (the push
+   *  script refuses an origin changed since); url, draft and head are written once a pull request was opened or updated for that head. Absent: no
+   *  pull request is wanted (--no-pr) or the checkout had no origin. */
+  publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string };
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}

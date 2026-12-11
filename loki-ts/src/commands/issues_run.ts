@@ -1470,6 +1470,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       d.out(`loki: program ${progId} was stopped (${p.rec.stop_reason ?? "no reason recorded"}); --program restarts it with the no-progress counts at zero\n`);
       Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 });
     }
+    // Fleet lane 10: a complete program whose pull request was never recorded (a crash between the push and the record) publishes it again from the
+    // account, without a planner session or a part: push-pr finds the open pull request for the branch before it would create one.
+    if (p.rec.complete && !o.noPr && p.rec.publish && !p.rec.publish.url && p.rec.branch) return await programAccount(o, `refs/heads/${p.rec.branch}`, p, { stopped: null, verifyReceipt, out: d.out, progId });
     let hub: import("./queue.ts").Cp | null = null;
     if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
       const rs = await remoteSetup(o.repoDir, env, d.hubFetch ?? fetch);
@@ -1492,7 +1495,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
-    p.rec.branch = br.branch; rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
+    p.rec.branch = br.branch;
+    if (!o.noPr && !p.rec.publish) { const og = readOriginUrl(o.repoDir); if (og) p.rec.publish = { origin: og }; } // pinned before any part runs: parts share this checkout's git config
+    rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
     const progRef = `refs/heads/${br.branch}`, tipOf = (): string => g(o.repoDir, ["rev-parse", "--verify", "-q", `${progRef}^{commit}`]);
     if (o.provider !== "claude" || !proveByRunningOn(env)) d.out(`loki: program ${progId}: provider ${o.provider}${o.provider === "claude" ? " with LOKI_E10_PROVE_BY_RUNNING off" : ""} has no proof road, so no part keeps a proof script Loki can re-run on the merged tree; the program still runs, and every goal line will end open (PARTIAL)\n`); // said at the start, not only in the account
     // The managed worktrees: one integration worktree (its own scratch branch) and one per attempt, under the repo record's worktrees root.
@@ -1912,12 +1917,67 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     `Time: ${secs(secsSince)} since the program was opened`,
     ...res.lines.trimEnd().split("\n"),
     ...(res.outcome === "VERIFIED" ? [] : [`Not higher because: ${res.caps[0] ?? "see the reasons above"}${res.caps.length > 1 ? ` (and ${res.caps.length - 1} more: ${res.caps.slice(1, 6).join("; ")})` : ""}`]),
-    ...(origin && !o.noPr ? [`Pull request: not opened by the program; push the branch and open one: git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(baseOf(o.repoDir, rec.base_branch))} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".account.txt")))}`] : []),
   ];
+  // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
+  const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
+  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow });
+  try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), body); } catch { /* the push below says it has no body file */ }
+  if (rec.publish && !o.noPr) {
+    const pub = await programPublish(o.repoDir, p, { target, tipNow, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md") });
+    L.push(pub.ok ? `Pull request: ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request: not opened: ${pub.why}; push the branch and open one yourself: ${commands}`);
+  } else if (origin && !o.noPr) L.push(`Pull request: not opened: the checkout had no origin when the program started; push the branch and open one: ${commands}`);
   const text = `${L.join("\n")}\n`;
   try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
   a.out(`\n${text}`);
   return res.rc;
+}
+/** A receipt named without this machine's paths: its run folder name and the sha256 of its bytes (a repository-relative path is kept as it is). */
+function receiptRef(repoDir: string, path: string | null | undefined): string {
+  if (!path) return "none";
+  const abs = resolve(repoDir, path); let sha = ""; try { sha = createHash("sha256").update(readFileSync(abs)).digest("hex").slice(0, 16); } catch { /* unreadable: named only */ }
+  const name = abs.startsWith(`${repoDir}${sep}`) ? relPath(repoDir, abs) : `run ${basename(dirname(abs))}`;
+  return `${name}${sha ? ` (receipt sha256:${sha})` : ""}`;
+}
+/** Fleet lane 10: the pull request body of a program, from the same state the account reads: the goal, the label and the (base, tree) it was computed
+ *  on, every part with its outcome and receipt, every goal line with the receipt that proved it on which tree, and what is not proven. No local paths. */
+function programPrBody(repoDir: string, progId: string, goal: string, rec: import("../features/speed/run_group.ts").ProgramRecord, state: import("./issues_epic.ts").ProgramState,
+  res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string }): string {
+  const lb = rec.label_on ?? null, open = rec.acceptance.filter((l) => l.state !== "proven");
+  return [
+    `## Loki program ${progId}: ${res.outcome}`, "",
+    `Asked: ${oneLineText(goal).slice(0, 1000)}`, "",
+    lb ? `The label was computed on tree ${lb.tree.slice(0, 12)} of ${rec.branch}${lb.base ? `, with ${rec.base_branch ?? w.target} at ${lb.base.slice(0, 12)} merged in` : ""}.${lb.base && w.baseNow && w.baseNow !== lb.base ? ` ${rec.base_branch} has moved to ${w.baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}.` : ""}${w.tipNow && w.tipNow !== lb.tree ? " The program branch has moved since, so this pull request is a draft." : ""}`
+      : "No closing check ran, so no tree carries a label.", "",
+    "### Parts",
+    ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${oneLineText(x.outcome)}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
+    "### Goal lines",
+    ...rec.acceptance.map((l) => `- ${l.id} ${l.state === "proven" && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : "open"}: ${oneLineText(l.text)}`), "",
+    ...(res.outcome === "VERIFIED" ? [] : ["### Not proven", ...open.map((l) => `- ${l.id} ${l.state}: ${oneLineText(l.text)}`), ...res.caps.slice(0, 20).map((c) => `- ${oneLineText(c)}`), ""]),
+    `Merge into ${w.target}. Written by Loki from the program record; every line above is read from it.`, "",
+  ].join("\n");
+}
+/** Fleet lane 10: push the program branch and open (or find and update) its one pull request into the target, through the same push script and helpers a
+ *  run's own pull request uses (engine10/stages/pr.ts runPushPr, runPrReady): the pinned origin, the default-branch refusal, the open-pull-request lookup
+ *  before a create (safe to repeat after a crash). A draft unless the label is VERIFIED and was computed on the tip being pushed. Never pushes a branch
+ *  that changes nothing against the target. The result is written to the record. */
+async function programPublish(repoDir: string, p: import("../features/speed/run_group.ts").Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string }):
+  Promise<{ ok: true; url: string; draft: boolean; existing: boolean | null; note: string | null } | { ok: false; why: string }> {
+  const rec = p.rec, pub = rec.publish!, branch = rec.branch ?? "", g = (x: string[]): string => { try { return safeGit(repoDir, x).trim(); } catch { return ""; } };
+  if (!branch.startsWith("loki/prog-") || branch === a.target) return { ok: false, why: `the program branch ${branch || "(none)"} is not a Loki program branch, and Loki never pushes to the target ${a.target}` };
+  if (!a.tipNow) return { ok: false, why: `the program branch ${branch} does not exist in this checkout` };
+  const baseSha = g(["rev-parse", "--verify", "-q", `refs/heads/${a.target}^{commit}`]);
+  if (baseSha && g(["diff", "--name-only", baseSha, a.tipNow, "--", ".", ":(exclude).loki"]) === "") return { ok: false, why: `${branch} has no change against ${a.target}, so there is nothing to review` };
+  if (!existsSync(a.bodyFile)) return { ok: false, why: "the pull request body could not be written" };
+  const draft = a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow;
+  const pr = await import("../engine10/stages/pr.ts");
+  const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.isGitlabOrigin(pub.origin); // --base only for a target the origin is known to have (fork mode and GitLab refuse it); else the origin's default
+  const r = pr.runPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}) });
+  if (!r.ok) return { ok: false, why: r.reason };
+  let note: string | null = null;
+  if (r.existing === true) { const u = pr.runPrReady({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
+  rec.publish = { origin: pub.origin, url: r.url, draft, head: a.tipNow, at: new Date().toISOString() };
+  try { (await import("../features/speed/run_group.ts")).writeProgram(p.path, rec); } catch (e) { note = `${note ? `${note}; ` : ""}the record could not be written (${(e as Error).message}); a later start finds the same pull request`; }
+  return { ok: true, url: r.url, draft, existing: r.existing, note };
 }
 
 /**
