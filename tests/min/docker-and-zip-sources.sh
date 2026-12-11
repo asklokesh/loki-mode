@@ -803,4 +803,59 @@ case "$ag_out" in
     *) bad "doctor --airgap does not name the LOKI_MIROFISH_URL host" ;;
 esac
 
+# CONTAINER TIER (#828, fleet lane 7): selection and honesty. --isolation container (alone or with worktree) is parsed into two separate choices,
+# kept by a nested run, and the run refuses at start, never a weaker tier, when no runtime answers, the image is missing or from another Loki
+# version, no login can reach a container, the provider is not claude, or the OS sandbox is also forced on. Probes are replaced; nothing runs docker.
+if command -v bun >/dev/null 2>&1 && [ -d "$ROOT/loki-ts/node_modules" ]; then
+    mkdir -p "$T/ctrhome"
+    ctr="$(cd "$ROOT/loki-ts" && HOME="$T/ctrhome" env -u LOKI_ISOLATION -u LOKI_OS_SANDBOX -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CONFIG_DIR -u LOKI_SANDBOX_IMAGE bun -e '
+const p = await import("./src/runner/providers.ts"), s = await import("./src/engine10/supervisor.ts"), v = (await import("./src/version.ts")).getVersion();
+const up = () => ({ ok: true, runtime: "docker 29.1.0", imageVersion: v }), old = () => ({ ok: true, runtime: "docker 29.1.0", imageVersion: "1.0.0" });
+const down = () => ({ ok: false, why: "Docker is installed but its daemon is not running (docker info failed)" }), gone = () => ({ ok: false, why: "the image loki-mode:sandbox is not on this machine", imageMissing: true });
+const no = () => ({ ok: false, why: "x" }), key = { LOKI_ISOLATION: "container", ANTHROPIC_API_KEY: "x" };
+const r = (env, ctr, prov = "claude") => p.isolationTier(prov, env, no, ctr);
+console.log([
+  `parse=${["container", "docker", "worktree,container", "container+worktree", "worktree", "none"].map((x) => JSON.stringify(p.parseIsolation(x))).join(" ")}`,
+  `parse:bad=${"error" in p.parseIsolation("sandbox")}:${"error" in p.parseIsolation("none,container")}`,
+  `mode:flag=${JSON.stringify(s.isolationMode("worktree,container", {}))}`,
+  `mode:nested=${JSON.stringify(s.isolationMode(null, { LOKI_ISOLATED_WORKTREE: "/w", LOKI_ISOLATION: "container" }))}`,
+  `mode:unit=${JSON.stringify(s.isolationMode(null, { LOKI_UNIT_ID: "u1", LOKI_ISOLATION: "worktree,container" }))}`,
+  `mode:bad=${"error" in s.isolationMode("sandbox", {})}`,
+  `ready=${r(key, up).line}`,
+  `ready:refuse=${r(key, up).refuse === undefined}`,
+  `down=${/^--isolation container runs each session in a container, but Docker is installed but its daemon is not running .*start Docker and run again.*Nothing was run\.$/.test(r(key, down).refuse ?? "")}`,
+  `gone=${(r(key, gone).refuse ?? "").includes("loki sandbox build")}`,
+  `old=${(r(key, old).refuse ?? "").includes("built for Loki 1.0.0")}`,
+  `nologin=${(r({ LOKI_ISOLATION: "container" }, up).refuse ?? "").includes("claude setup-token")}`,
+  `oauth=${r({ LOKI_ISOLATION: "container", CLAUDE_CODE_OAUTH_TOKEN: "x" }, up).refuse === undefined}`,
+  `opencode=${(r(key, up, "opencode").refuse ?? "").includes("claude sessions only")}`,
+  `ossb:on=${(r({ ...key, LOKI_OS_SANDBOX: "on" }, up).refuse ?? "").includes("LOKI_OS_SANDBOX=off")}`,
+  `ossb:auto=${r({ ...key, LOKI_OS_SANDBOX: "auto" }, up).refuse === undefined}`,
+  `nosandbox=${p.osSandboxSettings({ ...key, LOKI_OS_SANDBOX: "on" }, undefined, undefined, () => ({ ok: true })) === undefined}`,
+  `process=${r({}, up).line}`,
+].join("\n"));' 2>&1)"
+    want_ctr='parse={"worktree":false,"container":true} {"worktree":false,"container":true} {"worktree":true,"container":true} {"worktree":true,"container":true} {"worktree":true,"container":false} {"worktree":false,"container":false}
+parse:bad=true:true
+mode:flag={"mode":"worktree","container":true}
+mode:nested={"mode":"none","container":true}
+mode:unit={"mode":"none","container":true}
+mode:bad=true
+ready=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions in container, checks on host
+ready:refuse=true
+down=true
+gone=true
+old=true
+nologin=true
+oauth=true
+opencode=true
+ossb:on=true
+ossb:auto=true
+nosandbox=true
+process=isolation: process, no OS sandbox'
+    [ "$ctr" = "$want_ctr" ] && ok "container tier: --isolation container parses alone or with worktree, survives nesting, prints 'container (<runtime> <image>); sessions in container, checks on host', and refuses (never a weaker tier) on no runtime, a missing or stale image, no login, opencode or a forced OS sandbox" \
+        || { bad "container tier selection or refusal"; diff <(printf '%s\n' "$want_ctr") <(printf '%s\n' "$ctr") | sed 's/^/    | /'; }
+else
+    echo "  SKIP: container tier legs: need bun and loki-ts/node_modules"
+fi
+
 finish
