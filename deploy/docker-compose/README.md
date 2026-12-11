@@ -54,14 +54,14 @@ the legacy `/api/*` routes refuse every request).
 ### Slack Integration
 
 ```
-LOKI_SLACK_BOT_TOKEN=xoxb-your-token
-LOKI_SLACK_SIGNING_SECRET=your-signing-secret
+SLACK_BOT_TOKEN=xoxb-your-token
+SLACK_SIGNING_SECRET=your-signing-secret
 ```
 
 ### Microsoft Teams Integration
 
 ```
-LOKI_TEAMS_WEBHOOK_SECRET=your-webhook-secret
+TEAMS_SECURITY_TOKEN=your-outgoing-webhook-security-token
 ```
 
 ### Jira Integration

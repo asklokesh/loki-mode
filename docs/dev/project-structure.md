@@ -22,7 +22,7 @@ memory/                     # Memory system (core v5.15.0; cross-project + RAG i
 skills/                     # On-demand skill modules (v3.0 architecture)
   model-selection.md        # Task tool, parallelization, thinking modes
   providers.md              # Multi-provider documentation
-  quality-gates.md          # 8-gate system, velocity-quality balance
+  quality-gates.md          # What a Loki 10 run checks, what decides the label
   healing.md                # Legacy system healing (Amazon AGI Lab patterns)
   testing.md                # Playwright, E2E, property-based testing
   production.md             # HN patterns, CI/CD, context management

@@ -14,9 +14,10 @@ decisions that shaped the current structure.
 At its core, Loki Mode is an autonomous orchestration engine wrapped in a trust
 layer. The orchestrator runs iterative RARV cycles (Reason, Act, Reflect,
 Verify) against a provider CLI, and a closure stage (the "C" in RARV-C) refuses
-to declare work "done" until deterministic evidence supports the claim. Eight
-quality gates, a blind multi-reviewer council, and a verified-completion
-evidence gate stand between an in-progress build and a "complete" verdict.
+to declare work "done" until deterministic evidence supports the claim. Verify
+checks, an agent-independent proof, a cross-review of the committed diff where
+the risk tier calls for it, and the seal stand between an in-progress build and
+a VERIFIED label (`skills/quality-gates.md`).
 
 The system is built around a few load-bearing principles:
 
@@ -54,15 +55,14 @@ A build proceeds through these stages:
    instructions, SDLC phase, memory context, queued tasks, and checklist
    status), invokes the provider, then runs checklist verification, app-runner
    management, and smoke tests.
-4. **Review.** A blind 3-reviewer council reviews the diff. Critical/High
-   findings block; an override council can contest a BLOCK when backed by
-   evidence.
+4. **Review.** Where the risk tier or settings call for it, one reviewer reads
+   the committed diff read-only (`stages/xreview.ts`). A BLOCK caps the label at
+   PARTIAL; a review can only lower the label.
 5. **Close (the "C").** Findings are injected into the next iteration, learnings
    are written to memory, and a handoff document is produced.
-6. **Verify completion.** A completion council votes on whether the work is
-   actually done. The verified-completion evidence gate computes the Evidence
-   Receipt headline (VERIFIED / VERIFIED WITH GAPS / NOT VERIFIED) from
-   deterministic facts only.
+6. **Seal.** `stages/seal.ts` labels the run VERIFIED only when every check
+   passed, an agent-independent check ran and passed, and nothing is open;
+   otherwise PARTIAL or FAILED. It writes and signs the receipt.
 7. **Deliver.** The output is a Git repository with source, tests, configs,
    audit logs, and a re-checkable Evidence Receipt.
 
@@ -92,21 +92,22 @@ The previous Bash loop (`autonomy/run.sh`) was removed.
                    |  loki-ts/src/engine10     |   |  server.py +      |
                    |                           |   |  API only)         |
                    |                           |   +---------+---------+
-                   |  RARV-C loop:             |             |
-                   |   build_prompt -> provider|             |
-                   |   -> reflect -> verify    |             |
-                   |   -> council -> close     |             |
+                   |  stages:                  |             |
+                   |   intake -> plan -> impl. |             |
+                   |   -> verify -> commit     |             |
+                   |   -> seal -> pr           |             |
                    +-----+-------+-------+-----+             |
                          |       |       |                   |
             +------------+   +---+---+   +--------+          |
             |                |       |            |          |
             v                v       v            v          |
     +---------------+  +-----------+ +---------+ +----------+ |
-    |   Providers   |  |  Quality  | | Memory  | |  Events  | |
-    | claude/       |  |  Gates +  | | engine  | |   bus    |<+
-    | opencode      |  |  Council  | | (RAG,   | | (py/ts/  |
-    | (failover)    |  | (8 gates) | | vector) | |   sh)    |
-    +-------+-------+  +-----------+ +----+----+ +----------+
+    |   Providers   |  |  Verify   | | Memory  | |  Events  | |
+    | claude/       |  |  checks,  | | engine  | |   bus    |<+
+    | opencode      |  |  proof,   | | (RAG,   | | (py/ts/  |
+    | (failover)    |  |  review,  | | vector) | |   sh)    |
+    +-------+-------+  |   seal    | +----+----+ +----------+
+            |          +-----------+     |
             |                            |
             v                            v
     +---------------+            +-----------------+
@@ -204,7 +205,7 @@ api/                       REST API (TypeScript/Deno-style)
 events/                    Unified event bus (py + ts + sh emitter)
 
 skills/                    On-demand skill modules (progressive disclosure)
-  quality-gates.md         The 8-gate system (canonical)
+  quality-gates.md         What a Loki 10 run checks, what decides the label
   healing.md / testing.md / production.md / providers.md / agents.md / ...
 
 references/                Detailed documentation (~24 files): research patterns,
@@ -226,7 +227,7 @@ docker/                            Container distribution (Dockerfiles, compose)
 
 - **Verified completion as the product, not a feature.** The Evidence Receipt
   splits deterministic *facts* (diff, test/build exit codes, gate verdicts) from
-  AI *assessments* (council judgment) and computes the green/amber/red headline
+  AI *assessments* (review and judge notes) and computes the green/amber/red headline
   from facts alone. This is a deliberate stance against transcript-narrated
   "done." It guarantees a "complete" verdict is independently re-checkable, not a
   promise.
@@ -251,10 +252,10 @@ docker/                            Container distribution (Dockerfiles, compose)
   The tier is auto-selected from task signals; explicit knobs exist only as
   opt-out escape hatches.
 
-- **Council and override council for trust under uncertainty.** A blind
-  3-reviewer council must reach consensus; a separate override council can only
-  lift a BLOCK when a non-empty evidence artifact backs a trusted proof type.
-  This prevents a confident-but-wrong verdict from silently shipping.
+- **Review can only lower the label.** The cross-review reads the committed
+  diff read-only; a BLOCK caps the label at PARTIAL and a FLAG's reasons go on
+  the receipt's NOT PROVEN list. No review can raise a label, so a
+  confident-but-wrong reviewer cannot ship a change.
 
 - **Progressive disclosure of instructions.** A slim `SKILL.md` plus on-demand
   `skills/` modules and `references/` keeps the orchestrator's working context
@@ -292,5 +293,5 @@ docker/                            Container distribution (Dockerfiles, compose)
 
 ---
 
-For deeper detail, see `SKILL.md` (core skill), `skills/quality-gates.md` (the
-canonical 8-gate table), and the `references/` directory.
+For deeper detail, see `SKILL.md` (core skill), `skills/quality-gates.md` (what
+a Loki 10 run checks and what decides the label), and the `references/` directory.

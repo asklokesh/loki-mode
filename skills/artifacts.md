@@ -48,7 +48,7 @@ format: "markdown"
 contents:
   - Phase name and duration
   - Tasks completed (from queue)
-  - Quality gate results (8 gates)
+  - Verify check results (pass, fail, flaky, not_run)
   - Coverage metrics
   - Known issues / TODOs
 ```

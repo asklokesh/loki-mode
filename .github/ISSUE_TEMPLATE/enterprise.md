@@ -39,11 +39,11 @@ Which environment variables are set? (redact secrets)
 ```bash
 LOKI_TLS_ENABLED=
 LOKI_OIDC_PROVIDER=
-LOKI_AUDIT_ENABLED=
+LOKI_AUDIT_DISABLED=
 LOKI_METRICS_ENABLED=
 LOKI_OTEL_ENDPOINT=
 LOKI_JIRA_URL=
-LOKI_SLACK_BOT_TOKEN=(set/unset)
+SLACK_BOT_TOKEN=(set/unset)
 ```
 
 ## Steps to Reproduce

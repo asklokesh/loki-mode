@@ -35,13 +35,12 @@ services:
       - LOKI_CONTROL_DB=/workspace/.loki/control/control.db
       # Enterprise features (all opt-in via .env)
       - LOKI_OTEL_ENDPOINT=${LOKI_OTEL_ENDPOINT:-}
-      - LOKI_AUDIT_ENABLED=${LOKI_AUDIT_ENABLED:-true}
       - LOKI_ENTERPRISE_AUTH=${LOKI_ENTERPRISE_AUTH:-false}
-      # Slack integration
-      - LOKI_SLACK_BOT_TOKEN=${LOKI_SLACK_BOT_TOKEN:-}
-      - LOKI_SLACK_SIGNING_SECRET=${LOKI_SLACK_SIGNING_SECRET:-}
-      # Microsoft Teams integration
-      - LOKI_TEAMS_WEBHOOK_SECRET=${LOKI_TEAMS_WEBHOOK_SECRET:-}
+      # Slack integration (read by `loki slack serve` and the `loki trigger` server)
+      - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
+      - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
+      # Microsoft Teams integration (read by the `loki trigger` server's /teams)
+      - TEAMS_SECURITY_TOKEN=${TEAMS_SECURITY_TOKEN:-}
       # Jira integration
       - LOKI_JIRA_URL=${LOKI_JIRA_URL:-}
       - LOKI_JIRA_TOKEN=${LOKI_JIRA_TOKEN:-}

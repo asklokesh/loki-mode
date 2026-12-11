@@ -169,16 +169,19 @@ export LOKI_GITHUB_SYNC="true"
 # GITHUB_TOKEN is typically set by GitHub Actions automatically
 ```
 
-### Slack Notifications
+### Slack
+
+`loki slack serve` needs both; the `loki trigger` server's `/slack` endpoint
+needs the signing secret (see `docs/slack.md`).
 
 ```bash
-export LOKI_SLACK_BOT_TOKEN="xoxb-your-bot-token"
-export LOKI_SLACK_SIGNING_SECRET="your-signing-secret"
+export SLACK_BOT_TOKEN="xoxb-your-bot-token"
+export SLACK_SIGNING_SECRET="your-signing-secret"
 ```
 
 **Verify:**
 ```bash
-curl -H "Authorization: Bearer $LOKI_SLACK_BOT_TOKEN" \
+curl -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
   https://slack.com/api/auth.test
 ```
 
@@ -222,10 +225,10 @@ login; on a Control Plane without `LOKI_CONTROL_TOKEN` they only make the legacy
 | `LOKI_JIRA_TOKEN` | -- | Jira API token |
 | `LOKI_LINEAR_TOKEN` | -- | Linear API key |
 | `LOKI_GITHUB_SYNC` | -- | Enable GitHub sync |
-| `LOKI_SLACK_BOT_TOKEN` | -- | Slack bot token |
-| `LOKI_SLACK_SIGNING_SECRET` | -- | Slack signing secret |
+| `SLACK_BOT_TOKEN` | -- | Slack bot token (`loki slack serve`) |
+| `SLACK_SIGNING_SECRET` | -- | Slack signing secret (`loki slack serve`, `loki trigger` `/slack`) |
 | `LOKI_SLACK_WEBHOOK` | -- | Slack webhook URL |
-| `LOKI_TEAMS_WEBHOOK_SECRET` | -- | Teams webhook secret |
+| `TEAMS_SECURITY_TOKEN` | -- | Teams outgoing webhook security token (`loki trigger` `/teams`) |
 
 ## SDKs
 

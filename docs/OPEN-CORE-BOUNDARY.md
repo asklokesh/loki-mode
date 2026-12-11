@@ -20,7 +20,8 @@ Everything that exists today, including:
 
 - The full RARV-C autonomous loop (`loki start`), all providers
   (Claude Code, the Anthropic Agent SDK, opencode), multi-project, dashboard, memory system.
-- 3-reviewer council + RARV-C closure (the trust engine).
+- Verify checks, the proof road, cross-review and the signed seal (the trust
+  engine; `skills/quality-gates.md`).
 - proof-of-run generation and local inspection: `loki proof list|show|open`.
 - Sharing a proof to a GitHub Gist: `loki proof share <id>` (uses your own `gh`
   auth; no Loki service involved).

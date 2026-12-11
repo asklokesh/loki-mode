@@ -1,4 +1,4 @@
-// Q1 PROVE (LOKI_E10_PROVE, default on; 0/off/false/no opts out): an issue run on the claude provider. A short listing call fixes the issue's asks
+// Q1 PROVE (LOKI_E10_PROVE, off by default; 1/on/true/yes turns it on, see proveOn): an issue run on the claude provider. A short listing call fixes the issue's asks
 // (stages/prove_list.ts, each a verbatim line of the issue); one fresh session that did not write the change writes one script per ask that runs it
 // against an empty environment built by the repository's own setup path; the harness runs the scripts and the exit codes decide. New file: no existing
 // stage owns a session kept away from the implementer's reply, nor harness-run user-level scripts. FireLater#24: 22 attempts scored blind by starting

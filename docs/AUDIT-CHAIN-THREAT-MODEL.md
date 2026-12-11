@@ -119,8 +119,11 @@ needs infrastructure we cannot assume.
 
 Two honest limits that remain:
 
-- The subscriber is gated on `LOKI_AUDIT_ENABLED` (default false), so a default
-  install still writes no agent chain and no witness.
+- Nothing starts the subscriber: the legacy loop (`autonomy/run.sh`) started
+  it when `LOKI_AUDIT_ENABLED=true` and was removed in 11.232.0, so no install
+  writes an agent chain or a witness. The dashboard audit log
+  (`dashboard/audit.py`) is separate: on by default, off with
+  `LOKI_AUDIT_DISABLED=true`.
 - Nothing yet witnesses on the Bun route.
 
 ## Current honest claim

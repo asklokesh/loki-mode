@@ -2,9 +2,9 @@
 # Loki Mode -- sentrux architectural-drift helper (v7.5.14).
 #
 # Why this exists:
-#   Loki's existing 8 quality gates and 3-reviewer council catch correctness
-#   and behavioral regressions, but no current gate emits a deterministic,
-#   per-iteration architecture-drift signal. sentrux (https://github.com/sentrux/sentrux)
+#   Loki 10's verify checks and cross-review (skills/quality-gates.md) catch
+#   correctness and behavioral regressions, but no check emits a deterministic
+#   architecture-drift signal. sentrux (https://github.com/sentrux/sentrux)
 #   is a Rust CLI that scores codebase structure (modularity, acyclicity,
 #   depth, equality, redundancy) into a single 0-1 number, with a
 #   `gate --save` baseline plus `gate` compare workflow that catches when

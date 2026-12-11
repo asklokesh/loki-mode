@@ -309,7 +309,8 @@ On-demand skill modules following the progressive-disclosure architecture
 skill file.
 
 **Key files:**
-- `quality-gates.md` - The canonical 8-gate table and RARV-C flags.
+- `quality-gates.md` - What a Loki 10 run checks (verify, proof road,
+  cross-review, seal, deep verify) and what decides the label.
 - `model-selection.md`, `providers.md`, `healing.md`, `testing.md`,
   `production.md`, `troubleshooting.md`, `agents.md`, `artifacts.md`,
   `patterns-advanced.md`, `parallel-workflows.md`, `github-integration.md`,

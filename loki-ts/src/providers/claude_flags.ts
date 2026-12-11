@@ -575,7 +575,7 @@ export function claudeSessionUuid(runId?: string): string | null {
 // reused id would make claude RESUME (accumulate transcript) = Phase 2 continuity,
 // out of scope. Returns null when no run id is resolvable.
 export function claudeIterationSessionUuid(runId?: string, iteration?: number): string | null {
-  const id = runId ?? process.env["LOKI_TRUST_RUN_ID"] ?? "";
+  const id = runId ?? "";
   if (!id) return null;
   let iter = iteration;
   if (iter === undefined) {
@@ -722,9 +722,8 @@ export function sessionResumeArgv(targetDir?: string): string[] {
 // Phase 2 read-only-analysis workflow dispatch. It is intentionally a pure env
 // check here; the provider gate (Claude-only) and the "ultracode: " prompt
 // prefixing lived in the bash build_prompt of the former autonomy/run.sh
-// (removed in v11.232.0), and no TypeScript caller reads this today. Workflows
-// are Claude-provider-only and never touch the council, the 8 gates, the
-// evidence gate, or the RARV loop -- only the read-only codebase-analysis prompt.
+// (removed in v11.232.0), and no TypeScript caller reads this today, so the knob
+// changes nothing in a Loki 10 run.
 // ---------------------------------------------------------------------------
 export function workflowsEnabled(): boolean {
   return process.env["LOKI_USE_CLAUDE_WORKFLOWS"] === "1";
