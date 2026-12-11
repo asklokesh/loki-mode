@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.238.0 - a container isolation tier; program parts on remote workers; 116 settings documented, 25 removed
+
+Fleet architecture lanes 5 and 7 and the rest of lane 6 (#828), and a settings pass (#777). Nothing here was run through the test suites or a real model run yet; see Limits.
+
+### Container isolation (`--isolation container`)
+- Each agent session runs in a fresh container, removed when the session ends. `--isolation` now takes `none`, `worktree`, `container` and `worktree,container`: where the code lives and where a session runs are two separate choices.
+- Hardened: all capabilities dropped, no new privileges, a read-only root filesystem, your user id inside so files stay owned by you, no Docker socket, nothing mounted from the home directory. Git works inside (commit, stash), with the repository's hooks and config mounted read-only so a session cannot plant something host git would later run.
+- The run refuses at the start, before any spend, and never runs at a weaker tier than asked: when Docker does not answer, the image is missing or built for another version, the hardening flags are incomplete, the provider is not Claude, or no login is in the environment. The first line states the tier: "container (...); sessions in container, checks on host".
+- The login is passed by name only; its value never appears in a command line, an image layer, a file or a log.
+
+### Program parts on remote workers (`loki start --program --hub`, experimental)
+- A program's parts become Hub queue items that `loki queue work` on other machines runs. Each part is queued once, even across restarts. The machine that owns the program still merges, re-checks and labels every part: a worker never merges into the program branch and never signs for the program.
+- A worker pushes its work and its evidence (receipt, events, kept proof) by compare-and-swap. A worker that lost its lease cannot complete or push. The label comes only from the receipt the driver verifies itself, never from the worker's message.
+- A usage limit or expired login on a worker hands the part back without counting an attempt, held until the provider's reset. The Hub halt stops new parts being queued; stopping a program cancels its outstanding items.
+- Workers report their receipt-signing key; the Hub stores it as claimed, never trusted. The Hub owner trusts or revokes a key with `loki control runners keys | trust | revoke`. A part signed by an unregistered key holds the program with a reason naming the runner; once the key is trusted, the next start lands that part without re-running it. A landed part records which key vouched for it.
+- With no reachable Hub or no fetchable origin the program refuses at start; it never falls back to running parts locally.
+
+### Changed
+- `loki verify` verifies a receipt signed by another machine's key when that key is on the project's `receipts.trusted_keys` list (it read "unchecked, no key" before).
+- The judge model is set through the advisor role; the undocumented `LOKI_JUDGE_MODEL` and `LOKI_E10_QUESTION_MODEL` are removed. `LOKI_WALL_HOLDOUT_RATIO=0` is the one way to turn the Wall holdout off.
+- A config file that still sets the removed council's keys validates, with one line per key saying it is ignored.
+
+### Settings
+- 116 settings that users can set and no document named are documented in docs/environment-variables.md. 25 were removed: 8 duplicates of another setting or flag and 17 that nothing read or that did nothing, with about 1,300 lines of code nothing called.
+- Documentation corrected: the Docker page lists only settings the image reads; the enterprise pages say what the telemetry bridge sends (a trace of finished runs, started by hand, no metrics) in place of a promise of traces and metrics.
+
+### Size
+- 54 files, 4,084 lines added and 2,101 deleted. About 2,700 of the added lines are one generated database migration snapshot.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the release syntax gate and the secret scan pass; no label file changed.
+- Measured in real containers (Docker 29): the home directory's SSH folder is not visible, there is no Docker socket, commits made inside show on the host branch, writing the git config fails, and a hung session killed the way the runner kills it left no container behind.
+- Ten remote-part checks pass with stand-ins: queued once across a restart; a part run by the real worker loop landed through the one integrator with its lines proven on the merged tree; a zombie's completion refused; an unverifiable receipt held although the worker said VERIFIED; halt, stop and usage-limit hand-back; trusted and untrusted worker keys.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- No session that talks to the model has run in a container. Inside a container the Claude CLI cannot use a macOS Keychain login: an API key or token must be in the environment. Private-registry installs do not work inside a container session yet, and code the session runs can read the login token until an egress proxy exists. Loki's own checks still run on the host.
+- No real second machine and no real engine run has exercised remote parts: workers were the real queue loop with stub runners, the Hub was in-process, the origin a local repository. Receipt verification was stubbed in most checks.
+- Remote parts of one repository run one at a time unless the operator raises the per-repository limit. The usage-limit pause is per item, not per organisation.
+- A repository's own Claude Code setup is still not loaded in sessions. The Hub on a server database and several repositories in one program are not built.
+
+### Truth meter
+- Truth meter: not measured on this candidate (a8afb02eb); no score exists on this machine.
+
 ## v11.237.0 - program parts run in their own worktrees with one integrator; sessions get no secrets; Hub halt switch, quota and worker role
 
 First lanes of the fleet architecture (#828), the rest of the program road (#827) and a fourth deletion batch (#777). Nothing here was run through the test suites or a real model run yet; see Limits.
