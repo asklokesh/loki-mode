@@ -107,7 +107,7 @@ Success: Endpoint works, tests pass, matches OpenAPI spec.
 
 ## Specialist Review Pattern (v5.30.0)
 
-**Code review uses 3 specialist reviewers selected from a pool of 6 named experts.**
+**A manual review pattern: 3 specialist reviewers selected from a pool of 6 named experts.** Loki 10 does not run this pool; its own review is the single cross-review described in `quality-gates.md`.
 
 See `quality-gates.md` for full specialist definitions, selection rules, and prompt templates.
 

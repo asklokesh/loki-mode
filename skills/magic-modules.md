@@ -13,7 +13,6 @@
   - [With RARV Cycle](#with-rarv-cycle)
   - [With Documentation System (`loki docs`)](#with-documentation-system-loki-docs)
   - [With Git Intelligence](#with-git-intelligence)
-  - [With Quality Gates](#with-quality-gates)
 - [File Layout](#file-layout)
 - [Design Tokens](#design-tokens)
 - [Generation Targets](#generation-targets)
@@ -92,7 +91,7 @@ The combination means: specs drive generation, debate drives quality, and the re
 - **Reason** phase reads the spec to understand intent before generation
 - **Act** phase calls `loki magic generate` or `loki magic update` to produce code
 - **Reflect** phase examines debate transcripts for unresolved persona concerns
-- **Verify** phase runs `loki magic debate` on newly-generated components and fails the gate if any persona returns `severity=block`
+- **Verify**: run `loki magic debate` on newly-generated components and treat any persona `severity=block` as a fix item (a command you run; Loki 10 does not run it as a gate)
 
 ### With Documentation System (`loki docs`)
 
@@ -105,11 +104,6 @@ The combination means: specs drive generation, debate drives quality, and the re
 - Hotspot components (frequently regenerated) get prioritized debate rounds and additional personas
 - Co-change analysis: when a spec changes, debate considers downstream consumers identified by import graph
 - Stale-spec detection runs on every `loki docs update`
-
-### With Quality Gates
-
-- Gate 2 (test suite) applies to generated tests in `.loki/magic/generated/tests/`
-- A new healing-style hook blocks merging when a component's spec has been manually edited but the implementation was not regenerated
 
 ---
 
@@ -214,7 +208,7 @@ loki magic diff Button
 | `skills/healing.md` | Healing-style hooks protect spec edits; friction-map tracks manually edited generated files |
 | `skills/documentation.md` | Component specs feed COMPONENTS.md; registry feeds ARCHITECTURE.md |
 | `skills/agents.md` | `component-designer`, `a11y-auditor` agent types map to personas |
-| `skills/testing.md` | Generated Vitest and Playwright tests execute under the normal test gates |
+| `skills/testing.md` | Generated Vitest and Playwright tests are ordinary test files; there is no separate gate for them |
 | `skills/artifacts.md` | Generated components count as artifacts and flow through the artifact pipeline |
 
 ---

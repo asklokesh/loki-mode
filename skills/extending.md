@@ -20,11 +20,12 @@ Read this before writing an extension. Every claim below is cited to source.
 
 | Surface | Extend without editing engine files? | Mechanism |
 |---|---|---|
-| Code-review reviewer pool | **Yes** | `loki agent install` -> `.loki/agents/installed.json` |
+| Cross-review reviewer | **Yes** | a reviewer agent file: `.loki/agents/reviewer.md` (or any `.loki/agents/*.md` with `role: reviewer`; also `~/.config/loki/agents/`) with a `---` frontmatter block and a non-empty body (the reviewer prompt), read by `loki-ts/src/council/role_agents.ts` |
 | MCP tools | Yes | Standard MCP server config (see `references/mcp-integration.md`) |
 
-Only the reviewer pool has a supported, tested, data-only extension seam. If you
-need a new blocking gate, that is an engine change, not an extension.
+Only the reviewer has a supported extension seam. If you need a new check that
+holds the label, that is an engine change (`loki-ts/src/engine10/stages/verify.ts`
+or `seal.ts`), not an extension.
 
 ## The reviewer seam (R10)
 

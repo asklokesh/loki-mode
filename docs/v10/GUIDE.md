@@ -7,9 +7,12 @@ runs `loki "<task>"`, `loki owner/repo#N` (issue mode) and `loki quick
 "<task>"`, each printing one start line beginning `Loki 10 engine`, then the
 summary below. `loki start <issue ref | issue URL | "multi-word task">` takes
 the same v10 path as `loki <ref>`. `loki keys` and `loki verify --pubkey`
-always run on Loki 10. Bare `loki verify` follows the newest run: when the
-newest entry in .loki/runs/ is a v10 run newer than the newest legacy proof
-it runs the v10 verify, otherwise the legacy verify. If bun is missing or
+always run on Loki 10. Bare `loki verify` (or `loki verify e10-<id>`)
+follows the newest run: when .loki/runs/ holds a v10 run and no
+.loki/proofs/*/proof.json is newer, it re-checks that run's signed receipt;
+otherwise, and for a bare call with no bun, it runs the bash verifier
+(autonomy/verify.sh), a check of the working tree against a base ref
+(default origin/main). If bun is missing or
 LOKI_PROVIDER is unsupported, the run exits 2 with one stderr line saying
 why. In 11.0.0 (LEGACY-ZERO W1-01) `loki
 legacy` was removed (it exits 2 with a removal message), and later the

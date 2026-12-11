@@ -1,20 +1,11 @@
 # Architecture reference: gates, healing, memory, harness knobs
 
-## Quality Gates (8 gates; see `skills/quality-gates.md` for the canonical table)
-1. Static analysis (CodeQL, ESLint)
-2. Test suite pass/fail (red blocks; coverage % not measured in this release)
-3. Blind 3-reviewer code review with severity blocking (Critical/High = BLOCK; Medium/Low advisory)
-4. Anti-sycophancy / Devil's Advocate (on unanimous PASS)
-5. Mock-integrity detector (HIGH blocks)
-6. Test-mutation detector (HIGH blocks)
-7. Documentation coverage
-8. Magic Modules debate
-
-Conditional auditor (not numbered): Backward-compatibility / legacy-healing-auditor (healing mode only - behavioral preservation, v6.67.0).
-
-Note: unanimous APPROVE is required, and a reproduced blocking finding always
-vetoes regardless of vote count. Every council/review agent pins its model
-explicitly rather than inheriting the session model.
+## Quality checks (Loki 10; see `skills/quality-gates.md` for what each one decides)
+1. Verify (`loki-ts/src/engine10/stages/verify.ts`): touched and impacted tests, Wall and held-out Wall tests, lint of changed files, the full suite, a secret scan on the high risk tier; fix rounds rerun it.
+2. The proof road: an agent-independent passing check, the change's own fail-then-pass proof, Loki's own re-run of the session's proof script against the acceptance lines (`engine10/proof_rerun.ts`), and the opt-in prove stage (`stages/prove.ts`, `LOKI_E10_PROVE=1`).
+3. Cross-review (`stages/xreview.ts`): one read-only review of the committed diff, called from seal; BLOCK caps the label at PARTIAL.
+4. Seal (`stages/seal.ts` `verdictOf`): decides VERIFIED, PARTIAL or FAILED and signs the receipt.
+5. Deep verify (`stages/deep.ts`): detached after the pull request opens; full suite, app boot and secret scan in a signed addendum and the `loki/deep-verify` status, never changing the sealed label.
 
 ## Legacy System Healing (introduced v6.67.0)
 - **Status**: Still active, no breaking changes since v6.67.0. Note: in v7.4.20 the `legacy-healing-auditor` reviewer was gated on healing-mode signals to avoid firing on non-healing changes.
@@ -345,7 +336,7 @@ Loki answers review comments on a pull request it opened, one more turn of the s
 
 The removed bash loop (`autonomy/run.sh`) wrote `.loki/memory/learnings/project-*.jsonl` and `.loki/state/relevant-learnings.json`; nothing writes them on a Loki 10 run.
 
-The engine10 implement brief reads `.loki/state/relevant-learnings.json` only with `LOKI_LEARNINGS_INJECT=1` (`learningsBlock` in `loki-ts/src/util/pr_lessons.ts`). These notes are model-written and marked unverified, and no run has shown a gain from them, so like the PR lessons (`LOKI_PR_LESSONS=1`) and the org graph (`LOKI_ORG_GRAPH=1`) they are opt-in. What a run is told about its repository by default is the repo card below.
+The engine10 implement brief no longer reads `.loki/state/relevant-learnings.json` (the `learningsBlock` injection was removed with its writer). The PR lessons (`LOKI_PR_LESSONS=1`) and the org graph (`LOKI_ORG_GRAPH=1`) stay opt-in: they are model-written, marked unverified, and no run has shown a gain from them. What a run is told about its repository by default is the repo card below.
 
 ## Repo card: what Loki knows about a repository (`loki-ts/src/e10ext/repomemory.ts`)
 
