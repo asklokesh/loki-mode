@@ -296,7 +296,7 @@ export function depsSeeHead(pkgDir: string, repoDir: string): boolean {
     return false;
   };
   try {
-    return ["node_modules", ".venv"].some((d) => { try { const top = join(pkgDir, d); return walk(top, [...new Set([resolve(top), realpathSync(top)])]); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } });
+    return ["node_modules", ".venv", "venv"].some((d) => { try { const top = join(pkgDir, d); return walk(top, [...new Set([resolve(top), realpathSync(top)])]); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } });
   } catch { return true; }
 }
 
@@ -523,13 +523,18 @@ export function manifestBlocksBaseLink(changed: readonly string[], cwdRel: strin
   if (!baseLinkScopeOn(env) || cwd === "" || cwd.startsWith("..")) return true; // off, the root package, or a directory outside the repo: any changed manifest blocks
   return ms.some((m) => { const d = m.includes("/") ? m.slice(0, m.lastIndexOf("/")) : ""; return d === "" || d === cwd || cwd.startsWith(`${d}/`) || d.startsWith(`${cwd}/`); });
 }
+/** RELEASE D1: when the plain link is refused (a dependency tree over WALK_BOUND entries, as any large JS repo has, or workspace members linked inside
+ *  it), the base dir gets baseDepsView instead: per-entry links, workspace members re-pointed at the base tree, refused on its own bounds, on a link
+ *  that leaves the checkout below the top levels, and on a changed environment (fail closed as before). A per-file base run used to get no
+ *  dependencies at all here and died on its first import, so no failure on a large repo was ever measured on base. LOKI_E10_BASE_VIEW_FALLBACK=0 opts out. */
+export const baseViewFallbackOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_BASE_VIEW_FALLBACK"] ?? "").trim());
 export function baseDepsLinker(baseDir: string, repoDir: string, gate: Pick<ZeroGate, "sinceMs" | "ignored" | "deps"> = {}): (cwd: string) => boolean {
-  const seen = new Map<string, boolean>();
+  const seen = new Map<string, boolean>(), view = baseViewFallbackOn() ? baseDepsView(baseDir, repoDir, gate) : null;
   return (cwd) => {
     const src = join(repoDir, relative(baseDir, cwd));
     if (!seen.has(src)) seen.set(src, !(depsSeeHead(src, repoDir) || (gate.sinceMs !== undefined && envChangedSince(repoDir, src, gate.sinceMs, gate.ignored ?? null, gate.deps))));
-    if (!seen.get(src)) return false;
-    for (const d of ["node_modules", ".venv"]) { try { if (existsSync(join(src, d)) && !existsSync(join(cwd, d))) symlinkSync(join(src, d), join(cwd, d)); } catch { /* no deps on base: stays fail-closed */ } }
+    if (!seen.get(src)) return view ? view(cwd) : false;
+    for (const d of ["node_modules", ".venv", "venv"]) { try { if (existsSync(join(src, d)) && !existsSync(join(cwd, d))) symlinkSync(join(src, d), join(cwd, d)); } catch { /* no deps on base: stays fail-closed */ } }
     return true;
   };
 }

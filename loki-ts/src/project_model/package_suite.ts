@@ -56,6 +56,32 @@ export function scopedSuites<T extends { cwd: string }>(specs: T[], changed: rea
   const run = specs.filter((s) => inScope.has(clean(s.cwd)));
   return { run: [...run.filter((s) => owned.has(clean(s.cwd))), ...run.filter((s) => !owned.has(clean(s.cwd)))], skipped: specs.filter((s) => !inScope.has(clean(s.cwd))) }; // the owners' suites first: a verify that runs out of time has run the tests of the package the change is in
 }
+/** RELEASE D3: the changed files that put every suite in scope by themselves (workspace-level manifests, lockfiles and configs outside every package),
+ *  and whether that is the only reason (no quoted, unreadable path among the changes). Pure. */
+export function workspaceWideFiles(specs: readonly { cwd: string }[], changed: readonly string[], roots: readonly string[] = []): { files: string[]; judgeable: boolean } {
+  const clean = (d: string): string => d.replace(/\/+$/, "") || ".", below = [...new Set([...specs.map((s) => clean(s.cwd)), ...roots.map(clean)])].filter((d) => d !== ".");
+  const inPkg = (f: string): boolean => below.some((d) => f === d || f.startsWith(`${d}/`));
+  return { files: changed.filter((f) => !f.startsWith('"') && !inPkg(f) && WORKSPACE_WIDE.test(f)), judgeable: !changed.some((f) => f.startsWith('"')) };
+}
+/** RELEASE D3: why the suites in scope are in scope, one receipt line: how many of all, the packages the changed files own, those added as dependents,
+ *  and the file that put every suite in scope (a workspace-wide file, or an unreadable path) when that is the reason. Lets a run that checked the whole
+ *  workspace say why. Pure. */
+export function scopeLine(all: readonly { cwd: string }[], run: readonly { cwd: string }[], changed: readonly string[], roots: readonly string[] = []): string {
+  const clean = (d: string): string => d.replace(/\/+$/, "") || ".", dirs = [...new Set([...all.map((s) => clean(s.cwd)), ...roots.map(clean)])];
+  const ww = workspaceWideFiles(all, changed, roots), quoted = changed.find((f) => f.startsWith('"'));
+  const ownerOf = (f: string): string | undefined => dirs.filter((d) => d === "." || f === d || f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
+  const owned = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))].sort(), inRun = [...new Set(run.map((s) => clean(s.cwd)))], deps = inRun.filter((d) => !owned.includes(d)).sort();
+  const why = quoted ? `every suite: an unreadable changed path (${quoted.slice(0, 80)})` : ww.files.length && run.length === all.length ? `every suite: workspace-wide file ${ww.files.slice(0, 3).join(", ")}` : `owned: ${owned.slice(0, 8).join(", ") || "none"}${deps.length ? `; dependents of those: ${deps.length} (${deps.slice(0, 5).join(", ")}${deps.length > 5 ? ", ..." : ""})` : ""}`;
+  return `${NA_PREFIX}verify scope: ${run.length} of ${all.length} package suites checked; ${why}`;
+}
+/** RELEASE D3: a model's reading of workspace-wide changes: whether every package must be checked, and if not which packages (by dir) they can affect. */
+export interface ScopeJudgment { full: boolean; packages: string[]; reason: string }
+export function scopeJudgmentOf(v: unknown, dirs: readonly string[]): ScopeJudgment | null {
+  const o = v as { full?: unknown; packages?: unknown; reason?: unknown } | null;
+  if (typeof o?.full !== "boolean" || typeof o.reason !== "string" || !o.reason.trim()) return null;
+  const pk = Array.isArray(o.packages) ? o.packages.map(String).map((d) => d.replace(/\/+$/, "") || ".").filter((d) => dirs.includes(d)) : [];
+  return { full: o.full, packages: [...new Set(pk)], reason: o.reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) };
+}
 /** The receipt line for a suite scopedSuites left out: an n/a note (disclosed under "not applicable", never a cap), naming the package, its command and why. */
 export const scopedOutNote = (s: { name: string; cmd: string }): string => `n/a: ${s.name} (\`${s.cmd}\`) not run: no changed file is in this package and its manifest does not depend on a package the change touched`;
 export function packageSuiteSpecs(api: ProjectApi | null | undefined, repoDir?: string): SuiteSpec[] | null {
@@ -141,16 +167,29 @@ export const suiteTimeoutOn = (env: NodeJS.ProcessEnv = process.env): boolean =>
 export async function runPackageSuites(
   repoDir: string,
   signal: AbortSignal,
-  opts: { path?: string | undefined; timeoutMs: number | (() => number); baseSha?: string; skip?: (f: string) => boolean; changed?: string[] | undefined; symbols?: readonly string[] | undefined; proofFiles?: string[] | undefined; wallBaseRed?: boolean | undefined; targetPassed?: boolean | undefined; ownedOnly?: boolean; scope?: boolean; ensureBase?: (spec: SuiteSpec) => Promise<void>; reuse?: (s: { name: string; cmd: string; cwd: string }) => SuiteCheck | null }, // RW-01: timeoutMs as a function is asked before each suite (the time left of the stage; 0: the suite is not started); scope: scopedSuites; ensureBase: measure this suite on base now (the base record is no longer taken at intake)
+  opts: { path?: string | undefined; timeoutMs: number | (() => number); scopeJudge?: ((wide: string[], packages: string[]) => Promise<ScopeJudgment | null>) | undefined; baseSha?: string; skip?: (f: string) => boolean; changed?: string[] | undefined; symbols?: readonly string[] | undefined; proofFiles?: string[] | undefined; wallBaseRed?: boolean | undefined; targetPassed?: boolean | undefined; ownedOnly?: boolean; scope?: boolean; ensureBase?: (spec: SuiteSpec) => Promise<void>; reuse?: (s: { name: string; cmd: string; cwd: string }) => SuiteCheck | null }, // RW-01: timeoutMs as a function is asked before each suite (the time left of the stage; 0: the suite is not started); scope: scopedSuites; ensureBase: measure this suite on base now (the base record is no longer taken at intake)
   checks: SuiteCheck[],
   notProven: Set<string>,
 ): Promise<boolean> {
   const api = loadProjectApi(repoDir), all = packageSuiteSpecs(api, repoDir);
   if (!api || !all) return false;
-  const sc = opts.scope && opts.changed ? scopedSuites(all, opts.changed, (root) => api.dependsOn(root) ?? [], api.packages().map((p) => p.root)) : null; // RW-01 SCOPE: the suites of the packages the change touched and of those that depend on them
+  let sc = opts.scope && opts.changed ? scopedSuites(all, opts.changed, (root) => api.dependsOn(root) ?? [], api.packages().map((p) => p.root)) : null; // RW-01 SCOPE: the suites of the packages the change touched and of those that depend on them
+  // RELEASE D3: every suite is in scope only because workspace-wide files changed (a lockfile, a root manifest, a shared config): a model reads those hunks
+  // once and says whether every package must be checked. "Not every package" scopes to the packages the other changes own, the packages it names, and their
+  // dependents; full, no answer, or an empty scope keeps every suite (fail safe). The judgment and what was left out are recorded on the receipt.
+  if (sc && !sc.skipped.length && opts.changed && opts.scopeJudge) {
+    const roots = api.packages().map((p) => p.root), ww = workspaceWideFiles(all, opts.changed, roots);
+    if (ww.judgeable && ww.files.length) {
+      const j = await opts.scopeJudge(ww.files, [...new Set(all.map((x) => x.cwd.replace(/\/+$/, "") || "."))]).catch(() => null);
+      const rest = opts.changed.filter((f) => !ww.files.includes(f)), narrow = j && !j.full ? scopedSuites(all, [...rest, ...j.packages.map((d) => (d === "." ? "." : `${d}/.loki-scope`))], (root) => api.dependsOn(root) ?? [], roots) : null;
+      if (j) notProven.add(`${NA_PREFIX}verify scope: ${j.full ? "every package checked" : narrow?.run.length ? "only the packages the change can reach checked" : "every package checked (nothing narrower was named)"}; Loki's judge on ${ww.files.slice(0, 5).join(", ")}: ${j.reason}`);
+      if (narrow && narrow.run.length) sc = narrow;
+    }
+  }
   const specs = sc ? sc.run : opts.ownedOnly ? ownedSuites(all, opts.changed ?? []) : all; // NTF: the suites of the packages that own the changed files, never the whole workspace
   if (!specs.length && !sc) return false;
   for (const s of sc?.skipped ?? []) notProven.add(scopedOutNote(s));
+  notProven.add(sc && opts.changed ? scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root)) : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
   for (const spec of specs) {
     const { name, cmd, cwd, run: line, go } = spec, timeoutMs = typeof opts.timeoutMs === "function" ? opts.timeoutMs() : opts.timeoutMs;
     const reused = opts.reuse?.({ name, cmd, cwd }) ?? null;

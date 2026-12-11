@@ -2668,4 +2668,33 @@ console.log([turns.join(","), JSON.stringify(lines), meterOn({}), meterOn({ LOKI
     && ok "BARE-SESSION meter: one line per turn with the turn, the elapsed time and the context size, nothing before the first turn or twice in a turn, off with LOKI_SESSION_METER=0; a full session keeps the single trim entry, a bare one gets only the meter on Bash" \
     || bad "BARE-SESSION meter gave: $MTR"
 # RM5 end
+
+# RELEASE D1 and D3 (written 2026-12-10, not run: suites deferred to the final pass).
+# D1: a base worktree whose plain dependency link is refused (here a workspace member linked inside node_modules; on a large repo the 50,000-entry walk
+# bound) gets baseDepsView: the member re-pointed at the base tree, third-party packages at the checkout's, in a real node_modules directory; the opt-out
+# restores the refusal. Plant: base_guard.ts baseDepsLinker returns false again on refusal (linked reads false).
+# D3: workspace-wide files alone are judged; a judgment names only known package dirs; "not every package" runs the owned and named packages and their
+# dependents. Plants: workspaceWideFiles drops the quoted-path guard (judgeable reads true); scopeJudgmentOf keeps unknown dirs (packages reads nope).
+D13="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const fs = await import("node:fs"), { join } = await import("node:path"), bg = await import("./src/util/base_guard.ts"), ps = await import("./src/project_model/package_suite.ts");
+const T = fs.realpathSync(process.env.T), repo = join(T, "d1-repo"), base = join(T, "d1-base");
+for (const d of [join(repo, "packages/a"), join(repo, "node_modules/lodash"), join(base, "packages/a")]) fs.mkdirSync(d, { recursive: true });
+fs.symlinkSync(join(repo, "packages/a"), join(repo, "node_modules/a"));
+const ok = bg.baseDepsLinker(base, repo)(base), nm = join(base, "node_modules");
+const d1 = [ok, fs.realpathSync(join(nm, "a")) === join(base, "packages/a"), fs.realpathSync(join(nm, "lodash")) === join(repo, "node_modules/lodash")];
+process.env.LOKI_E10_BASE_VIEW_FALLBACK = "0"; const b2 = join(T, "d1-base2"); fs.mkdirSync(b2); d1.push(bg.baseDepsLinker(b2, repo)(b2)); delete process.env.LOKI_E10_BASE_VIEW_FALLBACK;
+const specs = [{ cwd: "packages/a" }, { cwd: "packages/b" }, { cwd: "packages/c" }, { cwd: "." }], roots = specs.map((s) => s.cwd), dep = (r) => (r === "packages/c" ? ["packages/b"] : []);
+const ww = ps.workspaceWideFiles(specs, ["package-lock.json", "packages/a/x.ts"], roots), q = ps.workspaceWideFiles(specs, ["\"we ird\""], roots).judgeable;
+const jd = ps.scopeJudgmentOf({ full: false, packages: ["packages/b/", "nope"], reason: "r" }, roots), narrow = ps.scopedSuites(specs, ["packages/a/x.ts", ...jd.packages.map((d) => `${d}/.loki-scope`)], dep, roots);
+console.log([d1.join(","), ww.files.join(","), q, jd.packages.join(","), narrow.run.map((s) => s.cwd).join(","), String(ps.scopeJudgmentOf({ full: "no" }, roots))].join("|"));' 2>&1)"
+[ "$D13" = "true,true,true,false|package-lock.json|false|packages/b|packages/a,packages/b,packages/c|null" ] \
+    && ok "D1 base dependencies through the view when the plain link is refused, opt-out kept; D3 workspace-wide files judged, unknown dirs dropped, the narrowed scope keeps owned, named and dependent packages" || bad "D1/D3 gave: $D13"
+# RELEASE D3 scope reason (written, not run): every verify that runs package suites records why they were in scope, so a run that checked the whole
+# workspace says whether a workspace-wide file, an unreadable path or the dependency closure did it. Plant: scopeLine drops the dependents part (row 1 lacks it).
+D3S="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const ps = await import("./src/project_model/package_suite.ts"), all = [{ cwd: "packages/a" }, { cwd: "packages/b" }, { cwd: "packages/c" }, { cwd: "." }], roots = all.map((s) => s.cwd), dep = (r) => (r === "packages/c" ? ["packages/a"] : []);
+console.log([["packages/a/x.ts"], ["yarn.lock"]].map((ch) => ps.scopeLine(all, ps.scopedSuites(all, ch, dep, roots).run, ch, roots)).join("|"));' 2>&1)"
+[ "$D3S" = "n/a: verify scope: 2 of 4 package suites checked; owned: packages/a; dependents of those: 1 (packages/c)|n/a: verify scope: 4 of 4 package suites checked; every suite: workspace-wide file yarn.lock" ] && ok "D3 scope reason: the receipt says how many suites ran and why" || bad "D3 scope reason gave: $D3S"
+
 finish

@@ -10,7 +10,7 @@ import { rerunOnQuota, sessionKind, usageLimitOf } from "../runner/retry_class.t
 import { REGISTRY } from "./registry.ts"; import { environmentShaped } from "./failures.ts";
 import { runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase, observeWall } from "./stages/wall.ts";
 import { replanDue, REPLAN_REASON, type ReplanState } from "./types.ts"; import { armTimer, backstopS, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
-import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
+import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 
 /** WC-01b: optional split halves a wall stage may carry (see wall.ts `stage.split`). */
@@ -503,7 +503,6 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         // a check that had not run now ran (both bounded, so the loop always ends); noProgressRounds() rounds in a row without either end it.
         let fewestNew = newFailingIds(outputs.verify).size, mostRan = checksRan(outputs.verify), stillRounds = 0, suitePrev = Infinity, suiteNow = newFailingIds(outputs.verify, true).size; // G5: progress = fewer measured NEW failing ids than the best so far; a full-suite-only red stops a later round only when the suite's new ids did not shrink
         let replans = 0, roundsRan = 0; // VERIFY-PLAN V6
-        let noopSig: string | null = null; // anti-loop: the verify signature that fed the last fix round that left the tree unchanged
         const suiteSkip = suiteFixSkipEnabled() && !fatal && !capHit && outputs.implement?.exit === "done" && hasFailures(outputs.verify) && suiteOnlyRed(outputs.verify);
         // INDEP-GATE LOKI_E10_HAIKU_INDEP_FIX (default on, =0 opts out): a Haiku run gets no fix round at all unless an independent check failed (verify.ts independent_fail:
         // the Wall, a targeted test the diff touches, or a base-green test now red). dev2: rounds ran on 11 of 20 Loki-Haiku runs and flipped none of the losses. Fire marker: verify.fix_gate.
@@ -516,6 +515,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           const fx = await runStage("fix", true);
           roundsRan++; // VERIFY-PLAN V6
           if (!fx || mustJump("fix", fx) || fatal) break;
+          if (fx.status === "skipped") break; // RELEASE D2: a fix stage that did not run (rounds used up, nothing to fix) changed nothing; another verify of the same tree only spends
           { const ns = (outputs.implement?.never_stop as (NeverStopRecord & { pending?: boolean })[] | undefined) ?? [], last = ns[ns.length - 1]; if (last?.pending && fx.status === "completed") { delete last.pending; last.assumption = assumptionOf(String(outputs.fix?.diagnosis ?? "")); last.consulted = readConsults(ctx.runDir).some((c) => c.stage.startsWith("fix") && c.advice !== null); } } // LOKI_E10_OPUS_CONSULT: the round after a settled fix conflict names the choice it made
           // FireLater#21: a fix-round conflict over failures verify showed failing the same way on base, in tests that only import a named file, is checked by one
           // re-verify (no model session): after this round those failures are pre-existing, so a run with nothing else failing is delivered capped, never SPEC_CONFLICT.
@@ -539,14 +539,17 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
             break;
           }
           if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict") { outputs.implement = { ...outputs.implement, exit: "spec_conflict", spec_conflict_reason: outputs.fix.spec_conflict_reason ?? null }; break; } // FC-FIX-CONFLICT-STALLED: a confirmed fix-round conflict is the implement conflict for seal, output and the supervisor
-          const noop = fx.status === "completed" && repeatedNoopFix(outputs.fix), fedBy = sigs[sigs.length - 1] ?? null;
-          // Two no-op rounds in a row against the same fully-run failure: the model is looping. A crashed verify between them never matches (sigOf), so a flaky or harness-owned verify still gets its re-run (A-113b).
-          if (noop && noopSig !== null && noopSig === fedBy && !stallClimb(ctx.model, outputs, String(outputs.fix?.signatures ?? ""))) {
-            ctx.emit("loop.repeat", "fix", { reason: "two fix rounds left the tree unchanged against the same failure", round: outputs.fix?.round ?? null });
-            process.stderr.write("loki: anti-loop: two fix rounds changed nothing in the tree against the same failure; stopping as STALLED\n");
+          const noop = fx.status === "completed" && repeatedNoopFix(outputs.fix);
+          // RELEASE D2: a fix round whose session changed no file ends the fix loop at once (it was two in a row before): the tree is the one the last verify
+          // read, so a re-verify would only measure it again (the measured run spent 55 min and 1.70 USD on two such rounds plus 14 min re-verifying). The items
+          // it was handed become holds with that reason; the verify result before the round stands. A stall that may climb a rung (stallClimb) still climbs once.
+          if (noop && !stallClimb(ctx.model, outputs, String(outputs.fix?.signatures ?? ""))) {
+            const handed = noopFixHolds(outputs.verify, outputs.fix?.round);
+            if (outputs.verify) outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify.not_proven) ? outputs.verify.not_proven : []), ...handed] };
+            ctx.emit("loop.repeat", "fix", { reason: "the fix round changed nothing in the tree", round: outputs.fix?.round ?? null, holds: handed.length });
+            process.stderr.write("loki: the fix round changed nothing in the tree; stopping the fix loop (its items are held)\n");
             stopped = "stalled"; break;
           }
-          noopSig = noop ? fedBy : null;
           const v = await runStage("verify", true);
           sigs.push(sigOf(outputs.verify, v));
           { const now = newFailingIds(outputs.verify).size, ran = checksRan(outputs.verify); suitePrev = suiteNow; suiteNow = newFailingIds(outputs.verify, true).size; if (fixRoundMoved(now, ran, fewestNew, mostRan)) { fewestNew = Math.min(now, fewestNew); mostRan = Math.max(ran, mostRan); stillRounds = 0; } else stillRounds++; }

@@ -8,7 +8,8 @@ INPUT=$(cat)
 CWD=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))")
 
 # Check if quality gates should run
-GATE_FILE="$CWD/.loki/state/quality-gates.json"
+LOKI_ROOT="${LOKI_TARGET_DIR:-$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$CWD")}" # RELEASE D4: Loki's folder lives at the repository root, never under the cwd of one tool call (a <crates>/.loki/logs made Cargo read .loki as a workspace member)
+GATE_FILE="$LOKI_ROOT/.loki/state/quality-gates.json"
 if [ ! -f "$GATE_FILE" ]; then
     # No gates configured, allow
     echo '{"continue": true}'

@@ -5,12 +5,13 @@ import { routedFix, routerActive } from "../../runner/router/unit_model.ts"; imp
 import { cascadeDowngrade, escalationModel } from "../sizing.ts";
 import { MAX_FIX_ROUNDS, replanOn, type RunContext, type Stage, type StageResult, taskBlock } from "../types.ts";
 import { environmentShaped, type FailureGroup } from "../failures.ts";
+import { attributedToChange, baseUnattributedOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // read only (protected file)
 import { hooks } from "../hooks.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts";
 import { buildFixResumeBrief, currentDiff, holdoutNote, runFixSession } from "../../runner/session_resume.ts";
 import { capStopOf } from "../session.ts"; import { adjudicateWallConflict, questionCard, siteHints } from "../../util/conflict_resume.ts"; import { briefCtx, type ReadOnlyFile, restoreReadOnly } from "./implement.ts";
 import { adviceBlock, neverStopActive, neverStopBrief, runConsult } from "../../features/opus_consult.ts";
-import { installOwned } from "../../project_model/install.ts"; import { relative, resolve } from "node:path"; import { suiteCmdsOpt } from "../../project_model/package_suite.ts";
+import { installOwned } from "../../project_model/install.ts"; import { join, relative, resolve } from "node:path"; import { packageSuiteSpecs, suiteCmdsOpt } from "../../project_model/package_suite.ts"; import { existsSync } from "node:fs"; import { loadProjectApi } from "../../project_model/resolve.ts"; import { changedFiles } from "../../util/check_result.ts"; // RELEASE D1 attribution (check_result.ts read only)
 
 /** A wall/impacted-test signature, never lint/select-tests (verify.ts's names): E-64 escalates only "on a test failure". */
 function isTestFailure(g: FailureGroup): boolean { return !g.signature.startsWith("lint:") && g.signature !== "select-tests"; }
@@ -60,6 +61,75 @@ export function fixRoundModel(runModel: string, repeated: boolean, routed: boole
   return { ...(devPin ? { devPin } : {}), ...(escPin ? { escPin } : {}), ...(rolePin ? { rolePin } : {}), downgrade, ...(pinnedModel ? { pinnedModel } : {}) };
 }
 
+/** RELEASE D1 (corrected 2026-12-10): which failures a fix round is handed when the base commit could not be measured for them. A check measured on base
+ *  keeps today's rule (a compared or named-change check is the change's: source "measured"). A check whose base run could not be measured is attributed
+ *  by the package structure: in a package the diff touches, or one that depends on a touched package, it is handed to the round (the change is the likely
+ *  cause, and the plain session would have fixed it); in an untouched package that depends on no touched one, it is held as "base not measured, not
+ *  attributed to this change" (source "structure"). Where the structure is not knowable (no project model, the check maps to no package, or the edges
+ *  are unknown for an untouched one) one judge call answers attributable, not attributable or cannot tell (source "judged"); cannot tell is handed to ONE
+ *  fix round at most. The attribution and its source are recorded per check; the label is untouched (seal reads the base attribution, never these). */
+export type AttributionVerdict = "attributable" | "not_attributable" | "cannot_tell";
+export interface CheckAttribution { verdict: AttributionVerdict; source: "measured" | "structure" | "judged"; reason: string }
+/** The structural verdict for one base-unmeasured check: null when the structure cannot decide (judge). `reach` is the touched packages plus their
+ *  dependents, null when some package's edges are unknown. The root package "." holds the workspace's own suite, so it is attributable. Pure. */
+export function structuralAttribution(pkg: string | null, touched: ReadonlySet<string>, reach: ReadonlySet<string> | null): Exclude<AttributionVerdict, "cannot_tell"> | null {
+  if (pkg === null) return null;
+  if (pkg === "." || touched.has(pkg) || reach?.has(pkg)) return "attributable";
+  return reach ? "not_attributable" : null;
+}
+export const NOT_ATTRIBUTED_LEAD = "base not measured, not attributed to this change";
+export function attributionVerdictsOf(v: unknown, count: number): { n: number; verdict: AttributionVerdict; reason: string }[] | null {
+  const xs = (v as { verdicts?: unknown } | null)?.verdicts; if (!Array.isArray(xs)) return null;
+  const out = (xs as Record<string, unknown>[]).flatMap((x) => { const n = x?.["n"], a = x?.["attribution"], r = typeof x?.["reason"] === "string" ? (x["reason"] as string).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200) : ""; return Number.isInteger(n) && (n as number) >= 1 && (n as number) <= count && (a === "attributable" || a === "not_attributable" || a === "cannot_tell") && r ? [{ n: n as number, verdict: a as AttributionVerdict, reason: r }] : []; });
+  return out.length ? out : null;
+}
+async function attributeGroups(ctx: Pick<RunContext, "repoDir" | "baseSha" | "runDir" | "emit">, prior: Record<string, Record<string, unknown> | undefined>, groups: FailureGroup[]): Promise<{ groups: FailureGroup[]; held: string[]; attribution: Record<string, CheckAttribution>; cannotTell: string[] }> {
+  const verify = prior.verify, names = Array.isArray(verify?.["blocking_checks"]) ? (verify!["blocking_checks"] as unknown[]).map(String) : [], exo = (verify?.["exogenous_attribution"] ?? {}) as Record<string, ExogenousAttribution>;
+  const spent = new Set(Array.isArray(prior.fix?.["cannot_tell_handed"]) ? (prior.fix!["cannot_tell_handed"] as unknown[]).map(String) : []);
+  const attribution: Record<string, CheckAttribution> = {}, keep: boolean[] = groups.map(() => true), unknown: number[] = [];
+  groups.forEach((g, i) => {
+    const n = names[i], a = n !== undefined ? exo[n] : undefined;
+    if (!a || g.carried) return; // no base record (or carried, not rerun): today's rule, handed
+    if (attributedToChange(a) || (a.state === "unattributable" && !baseUnattributedOn())) { attribution[n!] = { verdict: "attributable", source: "measured", reason: a.state === "compared" ? "measured on base: new on this change" : "its output names a changed file or symbol" }; return; }
+    unknown.push(i);
+  });
+  if (!unknown.length) return { groups, held: [], attribution, cannotTell: [] };
+  let api: ReturnType<typeof loadProjectApi> = null; try { api = loadProjectApi(ctx.repoDir); } catch { api = null; }
+  let changed: string[] = []; try { changed = changedFiles(ctx.repoDir, ctx.baseSha); } catch { changed = []; }
+  const suiteCwd = new Map<string, string>(); try { for (const sp of packageSuiteSpecs(api, ctx.repoDir) ?? []) suiteCwd.set(sp.name, sp.cwd.replace(/\/+$/, "") || "."); } catch { /* no package suites */ }
+  const checks = Array.isArray(verify?.["checks"]) ? (verify!["checks"] as { name?: unknown; cmd?: unknown }[]) : [];
+  const pkgOf = (name: string): string | null => {
+    const c = suiteCwd.get(name); if (c !== undefined) return c;
+    if (!api) return null;
+    const cmd = String(checks.find((x) => x?.name === name)?.cmd ?? "");
+    for (const t of `${name} ${cmd}`.split(/\s+/).map((x) => x.replace(/^["'(]+|["',:)]+$/g, "")).filter((x) => x.includes("/") || /\.\w+$/.test(x))) { try { if (existsSync(join(ctx.repoDir, t))) return api.packageRootOf(t) ?? "."; } catch { /* not a path */ } }
+    return null;
+  };
+  const touched = new Set<string>(api ? changed.map((f) => api!.packageRootOf(f) ?? ".") : []);
+  let reach: Set<string> | null = null;
+  if (api && api.packages().every((p) => api!.dependsOn(p.root) !== null)) { reach = new Set(touched); for (let grew = true; grew;) { grew = false; for (const p of api.packages()) if (!reach.has(p.root) && (api.dependsOn(p.root) ?? []).some((d) => reach!.has(d.replace(/\/+$/, "") || "."))) { reach.add(p.root); grew = true; } } }
+  const ask: number[] = [];
+  for (const i of unknown) {
+    const n = names[i]!, v = api ? structuralAttribution(pkgOf(n), touched, reach) : null;
+    if (v === null) { ask.push(i); continue; }
+    attribution[n] = { verdict: v, source: "structure", reason: v === "attributable" ? `its package ${pkgOf(n)} is touched by the change or depends on a touched one` : `its package ${pkgOf(n)} is not touched by the change and depends on no touched one` };
+  }
+  if (ask.length) {
+    const { judge } = await import("../../features/opus_consult.ts");
+    const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "fix", emit: (t, st, d) => ctx.emit(t as "judge", st as "fix" | null, d) }, { key: "fix-attribution", timeoutMs: 30_000, maxTokens: 1200, schema: (v) => attributionVerdictsOf(v, ask.length),
+      question: "A code change was verified and the checks below fail, but their base-commit runs could not be measured, so nothing shows whether they failed before the change. For each check decide from its name, its first error lines and the changed files whether the change is a likely cause (attributable), clearly not (not_attributable: it tests code the change never reaches), or you cannot tell. " +
+        'Reply with one JSON object: {"verdicts":[{"n":1,"attribution":"attributable"|"not_attributable"|"cannot_tell","reason":"one sentence"}]}',
+      evidence: [`Failing checks (untrusted output):\n${ask.map((i, k) => `${k + 1}. ${names[i]}\n${String(groups[i]!.sample ?? "").split("\n").slice(0, 8).join("\n").slice(0, 900)}`).join("\n\n")}`, `Files the change touches:\n${changed.slice(0, 80).join("\n") || "(unknown)"}`] }).catch(() => null);
+    ask.forEach((i, k) => { const r = vs?.find((x) => x.n === k + 1); attribution[names[i]!] = r ? { verdict: r.verdict, source: "judged", reason: r.reason } : { verdict: "cannot_tell", source: "judged", reason: "no structure and no judgment (the judge is off or did not answer)" }; });
+  }
+  const held: string[] = [], cannotTell: string[] = [];
+  for (const i of unknown) {
+    const n = names[i]!, a = attribution[n]!;
+    if (a.verdict === "not_attributable") { keep[i] = false; held.push(`${NOT_ATTRIBUTED_LEAD}: ${n} (${a.source}: ${a.reason})`); }
+    else if (a.verdict === "cannot_tell") { if (spent.has(n)) { keep[i] = false; held.push(`${NOT_ATTRIBUTED_LEAD} after its one fix round: ${n} (${a.source}: ${a.reason})`); } else cannotTell.push(n); }
+  }
+  return { groups: groups.filter((_, i) => keep[i]), held, attribution, cannotTell };
+}
 export const fixStage: Stage = {
   name: "fix",
   targetS: 90,
@@ -77,8 +147,11 @@ export const fixStage: Stage = {
     const round = priorRound + 1;
 
     const task = (prior.intake?.task as string | undefined) ?? "";
-    const groups: FailureGroup[] = closure ? closure.items.map((i) => ({ signature: i.kind, count: 1, sample: i.why })) : ((prior.verify?.failures_grouped as FailureGroup[] | undefined) ?? []);
+    const allGroups: FailureGroup[] = closure ? closure.items.map((i) => ({ signature: i.kind, count: 1, sample: i.why })) : ((prior.verify?.failures_grouped as FailureGroup[] | undefined) ?? []);
     const holdoutFailed = (prior.verify?.holdout_failed as number | undefined) ?? 0;
+    const att = closure ? { groups: allGroups, held: [] as string[], attribution: {} as Record<string, CheckAttribution>, cannotTell: [] as string[] } : await attributeGroups(ctx, prior as Record<string, Record<string, unknown> | undefined>, allGroups); // RELEASE D1
+    const groups = att.groups, heldLines = [...new Set([...((prior.fix?.not_proven as string[] | undefined) ?? []), ...att.held])], attData = { ...(Object.keys(att.attribution).length ? { attribution: { ...((prior.fix?.attribution as Record<string, CheckAttribution> | undefined) ?? {}), ...att.attribution } } : {}), cannot_tell_handed: [...new Set([...((prior.fix?.cannot_tell_handed as string[] | undefined) ?? []), ...att.cannotTell])] };
+    if (!closure && !groups.length && att.held.length && holdoutFailed === 0) return { status: "skipped", data: { ...(prior.fix ?? {}), round: priorRound, not_proven: heldLines, ...attData }, reason: "no failing check is attributed to this change: each one's base could not be measured and the structure or a judgment says the change does not reach it" };
     const diffStat = currentDiff(ctx.repoDir, ctx.baseSha, 6000, true, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)); // stat plus bounded hunks every round
     const treeBefore = treeFingerprint(ctx.repoDir, ctx.baseSha); // anti-loop: compared with tree_after in machine.ts
     // L1: escalation only goes up: a repeated test failure gets the strongest model (never below the run's) plus the prior diagnosis, before STALLED.
@@ -121,7 +194,7 @@ export const fixStage: Stage = {
       status: "completed",
       // Every round's session id, since each round replaces this stage's output.
       data: { round, signatures, diagnosis: r.session.summary ?? null, groups_fed: groups.length, diff_stat: diffStat, tree_before: treeBefore, tree_after: treeAfter, ...(conflict ? { exit: "spec_conflict", spec_conflict_reason: conflict, ...(card ? { spec_conflict_question: card } : {}) } : {}), killed: r.session.killed, tests_reverted: testsReverted, cascade: repeated, model: actualModel,
-        ...(stallEsc ? { stall_escalated: true } : {}), ...(climbed ? { route_escalation: climbed } : {}), ...(capStop ? { session_cap: capStop } : {}), session_caps: [...((prior.fix?.session_caps as string[] | undefined) ?? []), ...(capStop ? [`fix round ${round}: ${capStop}`] : [])], not_proven: [...((prior.fix?.not_proven as string[] | undefined) ?? []), ...(capNote ? [capNote] : [])], iteration_ids: r.ids, session_id: r.sessionId, fix_resume: r.mode, ...(r.why ? { fix_resume_why: r.why } : {}),
+        ...(stallEsc ? { stall_escalated: true } : {}), ...(climbed ? { route_escalation: climbed } : {}), ...(capStop ? { session_cap: capStop } : {}), session_caps: [...((prior.fix?.session_caps as string[] | undefined) ?? []), ...(capStop ? [`fix round ${round}: ${capStop}`] : [])], not_proven: [...heldLines, ...(capNote ? [capNote] : [])], ...attData, iteration_ids: r.ids, session_id: r.sessionId, fix_resume: r.mode, ...(r.why ? { fix_resume_why: r.why } : {}),
         ...(replanOn() ? { diagnoses: [...carried, String(r.session.summary ?? "").slice(0, 600)].filter(Boolean).slice(-6) } : {}), // VERIFY-PLAN V6: the earlier rounds' own summaries, for a replan brief
         ...(replan ? { replan: true } : {}),
         ...(closure ? { closure: closure.round } : {}),

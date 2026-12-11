@@ -830,6 +830,25 @@ n="$(fix_sessions)"
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CONSULT=0
 [ "$(fix_sessions)" = 2 ] && [ "$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')" = 3 ] && [ "$(outcome)" = "STALLED" ] \
     && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)'"; dump; }
+# RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no re-verify of
+# the same tree, and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
+# one-no-op stop (verify runs 3 times, two fix sessions, and no hold line).
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback LOKI_E10_OPUS_CONSULT=0
+d2v="$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')"; d2h="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(any(str(l).startswith("fix round 1 changed nothing for") for l in r.get("not_proven", [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
+[ "$(fix_sessions)" = 1 ] && [ "$d2v" = 1 ] && [ "$(outcome)" = "STALLED" ] && [ "$d2h" = True ] \
+    && ok "D2 no-op fix round: one fix session, no re-verify of the unchanged tree, STALLED, and the item is held as 'fix round 1 changed nothing for'" || { bad "D2 no-op fix round: $(fix_sessions) fix sessions, $d2v verifies, outcome '$(outcome)', hold '$d2h'"; dump; }
+# RELEASE D1 (corrected, written, not run): a failing check whose base could not be measured is attributed by structure: in a touched package, or one
+# depending on a touched one, it goes to the fix round; in an untouched package that depends on no touched one it is held; unknown structure (no package,
+# or unknown edges for an untouched one) goes to the judge; the root package "." is attributable. The judge's answer is schema-checked.
+# Plants: fix.ts structuralAttribution returns "not_attributable" for a dependent of a touched package (row 2 reads not_attributable); attributionVerdictsOf
+# accepts an unknown attribution word (the schema row reads 2).
+D1F="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const fx = await import("./src/engine10/stages/fix.ts"), t = new Set(["packages/a"]), reach = new Set(["packages/a", "packages/b"]);
+const rows = [fx.structuralAttribution("packages/a", t, reach), fx.structuralAttribution("packages/b", t, reach), fx.structuralAttribution("packages/z", t, reach), fx.structuralAttribution("packages/z", t, null), fx.structuralAttribution(null, t, reach), fx.structuralAttribution(".", t, reach)];
+const v = fx.attributionVerdictsOf({ verdicts: [{ n: 1, attribution: "cannot_tell", reason: "r" }, { n: 2, attribution: "maybe", reason: "r" }, { n: 9, attribution: "attributable", reason: "r" }] }, 2);
+console.log([rows.map(String).join(","), v?.length].join("|"));' 2>&1)"
+[ "$D1F" = "attributable,attributable,not_attributable,null,null,attributable|1" ] && ok "D1 attribution: touched and dependent packages are attributable, an untouched one with known edges is held, unknown structure goes to the judge, the judge answer is schema-checked" || bad "D1 attribution gave: $D1F"
 
 run_engine "$TASK" E2E_STUB_MODE=wallphantom E2E_STUB_FIX=wallconflict E2E_STUB_WALL_SLEEP=3 LOKI_SESSION_MODEL=haiku E2E_STUB_ARGV_LOG="$T/argv.log"
 order="$(ev 'min([e["seq"] for e in E if e["type"]=="stage.started" and e["stage"]=="implement"] or [10**9]) < min([e["seq"] for e in E if e["type"] in ("stage.completed","stage.failed") and e["stage"]=="wall"] or [-1])')"
