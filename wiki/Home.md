@@ -72,7 +72,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Guided First Build** - `loki quickstart`: four questions to a running build, with the real cost estimate shown before any spend, and a consent-gated Claude Code install offer when no provider is found (v7.29.0)
 - **Completion Council** - 3-member voting system with anti-sycophancy checks (strictly additive -- it can never skip a gate; v8.0.0, see [[Completion Council]])
 - **Anthropic Agent SDK route** - Opt-in, default-off claude-binary-free path: the RARV loop on `@anthropic-ai/claude-agent-sdk` and judges on the raw SDK, behind the single switch `LOKI_SDK_MODE` (`off`/`judges`/`full`). Unset is byte-identical to the claude-CLI route (v8.0.0)
-- **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint), hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only), and smart retry (stops early on permanent failures, still retries anything unrecognized) (v8.0.0)
+- **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint) and hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only) (v8.0.0)
 - **Security Hardening** - Path traversal, XSS, injection, and memory leak protections
 - **Dashboard TLS** - The Control Plane has no TLS of its own; put a TLS proxy in front of it
 - **OIDC/SSO Authentication** - Not implemented (the classic server's OIDC login was removed in #677)

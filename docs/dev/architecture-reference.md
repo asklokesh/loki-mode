@@ -66,11 +66,6 @@ Four measured-harness disciplines on the trust core. None can weaken a gate.
 - **Goal scoring** (`autonomy/run.sh`): flags a
   `COMPLETION_PROMISE` with no measurable target. Advisory only. Suppressed for
   an absent goal and in perpetual mode. `LOKI_GOAL_SCORING=0`.
-- **Smart retry** (`loki-ts/src/runner/retry_class.ts`): exits early on a
-  positively-identified permanent failure. **Fail-safe direction is
-  load-bearing**: unrecognized failures stay TRANSIENT and retry as before; rate
-  limits are explicitly excluded from the permanent set. Never invert this
-  default. `LOKI_SMART_RETRY=0`.
 - **Usage-limit pause** (`usageLimitOf` in `loki-ts/src/runner/retry_class.ts`,
   `USAGE_LIMIT_STOP` in `loki-ts/src/engine10/machine.ts`): an engine10 session
   that ends on a plan usage limit (the SDK parser's `[sdk-loop error: usage

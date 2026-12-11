@@ -1,19 +1,9 @@
-// loki-ts/src/runner/retry_class.ts -- v8 harness intelligence (3d).
+// loki-ts/src/runner/retry_class.ts -- failure classification for provider sessions.
 //
-// SMART RETRY: distinguish a TRANSIENT failure (worth retrying) from a
-// NON-RETRYABLE one (retrying only burns tokens and wall-clock).
-//
-// The loop previously treated every non-zero exit identically: back off, retry,
-// repeat until maxRetries. That is correct for a rate limit or a network blip
-// and actively wasteful for an auth failure or an unknown-model error, where
-// every retry is a guaranteed-identical failure. jcode's discipline is to stop
-// early on a non-retryable error and SAVE the budget for real work.
-//
-// FAIL-SAFE DIRECTION, and this is the property that matters most here: an
-// UNRECOGNIZED failure classifies as TRANSIENT, i.e. it keeps retrying, which
-// is exactly today's behavior. Only a positively-identified permanent error
-// stops early. So a bad guess costs a retry (cheap, the status quo); it can
-// never abandon a build that would have succeeded. Never invert this default.
+// classifyFailure separates a TRANSIENT failure (worth retrying) from a
+// NON-RETRYABLE one (retrying only burns tokens and wall-clock). An
+// UNRECOGNIZED failure classifies as TRANSIENT; only a positively-identified
+// permanent error is non_retryable.
 
 import { redactSecrets } from "../util/redact.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
@@ -90,16 +80,6 @@ export function classifyFailure(text: string): RetryDecision {
 
   // Unrecognized -> retry, preserving existing behavior exactly.
   return { klass: "transient", reason: "unrecognized" };
-}
-
-// Should the loop stop retrying now? DEFAULT ON; disable with
-// LOKI_SMART_RETRY=0 to restore the retry-everything behavior verbatim.
-export function shouldStopRetrying(
-  decision: RetryDecision,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (env["LOKI_SMART_RETRY"] === "0") return false;
-  return decision.klass === "non_retryable";
 }
 
 // P12-09: quota exhaustion is a bounded wait-then-rerun of the SAME provider call, not a fatal stop.
