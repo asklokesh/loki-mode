@@ -206,8 +206,10 @@ export function issueAcceptanceStatus(lines: string[], marks: { met: number[]; u
   return lines.map((line, i) => { const k = i + 1, status: IssueAskStatus = !marks ? "not_checked" : marks.met.includes(k) ? "met" : marks.unmet.includes(k) ? "unmet" : "not_checked"; return { line, status, ...(status === "met" && evidence[String(k)] ? { evidence: evidence[String(k)] } : {}), ...(status === "unmet" && reasons[String(k)] ? { reason: reasons[String(k)] } : {}), ...(optionalAsk(line) ? { optional: true as const } : {}) }; });
 }
 export const NOT_ADDRESSED = "not addressed: ";
-/** The seal's open notes: one "not addressed: <verbatim line>" per required issue line the review did not mark met. */
-export const notAddressedNotes = (st: { line: string; status: IssueAskStatus; optional?: true }[]): string[] => st.filter((s) => s.status !== "met" && !s.optional).map((s) => `${NOT_ADDRESSED}${s.line}`);
+/** OUTSIDE-QUESTION (#770): the lead of the open note for a met line the outside-product text rule questions (proof_rerun.ts ruleStatus); no closure rule matches it, so it displays as a decision. */
+export const OUTSIDE_QUESTION_LEAD = "names an outside product: ";
+/** The seal's open notes: one "not addressed: <verbatim line>" per required issue line the review did not mark met, and one question note per met line that carries a question. */
+export const notAddressedNotes = (st: { line: string; status: IssueAskStatus; optional?: true; question?: string }[]): string[] => st.flatMap((s, i) => s.optional ? [] : s.status !== "met" ? [`${NOT_ADDRESSED}${s.line}`] : s.question ? [`acceptance line ${i + 1} ${OUTSIDE_QUESTION_LEAD}${s.question}`] : []);
 /** The line check call and the seal cap, on by default (the label is checked against the issue's own lines); LOKI_E10_ISSUE_ACCEPTANCE=0 turns both off. */
 export const issueAcceptanceCapOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_ISSUE_ACCEPTANCE"] ?? "").trim());
 /** The line Loki adds to the issue's own list when the repository needs a database or another service: the change must work on a fresh install, not only on data that already existed. */

@@ -143,7 +143,8 @@ OC o2 'v == [True, True, False]' && ok "O2 allowsAlternative: true for (Sentry/s
 OC o3 'v == [None, None, None, None, "string", "string", True]' && ok "O3 outsideHold truth table (no absent name, http, in manifest, alternative with manifest lines added: null; else a string naming the product)" || bad "O3 outsideHold: $O"
 OC o4 'v == "met"' && ok "O4 ruleStatus with no facts reads met, as before" || bad "O4 ruleStatus: $O"
 OC o5 'v == ["string", None]' && ok "O5 FireLater#21 line 4 replay: the stored facts hold, the plain run's facts do not" || bad "O5 replay: $O"
-# O6: git fixture. A base without the name, a change that names it in source and adds no manifest line: unmet. A manifest line naming it: met.
+# O6: git fixture. A base without the name, a change that names it in source and adds no manifest line: met with a question (#770, the tree changed; printed
+# as met?). A manifest line naming it: met with no question.
 OF="$T/outside-fixture"
 mkdir -p "$OF/src"
 git -C "$OF" init -q
@@ -158,17 +159,17 @@ git -C "$OF" -c user.name=t -c user.email=t@example.invalid commit -q -m change
 O6="$(ROOT="$ROOT" OF="$OF" BASE="$OBASE" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), fs = await import("node:fs");
 const L = "Integrate error tracking (Sentry/similar)", rr = { exit: 0, seconds: 1, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 2, failed: 0, http: 0 } }, facts: { repo: process.env.OF, base: process.env.BASE } };
-const a = m.ruleStatus([L], rr)[0].status;
+const tag = (x) => x.status + (x.question ? "?" : ""), a = tag(m.ruleStatus([L], rr)[0]);
 fs.writeFileSync(process.env.OF + "/package.json", JSON.stringify({ name: "fx", dependencies: { "@sentry/node": "1.0.0" } }) + "\n");
-const b = m.ruleStatus([L], rr)[0].status;
+const b = tag(m.ruleStatus([L], rr)[0]);
 console.log(a + " " + b);' 2>&1)"
-[ "$O6" = "unmet met" ] && ok "O6 git fixture: a source file naming the product and no manifest line is unmet; a manifest line naming it is met" || bad "O6 fixture: $O6"
+[ "$O6" = "met? met" ] && ok "O6 git fixture: a source file naming the product and no manifest line is met with a question (#770); a manifest line naming it is met with none" || bad "O6 fixture: $O6"
 # ---- Own code names (#714, LOKI_E10_OWN_CODE_NAMES, default on): a name that comes only from inside backticks is the change's own code, not an outside product, when
 # the change declares a symbol with exactly that name in a non-test code file AND the acceptance list writes it as a call inside backticks (`name(`). O1 to O6 above
 # are unchanged. O7 to O14 are pure (proof_rerun.ts outsideNames less ownCodeNames, the plants of plan-11.198.0 section 6); O15 to O19 build git fixtures.
-# Plants (each shown red, then restored): calledInBackticks reads every backticked identifier, not only calls (O15 reads met); ownCodeNames ignores the symbols
-# (O16 reads met); a test file's symbols count (O16 reads met); the comparison is in lower case (O11 reads []); the capitalized branch is released too (O12 reads
-# []); outsideFacts back to its 11.197.0 body (O17 reads 4 unmet).
+# Since #770 a held line on a changed tree reads met with a question, printed met? (O15 to O18); a plain met has none. Plants (each shown red, then restored):
+# calledInBackticks reads every backticked identifier, not only calls (O15 reads met); ownCodeNames ignores the symbols (O16 reads met); a test file's symbols count (O16 reads met); the comparison is in lower case (O11 reads []); the capitalized branch is released too (O12 reads
+# []); outsideFacts back to its 11.197.0 body (O17 reads 4 met?).
 echo "TEST: own code names in backticks (#714)"
 OA="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts");
@@ -207,25 +208,25 @@ own_fixture "$T/own-o19" src/pay.ts 'export function stripe(amount) { return amo
 smoke_fixture "$T/own-smoke"; smoke_fixture "$T/own-smoke-nr" no-readme
 OB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), cp = await import("node:child_process"), fs = await import("node:fs");
-const head = (d) => cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const head = (d) => cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), tag = (x) => x.status + (x.question ? "?" : "");
 const st = (dir, asks) => { const lines = Object.fromEntries(asks.map((_, i) => [String(i + 1), { proved: 1, failed: 0, http: 0 }])); return m.ruleStatus(asks, { exit: 0, seconds: 1, proved: asks.length, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines, facts: { repo: dir, base: head(dir) } }); };
 const T = process.env.T, smoke = fs.readFileSync(process.env.ROOT + "/tests/min/fixtures/fn-steps-smoke/acceptance.txt", "utf8").trim().split("\n");
-const r = { o15: st(T + "/own-o15", ["Use `stripe` for payments"])[0].status, o16: st(T + "/own-o16", ["`stripe()` charges the card"])[0].status, o19: st(T + "/own-o19", ["`stripe(amount)` charges the card"])[0].status };
-r.o17 = st(T + "/own-smoke", smoke).map((x) => x.status); process.env.LOKI_E10_OWN_CODE_NAMES = "0"; r.o17off = st(T + "/own-smoke", smoke).map((x) => x.status); delete process.env.LOKI_E10_OWN_CODE_NAMES;
-const nr = st(T + "/own-smoke-nr", smoke); r.o18 = nr.map((x) => x.status); r.o18why = /the line names npm, which/.test(nr[3].reason ?? "");
+const r = { o15: tag(st(T + "/own-o15", ["Use `stripe` for payments"])[0]), o16: tag(st(T + "/own-o16", ["`stripe()` charges the card"])[0]), o19: tag(st(T + "/own-o19", ["`stripe(amount)` charges the card"])[0]) };
+r.o17 = st(T + "/own-smoke", smoke).map(tag); process.env.LOKI_E10_OWN_CODE_NAMES = "0"; r.o17off = st(T + "/own-smoke", smoke).map(tag); delete process.env.LOKI_E10_OWN_CODE_NAMES;
+const nr = st(T + "/own-smoke-nr", smoke); r.o18 = nr.map(tag); r.o18why = /the line names npm, which/.test(nr[3].question ?? "");
 console.log(JSON.stringify(r));' 2>&1)"
 echo "    $OB"
 OBC() { python3 -I -c 'import json, sys
 o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OB" "$1" "$2" 2>/dev/null; }
-OBC o15 '"unmet"' && ok "O15 git fixture, the O6 shape in backticks: Use \`stripe\` for payments, const stripe = 1 in src, no manifest line: unmet" || bad "O15: $OB"
-OBC o16 '"unmet"' && ok "O16 git fixture: the list calls \`stripe()\`, only a test file declares it and a product file changes too: unmet" || bad "O16: $OB"
-OBC o17 '["met", "met", "met", "met"]' && OBC o17off '["unmet", "unmet", "unmet", "unmet"]' && ok "O17 the stored smoke run of #714: the four lines read met; with LOKI_E10_OWN_CODE_NAMES=0 all four read unmet, as on 11.197.0" || bad "O17: $OB"
-OBC o18 '["met", "met", "met", "unmet"]' && OBC o18why 'true' && ok "O18 known over-hold (R-A1, kept): with no tracked file naming npm, line 4 of the smoke run is still held on \`npm test\`; rule A does not cover a command word" || bad "O18: $OB"
+OBC o15 '"met?"' && ok "O15 git fixture, the O6 shape in backticks: Use \`stripe\` for payments, const stripe = 1 in src, no manifest line: met with a question (#770)" || bad "O15: $OB"
+OBC o16 '"met?"' && ok "O16 git fixture: the list calls \`stripe()\`, only a test file declares it and a product file changes too: met with a question (#770)" || bad "O16: $OB"
+OBC o17 '["met", "met", "met", "met"]' && OBC o17off '["met?", "met?", "met?", "met?"]' && ok "O17 the stored smoke run of #714: the four lines read met with no question; with LOKI_E10_OWN_CODE_NAMES=0 all four are held again, now as questions (#770)" || bad "O17: $OB"
+OBC o18 '["met", "met", "met", "met?"]' && OBC o18why 'true' && ok "O18 known over-hold (R-A1, kept): with no tracked file naming npm, line 4 of the smoke run still names \`npm test\`, now as a question on a met line (#770)" || bad "O18: $OB"
 OBC o19 '"met"' && ok "O19 the release rule A accepts: the list writes \`stripe(amount)\` as a call and a product file declares stripe with no manifest line: met" || bad "O19: $OB"
 # ---- Literal data (e10-20261210T173128Z-1a40): words inside a string literal of a code span are the example's data, not an outside product. ----
 # The real run: lines 3 and 4 had 2 PROVED steps each and were held as "names nselect" and "names exploded" (proof_rerun.ts codeSpanNames). O20 replays both
 # lines on a git fixture whose base lacks the literal words; O21 is the same with LOKI_E10_OWN_CODE_NAMES=0 (PLANT: codeSpanNames returns the span unchanged,
-# the 11.197.0 reading, so both read unmet again). O22 pure: a module specifier literal still names its product (PLANT: blanking every literal, require('stripe')
+# the 11.197.0 reading, so both are held again; since #770 as met with a question, met?). O22 pure: a module specifier literal still names its product (PLANT: blanking every literal, require('stripe')
 # loses stripe; PLANT: blanking one-token literals too, 'stripe' and provider: 'sendgrid' lose their product), an apostrophe is not a literal, and a
 # capitalized word inside a phrase literal is not read by the capitalized rule either.
 echo "TEST: string literal words in a code span are not outside product names"
@@ -239,16 +240,52 @@ const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"
 const base = cp.execFileSync("git", ["-C", process.env.LF, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const asks = ["`getSafeErrorMessage(new Error(\x27Invalid input\\\\nSELECT * FROM users\x27))` returns `\x27Invalid input\x27`.", "`getSafeErrorMessage(new Error(\x27database exploded\x27))` returns the default message."];
 const rr = { exit: 0, seconds: 1, proved: 4, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 2, failed: 0, http: 0 }, "2": { proved: 2, failed: 0, http: 0 } }, facts: { repo: process.env.LF, base } };
-const r = { o20: m.ruleStatus(asks, rr).map((x) => x.status) };
-process.env.LOKI_E10_OWN_CODE_NAMES = "0"; const off = m.ruleStatus(asks, rr); r.o21 = off.map((x) => x.status); r.o21why = [/the line names [^;]*nselect/.test(off[0].reason ?? ""), /the line names [^;]*exploded/.test(off[1].reason ?? "")]; delete process.env.LOKI_E10_OWN_CODE_NAMES;
+const tag = (x) => x.status + (x.question ? "?" : ""), r = { o20: m.ruleStatus(asks, rr).map(tag) };
+process.env.LOKI_E10_OWN_CODE_NAMES = "0"; const off = m.ruleStatus(asks, rr); r.o21 = off.map(tag); r.o21why = [/the line names [^;]*nselect/.test(off[0].question ?? ""), /the line names [^;]*exploded/.test(off[1].question ?? "")]; r.o21ev = off.map((x) => (x.evidence ?? "").startsWith("Loki\x27s own run: 2 passing")); delete process.env.LOKI_E10_OWN_CODE_NAMES;
 r.o22 = [m.outsideNames("`require(\x27stripe\x27)` loads"), m.outsideNames("`don\x27t call sendgrid`"), m.outsideNames("`log(\x27Database Exploded\x27)` is written"), m.outsideNames("Use `\x27stripe\x27` for payments"), m.outsideNames("`provider: \x27sendgrid\x27` is set"), m.outsideNames("`fetch(\x27https://api.stripe.com/v1\x27)` is called")];
 console.log(JSON.stringify(r));' 2>&1)"
 echo "    $OL"
 OLC() { python3 -I -c 'import json, sys
 o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OL" "$1" "$2" 2>/dev/null; }
 OLC o20 '["met", "met"]' && ok "O20 replay of e10-20261210T173128Z-1a40 lines 3 and 4: two passing steps each and only literal words absent from base: met" || bad "O20: $OL"
-OLC o21 '["unmet", "unmet"]' && OLC o21why '[true, true]' && ok "O21 plant (LOKI_E10_OWN_CODE_NAMES=0, literals read as names): both lines held again on nselect and exploded" || bad "O21: $OL"
+OLC o21 '["met?", "met?"]' && OLC o21why '[true, true]' && OLC o21ev '[true, true]' && ok "O21 plant (LOKI_E10_OWN_CODE_NAMES=0, literals read as names): both lines met by their 2 passing checks, each with a question on nselect and exploded (#770, the 1a40 replay)" || bad "O21: $OL"
 OLC o22 '[["require", "stripe"], ["don", "t", "call", "sendgrid"], ["log"], ["stripe"], ["provider", "sendgrid"], ["fetch", "https", "api", "stripe", "com", "v1"]]' && ok "O22 one-token literals and specifiers still name their product (require('stripe'), 'stripe', provider: 'sendgrid', a URL); an apostrophe is not a literal; the phrase 'Database Exploded' is read by neither rule" || bad "O22: $OL"
+# ---- Outside question (#770): labels come only from measurements. A line whose checks pass in Loki's own run on a changed tree is met; the outside-product
+# text rule adds a question there instead of NOT MET. "Changed" means a tracked file differs from the base (.loki and loki_wall_* excluded); an untracked file
+# never counts, so the already-done path (no commit, seal.ts alreadyRealLines) keeps the line unmet. A failed step names its check, exit and output file.
+# Plants (each shown red, then restored, in direct runs from source): treeChanged always true (O23 reads met?); an untracked leg added back (O24 untracked
+# reads met?); the .loki or loki_wall_ exclusion dropped (O24 reads met?); the split misses "no result after" (O25 check 3 carries the command); the exit regex
+# loosened or the fields added when the proof did not finish (O25); notAddressedNotes drops the question branch (O26 notes and label read PARTIAL, work);
+# pr.ts without the question status (O26 cell reads met).
+echo "TEST: outside question on a met line, failed check fields (#770)"
+own_fixture "$T/oq-o23" src/errors.ts 'const sentry = 1;'; git -C "$T/oq-o23" reset -q --hard # nothing changed after the base: the already-done shape
+own_fixture "$T/oq-o24" README.md 'charge an amount'; git -C "$T/oq-o24" reset -q --hard; mkdir -p "$T/oq-o24/src"; printf 'const sentry = 1;\n' > "$T/oq-o24/src/new.ts" # untracked only
+own_fixture "$T/oq-o24s" src/new.ts 'const sentry = 1;' # the same file added to the index: a tracked change
+own_fixture "$T/oq-o24l" .loki/state.json '{}' # only Loki's own dir, added to the index
+own_fixture "$T/oq-o24w" tests/loki_wall_pay.test.ts 'test(1)' # only a Wall file, added to the index
+OQ="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), ic = await import(process.env.ROOT + "/loki-ts/src/util/intent_card.ts"), hl = await import(process.env.ROOT + "/loki-ts/src/engine10/hold_labels.ts"), pr = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts"), cp = await import("node:child_process");
+const head = (d) => cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), tag = (x) => x.status + (x.question ? "?" : ""), T = process.env.T;
+const st = (dir) => m.ruleStatus(["Integrate Sentry"], { exit: 0, seconds: 1, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 2, failed: 0, http: 0 } }, facts: { repo: dir, base: head(dir) } })[0];
+const r = {}, a = st(T + "/oq-o23"), u = st(T + "/oq-o24"), b = st(T + "/oq-o24s");
+r.o23 = [tag(a), /the line names sentry/.test(a.reason ?? "")]; r.o24 = [tag(u), /the line names sentry/.test(u.reason ?? ""), tag(b), /the line names sentry/.test(b.question ?? ""), tag(st(T + "/oq-o24l")), tag(st(T + "/oq-o24w"))];
+const tl = m.tallyProof(["LOKI-PROOF tk FAILED 1: rejects bad id | exit 3 | cmd: npx vitest run a.test.ts| FAIL x", "LOKI-PROOF tk FAILED 2: signs in | wanted 200, got 500 | {}", "LOKI-PROOF tk FAILED 3: boots | no result after 60 s | cmd: npm start| y"].join("\n"), "tk");
+r.o25 = m.ruleStatus(["a", "b", "c"], { exit: 1, seconds: 1, proved: 0, failed: 3, tail: "", script_chars: 1, stopped: 0, left: 0, lines: tl }).map((x) => [x.status, x.check, x.exit, x.output]);
+r.o25b = [Object.keys(m.ruleStatus(["a"], { exit: null, seconds: 1, proved: 0, failed: 1, tail: "", script_chars: 1, stopped: 0, left: 0, lines: tl })[0]).sort(), Object.keys(m.ruleStatus(["a"], null)[0]).sort()];
+const notes = ic.notAddressedNotes([{ line: "a", status: "met", question: "q" }, { line: "b", status: "unmet" }, { line: "c", status: "met" }]), plain = [{ line: "a", status: "met" }, { line: "b", status: "unmet" }, { line: "c", status: "not_checked" }, { line: "d", status: "unmet", optional: true }];
+r.o26 = [notes, JSON.stringify(ic.notAddressedNotes(plain)) === JSON.stringify(plain.filter((s) => s.status !== "met" && !s.optional).map((s) => "not addressed: " + s.line))];
+const real = ic.notAddressedNotes([b])[0] ?? ""; // the real hold sentence, so no closure rule or NO_CAP word may claim it
+const dl = hl.displayLabel({ verdict: "PARTIAL", outcome: "PARTIAL", heldBy: [{ kind: "open note", detail: real }], notProven: [], acceptance: [{ line: "a", status: "met" }, { line: "c", status: "met" }], failingChecks: [], proofExit: 0 });
+r.o26label = [dl.label, dl.items.map((i) => i.class)];
+r.o26cell = pr.acceptanceHead("PARTIAL", { issue_acceptance: [{ line: "Integrate Sentry", status: "met", evidence: "ev", question: b.question }] }).split("\n").filter((l) => l.startsWith("| Integrate")).map((l) => [l.includes("| met by the checks, with a question for you |"), l.includes("| question: the line names sentry")]);
+console.log(JSON.stringify(r));' 2>&1)"
+echo "    $OQ"
+OQC() { python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OQ" "$1" "$2" 2>/dev/null; }
+OQC o23 '["unmet", true]' && ok "O23 already-done shape: passing checks, a line naming sentry, nothing changed after the base: still unmet with the reason (#770)" || bad "O23: $OQ"
+OQC o24 '["unmet", true, "met?", true, "unmet", "unmet"]' && ok "O24 an untracked new file alone is not a change (unmet, as before); the same file in the index is (met with a question on sentry); .loki or a loki_wall_ file alone is not (#770)" || bad "O24: $OQ"
+OQC o25 '[["unmet", "rejects bad id", 3, "proof-rerun.json"], ["unmet", "signs in", null, "proof-rerun.json"], ["unmet", "boots", null, "proof-rerun.json"]]' && OQC o25b '[["line", "reason", "status"], ["line", "reason", "status"]]' && ok "O25 a failed step names its check, the exit of a cmd step and proof-rerun.json; a run that did not finish or had no script adds no fields (#770)" || bad "O25: $OQ"
+OQC o26 '[["acceptance line 1 names an outside product: q", "not addressed: b"], true]' && OQC o26label '["READY FOR REVIEW", ["decision"]]' && OQC o26cell '[[true, true]]' && ok "O26 a question row gives an open note that displays READY FOR REVIEW as a decision and a pull request cell with the question; with no question the notes are the old ones (#770)" || bad "O26: $OQ"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----
 # L1: a script run through util/shell.ts run wrapped in withScratchMarker (the marker on descriptor 3) makes a directory directly under /tmp and starts a python
 # listener that double-forks, setsids and runs under env -i, then exits. After cleanupSessionScratch it is stopped (why: the marker), its directory is gone, and
