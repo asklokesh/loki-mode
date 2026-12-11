@@ -28,6 +28,10 @@
 #             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
 #             revert reads not read, hidden Unicode stripped from file names; O10 the in-run refresh stops at its 10 s deadline: no gh call
 #             after it, a pull request cut mid-read not stored, the rest counted as skipped for time in outcomes-brief.json
+#   compare   CM1-CM4 (#773/#772, metrics/compare_arms.ts over run copies written through EventLog): CM1 too few runs said plainly with the minimum
+#             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
+#             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm
+#             from outcomes-brief.json with merged as delivered from outcomes.jsonl, loki runs --compare table, a bad name exits 1
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
 #   P1 parseRemote: host not lower-cased                         -> A1 red
@@ -65,6 +69,11 @@
 #   Q9 readPrOutcome: file names kept with hidden Unicode          -> O9 red
 #   Q10 refreshOutcomes: a pull request cut mid-read still stored  -> O10 red
 #   Q11 outcomesBrief: the refresh without the 10 s deadline       -> O10 red
+# Compare (2026-12-11, written, not yet run in this suite; each planted alone in compare_arms.ts against the legs run directly, restored, cmp):
+#   C1 MIN_PER_ARM and MIN_PAIRS 1                                 -> CM1, CM4 red
+#   C2 a pair's better side inverted                               -> CM3 red
+#   C3 a switched-off run not read as off                          -> CM2, CM4 red
+#   C4 an older run's knowledge.pack kept facts not read as with   -> CM1 red
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun

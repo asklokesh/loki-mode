@@ -189,9 +189,42 @@ leg("first run fills the setup and test sections from the machine card with no m
   mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts: [cf("command", "npm test"), cf("setup", "Run scripts/setup.sh so setupDb has a database")] }));
   const h = K.knowledgeBeforeCommit({ repoDir: d, runDir: join(d, ".git"), baseSha: base, runId: "e10-init", checks: [], changed: ["calc.ts"] }, { ...process.env });
   ok(h && h.initial >= 1, `initial facts: ${JSON.stringify(h)}`); const t = page(d);
-  ok(/## How to set up\n\n- Run scripts\/setup\.sh so setupDb has a database \(scripts\/setup\.sh:setupDb\)/.test(t), `setup section: ${t}`);
+  ok(/## How to set up\n\n- Setup step 1: Run scripts\/setup\.sh so setupDb has a database \(scripts\/setup\.sh:setupDb\)/.test(t), `setup section: ${t}`);
   ok(/## How to build and test\n\n- A check that passed: npm test \(package\.json:"test":\) <!-- loki: id=[0-9a-f]{12} kind=test source=code -->/.test(t), `test section: ${t}`);
   const rf = K.parseKnowFile(readFileSync(join(d, h.file), "utf8")); ok(rf.facts.every((f: { source: string }) => f.source === "code"), "source class code");
+});
+
+leg("#796 the card's setup script becomes numbered steps, never the whole script on one line: shebang, set, assignments, comments, a cd back to the root and control words left out; cd dir && cmd cited in dir (plant: learnedFacts pushes the squashed script as one setup fact)", () => {
+  const [d, base] = repo({ "backend/package.json": '{"name":"api","scripts":{"build":"tsc"}}\n', "frontend/package.json": '{"name":"web","scripts":{"build":"vite build"}}\n' });
+  put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  const script = '#!/bin/bash\nset -euo pipefail\nLOKI_REPO_ROOT="$(pwd)"\n# install the services\ncd backend && npm ci\ncd "$LOKI_REPO_ROOT"\nif [ -d frontend ]; then\n  cd frontend && npm run build\nfi\nexport NODE_ENV=test\nmake nothing-cited\n';
+  const cf = (kind: string, text: string) => ({ kind, key: `${kind}:x`, text, sha: base, lock: "", commit_time: 1, run: "e10-old" });
+  mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts: [cf("setup", script)] }));
+  eq(K.setupSteps(script), ["cd backend && npm ci", "cd frontend && npm run build", "make nothing-cited"], "steps");
+  const r = K.learnedFacts(d, base, []);
+  eq(r.facts.filter((f: { kind: string }) => f.kind === "setup").map((f: { text: string; citation: { path: string; symbol: string } }) => `${f.text} | ${f.citation.path}:${f.citation.symbol}`),
+    ["Setup step 1: cd backend && npm ci | backend/package.json:\"name\"", "Setup step 2: cd frontend && npm run build | frontend/package.json:\"build\":"], "cited steps");
+  ok(r.uncited >= 1, "the uncited step is counted, not written");
+  ok(!r.facts.some((f: { text: string }) => /#!|LOKI_REPO_ROOT=|set -e/.test(f.text)), "no script text in a fact");
+});
+
+leg("#796 the first page carries the test command the Project Model found, beside install, build and lint (plant: initialFacts skips commands.test)", () => {
+  const [d, base] = repo(); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
+  const c = (cmd: string) => ({ cmd, cwd: ".", cite: ["package.json"] });
+  put(d, { ".loki/project.json": JSON.stringify({ schema: "loki.v10.project/1", status: "ok", key: "k1", workspaceKind: "single", workspaceCite: ["package.json"], fingerprintFiles: ["package.json"],
+    packages: [{ name: "calc", root: ".", runner: "node", cite: ["package.json"], commands: { test: c("npm test"), lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, install: null }] }) });
+  const f = K.initialFacts(d, base, { ...process.env });
+  eq(f.filter((x: { kind: string }) => x.kind === "test").map((x: { text: string }) => x.text), ["Run the tests with: npm test"], "test fact");
+});
+
+leg("#773 knowledge-read.json: every run records whether knowledge reached its brief (switch, pages, facts, bytes) and its LOKI_COMPARE_ID; a bad id is dropped (plant: recordKnowledgeRead writes only when facts were read)", () => {
+  const [d, base] = repo(); hand(d, "runs/20261201-e10-a.md", [nf("add is exported")]); const b2 = commit(d, "knowledge merged");
+  const rd = join(TMP, "kr"); mkdirSync(rd, { recursive: true });
+  const read = (env: NodeJS.ProcessEnv) => { K.recordKnowledgeRead(rd, K.runKnowledge(d, b2, env), env); return JSON.parse(readFileSync(join(rd, K.READ_RECORD_FILE), "utf8")); };
+  const on = read({ LOKI_COMPARE_ID: "pair-7" }), off = read({ LOKI_KNOWLEDGE: "off", LOKI_COMPARE_ID: "pair-7" }), bad = read({ LOKI_COMPARE_ID: "no spaces; rm" });
+  const none = (() => { K.recordKnowledgeRead(rd, K.runKnowledge(d, base, {}), {}); return JSON.parse(readFileSync(join(rd, K.READ_RECORD_FILE), "utf8")); })();
+  eq([on.switch, on.read, on.pages, on.facts, on.bytes > 0, on.comparison_id], ["on", true, [".loki-knowledge/runs/20261201-e10-a.md"], 1, true, "pair-7"], "with");
+  eq([off.switch, off.read, off.bytes, off.comparison_id, bad.comparison_id, none.read, none.bytes], ["off", false, 0, "pair-7", null, false, 0], "without");
 });
 
 leg("second run adds one line and regenerates: a new fact on a base that already has KNOWLEDGE.md gives one more fact line and one more change line, no initial facts (plant: regenerateKnowledgeMd reads only this run's file)", () => {

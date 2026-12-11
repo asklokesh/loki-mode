@@ -23,6 +23,7 @@ import { yamlKey } from "../util/yaml_key.ts";
 import { knowledgeOn } from "../util/knowledge.ts";
 import { mergedCard } from "./repomemory.ts";
 import { loadProjectApi } from "../project_model/resolve.ts";
+import { comparisonId } from "../metrics/compare_arms.ts";
 
 export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_RUNS = ".loki-knowledge/runs", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
 export const MAX_FILE_BYTES = 65536, MAX_TEXT = 300, MAX_FILES = 500, READ_BUDGET_CHARS = 3000, RUN_RESULT_FILE = "knowledge-facts.json";
@@ -182,13 +183,25 @@ export function factsBlock(kept: Read["kept"]): string {
 }
 /** What the implement brief carries and what the knowledge.pack event reports. Null when knowledge is off or the read commit has no .loki-knowledge/,
  *  so a repository that never opted in sees no change at all. */
-export function runKnowledge(repoDir: string, baseSha: string | undefined, env: NodeJS.ProcessEnv = process.env): { text: string; record: { files: number; kept: number; dropped: { id: string; file: string; reason: string }[] } } | null {
+export function runKnowledge(repoDir: string, baseSha: string | undefined, env: NodeJS.ProcessEnv = process.env): { text: string; record: { files: number; pages: string[]; kept: number; bytes: number; dropped: { id: string; file: string; reason: string }[] } } | null {
   try {
     if (!knowledgeOn(env) || !baseSha) return null;
     const ref = readRef(repoDir, baseSha); if (!ref || !knowEntries(repoDir, ref).length) return null;
     const r = readKnowledge(repoDir, ref);
-    return { text: factsBlock(r.kept), record: { files: r.files.length, kept: r.kept.length, dropped: r.dropped.slice(0, 50).map(({ id, file, reason }) => ({ id, file, reason })) } };
+    const text = factsBlock(r.kept);
+    return { text, record: { files: r.files.length, pages: [...new Set(r.kept.map((f) => f.file))].slice(0, 50), kept: r.kept.length, bytes: Buffer.byteLength(text), dropped: r.dropped.slice(0, 50).map(({ id, file, reason }) => ({ id, file, reason })) } };
   } catch { return null; }
+}
+
+/** #773 READ RECORD: <runDir>/knowledge-read.json, written at implement whether or not knowledge was read, so recorded runs can be compared with
+ *  and without it (metrics/compare_arms.ts; the record's run copy carries the file). switch: LOKI_KNOWLEDGE; bytes: the facts block the brief got
+ *  (0 when nothing was read); pages: the knowledge files the kept facts came from; comparison_id: LOKI_COMPARE_ID, shared by a with/without pair.
+ *  Never throws. */
+export const READ_RECORD_FILE = "knowledge-read.json";
+export function recordKnowledgeRead(runDir: string, kf: ReturnType<typeof runKnowledge>, env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    writeFileSync(join(runDir, READ_RECORD_FILE), `${JSON.stringify({ v: 1, switch: knowledgeOn(env) ? "on" : "off", read: !!kf?.text, pages: kf?.record.pages ?? [], facts: kf?.record.kept ?? 0, bytes: kf?.text ? kf.record.bytes : 0, comparison_id: comparisonId(env) })}\n`, "utf8");
+  } catch { /* evidence only */ }
 }
 
 // ---------- consent and the write ----------
@@ -279,15 +292,55 @@ export function learnedFacts(repoDir: string, ref: string, checks: { name?: unkn
   }
   try {
     for (const f of mergedCard(repoDir).card.facts) {
-      if (f.kind !== "quirk" && f.kind !== "setup") continue;
+      if (f.kind === "setup") { const s = setupStepFacts(repoDir, ref, f.text); out.push(...s.facts); uncited += s.uncited; continue; } // #796: steps, never the whole script on one line
+      if (f.kind !== "quirk") continue;
       const cite = citeText(repoDir, ref, f.text); if (!cite) { uncited++; continue; }
-      out.push({ kind: f.kind === "setup" ? "setup" : "quirk", scope: ".", text: squash(f.text).slice(0, MAX_TEXT), citation: cite, source: "code" });
+      out.push({ kind: "quirk", scope: ".", text: squash(f.text).slice(0, MAX_TEXT), citation: cite, source: "code" });
     }
   } catch { /* no card */ }
   return { facts: out, uncited };
 }
+/** #796 SETUP STEPS: the machine card's setup is a whole bash script. Each command line of it becomes one "Setup step N" fact, in order, at most
+ *  MAX_SETUP_STEPS: comments, the shebang, `set` options, a bare `cd` back to the root, variable assignments and exports, and shell control words
+ *  (if, then, fi, for, do, done, else, esac, case, {, }) are left out, as is any line longer than MAX_TEXT. A step is kept only when it can be cited
+ *  (citeCommand, else citeText); the rest count as uncited. The page then reads as steps a person can follow. */
+export const MAX_SETUP_STEPS = 8;
+export function setupSteps(script: string): string[] {
+  const out: string[] = [];
+  for (const raw of stripInvisible(script).split(/\r?\n/)) {
+    const l = raw.trim().replace(/\s+#.*$/, "").replace(/\s*(\|\|\s*true|;)\s*$/, "").trim();
+    if (!l || l.startsWith("#") || /^set\s+[-+]/.test(l) || /^(export\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(l) || /^cd\s+("?\$\{?LOKI_REPO_ROOT\}?"?|\.)\s*$/.test(l)) continue;
+    if (/^(if|then|fi|for|do|done|else|elif|esac|case|while|until|[{}]|\(|\))(\s|$)/.test(l) || l.length > MAX_TEXT - 20) continue;
+    if (!out.includes(l)) out.push(l);
+    if (out.length >= MAX_SETUP_STEPS) break;
+  }
+  return out;
+}
+/** A step's citation: each part of a `a && b` chain in turn, in the folder a `cd <dir>` part before it moved to (`cd backend && npm ci` cites
+ *  backend/package.json), else a file and symbol the whole line names. */
+function citeStep(repoDir: string, ref: string, step: string): Citation | null {
+  let cwd = ".";
+  for (const part of step.split("&&").map((x) => x.trim())) {
+    const cd = /^cd\s+"?([A-Za-z0-9_./-]+?)\/?"?$/.exec(part);
+    if (cd) { const d = cd[1]!.replace(/^\.\//, ""); cwd = d === "." ? "." : relOk(d) ? (cwd === "." ? d : `${cwd}/${d}`) : cwd; continue; }
+    const c = citeCommand(repoDir, ref, part, cwd); if (c) return c;
+    if (/^(npm (ci|install|i)|pnpm (i|install)|yarn( install)?|bun install)(\s|$)/.test(part)) { // an install names no script: cite the manifest it installs from
+      const m = { path: cwd === "." ? "package.json" : `${cwd}/package.json`, symbol: '"name"' };
+      if (citationHolds(repoDir, null, m) || citationHolds(repoDir, ref, m)) return m;
+    }
+  }
+  return citeText(repoDir, ref, step);
+}
+function setupStepFacts(repoDir: string, ref: string, script: string): { facts: NewFact[]; uncited: number } {
+  const facts: NewFact[] = []; let uncited = 0, n = 0;
+  for (const step of setupSteps(script)) {
+    const cite = citeStep(repoDir, ref, step); if (!cite) { uncited++; continue; }
+    facts.push({ kind: "setup", scope: ".", text: `Setup step ${++n}: ${squash(step)}`, citation: cite, source: "code" });
+  }
+  return { facts, uncited };
+}
 /** INITIAL KNOWLEDGE: what the first run in a repository (no KNOWLEDGE.md at the read commit) already measured, with no extra model session: the package
- *  roots, install, build and lint commands of the Project Model intake built (.loki/project.json), and the check commands the machine card records as
+ *  roots, install, test, build and lint commands of the Project Model intake built (.loki/project.json), and the check commands the machine card records as
  *  green. Every fact is a code fact cited to the manifest or script file that defines it; one that cannot be cited is left out. */
 export function initialFacts(repoDir: string, ref: string, env: NodeJS.ProcessEnv = process.env): NewFact[] {
   const out: NewFact[] = [];
@@ -302,7 +355,7 @@ export function initialFacts(repoDir: string, ref: string, env: NodeJS.ProcessEn
         if (!c || !squash(c.cmd)) return; const cite = citeCommand(repoDir, ref, c.cmd, c.cwd || root); if (!cite) return;
         out.push({ kind, scope, text: `${say}: ${squash(c.cmd)}${(c.cwd || root) === "." ? "" : ` (in ${c.cwd || root})`}`, citation: cite, source: "code" });
       };
-      cmd(p.install, "setup", "Install dependencies with"); cmd(p.commands?.build, "run", "Build with"); cmd(p.commands?.lint, "run", "Lint with");
+      cmd(p.install, "setup", "Install dependencies with"); cmd(p.commands?.test, "test", "Run the tests with"); cmd(p.commands?.build, "run", "Build with"); cmd(p.commands?.lint, "run", "Lint with"); // #796: the test command too
     }
   } catch { /* no project model: the card and verify still give the test commands */ }
   try {
