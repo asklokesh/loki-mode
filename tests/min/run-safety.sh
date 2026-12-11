@@ -2817,7 +2817,7 @@ const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPE
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession("process", cmd, args' "$S10" \
+grep -q 'isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -q 'launchSession(sessionExecutor(), cmd, args' "$S10" \
     && ok "session.started carries the tier and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
 grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" && grep -q 'road, isolation: isoTier.tier,' "$SUP" && grep -q 'JSON.parse(out), isolation: isoTier.tier' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \

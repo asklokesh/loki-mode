@@ -3,7 +3,7 @@ import { readRunning, RUNNING_STALE_S, runningLineOn, runningNow } from "../runn
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.ts"; export { diffShortstat, diffSignature, untrackedList }; // watchdog diff signature lives with the other tree-change detectors
 import { cancelSessions, sessionsCancelled, trackSession } from "../util/run_pid.ts"; export { cancelSessions }; // one registry covers every provider child (docs/cost-controls.md)
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
@@ -19,7 +19,7 @@ import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, noProgressRounds, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, engine10StaticPrefix, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOff, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAsked, engine10StaticPrefix, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOff, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -203,14 +203,80 @@ const secretsWithheld = new WeakMap<NodeJS.ProcessEnv, { withheld: number; regis
 export const secretsWithheldFrom = (env: NodeJS.ProcessEnv): number => secretsWithheld.get(env)?.withheld ?? 0;
 /** How many package-registry credentials childEnv kept in this env (credential_env.ts REGISTRY_CREDENTIALS; 0 for an env it did not build). */
 export const registryCredentialsKeptIn = (env: NodeJS.ProcessEnv): number => secretsWithheld.get(env)?.registryKept ?? 0;
-/** FLEET EXECUTOR (#827, fleet lane 3): the one place a session's process is launched under an isolation tier. Today the only executor is a process on
- *  this machine, in its own process group (detached) so the whole tree is killed together; the OS sandbox inside it is Claude Code's own (providers.ts
- *  isolationTier). A container or microVM executor (later lanes) is a new case here, and nothing else in the session runner changes. */
-export type SessionExecutor = "process";
-export function launchSession(executor: SessionExecutor, cmd: string, args: string[], o: { cwd?: string; env: NodeJS.ProcessEnv }): ChildProcess {
+/** FLEET EXECUTOR (#827, fleet lane 3): the one place a session's process is launched under an isolation tier. "process": a process on this machine,
+ *  in its own process group (detached) so the whole tree is killed together; the OS sandbox inside it is Claude Code's own (providers.ts
+ *  isolationTier). "container" (#828, fleet lane 7): the same session child, started inside a fresh container (containerRunArgv) and removed when the
+ *  session ends. A microVM executor (a later lane) is a new case here, and nothing else in the session runner changes. */
+export type SessionExecutor = "process" | "container";
+export const sessionExecutor = (env: NodeJS.ProcessEnv = process.env): SessionExecutor => containerAsked(env) ? "container" : "process";
+export function launchSession(executor: SessionExecutor, cmd: string, args: string[], o: { cwd?: string; env: NodeJS.ProcessEnv; sessionId?: string }): ChildProcess {
   switch (executor) {
     case "process": return spawn(cmd, args, { cwd: o.cwd, env: envWithPwd(o.env, o.cwd), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    case "container": { // cmd and args name this machine's bun and Loki; the container runs the image's own (CONTAINER_LOKI), the same version (the run start checked the label)
+      const cwd = resolve(o.cwd ?? process.cwd()), flags = sandboxHardeningFlags();
+      if (typeof flags === "string") throw new Error(`container session refused: ${flags}`); // the run start refused this already; never started with less
+      const name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`;
+      const plan = containerRunArgv({ image: sandboxImage(o.env), name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: containerMounts(cwd, o.env), env: o.env });
+      const child = spawn("docker", plan.argv, { env: plan.clientEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      // killGroupWithGrace signals the docker client, which passes the signal on; a client killed outright would leave the container, so every end removes it by name
+      child.on("exit", () => { spawn("docker", ["rm", "-f", name], { env: plan.clientEnv, stdio: "ignore" }).on("error", () => { /* docker gone: --rm still removes it when it stops */ }); });
+      return child;
+    }
   }
+}
+export const CONTAINER_LOKI = "/opt/loki-mode/loki-ts/dist/loki.js"; // docker/Dockerfile.sandbox: COPY loki-ts/dist to /opt/loki-mode/loki-ts/dist
+const CONTAINER_TMP = "/tmp"; // a tmpfs in the container: HOME and TMPDIR (Claude Code's own state, caches); gone with the container
+/** The names a container session receives (a strict allowlist at this tier, on top of childEnv's secret filter): Loki's own settings, Claude Code's
+ *  settings and login, git identity, locale and terminal. Never PATH, HOME or TMPDIR from this machine, never a toolchain variable that names a host
+ *  path, and never a package-registry credential (the proxy that would inject those outside the boundary is not built yet). A LOKI_ value that is a
+ *  path outside every mount is dropped: the container cannot see it. */
+const CONTAINER_ENV = /^(LOKI_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+|MAX_THINKING_TOKENS|MAX_MCP_OUTPUT_TOKENS|BASH_(DEFAULT|MAX)_TIMEOUT_MS|DISABLE_[A-Z0-9_]+|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|LANG|LC_ALL|LC_CTYPE|TERM|NO_COLOR|FORCE_COLOR|TZ)$/;
+export type ContainerMount = { src: string; dst: string; ro: boolean };
+/** What a container session sees of this machine, each at the same absolute path so every path the session env carries still resolves: the session's
+ *  working folder (read-write), the run's scratch and the config-fence deny log (read-write), and, when the folder is a git checkout or worktree, the
+ *  repository's common git dir read-write so `git add`, `git commit` and `git stash` work, with what host git would later EXECUTE from it laid
+ *  read-only on top: config and hooks and info of the common dir, the admin folders of every other worktree, this worktree's own commondir and gitdir
+ *  pointers and its .git file. Nothing else from the home directory is mounted (no ~/.ssh, ~/.aws, ~/.loki, ~/.claude, Hub token). git: the probe
+ *  (tests replace it). */
+export function containerMounts(cwd: string, env: NodeJS.ProcessEnv, git: (args: string[]) => string | null = (args) => {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] }); return r.status === 0 ? r.stdout.trim() : null;
+}, exists: (p: string) => boolean = existsSync): ContainerMount[] {
+  const out: ContainerMount[] = [{ src: cwd, dst: cwd, ro: false }], rw = (p: string): void => { out.push({ src: p, dst: p, ro: false }); }, ro = (p: string): void => { if (exists(p)) out.push({ src: p, dst: p, ro: true }); };
+  const scratch = env["LOKI_SCRATCH"]; if (scratch && scratch.startsWith("/") && exists(scratch) && !within(scratch, cwd)) rw(scratch);
+  const deny = env["LOKI_E10_FENCE_DENYLOG"]; if (deny && deny.startsWith("/")) { try { if (!exists(deny)) writeFileSync(deny, "", { mode: 0o600 }); rw(deny); } catch { /* the denial record is lost, the restore after the session still runs */ } }
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]), own = git(["rev-parse", "--absolute-git-dir"]);
+  if (common && own) {
+    if (!within(common, cwd)) rw(common);
+    for (const f of ["config", "hooks", "info", "modules"]) ro(join(common, f));
+    if (own !== common) { ro(join(common, "worktrees")); rw(own); ro(join(own, "commondir")); ro(join(own, "gitdir")); ro(join(own, "config.worktree")); ro(join(cwd, ".git")); }
+  }
+  return out;
+}
+const within = (p: string, dir: string): boolean => p === dir || p.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+/** The `docker run` argv for one container session, and the environment of the docker client itself (pure; containerMounts and the hardening flags
+ *  are inputs). Values never appear in argv: every passed name is `--env NAME` and its value sits in the client's environment, which docker reads.
+ *  Fixed: --rm, --init (signals reach the session child, zombies are reaped), a unique --name and the loki.session label, no tty, stdin closed, the
+ *  shared hardening flags, a read-only root with a tmpfs at /tmp (HOME and TMPDIR), the person's own uid and gid (files stay theirs), bridge network
+ *  like a process session, no Docker socket and no home mount. */
+export function containerRunArgv(o: { image: string; name: string; cwd: string; uid: number; gid: number; hardening: string[]; mounts: ContainerMount[]; env: NodeJS.ProcessEnv }): { argv: string[]; clientEnv: NodeJS.ProcessEnv; names: string[]; dropped: string[] } {
+  const inMount = (v: string): boolean => o.mounts.some((m) => within(v, m.dst)), names: string[] = [], dropped: string[] = [];
+  const auth = { ...userAuthSettings(o.env).env, ...o.env };
+  for (const [k, v] of Object.entries(auth)) {
+    if (v === undefined || !(CONTAINER_ENV.test(k) || providerAuthName(k, "claude", auth))) continue;
+    if (/^(LOKI_SDK_NODE_MODULES|LOKI_CLAUDE_CLI)$/.test(k) || (k.startsWith("LOKI_") && v.startsWith("/") && !v.includes(":") && !inMount(v))) { dropped.push(k); continue; } // a host path or host binary the container cannot see
+    names.push(k);
+  }
+  names.sort();
+  const clientEnv: NodeJS.ProcessEnv = { PATH: process.env["PATH"], HOME: process.env["HOME"] };
+  for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"]) if (process.env[k]) clientEnv[k] = process.env[k];
+  for (const k of names) clientEnv[k] = auth[k];
+  for (const m of o.mounts) if (/[,\n]/.test(m.src)) throw new Error(`container session refused: a mounted path holds a comma or newline: ${m.src}`);
+  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
+    "--user", `${o.uid}:${o.gid}`, "--network", "bridge", "--workdir", o.cwd,
+    ...o.mounts.flatMap((m) => ["--mount", `type=bind,src=${m.src},dst=${m.dst}${m.ro ? ",readonly" : ""}`]),
+    "--env", `HOME=${CONTAINER_TMP}`, "--env", `TMPDIR=${CONTAINER_TMP}`, ...names.flatMap((k) => ["--env", k]),
+    "--entrypoint", "bun", o.image, ...SAFE_BUN_FLAGS, CONTAINER_LOKI, "engine10", "session"];
+  return { argv, clientEnv, names, dropped };
 }
 /** S1b FINISH-LINE: the finish line of the session's final text: the last non-empty line, when it is a literal LOKI_DONE, LOKI_ALREADY_DONE: or
  *  LOKI_SPEC_CONFLICT: line ("done", "already_done", "spec_conflict"); null otherwise. A finish line quoted earlier in the session, or any other LOKI_ token
@@ -303,7 +369,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const sessionId = opts.iterationId;
       // stderr is piped and kept (tail only, E-61) for stage.failed diagnostics; always drained via the "data" listener below so a full pipe can never stall the child.
       const guardSnap = isGuarded(cfg.provider) && cfg.lokiRoot ? beginGuard(opts.cwd ?? process.cwd(), cfg.lokiRoot) : null; // PARITY-ENFORCE
-      const child: ChildProcess = launchSession("process", cmd, args, { cwd: opts.cwd, env });
+      const child: ChildProcess = launchSession(sessionExecutor(), cmd, args, { cwd: opts.cwd, env, sessionId }); // #828: a container per session when the run asked for one
       const pgid = child.pid;
       let stdout = "";
       child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });

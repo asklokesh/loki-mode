@@ -559,6 +559,24 @@ export function containerAvailable(image: string, run: (argv: string[]) => { sta
   if (img.status !== 0) return { ok: false, why: `the image ${image} is not on this machine`, imageMissing: true };
   return { ok: true, runtime: `docker ${info.out}`, imageVersion: img.out === "<no value>" ? "" : img.out };
 }
+/** The docker run hardening flags, read from their one source: `autonomy/sandbox.sh hardening-flags` (_sandbox_hardening_args, the list `loki
+ *  sandbox start` uses: cpu, memory and swap limits from LOKI_SANDBOX_CPUS and LOKI_SANDBOX_MEMORY, 256 processes, no-new-privileges, every
+ *  capability dropped, the seccomp profile). An error string when the list cannot be read or misses one of them (the profile file gone): a
+ *  container session is then refused, never started with less. Read once per process. */
+let hardening: string[] | string | null = null;
+export function sandboxHardeningFlags(run?: () => { status: number | null; out: string }): string[] | string {
+  if (run === undefined && hardening !== null) return hardening; // a supplied run (tests) is never cached
+  const r = (run ?? (() => {
+    const x = spawnSync("bash", [join(REPO_ROOT, "autonomy", "sandbox.sh"), "hardening-flags"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
+    return { status: x.error ? null : x.status, out: x.stdout ?? "" };
+  }))(), flags = r.out.split("\n").map((l) => l.trim()).filter(Boolean);
+  const need = ["--cap-drop=ALL", "--security-opt=no-new-privileges:true"].filter((f) => !flags.includes(f));
+  if (!flags.some((f) => f.startsWith("--pids-limit="))) need.push("--pids-limit"); if (!flags.some((f) => f.startsWith("--memory="))) need.push("--memory");
+  if (!flags.some((f) => f.startsWith("seccomp="))) need.push("the seccomp profile (autonomy/seccomp-sandbox.json)");
+  const out = r.status !== 0 ? "autonomy/sandbox.sh hardening-flags did not run" : need.length > 0 ? `the hardening flags miss ${need.join(", ")}` : flags;
+  if (run === undefined) hardening = out;
+  return out;
+}
 let ctrProbed: ReturnType<ContainerProbe> | null = null;
 const containerAvailableOnce: ContainerProbe = (image) => (ctrProbed ??= containerAvailable(image)); // one probe per process; buildSandboxImage forgets it
 /** Builds the missing default image through `loki sandbox build` (autonomy/sandbox.sh build_sandbox_image: the same Dockerfile, context and tag),
@@ -581,7 +599,7 @@ export function containerLogin(env: Readonly<Record<string, string | undefined>>
 }
 /** The container tier, or the refusal: never a process run when a container was asked for. Sessions run in the container; Loki's own checks
  *  (verify, proof reruns, the closing check) still run on this machine, and the line says so. */
-function containerTier(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe): { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
+function containerTier(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe, flags: () => string[] | string = () => sandboxHardeningFlags()): { tier: IsolationTier; asked: "off" | "auto" | "on"; line: string; refuse?: string } {
   const none: IsolationTier = "process, no OS sandbox", asked = sandboxMode(env), image = sandboxImage(env);
   const refuse = (why: string) => ({ tier: none, asked, line: `isolation: ${none}`, refuse: `--isolation container runs each session in a container, but ${why}. Nothing was run.` });
   if (provider !== "claude") return refuse(`${provider} sessions cannot run there yet (the container tier runs claude sessions only); drop container or use --provider claude`);
@@ -590,6 +608,7 @@ function containerTier(provider: string, env: Readonly<Record<string, string | u
   if (!c.ok) return refuse(c.imageMissing ? `${c.why}; build it with \`loki sandbox build\` and run again` : `${c.why}; start Docker and run again, or drop container`);
   const want = getVersion();
   if (c.imageVersion !== want) return refuse(`the image ${image} was built for Loki ${c.imageVersion || "(no version label)"} and this is Loki ${want}; rebuild it with \`loki sandbox build\``);
+  const h = flags(); if (typeof h === "string") return refuse(`${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole`);
   if (!containerLogin(env)) return refuse("no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again");
   const tier: IsolationTier = `container (${c.runtime} ${image})`;
   return { tier, asked, line: `isolation: ${tier}; sessions in container, checks on host` };

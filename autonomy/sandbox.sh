@@ -1201,6 +1201,21 @@ if __name__ == "__main__":
 PYEOF
 }
 
+# Echo the docker run hardening flags, one token per line: resource limits
+# (LOKI_SANDBOX_CPUS, LOKI_SANDBOX_MEMORY, swap off, 256 processes), no new
+# privileges, every capability dropped, and the seccomp profile when it is
+# there. The one list for `loki sandbox start` and for the container session
+# tier (#828, loki-ts engine10/session.ts reads it through `sandbox.sh
+# hardening-flags` and refuses a session when the seccomp line is missing).
+_sandbox_hardening_args() {
+    printf '%s\n' "--cpus=$SANDBOX_CPUS" "--memory=$SANDBOX_MEMORY" "--memory-swap=$SANDBOX_MEMORY" "--pids-limit=256" \
+        "--security-opt=no-new-privileges:true" "--cap-drop=ALL"
+    local seccomp_profile="$SKILL_DIR/autonomy/seccomp-sandbox.json"
+    if [[ -f "$seccomp_profile" ]]; then
+        printf '%s\n' "--security-opt" "seccomp=$seccomp_profile"
+    fi
+}
+
 # Echo the docker run argv fragments the sandbox container needs when the
 # allowlist is on: one token per line (network override first, then proxy env).
 _sandbox_egress_container_args() {
@@ -1372,6 +1387,8 @@ start_sandbox() {
     log_info "  Memory:   $SANDBOX_MEMORY"
 
     # Build docker run command
+    local hardening=() line
+    while IFS= read -r line; do hardening+=("$line"); done < <(_sandbox_hardening_args)
     local docker_args=(
         "run"
         "--name" "$CONTAINER_NAME"
@@ -1379,15 +1396,9 @@ start_sandbox() {
         "--interactive"
         "--tty"
 
-        # Resource limits
-        "--cpus=$SANDBOX_CPUS"
-        "--memory=$SANDBOX_MEMORY"
-        "--memory-swap=$SANDBOX_MEMORY"  # Disable swap
-        "--pids-limit=256"
-
-        # Security hardening
-        "--security-opt=no-new-privileges:true"
-        "--cap-drop=ALL"
+        # Resource limits and security hardening: one list, shared with the
+        # container session tier (_sandbox_hardening_args, `hardening-flags`)
+        "${hardening[@]}"
         "--cap-add=CHOWN"
         # SETUID/SETGID intentionally omitted: container runs as non-root (UID 1000)
         # and should not be able to change UID/GID, which would undermine isolation
@@ -1400,12 +1411,7 @@ start_sandbox() {
         log_info "  Egress:   allowlist only ($(echo "$egress_hosts" | paste -sd, -)); private and link-local ranges blocked"
     fi
 
-    # Add seccomp profile if available
-    local seccomp_profile="$SKILL_DIR/autonomy/seccomp-sandbox.json"
-    if [[ -f "$seccomp_profile" ]]; then
-        docker_args+=("--security-opt" "seccomp=$seccomp_profile")
-        log_info "  Seccomp:  enabled"
-    fi
+    [[ -f "$SKILL_DIR/autonomy/seccomp-sandbox.json" ]] && log_info "  Seccomp:  enabled"
 
     # A5+: workspace-mount allowlist enforcement (opt-in via LOKI_ALLOWED_PATHS).
     #
@@ -2264,6 +2270,9 @@ main() {
             ;;
         expose)
             sandbox_expose ${args[@]+"${args[@]}"}
+            ;;
+        hardening-flags) # the container session tier (#828) reads the shared flag list here; prints only, starts nothing
+            _sandbox_hardening_args
             ;;
         help|--help|-h)
             show_help

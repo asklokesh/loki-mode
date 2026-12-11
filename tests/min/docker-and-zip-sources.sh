@@ -858,4 +858,53 @@ else
     echo "  SKIP: container tier legs: need bun and loki-ts/node_modules"
 fi
 
+# CONTAINER EXECUTOR (#828): the hardening flags have one source (autonomy/sandbox.sh _sandbox_hardening_args, used by `loki sandbox start` and
+# printed by `sandbox.sh hardening-flags`); the docker run argv for one session (session.ts containerRunArgv, pure) carries them, a read-only root,
+# the person's uid, no tty, every value off argv, only the allowlisted names, no home mount and no Docker socket; containerMounts lays the git
+# pieces host git would execute read-only over a writable common dir. A missing seccomp profile is refused, never dropped.
+hf="$(bash "$ROOT/autonomy/sandbox.sh" hardening-flags 2>/dev/null)"
+for f in --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=256 --memory=4g --memory-swap=4g --cpus=2 "seccomp=$ROOT/autonomy/seccomp-sandbox.json"; do
+    grep -qxF -- "$f" <<<"$hf" || bad "sandbox.sh hardening-flags misses $f"
+done
+grep -q '"${hardening\[@\]}"' "$ROOT/autonomy/sandbox.sh" && ! grep -q '^        "--cap-drop=ALL"$' "$ROOT/autonomy/sandbox.sh" \
+    && ok "loki sandbox start and the container session tier take their hardening flags from one list (_sandbox_hardening_args)" || bad "sandbox.sh start_sandbox keeps its own copy of the hardening flags"
+if command -v bun >/dev/null 2>&1 && [ -d "$ROOT/loki-ts/node_modules" ]; then
+    cx="$(cd "$ROOT/loki-ts" && HOME="$T/ctrhome" bun -e '
+const s = await import("./src/engine10/session.ts"), p = await import("./src/runner/providers.ts");
+const hard = ["--cpus=2", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=256", "--memory=4g", "--security-opt", "seccomp=/x.json"];
+const wt = "/w/repo-wt", env = { ANTHROPIC_API_KEY: "x", LOKI_ISOLATION: "container", LOKI_E10_BRIEF_FILE: "/w/repo-wt/.loki/b", LOKI_RUN_TMP: "/var/x", LOKI_CLAUDE_CLI: "/w/repo-wt/stub", JAVA_HOME: "/opt/j", PATH: "/host/bin", HOME: "/Users/me", NPM_TOKEN: "x", GIT_AUTHOR_NAME: "a" };
+const git = (a) => a.includes("--git-common-dir") ? "/w/repo/.git" : "/w/repo/.git/worktrees/repo-wt";
+const mounts = s.containerMounts(wt, env, git, (q) => !/modules$/.test(q));
+const plan = s.containerRunArgv({ image: "img:t", name: "n1", cwd: wt, uid: 501, gid: 20, hardening: hard, mounts, env });
+const a = plan.argv, has = (x) => a.includes(x), seq = (...xs) => a.some((_, i) => xs.every((x, j) => a[i + j] === x));
+console.log([
+  `mounts=${mounts.map((m) => `${m.dst}${m.ro ? ":ro" : ""}`).join(" ")}`,
+  `fixed=${["--rm", "--init", "--read-only"].every(has) && !has("--tty") && !has("-t") && !has("-i") && seq("--user", "501:20") && seq("--name", "n1") && seq("--workdir", wt)}`,
+  `hardening=${hard.every(has)}`,
+  `tmpfs=${seq("--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777") && seq("--env", "HOME=/tmp") && seq("--env", "TMPDIR=/tmp")}`,
+  `names=${plan.names.join(",")}`,
+  `dropped=${plan.dropped.join(",")}`,
+  `novalue=${!a.some((x) => x.includes("ANTHROPIC_API_KEY=")) && plan.clientEnv.ANTHROPIC_API_KEY === "x" && plan.clientEnv.PATH === process.env.PATH}`,
+  `nohome=${!a.some((x) => x.includes("/Users/me") || x.includes("docker.sock"))}`,
+  `tail=${a.slice(a.indexOf("--entrypoint")).join(" ")}`,
+  `refuse=${typeof p.sandboxHardeningFlags(() => ({ status: 0, out: "--cpus=2\n--memory=4g\n--pids-limit=256\n--cap-drop=ALL\n--security-opt=no-new-privileges:true\n" }))}`,
+  `executor=${s.sessionExecutor({ LOKI_ISOLATION: "worktree,container" })}:${s.sessionExecutor({})}`,
+].join("\n"));' 2>&1)"
+    want_cx='mounts=/w/repo-wt /w/repo/.git /w/repo/.git/config:ro /w/repo/.git/hooks:ro /w/repo/.git/info:ro /w/repo/.git/worktrees:ro /w/repo/.git/worktrees/repo-wt /w/repo/.git/worktrees/repo-wt/commondir:ro /w/repo/.git/worktrees/repo-wt/gitdir:ro /w/repo/.git/worktrees/repo-wt/config.worktree:ro /w/repo-wt/.git:ro
+fixed=true
+hardening=true
+tmpfs=true
+names=ANTHROPIC_API_KEY,GIT_AUTHOR_NAME,LOKI_E10_BRIEF_FILE,LOKI_ISOLATION
+dropped=LOKI_RUN_TMP,LOKI_CLAUDE_CLI
+novalue=true
+nohome=true
+tail=--entrypoint bun img:t --no-env-file --config=/dev/null /opt/loki-mode/loki-ts/dist/loki.js engine10 session
+refuse=string
+executor=container:process'
+    [ "$cx" = "$want_cx" ] && ok "container session argv: shared hardening, read-only root with a /tmp tmpfs, the person's uid, no tty, values off argv, strict name allowlist (no PATH, HOME, toolchain or registry token), host-only LOKI_ paths dropped, git config/hooks/pointers read-only over a writable common dir, the image's own Loki as the command, and a missing seccomp line refused" \
+        || { bad "container session argv"; diff <(printf '%s\n' "$want_cx") <(printf '%s\n' "$cx") | sed 's/^/    | /'; }
+else
+    echo "  SKIP: container executor legs: need bun and loki-ts/node_modules"
+fi
+
 finish
