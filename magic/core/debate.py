@@ -502,11 +502,32 @@ class DebateRunner:
                 except ValueError:
                     pass
 
+    def _child_call(self, prompt: str) -> tuple:
+        """#668: lean text-only flags with the user source only, and the prompt with the repository's
+        instruction files in front (autonomy/lib/claude_permissions.py claude_child_call). A copy of magic/
+        without autonomy/ keeps the old argv."""
+        root = str(Path(__file__).resolve().parents[2])
+        added = root not in sys.path
+        if added:
+            sys.path.insert(0, root)
+        try:
+            from autonomy.lib.claude_permissions import claude_child_call
+            return claude_child_call("review", prompt, str(self.project_dir))
+        except ImportError:
+            return [], prompt
+        finally:
+            if added:
+                try:
+                    sys.path.remove(root)
+                except ValueError:
+                    pass
+
     def _build_command(self, prompt: str) -> list:
         """Map self.provider to an argv list."""
         provider = self.provider.lower()
         if provider == "claude":
-            return ["claude", *self._permission_argv(), "-p", prompt]
+            flags, prompt = self._child_call(prompt)
+            return ["claude", *self._permission_argv(), *flags, "-p", prompt]
         if provider == "opencode":
             # Same argv as loki-ts/src/runner/provider_opencode.ts: run --auto [-m provider/model] <prompt>.
             model = os.environ.get("LOKI_OPENCODE_MODEL", "").strip()

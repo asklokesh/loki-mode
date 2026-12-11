@@ -78,3 +78,31 @@ def claude_permission_argv(project_dir: str | None = None, env: dict | None = No
     if done.returncode != 0 or not args:
         return list(_FAIL_CLOSED)
     return args
+
+
+def claude_child_call(role: str, prompt: str, project_dir: str | None = None) -> tuple:
+    """#668: the argv and prompt for a child `claude -p` call from Python (magic, the wiki).
+
+    Runs loki_child_call_argv from autonomy/lib/claude-flags.sh, the one bash route: the lean child flags
+    with the user source only, and the repository's instruction files at the front of the prompt when the
+    project source is dropped. Returns ([], prompt) when bash or the helper is unavailable (a vendored copy
+    without autonomy/), so the call keeps its old argv.
+    """
+    lib = Path(__file__).resolve().with_name("claude-flags.sh")
+    bash = shutil.which("bash")
+    if bash is None or not lib.is_file():
+        return [], prompt
+    script = ('. "$1" >/dev/null 2>&1 || exit 3; __A=(); __P="$(cat; printf x)"; __P="${__P%x}"; '
+              'loki_child_call_argv __A __P "$2" "$3"; '
+              '[ "${#__A[@]}" -gt 0 ] && printf "%s\\0" "${__A[@]}"; printf "\\036%s" "$__P"')
+    try:
+        done = subprocess.run([bash, "-c", script, "_", str(lib), role, project_dir or os.getcwd()],
+                              input=prompt, capture_output=True, text=True, timeout=60,
+                              cwd=project_dir or None, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return [], prompt
+    out = done.stdout
+    if done.returncode != 0 or "\036" not in out:
+        return [], prompt
+    head, _, new_prompt = out.partition("\036")  # flags never hold the separator; the prompt may
+    return [a for a in head.split("\0") if a], new_prompt

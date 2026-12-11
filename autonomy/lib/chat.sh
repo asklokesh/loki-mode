@@ -316,7 +316,12 @@ _chat_send() {
     local mode="$1" text="$2"
     if [ "$_CHAT_PROVIDER" = "claude" ]; then
         command -v claude >/dev/null 2>&1 || { echo "loki chat: claude CLI not found. Fix (same as loki doctor):" >&2; _loki_req_fix_line claude >&2; return 1; }
-        local -a args=(-p "$text" --append-system-prompt "$_LOKI_CHAT_SYSTEM_PROMPT")
+        # #668: user source only (autonomy/loki _loki_user_source_for); every turn's system prompt carries the repository's
+        # instruction files, since it is not kept across --continue turns. Only the pair, not the lean child flags: a chat
+        # keeps the person's own MCP servers and slash commands.
+        local sys="$_LOKI_CHAT_SYSTEM_PROMPT"; local -a ss=()
+        if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" sys ss; fi
+        local -a args=(-p "$text" --append-system-prompt "$sys" ${ss[@]+"${ss[@]}"})
         if [ "$mode" = "plan" ]; then args+=(--permission-mode plan); else args+=(--permission-mode acceptEdits); fi
         [ -n "$_CHAT_MODEL" ] && args+=(--model "$_CHAT_MODEL")
         [ "$_CHAT_STARTED" = "1" ] && args+=(--continue)
@@ -454,7 +459,10 @@ cmd_chat() {
 
     if [ "$tui" = "1" ]; then
         command -v claude >/dev/null 2>&1 || { echo "loki chat: claude CLI not found. Fix (same as loki doctor):" >&2; _loki_req_fix_line claude >&2; return 1; }
-        local -a targs=(--append-system-prompt "$_LOKI_CHAT_SYSTEM_PROMPT")
+        # #668: the interactive session loads the user source only too; the instruction files join the system prompt.
+        local tsys="$_LOKI_CHAT_SYSTEM_PROMPT"; local -a tss=()
+        if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" tsys tss; fi
+        local -a targs=(--append-system-prompt "$tsys" ${tss[@]+"${tss[@]}"})
         [ -n "${LOKI_MODEL:-}" ] && targs+=(--model "$LOKI_MODEL")
         exec claude "${targs[@]}"
     fi

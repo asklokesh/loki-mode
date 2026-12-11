@@ -792,6 +792,15 @@ LN="$(lean help.new 0 1 docs user-source | pair)|$(lean help.new 0 1 docs | pair
 [ "$LN" = "--setting-sources user|--setting-sources project|--setting-sources project|--setting-sources user|none" ] \
     && ok "#668 lean: user-source gives user, no argument keeps project, the knob gives project, LOKI_LEAN_CHILDREN=0 still gives user, an old CLI gives no pair" || bad "#668 lean gave: $LN"
 
+# --- loki_child_call_argv (claude-flags.sh) and its Python entry claude_child_call: grill, loki docs, the wiki and magic route their child claude
+# calls through it (edit, chat and the quickstart classifier use _loki_user_source_for) (written 2026-12-11, not yet run in this suite). Each gives the user source only and the repository's CLAUDE.md
+# text at the front of the prompt, with the prompt's own text (trailing newlines included) kept after it. Plant: drop the loki_prepend_instructions
+# line from loki_child_call_argv (both cells lose instr=1).
+RM7_REPO="$(rm7_repo child)"
+CC_SH="$(cd "$RM7_REPO" && rm7_env RM7_L=child RM7_HELP="$RM7/help.new" LOKI_BARE_SUBCALLS=0 bash -c '. "$1/autonomy/lib/claude-flags.sh"; a=(); p=$'"'"'PROMPT-TAIL\n\n'"'"'; loki_child_call_argv a p edit "$PWD"; s="none"; prev=""; for x in "${a[@]}"; do [ "$prev" = --setting-sources ] && s="$x"; prev="$x"; done; case "$p" in *RM7-CLAUDE-MD-TEXT*PROMPT-TAIL$'"'"'\n\n'"'"') i=1 ;; *) i=0 ;; esac; printf "ss=%s:instr=%d" "$s" "$i"' _ "$ROOT" 2>/dev/null)"
+CC_PY="$(cd "$RM7_REPO" && rm7_env RM7_L=child RM7_HELP="$RM7/help.new" LOKI_BARE_SUBCALLS=0 python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from autonomy.lib.claude_permissions import claude_child_call; f, p = claude_child_call("docgen", "PROMPT-TAIL", "."); s = f[f.index("--setting-sources") + 1] if "--setting-sources" in f else "none"; print("ss=%s:instr=%d:tools=%d" % (s, int("RM7-CLAUDE-MD-TEXT" in p and p.endswith("PROMPT-TAIL")), int("--tools=" in f)))' "$ROOT" 2>/dev/null)"
+[ "$CC_SH|$CC_PY" = "ss=user:instr=1|ss=user:instr=1:tools=1" ] && ok "#668 child calls: the bash helper and its Python entry give the user source only and lead the prompt with the repository's instruction files" || bad "#668 child calls gave: $CC_SH|$CC_PY"
+
 # --- the bash text equals projectGuidance (the TypeScript text engine sessions carry), on the fixture with a cut file, a symlink and a closing tag ---------
 RM7_REPO="$(rm7_repo guid)"
 # READ PATH (ADR-0007 section 5): both sides read the committed files, never the work tree, and say so; an uncommitted CLAUDE.md line must not ride.

@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -46,6 +47,27 @@ _SUPPORTED_PROVIDERS = {"claude", "opencode"}
 # Default timeout in seconds for a single provider invocation. Matches
 # the 120s used by the shell _docs_invoke_provider helper.
 _DEFAULT_TIMEOUT_SECONDS = 120
+
+
+def _claude_child_call(prompt: str, project_dir: str) -> tuple:
+    """#668: lean text-only flags with the user source only, and the prompt with the repository's instruction
+    files in front (autonomy/lib/claude_permissions.py claude_child_call). A copy of magic/ without autonomy/
+    keeps the old argv."""
+    root = str(Path(__file__).resolve().parents[2])
+    added = root not in sys.path
+    if added:
+        sys.path.insert(0, root)
+    try:
+        from autonomy.lib.claude_permissions import claude_child_call
+        return claude_child_call("docgen", prompt, project_dir)
+    except ImportError:
+        return [], prompt
+    finally:
+        if added:
+            try:
+                sys.path.remove(root)
+            except ValueError:
+                pass
 
 
 class ComponentGenerator:
@@ -177,7 +199,8 @@ class ComponentGenerator:
             base_cmd.extend([timeout_bin, str(self.timeout_seconds)])
 
         if provider == "claude":
-            cmd = base_cmd + [binary, "-p", prompt]
+            flags, prompt = _claude_child_call(prompt, str(self.project_dir))
+            cmd = base_cmd + [binary, *flags, "-p", prompt]
         elif provider == "opencode":
             model = os.environ.get("LOKI_OPENCODE_MODEL", "").strip()
             cmd = base_cmd + [binary, "run", "--auto", *(["-m", model] if model else []), prompt]

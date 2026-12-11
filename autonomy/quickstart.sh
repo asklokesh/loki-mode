@@ -845,12 +845,15 @@ _qs_classify_invoke() {
             while IFS= read -r _qs_a; do _LOKI_PERM_ARGV+=("$_qs_a"); done <<< "$_qs_out"
         fi
     fi
+    # #668: user source only, the repository's instruction files leading the prompt (autonomy/loki _loki_user_source_for).
+    local _qs_lean=()
+    if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" prompt _qs_lean; fi
     if [ -n "$to" ]; then
         out=$(SHELL="$_qs_shell" CAVEMAN_DEFAULT_MODE=off "$to" "${LOKI_QUICKSTART_CLASSIFY_TIMEOUT}" \
-                  claude "${_LOKI_PERM_ARGV[@]}" -p "$prompt" 2>/dev/null) || rc=$?
+                  claude "${_LOKI_PERM_ARGV[@]}" ${_qs_lean[@]+"${_qs_lean[@]}"} -p "$prompt" 2>/dev/null) || rc=$?
     else
         out=$(SHELL="$_qs_shell" CAVEMAN_DEFAULT_MODE=off \
-                  claude "${_LOKI_PERM_ARGV[@]}" -p "$prompt" 2>/dev/null) || rc=$?
+                  claude "${_LOKI_PERM_ARGV[@]}" ${_qs_lean[@]+"${_qs_lean[@]}"} -p "$prompt" 2>/dev/null) || rc=$?
     fi
     [ "$rc" -ne 0 ] && return 1
     [ -z "$out" ] && return 1

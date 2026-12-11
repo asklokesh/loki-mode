@@ -423,6 +423,8 @@ loki_lean_child_flags() {
     fi
     if loki_subcall_bare_enabled; then
         printf '%s\n' "--bare"
+        # #668: --bare skips hooks and CLAUDE.md discovery, not the settings files, so an opted-in caller still drops the project source.
+        [ "$user_source" = "user-source" ] && loki_setting_sources_args ""
     else
         if [ "$user_source" = "user-source" ]; then
             loki_setting_sources_args "project"
@@ -446,6 +448,23 @@ loki_lean_child_flags() {
             fi
             ;;
     esac
+    return 0
+}
+
+# loki_child_call_argv <array-name> <prompt-variable-name> <role> [dir]: the one #668 route for a child `claude -p`
+# call (both names are literals of the caller). Appends `loki_lean_child_flags <role> user-source` to the named argv
+# array; when that set drops the project source (--setting-sources user) or runs --bare (which skips CLAUDE.md
+# discovery), the repository's instruction files from [dir] lead the named prompt (loki_prepend_instructions).
+# autonomy/lib/claude_permissions.py claude_child_call runs this same function for the Python sites.
+loki_child_call_argv() {
+    local __arr="$1" __pvar="$2" __role="$3" __cdir="${4:-$PWD}" __l __prev="" __drop=0
+    while IFS= read -r __l; do
+        [ -n "$__l" ] || continue
+        eval "$__arr+=(\"\$__l\")"
+        if { [ "$__prev" = "--setting-sources" ] && [ "$__l" = "user" ]; } || [ "$__l" = "--bare" ]; then __drop=1; fi
+        __prev="$__l"
+    done < <(loki_lean_child_flags "$__role" user-source 2>/dev/null)
+    if [ "$__drop" = 1 ] && [ -n "$__pvar" ]; then loki_prepend_instructions "$__pvar" "$__cdir"; fi
     return 0
 }
 

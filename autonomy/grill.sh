@@ -250,12 +250,9 @@ grill_invoke_provider() {
             _gr_shell="$(_loki_claude_shell_value 2>/dev/null || printf '%s' "${SHELL-}")"
             # lean child flags (text-only role, no tools/MCP/slash commands) and
             # a ledger line per call via --output-format json (unwrapped below).
-            local _gr_lf _gr_ledger=false
-            if type loki_lean_child_flags >/dev/null 2>&1; then
-                while IFS= read -r _gr_lf; do
-                    [ -n "$_gr_lf" ] && _gr_argv+=("$_gr_lf")
-                done < <(loki_lean_child_flags "$role" 2>/dev/null)
-            fi
+            # #668: user source only, the repository's instruction files leading the prompt (claude-flags.sh).
+            local _gr_ledger=false
+            if type loki_child_call_argv >/dev/null 2>&1; then loki_child_call_argv _gr_argv prompt "$role" "$PWD"; fi
             if type loki_child_ledger_append >/dev/null 2>&1; then
                 _gr_ledger=true
                 _gr_argv+=("--output-format" "json")
