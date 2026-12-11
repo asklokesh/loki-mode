@@ -611,7 +611,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   }
   { // BARE-SESSION F10: what the environment alone decides, before any child run, issue fetch, preflight read or epic split: the unknown-value warning, the scope (full
     // with its reason, never a refusal) and, for an explicit bare still in scope, a conflicting switch (exit 2). The model and the road are decided after the road below.
-    const cm = await import("../util/claude_model.ts"), block = sessionScopeBlock(process.env, provider);
+    const cm = await import("../util/claude_model.ts"), block = sessionRunScope(process.env, provider, { isIssue: true, sealPatch: sealPatch !== null }); // #756: --seal-existing and LOKI_E10_PROVE_BY_RUNNING=0 put every road out of scope, so they give full with the reason, never the exit 2
     const early = cm.sessionModeChoice(process.env, { provider, inScope: block === null, ...(block ? { scopeWhy: block } : {}), conflicts: sessionModeConflicts(process.env) });
     if (early.warning) process.stderr.write(`${early.warning}\n`);
     if (early.refuse) { process.stderr.write(`${early.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }

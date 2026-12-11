@@ -5297,4 +5297,10 @@ console.log([p.startsWith("Receipt is PARTIAL, not ready to merge. Loki deep ver
 [ "$L683" = "true,true" ] && ok "#683 deep status: a green deep verify beside a PARTIAL receipt leads with the receipt verdict; VERIFIED reads as before" || bad "#683 deep status gave '$L683'"
 # ---- #683 DEEP STATUS end ----
 
+# ---- #756 ROUTE --session: the shell route refuses a missing, empty, flag-shaped or repeated --session value as commands/start.ts does, and never takes the
+# next flag as the mode. Plant: put back `--session) session_mode="$val"; continue ;;` in autonomy/route.sh and every refusal below reads empty.
+L756="$(bash -c '. "$1/autonomy/route.sh"; for c in "--session" "--session=" "--session --no-pr" "--session bare --session full"; do read -ra a <<< "$c"; loki_route_resolve start "do a thing" "${a[@]}" 2>/dev/null; printf "%s|" "$R_ERR"; done' _ "$ROOT")"
+case "$L756" in "loki: --session needs a value, got nothing "*"|loki: --session needs a value, got an empty value "*"|loki: --session needs a value, got '--no-pr' "*"|loki: --session was given more than once; pass it a single time|") ok "#756 route --session: missing, empty, flag-shaped and repeated values are refused with the start.ts wording" ;; *) bad "#756 route --session gave '$L756'" ;; esac
+# ---- #756 ROUTE --session end ----
+
 finish

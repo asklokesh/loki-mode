@@ -213,7 +213,13 @@ loki_route_resolve() {
                     --prd|--brief) input_flag="$name"; positionals+=("$val"); continue ;;
                     --provider) provider_flag="$val"; passthru+=(--provider "$val"); continue ;;
                     --session-model) session_model="$val"; continue ;;
-                    --session) session_mode="$val"; continue ;; # BARE-SESSION: the build-session mode (engine10/supervisor.ts validates it; bin/loki exports LOKI_SESSION)
+                    --session) # BARE-SESSION: the build-session mode (engine10/supervisor.ts validates it; bin/loki exports LOKI_SESSION). #756: a missing, empty, flag-shaped or repeated value is refused as commands/start.ts refuses it
+                        if [ -z "$val" ] || { [ "$name" = "$a" ] && [ "${val#-}" != "$val" ]; }; then
+                            if [ "$name" = "$a" ] && [ "$i" -gt "$n" ]; then val="nothing"; elif [ -z "$val" ]; then val="an empty value"; else val="'$val'"; fi
+                            [ -n "$cap_err" ] || cap_err="loki: --session needs a value, got $val (use --session=VALUE for a dash-leading value)"
+                        elif [ -n "$session_mode" ]; then [ -n "$cap_err" ] || cap_err="loki: --session was given more than once; pass it a single time"
+                        else session_mode="$val"; fi
+                        continue ;;
                     # ROLE-MODELS: per-role models for engine10 (loki-ts/src/util/claude_model.ts roleSettings validates them; bin/loki exports R_ROLE_ENV)
                     --plan-model|--dev-model|--test-model|--review-model|--advisor-model|--helper-model|--escalate-model|--models) R_ROLE_ENV+=("$(_route_role_key "$name")=$val"); continue ;;
                     --budget|--budget-limit|--max-cost) passthru+=(--max-cost "$val"); R_MAXCOST="$val"; continue ;;
