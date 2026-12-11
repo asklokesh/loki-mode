@@ -57,6 +57,18 @@ await leg("unpriced cost reads unpriced, never $0", () => {
   eq(model.money({ cost_usd: null, partial_usd: 1.5 }), "$1.50+", "partial");
   eq(model.money({ cost_usd: 0, partial_usd: null }), "$0.00", "measured zero");
 });
+// E2: red if unpricedWhy returns null for an unpriced run, guesses a dollar figure, or spentPhrase goes back to `${money(r)} spent` ("unpriced spent").
+await leg("an unpriced run says why in plain words and shows the tokens it used, never a price", () => {
+  const ok = (c: boolean, w: string) => { if (!c) throw new Error(w); };
+  const base = { cost_usd: null, partial_usd: null, measured_sessions: 0, total_sessions: 3, token_sessions: 3, input_tokens: 12400, output_tokens: 40100, status: "completed" };
+  const why = model.unpricedWhy(base) ?? "";
+  ok(why.includes("a run on a subscription has no dollar price") && why.includes("12 thousand tokens in and 40 thousand out") && !why.includes("$"), `why: ${why}`);
+  eq(model.spentPhrase(base), "12 thousand tokens in and 40 thousand out, no dollar price", "header phrase");
+  eq(model.spentPhrase({ ...base, token_sessions: 0, input_tokens: null, output_tokens: null, total_sessions: 0, status: "running" }), "nothing measured yet", "running, nothing yet");
+  ok((model.unpricedWhy({ ...base, measured_sessions: 1, partial_usd: 0.5 }) ?? "").startsWith("1 of 3 sessions reported a dollar price"), "partly priced");
+  eq([model.unpricedWhy({ ...base, cost_usd: 1.2 }), model.spentPhrase({ ...base, cost_usd: 1.2 })], [null, "$1.20 spent"], "priced");
+  ok(model.workCostLine({ attempts: 1, cost_usd_total: null, latest: { cost_usd: null } }).startsWith("no dollar price. Not every attempt reported a dollar price"), "work cost line");
+});
 await leg("weekly spend counts unpriced runs apart", () => {
   const now = Date.parse("2026-11-26T12:00:00Z");
   const w = model.weekly([row({ verdict: "VERIFIED", status: "completed", cost_usd: 2 }), row({ verdict: "FAILED", status: "completed" }), row({ verdict: "VERIFIED", status: "completed", cost_usd: 1, started_at: "2026-11-10T10:00:00Z" })], now);
