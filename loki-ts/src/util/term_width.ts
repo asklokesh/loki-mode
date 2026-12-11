@@ -42,6 +42,15 @@ export function clipWords(s: string, max: number): string {
   const cut = s.slice(0, max - 3), sp = cut.lastIndexOf(" ");
   return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, "")}...`;
 }
+/** CLEAN-TITLE: the one title of a free-text task, for the Hub, `loki runs`, the Outcome header, the receipt and the pull request. A task whose first line
+ *  is a markdown heading (a PRD) keeps that heading; else the title a model wrote for it (sizing.ts JudgedSize.title); else the first clause of the first
+ *  line, cut at a word to about 60 characters with "...". The full text is never replaced, only titled. */
+export function taskTitle(task: string, model?: string | null): string {
+  const first = (task.split("\n").find((l) => l.trim() !== "") ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), h = /^#{1,6}\s+(.+)$/.exec(first);
+  if (h) return clipWords(h[1]!.trim(), 80);
+  if (model && model.trim()) return model.trim();
+  return clipWords(first.split(/(?<=[.;:!?])\s+/)[0]!.replace(/[.;:!?]+$/, "").trim(), 60);
+}
 /** #746: the first sentence of a model-written or harness line, for a plain summary with the rest under Details. A sentence ends at . ? or ! followed by
  *  whitespace and then a capital letter, an opening quote or bracket, or the end; never inside calc.test.ts:7, v1.2, a path or after e.g. / i.e. / etc.
  *  No end within max: clipWords (cut at a word, never mid-word). Whitespace runs collapse to one space. */

@@ -16,7 +16,7 @@ import { intentSection } from "../../util/intent_card.ts";
 import { specPrLine } from "../../util/spec_file.ts"; import { triagePrLine } from "../../features/triage.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
-import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine } from "../../util/term_width.ts";
+import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
 import { parseSliceHead, sealAccuracyOfFile, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
 import { postReceiptComment, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, draftEarlyOn, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
@@ -131,7 +131,7 @@ export function prTitle(verdict: Verdict, runDir: string, task: string, failing:
   let what = slice?.title ?? "", ref = slice ? ` (#${slice.n} ${slice.id})` : "";
   if (!slice) {
     try { const i = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { title?: unknown; number?: unknown }; if (typeof i.title === "string" && one(i.title)) { what = one(i.title); ref = Number.isInteger(i.number) && (i.number as number) > 0 ? ` (#${i.number as number})` : ""; } } catch { /* a text task has no issue.json */ }
-    if (!what) what = first;
+    if (!what) what = taskTitle(task, readJudgedSize(runDir)?.title); // CLEAN-TITLE: a text task's PR gets the intake title (the model's, else the first clause), never a 90-word line
   }
   const head = verdict === "PARTIAL" ? (display === DISPLAY_READY ? `[${DISPLAY_READY}] ` : "[PARTIAL] ") : verdict === "FAILED" ? failedLabel(failing) : verdict === "SPEC_CONFLICT" ? "[NEEDS ANSWER] " : "", room = TITLE_MAX - head.length - ref.length;
   if (!what) return `${head}Loki change${ref}`;

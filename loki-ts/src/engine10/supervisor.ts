@@ -4,7 +4,7 @@ import { routeStartLine } from "../runner/router/route_block.ts";
 import { execFileSync, spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
 import { diffAgainstBase } from "../util/safe_git.ts"; import { maskOutbound, redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
-import { terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV, type SessionModeConflict } from "../util/claude_model.ts";
+import { taskTitle, terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV, type SessionModeConflict } from "../util/claude_model.ts";
 import { diffStat, runHead, formatRunSummary, handoffSection, readRiskSummary, writeHandoff, withNextBlock, withRiskLine, nextOf, resultOf, summaryObject, useColor } from "../util/run_summary.ts"; // OC-OUTPUT, RISKTIER
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
@@ -686,13 +686,14 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   }
   if (!isIssue) for (const e of [env, process.env]) delete e[ISSUE_LABELS_ENV]; // a text goal never inherits an issue's labels
   const road = runRoad(task, { isIssue, spec: spec !== null, sealPatch: sealPatch !== null, provider }); for (const e of [env, process.env]) { if (road === "work") e[WORK_ROAD_ENV] = "1"; else delete e[WORK_ROAD_ENV]; } // RW-02 ONE ROAD: decided once, after the group entry above, and carried to every worker of the run; an inherited value never decides
+  let modelTitle: string | undefined; // CLEAN-TITLE: the title the intake judge wrote for a text task, recorded on run.started below
   { // #815 TEXT SPLIT: a text task the intake judge reads as several independent deliverables. The judge is the plan stage's one intake-size call, asked here
     // and recorded (judged-size.json), so the plan stage reads it instead of asking again. Split on (LOKI_TEXT_SPLIT=1, --split): the parts are planned, shown
     // and built (commands/issues_run.ts startTextEpic); null runs the task as one run. Split off (the default): one plain sentence before the build, and the same
     // sentence on the plan stage's event for the Hub (split-note.json). Never for an issue, a spec, a sealed patch, --deep, --json, a continued draft or a part run.
     const sz = await import("./sizing.ts");
     if ((road === "work" || road === "text") && !isIssue && spec === null && sealPatch === null && !deep && !json && continueFrom === null && process.env.LOKI_SPEED !== "0" && !process.env.LOKI_UNIT_ID && !process.env[sz.SPLIT_PART_ENV] && !process.env.LOKI_MILESTONE) {
-      const judged = await textIntakeSize(repoDir, runDir, task);
+      const judged = await textIntakeSize(repoDir, runDir, task); modelTitle = judged?.title;
       if (judged?.size === "large") {
         if (sz.textSplitOn(process.env)) { const ep = await irm.startTextEpic({ repoDir, runDir, noPr, provider, capUsd: cap.usd, task, reason: judged.reason, ...(judged.pieces ? { pieces: judged.pieces } : {}) }); if (ep !== null) return ep; }
         else { const note = sz.splitSuggestion(judged); if (note) { process.stdout.write(`${note}\n`); try { writeFileSync(join(runDir, sz.SPLIT_NOTE_FILE), JSON.stringify({ note }), "utf8"); } catch { /* the terminal line was said */ } } }
@@ -778,7 +779,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet,
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
-      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,
+      task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), // CLEAN-TITLE road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`, ...runIntent(repoDir),
       ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env)).catch(() => ({}))), // RELEASE C: the runner and who started it, recorded in the signed log

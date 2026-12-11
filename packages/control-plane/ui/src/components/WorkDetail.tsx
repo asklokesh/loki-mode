@@ -161,6 +161,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
 }) {
   const [extra, setExtra] = useState<Extra | null>(null);
   const [decAbsent, setDecAbsent] = useState(false);
+  const [askedOpen, setAskedOpen] = useState(false); // CLEAN-TITLE: "What was asked" past its first lines
   const sw = useStartWatch();
   const [pub, setPub] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null; url: string | null }>({ busy: false, msg: null, url: null });
   useEffect(() => { setExtra(null); }, [section, r.source_id, r.run_id]);
@@ -270,6 +271,8 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
           </div>
           {status ? <p className="plain" role="status">{status}.</p> : null}
+          {d?.asked ? (() => { const a = d.asked, lines = a.split("\n"), long = lines.length > 4 || a.length > 360, head = long && !askedOpen ? `${lines.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
+            return <div className="card"><div className="eyebrow">What was asked</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
           <RunTabs tabs={tabs} active={shown} onPick={pick} />
         </div>
       </div>

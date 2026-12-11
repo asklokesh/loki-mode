@@ -12,7 +12,7 @@ import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verif
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
 import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
-import { clipWords } from "../../../../loki-ts/src/util/term_width.ts";
+import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 
@@ -135,6 +135,7 @@ const intakeData = (db: Db, sourceId: string, runId: string): Record<string, unk
 /** The task title the intake stage recorded (its `title`, else the first line of `task`), cut at a word to 140 characters, for list rows of runs
  *  that have no issue ref. Null when intake has not completed. GET /v1/work reads the intake data of a page in one query. */
 export function titleOf(d: Record<string, unknown> | undefined | null): string | null {
+  if (d?.["source"] === "text" && !d?.["title_source"] && typeof d?.["task"] === "string" && d["task"].trim()) return taskTitle(d["task"]); // CLEAN-TITLE: a free-text run from before the model title: its first clause, cut at a word (util/term_width.ts taskTitle)
   const t = fullTitleOf(d);
   return t ? clipWords(t, 140) : null;
 }
@@ -182,7 +183,7 @@ export function holdingItems(plain: readonly PlainHold[], dlItems: readonly Disp
 }
 const withLive = (db: Db, r: typeof runs.$inferSelect) => {
   const intake = intakeData(db, r.sourceId, r.runId), full = fullTitleOf(intake), title = titleOf(intake);
-  const p = { ...parseRun(r), title, ...(full && full !== title ? { title_full: full } : {}) };
+  const p = { ...parseRun(r), title, ...(full && full !== title && intake?.["source"] !== "text" ? { title_full: full } : {}) }; // CLEAN-TITLE: a text run's heading is its title; the request itself is under it (runDetail asked)
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
   return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
 };
@@ -370,6 +371,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     stages_completed: f.completed,
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: notProven.map((l) => plainHold(l, { verdict: r.verdict, heldByKinds })), // #746: one plain sentence per line, the raw line kept
+    ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown

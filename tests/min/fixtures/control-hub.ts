@@ -183,6 +183,21 @@ await leg("a title cut mid-word by an older intake reads whole: list and work pa
   eq([d.title === lt, d.title_full], [true, long], "work page keeps the full title");
   t.close();
 });
+// CLEAN-TITLE (written 2026-12-10, not run): a free-text run's title is the one its intake judge wrote (intake title_source "model"); an older text run
+// gets its first clause cut at a word (util/term_width.ts taskTitle); the work page heading is that title and the whole request comes back as `asked`.
+// Defect: runs.ts titleOf drops the text-run branch (the old run's title reads the 140-character first line, and title_full returns).
+await leg("a free-text run is titled by its intake judge, an older one by its first clause; the whole request is under the title", async () => {
+  const t = mk(), task = `Please completely redesign the user interface of this application so it looks modern and consistent across every page, and add an AI chat assistant. ${"More words. ".repeat(10)}`;
+  const intake = (o: Record<string, unknown>) => ev("w-t", 1, "stage.completed", { source: "text", task, ...o }, "intake");
+  for (const [run, o] of [["w-m", { title: "Redesign the UI and add a chat assistant", title_source: "model" }], ["w-o", { title: task.slice(0, 72) }]] as const) {
+    const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: run, events: [ev(run, 0, "run.started", { task_source: "text", origin_repo: "acme/api" }), { ...intake(o), run }] }) }), LOOP);
+    eq(r.status, 200, `ingest ${run}`);
+  }
+  const m = (await call(t, "/v1/runs/s1/w-m")).json, o = (await call(t, "/v1/runs/s1/w-o")).json;
+  eq([m.title, m.title_full ?? null, typeof m.asked === "string" && m.asked.startsWith("Please")], ["Redesign the UI and add a chat assistant", null, true], "model title");
+  ok(typeof o.title === "string" && o.title.length <= 60 && o.title.endsWith("...") && o.title_full === undefined, `older text run: ${o.title}`);
+  t.close();
+});
 
 // E3: red if app.ts versions() drops latest_version, or reads the registry itself instead of the injected latestVersion source.
 await leg("GET /v1/service names the newest release from the injected source, and null when none is given (no registry read in a test)", async () => {
