@@ -94,5 +94,3 @@ loki modernize ./legacy-service --to python3 --resume mod-20260928T143022Z-ab12c
 - A unit is claimed proven only when its captured-case equivalence rate is
   100%, including held-out cases. Anything short of that stays NOT PROVEN
   with its reason; the tool never claims more than the evidence supports.
-- `--workers` above 32 requires `--remote`; without it, the run fails
-  rather than silently capping the value.
