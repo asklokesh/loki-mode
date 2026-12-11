@@ -2842,8 +2842,8 @@ cmd_stop() {
                 echo "                     Other folders keep running. Marks this"
                 echo "                     project stopped in the dashboard registry."
                 echo "  loki stop 52       Stop only session #52 in this folder."
-                echo "  loki stop --all    Stop EVERY loki runner on this machine"
-                echo "                     (legacy machine-wide behavior)."
+                echo "  loki stop --all    Stop every live Loki 10 run you own: this folder,"
+                echo "                     your registered projects and Loki's own checkouts"
                 echo ""
                 echo "The shared dashboard stays up if other projects are still"
                 echo "running; it is stopped only when no project remains (or --all)."
@@ -2977,7 +2977,7 @@ cmd_stop() {
     # stop route makes (loki internal stop-run). The pid files below belong to the removed legacy loop; a Loki 10 run
     # never writes them, so without this `loki stop` reported "No active session" and left the run going.
     local _e10_stopped=0
-    if _loki_e10_active_run; then
+    if [ "$stop_all" != true ] && _loki_e10_active_run; then
         # the delegate execs bun on success; on a missing or broken bun it returns 1 with the reason, said here (the subshell drops it otherwise)
         if ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate internal stop-run || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop needs the Bun engine to stop a Loki 10 run: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ); then
             _e10_stopped=1
@@ -3168,7 +3168,7 @@ PYDASH
         else
             echo -e "${RED}STOP signal sent. Execution will halt immediately.${NC}"
         fi
-    elif [ "$_docker_reaped" != "1" ] && [ "$_e10_stopped" != "1" ]; then
+    elif [ "$_docker_reaped" != "1" ] && [ "$_e10_stopped" != "1" ] && [ "$stop_all" != true ]; then
         echo -e "${YELLOW}No active session running.${NC}"
         if [ -f "$LOKI_DIR/STOP" ]; then
             echo "STOP signal already present."
@@ -3177,22 +3177,11 @@ PYDASH
         fi
     fi
 
-    # v7.7.30: --all preserves the legacy machine-wide kill. It runs even when
-    # the current folder has no live session (the "clean everything" use case),
-    # reaping every folder's orphaned loki-run-* temp script (SIGTERM, SIGKILL).
-    #
-    # The kill pattern is "loki-run-" for real users and is NOT user-overridable
-    # at the CLI -- that is the documented machine-wide behavior. LOKI_STOP_ALL_PATTERN
-    # exists ONLY so the test suite can exercise this exact code path against its
-    # own uniquely-marked fake runners without SIGKILLing an unrelated live
-    # loki-run-* on the same machine (e.g. a long SWE-bench instance). It defaults
-    # to "loki-run-" so user-facing semantics are unchanged when unset.
+    # --all: every live Loki 10 run this user owns, in this folder, the registered projects and Loki's own checkouts,
+    # stopped through its verified run.pid (loki internal stop-run with LOKI_STOP_SCOPE=all; run_status.ts
+    # runStopAllVerb). Nothing is killed by name or pattern.
     if [ "$stop_all" = true ]; then
-        local _stop_all_pat="${LOKI_STOP_ALL_PATTERN:-loki-run-}"
-        pkill -f "$_stop_all_pat" 2>/dev/null || true
-        sleep 0.5
-        pkill -9 -f "$_stop_all_pat" 2>/dev/null || true
-        echo -e "${RED}--all: signalled all loki-run-* processes on this machine.${NC}"
+        ( LOKI_DIR="$LOKI_DIR" LOKI_STOP_SCOPE=all _loki_bun_delegate internal stop-run || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine to stop Loki 10 runs: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || true
 
         # FIX-DOCKER-STOP --all: also reap EVERY loki-mode container on this
         # machine (parity with the machine-wide PID kill above). Best-effort.

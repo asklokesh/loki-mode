@@ -1,13 +1,13 @@
 // CLI-MODERN-2: `loki status` on the Loki 10 engine. Reads only .loki/runs/<id>/events.jsonl (the
 // engine's own record), never STATUS.txt or any legacy state.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { fold, readEvents, runCostUsd } from "../engine10/events.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { STALE_S, STAGE_ORDER, controlRunLink, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
-import { liveRun, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
+import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
 import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
@@ -293,8 +293,41 @@ export function runControlVerb(verb: RunControlAction, env: NodeJS.ProcessEnv = 
   return 0;
 }
 
-/** `loki stop` (no --graceful) on a Loki 10 run: stops this folder's live run now (run_control.ts stopRunNow). 1 when no run is live or the signal failed. */
+/** The folders `loki stop --all` looks in for live Loki 10 runs: this folder, every registered project (~/.loki/dashboard/projects.json), and Loki's own
+ *  clones and repository records (~/.loki/checkouts, ~/.loki/repos), down to MANAGED_DEPTH levels. Only folders holding .loki/runs count. */
+const MANAGED_DEPTH = 4;
+export function stopAllRoots(env: NodeJS.ProcessEnv, cwd: string): string[] {
+  const out = new Set<string>(), add = (repo: string): void => { const r = join(repo, ".loki", "runs"); try { if (statSync(r).isDirectory()) out.add(realpathSync(r)); } catch { /* none */ } };
+  add(cwd);
+  for (const p of registeredProjects(env)) add(p.path);
+  const walk = (dir: string, depth: number): void => {
+    add(dir);
+    if (depth >= MANAGED_DEPTH) return;
+    let kids: string[] = [];
+    try { kids = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.isSymbolicLink() && d.name !== ".loki" && d.name !== ".git" && d.name !== "node_modules").map((d) => d.name); } catch { return; }
+    for (const k of kids) walk(join(dir, k), depth + 1);
+  };
+  const home = env.HOME ?? "";
+  if (home) for (const m of ["checkouts", "repos"]) { const d = join(home, ".loki", m); if (existsSync(d)) walk(d, 0); }
+  return [...out];
+}
+
+/** `loki stop --all`: stops every live Loki 10 run in stopAllRoots now, each through its verified run.pid (stopRunNow); never by name or pattern. */
+export function runStopAllVerb(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): number {
+  let stopped = 0, failed = 0;
+  for (const root of stopAllRoots(env, cwd)) for (const r of liveRuns(root)) {
+    const res = stopRunNow(r.dir, r.id);
+    if (res.ok) { stopped++; process.stdout.write(`Stopped run ${r.id} (SIGTERM to pid ${res.pid}) in ${dirname(dirname(root))}\n`); }
+    else { failed++; process.stderr.write(`loki stop --all: run ${r.id}: ${res.reason}\n`); }
+  }
+  if (stopped === 0 && failed === 0) process.stdout.write("No live Loki 10 run found in this folder, the registered projects or Loki's own checkouts\n");
+  return failed > 0 ? 1 : 0;
+}
+
+/** `loki stop` (no --graceful) on a Loki 10 run: stops this folder's live run now (run_control.ts stopRunNow). 1 when no run is live or the signal failed.
+ *  LOKI_STOP_SCOPE=all (set only by autonomy/loki cmd_stop --all) stops every live run instead (runStopAllVerb). */
 export function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir: string = env.LOKI_E10_REPO_DIR ?? process.cwd()): number {
+  if (env.LOKI_STOP_SCOPE === "all") return runStopAllVerb(env, repoDir);
   const live = liveRun(runsRoot(env, repoDir));
   if (live === null) { process.stderr.write("loki stop: no live Loki 10 run in this folder\n"); return 1; }
   const r = stopRunNow(live.dir, live.id);

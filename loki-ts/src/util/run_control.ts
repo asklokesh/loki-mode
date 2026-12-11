@@ -26,6 +26,13 @@ export function liveRun(runsRoot: string): { id: string; dir: string } | null {
   return null;
 }
 
+/** Every run under a runs root whose supervisor is alive, newest first. */
+export function liveRuns(runsRoot: string): { id: string; dir: string }[] {
+  let ids: string[];
+  try { ids = readdirSync(runsRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "legacy-branches").map((d) => d.name).sort(); } catch { return []; }
+  return ids.reverse().map((id) => ({ id, dir: join(runsRoot, id) })).filter((r) => runOwnerAlive(r.dir));
+}
+
 /** Stops a run now: SIGTERM to the supervisor recorded in its run.pid, after verifyRunPid's checks (the Hub's per-run stop route does the same). The
  *  supervisor forwards the signal to its worker and the run ends. Never signals by name or pattern. */
 export function stopRunNow(dir: string, id: string): { ok: true; pid: number } | { ok: false; reason: string } {

@@ -335,12 +335,12 @@ is still running, and is stopped only when no project remains.
 ```bash
 loki stop          # stop ONLY the current folder's session
 loki stop 52       # stop only session #52 in this folder
-loki stop --all    # stop EVERY loki runner on this machine (legacy behavior)
+loki stop --all    # stop every live Loki 10 run you own (this folder, registered projects, Loki's own checkouts)
 ```
 
-Use `loki stop --all` for the old machine-wide behavior (also reaps orphaned
-runners from crashed sessions). `loki cleanup` also reaps orphans when no
-session is running in the current folder.
+`loki stop --all` stops each run through the pid its supervisor recorded
+(`.loki/runs/<id>/run.pid`), never by process name, and also stops loki-mode
+Docker containers on this machine.
 
 ---
 
