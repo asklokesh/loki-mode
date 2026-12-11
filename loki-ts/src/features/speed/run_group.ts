@@ -8,7 +8,8 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { hostname } from "node:os";
 import type { Dag, Milestone, Unit } from "../decompose.ts";
 import { assignCriteria, freezeGroupContract, groupContractPath, parseContract } from "../contract.ts";
 import { integrate } from "../../engine10/integrate.ts";
@@ -22,6 +23,8 @@ import type { sealRefusal as SealRefusalFn } from "../../util/run_outputs.ts";
 import { composeGroupReceipt } from "./seal_group.ts";
 import { safeGitSpawn } from "../../util/safe_git.ts";
 import { atomicWriteJson } from "../../util/atomic.ts";
+import { processStartTime } from "../../util/run_pid.ts";
+import { consumeSteer, type IntentRevision } from "../../util/steer.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { discoverCommands } from "../../runner/repo_profile.ts";
 import { checkDecomposable } from "./decompose_check.ts";
@@ -373,16 +376,18 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
 // is not VERIFIED stops the rest and nothing it made is merged (its run branch keeps it). Every milestone run seals its own receipt
 // (.loki/runs/<id>/receipt.json). The record .loki/milestones/<spec sha>.json lets a rerun of the same PRD skip each milestone that is
 // already VERIFIED and whose commit is still in the checkout. The run ends with one plain summary of what is done and proven.
+// With ctx.program (#827) the milestones are one wave of a program record: rows are keyed by part id, a part that is not VERIFIED holds only
+// the parts that depend on it and goes back to the planner, and a record write that fails throws.
 export interface MilestoneRun { n: number; title: string; run_id: string | null; verdict: string | null; rc: number; head_sha: string | null; receipt: string | null }
 export interface MilestoneRecord { spec_sha256: string; spec_path: string | null; milestones: MilestoneRun[] }
-/** One milestone run (test seam): the default is the queue's child `loki start` launcher, streamed live and with no Loki time limit. */
-export type MilestoneRunner = (task: string, opts: { cwd: string; env: NodeJS.ProcessEnv; logName: string }) => Promise<{ rc: number; verdict?: string | null; runId?: string | null }>;
-export interface MilestoneCtx { repoDir: string; env: NodeJS.ProcessEnv; provider: string; spec: string; specPath: string | null; say: (s: string) => void; out?: (s: string) => void; run?: MilestoneRunner }
+/** One milestone run (test seam): the default is the queue's child `loki start` launcher, streamed live and with no Loki time limit. part is the 1-based milestone the task is for. */
+export type MilestoneRunner = (task: string, opts: { cwd: string; env: NodeJS.ProcessEnv; logName: string; part: number }) => Promise<{ rc: number; verdict?: string | null; runId?: string | null }>;
+export interface MilestoneCtx { repoDir: string; env: NodeJS.ProcessEnv; provider: string; spec: string; specPath: string | null; say: (s: string) => void; out?: (s: string) => void; run?: MilestoneRunner; program?: { prog: Program; ids: string[] } }
 
 const mlabel = (m: Milestone): string => m.title || `Milestone ${m.n}`;
-/** The task text of milestone k (1-based): what to build now, and that the earlier milestones are already in this folder. */
-export function milestoneTask(all: Milestone[], k: number, specPath: string | null): string {
-  const m = all[k - 1]!, N = all.length, done = all.slice(0, k - 1).map((x, i) => `${i + 1}. ${mlabel(x)}`);
+/** The task text of milestone k (1-based): what to build now, and that the earlier milestones are already in this folder (with landed: only the ones it names). */
+export function milestoneTask(all: Milestone[], k: number, specPath: string | null, landed?: ReadonlySet<number>): string {
+  const m = all[k - 1]!, N = all.length, done = all.slice(0, k - 1).map((x, i) => `${i + 1}. ${mlabel(x)}`).filter((_, i) => !landed || landed.has(i + 1));
   return [
     `Milestone ${k} of ${N}${m.title ? `: ${m.title}` : ""}${specPath ? ` (from the PRD ${specPath.split("/").pop()})` : ""}.`,
     done.length ? `The earlier milestones are already built and committed in this folder; build on them and do not redo them: ${done.join("; ")}.` : "",
@@ -411,47 +416,322 @@ function landMilestone(repoDir: string, runId: string | null): { ok: boolean; wh
   return { ok: true };
 }
 
-/** Runs the milestones one by one in ctx.repoDir. Exit 0 only when every milestone is VERIFIED; else the stopped milestone's exit code (NOT_PROVEN when it exited 0). */
+/** Runs the milestones one by one in ctx.repoDir. Exit 0 only when every milestone is VERIFIED; else the stopped milestone's exit code (in program mode the first held one's; NOT_PROVEN when it exited 0). */
 export async function runMilestonesLocal(missions: Milestone[], ctx: MilestoneCtx): Promise<number> {
-  const { repoDir, say } = ctx, out = ctx.out ?? ((s: string): void => { process.stdout.write(s); }), N = missions.length;
+  const { repoDir, say } = ctx, out = ctx.out ?? ((s: string): void => { process.stdout.write(s); }), N = missions.length, pg = ctx.program;
   const sha = createHash("sha256").update(ctx.spec).digest("hex"), recPath = milestoneRecordPath(repoDir, ctx.spec);
   const prior = readMilestoneRecord(recPath, sha);
   const run: MilestoneRunner = ctx.run ?? (async (task, o) => (await import("../../commands/queue.ts")).makeDefaultRunner(join(o.cwd, ".loki"))(task, { pr: false, cwd: o.cwd, env: o.env, logName: o.logName, live: true }));
-  const rec: MilestoneRecord = { spec_sha256: sha, spec_path: ctx.specPath ? relative(repoDir, ctx.specPath) : null, milestones: [] };
+  const rec: MilestoneRecord = { ...(prior && isProgram(prior) ? prior : {}), spec_sha256: sha, spec_path: ctx.specPath ? relative(repoDir, ctx.specPath) : null, milestones: [] }; // a program record at the same key keeps its program fields
   const save = (): void => { try { mkdirSync(join(repoDir, ".loki", "milestones"), { recursive: true }); atomicWriteJson(recPath, rec); } catch { /* the summary still reports every milestone */ } };
+  const rows: (MilestoneRun | undefined)[] = [], landed = new Set<number>(), held: string[] = [];
   let code = 0, stopNote = "";
   for (let i = 0; i < N; i++) {
-    const m = missions[i]!, k = i + 1, p = prior?.milestones[i];
-    if (p && p.verdict === "VERIFIED" && p.title === mlabel(m) && (p.head_sha === null || inHead(repoDir, p.head_sha))) {
-      say(`loki: milestone ${k}/${N}: ${mlabel(m)}: already done and proven${p.receipt ? ` (receipt ${p.receipt})` : ""}\n`);
-      rec.milestones.push(p); continue;
+    const m = missions[i]!, k = i + 1, part = pg ? findPart(pg.prog.rec, pg.ids[i] ?? "") : null, p = pg ? undefined : prior?.milestones[i];
+    if (pg && !part) throw new Error(`program part ${pg.ids[i] ?? `#${k}`} is not in the program record`);
+    const doneBefore = part ? part.state === "done" && part.result?.verdict === "VERIFIED" && partLanded(repoDir, part.result.head_sha, "HEAD") : !!p && p.verdict === "VERIFIED" && p.title === mlabel(m) && (p.head_sha === null || inHead(repoDir, p.head_sha));
+    if (doneBefore) {
+      const row: MilestoneRun = part ? { n: k, title: part.title, run_id: part.run_id, ...part.result! } : p!;
+      say(`loki: milestone ${k}/${N}: ${mlabel(m)}: already done and proven${row.receipt ? ` (receipt ${row.receipt})` : ""}\n`);
+      rows.push(row); landed.add(k); if (!part) rec.milestones.push(row);
+      continue;
+    }
+    if (part && pg) {
+      const waits = part.depends_on.filter((d) => findPart(pg.prog.rec, d)?.state !== "done");
+      if (waits.length) {
+        part.state = "held"; part.note = `waits on ${waits.join(", ")}`; writeProgram(pg.prog.path, pg.prog.rec);
+        say(`loki: milestone ${k}/${N}: ${mlabel(m)}: held, it waits on ${waits.join(", ")}\n`);
+        rows.push(undefined); held.push(part.id); if (code === 0) code = NOT_PROVEN;
+        continue;
+      }
+      startPart(pg.prog, part.id, { run_id: null, worktree: null }); // a local part runs in this checkout, so findInterrupted finds its run again
     }
     say(`loki: milestone ${k}/${N}: ${mlabel(m)}\n`);
     const env: NodeJS.ProcessEnv = { ...ctx.env, [MILESTONE_ENV]: `${k}/${N}`, LOKI_PROVIDER: ctx.provider };
-    const r = await run(milestoneTask(missions, k, ctx.specPath), { cwd: repoDir, env, logName: `milestone-${sha.slice(0, 8)}-${k}` });
+    const r = await run(milestoneTask(missions, k, ctx.specPath, pg ? landed : undefined), { cwd: repoDir, env, logName: `milestone-${sha.slice(0, 8)}-${k}`, part: k });
     const runId = r.runId ?? null, receipt = runId && existsSync(join(repoDir, ".loki", "runs", runId, "receipt.json")) ? `.loki/runs/${runId}/receipt.json` : null;
     const row: MilestoneRun = { n: k, title: mlabel(m), run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: null, receipt };
-    rec.milestones.push(row);
+    rows.push(row); if (!part) rec.milestones.push(row);
+    let rc = 0;
     if (row.verdict === "VERIFIED") {
       const land = landMilestone(repoDir, runId);
-      if (land.ok) { row.head_sha = headSha(repoDir); save(); continue; }
-      row.verdict = "VERIFIED (not merged)"; code = 1; stopNote = land.why!;
-    } else code = r.rc !== 0 ? r.rc : NOT_PROVEN;
+      if (land.ok) { row.head_sha = headSha(repoDir); landed.add(k); }
+      else { row.verdict = "VERIFIED (not merged)"; rc = 1; stopNote = land.why!; }
+    } else rc = r.rc !== 0 ? r.rc : NOT_PROVEN;
+    if (part && pg) { // program: a held part holds only its dependents and goes back to the planner; the wave goes on
+      finishPart(repoDir, pg.prog, part.id, { run_id: runId, verdict: row.verdict, rc: row.rc, head_sha: row.head_sha, receipt }, "HEAD");
+      if (rc !== 0) { held.push(part.id); if (code === 0) code = rc; if (stopNote) say(`loki: milestone ${k}/${N}: ${stopNote}\n`); stopNote = ""; }
+      continue;
+    }
     save();
+    if (rc === 0) continue;
+    code = rc;
     break;
   }
-  const done = rec.milestones.filter((x) => x.verdict === "VERIFIED").length;
+  const done = rows.filter((x) => x?.verdict === "VERIFIED").length;
   const lines = [done === N ? `PRD milestones: all ${N} done and proven.` : `PRD milestones: ${done} of ${N} done and proven.`];
   missions.forEach((m, i) => {
-    const x = rec.milestones[i];
-    if (!x) { lines.push(`  ${i + 1}. ${mlabel(m)}: not started`); return; }
+    const x = rows[i], hp = pg ? findPart(pg.prog.rec, pg.ids[i] ?? "") : null;
+    if (!x) { lines.push(`  ${i + 1}. ${mlabel(m)}: ${hp?.state === "held" ? `held (${hp.note ?? "not VERIFIED"})` : "not started"}`); return; }
     const where = x.receipt ? `receipt ${x.receipt}` : x.run_id ? `run ${x.run_id}, no receipt` : "no run record";
     lines.push(`  ${i + 1}. ${x.title}: ${x.verdict ?? `no verdict (exit ${x.rc})`}, ${where}`);
   });
-  if (code !== 0) {
+  if (pg) { if (held.length) lines.push(`Held parts go back to the planner for the next wave: ${held.join(", ")}. The program record is ${relative(repoDir, pg.prog.path)}.`); }
+  else if (code !== 0) {
     const k = rec.milestones.length;
     lines.push(`Stopped at milestone ${k}${stopNote ? ` (${stopNote})` : ""}; nothing from it was merged into your checkout (its run branch keeps any work it made). Rerun the same loki start to resume from milestone ${k}.`);
   }
   out(`${lines.join("\n")}\n`);
   return code;
 }
+
+// ---- PROGRAM RECORD (#827): a goal worked as wave after wave of ordinary runs ----------------------------------------------------------
+// The milestone record extended and keyed by sha256 of the goal text (.loki/milestones/<first 16 hex>.json). It holds everything a new process
+// on this checkout needs to continue: the waves (each part's planned slice and result, keyed by part id), the append-only acceptance lines,
+// the measured inventory, the oracle anchor, the operator's answers and who opened it. Every function that changes it writes it before it
+// returns, and a write that fails throws (the previous file stays whole: atomicWriteJson renames). Locking is the driver's (claimFolder).
+export type PartState = "planned" | "started" | "done" | "held" | "lost";
+export interface PartResult { verdict: string | null; rc: number; head_sha: string | null; receipt: string | null }
+export interface ProgramPart { id: string; title: string; slice: string; depends_on: string[]; state: PartState; run_id: string | null; worktree: string | null; started_at: string | null; result: PartResult | null; note: string | null }
+export interface ProgramWave { n: number; parts: Record<string, ProgramPart> }
+export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
+export interface ProgramInventory { patterns: string[]; commit: string | null; files: string[]; excluded: Record<string, string>; measured_at: string }
+/** How the oracle was shown to test something: the modernize oracle's own seal (its coverage floor), or the sealed tests run with the old units removed. */
+export type OracleEvidence = { kind: "coverage"; mid: string; unit: string } | { kind: "red_without_old"; command: string; exit_code: number; removed: string[] };
+export interface ProgramOracle { ref: string; commit: string; files: { path: string; sha256: string }[]; sealed_by: { part: string; receipt: string }; evidence: OracleEvidence | null }
+export interface ProgramAnswer { wave: number; at: string; source: string; text: string }
+export interface ProgramRecord extends MilestoneRecord {
+  goal: string; waves: ProgramWave[]; acceptance: AcceptanceLine[]; inventory: ProgramInventory | null; oracle: ProgramOracle | null; answers: ProgramAnswer[];
+  opened_by: { host: string; pid: number; pid_start: string | null; at: string }; complete: boolean; best: { open: number; counted: number } | null;
+}
+export interface Program { path: string; rec: ProgramRecord }
+export class ProgramWriteError extends Error {}
+
+export const programKey = (goal: string): string => sha256(goal.trim());
+export const programRecordPath = (repoDir: string, goal: string): string => join(repoDir, ".loki", "milestones", `${programKey(goal).slice(0, 16)}.json`);
+/** The durable root for part worktrees, next to the record (never the OS temp folder, which a reboot can clear). */
+export const programWorktreeRoot = (p: Program): string => p.path.replace(/\.json$/, ".worktrees");
+export const programOracleRef = (rec: ProgramRecord): string => `refs/loki/program/${rec.spec_sha256.slice(0, 16)}/oracle`;
+function isProgram(r: unknown): r is ProgramRecord { const x = r as Partial<ProgramRecord> | null; return !!x && typeof x === "object" && Array.isArray(x.waves) && Array.isArray(x.acceptance) && typeof x.goal === "string"; }
+const nowIso = (): string => new Date().toISOString();
+const opener = (): ProgramRecord["opened_by"] => ({ host: hostname(), pid: process.pid, pid_start: processStartTime(process.pid), at: nowIso() });
+
+/** Writes the record; throws ProgramWriteError when it cannot (full disk, unwritable folder). A caller never goes on as if it were written. */
+export function writeProgram(path: string, rec: ProgramRecord): void {
+  try { mkdirSync(dirname(path), { recursive: true }); atomicWriteJson(path, rec); } catch (e) { throw new ProgramWriteError(`the program record ${path} could not be written (${(e as Error).message}); the previous record is unchanged`); }
+}
+/** The record for this goal, else (planText given) an old milestone record keyed by its plan text, adopted as wave 1 (not written). */
+export function readProgram(repoDir: string, goal: string, planText?: string): Program | null {
+  const path = programRecordPath(repoDir, goal), r = readJson(path);
+  if (isProgram(r) && r.spec_sha256 === programKey(goal)) return { path, rec: r };
+  const old = planText === undefined ? null : readMilestoneRecord(milestoneRecordPath(repoDir, planText), sha256(planText));
+  if (!old) return null;
+  const parts: Record<string, ProgramPart> = {};
+  for (const m of old.milestones) parts[`m${m.n}`] = { id: `m${m.n}`, title: m.title, slice: m.title, depends_on: [], state: m.verdict === "VERIFIED" ? "done" : "held", run_id: m.run_id, worktree: null, started_at: null, result: { verdict: m.verdict, rc: m.rc, head_sha: m.head_sha, receipt: m.receipt }, note: null };
+  return { path, rec: { ...newProgram(goal), spec_path: old.spec_path, milestones: old.milestones, waves: [{ n: 1, parts }] } };
+}
+function newProgram(goal: string): ProgramRecord {
+  return { spec_sha256: programKey(goal), spec_path: null, milestones: [], goal: goal.trim(), waves: [], acceptance: [], inventory: null, oracle: null, answers: [], opened_by: opener(), complete: false, best: null };
+}
+/** Reads or creates (and writes) the record for this goal. The opener (host, pid) is stamped on every open. */
+export function openProgram(repoDir: string, goal: string, planText?: string): Program & { created: boolean } {
+  const found = readProgram(repoDir, goal, planText), p = found ?? { path: programRecordPath(repoDir, goal), rec: newProgram(goal) };
+  p.rec.opened_by = opener();
+  writeProgram(p.path, p.rec);
+  return { ...p, created: found === null };
+}
+/** The open (not complete) program for this goal, or with no goal the most recently written open program in this checkout; null when none. Never reads LOKI_NO_RESUME. */
+export function openProgramFor(repoDir: string, goal?: string): Program | null {
+  if (goal !== undefined && goal.trim() !== "") { const p = readProgram(repoDir, goal); return p && !p.rec.complete ? p : null; }
+  const dir = join(repoDir, ".loki", "milestones");
+  let names: string[] = [], best: (Program & { at: number }) | null = null;
+  try { names = readdirSync(dir); } catch { return null; }
+  for (const n of names) {
+    if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
+    const path = join(dir, n), r = readJson(path);
+    if (!isProgram(r) || r.complete) continue;
+    let at = 0; try { at = statSync(path).mtimeMs; } catch { continue; }
+    if (!best || at > best.at) best = { path, rec: r, at };
+  }
+  return best ? { path: best.path, rec: best.rec } : null;
+}
+/** One plain line for a found open program (the bare `loki start` note). */
+export function programLine(repoDir: string, p: Program): string {
+  const parts = p.rec.waves.flatMap((w) => Object.values(w.parts)), open = p.rec.acceptance.filter((l) => l.state === "open").length;
+  return `loki: program ${p.rec.spec_sha256.slice(0, 16)} is open in this folder (goal: ${p.rec.goal.replace(/\s+/g, " ").slice(0, 80)}; wave ${p.rec.waves.length}, ${parts.filter((x) => x.state === "done").length} of ${parts.length} parts done, ${open} of ${p.rec.acceptance.length} acceptance lines open; record ${relative(repoDir, p.path)}). A bare loki start continues it.`;
+}
+/** The run ids of every part, so a caller does not offer a program's part as a standalone resume. */
+export const programRunIds = (rec: ProgramRecord): Set<string> => new Set(rec.waves.flatMap((w) => Object.values(w.parts).map((x) => x.run_id ?? "")).filter(Boolean));
+/** The newest planned entry for a part id (a lost or held part may be planned again in a later wave under the same id). */
+export function findPart(rec: ProgramRecord, id: string): ProgramPart | null {
+  for (let i = rec.waves.length - 1; i >= 0; i--) { const x = rec.waves[i]!.parts[id]; if (x) return x; }
+  return null;
+}
+/** Adds wave n+1 with its parts (ids unique in the wave; a dependency names a part of this wave or an earlier one). */
+export function planWave(p: Program, parts: { id: string; title: string; slice: string; depends_on?: string[] }[]): ProgramWave {
+  const wave: ProgramWave = { n: p.rec.waves.length + 1, parts: {} };
+  for (const x of parts) {
+    if (!UNIT_ID_RE.test(x.id) || wave.parts[x.id]) throw new Error(`program part id ${JSON.stringify(x.id)} is not a valid unique id`);
+    wave.parts[x.id] = { id: x.id, title: x.title, slice: x.slice, depends_on: [...(x.depends_on ?? [])], state: "planned", run_id: null, worktree: null, started_at: null, result: null, note: null };
+  }
+  for (const x of Object.values(wave.parts)) for (const d of x.depends_on) if (!wave.parts[d] && !findPart(p.rec, d)) throw new Error(`program part ${x.id} depends on unknown part ${d}`);
+  p.rec.waves.push(wave); writeProgram(p.path, p.rec);
+  return wave;
+}
+/** Before a part is spawned: its run id (when preset) and worktree go on disk, so a kill -9 or a reboot finds the in-flight part again. */
+export function startPart(p: Program, id: string, at: { run_id: string | null; worktree: string | null }): void {
+  const x = findPart(p.rec, id); if (!x) throw new Error(`program part ${id} is not planned`);
+  Object.assign(x, { state: "started", run_id: at.run_id, worktree: at.worktree, started_at: nowIso(), note: null });
+  writeProgram(p.path, p.rec);
+}
+/** The one landed test, for a local checkout (target HEAD) and an origin (target a fetched remote ref): the recorded, non-null head commit is an ancestor of the target tip. */
+export function partLanded(repoDir: string, headSha: string | null, target: string): boolean {
+  if (!headSha || !/^[0-9a-f]{7,64}$/.test(headSha)) return false;
+  const tip = git(repoDir, ["rev-parse", "--verify", "-q", `${target}^{commit}`]);
+  return tip !== "" && safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", headSha, tip], { encoding: "utf8" }).status === 0;
+}
+/** After a part's run: done only when exactly VERIFIED and landed in target; anything else is held and goes back to the planner. */
+export function finishPart(repoDir: string, p: Program, id: string, r: PartResult & { run_id: string | null }, target: string): void {
+  const x = findPart(p.rec, id); if (!x) throw new Error(`program part ${id} is not planned`);
+  x.run_id = r.run_id ?? x.run_id; x.result = { verdict: r.verdict, rc: r.rc, head_sha: r.head_sha, receipt: r.receipt };
+  x.state = r.verdict === "VERIFIED" && partLanded(repoDir, r.head_sha, target) ? "done" : "held";
+  writeProgram(p.path, p.rec);
+}
+/** Resume (a new process on this checkout): a done part whose commit is no longer in target is lost (a history rewrite), never counted VERIFIED, and
+ *  the lines it proved are open again; a started part is in flight (resume its run_id in its worktree); held, lost and planned parts are for the planner. */
+export function recoverProgram(repoDir: string, p: Program, target: string): { done: string[]; inFlight: { id: string; run_id: string | null; worktree: string | null }[]; toPlan: string[]; lost: string[] } {
+  const res = { done: [] as string[], inFlight: [] as { id: string; run_id: string | null; worktree: string | null }[], toPlan: [] as string[], lost: [] as string[] };
+  const latest = new Set<ProgramPart>(p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => findPart(p.rec, x.id)!));
+  for (const x of latest) {
+    if (x.state === "done" && !(x.result?.verdict === "VERIFIED" && partLanded(repoDir, x.result.head_sha, target))) {
+      x.state = "lost"; x.note = `its commit ${x.result?.head_sha ?? "(none recorded)"} is not in ${target}`; res.lost.push(x.id);
+      for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id) { l.state = "open"; l.proven_by = null; }
+    }
+    if (x.state === "done") res.done.push(x.id);
+    else if (x.state === "started") res.inFlight.push({ id: x.id, run_id: x.run_id, worktree: x.worktree });
+    else res.toPlan.push(x.id);
+  }
+  writeProgram(p.path, p.rec);
+  return res;
+}
+/** Appends goal lines (append-only; the same text is never added twice). Returns the ids of the given lines. */
+export function addAcceptance(p: Program, wave: number, lines: { text: string; covers?: string[] }[]): string[] {
+  const ids = lines.map((l) => {
+    const text = l.text.trim(); if (!text) throw new Error("an acceptance line needs text");
+    const had = p.rec.acceptance.find((a) => a.text === text);
+    if (had) { for (const c of l.covers ?? []) if (!had.covers.includes(c)) had.covers.push(c); return had.id; } // the same line again may name the files it covers
+    const id = `L${p.rec.acceptance.length + 1}`;
+    p.rec.acceptance.push({ id, text, covers: [...(l.covers ?? [])], added_wave: wave, state: "open", proven_by: null, reason: null });
+    return id;
+  });
+  writeProgram(p.path, p.rec);
+  return ids;
+}
+const lineOf = (p: Program, id: string): AcceptanceLine => { const l = p.rec.acceptance.find((a) => a.id === id); if (!l) throw new Error(`no acceptance line ${id}`); return l; };
+/** An open line proven by a part's receipt. A dropped line is never proven later. */
+export function proveLine(p: Program, id: string, by: { part: string; receipt: string }): void {
+  const l = lineOf(p, id); if (l.state === "dropped") throw new Error(`acceptance line ${id} was dropped`);
+  if (!by.receipt) throw new Error(`acceptance line ${id} needs a receipt to be proven`);
+  Object.assign(l, { state: "proven", proven_by: { part: by.part, receipt: by.receipt } }); writeProgram(p.path, p.rec);
+}
+/** Drops a line; a written reason is required (a dropped line lowers the program label). */
+export function dropLine(p: Program, id: string, reason: string): void {
+  const l = lineOf(p, id); if (!reason.trim()) throw new Error(`dropping acceptance line ${id} needs a reason`);
+  Object.assign(l, { state: "dropped", proven_by: null, reason: reason.trim() }); writeProgram(p.path, p.rec);
+}
+/** Measures the program's subject once (the first wave names the patterns): the tracked files `git ls-files` lists for them, at HEAD. */
+export function measureInventory(repoDir: string, p: Program, patterns: string[]): ProgramInventory {
+  if (p.rec.inventory) return p.rec.inventory;
+  const pats = patterns.map((x) => x.trim()).filter(Boolean); if (!pats.length) throw new Error("an inventory needs at least one pattern");
+  const r = safeGitSpawn(repoDir, ["ls-files", "-z", "--", ...pats], { encoding: "utf8", maxBuffer: 1 << 30 });
+  if (r.status !== 0) throw new Error(`git ls-files failed: ${String(r.stderr ?? "").trim().split("\n")[0]}`);
+  p.rec.inventory = { patterns: pats, commit: headSha(repoDir), files: String(r.stdout).split("\0").filter(Boolean).sort(), excluded: {}, measured_at: nowIso() };
+  writeProgram(p.path, p.rec);
+  return p.rec.inventory;
+}
+/** Excludes an inventoried file from the account, with a written reason. */
+export function excludeFromInventory(p: Program, file: string, reason: string): void {
+  const inv = p.rec.inventory; if (!inv || !inv.files.includes(file)) throw new Error(`${file} is not in the program inventory`);
+  if (!reason.trim()) throw new Error(`excluding ${file} needs a reason`);
+  inv.excluded[file] = reason.trim(); writeProgram(p.path, p.rec);
+}
+/** Every inventoried file is covered by a line that is not dropped, or excluded with a reason; otherwise the program cannot read VERIFIED (ok false).
+ *  measured false: no inventory was taken (not every program has a subject). A measured inventory with no file is not ok: the patterns found nothing. */
+export function inventoryAccount(rec: ProgramRecord): { measured: boolean; ok: boolean; covered: string[]; excluded: string[]; uncovered: string[] } {
+  const inv = rec.inventory; if (!inv) return { measured: false, ok: true, covered: [], excluded: [], uncovered: [] };
+  const by = new Set(rec.acceptance.filter((l) => l.state !== "dropped").flatMap((l) => l.covers)), covered: string[] = [], excluded: string[] = [], uncovered: string[] = [];
+  for (const f of inv.files) (by.has(f) ? covered : inv.excluded[f] ? excluded : uncovered).push(f);
+  return { measured: true, ok: inv.files.length > 0 && uncovered.length === 0, covered, excluded, uncovered };
+}
+const blobSha = (repoDir: string, commit: string, path: string): string | null => {
+  const r = safeGitSpawn(repoDir, ["cat-file", "blob", `${commit}:${path}`], { maxBuffer: 1 << 30 });
+  return r.status === 0 ? createHash("sha256").update(r.stdout).digest("hex") : null;
+};
+/** Seals the old-behaviour tests (write-once): a ref refs/loki/program/<id>/oracle holds the sealed commit so it survives a rewrite of the target and gc,
+ *  and the sha256 of each file's bytes at that commit is recorded. The sealing part's receipt is the anchor: its head_sha must be the sealed commit. */
+export function sealProgramOracle(repoDir: string, p: Program, o: { commit: string; files: string[]; sealed_by: { part: string; receipt: string } }): ProgramOracle {
+  if (p.rec.oracle) throw new Error("the program oracle is already sealed (seal is write-once)");
+  const commit = git(repoDir, ["rev-parse", "--verify", "-q", `${o.commit}^{commit}`]); if (!commit) throw new Error(`cannot resolve the oracle commit ${o.commit}`);
+  if (!o.files.length) throw new Error("an oracle needs at least one sealed file");
+  if (readJson(resolve(repoDir, o.sealed_by.receipt))?.["head_sha"] !== commit) throw new Error(`the sealing part's receipt ${o.sealed_by.receipt} does not name commit ${commit}`);
+  const files = o.files.map((path) => { const h = blobSha(repoDir, commit, path); if (!h) throw new Error(`${path} is not in commit ${commit}`); return { path, sha256: h }; });
+  const ref = programOracleRef(p.rec);
+  if (safeGitSpawn(repoDir, ["update-ref", ref, commit], { encoding: "utf8" }).status !== 0) throw new Error(`could not write ${ref}`);
+  p.rec.oracle = { ref, commit, files, sealed_by: { ...o.sealed_by }, evidence: null };
+  writeProgram(p.path, p.rec);
+  return p.rec.oracle;
+}
+/** Records how the oracle was shown to test something (a measured fact for oracleState, never a caller's boolean). */
+export function recordOracleEvidence(p: Program, ev: OracleEvidence): void {
+  if (!p.rec.oracle) throw new Error("no program oracle is sealed");
+  if (ev.kind === "red_without_old" && (!ev.command.trim() || !Number.isInteger(ev.exit_code) || !ev.removed.length)) throw new Error("red_without_old evidence needs the command, its exit code and the removed files");
+  p.rec.oracle.evidence = ev; writeProgram(p.path, p.rec);
+}
+/** available: the ref still holds the sealed commit, every sealed file hashes as recorded at that commit, and the sealing part's receipt verifies with
+ *  head_sha equal to that commit. Anything missing or mismatched reads "oracle not available", never passed. ran: available, and either the modernize
+ *  oracle's seal verifies with its coverage floor met (PROVEN_ORACLE), or the sealed tests went red (a test failure, not 126, 127 or a signal) with
+ *  every inventoried, not excluded file removed. */
+export async function oracleState(repoDir: string, rec: ProgramRecord, verifyReceipt: SealDeps["verifyReceipt"]): Promise<{ available: boolean; ran: boolean; reason: string | null }> {
+  const o = rec.oracle, no = (reason: string) => ({ available: false, ran: false, reason: `oracle not available: ${reason}` });
+  if (!o) return no("no oracle was sealed");
+  if (git(repoDir, ["rev-parse", "--verify", "-q", `${o.ref}^{commit}`]) !== o.commit) return no(`${o.ref} is missing or no longer holds ${o.commit}`);
+  for (const f of o.files) if (blobSha(repoDir, o.commit, f.path) !== f.sha256) return no(`${f.path} at ${o.commit.slice(0, 12)} does not match its sealed sha256`);
+  const rp = resolve(repoDir, o.sealed_by.receipt), r = readJson(rp);
+  if (!r || r["head_sha"] !== o.commit) return no(`the sealing part's receipt ${o.sealed_by.receipt} does not name commit ${o.commit.slice(0, 12)}`);
+  try { if ((await verifyReceipt(rp)).verdict !== "VERIFIED") return no(`the sealing part's receipt ${o.sealed_by.receipt} does not verify`); } catch { return no(`the sealing part's receipt ${o.sealed_by.receipt} could not be verified`); }
+  const ev = o.evidence, ok = { available: true, reason: null };
+  if (!ev) return { ...ok, ran: false, reason: "oracle strength not measured" };
+  if (ev.kind === "coverage") {
+    const { verifySeal } = await import("../../engine10/modernize/oracle/seal.ts"), { oracleDir } = await import("../../engine10/modernize/types.ts");
+    const v = verifySeal(repoDir, ev.mid, ev.unit), s = readJson(join(oracleDir(repoDir, ev.mid, ev.unit), "sealed.json"));
+    return v.ok && s?.["verdict"] === "PROVEN_ORACLE" ? { ...ok, ran: true } : { ...ok, ran: false, reason: `modernize oracle ${ev.unit}: ${v.ok ? String(s?.["not_proven"] ?? "below its coverage floor") : v.reason}` };
+  }
+  const need = (rec.inventory?.files ?? []).filter((f) => !rec.inventory!.excluded[f]), missing = need.filter((f) => !ev.removed.includes(f));
+  if (ev.exit_code === 0 || ev.exit_code === 126 || ev.exit_code === 127 || ev.exit_code >= 128) return { ...ok, ran: false, reason: `the sealed tests exited ${ev.exit_code} with the old units removed (${ev.command}), not a test failure` };
+  return missing.length ? { ...ok, ran: false, reason: `the red run kept ${missing.length} inventoried file(s), e.g. ${missing[0]}` } : { ...ok, ran: true };
+}
+/** Before each wave: reads and archives .loki/HUMAN_INPUT.md (util/steer.ts consumeSteer) into record.answers, so every later wave sees it. */
+export function takeSteer(repoDir: string, p: Program, wave: number, env: NodeJS.ProcessEnv = process.env): string | null {
+  const sink: IntentRevision[] = [], text = consumeSteer(repoDir, env, () => new Date(), sink);
+  const bad = sink.find((x) => x.unapplied);
+  if (bad) throw new Error(`a steer in .loki/HUMAN_INPUT.md could not be read (${bad.reason ?? "unknown"}); it did not reach the program`);
+  if (text === null) return null;
+  p.rec.answers.push({ wave, at: nowIso(), source: ".loki/HUMAN_INPUT.md", text });
+  try { writeProgram(p.path, p.rec); } catch (e) { throw new ProgramWriteError(`${(e as Error).message}; the steer text is kept in .loki/logs/human-input-*.md`); }
+  return text;
+}
+/** Progress for the stop rule: the open count, among lines that existed before the wave, fell below the best so far. The best so far rises by the
+ *  lines first counted at this wave's start that were open then, so lines a wave adds count from the next wave and a re-proven line is not progress. */
+export function waveProgress(before: ProgramRecord, after: ProgramRecord): { progress: boolean; best: { open: number; counted: number } } {
+  const S = before.acceptance.map((l) => l.id), open = (r: ProgramRecord, id: string): boolean => { const s = r.acceptance.find((l) => l.id === id)?.state; return s !== "proven" && s !== "dropped"; };
+  const baseline = (before.best?.open ?? 0) + S.slice(Math.min(before.best?.counted ?? 0, S.length)).filter((id) => open(before, id)).length;
+  const now = S.filter((id) => open(after, id)).length;
+  return { progress: now < baseline, best: { open: Math.min(baseline, now), counted: S.length } };
+}
+/** Ends a wave: stores the best so far and writes the record. before is a copy taken at the wave's start (structuredClone(p.rec)). */
+export function closeWave(p: Program, before: ProgramRecord): boolean {
+  const r = waveProgress(before, p.rec);
+  p.rec.best = r.best; writeProgram(p.path, p.rec);
+  return r.progress;
+}
+

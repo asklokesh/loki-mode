@@ -400,4 +400,90 @@ grep -q "^loki: this folder is not a checkout of acme/fixture; the run works in 
     && ok "MW CLI records: a start from inside a record under a HOME that is a git repository uses Loki's mirror, never the HOME repository (no worktree, record or branch there)" \
     || { bad "MW CLI records: rc $MWC_RC4"; printf '%s\n' "$MWC_OUT4" | sed -n '1,4s/^/    | /p'; git -C "$MWH" worktree list | sed 's/^/    wt| /'; }
 
+# --- PROGRAM RECORD (#827, lane P3): the durable state of a program, read back by a fresh read, with nothing held only in memory ------------
+# Fields: 1 a wave in program mode: part 1 recorded done is skipped, part 2 fails, part 3 (independent) still runs and is recorded under p3, part 4
+# (needs p2) is held, the runner is told part 2 and 3, part 3 is not told part 2 is built; 2 local resume: a part on a branch not in HEAD is lost and the
+# line it proved is open again, the started part is in flight with its run id, "VERIFIED (not merged)" is held, a null head never lands; 3 remote: the
+# same test on a fetched origin ref reads landed, then lost after a force-push; 4 progress: lines added and none proven is no progress, two old lines
+# proven is, a reopened line proven again is not; 5 a write under a regular file throws ProgramWriteError; 6 oracle: a seal whose receipt does not name
+# the commit is refused, available and unmeasured, red with the old units removed is ran, exit 127 or a kept old file is not, a hash mismatch, a receipt
+# that does not verify and a deleted ref are not available; 7 inventory: ls-files lists the old sources, uncovered until covered (the same line again may
+# add covers) or excluded with a reason, a dropped line covers nothing; 8 HUMAN_INPUT.md goes into answers and leaves the inbox; 9 an old milestone
+# record is found through its plan text; 10 a bare start names the open program and returns null, LOKI_NO_RESUME=1 skips it, a complete program is not
+# named; 11 a plain milestone record still stops at the first milestone that is not VERIFIED, and a rerun skips the done one.
+# Planted defects, each run and each turned the leg red (2026-12-11): runMilestonesLocal program mode breaks on a held part (1); finishPart accepts
+# /^VERIFIED/ (2); partLanded skips the ancestor test (2, 3); recoverProgram keeps the proven lines of a lost part (2); waveProgress compares to the
+# open count at the wave start (4); writeProgram swallows its error (5); oracleState skips the blob hashes (6) or reads any non-zero exit as red (6);
+# sealProgramOracle skips the receipt check (6); inventoryAccount counts a dropped line (7); addAcceptance drops covers on the same text (7);
+# startRecovery checks the program only after findInterrupted (10); runMilestonesLocal no longer stops a plain milestone record (11).
+PG="$(cd "$ROOT/loki-ts" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE PG_DIR="$T/pg" GIT_CONFIG_GLOBAL=/dev/null bun -e '
+const rg = await import("./src/features/speed/run_group.ts"), ro = await import("./src/util/run_outputs.ts");
+const fs = require("node:fs"), cp = require("node:child_process"), D = process.env.PG_DIR, f = [];
+const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const R = D + "/repo"; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
+for (const [n, c] of [["a.cbl", "A"], ["b.cbl", "B"], ["t.test", "T"]]) fs.writeFileSync(R + "/" + n, c + "\n");
+g(R, "add", "a.cbl", "b.cbl", "t.test"); g(R, "commit", "-q", "-m", "base"); const base = g(R, "rev-parse", "HEAD");
+const G1 = "modernize the app"; let p = rg.openProgram(R, G1);
+rg.planWave(p, [{ id: "p1", title: "one", slice: "s1" }, { id: "p2", title: "two", slice: "s2" }, { id: "p3", title: "three", slice: "s3" }, { id: "p4", title: "four", slice: "s4", depends_on: ["p2"] }]);
+rg.startPart(p, "p1", { run_id: null, worktree: null }); rg.finishPart(R, p, "p1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: base, receipt: null }, "HEAD");
+p = rg.readProgram(R, G1); const seen = [], tasks = {};
+const ms = ["one", "two", "three", "four"].map((t, i) => ({ n: i + 1, title: t, body: t }));
+const code = await rg.runMilestonesLocal(ms, { repoDir: R, env: {}, provider: "claude", spec: "wave 1", specPath: null, say: () => {}, out: () => {}, program: { prog: p, ids: ["p1", "p2", "p3", "p4"] },
+  run: async (task, o) => { seen.push(o.part); tasks[o.part] = task; return o.part === 2 ? { rc: 1, verdict: "FAILED" } : { rc: 0, verdict: "VERIFIED" }; } });
+let q = rg.readProgram(R, G1).rec; const st = (r, id) => rg.findPart(r, id).state;
+f.push([seen.join("+"), st(q, "p1"), st(q, "p2"), st(q, "p3"), st(q, "p4"), code !== 0, tasks[3].includes("1. one") && !tasks[3].includes("2. two")].join(":"));
+g(R, "checkout", "-q", "-b", "side"); fs.writeFileSync(R + "/c.txt", "c\n"); g(R, "add", "c.txt"); g(R, "commit", "-q", "-m", "side"); const side = g(R, "rev-parse", "HEAD"); g(R, "checkout", "-q", "main");
+const P2 = rg.openProgram(R, "goal two");
+rg.planWave(P2, ["x1", "x2", "x3", "x4"].map((id) => ({ id, title: id, slice: id })));
+rg.finishPart(R, P2, "x1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: base, receipt: "r1" }, "HEAD");
+rg.finishPart(R, P2, "x2", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: side, receipt: "r2" }, "side");
+rg.startPart(P2, "x3", { run_id: "e10-x3", worktree: rg.programWorktreeRoot(P2) + "/x3" });
+rg.finishPart(R, P2, "x4", { run_id: null, verdict: "VERIFIED (not merged)", rc: 1, head_sha: base, receipt: null }, "HEAD");
+const [L] = rg.addAcceptance(P2, 1, [{ text: "side works" }]); rg.proveLine(P2, L, { part: "x2", receipt: "r2" });
+const rv = rg.recoverProgram(R, rg.readProgram(R, "goal two"), "HEAD"); q = rg.readProgram(R, "goal two").rec;
+f.push([rv.done.join("+"), rv.lost.join("+"), rv.inFlight.map((x) => x.id + "@" + x.run_id + "@" + x.worktree.endsWith(".worktrees/x3")).join("+"), rv.toPlan.join("+"), q.acceptance[0].state, rg.partLanded(R, null, "HEAD")].join(":"));
+const O = D + "/origin.git"; cp.execFileSync("git", ["init", "-q", "--bare", O]); g(R, "remote", "add", "origin", O); g(R, "push", "-q", "origin", "side:refs/heads/main"); g(R, "fetch", "-q", "origin");
+const remBefore = rg.partLanded(R, side, "refs/remotes/origin/main");
+g(R, "push", "-q", "-f", "origin", base + ":refs/heads/main"); g(R, "fetch", "-q", "origin");
+const P3 = rg.openProgram(R, "goal three"); rg.planWave(P3, [{ id: "y1", title: "y1", slice: "y1" }]); P3.rec.waves[0].parts.y1.state = "done"; P3.rec.waves[0].parts.y1.result = { verdict: "VERIFIED", rc: 0, head_sha: side, receipt: null }; rg.writeProgram(P3.path, P3.rec);
+f.push([remBefore, rg.partLanded(R, side, "refs/remotes/origin/main"), rg.recoverProgram(R, rg.readProgram(R, "goal three"), "refs/remotes/origin/main").lost.join("+")].join(":"));
+const mk = (n, closed, best = null) => ({ acceptance: Array.from({ length: n }, (_, i) => ({ id: "L" + (i + 1), state: closed.includes(i + 1) ? "proven" : "open" })), best });
+const ra = rg.waveProgress(mk(3, []), mk(8, [])), rb = rg.waveProgress(mk(8, [], ra.best), mk(8, [1, 2])), rc2 = rg.waveProgress(mk(8, [2], rb.best), mk(8, [1, 2]));
+f.push([ra.progress, rb.progress, rc2.progress].join(":"));
+fs.writeFileSync(D + "/plain", "x\n"); let wf = "none"; try { rg.writeProgram(D + "/plain/sub/r.json", q); } catch (e) { wf = e instanceof rg.ProgramWriteError ? "thrown" : "other"; }
+f.push(wf);
+const P4 = rg.openProgram(R, "goal oracle"); rg.measureInventory(R, P4, ["*.cbl"]);
+fs.mkdirSync(R + "/.loki/runs/e10-s", { recursive: true }); fs.writeFileSync(R + "/.loki/runs/e10-s/receipt.json", JSON.stringify({ head_sha: base }));
+let o0 = "sealed"; try { rg.sealProgramOracle(R, P4, { commit: base, files: ["t.test"], sealed_by: { part: "c1", receipt: ".loki/runs/e10-none/receipt.json" } }); } catch { o0 = "refused-" + (P4.rec.oracle === null); }
+rg.sealProgramOracle(R, P4, { commit: base, files: ["t.test"], sealed_by: { part: "c1", receipt: ".loki/runs/e10-s/receipt.json" } });
+const vr = async () => ({ verdict: "VERIFIED", reasons: [] }), os = async (r, v = vr) => { const s = await rg.oracleState(R, r, v); return (s.available ? "A" : "a") + (s.ran ? "R" : "r"); };
+const o1 = await os(P4.rec);
+rg.recordOracleEvidence(P4, { kind: "red_without_old", command: "bun test", exit_code: 1, removed: ["a.cbl", "b.cbl"] }); const o2 = await os(P4.rec);
+rg.recordOracleEvidence(P4, { kind: "red_without_old", command: "bun test", exit_code: 127, removed: ["a.cbl", "b.cbl"] }); const o3 = await os(P4.rec);
+rg.recordOracleEvidence(P4, { kind: "red_without_old", command: "bun test", exit_code: 1, removed: ["a.cbl"] }); const o4 = await os(P4.rec);
+const tam = structuredClone(P4.rec); tam.oracle.files[0].sha256 = "0".repeat(64); const o5 = await os(tam), o6 = await os(P4.rec, async () => ({ verdict: "TAMPERED", reasons: [] }));
+g(R, "update-ref", "-d", P4.rec.oracle.ref); const o7 = await os(P4.rec);
+f.push([o0, o1, o2, o3, o4, o5, o6, o7].join(":"));
+const i1 = rg.inventoryAccount(P4.rec), [La] = rg.addAcceptance(P4, 1, [{ text: "a behaves the same" }]), [La2] = rg.addAcceptance(P4, 1, [{ text: "a behaves the same", covers: ["a.cbl"] }]); rg.excludeFromInventory(P4, "b.cbl", "generated at build time, not shipped");
+const i2 = rg.inventoryAccount(rg.readProgram(R, "goal oracle").rec); rg.dropLine(P4, La, "out of scope"); const i3 = rg.inventoryAccount(P4.rec);
+f.push([P4.rec.inventory.files.join("+"), i1.ok, i1.uncovered.join("+"), La === La2, i2.ok, i3.uncovered.join("+")].join(":"));
+fs.writeFileSync(R + "/.loki/HUMAN_INPUT.md", "use python 3.12\n"); const tx = rg.takeSteer(R, P4, 2, {});
+f.push([tx, rg.readProgram(R, "goal oracle").rec.answers.map((a) => a.wave + "=" + a.text).join("|"), fs.existsSync(R + "/.loki/HUMAN_INPUT.md")].join(":"));
+fs.writeFileSync(rg.milestoneRecordPath(R, "plan text"), JSON.stringify({ spec_sha256: require("node:crypto").createHash("sha256").update("plan text").digest("hex"), spec_path: null, milestones: [{ n: 1, title: "m", run_id: null, verdict: "VERIFIED", rc: 0, head_sha: base, receipt: null }] }));
+const old = rg.readProgram(R, "new goal", "plan text"); f.push([old ? old.rec.waves[0].parts.m1.state : "none", rg.readProgram(R, "new goal") === null].join(":"));
+const outs = [], r1 = await ro.startRecovery(R, "", false, { out: (s) => outs.push(s) });
+process.env.LOKI_NO_RESUME = "1"; const outs2 = [], r2 = await ro.startRecovery(R, "", false, { out: (s) => outs2.push(s) }); delete process.env.LOKI_NO_RESUME;
+for (const n of fs.readdirSync(R + "/.loki/milestones").filter((x) => x.endsWith(".json"))) { const j = JSON.parse(fs.readFileSync(R + "/.loki/milestones/" + n, "utf8")); if (Array.isArray(j.waves)) { j.complete = true; fs.writeFileSync(R + "/.loki/milestones/" + n, JSON.stringify(j)); } }
+const outs3 = [], r3 = await ro.startRecovery(R, "", false, { out: (s) => outs3.push(s) });
+f.push([r1, outs.length === 1 && /^loki: program [0-9a-f]{16} is open in this folder \(goal: .*\)\. A bare loki start continues it\.\n$/.test(outs[0]), r2, outs2.length, r3, outs3.length].join(":"));
+const R2 = D + "/legacy"; fs.mkdirSync(R2); g(R2, "init", "-q", "-b", "main"); g(R2, "config", "user.name", "t"); g(R2, "config", "user.email", "t@example.invalid"); g(R2, "commit", "-q", "--allow-empty", "-m", "base");
+const lc = [], outL = [], lm = ["a", "b", "c"].map((t, i) => ({ n: i + 1, title: t, body: t })), runL = (failAt) => async (task, o) => { lc.push(o.part); return o.part === failAt ? { rc: 0, verdict: "PARTIAL" } : { rc: 0, verdict: "VERIFIED" }; };
+const lctx = (failAt) => ({ repoDir: R2, env: {}, provider: "claude", spec: "legacy prd", specPath: null, say: () => {}, out: (s) => outL.push(s), run: runL(failAt) });
+const c1 = await rg.runMilestonesLocal(lm, lctx(2)), first = lc.splice(0).join("+"), c2 = await rg.runMilestonesLocal(lm, lctx(0));
+f.push([first, c1 === rg.NOT_PROVEN, /^Stopped at milestone 2; /m.test(outL[0]), lc.join("+"), c2].join(":"));
+console.log(f.join(","));' 2>&1)"
+[ "$PG" = "2+3:done:held:done:held:true:true,x1:x2:x3@e10-x3@true:x2+x4:open:false,true:false:y1,false:true:false,thrown,refused-true:Ar:AR:Ar:Ar:ar:ar:ar,a.cbl+b.cbl:false:a.cbl+b.cbl:true:true:a.cbl,use python 3.12:2=use python 3.12:false,done:true,:true::0::0,1+2:true:true:2+3:0" ] \
+    && ok "program record: parts keyed by id and a held part holds only its dependents; one landed test for local and origin (lost, never VERIFIED; its lines reopen); progress counts only lines that existed before the wave; a failed write throws; the oracle is available only by its ref, blob hashes and sealing receipt and ran only on measured evidence; the inventory is measured and accounted; steer goes into answers; old milestone records are found; a bare start names the open program" \
+    || bad "program record gave: $PG"
+
 finish

@@ -633,12 +633,16 @@ function publishStateOk(runDir: string, it: Interrupted): boolean {
 /** Called by `loki start` before it opens a new run (and by a bare `loki start`, task ""). Returns an exit code when it resumed, null to go on.
  *  A run whose recorded task equals this task (any task when none was given) is resumable, cancelled or interrupted: a publish-phase run needs its origin, branch and
  *  policy; an earlier phase needs its branch, base commit and an intact log with a settled stage, and re-enters at the first unsettled stage. TTY: the user picks. No TTY or LOKI_NONINTERACTIVE=1: a resumable run resumes, else a one-line note.
- *  --fresh (deps.fresh) and LOKI_NO_RESUME=1 skip all of it. */
+ *  First, an open program record for this goal (any open program when no task was given) is named as continuable and null is returned: the program
+ *  driver owns its parts, so none is offered here as a single run. --fresh (deps.fresh) and LOKI_NO_RESUME=1 skip all of it. */
 export async function startRecovery(repoDir: string, task: string, noPr: boolean, deps: ResumeDeps = {}): Promise<number | null> {
   if (process.env["LOKI_NO_RESUME"] === "1" || deps.fresh === true) return null;
+  const note = deps.out ?? ((s: string) => { process.stderr.write(s); });
+  if (existsSync(join(repoDir, ".loki", "milestones"))) { // #827: an open program (for this goal, or any when no task was given) is continued by the program driver, not offered as a single run
+    try { const rg = await import("../features/speed/run_group.ts"), p = rg.openProgramFor(repoDir, task); if (p) { note(`${rg.programLine(repoDir, p)}\n`); return null; } } catch { /* an unreadable record never blocks a start */ }
+  }
   const it = findInterrupted(repoDir, undefined, true);
   if (!it) return null;
-  const note = deps.out ?? ((s: string) => { process.stderr.write(s); });
   const hasBranch = branchExists(repoDir, it.runId), t = task.trim();
   const sameTask = it.task !== null && (t === "" || it.task === t), publish = it.phase === "publish";
   const resumable = sameTask && (publish ? !noPr && hasBranch && readOriginUrl(repoDir) !== null && !("deny" in prGate(repoDir)) && publishStateOk(join(repoDir, ".loki", "runs", it.runId), it) : stagesResumable(repoDir, it.runId, it.events)); // offered only when the resume can proceed: publish needs branch, origin, policy and the supervisor's run-state record; earlier phases need branch, base commit, a verified log and a settled stage
