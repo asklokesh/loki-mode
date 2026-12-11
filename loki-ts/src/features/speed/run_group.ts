@@ -492,7 +492,10 @@ export async function runMilestonesLocal(missions: Milestone[], ctx: MilestoneCt
 // returns, and a write that fails throws (the previous file stays whole: atomicWriteJson renames). Locking is the driver's (claimFolder).
 export type PartState = "planned" | "started" | "done" | "held" | "lost";
 export interface PartResult { verdict: string | null; rc: number; head_sha: string | null; receipt: string | null }
-export interface ProgramPart { id: string; title: string; slice: string; depends_on: string[]; state: PartState; run_id: string | null; worktree: string | null; started_at: string | null; result: PartResult | null; note: string | null }
+export interface ProgramPart { id: string; title: string; slice: string; depends_on: string[]; state: PartState; run_id: string | null; worktree: string | null; started_at: string | null; result: PartResult | null; note: string | null;
+  /** Set by the program driver (commands/issues_run.ts startProgram): the goal line ids the part was handed, the old-behaviour tests it seals, the later
+   *  part that re-scoped it, its own measured cost (null when unmeasured) and whether it is the closing part. */
+  lines?: string[]; seals?: string[]; superseded_by?: string | null; usd?: number | null; closing?: boolean }
 export interface ProgramWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
 export interface ProgramInventory { patterns: string[]; commit: string | null; files: string[]; excluded: Record<string, string>; measured_at: string }
@@ -503,6 +506,10 @@ export interface ProgramAnswer { wave: number; at: string; source: string; text:
 export interface ProgramRecord extends MilestoneRecord {
   goal: string; waves: ProgramWave[]; acceptance: AcceptanceLine[]; inventory: ProgramInventory | null; oracle: ProgramOracle | null; answers: ProgramAnswer[];
   opened_by: { host: string; pid: number; pid_start: string | null; at: string }; complete: boolean; best: { open: number; counted: number } | null;
+  /** Set by the program driver: the branch the program works on, each planner session's cost (null when unmeasured) and when it was first opened. */
+  branch?: string | null; plan_usd?: (number | null)[]; first_opened?: string;
+  /** The sealed old-behaviour tests run on the final tree with the inventoried old files removed: the command, its exit code and the HEAD it ran on. */
+  final_check?: { command: string; exit_code: number; head: string } | null;
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}

@@ -23,11 +23,17 @@ export interface Slice {
   /** Program mode: the goal line ids (from the program record) this part proves, and the earlier part it re-scopes. */
   lines?: string[];
   supersedes?: string;
+  /** Program mode: the old-behaviour test files this (characterization) part writes; sealed once the part is done and landed. */
+  seals?: string[];
 }
 /** Program mode: a goal line the planner dropped, with its written reason. */
 export interface DroppedLine { line: string; reason: string }
 
-export type Decomposition = { ok: true; slices: Slice[]; parent: Record<string, string | null>; complete?: true; account?: string; dropped?: DroppedLine[] } | { ok: false; reason: string; over?: number };
+/** Program mode: an inventoried file left out of the account, with its written reason. */
+export interface ExcludedFile { file: string; reason: string }
+/** Program mode extras (wave 1 may carry inventory and goal_lines; any wave may carry exclude). */
+export interface ProgramExtras { inventory?: string[]; goal_lines?: string[]; exclude?: ExcludedFile[] }
+export type Decomposition = ({ ok: true; slices: Slice[]; parent: Record<string, string | null>; complete?: true; account?: string; dropped?: DroppedLine[] } & ProgramExtras) | { ok: false; reason: string; over?: number; blocked?: string };
 
 export interface SliceResult {
   id: string;
@@ -100,6 +106,7 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
   if (j === undefined || j === null || typeof j !== "object" || Array.isArray(j)) return { ok: false, reason: NO_JSON_REASON };
   const raw = (j as { slices?: unknown }).slices;
   const dropped: DroppedLine[] = [];
+  let extras: ProgramExtras = {};
   if (program) {
     const dr = (j as { dropped?: unknown }).dropped;
     if (dr !== undefined && !Array.isArray(dr)) return { ok: false, reason: '"dropped" must be a list of {"line","reason"}' };
@@ -109,11 +116,23 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
       if (typeof d.reason !== "string" || !d.reason.trim()) return { ok: false, reason: `dropping goal line ${oneLine(d.line)} needs a written reason` };
       dropped.push({ line: oneLine(d.line), reason: oneLine(d.reason) });
     }
+    const inv = (j as { inventory?: unknown }).inventory, gl = (j as { goal_lines?: unknown }).goal_lines, ex = (j as { exclude?: unknown }).exclude;
+    if (inv !== undefined && strList(inv, Infinity) === null) return { ok: false, reason: '"inventory" must be a list of path patterns' };
+    if (gl !== undefined && strList(gl, Infinity, true) === null) return { ok: false, reason: '"goal_lines" must be a list of goal lines' };
+    if (ex !== undefined && !Array.isArray(ex)) return { ok: false, reason: '"exclude" must be a list of {"file","reason"}' };
+    const exclude: ExcludedFile[] = [];
+    for (const x of (ex ?? []) as unknown[]) {
+      const e = x as { file?: unknown; reason?: unknown } | null;
+      if (!e || typeof e.file !== "string" || !e.file.trim()) return { ok: false, reason: 'each "exclude" entry names an inventoried file in "file"' };
+      if (typeof e.reason !== "string" || !e.reason.trim()) return { ok: false, reason: `excluding ${oneLine(e.file)} needs a written reason` };
+      exclude.push({ file: oneLine(e.file), reason: oneLine(e.reason) });
+    }
+    extras = { ...(inv !== undefined && strList(inv, Infinity)!.length ? { inventory: strList(inv, Infinity)! } : {}), ...(gl !== undefined && strList(gl, Infinity, true)!.length ? { goal_lines: strList(gl, Infinity, true)! } : {}), ...(exclude.length ? { exclude } : {}) };
     if ((j as { complete?: unknown }).complete === true) {
       if (raw !== undefined && !(Array.isArray(raw) && raw.length === 0)) return { ok: false, reason: 'a complete answer has "slices": []' };
       const account = (j as { account?: unknown }).account;
       if (typeof account !== "string" || !account.trim()) return { ok: false, reason: 'a complete answer needs an "account" of what was delivered and what was not' };
-      return { ok: true, slices: [], parent: {}, complete: true, account: account.trim(), dropped };
+      return { ok: true, slices: [], parent: {}, complete: true, account: account.trim(), dropped, ...extras };
     }
   }
   if (!Array.isArray(raw)) return { ok: false, reason: 'the JSON has no "slices" array' };
@@ -136,12 +155,14 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
     const files = o.files === undefined ? [] : strList(o.files, 50);
     if (!files) return { ok: false, reason: `${o.id}: files must be a list of paths` };
     const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0, dropped = listed - files.length;
-    let prog: Pick<Slice, "lines" | "supersedes"> = {};
+    let prog: Pick<Slice, "lines" | "supersedes" | "seals"> = {};
     if (program) {
       const lines = o.lines === undefined ? [] : strList(o.lines, Infinity);
       if (!lines) return { ok: false, reason: `${o.id}: lines must be a list of goal line ids` };
       if (o.supersedes !== undefined && o.supersedes !== null && (typeof o.supersedes !== "string" || !ID_RE.test(o.supersedes))) return { ok: false, reason: `${o.id}: supersedes must be the id of an earlier part` };
-      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}) };
+      const seals = o.seals === undefined || o.seals === null ? [] : strList(o.seals, Infinity);
+      if (!seals) return { ok: false, reason: `${o.id}: seals must be a list of test file paths` };
+      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}), ...(seals.length ? { seals } : {}) };
     }
     slices.push({ id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}), ...prog });
   }
@@ -180,7 +201,7 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
     if (!top) return { ok: false, reason: `${s.id} depends on ${s.depends_on.join(" and ")}, which are not on one stack; a stacked PR has one base` };
     parent[s.id] = top;
   }
-  return { ok: true, slices: order, parent, ...(program && dropped.length ? { dropped } : {}) };
+  return { ok: true, slices: order, parent, ...(program && dropped.length ? { dropped } : {}), ...(program ? extras : {}) };
 }
 
 /** The re-ask sent once when a split came back over the cap: names the cap and the count it got. */
@@ -206,6 +227,8 @@ function programBrief(slug: string, i: GhIssue, outPath: string, p: ProgramWave,
     "You are planning the next wave of a program: a goal too large for one run, delivered as waves of parts. Each part becomes one autonomous run that is built, proved and landed on its own before the next wave is planned.",
     `This is wave ${k}. The program record is ${p.recordPath}. Read it first with your own tools: the goal's acceptance lines (each with an id, and whether it is proven, open or dropped), every earlier wave's parts with their outcomes and receipt paths, the sealed old-behaviour tests, and the operator's answers. Read the receipts it names for any part that did not pass.`,
     k === 1 ? "Wave 1: inventory the repository first (its languages, entry points, build and tests). Before any part that rewrites or replaces existing behaviour, plan characterization parts that pin the current behaviour in tests kept in the repository and leave the code unchanged; every later part keeps those tests green." : "",
+    k === 1 ? 'Wave 1 also fixes the goal: in "goal_lines" write every checkable line the whole goal must meet (not only this wave\'s), naming the files each line is about by path. When the goal changes or replaces existing code, put in "inventory" the git path patterns of that existing code (for example "src/**/*.cbl"); leave it out for a new build with nothing to keep. A characterization part names in "seals" the old-behaviour test files it writes.' : "",
+    'An inventoried file that no goal line needs goes in "exclude" with a written reason.',
     keep.length ? `These sealed old-behaviour tests must stay green; no part may edit, move or delete them: ${keep.join(", ")}.` : "",
     "Earlier waves are already in the tree: depends_on names only parts of this wave. Give each part ids unique across the program, for example w" + k + "-1.",
     `Use at most ${max} parts in this wave; one part is fine. Prefer parts that can be built at the same time over a chain.`,
@@ -213,9 +236,9 @@ function programBrief(slug: string, i: GhIssue, outPath: string, p: ProgramWave,
     "When every goal line is proven, or dropped with a reason, and nothing is left to build, answer complete instead of planning a wave.",
     ...PLAN_RULES,
     `Write exactly one JSON object to the file ${outPath} and nothing else to that file, in one of these forms:`,
-    `{"slices":[{"id":"w${k}-1","title":"<short title>","acceptance":["<checkable criterion>"],"lines":["<goal line id>"],"depends_on":[],"files":["<path if known>"],"supersedes":null}],"dropped":[{"line":"<goal line id>","reason":"<why>"}]}`,
+    `{"slices":[{"id":"w${k}-1","title":"<short title>","acceptance":["<checkable criterion>"],"lines":["<goal line id>"],"depends_on":[],"files":["<path if known>"],"supersedes":null${k === 1 ? ',"seals":[]' : ""}}],"dropped":[{"line":"<goal line id>","reason":"<why>"}]${k === 1 ? ',"goal_lines":["<checkable goal line>"],"inventory":["<path pattern>"]' : ""},"exclude":[{"file":"<inventoried path>","reason":"<why>"}]}`,
     '{"complete":true,"slices":[],"account":"<what was delivered, and what was not and why>"}',
-    `Rules: 1-${max} parts, or complete; id matches ${ID_RE.source}; depends_on lists part ids of this wave; no cycles; files may be empty; dropped may be empty.`,
+    `Rules: 1-${max} parts, or complete; id matches ${ID_RE.source}; depends_on lists part ids of this wave; no cycles; files may be empty; dropped and exclude may be empty${k === 1 ? "; inventory and seals may be empty" : ""}.`,
     "",
     i.number > 0 ? `Issue ${slug}#${i.number}: ${i.title}` : `Goal: ${i.title}`,
     i.labels.length ? `Labels: ${i.labels.join(", ")}` : "",
@@ -395,8 +418,8 @@ export function makeSessionDecompose(repoDir: string, lokiDir: string, provider:
  *  exhausted credit that outlasted the wait, a failed login, no reply, a reply refused twice, or the caller's signal), and the program driver keeps
  *  its record open and resumable. It is never a reason to run the whole goal as one run. */
 export type WavePlan =
-  | { kind: "wave"; wave: number; slices: Slice[]; parent: Record<string, string | null>; dropped: DroppedLine[] }
-  | { kind: "complete"; wave: number; account: string; dropped: DroppedLine[] }
+  | ({ kind: "wave"; wave: number; slices: Slice[]; parent: Record<string, string | null>; dropped: DroppedLine[] } & ProgramExtras)
+  | ({ kind: "complete"; wave: number; account: string; dropped: DroppedLine[] } & ProgramExtras)
   | { kind: "not_now"; wave: number; cause: "usage_limit" | "quota_exhausted" | "auth" | "no_reply" | "refused" | "stopped"; line: string; resets: string | null };
 export interface PlanWaveOpts {
   repoDir: string; lokiDir: string; provider: string; slug: string;
@@ -428,7 +451,8 @@ export async function planWave(o: PlanWaveOpts): Promise<WavePlan> {
       p = parseDecomposition(r.text, env, { program: true });
     }
     if (!p.ok) return { kind: "not_now", wave, cause: "refused", line: `the planner's wave was refused twice: ${oneLine(p.reason)}`, resets: null };
-    return p.complete ? { kind: "complete", wave, account: p.account ?? "", dropped: p.dropped ?? [] } : { kind: "wave", wave, slices: p.slices, parent: p.parent, dropped: p.dropped ?? [] };
+    const ex: ProgramExtras = { ...(p.inventory ? { inventory: p.inventory } : {}), ...(p.goal_lines ? { goal_lines: p.goal_lines } : {}), ...(p.exclude ? { exclude: p.exclude } : {}) };
+    return p.complete ? { kind: "complete", wave, account: p.account ?? "", dropped: p.dropped ?? [], ...ex } : { kind: "wave", wave, slices: p.slices, parent: p.parent, dropped: p.dropped ?? [], ...ex };
   } catch (e) {
     return { kind: "not_now", wave, cause: "no_reply", line: `the planner call failed: ${oneLine(e instanceof Error ? e.message : String(e))}`, resets: null };
   }
@@ -473,7 +497,7 @@ export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (num
 }
 /** Program mode: one part's row in the program record (a SliceResult plus where it sits in the program). `landed` is true only when the part's
  *  commit is in the program's target tip; a missing value is not landed. A re-scoped part stays in the account with `superseded_by`. */
-export interface ProgramPart extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null }
+export interface ProgramPart extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null; closing?: boolean /* a closing part (re-proves on the final tree): judged only through ProgramState.closing */ }
 /** One goal line: proven only with the receipt that proved it (proven_by); dropped only with a written reason. */
 export interface ProgramLine { id: string; text: string; state: "proven" | "open" | "dropped"; proven_by?: string | null; reason?: string | null }
 /** The sealed old-behaviour tests: their hashes, the commit they were sealed at, whether the old system could be run here, and whether the sealed
@@ -489,11 +513,13 @@ export interface ProgramState {
   complete: boolean; // the planner answered complete
   uncovered?: readonly string[]; // inventoried old-system files no goal line names and none excluded with a reason
   stopped?: string | null; // why the program stopped early (no progress, the user's cap, cancelled), else null
+  nothingToCompare?: boolean; // no existing code to keep (an empty inventory): the oracle rule does not apply and the account says so
 }
 /** The program's label, with exact labels only (never a prefix: "VERIFIED (not merged)" is not VERIFIED). VERIFIED needs all of: at least one
  *  part, every part VERIFIED and landed or superseded by a VERIFIED landed successor holding every goal line it held, at least one goal line, every
- *  line proven by a receipt and none open or dropped, no uncovered inventory file, the oracle sealed, run and green on the final tree, the closing
- *  part VERIFIED on one integrated tree, the planner's complete, and no early stop. FAILED: nothing was proven (no VERIFIED landed part and no
+ *  line proven by a receipt and none open or dropped, no uncovered inventory file, the oracle sealed, run and green on the final tree (unless
+ *  nothingToCompare: no existing code to keep), the closing part exactly VERIFIED or ALREADY_SATISFIED (a re-prove that changes nothing seals the
+ *  latter) on one integrated tree, the planner's complete, and no early stop. The closing part's own row is judged only as the closing part. FAILED: nothing was proven (no VERIFIED landed part and no
  *  proven line). PARTIAL: the rest. `caps` lists every reason it is not VERIFIED; `account` lists every part that is not VERIFIED and landed, with its
  *  receipt path. Cost uses splitCost over every part (superseded ones ran too). */
 export function programOutcome(s: ProgramState, planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env): { outcome: "VERIFIED" | "PARTIAL" | "FAILED"; rc: number; caps: string[]; account: string[]; lines: string } {
@@ -508,23 +534,24 @@ export function programOutcome(s: ProgramState, planUsd: readonly (number | null
   };
   const caps: string[] = [];
   if (s.parts.length === 0) caps.push("no part ran");
-  for (const p of s.parts) if (!satisfied(p)) caps.push(`part ${p.id}: ${oneLine(p.outcome)}${p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
+  for (const p of s.parts) if (!p.closing && p.id !== s.closing?.id && !satisfied(p)) caps.push(`part ${p.id}: ${oneLine(p.outcome)}${p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
   if (s.acceptance.length === 0) caps.push("no goal line was recorded");
   for (const l of s.acceptance) {
     if (l.state === "dropped") caps.push(`goal line ${l.id} dropped${l.reason ? `: ${oneLine(l.reason)}` : " with no reason"}`);
     else if (l.state !== "proven" || !l.proven_by) caps.push(`goal line ${l.id} is open`);
   }
   if ((s.uncovered ?? []).length) caps.push(`${s.uncovered!.length} inventoried file${s.uncovered!.length === 1 ? " is" : "s are"} named by no goal line`);
-  if (!s.oracle || s.oracle.files.length === 0 || !s.oracle.sealed_commit) caps.push("old behaviour was not sealed");
+  if (s.nothingToCompare === true) { /* a new build with nothing to preserve: judged on its goal lines on the final tree */ }
+  else if (!s.oracle || s.oracle.files.length === 0 || !s.oracle.sealed_commit) caps.push("old behaviour was not sealed");
   else if (!s.oracle.ran) caps.push("behaviour not compared (the old system could not be run here)");
   else if (!s.oracle.green_on_final) caps.push("the sealed old-behaviour tests are not green on the final tree");
   if (!s.closing) caps.push("no closing part re-proved the goal on one integrated tree");
-  else if (s.closing.outcome !== "VERIFIED" || !s.closing.integrated) caps.push(`closing part ${s.closing.id}: ${oneLine(s.closing.outcome)}${s.closing.integrated ? "" : ", not on one integrated tree"}`);
+  else if ((s.closing.outcome !== "VERIFIED" && s.closing.outcome !== "ALREADY_SATISFIED") || !s.closing.integrated) caps.push(`closing part ${s.closing.id}: ${oneLine(s.closing.outcome)}${s.closing.integrated ? "" : ", not on one integrated tree"}`);
   if (!s.complete) caps.push("the planner has not answered complete");
   if (s.stopped) caps.push(`stopped: ${oneLine(s.stopped)}`);
   const proven = s.parts.some(verified) || s.acceptance.some((l) => l.state === "proven" && !!l.proven_by);
   const outcome = caps.length === 0 ? "VERIFIED" : proven ? "PARTIAL" : "FAILED";
-  const account = s.parts.filter((p) => !verified(p)).map((p) => `${p.id} (wave ${p.wave}): ${oneLine(p.outcome)}${p.superseded_by ? `, superseded by ${p.superseded_by}` : ""}, receipt ${p.receipt ?? "none"}`);
+  const account = s.parts.filter((p) => !p.closing && p.id !== s.closing?.id && !verified(p)).map((p) => `${p.id} (wave ${p.wave}): ${oneLine(p.outcome)}${p.superseded_by ? `, superseded by ${p.superseded_by}` : ""}, receipt ${p.receipt ?? "none"}`);
   const urls = [...new Set(s.parts.filter((p) => p.pr).map((p) => p.pr!))];
   const reason = caps.length ? `${caps[0]}${caps.length > 1 ? ` (+${caps.length - 1} more)` : ""}` : null;
   const lines = [`${labelCol("Outcome")}${outcome}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []), ...prLines(urls, 8 - 2 - (reason ? 1 : 0)), `${labelCol("Cost")}${splitCostText(splitCost(s.parts, planUsd))}`];
