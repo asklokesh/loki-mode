@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { deliverables, ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, smallMaxChars, wallEnabled } from "./sizing.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
-import { loadSpecFile, type LoadedSpec } from "../util/spec_file.ts";
+import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
 import { stageCapability, workerStages } from "./worker.ts"; import { withholdGithubTokens } from "../runner/github_token.ts"; import { claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
@@ -502,7 +502,7 @@ export const runSummaryCost = (events: EventEnvelope[], tampered: boolean, repoD
 export async function main(args: string[]): Promise<number> { // `loki "<task>"` (cli.ts routes every run here): P0 of one run, ending in the 5-line summary
   const words: string[] = [], many: { limit?: number; parallel?: number } = {};
   let isoFlag: string | null = null; const isoDrop = new Set<number>(); // ISOLATION: the flag's value and the argv indexes the isolated child does not get
-  let briefWords = false, eoo = false, resume = false, fresh = false, quiet = false, label: string | null = null, specFile: string | null = null, maxCost: string | null = null, noPr = false, sealPatch: string | null = null, deep = false, json = false, verbose = false, provider = process.env.LOKI_PROVIDER || "claude", providerNamed = Boolean(process.env.LOKI_PROVIDER);
+  let briefWords = false, eoo = false, resume = false, fresh = false, quiet = false, label: string | null = null, specFile: string | null = null, prdFile: string | null = null, maxCost: string | null = null, noPr = false, sealPatch: string | null = null, deep = false, json = false, verbose = false, provider = process.env.LOKI_PROVIDER || "claude", providerNamed = Boolean(process.env.LOKI_PROVIDER);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (eoo) { words.push(a); continue; } // TEN-STABILITY-37, #759: after `--` every token is task text, a known flag included (route.sh puts the task there)
@@ -518,6 +518,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a === "--provider") { const v = args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --provider needs a value\n"); noteRefusal("unsupported_flag"); return 2; } provider = v; providerNamed = true; i++; } // TEN-UX-33: a missing or flag-shaped value never silently keeps the env provider or eats the next flag
     else if (a === "--spec") { const v = args[i + 1]; if (v === undefined || v === "" || v.startsWith("-")) { process.stderr.write("engine10: --spec needs a value\n"); noteRefusal("unsupported_flag"); return 2; } specFile = v; i++; } // TEN-STABILITY-63
     else if (a.startsWith("--spec=")) specFile = a.slice(7);
+    else if (a === "--prd") { const v = args[i + 1]; if (v === undefined || v === "") { process.stderr.write("engine10: --prd needs a file\n"); noteRefusal("prd_missing"); return 2; } prdFile = v; i++; } // BIG-SPEC: a spec of any size arrives as its file, never as one argv string
+    else if (a.startsWith("--prd=")) prdFile = a.slice(6);
     else if (a === "--resume") resume = true;
     else if (a === WORDS_FLAG) briefWords = true; // #765: the router marked the task as the words of a --brief, never an issue reference
     else if (a === "--fresh") fresh = true; // SB-12: skip the interrupted-run offer
@@ -541,7 +543,13 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`engine10: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--base-current] [--isolation none|worktree] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
     else words.push(a);
   }
-  let task = words.join(" ").trim(); if (resume) return (await import("../util/run_outputs.ts")).resumeFlag(words[0], noPr);
+  let task = words.join(" ").trim();
+  if (prdFile !== null && !task) { // BIG-SPEC: the spec's text (a small one) or the pointer form naming the file (util/spec_file.ts specTaskText); never capped
+    let abs = resolve(prdFile), text: string;
+    try { abs = realpathSync(abs); text = readFileSync(abs, "utf8"); } catch { process.stderr.write(`engine10: cannot read the spec file ${abs}\n`); noteRefusal("prd_missing"); return 2; }
+    task = specTaskText(abs, text).trim();
+  }
+  if (resume) return (await import("../util/run_outputs.ts")).resumeFlag(words[0], noPr);
   let spec: LoadedSpec | null = null;
   if (specFile !== null) { // SPEC-FIRST-INTENT: refuse a spec that does not parse (exit 2, with the line) before any run state exists
     try { spec = loadSpecFile(resolve(specFile)); } catch (e) { process.stderr.write(`engine10: ${(e as Error).message}\n`); noteRefusal("prd_missing"); return 2; }

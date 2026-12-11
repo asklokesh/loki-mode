@@ -4,8 +4,8 @@
 # order and input form never change the engine:
 #   engine10 is the default for a PRD file, an issue ref, a multi-word task and a
 #   one-word brief, whether the flags come first or last.
-#   The legacy engine runs only on --engine legacy / LOKI_ENGINE=legacy or for a PRD over
-#   100000 bytes, and is refused under SDK mode with claude. A flag never changes the engine.
+#   The legacy engine runs only on --engine legacy / LOKI_ENGINE=legacy, and is refused under SDK mode with claude.
+#   A PRD of any size runs on engine10. A flag never changes the engine.
 # Pure functions: no exec, no side effects except R_* globals and the printers.
 # Bash 3.2 compatible (no associative arrays, no ${var,,}).
 
@@ -21,9 +21,8 @@ _ROUTE_OPTVAL_FLAGS=" --mirofish "
 _ROUTE_FRONT_FLAGS=" --workspace --deploy --health-url --health-match --auto-rollback --destination --canary --domain "
 # Flags engine10 honors as-is.
 _ROUTE_E10_FLAGS=" --no-pr --deep --verified --json --verbose --quiet --resume --fresh --provider --max-cost --spec --attempts --seal-existing --detach -d --base-current --split "
-# The largest PRD engine10 takes: it carries the task in env vars and CLI arguments (with a context pack added under
-# --session-model), and Linux caps one string at 128 KiB. A bigger PRD runs on the legacy engine, or is refused under
-# SDK mode with claude (the legacy engine has no SDK path).
+# The largest PRD handed to engine10 word for word (loki-ts/src/util/spec_file.ts SPEC_INLINE_MAX): Linux caps one argv or
+# environment string at 128 KiB, so a bigger PRD goes as its file (--prd PATH) and the run reads it from there. No size is refused.
 _ROUTE_PRD_MAX=100000
 # Accepted and dropped (no-ops on a non-interactive run).
 # --pr is a no-op because engine10 opens a PR by default (--no-pr turns it off).
@@ -421,12 +420,13 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
     R_SESSION_MODEL="$session_model"
     R_SESSION_MODE="$session_mode"
 
-    # Task text for engine10: a PRD file is read, anything else is the words. A PRD over _ROUTE_PRD_MAX never reaches engine10.
+    # Task text for engine10: a PRD file is read, anything else is the words. A PRD over _ROUTE_PRD_MAX goes as its file.
     local task sz=0
     if [ "$R_INPUT_TYPE" = "prd" ]; then
         sz=$(wc -c < "${positionals[0]}" 2>/dev/null | tr -d ' ' || echo 0)
         if [ "${sz:-0}" -gt "$_ROUTE_PRD_MAX" ]; then
             task=""
+            R_E10_ARGS+=(--prd "$(cd "$(dirname "${positionals[0]}")" 2>/dev/null && pwd -P)/$(basename "${positionals[0]}")")
         else
             task=$(cat "${positionals[0]}" 2>/dev/null || true)
         fi
@@ -484,9 +484,6 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
     if [ "$dry" = "1" ] && [ "$engine_req" != "legacy" ]; then R_DRY=1; fi
     if [ "$engine_req" = "legacy" ]; then
         R_ENGINE=legacy; R_REASON="explicit: --engine legacy or LOKI_ENGINE=legacy"
-    elif [ "$engine_req" = "engine10" ] && [ "${sz:-0}" -gt "$_ROUTE_PRD_MAX" ]; then
-        R_ERR="loki: this PRD is ${sz} bytes, over the ${_ROUTE_PRD_MAX}-byte limit of the Loki 10 engine; trim it below 100 KB, or drop --engine engine10 to run it on the legacy engine"
-        return 0
     elif [ "$engine_req" = "engine10" ]; then
         R_ENGINE=engine10; R_E10=1; R_HARD=1; R_REASON="explicit: --engine engine10"
     else
@@ -497,16 +494,8 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
 loki: this project saved provider '$R_PROVIDER' in .loki/state/provider; switch it with: loki provider set claude"; fi
             return 0
         fi
-        if [ "${sz:-0}" -gt "$_ROUTE_PRD_MAX" ] && _route_sdk_claude "$R_PROVIDER"; then
-            R_ERR="loki: this PRD is ${sz} bytes, over the ${_ROUTE_PRD_MAX}-byte limit of the Loki 10 engine, and the legacy engine has no Agent SDK path; trim the PRD below 100 KB, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI"
-            return 0
-        elif [ "${sz:-0}" -gt "$_ROUTE_PRD_MAX" ]; then
-            R_ENGINE=legacy; R_REASON="PRD is larger than ${_ROUTE_PRD_MAX} bytes (engine10 carries the task in single strings, capped at 128 KiB on Linux)"
-            R_NOTICE="loki: routing this call to the legacy engine: $R_REASON."
-        else
-            R_ENGINE=engine10; R_E10=1
-            R_REASON="default: $R_INPUT_TYPE input runs on engine10 regardless of flag order"
-        fi
+        R_ENGINE=engine10; R_E10=1
+        R_REASON="default: $R_INPUT_TYPE input runs on engine10 regardless of flag order"
     fi
     if [ "$R_ENGINE" = "legacy" ] && [ "${#R_ROLE_ENV[@]}" -gt 0 ]; then
         R_ERR="loki: per-role model flags (--plan-model, --dev-model, --models, ...) run only on the Loki 10 engine; drop them or the legacy request"

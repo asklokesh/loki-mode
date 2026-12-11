@@ -19,9 +19,9 @@
 #              and changes nothing else; `start --attempts 1` and LOKI_SDK_LOOP=1 each seal an engine10 receipt.
 #              A PRD up to 100000 bytes runs engine10 (a 99 KB one with --session-model small seals on the claude CLI
 #              invoker with every brief and argument under 128 KiB, and, with LOKI_SDK_MODE=full and no claude CLI, on the
-#              SDK); over 100000 it runs the legacy engine (--dry-run says so),
-#              or under SDK mode with claude is refused in one line, as are --engine legacy and LOKI_ENGINE=legacy;
-#              with another provider (opencode) the legacy engine still runs.
+#              SDK); a bigger one also runs engine10, handed over as its file (--prd PATH) under every provider and
+#              SDK mode, and --dry-run previews it (no spec is refused for its size); --engine legacy and
+#              LOKI_ENGINE=legacy under SDK mode with claude are refused in one line.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. skills/fixtures/demo-receipt/pubkey.jwk replaced with {}: the tour stops printing VERIFIED.
@@ -51,11 +51,10 @@
 #   20. bin/loki: no refusal for --attempts 1 on a legacy route: the --engine legacy route check fails.
 #   21. bin/loki: send LOKI_SDK_LOOP=1 start to the Bun start command before route.sh: three route checks and the
 #       LOKI_SDK_LOOP receipt check fail.
-#   22. autonomy/route.sh: no 100000-byte cutoff (_ROUTE_PRD_MAX=10000000): the four 100001-byte route checks fail.
+#   22. autonomy/route.sh: a PRD over 100000 bytes inlined again (no --prd PATH): the four 100001-byte route checks fail.
 #   23. autonomy/route.sh: no SDK-mode refusal for --engine legacy: the two refusal route checks fail.
 #   24. autonomy/route.sh: SDK-mode refusal for every provider: the three opencode route checks fail.
-#   25. loki-ts/src/commands/start.ts: the over-cap --dry-run message names --attempts and --spec again: the two
-#       --dry-run message checks fail.
+#   25. loki-ts/src/commands/start.ts: the PRD_MAX refusal put back: the two over-100000-byte --dry-run checks fail.
 #   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the 11 core
 #              commands (start chat status verify receipt stop undo deploy doctor config control), points a new user at
 #              `loki doctor --fix`, shows none of the old front-page commands as a row (edit quick setup models plan resume
@@ -431,11 +430,11 @@ head -c 100000 /dev/zero | tr '\0' 'a' > "$RR/cap.md"; head -c 100001 /dev/zero 
 route_is "start <100000-byte PRD> runs engine10" "BUN: engine10 -- $(cat "$RR/cap.md")~" -- start cap.md
 route_is "#759 start --brief=-h: the flag-shaped brief reaches engine10 as the task, after --" "BUN: engine10 --words -- -h~" -- start --brief=-h
 route_is "#759 start --brief=--verbose: the task word is no flag (no --verbose banner, no engine10 flag)" "BUN: engine10 --words -- --verbose~" -- start --brief=--verbose
-BIGN="loki: routing this call to the legacy engine: PRD is larger than 100000 bytes (engine10 carries the task in single strings, capped at 128 KiB on Linux).~"
-route_is "start <100001-byte PRD> runs the legacy engine, never engine10" "${BIGN}BASH: start big.md~" -- start big.md
-route_is "LOKI_SDK_MODE=full start <100001-byte PRD> is refused in one line" "loki: this PRD is 100001 bytes, over the 100000-byte limit of the Loki 10 engine, and the legacy engine has no Agent SDK path; trim the PRD below 100 KB, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI~" LOKI_SDK_MODE=full -- start big.md
-route_is "LOKI_SDK_MODE=full LOKI_PROVIDER=opencode start <100001-byte PRD> runs the legacy engine" "${BIGN}BASH: start big.md~" LOKI_SDK_MODE=full LOKI_PROVIDER=opencode -- start big.md
-route_is "start <100001-byte PRD> --engine engine10 is refused in one line" "loki: this PRD is 100001 bytes, over the 100000-byte limit of the Loki 10 engine; trim it below 100 KB, or drop --engine engine10 to run it on the legacy engine~" -- start big.md --engine engine10
+BIGN="BUN: engine10 --prd $(cd "$RR" && pwd -P)/big.md~" # BIG-SPEC: a PRD over 100000 bytes runs engine10 as its file, never inlined, never refused
+route_is "start <100001-byte PRD> runs engine10 with the file, not its text" "$BIGN" -- start big.md
+route_is "LOKI_SDK_MODE=full start <100001-byte PRD> runs engine10 with the file" "$BIGN" LOKI_SDK_MODE=full -- start big.md
+route_is "LOKI_SDK_MODE=full LOKI_PROVIDER=opencode start <100001-byte PRD> runs engine10 with the file" "$BIGN" LOKI_SDK_MODE=full LOKI_PROVIDER=opencode -- start big.md
+route_is "start <100001-byte PRD> --engine engine10 runs engine10 with the file" "$BIGN" -- start big.md --engine engine10
 SDKL="loki: the legacy engine has no Agent SDK path; drop --engine legacy (and LOKI_ENGINE=legacy) to run Loki 10 on the SDK, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI~"
 route_is "LOKI_SDK=full start --engine legacy is refused in one line" "$SDKL" LOKI_SDK=full -- start --engine legacy prd.md
 route_is "LOKI_SDK_MODE=full LOKI_ENGINE=legacy start is refused in one line" "$SDKL" LOKI_SDK_MODE=full LOKI_ENGINE=legacy -- start prd.md
@@ -479,9 +478,8 @@ e10_receipt "$REPO" "99 KB PRD, LOKI_SDK_MODE=full, no claude CLI"; no_legacy "$
 [ -s "$REPO.sdk.log" ] && ok "99 KB PRD under LOKI_SDK_MODE=full ran its sessions on the SDK" || bad "99 KB PRD under LOKI_SDK_MODE=full never ran the SDK binary"
 bigprd "$REPO/over.md" 100100
 out="$(cd "$REPO" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start --dry-run ./over.md </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && ok "--dry-run on a PRD over 100000 bytes exits 2" || bad "--dry-run on a PRD over 100000 bytes exited $rc"
-has "--dry-run on a PRD over 100000 bytes says a run takes it on the legacy engine" "$out" "a run without --dry-run takes it on the legacy engine"
-case "$out" in *"--attempts"*|*"--spec"*) bad "--dry-run over-cap message names --attempts or --spec" ;; *) ok "--dry-run over-cap message names neither --attempts nor --spec" ;; esac
+[ "$rc" -eq 0 ] && ok "--dry-run on a PRD over 100000 bytes previews it (exit 0)" || bad "--dry-run on a PRD over 100000 bytes exited $rc: $(tail -2 <<< "$out")"
+case "$out" in *"over the 100000-byte limit"*|*"legacy engine"*) bad "--dry-run on a PRD over 100000 bytes still names a size limit or the legacy engine" ;; *) ok "--dry-run on a PRD over 100000 bytes names no size limit and no legacy engine" ;; esac
 
 # First screen of a new user: empty folder, fresh HOME, no git. The front page is the 11 core commands; old names still run.
 FS="$T/first-screen"; mkdir -p "$FS"

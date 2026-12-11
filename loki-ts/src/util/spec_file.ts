@@ -259,6 +259,63 @@ export function loadSpecFile(path: string): LoadedSpec {
   return { ...parseSpec(raw, path), sha256: sha256Hex(raw), path, raw };
 }
 
+// ---------- a task spec of any size (a spec is never refused for its size) ----------
+/** The largest spec carried word for word as the task. A bigger one reaches the run as its file: the task text names the file, says to read all of
+ *  it, and carries a bounded head and the table of its headings, so no single argv or environment string comes near the 128 KiB per-string cap
+ *  Linux puts on both (MAX_ARG_STRLEN). The session reads the rest of the file with its own tools. */
+export const SPEC_INLINE_MAX = 100000;
+const SPEC_HEAD_BYTES = 20000, SPEC_HEADINGS_BYTES = 24000, SPEC_HEADING_CHARS = 160, SPEC_PATHS_BYTES = 8000; // byte bounds, so the pointer form stays near 45 KB in any script
+export const SPEC_FILE_LINE = "Spec file: ", SPEC_POINTER_LEAD = "The task is the spec file below (";
+/** The task text for a spec file (absPath resolved with realpath by every caller, so one file gives one text): the file's own text when it is at most SPEC_INLINE_MAX bytes, else the pointer form (path, size, the instruction
+ *  to read the whole file, the head and the headings). Pure over its inputs. */
+export function specTaskText(absPath: string, text: string): string {
+  const bytes = Buffer.byteLength(text);
+  if (bytes <= SPEC_INLINE_MAX) return text;
+  const lines = text.split(/\r?\n/), heads: string[] = [];
+  let fence = false, headBytes = 0, cut = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
+    if (fence || !/^#{1,6}\s+\S/.test(l)) continue;
+    const h = `${i + 1}: ${l.trim().slice(0, SPEC_HEADING_CHARS)}`;
+    headBytes += Buffer.byteLength(h) + 1;
+    if (headBytes > SPEC_HEADINGS_BYTES) { cut = true; break; }
+    heads.push(h);
+  }
+  const head = Buffer.from(text, "utf8").subarray(0, SPEC_HEAD_BYTES).toString("utf8").replace(/\uFFFD$/, "");
+  // The file paths the whole spec names, so the steps that match named files on the task text (plan scope, seal, attempts) see the ones past the head.
+  const paths: string[] = []; let pathBytes = 0;
+  for (const m of text.matchAll(/(?<![\w/.-])((?:[\w.-]+\/)+[\w.-]+|[\w-]+(?:\.[\w-]+)*\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|c|h|cpp|swift|sh|sql|json|ya?ml|toml|md|html|css|scss|vue|svelte|proto|graphql|tf|lock))(?![\w/-])/g)) {
+    const t = m[1]!.replace(/[.]+$/, "");
+    if (paths.includes(t) || /^\d/.test(t)) continue;
+    pathBytes += Buffer.byteLength(t) + 1;
+    if (pathBytes > SPEC_PATHS_BYTES) break;
+    paths.push(t);
+  }
+  return [
+    `${SPEC_POINTER_LEAD}${bytes} bytes, ${lines.length} lines, sha256 ${sha256Hex(text)}). It is too large to repeat here, and it is the whole task: read all of it with your own tools before you plan, write acceptance lines or change anything, in parts (by line offset) when one read does not hold it. The head and the headings below are only a map; the file is the source.`,
+    `${SPEC_FILE_LINE}${absPath}`,
+    `Headings (line: heading)${cut ? `, the first ${heads.length}; read the file for the rest` : ""}:`,
+    ...(heads.length ? heads : ["(none: the file has no Markdown headings)"]),
+    ...(paths.length ? ["Files and paths the spec names (from the whole file):", paths.join(" ")] : []),
+    `The first ${SPEC_HEAD_BYTES} bytes of the file:`,
+    head,
+  ].join("\n");
+}
+/** The spec file a pointer-form task names (specTaskText), or null for any other task. */
+export function specFileOfTask(task: string): string | null {
+  if (!task.startsWith(SPEC_POINTER_LEAD)) return null; // only the pointer form names a file: a spec's own "Spec file:" line never does
+  const line = task.split("\n", 3)[1] ?? "";
+  return line.startsWith(SPEC_FILE_LINE) && line.length > SPEC_FILE_LINE.length ? line.slice(SPEC_FILE_LINE.length).trim() : null;
+}
+/** The whole text of the spec a task names, for the steps that must see all of it (the acceptance lines); the task itself when it names no file
+ *  or the file cannot be read. Never throws. */
+export function fullSpecText(task: string): string {
+  const p = specFileOfTask(task);
+  if (!p) return task;
+  try { return readFileSync(p, "utf8"); } catch { return task; }
+}
+
 /** Brief paragraph making the edited spec the authoritative intent. Null/undefined adds nothing. */
 export function specBriefBlock(s: LoadedSpec | null | undefined): string | null {
   if (!s) return null;

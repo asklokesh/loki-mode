@@ -53,8 +53,8 @@ loki: provider 'codex' is no longer supported. Supported providers: claude (Clau
 ```
 
 The previous loop (autonomy/run.sh) runs only when you pass `--engine legacy`
-or set `LOKI_ENGINE=legacy` (the flag wins over the variable), or when the PRD
-is larger than 100000 bytes (one stderr line says why).
+or set `LOKI_ENGINE=legacy` (the flag wins over the variable). A PRD of any size
+runs Loki 10: one larger than 100000 bytes is handed over as its file.
 
 `loki <word>` with a single bare word stays the command namespace (`loki doctor`),
 so use `loki start <word>` for a one-word brief. A first argument starting with

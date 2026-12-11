@@ -15,6 +15,7 @@ import type { ProviderName, SessionTier } from "../runner/types.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { tokenFreeEnv, safeGitRun } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { SPEC_INLINE_MAX, specTaskText } from "../util/spec_file.ts";
 import { GENERIC_TIERS, ROLE_FLAG_ENV, rolePreview, roleSettings, VALID_TIERS } from "../util/claude_model.ts";
 import { applyCostProfile, COST_PROFILES, routerKeptNote } from "../util/cost_profile.ts";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
@@ -556,8 +557,6 @@ export function writebackEnv(task: string, env: NodeJS.ProcessEnv): NodeJS.Proce
   return m ? { ...env, LOKI_WRITEBACK_ISSUE: m[2]!.toUpperCase(), LOKI_WRITEBACK_KIND: m[1]! } : env;
 }
 
-/** The largest PRD engine10 takes (mirrors _ROUTE_PRD_MAX in autonomy/route.sh): it carries the task in single strings, capped at 128 KiB on Linux. */
-export const PRD_MAX = 100000;
 
 /** The engine10 argv for one start (pure; the cap flag reaches the plan route too). */
 export function engineArgv(o: ParsedStartOpts, task: string, forceNoPr: boolean): string[] {
@@ -575,11 +574,14 @@ export function engineArgv(o: ParsedStartOpts, task: string, forceNoPr: boolean)
 }
 /** One engine10 run (FC-38: the only engine `start --attempts` may reach; it seals a receipt). */
 async function runEngine10(cwd: string, o: ParsedStartOpts, env: NodeJS.ProcessEnv, forceNoPr: boolean): Promise<number> {
-  const { existsSync, readFileSync, statSync } = await import("node:fs");
-  const spec = o.prdPath;
-  const task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
+  const { existsSync, readFileSync, realpathSync, statSync } = await import("node:fs");
+  const spec = o.prdPath, isFile = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile();
+  const big = isFile && statSync(spec).size > SPEC_INLINE_MAX; // BIG-SPEC: a spec of any size runs; a big one goes to engine10 as its file (--prd), never as one argv string
+  const task = big ? (o.specFirst ? specTaskText(realpathSync(spec), readFileSync(spec, "utf8")) : "") : isFile ? readFileSync(spec, "utf8") : spec; // `plan --spec` takes the task as words: the bounded pointer form
   if (o.brief !== true) env = writebackEnv(task, env); // #765: a --brief value that reads "jira:X-1" is words, never a tracker ref to write back to
-  return await spawnEngine(cwd, engineArgv(o, task, forceNoPr), env);
+  const argv = engineArgv(o, task, forceNoPr);
+  if (big && !o.specFirst) argv.push("--prd", realpathSync(spec));
+  return await spawnEngine(cwd, argv, env);
 }
 
 async function spawnEngine(cwd: string, argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
@@ -697,8 +699,8 @@ export const startRecoveryHooks: { deps?: import("../util/run_outputs.ts").Resum
 export async function offerInterruptedRun(o: ParsedStartOpts, cwd: string): Promise<number | null> {
   if (process.env["LOKI_NO_RESUME"] === "1") return null;
   try {
-    const { existsSync, readFileSync, statSync } = await import("node:fs"), { safeGit } = await import("../util/safe_git.ts"), { startRecovery } = await import("../util/run_outputs.ts");
-    const spec = o.prdPath, task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? readFileSync(spec, "utf8") : spec;
+    const { existsSync, readFileSync, realpathSync, statSync } = await import("node:fs"), { safeGit } = await import("../util/safe_git.ts"), { startRecovery } = await import("../util/run_outputs.ts");
+    const spec = o.prdPath, task = !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? specTaskText(realpathSync(spec), readFileSync(spec, "utf8")) : spec; // the same task text the engine gets
     const rec = await startRecovery(safeGit(cwd, ["rev-parse", "--show-toplevel"]).trim(), task, o.noPr === true || o.attempts !== undefined, startRecoveryHooks.deps ?? {});
     if (rec !== null) return rec;
   } catch { /* not a repo: nothing to offer */ }
@@ -796,16 +798,6 @@ export async function runStart(args: readonly string[]): Promise<number> {
     const t = v ? textSpecPath(v, process.cwd(), process.env) : null;
     if (t && "error" in t) { process.stderr.write(t.error); return 2; }
     if (t) parsed[k] = t.path;
-  }
-  { // PRD_MAX: this command runs only engine10 (attempts, --spec, or the --dry-run preview of one), which cannot carry a bigger PRD.
-    const p = parsed.brief ? "" : parsed.prdPath, sz = p !== "" && pathExists(p) && statSync(p).isFile() ? statSync(p).size : 0;
-    if (sz > PRD_MAX) {
-      const how = parsed.attempts !== undefined || parsed.specPath !== undefined || parsed.specFirst
-        ? "trim it below 100 KB, or run it without --attempts or --spec (the legacy engine takes it)"
-        : "a run without --dry-run takes it on the legacy engine (refused under LOKI_SDK_MODE=full with claude), or trim it below 100 KB";
-      process.stderr.write(`start: this PRD is ${sz} bytes, over the ${PRD_MAX}-byte limit of the Loki 10 engine; ${how}\n`);
-      return 2;
-    }
   }
   if (parsed.dryRun) return parsed.json ? (await import("./dry_run_contract.ts")).dryRunContract(parsed, process.cwd(), process.env) : dryRunStart(parsed, process.cwd(), process.env);
   { const rec = await offerInterruptedRun(parsed, process.cwd()); if (rec !== null) return rec; }

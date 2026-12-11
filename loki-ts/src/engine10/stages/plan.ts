@@ -1,4 +1,5 @@
 // E-16: Plan (ENGINE.md 4). A fast-tier session sees up to 8 relevant files (keyword overlap with the repo map) and writes at most 10 lines to <runDir>/plan-output.txt; the engine reads and truncates it (missing/unreadable is an empty plan, never a crash).
+import { fullSpecText } from "../../util/spec_file.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
@@ -99,6 +100,7 @@ export const planStage: Stage = {
     const prior = ctx.outputs();
     if (issueRunBrief(ctx.provider, prior.intake?.source)) startSetupCheck(ctx.repoDir, ctx.runDir, (s) => runSetupScript(ctx.repoDir, s, undefined, process.env, ctx.runDir)); // SETUP CHECK (e10ext/repomemory.ts): Loki's own run of the stored setup starts beside this session and puts back any tracked file it changes (withTrackedRestored); implement waits for it
     const task = loadTaskText(ctx, prior.intake?.task as string | undefined);
+    const fullTask = fullSpecText(task); // a spec handed over as its file: the files it names are matched over the whole file, not the head the task carries
     const repomapRef = prior.intake?.repomap_ref as string | undefined;
     const loaded = loadRepoMap(repomapRef);
     const repoMap: RepoMap = loaded ?? { files: [], entries: [], truncated: false };
@@ -106,7 +108,7 @@ export const planStage: Stage = {
 
     const rule = sizeTask(task, loaded, testMap); // E-45: a small task skips this session and the implementer plans
     // JUDGE INTAKE: one judge call reads the task's size and whether to plan; a larger judged size is used (a small rule becomes a planned large run), a smaller one only on a fix run or a file-count size (sizing.ts effectiveSize)
-    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, intakeSizeAsk(task, rule, namedFiles(task, loaded))); // #815: a text task's answer may already be recorded by the supervisor (one call per run)
+    const judged = readJudgedSize(ctx.runDir) ?? await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, intakeSizeAsk(task, rule, namedFiles(fullTask, loaded))); // #815: a text task's answer may already be recorded by the supervisor (one call per run)
     if (judged) try { writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify(judged), "utf8"); } catch { /* wall and implement then keep the rule */ }
     const sz = effectiveSize(rule, judged, task);
     const mode = planMode();
@@ -115,16 +117,16 @@ export const planStage: Stage = {
     const hard = pr.preset ? hardReason(sz.size, loaded, task) : null, routedPlan = pr.routed && (!pr.preset || hard !== null); // LOKI_ROUTER=auto: Opus plans only a hard task
     const ownList = ownListSkipsPlan(mode, prior.intake?.source, issueAcceptanceOf(prior.intake).length), bare = bareRun(ctx.provider, prior.intake?.source); // BARE-SESSION D6 (LOKI_E10_PLAN=always is refused with bare at start)
     const judgedPlan = judged?.plan_or_skip === "plan" && sz.size !== "large" && !pr.preset; // JUDGE INTAKE: a judged "plan" keeps the session the size rule would skip (never a pin, bare or own-list skip; under LOKI_ROUTER=auto hardReason decides, since that plan runs on Opus); a judged "skip" stays advice
-    const skip = bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !judgedPlan && !routedPlan && !keepsPlanForConsentOrCap(process.env, stderrIsTty(), sz.size, () => namedFiles(task, loaded).length, () => loadProjectApi(ctx.repoDir)?.packages().length ?? 0));
+    const skip = bare || mode === "never" || ownList || (mode === "auto" && sz.size !== "large" && !judgedPlan && !routedPlan && !keepsPlanForConsentOrCap(process.env, stderrIsTty(), sz.size, () => namedFiles(fullTask, loaded).length, () => loadProjectApi(ctx.repoDir)?.packages().length ?? 0));
     // E-64: wall.ts makes this same check to skip itself; a forced plan (LOKI_E10_PLAN=always) also forces "wall", since it still gets its own Wall.
     const path = mode === "always" || (wallEnabled() && wallOnLeanOn()) ? "wall" : smallTaskPath(sz.size, hasRelevantTests(task, loaded, testMap, ctx.tests.impacted));
     ctx.emit("variant", null, { size: sz.size, reasons: sz.reasons, ...(judged ? { judged: { ...judged, used: sz.size === judged.size && rule.size !== judged.size, plan_used: judgedPlan && mode === "auto" && !bare && !ownList } } : {}), plan_mode: mode, plan_skipped: skip, wall_model: wallEnabled() ? wallFirstModel(sz.size) : null, wall_model_reauthor: wallEnabled() ? wallModel() : null, small_task_path: path, cascade: cascadeEnabled() });
     if (skip) pr.record({ planModel: "none", skipReason: bare ? BARE_PLAN_REASON : ownList ? OWN_LIST_REASON : mode === "never" || !pr.preset ? "plan stage skipped (LOKI_E10_PLAN=0)" : `no plan session: task sized ${sz.size} and not hard` });
-    if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(task, loaded)); // the scope guard reads plan-scope.json
+    if (skip && mode === "auto") seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded)); // the scope guard reads plan-scope.json
     if (skip && (ownList || bare)) await applyIntent("", intentCardEnabled(process.env), ctx.runDir, () => {}, issueAcceptanceOf(prior.intake)); // #701: no plan session means no card, but the issue's own acceptance lines are still shown (intent_card.ts prints them for an empty plan)
     if (skip) { const pm = { ...(await promiseFor(ctx, prior.intake, task, loaded, testMap, null, true)), ...splitNoteData(ctx.runDir) }; return { status: "skipped", data: { size: sz.size, ...pm }, reason: (bare ? BARE_PLAN_REASON : mode === "never" ? "LOKI_E10_PLAN=0" : ownList ? OWN_LIST_REASON : `${sz.size === "small" ? "small" : "normal"} task: implementer plans`) + promiseNote(pm) }; }
 
-    const relevantFiles = selectRelevantFiles(task, repoMap, undefined, ctx.repoDir);
+    const relevantFiles = selectRelevantFiles(fullTask, repoMap, undefined, ctx.repoDir);
     const outputPath = planOutputPath(ctx.runDir);
 
     const iterationId = `${ctx.runId}-plan`;

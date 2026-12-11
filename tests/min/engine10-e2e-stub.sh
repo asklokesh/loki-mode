@@ -5376,4 +5376,35 @@ console.log([cx.BARE_BOUNDARY.includes(cx.BIND_LOCAL_SENTENCE), cx.BARE_BOUNDARY
 [ "$L756B" = "true,true,true,true,true" ] && ok "#756 bare boundary: the bare brief keeps the local bind and own-database sentences of the issue rule, and the guard sentence says its list is not complete" || bad "#756 bare boundary gave '$L756B'"
 # ---- #756 ROUTE --session end ----
 
+# ---- BIG-SPEC begin: a spec of any size runs on the default engine (written 2026-12-11, not yet run in this suite) ----
+# A 200 KB PRD (well over Linux's 128 KiB per-string argv and environment cap) is started with `loki start <file>`: route.sh hands it to engine10
+# as --prd PATH, the run reaches the plan stage on engine10 (no legacy route, no refusal), the plan brief names the file and says to read all of
+# it, and never inlines the body (a marker 100 KB in is absent from the brief), and an acceptance line that sits only at the END of the file still reaches intake's acceptance list.
+# Plants: route.sh inlines the big PRD again (on Linux the spawn fails with E2BIG; macOS has no per-string cap, so there the brief check
+# fails on the inlined marker instead); supervisor.ts drops --prd
+# (no task: exit 64); intake.ts reads acceptance from the task text only (the tail line is missing).
+BS="$T/big-spec"; mkdir -p "$BS"; BSPEC="$BS/big-spec.md"
+python3 -I -c 'import sys
+parts = ["# Calculator work\n", "## Acceptance\n", "- [ ] calc.ts exports multiply(a, b)\n"]
+i = 0
+while sum(len(p) for p in parts) < 200000:
+    i += 1; parts.append("## Background %d\n%s\n" % (i, "Context paragraph about the calculator that the change does not depend on. " * 12))
+    if i == 120: parts.append("MID-ONLY-MARKER: this line sits far past the head the task carries.\n")
+parts += ["## Requirements\n", "- [ ] TAIL-ONLY-LINE: calc.ts exports multiply(a, b) for negative numbers too\n"]
+open(sys.argv[1], "w").write("".join(parts))' "$BSPEC"
+rm -f "$T"/bs.prompt*; E2E_VERB=start TASK="$BSPEC" E2E_STUB_PROMPT_LOG="$T/bs.prompt" run_engine done
+BSF="$(python3 -I -c 'import json, sys, os
+ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl")) if l.strip().startswith("{")] if sys.argv[1] else []
+plan = any(e.get("stage") == "plan" and e["type"] == "stage.started" for e in ev)
+intake = next((e.get("data", {}) for e in ev if e.get("stage") == "intake" and e["type"] == "stage.completed"), {})
+print("plan=%s tail=%s" % (plan, any("TAIL-ONLY-LINE" in a for a in intake.get("issue_acceptance", []) or [])))' "${RUNDIR:-}" 2>&1)"
+BSP="$(cat "$T"/bs.prompt.plan* 2>/dev/null)"
+case "$BSF" in "plan=True "*) ok "BIG-SPEC: a 200 KB PRD reaches the plan stage on the default engine (rc $RC)" ;; *) bad "BIG-SPEC: the 200 KB PRD did not reach plan (rc $RC, $BSF): $(tail -3 <<< "$OUT")" ;; esac
+BSPR="$(cd "$BS" && pwd -P)/big-spec.md" # route.sh hands over the resolved path
+case "$BSP" in *"read all of it with your own tools"*"Spec file: $BSPR"*) ;; *) BSP_BAD=1 ;; esac
+[ -n "$BSP" ] && [ -z "${BSP_BAD:-}" ] && ! grep -q "MID-ONLY-MARKER" <<< "$BSP" \
+    && ok "BIG-SPEC: the plan brief names the file, says to read all of it, and does not inline the body" || bad "BIG-SPEC: the plan brief (${#BSP} characters) does not point at the file, or inlines the body"
+case "$BSF" in *" tail=True") ok "BIG-SPEC: an acceptance line at the very end of the file reaches intake's acceptance list" ;; *) bad "BIG-SPEC: the tail acceptance line was lost ($BSF)" ;; esac
+# ---- BIG-SPEC end ----
+
 finish

@@ -14,6 +14,7 @@
 // is never a fallback: a throw returns code 1 with a message.
 // Milestone PRD with no github.com origin (#676): each milestone runs as its own local run in this folder, in order, each on top of the one
 // before, stopping at the first that is not VERIFIED (run_group.ts runMilestonesLocal); with an origin the milestones run as groups.
+import { fullSpecText, specFileOfTask } from "../../util/spec_file.ts";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { decompose, parseItems, parseMilestones, type Dag } from "../decompose.ts";
@@ -107,6 +108,7 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
     if (r.kind === "reject") return fb(task, r.reason);
     if (r.kind === "missing") say(`loki: spec path not readable (${r.path}); treating the argument as a literal task\n`);
     if (r.kind === "file") { spec = r.text; specPath = r.path; say(`loki: reading spec from ${r.path}\n`); }
+    else if (r.kind === "text" && specFileOfTask(task) !== null) spec = fullSpecText(task); // a big spec handed over as its file: milestones and units come from the whole file (seq() hands the pointer back when it is over 64 KB)
     missions = parseMilestones(spec);
     if (!missions.length && parseItems(spec).length < 2) return { code: null, task: seq(spec) }; // a small task never decomposes
     const files = deps.listFiles ? deps.listFiles(repoDir) : buildRepoMap(repoDir).files;
