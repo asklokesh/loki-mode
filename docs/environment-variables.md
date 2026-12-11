@@ -298,6 +298,37 @@ To turn web access back on:
 | `allow` entry for `WebFetch` or `WebSearch` in your `claude_permissions` policy | Keeps that tool enabled. |
 | `LOKI_WEB_POLICY=off` | Disables this policy entirely: no web or credential deny rules, the previous behavior. |
 
+### Secret-looking variables are not passed to agent sessions
+
+An agent session does not get environment variables that look like secrets:
+names with a part such as `KEY`, `TOKEN` or `PASS`, names containing
+`PASSWORD`, `SECRET` or `CREDENTIAL`, every `AWS_*` and `AZURE_*` name, and URLs
+that carry `user:password@`. The model provider's own login and the package
+registry credentials a build needs (`NPM_TOKEN` and the like) are kept. The
+`session.started` event records how many were withheld (`secrets_withheld`).
+
+If your tests need one of them inside the session (a database password, a
+cloud key), list it in your own Loki settings file,
+`~/.config/loki-mode/settings.json`:
+
+```json
+{ "session": { "keep_env": ["SENTRY_AUTH_TOKEN", "MYCLOUD_*"] } }
+```
+
+Each entry is an exact name or a prefix ending in `*`; a comma-separated string
+works too. Listed names are kept in every session of the run, even when they
+look like secrets. The file is read once per run, so a session cannot widen
+the list for a later session. A listed name that is not set is
+ignored. A malformed entry prints one line and is skipped; it never stops a
+run. The list is read only from that file in your home folder: a repository's
+`loki.yaml`, `.loki/config.yaml`, `.loki/config/settings.json` or `.env`
+cannot add to it, so a repository cannot ask for your cloud keys. The GitHub
+token names (`GH_TOKEN`, `GITHUB_TOKEN` and the enterprise pair) are governed by
+`LOKI_ALLOW_AGENT_GITHUB_TOKEN`, not by this list.
+Database connection settings (`PGPASSWORD`, `DATABASE_URL`, `DB_PASSWORD` and
+the like) are still removed, listed or not, from the sessions that get the
+run's own scratch folder (implement and prove).
+
 ## Steering the loop
 
 These control how the engine decides what to do next.

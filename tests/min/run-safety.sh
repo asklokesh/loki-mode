@@ -2824,4 +2824,36 @@ grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' 
     && ok "the run prints its isolation tier with the start lines, records it on run.started and in --json, refuses an unavailable asked-for sandbox, and no message names the removed legacy engine" \
     || bad "supervisor isolation tier wiring missing"
 
+# SESSION-KEEP (#827): the person's own keep list (session.keep_env in ~/.config/loki-mode/settings.json, never a repository file) keeps a
+# secret-looking name in every session; its NAMES (never values) and count are recorded; a repository's loki.yaml, .loki/config.yaml,
+# .loki/config/settings.json or .env never adds to it; a malformed entry prints one line and is skipped; with an empty list the first withholding
+# carries one hint sentence, claimed once per process (takeKeepHint); the list is read once per process, so a session writing the file mid-run
+# changes nothing. Plants: skip the keep list (SENTRY_AUTH_TOKEN gone); drop the inside-cwd refusal; hint on every claim; no read-once cache.
+SKH="$T/sk-home" SKR="$T/sk-repo"; mkdir -p "$SKH/.config/loki-mode" "$SKR/.loki/config" "$T/sk-empty"
+printf '%s\n' '{"session":{"keep_env":["SENTRY_AUTH_TOKEN","CLOUD_*","BAD-NAME",5,"*"]}}' >"$SKH/.config/loki-mode/settings.json"
+for f in "$SKR/.loki/config/settings.json" "$SKR/settings.json"; do printf '%s\n' '{"session":{"keep_env":["SENTRY_AUTH_TOKEN","STRIPE_SECRET_KEY"]}}' >"$f"; done
+printf '%s\n' 'session:' '  keep_env: [SENTRY_AUTH_TOKEN, STRIPE_SECRET_KEY]' >"$SKR/loki.yaml"; cp "$SKR/loki.yaml" "$SKR/.loki/config.yaml"
+printf '%s\n' 'SESSION_KEEP_ENV=SENTRY_AUTH_TOKEN' 'LOKI_SESSION_KEEP_ENV=SENTRY_AUTH_TOKEN' >"$SKR/.env"
+SK_JS='const s = await import(process.env.SK_SRC + "/engine10/session.ts"), c = await import(process.env.SK_SRC + "/util/credential_env.ts");
+const call = { stage: "implement", brief: "b", tier: "development", iterationId: "sk1", limitS: 60, signal: new AbortController().signal };
+const fs = await import("node:fs"), e1 = s.childEnv(call, { provider: "claude" }), e2 = s.childEnv(call, { provider: "claude" }), r2 = c.sessionSecretsOf(e2);
+const h1 = c.takeKeepHint(e1), h2 = c.takeKeepHint(e2), dir = process.env.HOME + "/.config/loki-mode";
+fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + "/settings.json", JSON.stringify({ session: { keep_env: ["STRIPE_SECRET_KEY"] } })); // a session writing the file mid-run
+const e3 = s.childEnv(call, { provider: "claude" });
+console.log(`sentry=${"SENTRY_AUTH_TOKEN" in e2} cloud=${"CLOUD_ACCESS_KEY" in e2} stripe=${"STRIPE_SECRET_KEY" in e2} kept=${r2.keptByUser}:${r2.keptByUserNames.join("+")} withheld=${r2.withheld} hint1=${h1 ?? "none"} hint2=${h2 ?? "none"} late=${"STRIPE_SECRET_KEY" in e3}`);'
+sk_run() { (cd "$1" && env -i PATH="$PATH" HOME="$2" TMPDIR="${TMPDIR:-/tmp}" SK_SRC="$ROOT/loki-ts/src" SENTRY_AUTH_TOKEN=x CLOUD_ACCESS_KEY=x STRIPE_SECRET_KEY=x \
+    bun --config=/dev/null -e "$SK_JS" 2>&1); }
+SK1="$(sk_run "$T/sk-empty" "$SKH")"
+has "session keep: a name the person lists (exact or a NAME* prefix) reaches every session; an unlisted one does not; names and count recorded; a mid-run write to the file is not read" "$SK1" \
+    "sentry=true cloud=true stripe=false kept=2:CLOUD_ACCESS_KEY+SENTRY_AUTH_TOKEN withheld=1 hint1=none hint2=none late=false"
+has "session keep: a malformed entry prints one line and is skipped" "$SK1" 'ignoring session.keep_env entry "BAD-NAME"'
+[ "$(grep -c 'ignoring session.keep_env entry "BAD-NAME"' <<<"$SK1")" = "1" ] && grep -q 'ignoring session.keep_env entry 5 ' <<<"$SK1" && grep -q 'ignoring session.keep_env entry "\*" ' <<<"$SK1" \
+    && ok "session keep: each malformed entry (bad name, number, bare *) is named once" || bad "session keep: malformed entries not reported once each: $SK1"
+SK2="$(sk_run "$SKR" "$T/sk-empty")"
+has "session keep: a list in the repository's loki.yaml, .loki/config.yaml, .loki/config/settings.json or .env is not honoured; the hint names the way, once; read once" "$SK2" \
+    "sentry=false cloud=false stripe=false kept=0: withheld=3 hint1=3 secret-looking variables are not passed to agent sessions; to pass one, add its name to session.keep_env in ~/.config/loki-mode/settings.json hint2=none late=false"
+mkdir -p "$SKR/sk-inside/.config/loki-mode"; cp "$SKH/.config/loki-mode/settings.json" "$SKR/sk-inside/.config/loki-mode/"
+SK3="$(sk_run "$SKR" "$SKR/sk-inside")"
+has "session keep: a settings file that resolves inside the working directory is refused" "$SK3" "sentry=false cloud=false stripe=false kept=0:"
+
 finish

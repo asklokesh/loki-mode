@@ -8,7 +8,7 @@
 //   - GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, so nothing falls back to a prompt.
 // Measured with gh on this host: GH_CONFIG_DIR alone leaves `gh auth token` exit 0 (keyring); the sentinel alone leaves a
 // direct hosts.yml read; both together make `gh auth status` report a failed login. The pure-git leg needs the helper reset.
-import { mkdtempSync, rmSync, statSync, lstatSync, realpathSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, lstatSync, realpathSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -159,16 +159,82 @@ const REGISTRY_CREDENTIALS: readonly RegExp[] = [
 ];
 /** True for a package-registry credential the session keeps at the process tier (REGISTRY_CREDENTIALS). */
 export const registryCredentialName = (name: string): boolean => REGISTRY_CREDENTIALS.some((r) => r.test(name));
-/** Mutates env: deletes every secret-shaped name that keep() does not claim and that is not a package-registry credential. Returns counts only
- *  (never a name or a value): withheld, and registryKept (secret-shaped registry credentials left in place). */
-export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean): { withheld: number; registryKept: number } {
+// SESSION-KEEP (#827): the names the PERSON keeps in every session of a run although they look like secrets (a database password or a cloud key
+// their tests need). Read only from the person's own Loki settings file, ~/.config/loki-mode/settings.json (the store `loki config set --global`
+// writes), key session.keep_env: a list or a comma string of exact names or prefix globs (PG*). Never from the repository: its loki.yaml,
+// .loki/config.yaml, .loki/config/settings.json or .env could otherwise list AWS keys, so none of them is read here, and a settings file that
+// resolves inside the working directory is refused.
+const KEEP_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*\*?$/;
+const keepWarned = new Set<string>();
+const keepNote = (line: string): void => { if (!keepWarned.has(line)) { keepWarned.add(line); process.stderr.write(`loki: ${line}\n`); } };
+/** The user settings file that holds session.keep_env, from HOME only (as `loki config set --global` resolves it). */
+export const userSettingsPath = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".config", "loki-mode", "settings.json");
+const keepLists = new Map<string, string[]>();
+/** The person's keep list: exact names and NAME* prefixes. Read once per process (per file and working directory), so a session that writes the
+ *  file cannot widen the list for a later session of the same run. A missing file or key is an empty list; a malformed entry prints one line (once
+ *  per process) and is skipped; nothing here ever fails a run. */
+export function userSessionKeepList(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string[] {
+  const key = `${userSettingsPath(env)}\0${cwd}`, got = keepLists.get(key) ?? readKeepList(env, cwd);
+  keepLists.set(key, got);
+  return got;
+}
+function readKeepList(env: NodeJS.ProcessEnv, cwd: string): string[] {
+  const file = userSettingsPath(env);
+  let raw: unknown;
+  try {
+    const real = realpathSync(file), here = realpathSync(cwd);
+    if (real === here || real.startsWith(`${here}/`)) { keepNote(`ignoring ${file}: it is inside the working directory, so session.keep_env is not read from it`); return []; }
+    raw = (JSON.parse(readFileSync(real, "utf8")) as { session?: { keep_env?: unknown } } | null)?.session?.keep_env;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") keepNote(`ignoring session.keep_env in ${file}: the file could not be read as JSON`);
+    return [];
+  }
+  if (raw === undefined || raw === null) return [];
+  const items = typeof raw === "string" ? raw.split(",") : Array.isArray(raw) ? raw : null;
+  if (!items) { keepNote(`ignoring session.keep_env in ${file}: expected a list of names or a comma-separated string`); return []; }
+  const out: string[] = [];
+  for (const it of items) {
+    const s = typeof it === "string" ? it.trim() : "";
+    if (s === "" && typeof it === "string") continue;
+    if (KEEP_ENTRY.test(s)) out.push(s); else keepNote(`ignoring session.keep_env entry ${JSON.stringify(it)} in ${file}: use an exact variable name or a prefix ending in * (PG*)`);
+  }
+  return out;
+}
+/** True when the person's list (default: their settings file) names this variable, exactly or by a NAME* prefix. */
+export const userKeepsName = (name: string, list: readonly string[] = userSessionKeepList()): boolean => list.some((p) => (p.endsWith("*") ? name.startsWith(p.slice(0, -1)) : name === p));
+export const KEEP_HINT_WAY = "add its name to session.keep_env in ~/.config/loki-mode/settings.json";
+let keepHintTaken = false;
+export interface SessionSecretsResult { withheld: number; registryKept: number; keptByUser: number; keptByUserNames: string[]; hint?: string }
+const sessionSecrets = new WeakMap<NodeJS.ProcessEnv, SessionSecretsResult>();
+/** What withholdSessionSecrets did to this env (undefined for an env it did not filter). */
+export const sessionSecretsOf = (env: NodeJS.ProcessEnv): SessionSecretsResult | undefined => sessionSecrets.get(env);
+/** The hint sentence for this env, the first time in this process it is asked for (once per run); undefined after that, or when nothing was withheld
+ *  or the person has a list. The session.started emitter claims it, so an env built for another use (modernize) never spends it. */
+export function takeKeepHint(env: NodeJS.ProcessEnv): string | undefined {
+  const h = sessionSecrets.get(env)?.hint;
+  if (!h || keepHintTaken) return undefined;
+  keepHintTaken = true;
+  return h;
+}
+/** Mutates env: deletes every secret-shaped name that keep() does not claim, that is not a package-registry credential and that the person did not
+ *  list in session.keep_env (userKeep, read from their settings file by default). Returns counts, the NAMES the person's list kept (never a value),
+ *  and, when something is withheld while the person's list is empty, hint: one sentence saying how to keep a name (takeKeepHint gives it once). */
+export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean, userKeep: readonly string[] = userSessionKeepList()): SessionSecretsResult {
   let withheld = 0, registryKept = 0;
+  const keptByUserNames: string[] = [];
   for (const [k, v] of Object.entries(env)) {
     if (!secretShapedName(k, v) || keep(k)) continue;
     if (registryCredentialName(k)) { registryKept++; continue; }
+    if (userKeepsName(k, userKeep)) { keptByUserNames.push(k); continue; }
     delete env[k]; withheld++;
   }
-  return { withheld, registryKept };
+  keptByUserNames.sort();
+  const out: SessionSecretsResult = { withheld, registryKept, keptByUser: keptByUserNames.length, keptByUserNames };
+  if (withheld > 0 && userKeep.length === 0) {
+    out.hint = `${withheld} secret-looking variable${withheld === 1 ? " is" : "s are"} not passed to agent sessions; to pass one, ${KEEP_HINT_WAY}`;
+  }
+  sessionSecrets.set(env, out);
+  return out;
 }
 
 // SESSION-SECRETS item 2: the user's credential stores a session never reads, as absolute paths. One list, three readers: the Read deny rules of both
