@@ -7,9 +7,9 @@ import { knowledgeBeforeCommit } from "../e10ext/knowledge_facts.ts";
 import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
 import { safeGit, commitHookBypassOn, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
 import { assumptionOf, consultAvailable, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
-import { rerunOnQuota, sessionKind, usageLimitOf } from "../runner/retry_class.ts";
+import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { REGISTRY } from "./registry.ts"; import { environmentShaped } from "./failures.ts";
-import { runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase, observeWall } from "./stages/wall.ts";
+import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase, observeWall } from "./stages/wall.ts";
 import { replanDue, REPLAN_REASON, type ReplanState } from "./types.ts"; import { armTimer, backstopS, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
 import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
@@ -162,13 +162,35 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const unbounded = !defaultBudgetsOn(); // a --deep run too (its 2700 s cap, 1800 s implement and stage limits are budgets)
   let implementStartMs: number | null = null;
   const withTimeNote = (brief: string, limitS: number): string => brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${timeBudgetNote(limitS)}\n\n${FINISH_LINE}` : `${brief}\n\n${timeBudgetNote(limitS)}`;
+  // USAGE-WAIT: a run with no time or dollar cap the user set waits out a plan usage limit and goes on by itself; a capped run pauses at the limit, resumable, as before.
+  const userCapped = (): boolean => Number.isFinite(capAtMs) || Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0;
+  type SessionCall = Parameters<typeof ctx.sessions.run>[0]; type SessionRun = ReturnType<typeof ctx.sessions.run>;
+  const withDiskNote = (brief: string): string => brief.includes(INTERRUPTED_BRIEF) ? brief : brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${INTERRUPTED_BRIEF}\n\n${FINISH_LINE}` : `${brief}\n\n${INTERRUPTED_BRIEF}`;
+  const usageWait = (imp: SessionCall, call: (x: SessionCall) => SessionRun): UsageWait<Awaited<SessionRun>> => ({
+    limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now),
+    onWait: (w) => {
+      ctx.emit("session.waiting" as EventType, imp.stage, { reason: "usage_limit", provider_line: w.line, resets: w.resets, resets_at: w.resetAtMs === null ? null : new Date(w.resetAtMs).toISOString(), wait_s: Math.round(w.leftMs / 1000), heartbeat: w.beat });
+      if (!w.beat) process.stderr.write(`loki: provider usage limit at stage ${imp.stage} (${w.line}); waiting ${w.resetAtMs === null ? `${Math.round(w.leftMs / 1000)} s, then trying again` : `until ${new Date(w.resetAtMs).toISOString()}`}; the run goes on by itself\n`);
+    },
+    // After the wait the same session goes on when the provider recorded its id (a killed session's resume convention); else a fresh one starts with the note that work is already in the tree.
+    rerun: async () => {
+      const own = interruptedSession(ctx, imp.iterationId);
+      if ("id" in own) { const s = await call({ ...imp, brief: INTERRUPTED_BRIEF, resumeSessionId: own.id }); if (s.killed || s.exit === 0 || sessionKind(s) === "usage_limit") return s; } // a resume that fails another way starts fresh, as runFixSession does
+      return call({ ...imp, brief: withDiskNote(imp.brief) });
+    },
+    beatMs: Math.min(300_000, hangSilenceS() * 500), // under half the supervisor's hang window (worker_proc.ts hang guard), never more than 5 minutes
+    pastResetLimit: noProgressRounds(),
+    cancelled: () => readRunControl(ctx.runDir) === "cancel",
+  });
   const startedIds = new Set<string>(); // TEN-COST-11 r3: every session this run started, whatever its stage later returned; seal unions these into the cost read so a killed or failed stage's spend is never lost
   const sessions = { run: async (o0: Parameters<typeof ctx.sessions.run>[0]) => {
     if (limited) return { exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true }; // USAGE-LIMIT: no session starts after a limit
     startedIds.add(o0.iterationId);
     const n0 = intentRevs.length, o = withSteer(unbounded ? { ...o0, limitS: Infinity } : o0, ctx.repoDir, intentRevs, { runId: ctx.runId, onDiscard: (d) => ctx.emit("steer.discarded", o0.stage, discardedData(d)) }); // operator steer (.loki/HUMAN_INPUT.md), consumed once; a Hub direction for another run is discarded
     if (intentRevs.length > n0) ctx.emit("intent.revised", o.stage, { revisions: intentRevs }); // P12-07h will seed ctx from these on re-entry; durable in events.jsonl
-    const left = implementStartMs === null ? Infinity : Math.max(1, implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000), imp = o.stage === "implement" ? { ...o, limitS: Math.min(Math.max(o.limitS, implementBudgetS), left) } : o, r = await rerunOnQuota(() => ctx.sessions.run(imp.stage === "implement" && typeof imp.brief === "string" && imp.limitS > 0 && Number.isFinite(imp.limitS) && !issueRunBrief(ctx.provider, outputs.intake?.source) && timeNoteOn() ? { ...imp, brief: withTimeNote(imp.brief, imp.limitS) } : imp), sessionKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
+    const left = implementStartMs === null ? Infinity : Math.max(1, implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000), imp = o.stage === "implement" ? { ...o, limitS: Math.min(Math.max(o.limitS, implementBudgetS), left) } : o;
+    const call = (x: SessionCall): SessionRun => ctx.sessions.run(x.stage === "implement" && typeof x.brief === "string" && x.limitS > 0 && Number.isFinite(x.limitS) && !issueRunBrief(ctx.provider, outputs.intake?.source) && timeNoteOn() ? { ...x, brief: withTimeNote(x.brief, x.limitS) } : x);
+    const r = await rerunOnQuota(() => call(imp), sessionKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true, userCapped() ? undefined : usageWait(imp, call)); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
     const k = r.exit === 0 ? null : sessionKind(r as { exit: number; stderrTail?: string }); // P12-09: quota waits and reruns inside rerunOnQuota; it is fatal only if no cap ended the wait
     if (k === "auth" || (k === "quota_exhausted" && !capReached())) fatal ??= `fatal:${k}`; if (ctx.overCap?.() || (k === "quota_exhausted" && capReached())) capCtl.abort(); // D60-5: dollar cap reached, stop the running stage too
     const lim = k === "usage_limit" ? usageLimitOf(r as { exit: number | null; killed?: boolean; stderrTail?: string }) : null;

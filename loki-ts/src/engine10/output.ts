@@ -73,15 +73,31 @@ export function usageLimitOfRun(ev: readonly EventEnvelope[]): { stage: string; 
   if (!d || typeof d !== "object" || typeof d.line !== "string" || d.line.trim() === "") return null;
   return { stage: typeof d.stage === "string" && d.stage ? d.stage : "unknown", line: d.line, resets: typeof d.resets === "string" && d.resets ? d.resets : null };
 }
-/** USAGE-LIMIT: the one line a paused run prints: the stage, the provider's limit line with the reset it named, and how to go on. */
-export function usagePauseLine(u: { stage: string; line: string; resets: string | null }): string {
-  const line = clipWords(u.line, 110), reset = u.resets === null ? "; reset time not reported" : line.includes(u.resets) ? "" : `; resets ${u.resets}`;
-  return `paused by a provider usage limit at stage ${u.stage} (${line}${reset}); nothing was sealed; next loki start offers to resume it (settled stages are kept)`;
+/** USAGE-WAIT: the provider usage-limit waits this attempt made (machine.ts session.waiting, heartbeats left out): how many, and the seconds measured from each
+ *  wait's start to the next event that is not part of it (the rerun's first event), or to the last event when the run ended inside the wait. */
+export function usageWaitsOf(ev: readonly EventEnvelope[]): { count: number; seconds: number } {
+  const at = currentAttempt(ev); let count = 0, seconds = 0;
+  at.forEach((e, i) => {
+    if (e.type !== "session.waiting" || e.data.heartbeat === true) return;
+    const end = at.slice(i + 1).find((x) => x.type !== "session.waiting") ?? at[at.length - 1]!, s = (Date.parse(end.ts) - Date.parse(e.ts)) / 1000;
+    count++; if (Number.isFinite(s) && s > 0) seconds += s;
+  });
+  return { count, seconds };
 }
+/** USAGE-LIMIT: the one line a paused run prints: the stage, the provider's limit line with the reset it named, why the run did not wait on (USAGE-WAIT), and how to go on. */
+export function usagePauseLine(u: { stage: string; line: string; resets: string | null }, waited: { count: number; seconds: number } = { count: 0, seconds: 0 }): string {
+  const line = clipWords(u.line, 110), reset = u.resets === null ? "; reset time not reported" : line.includes(u.resets) ? "" : `; resets ${u.resets}`;
+  const why = waited.count > 0 ? `; Loki waited ${formatDuration(waited.seconds)} for it and stopped waiting (the limit still held after the reset it named, or a cancel)` : "; a time or cost limit is set for this run, so it did not wait for the reset";
+  return `paused by a provider usage limit at stage ${u.stage} (${line}${reset})${why}; nothing was sealed; next loki start offers to resume it (settled stages are kept)`;
+}
+/** USAGE-WAIT: the note a run that waited out a usage limit and went on by itself carries on its Reason line; "" when it never waited. */
+export const usageWaitNote = (w: { count: number; seconds: number }): string => w.count > 0 ? `waited ${formatDuration(w.seconds)} for a provider usage limit to reset${w.count > 1 ? ` (${w.count} waits)` : ""}, then went on by itself` : "";
 export function reasonOf(ev: EventEnvelope[], tampered: boolean, stop: string | null, outcome: Outcome): string | undefined { // A-130: one-line cause, first match wins
   const done = (s: string) => ev.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data, v = done("verify"), checks = (v?.checks ?? []) as { name: string; result: string; first_error?: string; anchor?: string }[], pre = (v?.pre_red_checks ?? []) as string[], bad = checks.find((c) => isBlockingFail(c, pre) && (c as { owner?: string }).owner !== "harness"); const authCause = stop === "fatal:auth" ? String(ev.findLast((e) => e.type === "session.ended" && typeof e.data?.provider_error === "string" && e.data.provider_error !== "")?.data.provider_error ?? "") : ""; // FC-LINT-PRE-RED: a check excused as failing on base is never the reason
-  const r = EXIT[outcome] === 0 ? "" : tampered ? "event log modified outside the engine" : outcome === "CANCELLED" && usageLimitOfRun(ev) ? usagePauseLine(usageLimitOfRun(ev)!) : outcome === "CANCELLED" ? `cancelled by signal; usage recorded so far is kept; next loki start offers to ${ev.some((e) => e.type === "stage.completed" && e.stage === "intake") ? "resume it (settled stages are kept) or start fresh" : "start fresh"} (any work is on loki/${ev[0]?.run ?? "<id>"})` : stop?.startsWith("fatal:") ? fatalReason(ev, stop, authCause) : outcome === "BLOCKED" ? `spec conflict: ${conflictReasonOf(ev) ?? "see the receipt"}` : stop === "stalled" ? "stalled: a fix round left the same failures" : bad ? `${bad.name} failed${bad.first_error ? `: ${bad.first_error}` : ""}${bad.anchor ? ` (at ${bad.anchor})` : ""}` : (ev.some((e) => e.type === "cap.hit") ? "cost/time cap reached" : undefined) ?? ownReason(ev.find((e) => e.type === "stage.failed")?.stage, ev.find((e) => e.type === "stage.failed")?.data.reason) ?? (v && !checks.length ? "no tests to run" : stop ?? (ev.some((e) => e.type === "receipt.sealed") ? "" : `${LOKI_OWN_LEAD}engine ended before sealing a receipt`)); // RW-03: a cause of Loki's own (a checking or delivery stage failed, a stage's time limit, no receipt) says so, never reads as the change failing
-  return plainLine(r, outcome === "CANCELLED" && usageLimitOfRun(ev) ? 260 : 200) || undefined; // USAGE-LIMIT: room for the provider's line and the resume hint
+  const waits = usageWaitsOf(ev), paused = outcome === "CANCELLED" && usageLimitOfRun(ev) !== null;
+  const r0 = EXIT[outcome] === 0 ? "" : tampered ? "event log modified outside the engine" : paused ? usagePauseLine(usageLimitOfRun(ev)!, waits) : outcome === "CANCELLED" ? `cancelled by signal; usage recorded so far is kept; next loki start offers to ${ev.some((e) => e.type === "stage.completed" && e.stage === "intake") ? "resume it (settled stages are kept) or start fresh" : "start fresh"} (any work is on loki/${ev[0]?.run ?? "<id>"})` : stop?.startsWith("fatal:") ? fatalReason(ev, stop, authCause) : outcome === "BLOCKED" ? `spec conflict: ${conflictReasonOf(ev) ?? "see the receipt"}` : stop === "stalled" ? "stalled: a fix round left the same failures" : bad ? `${bad.name} failed${bad.first_error ? `: ${bad.first_error}` : ""}${bad.anchor ? ` (at ${bad.anchor})` : ""}` : (ev.some((e) => e.type === "cap.hit") ? "cost/time cap reached" : undefined) ?? ownReason(ev.find((e) => e.type === "stage.failed")?.stage, ev.find((e) => e.type === "stage.failed")?.data.reason) ?? (v && !checks.length ? "no tests to run" : stop ?? (ev.some((e) => e.type === "receipt.sealed") ? "" : `${LOKI_OWN_LEAD}engine ended before sealing a receipt`)); // RW-03: a cause of Loki's own (a checking or delivery stage failed, a stage's time limit, no receipt) says so, never reads as the change failing
+  const note = paused || tampered ? "" : usageWaitNote(waits), r = note ? (r0 ? `${r0} (it ${note})` : note) : r0; // USAGE-WAIT: a run that waited and went on says so, VERIFIED included
+  return plainLine(r, paused ? 360 : note ? 280 : 200) || undefined; // USAGE-LIMIT: room for the provider's line, why it stopped waiting and the resume hint
 }
 /** One printable line from a value that may carry attacker-controlled text (a run id, a log event type): control characters (C0, C1, bidi, zero-width, separators), so terminal escapes, become spaces, secrets are redacted, the length is capped. */
 export const plainLine = (v: unknown, max = 200): string => clipWords(redactSecrets(String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u061c\u180e\ufeff]+/g, " ").trim()), max);

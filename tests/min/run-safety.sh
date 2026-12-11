@@ -316,8 +316,9 @@ check_case sigterm CANCELLED
 has "sigterm: the summary names the branch holding the run's work" "$OUT" "the run's work is on branch loki/"
 }
 
-# ---- 8: a provider usage limit pauses the run (USAGE-LIMIT) ----------------------------------------------------------
-# A session that ends on a plan usage limit ("You've hit your weekly limit · resets ...") is not a failure: the run stops at that
+# ---- 8: a provider usage limit pauses a CAPPED run (USAGE-LIMIT) ----------------------------------------------------
+# USAGE-WAIT (L1 2026-12-11): a run with no time or dollar cap waits the limit out and goes on by itself (the USAGE-WAIT legs at the end of this file);
+# these legs set a time cap (LOKI_E10_CAP_S), so they keep the pause. A session that ends on a plan usage limit ("You've hit your weekly limit · resets ...") is not a failure: the run stops at that
 # point as a resumable stop (outcome CANCELLED, run.completed paused=usage_limit), records no result for the cut stage (no fix round,
 # no implement), seals no receipt, names the limit and its reset on the Reason line, and the next loki start of the same task
 # resumes it. Unit-level: the SDK stream parser writes the engine-only usage-limit line from the structural rate_limit frame,
@@ -358,18 +359,19 @@ console.log("reruns=" + reruns);
     has "usage limit: a rejected rate_limit_event names the reset it carries" "$U" 'event={"line":"usage limit reached, resets 2026-11-17T17:00:00.000Z'
     has "usage limit: an allowed rate_limit_event heartbeat writes no limit line" "$U" "allowed=none"
     has "usage limit: the incident's old log carried no engine line (why the parser line exists)" "$U" "incident_old_log=null"
-    has "usage limit: rerunOnQuota runs the limited call once, never waits and reruns it" "$U" "reruns=1"
+    has "usage limit: with no usage wait passed (a capped run), rerunOnQuota runs the limited call once, never waits and reruns it" "$U" "reruns=1"
 
-    # e2e (CLI invoker, stub claude): the limit cuts a fix round, then an implement session; each run pauses and the next start resumes it
+    # e2e (CLI invoker, stub claude, a 1800 s time cap): the limit cuts a fix round, then an implement session; each run pauses and the next start resumes it
     for name in fix implement; do
         stage="$name"; mode=wrong; [ "$name" = implement ] && mode=done
         R="$T/repo-ul-$name"; new_repo "$R"
-        OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
+        OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
         ev="$(ls "$R"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
         [ -f "$T/ul-$name.mark" ] && ok "usage limit ($name): the stub's $stage session hit the limit" || { bad "usage limit ($name): the $stage session never ran"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; continue; }
         grep -Eq '^Outcome:[[:space:]]+CANCELLED' <<< "$OUT" && ok "usage limit ($name): the run stops as a resumable stop (rc $RC), never FAILED or STALLED" || { bad "usage limit ($name): outcome is not CANCELLED (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
         has "usage limit ($name): the Reason line names the stage, the limit and its reset" "$OUT" "paused by a provider usage limit at stage $stage (You've hit your weekly limit · resets Nov 18 at 12pm (America/New_York))"
         has "usage limit ($name): the Reason line says the next start resumes it" "$OUT" "next loki start offers to resume it (settled stages are kept)"
+        has "usage limit ($name): the Reason line says why a capped run did not wait" "$OUT" "a time or cost limit is set for this run, so it did not wait for the reset"
         [ "$(grep -c 'hit your weekly limit' <<< "$OUT")" = 1 ] && ok "usage limit ($name): the provider's limit line is printed once" || bad "usage limit ($name): the limit line is printed $(grep -c 'hit your weekly limit' <<< "$OUT") times"
         ls "$R"/.loki/runs/*/receipt.json >/dev/null 2>&1 && bad "usage limit ($name): a receipt was sealed" || ok "usage limit ($name): no receipt was sealed"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.check" 2>&1
@@ -387,7 +389,7 @@ PY
         has "usage limit ($name): commit and seal never ran" "$(cat "$T/ul-$name.check")" "tail="$'\n'
         has "usage limit ($name): run.completed is a resumable pause" "$(cat "$T/ul-$name.check")" "paused=usage_limit:True"
         [ "$(git -C "$R" branch --show-current)" = feature ] && ok "usage limit ($name): checkout is back on its start branch" || bad "usage limit ($name): checkout is on '$(git -C "$R" branch --show-current)'"
-        OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
+        OUT="$(cd "$R" && E2E_STUB_MODE="$mode" E2E_STUB_FIX=fixit E2E_STUB_LIMIT="$stage" E2E_STUB_LIMIT_MARK="$T/ul-$name.mark" LOKI_E10_CAP_S=1800 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"; RC=$?
         has "usage limit ($name): the next loki start of the same task resumes the paused run" "$OUT" "resumed run $(basename "$(dirname "$ev")"): VERIFIED"
         python3 -I - "$ev" "$stage" <<'PY' > "$T/ul-$name.resume" 2>&1
 import json, sys
@@ -2711,5 +2713,67 @@ const r = ps.applyDependentPlan(run, sp.dependents, plan), surf = dp.dependentSu
 console.log([j(sp.owned), sp.dependents.map((d) => d.cwd + ":" + d.edge.join("+")).join(","), r.run.map((s) => s.name).join(","), j(r.skipped), surf.length].join("|"));' 2>&1)"
 [ "$D3D" = '["packages/core"]|packages/web:packages/core,packages/cli:|core,cli|[{"name":"web","cmd":"w","why":"ran per file"}]|3' ] \
     && ok "D3 dependents: owned runs in full, a dependent marked skip leaves the run with its reason, full or no entry stays; the surface keeps exports and hunk headers" || bad "D3 dependents gave: $D3D"
+
+# ---- L1 USAGE-WAIT (2026-12-11): an uncapped run waits out a provider usage limit and goes on by itself ------------------------------------------
+# Unit, fake clock (its sleep advances its now): rerunOnQuota with a UsageWait sleeps to a reset that parses to a future time plus 60 s, in 5 s steps with
+# a heartbeat every beatMs, then calls usage.rerun once; an unparsed reset (the CLI's "Nov 18 at 12pm (America/New_York)") polls 30 s then 60 s; a reset
+# that has passed while the limit holds ends the wait after pastResetLimit reruns with the limit result (the caller's resumable pause); a cancel ends it
+# at the first step; credit exhaustion keeps its deadline (a UsageWait never makes quota_exhausted wait without bound); usageResetAtMs reads the ISO
+# reset of the rate_limit_event marker even when the wording marker is quoted first. Plants: drop the "+ USAGE_RESET_SLACK_MS" (wait reads 7200);
+# make usageResetAtMs return any parse (past reads a number); drop the pastReset return (the passed leg never ends: the timeout fails it);
+# drop the cancelled check (cancel reads reruns=1); count backoff waits toward pastReset (cli reads limit).
+UW="$(cd "$ROOT/loki-ts" && ${TO[@]+"${TO[@]}"} bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+const rc = await import("./src/runner/retry_class.ts"), NOW = Date.parse("2026-12-11T10:00:00.000Z"), H = 3600000;
+const clockAt = () => { let t = NOW; return { now: () => t, sleep: async (ms) => { t += ms; } }; };
+const iso = (ms) => new Date(ms).toISOString(), lim = (ms) => ({ exit: 1, killed: false, stderrTail: "[sdk-loop error: usage limit: usage limit reached, resets " + iso(ms) + "]" });
+const ok = { exit: 0, killed: false, stderrTail: "" }, cliLine = "You" + String.fromCharCode(39) + "ve hit your weekly limit " + String.fromCharCode(183) + " resets Nov 18 at 12pm (America/New_York)", cli = { exit: 1, stderrTail: cliLine };
+const kind = (r) => rc.sessionKind(r);
+const go = async (first, seq, extra = {}) => { const c = clockAt(), ev = []; let n = 0; const r = await rc.rerunOnQuota(async () => first, kind, c, undefined, NOW + 1800000, undefined, { limitOf: (x) => rc.usageLimitOf(x), resetAtMs: (x, now) => rc.usageResetAtMs(x, now), onWait: (w) => ev.push(w), rerun: async () => seq[Math.min(n++, seq.length - 1)], beatMs: 300000, pastResetLimit: 2, ...extra }); return { kind: kind(r) ?? "ok", reruns: n, waitedS: (c.now() - NOW) / 1000, starts: ev.filter((w) => !w.beat).length, beats: ev.filter((w) => w.beat).length, first: ev[0] }; };
+const a = await go(lim(NOW + 2 * H), [ok]);
+console.log("parsed=" + [a.kind, a.reruns, a.waitedS, a.starts, a.beats, a.first.resetAtMs === NOW + 2 * H].join(","));
+const b = await go(cli, [cli, ok]);
+console.log("cli=" + [b.kind, b.reruns, b.waitedS, b.starts, b.first.resetAtMs].map(String).join(","));
+const p = await go(lim(NOW + H), [lim(NOW + H)]);
+console.log("passed=" + [p.kind, p.reruns, p.waitedS].join(","));
+const x = await go(lim(NOW + H), [ok], { cancelled: () => true });
+console.log("cancel=" + [x.kind, x.reruns, x.waitedS].join(","));
+const q = { exit: 1, stderrTail: "[sdk-loop error: credit balance is too low]" }; let qn = 0; const qc = clockAt();
+const qr = await rc.rerunOnQuota(async () => { qn++; return q; }, kind, qc, undefined, NOW + 1800000, undefined, { limitOf: (y) => rc.usageLimitOf(y), resetAtMs: (y, now) => rc.usageResetAtMs(y, now), onWait: () => {}, rerun: async () => ok, beatMs: 300000, pastResetLimit: 2 });
+console.log("quota=" + [kind(qr), (qc.now() - NOW) / 1000 <= 1800, qn > 1].join(","));
+const both = { exit: 1, stderrTail: "[sdk-loop error: usage limit: " + cliLine + "]\n[sdk-loop error: usage limit: usage limit reached, resets " + iso(NOW + H) + "]" };
+console.log("reset=" + [rc.usageResetAtMs(both, NOW) === NOW + H, rc.usageResetAtMs(lim(NOW - H), NOW), rc.usageResetAtMs(cli, NOW), rc.usageResetAtMs(ok, NOW)].map(String).join(","));
+' 2>&1)"
+has "usage wait: a parsed future reset is waited to plus 60 s, in heartbeats at most every 5 min, then the call goes on once" "$UW" "parsed=ok,1,7260,1,24,true"
+has "usage wait: an unparsed reset (CLI wording) polls 30 s then 60 s and never counts toward giving up" "$UW" "cli=ok,2,90,2,null"
+has "usage wait: a reset that has passed while the limit holds ends after noProgressRounds reruns with the limit (the resumable pause)" "$UW" "passed=usage_limit,2,"
+has "usage wait: a cancel ends the wait at the first step, no rerun" "$UW" "cancel=usage_limit,0,5"
+has "usage wait: credit exhaustion keeps its deadline (never waits without bound)" "$UW" "quota=quota_exhausted,true,true"
+has "usage wait: the ISO reset of the rate_limit_event marker is read past the wording marker; a past, unparsed or absent reset is null" "$UW" "reset=true,null,null,null"
+
+# e2e (CLI invoker, stub claude, no cap): the stub's implement session hits the weekly limit once; the run waits (the reset does not parse: 30 s backoff),
+# records session.waiting, starts the implement session again with the note that work is already in the tree, and ends VERIFIED in the same run, its
+# Reason line saying it waited and went on by itself. Plant: pass no UsageWait in machine.ts (the run pauses CANCELLED again).
+UWR="$T/repo-uw"; new_repo "$UWR"
+UWOUT="$(cd "$UWR" && E2E_STUB_MODE=done E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/uw.mark" E2E_STUB_PROMPT_LOG="$T/uw.prompt" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
+UWEV="$(ls "$UWR"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
+grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$UWOUT" && ok "usage wait (e2e): an uncapped run hit by a usage limit in implement ends VERIFIED in the same start" || { bad "usage wait (e2e): outcome is not VERIFIED"; printf '%s\n' "$UWOUT" | tail -12 | sed 's/^/    | /'; }
+has "usage wait (e2e): the Reason line says the run waited for the usage limit and went on by itself" "$UWOUT" "for a provider usage limit to reset, then went on by itself"
+has "usage wait (e2e): stderr says at the start of the wait that the run goes on by itself" "$UWOUT" "the run goes on by itself"
+[ "$(ls "$UWR"/.loki/runs | wc -l | tr -d ' ')" = 1 ] && ok "usage wait (e2e): one run, no second start needed" || bad "usage wait (e2e): $(ls "$UWR"/.loki/runs | wc -l | tr -d ' ') run dirs"
+if [ -f "$UWEV" ]; then
+    UWC="$(python3 -I - "$UWEV" <<'PY'
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+w = [e for e in ev if e["type"] == "session.waiting"]
+print("waiting=" + ",".join("%s:%s:%s" % (e["stage"], e["data"].get("reason"), e["data"].get("heartbeat")) for e in w))
+done = [e for e in ev if e["type"] == "run.completed"]
+print("paused=" + str(done[-1]["data"].get("paused") if done else "none"))
+PY
+)"
+    has "usage wait (e2e): the wait is recorded as session.waiting at its start" "$UWC" "waiting=implement:usage_limit:False"
+    has "usage wait (e2e): run.completed is not a pause" "$UWC" "paused=None"
+else bad "usage wait (e2e): no events.jsonl"; fi
+grep -q "Check the working tree for the work already done" "$T/uw.prompt"* 2>/dev/null && ok "usage wait (e2e): the session after the wait is told the work already in the tree" || bad "usage wait (e2e): no rerun brief carries the on-disk note"
 
 finish

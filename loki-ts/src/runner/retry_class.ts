@@ -99,7 +99,7 @@ export const QUOTA_WAIT_MAX_MS = 300_000;
 
 // USAGE-LIMIT: a plan or account usage limit (the weekly, daily or 5-hour window) ends a session with no work done and clears only at the reset
 // the provider names. Read from provider-written text only: the stream parser's own `[sdk-loop error: usage limit...]` line (written from the
-// structural rate_limit frame), or a provider CLI's stderr line in the provider's own wording. Never a retry: rerunOnQuota keys on quota_exhausted.
+// structural rate_limit frame), or a provider CLI's stderr line in the provider's own wording. rerunOnQuota waits it out only when its caller passes a UsageWait (an uncapped run).
 const USAGE_MARK = /^\[sdk-loop error: usage limit(?: \([a-z_ ]+\))?(?:: ([^\n]*))?\]$/gm;
 const USAGE_TEXT = /\b(?:you(?:'|’)ve hit your (?:[a-z0-9-]+ )?limit|(?:claude )?(?:ai )?usage limit reached)\b/i;
 const RESETS = /\bresets?\s+(?:at\s+)?(.{1,80}?)\s*$/i;
@@ -127,6 +127,14 @@ export function usageLimitOf(r: { exit: number | null; killed?: boolean; stderrT
   const clean = (s: string): string => redactSecrets(s.replace(/\s+/g, " ").trim()).slice(0, 200), line = clean(/^resets?\b/i.test(raw) ? `usage limit reached, ${raw}` : raw);
   const reset = RESETS.exec(line) ?? marks.map((x) => RESETS.exec(clean(x))).find((x) => x !== null) ?? null;
   return { line, resets: reset ? reset[1]! : null };
+}
+/** USAGE-WAIT: the earliest reset any usage-limit line of this session names that parses to a time after `nowMs` (epoch ms), else null. Every marker is read, not
+ *  only the one usageLimitOf quotes: the wording marker's reset ("Nov 18 at 12pm (America/New_York)": no year) does not parse, the rate_limit_event marker's ISO one does. */
+export function usageResetAtMs(r: { exit: number | null; killed?: boolean; stderrTail?: string }, nowMs: number): number | null {
+  if (!usageLimitOf(r)) return null;
+  const t = r.stderrTail ?? "", texts = [...[...t.matchAll(USAGE_MARK)].map((m) => m[1] ?? ""), ...t.split("\n").filter((l) => USAGE_TEXT.test(l))];
+  const at = texts.map((x) => RESETS.exec(x.replace(/\s+/g, " ").trim())).map((m) => (m ? Date.parse(m[1]!) : NaN)).filter((ms) => Number.isFinite(ms) && ms > nowMs);
+  return at.length ? Math.min(...at) : null;
 }
 /** "auth" | "quota_exhausted" | "usage_limit" | other classifyFailure reason for a failed session; null on success. */
 export function sessionKind(r: { exit: number | null; stderrTail?: string }): string | null {
@@ -166,22 +174,64 @@ const realSleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promi
   signal?.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true });
 });
 
+/** USAGE-WAIT: how an uncapped run waits out a plan usage limit (machine.ts passes one only when no user time or dollar cap is set). */
+export interface UsageWait<R> {
+  /** The provider's limit line and reset for a usage-limited result (usageLimitOf), null when the result is not one. */
+  limitOf(r: R): { line: string; resets: string | null } | null;
+  /** The reset as epoch ms when it parses to a time after nowMs (usageResetAtMs); null means poll with the 30 s to 300 s backoff. */
+  resetAtMs(r: R, nowMs: number): number | null;
+  /** Called when a wait starts (beat false) and then at most every beatMs while it lasts (beat true), so the supervisor's hang rule and a person see a wait, not silence. */
+  onWait(w: { line: string; resets: string | null; resetAtMs: number | null; leftMs: number; beat: boolean }): void;
+  /** The call after a wait (machine.ts: continue the session when the provider recorded its id, else start fresh). */
+  rerun(r: R): Promise<R>;
+  beatMs: number;
+  /** Reruns after a PARSED reset that still return usage_limit before the wait gives up and returns the limit (noProgressRounds()). */
+  pastResetLimit: number;
+  /** True when a person asked to cancel; checked every USAGE_POLL_MS. */
+  cancelled?(): boolean;
+}
+export const USAGE_RESET_SLACK_MS = 60_000, USAGE_POLL_MS = 5_000;
+
 /**
  * Runs `run`; while it reports quota_exhausted, waits (exponential, via clock.sleep) and runs it again.
  * Bounded by `untilMs` (the run cap) and `signal`: when the next wait would pass the deadline it sleeps
  * to the deadline and returns the quota result, so the caller ends budget_stopped, never waits forever.
+ * With `usage` (an uncapped run), a usage_limit result is waited out with no deadline: to the provider's reset plus 60 s when it parses to a time
+ * in the future, else the same 30 s to 300 s backoff, then `usage.rerun`. It returns the limit result (the caller's resumable pause) on a cancel,
+ * on `signal` or `stop`, and when usage.pastResetLimit reruns after a parsed reset in a row still hit the limit.
  */
-export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => string | null, clock: WaitClock, signal: AbortSignal | undefined, untilMs: number, stop?: () => boolean): Promise<R> {
+export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => string | null, clock: WaitClock, signal: AbortSignal | undefined, untilMs: number, stop?: () => boolean, usage?: UsageWait<R>): Promise<R> {
   const sleep = clock.sleep ?? realSleep;
   let r = await run();
   const start = clock.now(); let slept = 0; // a clock that never advances still spends the requested waits, so the loop is bounded by untilMs
   const nowMs = (): number => Math.max(clock.now(), start + slept);
-  for (let i = 0; kindOf(r) === "quota_exhausted" && !signal?.aborted && !stop?.(); i++) {
-    const left = untilMs - nowMs(), wait = Math.min(QUOTA_WAIT_BASE_MS * 2 ** i, QUOTA_WAIT_MAX_MS);
-    if (wait >= left) { for (let k = 0; k < 5 && clock.now() < untilMs && !signal?.aborted; k++) await sleep(Math.max(0, untilMs - clock.now()), signal); return r; } // a timer that fires early is re-armed, so the caller sees the deadline as reached
-    await sleep(wait, signal); slept += wait;
-    if (signal?.aborted || stop?.()) return r; // stop: the dollar cap, checked between waits
-    r = await run();
+  let qi = 0, ui = 0, pastReset = 0;
+  for (;;) {
+    if (signal?.aborted || stop?.()) return r;
+    const k = kindOf(r);
+    if (k === "quota_exhausted") {
+      const left = untilMs - nowMs(), wait = Math.min(QUOTA_WAIT_BASE_MS * 2 ** qi++, QUOTA_WAIT_MAX_MS);
+      if (wait >= left) { for (let n = 0; n < 5 && clock.now() < untilMs && !signal?.aborted; n++) await sleep(Math.max(0, untilMs - clock.now()), signal); return r; } // a timer that fires early is re-armed, so the caller sees the deadline as reached
+      await sleep(wait, signal); slept += wait;
+      if (signal?.aborted || stop?.()) return r; // stop: the dollar cap, checked between waits
+      r = await run();
+      continue;
+    }
+    const lim = k === "usage_limit" && usage ? usage.limitOf(r) : null;
+    if (!usage || !lim) return r;
+    const at = usage.resetAtMs(r, nowMs()), until = at !== null ? at + USAGE_RESET_SLACK_MS : nowMs() + Math.min(QUOTA_WAIT_BASE_MS * 2 ** ui++, QUOTA_WAIT_MAX_MS);
+    usage.onWait({ line: lim.line, resets: lim.resets, resetAtMs: at, leftMs: until - nowMs(), beat: false });
+    let beatAt = nowMs();
+    while (nowMs() < until) { // the clock is read every step, so a machine that slept past the reset goes on at once
+      const step = Math.min(USAGE_POLL_MS, until - nowMs());
+      await sleep(step, signal); slept += step;
+      if (signal?.aborted || stop?.() || usage.cancelled?.()) return r;
+      if (nowMs() - beatAt >= usage.beatMs && nowMs() < until) { beatAt = nowMs(); usage.onWait({ line: lim.line, resets: lim.resets, resetAtMs: at, leftMs: until - nowMs(), beat: true }); }
+    }
+    r = await usage.rerun(r);
+    // A parsed reset has passed and the limit holds (this wait ran to a parsed reset, or the rerun names a reset already past): after pastResetLimit such
+    // reruns in a row the caller pauses, resumable. Waits to an unparsed reset (the backoff) never count: with no reset to measure, polling goes on.
+    const named = kindOf(r) === "usage_limit" ? usage.resetAtMs(r, -Infinity) : null;
+    if (kindOf(r) === "usage_limit" && (at !== null || (named !== null && named <= nowMs())) && ++pastReset >= usage.pastResetLimit) return r;
   }
-  return r;
 }
