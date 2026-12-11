@@ -26,7 +26,8 @@
 #
 # R1/R1b (#738): a camelCase name ending in Token (refreshToken) gets the short-secret floors; maxTokens, nextToken: RIGHT_PAREN_TOKEN and type
 # annotations stay readable. R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
-# output. R4 (#739): keepRunFiles keeps a proof run folder's text files (no binary, link or node_modules), cut to 64 KB from the end, masked.
+# output. R4 (#739): keepRunFiles keeps a proof run folder's text files (no binary, link or node_modules), cut to 64 KB from the end, masked;
+# R4b: shallow files rank first, so a source tree the script built there does not crowd out a top-level log.
 # Expected red (not yet planted): R1 without Token in CAMEL_ASSIGNMENT; R2 without the .map(maskOutbound) in proofFacts; R3 with redactSecrets back.
 #
 # loki improve DATA (marks, agreement, the training export): tests/min/fixtures/improve/data.ts holds D1 to D9 and prints PASS or FAIL per leg. The
@@ -136,7 +137,14 @@ fs.writeFileSync(krFrom + "/server.log", "listening on 3000\ntoken " + fullGh + 
 fs.writeFileSync(krFrom + "/data.bin", Buffer.from([1, 0, 2, 3])); fs.writeFileSync(krFrom + "/node_modules/dep.log", "dep\n");
 fs.writeFileSync(krFrom + "/big.log", "x".repeat(200000) + "LAST-LINE\n"); fs.symlinkSync("/etc/hosts", krFrom + "/hosts.link");
 const kept = pf.keepRunFiles(krFrom, krTo), big = fs.readFileSync(krTo + "/big.log", "utf8"), srv = fs.readFileSync(krTo + "/server.log", "utf8");
-res("R4 keepRunFiles keeps text logs only (" + kept.join(",") + "), cut to the end of a long one, masked, and drops the previous copy", kept.join(",") === "big.log,server.log,sub/app.log" && big.length <= 64000 && big.endsWith("LAST-LINE\n") && srv.includes("[REDACTED") && !srv.includes(fullGh) && !fs.existsSync(krTo + "/old.txt") && pf.PROOF_RUN_FILES === "proof-run-files");
+res("R4 keepRunFiles keeps text logs only (" + kept.join(",") + "), cut to the end of a long one, masked, and drops the previous copy", [...kept].sort().join(",") === "big.log,server.log,sub/app.log" &&big.length <= 64000 && big.endsWith("LAST-LINE\n") && srv.includes("[REDACTED") && !srv.includes(fullGh) && !fs.existsSync(krTo + "/old.txt") && pf.PROOF_RUN_FILES === "proof-run-files");
+// R4b: a script that built the product inside its folder left 60 source files under app/src; the top-level server.log is still kept, within 40 files.
+const kc = "$T/kc";
+fs.mkdirSync(kc + "/run/app/src", { recursive: true });
+for (let i = 0; i < 60; i++) fs.writeFileSync(kc + "/run/app/src/f" + String(i).padStart(2, "0") + ".ts", "export const x = " + i + ";\n");
+fs.writeFileSync(kc + "/run/server.log", "listening\n");
+const crowd = pf.keepRunFiles(kc + "/run", kc + "/out");
+res("R4b the top-level log is kept before a source tree fills the cap (" + crowd.length + " kept, first " + crowd[0] + ")", crowd.length === 40 && crowd[0] === "server.log");
 TS
 
 out="$(bun run "$T/redact-check.ts" 2>&1)"

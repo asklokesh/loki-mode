@@ -498,30 +498,37 @@ export function proofScriptRefusal(text: string): string | null {
 /** RUN-FILES (#739): the run folder of Loki's own re-run (the empty directory the script gets) is inside the scratch, which is removed after the run, so a
  *  log the script left there (server.log) was gone with it. Before the removal the text files in it are kept in the run directory, beside the kept script:
  *  regular files only (no link is followed), at most 40 files, 64 KB each (the end of a longer file, where a log's failure is) and 1 MB in all, four
- *  levels deep, never node_modules or .git, masked as run output (maskOutbound). Each re-run replaces the folder, so it always holds the last run's files. */
+ *  levels deep, never node_modules or .git, masked as run output (maskOutbound). A script that builds the product inside its folder leaves a source tree
+ *  there, so the files are ranked before the caps apply: shallowest first (a log sits at the top, beside the product's folder), then the newest. Each
+ *  re-run replaces the folder, so it always holds the last run's files. Returns the kept paths, relative to the folder. */
 export const PROOF_RUN_FILES = "proof-run-files";
-const KEEP_FILES = 40, KEEP_FILE_BYTES = 64_000, KEEP_TOTAL_BYTES = 1_000_000;
+const KEEP_FILES = 40, KEEP_FILE_BYTES = 64_000, KEEP_TOTAL_BYTES = 1_000_000, KEEP_SCAN = 5000;
 export function keepRunFiles(from: string, to: string): string[] {
-  const kept: string[] = []; let total = 0;
   try { rmSync(to, { recursive: true, force: true }); } catch { /* the folder is written again below */ }
-  const tail = (p: string, size: number): Buffer | null => { const n = Math.min(size, KEEP_FILE_BYTES), b = Buffer.alloc(n), fd = openSync(p, "r"); try { readSync(fd, b, 0, n, size - n); } finally { closeSync(fd); } return b.includes(0) ? null : b; }; // a NUL byte: not a text file
+  const found: { p: string; r: string; depth: number; size: number; mtime: number }[] = []; let seen = 0;
   const walk = (dir: string, rel: string, depth: number): void => {
-    let entries; try { entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)); } catch { return; }
+    let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (kept.length >= KEEP_FILES || total >= KEEP_TOTAL_BYTES) return;
+      if (++seen > KEEP_SCAN) return;
       const p = join(dir, e.name), r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) { if (depth < 4 && e.name !== "node_modules" && e.name !== ".git") walk(p, r, depth + 1); continue; }
       if (!e.isFile()) continue;
-      try {
-        const size = statSync(p).size; if (size === 0) continue;
-        const b = tail(p, size); if (!b) continue;
-        const text = maskOutbound(b.subarray(0, Math.min(b.length, KEEP_TOTAL_BYTES - total)).toString("utf8"));
-        mkdirSync(dirname(join(to, r)), { recursive: true, mode: 0o700 }); writeFileSync(join(to, r), text, { mode: 0o600 });
-        kept.push(r); total += b.length;
-      } catch { /* an unreadable file is left out */ }
+      try { const st = statSync(p); if (st.size > 0) found.push({ p, r, depth, size: st.size, mtime: st.mtimeMs }); } catch { /* an unreadable file is left out */ }
     }
   };
   walk(from, "", 1);
+  found.sort((a, b) => a.depth - b.depth || b.mtime - a.mtime || (a.r < b.r ? -1 : 1));
+  const tail = (p: string, size: number): Buffer | null => { const n = Math.min(size, KEEP_FILE_BYTES), b = Buffer.alloc(n), fd = openSync(p, "r"); try { readSync(fd, b, 0, n, size - n); } finally { closeSync(fd); } return b.includes(0) ? null : b; }; // a NUL byte: not a text file
+  const kept: string[] = []; let total = 0;
+  for (const f of found) {
+    if (kept.length >= KEEP_FILES || total >= KEEP_TOTAL_BYTES) break;
+    try {
+      const b = tail(f.p, f.size); if (!b) continue;
+      const part = b.subarray(Math.max(0, b.length - (KEEP_TOTAL_BYTES - total)));
+      mkdirSync(dirname(join(to, f.r)), { recursive: true, mode: 0o700 }); writeFileSync(join(to, f.r), maskOutbound(part.toString("utf8")), { mode: 0o600 });
+      kept.push(f.r); total += part.length;
+    } catch { /* an unreadable file is left out */ }
+  }
   return kept;
 }
 export interface ProofRerun { facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string }
