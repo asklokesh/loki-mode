@@ -506,197 +506,6 @@ loki_remote_is_local_host() {
     esac
 }
 
-# Check a receipt's attestation against a key set given as a URL OR a file.
-#
-# The file form is what makes this usable by a third party with no network and
-# no Loki install: hand them proof.json and jwks.json and they can check both
-# integrity and provenance themselves. That is the whole claim -- "a receipt you
-# can check yourself" is false if checking requires our infrastructure.
-#
-# Prints "ok", "bad", "none" (no attestation present), or "" (could not check).
-# "none" and "" are deliberately distinct: one is a fact about the receipt, the
-# other is an absent measurement, and collapsing them would report an unchecked
-# receipt as an unattested one.
-loki_proof_attestation_check() {
-    local pj="$1" src="$2" _jh
-    [ -n "$src" ] || { printf ''; return 0; }
-    # MITM guard.
-    # Only applies to a URL source; a local file (the third-party offline case)
-    # never travels a network and needs no scheme at all. The host is bounded
-    # exactly and a userinfo "@" is rejected outright -- see the sibling
-    # function's comment for why a trailing glob is not safe here.
-    #
-    # A recognized scheme prefix is checked FIRST, before any "-f" test: the
-    # process cwd is the checkout being verified (attacker-controlled), and a
-    # repo can ship a file whose literal name IS a URL string (for example
-    # "https:/evil.example.com/.well-known/jwks.json" as a real path on disk).
-    # Testing "-f" first would treat that shadow file as the local-file form
-    # and hand its content straight to the caller with no network involved at
-    # all -- silently defeating the "only https is trusted" guarantee this
-    # function exists to provide. Scheme detection must win over the
-    # filesystem every time, not just when no file happens to collide.
-    case "$src" in
-        https://*|http://*|file://*)
-            case "$src" in
-                https://*|file://*) ;;
-                http://*)
-                    _jh="${src#http://}"; _jh="${_jh%%/*}"
-                    case "$_jh" in
-                        *@*) printf ''; return 0 ;;
-                    esac
-                    # The bracketed-IPv6 match must bound the closing bracket.
-                    case "$_jh" in
-                        \[*\]) _jh="${_jh#\[}"; _jh="${_jh%\]}" ;;
-                        \[*\]:*) _jh="${_jh#\[}"; _jh="${_jh%%\]:*}" ;;
-                        \[*) printf ''; return 0 ;;
-                        *) _jh="${_jh%%:*}" ;;
-                    esac
-                    case "$_jh" in
-                        127.0.0.1|localhost|::1) ;;
-                        *) printf ''; return 0 ;;
-                    esac
-                    ;;
-            esac
-            ;;
-        *)
-            # A plain path is decided in python below, which reports an
-            # unsigned receipt as "none" BEFORE it looks at the key file, so a
-            # missing key file on an unsigned receipt still fails (exit 1).
-            ;;
-    esac
-    command -v python3 >/dev/null 2>&1 || { printf ''; return 0; }
-    python3 -E - "$pj" "$src" "${_LOKI_SCRIPT_DIR}" <<'PY' 2>/dev/null || printf ''
-# The cwd is the checkout being verified: drop it from sys.path before any
-# other import, or a committed hashlib.py/json.py could print the verdict.
-# The interpreter runs with -E so PYTHONPATH (an empty component would add
-# the cwd as an absolute path) and a committed sitecustomize.py cannot act
-# before this line.
-import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, sys, os, hashlib, urllib.request
-sys.path.insert(0, sys.argv[3])
-try:
-    from receipt_jwt import verify_attestation, keyset_problem, check_seal_meta, _CRYPTO_AVAILABLE
-except ImportError:
-    sys.exit(1)                      # "" : cannot check
-try:
-    proof = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(1)
-tok = (proof.get("verification") or {}).get("attestation")
-# `attestation: false` is "no attestation present", the same fact as a missing
-# or empty-string field -- never a malformed token. `is False` only, never
-# `== False`, because `0 == False` in Python and a numeric attestation field
-# is a different (still malformed) shape that must still read as FAILED.
-if tok is None or tok == "" or tok is False:
-    print("none"); sys.exit(0)       # a FACT about the receipt, not an error
-src = sys.argv[2]
-try:
-    # Scheme check first, same as the bash gate above -- a "-f" test run
-    # first would let a local file whose literal name IS an http(s) URL
-    # string (the process cwd is the checkout being verified) silently stand
-    # in for a real fetch. A recognized scheme always means "URL", even if a
-    # same-named file happens to exist on disk.
-    if src.startswith(("http://", "https://")):
-        url = src if src.rstrip("/").endswith("jwks.json") else \
-            src.rstrip("/") + "/.well-known/jwks.json"
-        with urllib.request.urlopen(url, timeout=10) as r:
-            jwks = json.loads(r.read())
-    elif os.path.isfile(src):
-        jwks = json.load(open(src))
-    else:
-        sys.exit(1)
-except Exception:
-    sys.exit(1)                      # "" : unreachable/unreadable, no verdict
-# A key set that is not {"keys": [{...}, ...]} -- INCLUDING an empty list -- is
-# a key-set problem: NOT CHECKED, never an accusation. An empty keyset is an
-# inability to check (no key was published to check against), not evidence of
-# tampering. Checked BEFORE anything below can print "bad", so a bad or empty
-# key set (or one that is ambiguous or wrongly tagged for the token's kid, see
-# keyset_problem) can never read as FAILED.
-_keys = jwks.get("keys") if isinstance(jwks, dict) else None
-if not isinstance(_keys, list) or not _keys or not all(isinstance(k, dict) for k in _keys):
-    sys.exit(1)                      # "" : cannot check
-# The receipt's builder controls the token. An attestation that is not a JWT
-# string (and not the "no attestation" `false` handled above) is a malformed
-# receipt: FAILED, decided without any crypto.
-if not isinstance(tok, str):
-    print("bad"); sys.exit(0)
-# receipt_jwt imports without `cryptography`, and verify_attestation then
-# returns False, which would print "bad": a FAILED verdict for a check that
-# never ran. A missing verifier dependency is NOT CHECKED.
-if not _CRYPTO_AVAILABLE:
-    sys.exit(1)                      # "" : cannot check
-# A key set that cannot give exactly one usable key for the token's kid is a
-# key-set problem, never an accusation: NOT CHECKED, with the reason on stdout.
-try:
-    _ksp = keyset_problem(tok, jwks)
-except Exception:
-    _ksp = None
-if _ksp:
-    print("keyset: " + _ksp); sys.exit(0)
-# Any other crash inside verification comes from the token: refuse it.
-# Letting it propagate read as NOT CHECKED (exit 2), which let a forger turn
-# FAILED into "could not check".
-try:
-    ok, claims = verify_attestation(tok, jwks)
-except Exception:
-    print("bad"); sys.exit(0)
-if not ok:
-    print("bad"); sys.exit(0)
-# A verifying signature is not enough: it must attest to THESE bytes. Recompute
-# the digest the way the receipt records it, so a token lifted from another run
-# cannot vouch for this one.
-_vmeta = proof.pop("verification", None)
-canon = json.dumps(proof, sort_keys=True, separators=(",", ":")).encode()
-if claims.get("receipt_sha256") != hashlib.sha256(canon).hexdigest():
-    print("bad"); sys.exit(0)
-# seal.v2: the verification.* metadata (scope, algo, attestation_kid, ...) is
-# inside the signature; a token that signs different metadata is refused. A
-# legacy seal.v1 token still verifies (its metadata is simply unsigned).
-print("ok" if check_seal_meta(tok, claims, _vmeta)[0] != "bad" else "bad")
-PY
-}
-
-loki_verify_root() {
-    # Helpers live inside so callers that extract this one function stay whole.
-    _loki_verify_trim() {
-        local p="$1"
-        while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
-        printf '%s' "$p"
-    }
-
-    _loki_verify_canon() {
-        local p r
-        p="$(_loki_verify_trim "$1")"
-        if [ -n "$p" ] && [ -d "$p" ] && r="$(cd "$p" 2>/dev/null && pwd -P)"; then p="$r"; fi
-        printf '%s' "$p"
-    }
-    local d="${TARGET_DIR:-}" top="" _cd _ch
-    d="$(_loki_verify_trim "$d")"
-    if [ -z "$d" ]; then
-        case "${LOKI_DIR:-}" in
-            /*) [ -d "$LOKI_DIR" ] && d="$(dirname "$LOKI_DIR")" ;;
-        esac
-    fi
-    if [ -z "$d" ]; then
-        if [ -d "$PWD/.loki" ]; then
-            d="$PWD"
-        else
-            top="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
-            if [ -n "$top" ] && [ -d "$top/.loki" ]; then d="$top"; fi
-        fi
-    fi
-    # Compare canonical paths: every trailing slash stripped, symlinks resolved,
-    # identically for the candidate and HOME.
-    _cd="$(_loki_verify_canon "$d")"
-    _ch="$(_loki_verify_canon "${HOME:-}")"
-    if [ -z "$d" ] || [ "$_cd" = "/" ] || { [ -n "$_ch" ] && [ "$_cd" = "$_ch" ]; }; then
-        echo "Cannot tell which project tree to verify against: set TARGET_DIR or run from a project directory that contains .loki." >&2
-        return 1
-    fi
-    printf '%s\n' "$d"
-}
-
 # Emit event (non-blocking)
 # Usage: emit_event <type> <source> <action> [key=value ...]
 emit_event() {
@@ -4830,197 +4639,94 @@ EOF
 #
 # FAIL CLOSED IS THE WHOLE CONTRACT. Every helper here answers "" or a REFUSE
 # reason when it cannot evaluate its check. An unevaluated gate is not a pass:
-# no receipt, no python3, no gpg, a non-repo dir and an unresolvable anchor all
+# no receipt for HEAD, no python3, no bun to run `loki verify` and a non-repo dir all
 # REFUSE. That direction is deliberate -- a gate that cannot tell you whether
 # the tree was verified must not deploy it.
 # =============================================================================
 
-# _deploy_receipt_verdict <proof.json>
-# Echoes exactly one of VERIFIED | UNSIGNED | UNCHECKED | TAMPERED, the four
-# verdicts `loki verify` reports, and lets the CALLER decide which authorize.
-#
-# hash_ok is read, NOT the top-level `ok` and NOT the exit code: `ok` folds in
-# tree_drift, and proof-verify.py exits 1 on drift alone. Gating on either would
-# refuse every honest receipt whose tree moved -- the false-alarm direction
-# docs/VERIFICATION-COST.md documents. Anything unreadable is TAMPERED-or-worse,
-# so the fallback verdict is UNCHECKED (never a pass).
-_deploy_receipt_verdict() {
-    local pj="$1"
-    local verifier="${_LOKI_SCRIPT_DIR}/lib/proof-verify.py"
-
-    [ -f "$pj" ] || { printf '%s' "UNCHECKED"; return 0; }
-    if [ ! -f "$verifier" ] || ! command -v python3 >/dev/null 2>&1; then
-        printf '%s' "UNCHECKED"; return 0
-    fi
-
-    local out hash_ok _vroot
-    _vroot="$(loki_verify_root 2>/dev/null)" || { printf '%s' "UNCHECKED"; return 0; }
-    out="$(python3 -I -S "$verifier" "$pj" "$_vroot" 2>/dev/null || true)"
-
-    # "The verifier did not RUN" and "the verifier says the hash is bad" are
-    # different facts and must not collapse. If they do, a broken python3
-    # produces the verdict TAMPERED -- an accusation of forgery for a check that
-    # never executed. That is the same error the signed path is careful to avoid
-    # with a missing key: it sends a user hunting a forgery that never
-    # happened, and trains them to shrug at a real TAMPERED. Unparseable output
-    # is UNCHECKED, which still REFUSES -- fail-closed, honestly labelled.
-    if [ -z "$out" ] || ! printf '%s' "$out" | python3 -c 'import json,sys;json.load(sys.stdin)' >/dev/null 2>&1; then
-        printf '%s' "UNCHECKED"; return 0
-    fi
-
-    hash_ok="$(printf '%s' "$out" | python3 -c 'import json,sys;print(str(json.load(sys.stdin).get("hash_ok",False)).lower())' 2>/dev/null || printf 'false')"
-    if [ "$hash_ok" != "true" ]; then printf '%s' "TAMPERED"; return 0; fi
-
-    # Provenance is the Ed25519 attestation, checked against the PUBLIC keys we
-    # hold: the local signing key plus LOKI_RECEIPT_RETIRED_PUBKEYS. A legacy
-    # gpg_signature is ignored: old receipts read UNSIGNED here. A token whose
-    # kid is not in that set (another machine, a rotated-away key) cannot be
-    # evaluated, so no key set is written and the verdict is UNCHECKED, never
-    # TAMPERED: the hash is fine, we just cannot vouch for who signed it. A
-    # local key only proves "a holder of this key", not an independent build.
-    # Token SHAPE before any key lookup (mirrors engine10 checkAttestation): a present
-    # attestation that is not a string, not a 3-part JWS, or whose header/payload are not
-    # JSON with alg EdDSA is junk, so TAMPERED, never UNCHECKED, with or without a key.
-    if ! python3 -E - "$pj" >/dev/null 2>&1 <<'PYSHAPE'
-import sys
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json, base64
-def dec(x):
-    return json.loads(base64.urlsafe_b64decode(x + "=" * (-len(x) % 4)))
-v = json.load(open(sys.argv[1])).get("verification") or {}
-t = v.get("attestation")
-if t is None or t == "":
-    sys.exit(0)
-if not isinstance(t, str):
-    sys.exit(1)
-parts = t.split(".")
-if len(parts) != 3 or not all(parts):
-    sys.exit(1)
-try:
-    h = dec(parts[0]); dec(parts[1])
-except Exception:
-    sys.exit(1)
-sys.exit(0 if isinstance(h, dict) and h.get("alg") == "EdDSA" else 1)
-PYSHAPE
-    then printf '%s' "TAMPERED"; return 0; fi
-
-    local jwks att
-    jwks="$(mktemp "${TMPDIR:-/tmp}/loki-jwks.XXXXXX")" || { printf '%s' "UNCHECKED"; return 0; }
-    python3 -E - "${_LOKI_SCRIPT_DIR}" "$pj" >"$jwks" 2>/dev/null <<'PY' || true
-import sys, json
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-sys.path.insert(0, sys.argv[1])
-from receipt_jwt import load_signing_key, load_retired_public_keys, build_jwks, _b64url_decode
-k, _ = load_signing_key(auto_generate=False)
-jwks = build_jwks(k, load_retired_public_keys())
-try:
-    tok = json.load(open(sys.argv[2]))["verification"]["attestation"]
-    kid = json.loads(_b64url_decode(tok.split(".")[0])).get("kid", "")
-except Exception:
-    kid = ""          # malformed or absent: let the checker decide (none / bad)
-if not kid or kid in [j.get("kid") for j in jwks["keys"]]:
-    print(json.dumps(jwks))
-PY
-    att="$(loki_proof_attestation_check "$pj" "$jwks")"
-    rm -f "$jwks"
-    case "$att" in
-        ok)   printf '%s' "VERIFIED" ;;
-        none) printf '%s' "UNSIGNED" ;;
-        bad)  printf '%s' "TAMPERED" ;;
-        *)    printf '%s' "UNCHECKED" ;;
-    esac
+# _deploy_run_receipt <dir>
+# Echoes the newest .loki/runs/<id>/receipt.json (by mtime) that binds the live
+# HEAD, or "" when none does. A receipt binds HEAD when its head_sha is HEAD, or
+# when HEAD is that run's Wall child commit (message trailer
+# "Loki-Wall-Publish: <run id>", parent = head_sha, every changed file one of the
+# receipt's sealed Wall files with the same sha256), the commit seal itself
+# excludes from head_sha (stages/seal.ts, util/check_result.ts wallChild).
+_deploy_run_receipt() {
+    local dir="${1:-.}" runs="$1/${LOKI_DIR:-.loki}/runs"
+    case "${LOKI_DIR:-}" in /*) runs="${LOKI_DIR}/runs" ;; esac
+    [ -d "$runs" ] || { printf '%s' ""; return 0; }
+    command -v python3 >/dev/null 2>&1 || { printf '%s' ""; return 0; }
+    python3 -I - "$dir" "$runs" 2>/dev/null <<'PYRUN' || printf '%s' ""
+import hashlib, json, os, subprocess, sys
+repo, runs = sys.argv[1], sys.argv[2]
+def git(*a):
+    r = subprocess.run(["git", "-C", repo, *a], capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+head = (git("rev-parse", "HEAD") or b"").decode().strip()
+if not head:
+    raise SystemExit(0)
+parent = (git("rev-parse", "HEAD^") or b"").decode().strip()
+msg = (git("log", "-1", "--format=%B", "HEAD") or b"").decode()
+changed = [n for n in (git("diff", "--name-only", "--no-renames", "-z", "HEAD^", "HEAD") or b"").decode().split("\0") if n]
+top = (git("rev-parse", "--show-toplevel") or b"").decode().strip() or repo
+def wall_child(r):
+    if not parent or r.get("head_sha") != parent or ("Loki-Wall-Publish: %s" % r.get("run_id")) not in msg.split("\n") or not changed:
+        return False
+    want = {}
+    for w in ((r.get("wall") or {}).get("files") or []):
+        if isinstance(w, dict) and isinstance(w.get("path"), str):
+            want[os.path.relpath(w["path"], top) if os.path.isabs(w["path"]) else w["path"]] = w.get("sha256")
+    for n in changed:
+        blob = git("cat-file", "blob", "HEAD:" + n)
+        if n not in want or blob is None or hashlib.sha256(blob).hexdigest() != want[n]:
+            return False
+    return True
+best = None
+for name in os.listdir(runs):
+    p = os.path.join(runs, name, "receipt.json")
+    try:
+        r = json.load(open(p))
+        t = os.path.getmtime(p)
+    except Exception:
+        continue
+    if isinstance(r, dict) and (r.get("head_sha") == head or wall_child(r)) and (best is None or t > best[0]):
+        best = (t, p)
+print(best[1] if best else "", end="")
+PYRUN
     return 0
 }
 
-# _deploy_anchor_ok <proof.json> <dir>
-# Echoes "" when the receipt anchors to the tree in front of us, else a REFUSE
-# reason. Two checks, and BOTH are load-bearing:
-#
-#   1. resolve_anchor (autonomy/lib/outcome_ledger.py:122) -- sha algebra proving
-#      base..head is reachable and produces exactly the receipt's file set.
-#   2. head_sha == live HEAD.
-#
-# Check 2 is NOT redundant, and this was MEASURED rather than assumed: on a
-# fixture where the tree advanced one commit past the receipt, resolve_anchor
-# still returned ("anchored", None) -- correctly, because it answers "can I
-# follow this receipt to measure outcomes", not "does this receipt describe the
-# tree I am about to ship". Without check 2 a receipt for an ANCESTOR commit
-# authorizes deploying code it never verified, which is the exact failure this
-# feature exists to prevent.
-_deploy_anchor_ok() {
-    local pj="$1" dir="${2:-.}"
-    command -v python3 >/dev/null 2>&1 || { printf '%s' "anchor could not be evaluated (python3 unavailable)"; return 0; }
-    git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || { printf '%s' "anchor could not be evaluated (not a git repository)"; return 0; }
-
-    local live_head
-    live_head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || printf '')"
-    [ -n "$live_head" ] || { printf '%s' "anchor could not be evaluated (no HEAD commit)"; return 0; }
-
-    # _LOKI_SCRIPT_DIR is a plain shell var, so it is passed EXPLICITLY here --
-    # relying on it being exported would silently fall back to a bare "lib" path
-    # and report every receipt as unevaluable.
-    PJ="$pj" LIVE_HEAD="$live_head" LOKI_LIB="${_LOKI_SCRIPT_DIR}/lib" \
-        python3 - "$dir" <<'PYANCHOR' 2>/dev/null || printf '%s' "anchor could not be evaluated (anchor check failed to run)"
-import json, os, sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, os.environ.get("LOKI_LIB", ""))
-try:
-    from outcome_ledger import resolve_anchor
-except Exception:
-    print("anchor could not be evaluated (outcome_ledger unavailable)", end="")
-    raise SystemExit(0)
-d = json.load(open(os.environ["PJ"]))
-git = (d.get("facts") or {}).get("git") or {}
-base, head = git.get("base_sha") or "", git.get("head_sha") or ""
-files = git.get("diff") or d.get("files_changed") or []
-if not isinstance(files, list):
-    files = []
-state, reason = resolve_anchor(base, head, files, sys.argv[1])
-if state != "anchored":
-    # TWO DIFFERENT FACTS, and collapsing them makes this gate unusable.
-    #
-    # Measured on this repository: 8 of 9 receipts carry NO facts.git.base_sha,
-    # which matches the "0 of 9 anchored" figure already published in
-    # docs/VERIFICATION-COST.md. Refusing both cases identically means the gate
-    # rejects ~89% of real receipts on anchoring alone -- and a gate that always
-    # refuses teaches users to reach for an override, which is worse than no
-    # gate at all.
-    #
-    #   UNANCHORED  no baseline was recorded. We can prove neither match nor
-    #               mismatch. Refuse by DEFAULT, but let the caller override
-    #               per invocation, and record that nothing was proven.
-    #   MISMATCH    a baseline WAS recorded and it does not resolve to this
-    #               tree. That is positive evidence of the wrong build, and no
-    #               override may bypass it.
-    #
-    # The override covers "unknown", never "known wrong". Emitting a machine
-    # readable prefix so the caller can tell the two apart without parsing prose.
-    #
-    # DISCRIMINATED ON THE REASON NAME, not on `not base`. MEASURED: the receipt
-    # this repo's gate actually selects carries base_sha=4b825dc6 (the empty
-    # tree), so `base` is TRUTHY and a `not base` test files it under MISMATCH --
-    # the one case blocking the repo would stay unoverridable. resolve_anchor
-    # returns base_sha_empty (line 135) BEFORE the greenfield check (line 137),
-    # so reaching greenfield_no_baseline proves base_sha was non-empty.
-    #
-    # Exactly two reasons mean "no baseline was recorded", and together they
-    # cover all 9 receipts here (8 base_sha_empty, 1 greenfield_no_baseline).
-    # Every OTHER reason keeps refusing, including with the flag set:
-    #   not_reachable_from_head, diff_range_mismatch -- positive evidence of a
-    #     DIFFERENT change. Mismatch by construction.
-    #   change_not_committed, sha_not_in_history, head_sha_empty, no_git -- the
-    #     check could not be evaluated, and this gate's stated doctrine is that
-    #     an unevaluable check is a refusal, not a pass.
-    if reason in ("base_sha_empty", "greenfield_no_baseline"):
-        print("UNANCHORED:receipt records no baseline (%s), so it cannot be tied "
-              "to this tree" % reason, end="")
-    else:
-        print("receipt does not anchor to this tree (%s)" % (reason or "unresolvable"), end="")
-elif head != os.environ["LIVE_HEAD"]:
-    # Anchored but STALE: the receipt verified an ancestor, not this tree.
-    print("receipt records a different commit (%s) than HEAD (%s)"
-          % (head[:12], os.environ["LIVE_HEAD"][:12]), end="")
-PYANCHOR
+# _deploy_run_verdict <dir> <receipt.json>
+# Echoes "" when the receipt authorizes this tree, else the REFUSE reason: its
+# recorded tree must be its head commit's tree, the base..head change re-derived
+# here must hash to its diff_sha256 (the exact git diff-tree command seal.ts
+# hashes), and `loki verify <run id>` (the
+# signature against the keys this machine holds, the event log, sealed files,
+# and the run's own outcome VERIFIED or ALREADY_SATISFIED) must exit 0.
+_deploy_run_verdict() {
+    local dir="$1" rp="$2" id rc=0 out f head tree base dsha got
+    id="$(basename "$(dirname "$rp")")"
+    f="$(python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));print(*(str(r.get(k) or "-") for k in ("head_sha","tree","base_sha","diff_sha256")))' "$rp" 2>/dev/null)" || f="- - - -"
+    read -r head tree base dsha <<< "$f"
+    got="$(git -C "$dir" rev-parse "${head}^{tree}" 2>/dev/null)" || got=""
+    if [ "$tree" = "-" ] || [ "$got" != "$tree" ]; then
+        printf '%s' "receipt ${id} records tree ${tree} but its head commit has tree ${got:-unknown}"
+        return 0
+    fi
+    got="$(git -C "$dir" diff-tree -r -z --raw --no-renames --no-abbrev -O/dev/null "$base" "$head" -- . ':(exclude).loki' 2>/dev/null | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" || got=""
+    if ! git -C "$dir" cat-file -e "${base}^{commit}" 2>/dev/null || [ "$got" != "$dsha" ]; then
+        printf '%s' "receipt ${id}: the change from its base ${base:0:12} to ${head:0:12} does not re-derive to its diff_sha256 here, so it cannot be tied to this tree"
+        return 0
+    fi
+    out="$( cd "$dir" && _loki_bun_delegate engine10 verify "$id" 2>&1 )" || rc=$?
+    case "$rc" in
+        0) : ;;
+        1) printf '%s' "receipt ${id} is TAMPERED: $(printf '%s\n' "$out" | sed -n '3p' | sed 's/^ *//')" ;;
+        2) printf '%s' "receipt ${id} is UNCHECKED: its signature or log could not be evaluated here, so nothing was proven" ;;
+        3) printf '%s' "receipt ${id} is UNSIGNED: integrity holds but provenance is unproven (docs/SIGNED-RECEIPTS.md)" ;;
+        4) printf '%s' "receipt ${id} is intact but its run did not verify ($(printf '%s\n' "$out" | sed -n 's/^verdict: //p' | head -1))" ;;
+        *) printf '%s' "receipt ${id} could not be checked (loki verify exited ${rc}${_LOKI_DELEGATE_WHY:+: $_LOKI_DELEGATE_WHY})" ;;
+    esac
     return 0
 }
 
@@ -5054,28 +4760,6 @@ _deploy_tree_clean() {
     return 0
 }
 
-# _deploy_latest_receipt <dir>
-# Echoes the newest .loki/proofs/<id>/proof.json path, or "" if none exists.
-# Newest-by-name: proof ids are timestamp-prefixed, so lexical order is
-# chronological. Absence is not an error here; the caller turns "" into the
-# named REFUSE reason "no receipt".
-_deploy_latest_receipt() {
-    local dir="${1:-.}"
-    local proofs="$dir/${LOKI_DIR:-.loki}/proofs"
-    # LOKI_DIR may already be absolute (it is elsewhere in this CLI); prefer it
-    # directly when it resolves, else fall back to the dir-relative form.
-    [ -d "${LOKI_DIR:-}/proofs" ] && proofs="${LOKI_DIR}/proofs"
-    [ -d "$proofs" ] || { printf '%s' ""; return 0; }
-    local newest=""
-    local d
-    for d in "$proofs"/*/; do
-        [ -f "$d/proof.json" ] || continue
-        newest="$d/proof.json"
-    done
-    printf '%s' "$newest"
-    return 0
-}
-
 # _deploy_record <dir> <command> <exit_code> <run_id> <anchor_sha> [state] [health_status] [health_url] [rb_attempted] [rb_exit] [receipt_sha256] [started_at] [finished_at] [target] [canary] [post_rollback_health] [health_http_code] [health_match] [tree_sha] [destination] [deployed_url] [health_url_source] [env_keys_csv] [env_source] [domain] [domain_status] [tls_status] [tls_not_after] [domain_provenance] [live_binding]
 # Writes the executed deploy's own record, then signs it (loki.deploy/1, Ed25519 via the
 # receipt signer in loki-ts/src/util/receipt_signer.ts) so it is bound to the receipt that
@@ -5090,10 +4774,8 @@ _deploy_latest_receipt() {
 # mistaken for a verifiable receipt.
 _deploy_record() {
     local dir="${1:-.}" command="$2" rc="$3" run_id="$4" anchor="$5"
-    # WHICH of the three applied: anchored (the receipt was tied to this tree)
-    # or unanchored_overridden (it was not, and the operator said go anyway).
-    # "refused" needs no value: a refusal never reaches this function, so the
-    # existence of a record already means one of the two above.
+    # Always "anchored" since the gate reads run receipts, which record the commit
+    # they verified; the field stays in loki.deploy/1 for records written before.
     local anchor_state="${6:-anchored}"
     # Post-deploy health and rollback facts. "unchecked" never implies healthy.
     local health_status="${7:-unchecked}" health_url="${8:-}"
@@ -5299,8 +4981,7 @@ _deploy_provenance_root() {
 # _deploy_clear_provenance <dir>
 # Removes .well-known/loki-provenance.json from EVERY candidate static root (public/, dist/,
 # build/). Runs before each deploy decides whether to write a fresh doc, so a doc left by an
-# earlier deploy can never ship with a build it does not describe (unanchored override,
-# unsupported type, signing failure, or a root that moved between deploys).
+# earlier deploy can never ship with a build it does not describe (unsupported type, signing failure, or a root that moved between deploys).
 _deploy_clear_provenance() {
     local dir="${1:-.}" r
     for r in public dist build; do
@@ -5751,23 +5432,9 @@ _deploy_try_execute() {
     local reasons
     reasons="$(_deploy_gate "$dir" "$command")"
 
-    # Split the marker out BEFORE the emptiness test: it is a fact about how
-    # the gate passed, never a reason it failed. Left in, it would refuse every
-    # overridden deploy and print the marker as a reason.
+    # A run receipt always records the commit it verified, so a deploy that
+    # passes the gate is always tied to this tree.
     local anchor_state="anchored"
-    case "$reasons" in
-        *"$_DEPLOY_ANCHOR_MARKER"*)
-            anchor_state="unanchored_overridden"
-            # Shell substitution, NOT `grep -v`: under `set -e` a grep that
-            # filters out every line exits 1 and aborts the deploy silently --
-            # measured, and it looked exactly like the gate refusing.
-            reasons="${reasons//$_DEPLOY_ANCHOR_MARKER/}"
-            # Drop the blank line the removal left WITHOUT joining the real
-            # reasons together: sed deletes empty lines only, so a refusal that
-            # also carries other reasons still prints them one per line.
-            reasons="$(printf '%s' "$reasons" | sed '/^[[:space:]]*$/d')"
-            ;;
-    esac
 
     if [ -n "$reasons" ]; then
         echo ""
@@ -5788,22 +5455,14 @@ _deploy_try_execute() {
     fi
 
     # Gate passed. Capture the authorizing receipt's identity for the record.
-    local pj run_id anchor
-    pj="$(_deploy_latest_receipt "$dir")"
-    run_id="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("run_id") or "")' "$pj" 2>/dev/null || printf '')"
+    local rp run_id anchor rsha
+    rp="$(_deploy_run_receipt "$dir")"
+    run_id="$(basename "$(dirname "$rp")")"
     anchor="$(git -C "$dir" rev-parse HEAD 2>/dev/null || printf '')"
+    rsha="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("receipt_sha256") or "")' "$rp" 2>/dev/null || printf '')"
 
     echo ""
-    if [ "$anchor_state" = "unanchored_overridden" ]; then
-        # "VERIFIED this tree" would be FALSE here: the receipt's checks passed,
-        # but nothing tied it to the code about to ship. Saying so is the whole
-        # point of allowing the override rather than weakening the gate.
-        echo -e "${YELLOW}Evidence gate PASSED with the anchor UNPROVEN (--allow-unanchored).${NC}"
-        echo "  Receipt ${run_id:-unknown} passed its own checks, but records no baseline,"
-        echo "  so it was NOT tied to this tree (${anchor:0:12}). You authorized this."
-    else
-        echo -e "${GREEN}Evidence gate PASSED.${NC} Receipt ${run_id:-unknown} VERIFIED this tree (${anchor:0:12})."
-    fi
+    echo -e "${GREEN}Evidence gate PASSED.${NC} Receipt ${run_id:-unknown} VERIFIED this tree (${anchor:0:12})."
     [ -n "$env_pre_disp" ] && echo "Running (env): ${env_pre_disp}"
     if [ "$canary" = true ]; then echo "Running (canary): ${exec_cmd}${env_disp}"; else echo "Running: ${command}${env_disp}"; fi
     echo ""
@@ -5840,14 +5499,11 @@ _deploy_try_execute() {
     prov_root="$(_deploy_provenance_root "$dir" "$type")"
     # Every branch below starts from no doc: only a doc written by THIS deploy may ship.
     _deploy_clear_provenance "$dir"
-    if [ "$anchor_state" = "unanchored_overridden" ]; then
-        live_binding="unanchored"
-        echo "Live binding unanchored: the evidence gate was overridden with the anchor UNPROVEN, so no provenance doc is published and the live URL is not bound to ${anchor:0:12}." >&2
-    elif [ -z "$prov_root" ]; then
+    if [ -z "$prov_root" ]; then
         live_binding="unsupported"
         echo "Live binding unsupported: a ${type} project has no static root to serve /.well-known/loki-provenance.json, so the live URL is not bound to ${anchor:0:12}." >&2
     elif _deploy_write_provenance "$dir" "$prov_root" "$anchor" "$(git -C "$dir" rev-parse 'HEAD^{tree}' 2>/dev/null || true)" \
-        "$(python3 -c 'import json,sys;print((json.load(open(sys.argv[1])).get("verification") or {}).get("hash") or "")' "$pj" 2>/dev/null || true)" "$run_id"; then
+        "$rsha" "$run_id"; then
         prov_written=true
         echo "Provenance written: ${prov_root}/.well-known/loki-provenance.json"
     else
@@ -5995,9 +5651,8 @@ _deploy_try_execute() {
         [ "$_DD_STATUS" != attached ] || exec_disp="${exec_disp}; domain ${domain}"
     fi
 
-    local rec rsha
+    local rec
     finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    rsha="$(python3 -c 'import json,sys;print((json.load(open(sys.argv[1])).get("verification") or {}).get("hash") or "")' "$pj" 2>/dev/null || printf '')"
     rec="$(_deploy_record "$dir" "$exec_disp" "$rc" "${run_id:-unknown}" "${anchor:-unknown}" \
         "$anchor_state" "$health_status" "$health_url" "$rb_attempted" "$rb_exit" \
         "$rsha" "$started_at" "$finished_at" "${command%% *}" "$canary" "$post_rb" "$hcode" "$health_match" "$(git -C "$dir" rev-parse 'HEAD^{tree}' 2>/dev/null || true)" "$dest" "$deployed_url" "$health_src" "$env_keys" "$env_file" \
@@ -6039,11 +5694,6 @@ _deploy_try_execute() {
     return "$rc"
 }
 
-# Emitted by _deploy_gate (not a refusal reason) when the anchor was UNPROVEN
-# and the operator overrode it. The gate runs inside $( ), so this travels on
-# stdout; a global assigned in the subshell would not survive.
-_DEPLOY_ANCHOR_MARKER="__LOKI_ANCHOR_UNPROVEN__"
-
 # _deploy_gate <dir> <command>
 # THE GATE. Echoes "" when all four checks pass, else the REFUSE reason(s), one
 # per line. Every check is evaluated so a refusal names everything wrong at once
@@ -6069,51 +5719,16 @@ _deploy_gate() {
 " ;;
     esac
 
-    local pj
-    pj="$(_deploy_latest_receipt "$dir")"
-    if [ -z "$pj" ]; then
-        reasons="${reasons}no Evidence Receipt found (nothing has verified this tree)
+    local rp
+    rp="$(_deploy_run_receipt "$dir")"
+    if [ -z "$rp" ]; then
+        reasons="${reasons}no receipt for this commit ($(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || echo 'no HEAD')): a loki start run whose receipt in .loki/runs records this commit authorizes a deploy
 "
     else
-        local verdict
-        verdict="$(_deploy_receipt_verdict "$pj")"
-        case "$verdict" in
-            VERIFIED) : ;;
-            UNSIGNED)  reasons="${reasons}receipt is UNSIGNED: integrity holds but provenance is unproven (docs/SIGNED-RECEIPTS.md)
-" ;;
-            UNCHECKED) reasons="${reasons}receipt is UNCHECKED: its signature could not be evaluated here, so nothing was proven
-" ;;
-            TAMPERED)  reasons="${reasons}receipt is TAMPERED: its integrity hash does not match its contents
-" ;;
-            *)         reasons="${reasons}receipt verdict could not be determined
-" ;;
-        esac
-        local anchor_reason
-        anchor_reason="$(_deploy_anchor_ok "$pj" "$dir")"
-        case "$anchor_reason" in
-            UNANCHORED:*)
-                # Nothing was PROVEN either way. Overridable per invocation, and
-                # only the UNANCHORED-prefixed line is dropped: discarding the
-                # whole anchor check (or skipping the call) would also swallow
-                # the stale-receipt refusal, silently turning this flag into
-                # "skip anchoring entirely".
-                if [ "${LOKI_DEPLOY_ALLOW_UNANCHORED:-false}" = "true" ]; then
-                    # Emitted on STDOUT as a non-reason marker, not stored in a
-                    # variable: _deploy_gate is called inside $( ), so a global
-                    # assigned here dies with the subshell. The caller strips
-                    # this line before treating what remains as refusal reasons.
-                    reasons="${reasons}${_DEPLOY_ANCHOR_MARKER}
+        local rv
+        rv="$(_deploy_run_verdict "$dir" "$rp")"
+        [ -n "$rv" ] && reasons="${reasons}${rv}
 "
-                else
-                    reasons="${reasons}${anchor_reason#UNANCHORED:} (re-run with --allow-unanchored to deploy anyway; nothing about the tree will have been proven)
-"
-                fi
-                ;;
-            "") : ;;
-            *)  # Positive evidence of the wrong build. No flag bypasses this.
-                reasons="${reasons}${anchor_reason}
-" ;;
-        esac
     fi
 
     if [ "${_LOKI_DEPLOY_DESTINATION:-}" = production ]; then
@@ -6147,11 +5762,6 @@ cmd_deploy() {
     local dir="${TARGET_DIR:-.}"
     local do_clip=true
     local do_execute=false
-    # `local` so an AMBIENT LOKI_DEPLOY_ALLOW_UNANCHORED=true in the environment
-    # cannot opt in: it is reset to false on every invocation and only the flag
-    # below sets it. Same rule --execute already follows -- no env var or config
-    # file alone weakens this gate.
-    local LOKI_DEPLOY_ALLOW_UNANCHORED=false
     # Per-invocation like --execute; local so an ambient env var cannot set them.
     local _LOKI_DEPLOY_HEALTH_URL="" _LOKI_DEPLOY_HEALTH_MATCH="" _LOKI_DEPLOY_AUTO_ROLLBACK=false _LOKI_DEPLOY_CANARY=false _LOKI_DEPLOY_DESTINATION=""
     local _LOKI_DEPLOY_ENV_FILE="" _LOKI_DEPLOY_DOMAIN=""
@@ -6188,20 +5798,16 @@ cmd_deploy() {
                 echo ""
                 echo "With --execute, Loki runs the detected deploy command ONLY when ALL"
                 echo "of these hold. Any one failing REFUSES, and the refusal names which:"
-                echo "  1. An Evidence Receipt exists for this tree and its integrity hash"
-                echo "     matches (hash_ok)."
-                echo "  2. Its verdict is VERIFIED. UNSIGNED, UNCHECKED and TAMPERED all"
-                echo "     refuse -- integrity is not provenance."
-                echo "  3. The receipt anchors to the commit being deployed. A receipt for"
-                echo "     a different commit does not authorize this deploy."
-                echo "     Two outcomes are distinguished here, and only one is overridable:"
-                echo "       UNANCHORED  the receipt records no baseline, so neither a match"
-                echo "                   nor a mismatch can be proven. Refuses by default;"
-                echo "                   --allow-unanchored proceeds and records that the"
-                echo "                   anchor was never proven."
-                echo "       MISMATCH    a baseline IS recorded and resolves to a different"
-                echo "                   tree. That is evidence of the wrong build, and"
-                echo "                   --allow-unanchored does NOT bypass it."
+                echo "  1. A receipt in .loki/runs (a 'loki start' run) records the commit"
+                echo "     being deployed: its head_sha is HEAD, or HEAD is that run's own"
+                echo "     Wall test commit. A receipt for another commit does not authorize"
+                echo "     this deploy."
+                echo "  2. Its recorded tree is that commit's tree, and the change from its"
+                echo "     base commit, re-derived here, hashes to its diff_sha256."
+                echo "  3. 'loki verify <run id>' passes: the signature against the keys this"
+                echo "     machine holds, the event log, and the run's own outcome VERIFIED"
+                echo "     (or ALREADY_SATISFIED). UNSIGNED, UNCHECKED, TAMPERED and a run"
+                echo "     that did not verify all refuse."
                 echo "  4. You passed --execute on THIS invocation. No env var or config"
                 echo "     file alone can opt in."
                 echo "  5. Policy permits it. If .loki/policies.json (or the global one) exists,"
@@ -6210,7 +5816,7 @@ cmd_deploy() {
                 echo "     file leaves the gate unchanged."
                 echo ""
                 echo "It FAILS CLOSED: if a check cannot be evaluated at all (no receipt,"
-                echo "signing key or keys unavailable, anchor unresolvable, not a git repo), that is a"
+                echo "signing key or keys unavailable, not a git repo), that is a"
                 echo "REFUSAL, not a pass. A refusal still prints the advisory command."
                 echo ""
                 echo "Hard limits, with or without --execute:"
@@ -6223,9 +5829,8 @@ cmd_deploy() {
                 echo "    than what was verified is the exact failure this prevents."
                 echo ""
                 echo "Every executed deploy writes its own record to .loki/deploys/:"
-                echo "the command, its exit code, the authorizing receipt's run_id, the"
-                echo "resolved anchor, and anchor_state -- so a reader can tell later"
-                echo "whether the anchor was proven or explicitly overridden."
+                echo "the command, its exit code, the authorizing receipt's run_id and"
+                echo "receipt_sha256, and the deployed commit (anchor_sha)."
                 echo ""
                 echo "Health check and rollback (only with --execute):"
                 echo "  --health-url URL  After a deploy that exits 0, poll URL (bounded). Any"
@@ -6280,10 +5885,6 @@ cmd_deploy() {
                 echo "                 domain_status, tls_status (valid|expiring|invalid|unchecked) and"
                 echo "                 tls_not_after; no openssl means unchecked, never valid. An invalid TLS"
                 echo "                 handshake or a failed attach exits 6 and prints the DNS record needed."
-                echo "  --allow-unanchored"
-                echo "                 Proceed when the receipt records NO baseline (nothing"
-                echo "                 about this tree is proven). Never bypasses a recorded"
-                echo "                 mismatch. Per-invocation only; no env var opts in."
                 echo "  --help, -h     Show this help and exit"
                 return 0
                 ;;
@@ -6291,9 +5892,9 @@ cmd_deploy() {
                 do_execute=true
                 ;;
             --allow-unanchored)
-                # Per-invocation, like --execute: exported for the gate to read,
-                # never persisted and never settable by config alone.
-                LOKI_DEPLOY_ALLOW_UNANCHORED=true
+                # Gone with the proof.json gate: a run receipt always records the commit it verified.
+                echo "loki deploy: --allow-unanchored is removed; a run receipt always records the commit it verified, so there is no unanchored receipt to allow." >&2
+                return 2
                 ;;
             --health-url)
                 case "${2:-}" in
@@ -6711,27 +6312,28 @@ except: print(0)
                 echo -e "${RED}Error: gh CLI not authenticated. Run: gh auth login${NC}" >&2
                 exit 1
             fi
-            local _pub_sha _pub_pj _pub_verdict="NONE" _pub_anchor="" _pub_state="none"
+            local _pub_sha _pub_rp _pub_why="" _pub_verdict="NONE" _pub_state="none"
             _pub_sha="$(git -C "$_pub_dir" rev-parse HEAD 2>/dev/null)" || _pub_sha=""
             if [ -z "$_pub_sha" ]; then
                 echo -e "${RED}Refused: no HEAD commit to publish${NC}" >&2
                 exit 1
             fi
-            _pub_pj="$(_deploy_latest_receipt "$_pub_dir")"
-            if [ -n "$_pub_pj" ]; then
-                _pub_verdict="$(_deploy_receipt_verdict "$_pub_pj")"
-                _pub_anchor="$(_deploy_anchor_ok "$_pub_pj" "$_pub_dir")"
-                if [ "$_pub_verdict" = "VERIFIED" ] && [ -z "$_pub_anchor" ]; then
-                    _pub_state="success"
+            # The receipt of a run that recorded this HEAD (.loki/runs), checked as `loki deploy` checks it.
+            _pub_rp="$(_deploy_run_receipt "$_pub_dir")"
+            if [ -n "$_pub_rp" ]; then
+                _pub_why="$(_deploy_run_verdict "$_pub_dir" "$_pub_rp")"
+                if [ -z "$_pub_why" ]; then
+                    _pub_verdict="VERIFIED"; _pub_state="success"
                 else
-                    _pub_state="failure"
+                    _pub_verdict="NOT VERIFIED"; _pub_state="failure"
+                    echo -e "${YELLOW}${_pub_why}${NC}" >&2
                 fi
             fi
 
             local _pub_url="" _pub_out=""
             if git -C "$_pub_dir" remote get-url origin &>/dev/null; then
-                if [ -n "$_pub_anchor" ] || [ -z "$_pub_pj" ]; then
-                    echo -e "${RED}Refused: HEAD is not confirmed as the receipt anchor (${_pub_anchor:-no Evidence Receipt found}). Nothing was pushed.${NC}" >&2
+                if [ -z "$_pub_rp" ]; then
+                    echo -e "${RED}Refused: no receipt in .loki/runs records HEAD ${_pub_sha:0:12}. Nothing was pushed.${NC}" >&2
                     exit 1
                 fi
                 git -C "$_pub_dir" push origin HEAD || exit 1
@@ -6749,7 +6351,7 @@ except: print(0)
             local _pub_slug
             _pub_slug="$(printf '%s' "$_pub_url" | sed -E 's|^.*github\.com[:/]||; s|\.git$||')"
             if [ "$_pub_state" = "none" ]; then
-                echo -e "${YELLOW}No Evidence Receipt found: no loki/receipt status set.${NC}"
+                echo -e "${YELLOW}No receipt in .loki/runs records HEAD: no loki/receipt status set.${NC}"
             elif [ -z "$_pub_slug" ] || [ "$_pub_slug" = "$_pub_url" ]; then
                 echo -e "${YELLOW}Could not resolve owner/repo: no loki/receipt status set.${NC}"
             else

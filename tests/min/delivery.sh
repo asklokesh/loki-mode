@@ -86,13 +86,15 @@ extract "$ROOT/autonomy/loki" > "$T/new.sh"
 git -C "$ROOT" show "$BASE:autonomy/loki" > "$T/base-loki" && extract "$T/base-loki" > "$T/old.sh"
 [ -s "$T/new.sh" ] && [ -s "$T/old.sh" ] && grep -q '^cmd_deploy() {' "$T/old.sh" && ok "deploy block extracted from this tree and from $BASE" || bad "deploy block extraction"
 
-# a nextjs repo with one commit; a fake authorizing proof (the gate is stubbed, so only run_id and the digest are read from it)
+# a nextjs repo with one commit; a fake authorizing receipt in the old place (the base reads .loki/proofs) and the new one (.loki/runs).
+# The gate is stubbed, so only the run id and the digest are read from it.
 mkrepo() {
     local r="$T/repo-$1"
     mkdir -p "$r/public" && git -C "$r" init -q && git -C "$r" config user.email t@example.com && git -C "$r" config user.name t
     printf '{"dependencies":{"next":"14"}}\n' > "$r/package.json"; printf 'x\n' > "$r/public/a.txt"
     git -C "$r" add -A && git -C "$r" commit -qm init
     mkdir -p "$r/.loki/proofs/run-1"; printf '{"run_id":"run-1","verification":{"hash":"%s"}}\n' "$(printf '%064d' 7)" > "$r/.loki/proofs/run-1/proof.json"
+    mkdir -p "$r/.loki/runs/run-1"; printf '{"run_id":"run-1","receipt_sha256":"%s"}\n' "$(printf '%064d' 7)" > "$r/.loki/runs/run-1/receipt.json"
     printf '%s' "$r"
 }
 # sealrun <repo> <change_id> [ok|hand|badsig]: a Loki run whose receipt sealed HEAD. ok: a receipt `loki verify` reads VERIFIED (signed with this
@@ -129,7 +131,7 @@ run() {
         set -euo pipefail
         . "$1"; RED= GREEN= YELLOW= NC= BOLD= CYAN=; _LOKI_SCRIPT_DIR="$3/autonomy"
         _deploy_gate() { printf ""; }
-        FX_REPO="$2"; _deploy_latest_receipt() { printf "%s" "$FX_REPO/.loki/proofs/run-1/proof.json"; }
+        FX_REPO="$2"; _deploy_latest_receipt() { printf "%s" "$FX_REPO/.loki/proofs/run-1/proof.json"; }; _deploy_run_receipt() { printf "%s" "$FX_REPO/.loki/runs/run-1/receipt.json"; }
         _LOKI_DEPLOY_HEALTH_URL="${H_URL:-}" _LOKI_DEPLOY_AUTO_ROLLBACK="${H_RB:-false}" _LOKI_DEPLOY_HEALTH_MATCH="" _LOKI_DEPLOY_CANARY=false
         _LOKI_DEPLOY_DESTINATION="" _LOKI_DEPLOY_ENV_FILE="" _LOKI_DEPLOY_DOMAIN=""
         _deploy_try_execute "$2" nextjs' _ "$fns" "$repo" "$ROOT" >"$T/out" 2>"$T/err"

@@ -24,13 +24,17 @@ The gpg signing layer was deleted. There is one signing family for both engines:
 `LOKI_RECEIPT_SIGNING_KEY` and `LOKI_RECEIPT_SIGNING_KEY_FILE`. A process that
 still sets the old variable gets one warning naming the replacement and keeps
 running; the receipt is signed with the default key. Old receipts that carry a
-`verification.gpg_signature` still verify for integrity, and the deploy gate reads them as UNSIGNED for
-provenance.
+`verification.gpg_signature` belong to the removed legacy loop's proof pages, which nothing
+reads now.
 
 ## What the deploy gate trusts
 
-`loki deploy --execute` verifies a receipt against the local signing key plus
-`LOKI_RECEIPT_RETIRED_PUBKEYS`. That proves only "a holder of this key signed
+`loki deploy --execute` (and `loki github publish`) take the newest receipt in
+`.loki/runs` whose `head_sha` is the commit being deployed (or whose run's own
+Wall test commit is HEAD), require its recorded `tree` to be that commit's tree
+and the base-to-head change re-derived here to hash to its `diff_sha256`, and run `loki verify <run id>` on it: the signature against the local signing key
+plus `LOKI_RECEIPT_RETIRED_PUBKEYS`, the event log, and the run's own outcome
+VERIFIED or ALREADY_SATISFIED. That proves only "a holder of this key signed
 it", not an independent build. A receipt signed by a key the gate does not hold
 (another machine, a rotated-away key, a key set only at generate time) reads
 UNCHECKED and refuses; it is never reported as TAMPERED. Keep retired public
