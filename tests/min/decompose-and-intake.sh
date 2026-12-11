@@ -2947,6 +2947,38 @@ const items = async (h) => (await h.call("GET", "/v1/queue/items?limit=50")).bod
     /^- \[L1\] a works$/m.test(it.request.issue.body), g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1") === a1.base_sha,
     r2.rc, a2.attempt, a2.run_id === a1.run_id, all.length, /part a \(attempt 1\) is on the Hub as /.test(r2.out)].join(" ")); h.a.close(); }
 
+// The stand-in worker: the real `loki queue work --once --any-repo` loop (lease, heartbeat, prepare, push, complete) with a stub runner that, in the managed
+// worktree the worker cut from the attempt branch, writes <id>.txt, commits it, and seals a receipt whose rows are the tagged lines of the issue file.
+const queueCmd = await import(ROOT + "/loki-ts/src/commands/queue.ts");
+Object.assign(process.env, { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "w", GIT_CONFIG_KEY_1: "user.email", GIT_CONFIG_VALUE_1: "w@example.invalid" }); // the worker's clone has no identity of its own
+const partRunner = (beh = {}) => { const fn = async (task, o) => {
+  const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1], runId = o.env.LOKI_E10_PRESET_RUN_ID, cwd = o.cwd;
+  const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)), b = beh[id] ?? {};
+  fn.calls.push({ id, cwd, runId, env: o.env, task });
+  if (b.wait) { await new Promise((r) => { const t = setTimeout(r, b.wait); o.signal?.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true }); }); if (o.signal?.aborted) return { rc: 143, output: "", runId }; }
+  const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
+  const log = new ev.EventLog(dir + "/events.jsonl", runId); log.append("run.completed", null, { verdict: "VERIFIED" });
+  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
+  fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: b.verdict ?? "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
+  return { rc: 0, output: "", verdict: b.verdict ?? "VERIFIED", costUsd: 0.25, runId };
+}; fn.calls = []; return fn; };
+const work = (h, runner, more = {}) => { const errs = []; return queueCmd.runQueue(["work", "--once", "--any-repo", "--no-pr"], { lokiDir: D + "/wk/.loki", governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: (s) => errs.push(s), runner,
+  control: { env: { ...process.env, HOME: D + "/home", LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05", ...(more.env ?? {}) }, fetchImpl: h.fetchImpl, cwd: D + "/wk", owner: more.owner ?? "worker-1", sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 50))) } }).then((rc) => ({ rc, err: errs.join("") })); };
+fs.mkdirSync(D + "/wk", { recursive: true });
+
+// RP3 a worker runs a part and the driver lands it: the worker leases the part item, cuts a worktree from the attempt branch, runs it with the driver's part
+// env (change id, preset run id, the issue file), pushes the work and an evidence commit holding only the run folder (both by compare-and-swap), reports its
+// stage on the heartbeat and completes with a summary. The driver fetches both, reads the receipt from the evidence (not the message), lands the work through
+// the one integrator and re-proves L1 on the merged tree; the program closes VERIFIED. The driver ran no part itself.
+{ const R = repo("rp3"), goal = "one remote part", h = hub(), key = rg.programKey(goal).slice(0, 16), run = partRunner();
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] }), DONE]), h);
+  await until(async () => (await items(h)).some((i) => i.state === "queued")); const w = await work(h, run), r = await pd, q = rec(R, goal), a = part(q, "a"), it = (await items(h))[0];
+  const ev1 = g(R + ".git", "rev-parse", "refs/loki/evidence/p-" + key + "/a/a1"), br = g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1");
+  const evFiles = g(R + ".git", "ls-tree", "-r", "--name-only", ev1).split("\n"), c = run.calls[0] ?? { env: {} };
+  f.push("RP3 " + [w.rc, r.rc, run.calls.length, c.env.LOKI_CHANGE_ID === "program-" + key, c.env.LOKI_E10_PRESET_RUN_ID === a.run_id, c.env.LOKI_SPLIT_PART, c.cwd.startsWith(D + "/wk") || c.cwd.includes("/worktrees/"), g(R + ".git", "rev-parse", ev1 + "^") === br, evFiles.every((x) => x.startsWith(".loki/runs/" + a.run_id + "/")), evFiles.length,
+    it.state, it.result.head === br, a.state, a.result.head_sha === br, a.merge.state, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), a.result.receipt.includes("/remote/" + a.run_id + "/"),
+    /^Outcome: +VERIFIED$/m.test(r.out), g(R, "symbolic-ref", "--short", "HEAD"), h.a.db.$client.query("select result from actions where kind = 'queue.stage' and target = ? order by id").all(it.id).map((x) => x.result).join("+")].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -2955,5 +2987,7 @@ grep -qxF 'RP1 2 true none 2 true 0' <<< "$RP" \
     && ok "remote RP1: a remote program with no Hub answering, or with no origin, refuses at start (exit 2) and says why; nothing is enqueued, no part runs here and the record never says running" || bad "RP1: $(grep '^RP1 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP2 130 started 1 true true part queued true true true true true true 130 1 true 1 true' <<< "$RP" \
     && ok "remote RP2: a part becomes one Hub item (intent on the record first, the base pushed as its attempt branch, its tagged lines word for word, the program's change id); a restart finds the item by its key and never enqueues it twice" || bad "RP2: $(grep '^RP2 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP3 0 0 1 true true 1 true true true 3 done true done true merged true L1:proven:tree,L2:proven:tree true true main pushing' <<< "$RP" \
+    && ok "remote RP3: a worker leases the part, runs it in a worktree cut from the attempt branch with the driver's part env, pushes the work and an evidence commit holding only the run folder, reports its stage on the heartbeat (pushing) and completes; the driver fetches both, reads the receipt from the evidence, lands the work through the one integrator, proves the lines on the merged tree and closes VERIFIED, never running a part itself" || bad "RP3: $(grep '^RP3 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
 finish

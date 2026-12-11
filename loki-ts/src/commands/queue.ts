@@ -880,6 +880,55 @@ export function itemPlace(lokiDir: string, item: { id: string; repo: string | nu
   return { cwd };
 }
 
+/** Fleet lane 5: a leased part item made ready to run exactly as the driver runs a local part. The worker keeps one clone per origin under
+ *  <lokiDir>/parts/<16 hex of the origin URL> (made once, fetched each time), fetches the attempt branch, and cuts a managed worktree from the tip it
+ *  fetched (that tip is what the push later compares against). The part's issue file goes beside the record; the env is the driver's (partRunEnv). */
+export interface PartPrep { wt: string; runId: string; fetched: string; slice: string; logName: string; env: NodeJS.ProcessEnv; origin: string; names: { key: string; branch: string; evidence: string }; ident: string[]; record: string; git: string }
+export async function preparePart(item: { id: string; ref: string; request: Record<string, unknown> | null }, lokiDir: string, env: NodeJS.ProcessEnv): Promise<PartPrep | { fail: string }> {
+  const { PART_REF_RE, partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
+  const ir = await import("./issues_run.ts"), gi = await import("../util/group_integrate.ts"), rq = item.request ?? {}, m = PART_REF_RE.exec(item.ref);
+  const issue = rq.issue as { title?: unknown; body?: unknown } | undefined, runId = rq.run_id, origin = rq.origin;
+  if (!m || !partOriginOk(origin) || typeof runId !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(runId) || typeof rq.slice !== "string" || typeof issue?.title !== "string" || typeof issue.body !== "string" || typeof rq.provider !== "string") return { fail: "not a part item this worker can run (its ref or request is malformed); not run" };
+  const names = gi.attemptNames(m[1]!, m[2]!, Number(m[3])), clone = join(lokiDir, "parts", createHash("sha256").update(origin).digest("hex").slice(0, 16));
+  const github = /^https:\/\/github\.com\//.test(origin), helper = github ? ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${ENV_TOKEN_HELPER}`] : [];
+  const git = (args: string[], cwd?: string) => Bun.spawnSync(["git", ...(cwd ? ["-C", cwd] : []), ...helper, ...args], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
+  const why = (r: ReturnType<typeof git>): string => String(r.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) || `exit ${r.exitCode}`;
+  if (!existsSync(join(clone, ".git"))) {
+    try { mkdirSync(join(lokiDir, "parts"), { recursive: true }); } catch (e) { return { fail: `could not make ${join(lokiDir, "parts")}: ${e instanceof Error ? e.message : String(e)}` }; }
+    const c = git(["clone", "--quiet", "--no-checkout", "--", origin, clone]);
+    if (c.exitCode !== 0) return { fail: `could not clone the part's origin (git said: ${why(c)}); give the worker a git credential that can read and push it` };
+    if (github) git(["config", "credential.https://github.com.helper", ENV_TOKEN_HELPER], clone);
+  }
+  const local = `refs/loki/parts/${names.branch.replace(/^loki\//, "")}`, f = git(["fetch", "--quiet", "--no-tags", "--", origin, `+refs/heads/${names.branch}:${local}`], clone);
+  if (f.exitCode !== 0) return { fail: `could not fetch the attempt branch ${names.branch} (git said: ${why(f)})` };
+  const fetched = String(git(["rev-parse", "--verify", "-q", `${local}^{commit}`], clone).stdout ?? "").trim();
+  if (!/^[0-9a-f]{40,64}$/.test(fetched)) return { fail: `the attempt branch ${names.branch} names no commit` };
+  const mb = ir.checkoutBase(clone, env), idn = ir.managedIdentity(mb);
+  if (!idn.ok) return { fail: idn.error };
+  let wt: string; try { wt = ir.makeWorktrees(clone, { managed: mb }).create(runId, fetched); } catch (e) { return { fail: `could not make the part's worktree: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}` }; }
+  const file = join(mb.record, "parts", `${runId}.json`);
+  try { mkdirSync(join(mb.record, "parts"), { recursive: true }); writeFileSync(file, JSON.stringify({ title: issue.title, body: issue.body }, null, 2) + "\n"); } catch (e) { return { fail: `could not write the part's issue file: ${e instanceof Error ? e.message : String(e)}` }; }
+  const partEnv = { ...ir.partRunEnv({ ...idn.env }, { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
+  return { wt, runId, fetched, slice: rq.slice, logName: `program-${m[1]}-${m[2]}-${m[3]}`, env: partEnv, origin, names, ident: ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`], record: mb.record, git: mb.git };
+}
+/** Fleet lane 5: after a part's run on this worker: its run folder as an evidence commit on the work, both pushed by compare-and-swap (at least once,
+ *  safe to repeat), and the copy of the run kept in this worker's record. The worker never merges into the program branch and never labels the program:
+ *  the driver reads the receipt from what was pushed. lost: another holder moved the attempt branch, so this worker must not complete the item. */
+export async function pushPart(pp: PartPrep, env: NodeJS.ProcessEnv): Promise<{ ok: true; head: string; evidence: string } | { ok: false; lost: boolean; why: string }> {
+  const gi = await import("../util/group_integrate.ts"), ir = await import("./issues_run.ts");
+  const runDir = join(pp.wt, ".loki", "runs", pp.runId);
+  if (!existsSync(join(runDir, "events.jsonl"))) return { ok: false, lost: false, why: "the part's run did not start (no event log); nothing to push" };
+  const head = String(Bun.spawnSync(["git", "-C", pp.wt, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" }).stdout ?? "").trim();
+  if (!/^[0-9a-f]{40,64}$/.test(head)) return { ok: false, lost: false, why: "the part's worktree has no commit" };
+  const ev = await gi.evidenceCommit(pp.wt, pp.runId, head, pp.ident);
+  if ("why" in ev) return { ok: false, lost: false, why: ev.why };
+  let last: Awaited<ReturnType<typeof gi.pushAttemptResult>> = { ok: false, lost: false, why: "not pushed" };
+  for (let k = 0; k < 3 && !last.ok && !last.lost; k++) last = await gi.pushAttemptResult(pp.wt, pp.origin, pp.names, pp.fetched, head, ev.sha, env);
+  if (!last.ok) return last;
+  ir.copyRun(pp.record, runDir, pp.runId); // this worker's own trail; the evidence on origin is what the driver reads
+  return { ok: true, head, evidence: ev.sha };
+}
+
 /** `loki queue work` (and `loki queue run` with the switch on): lease an item of this repository, run it with the same runner `loki queue run`
  *  uses, heartbeat while it runs, then complete it (exit 0) or fail it. drain: stop when nothing is left (run); once: at most one item (the Helm
  *  serverless consumer); else poll until SIGINT or SIGTERM. A signal stops the run's child and leaves the item leased: its lease expires and the
@@ -919,7 +968,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   let spent = 0, last = 0, held: string | null = null, end: string | null = null, busy = 0;
   const lockId = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   // HUB-QUEUE: a start worker leases start and answer items; a Hub older than answer items refuses that list (400), and the worker then leases start only
-  let leaseKinds: string[] = o.task ? ["task"] : ["start", "answer"];
+  let leaseKinds: string[] = o.task ? ["task"] : ["start", "answer", "part"]; // fleet lane 5: part items too (one attempt of a program part whose driver runs elsewhere)
   let lastHolder: string | null = null, taskLoki: string | null = null;
   // Runner registry: with LOKI_CONTROL_URL set, or a discovered Hub on a loopback address (RELEASE C), the worker reports itself (capacity 1, the item it holds) on its own timer, idle included; else nothing
   const discovered = runnerReportsOn(o.env) ? null : await import("../../../packages/control-plane/src/shipper/discover.ts").then((m) => m.discoverControlUrl(o.env)).catch(() => null);
@@ -963,7 +1012,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let lr: { status: number; body: Record<string, unknown> };
       try {
         lr = await cp.call("POST", "/v1/queue/lease", o.task ? { owner, kinds: ["task"], lease_seconds: leaseSec } : { owner, kinds: leaseKinds, ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec });
-        if (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
+        if (!o.task && lr.status === 400 && leaseKinds.length > 1) { leaseKinds = leaseKinds.length > 2 ? leaseKinds.slice(0, -1) : ["start"]; lr = await cp.call("POST", "/v1/queue/lease", { owner, kinds: leaseKinds, ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }); }
       }
       catch (e) { lr = { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
       if (lr.status !== 200 || !(lr.body.item && lr.body.lease_token)) dropCheckoutLock(d.lokiDir, lockId);
@@ -998,7 +1047,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           continue;
         }
         itemArgv = a.argv;
-      } else if (!o.task) {
+      } else if (!o.task && item.kind !== "part") {
         const f = await itemStartFlags(item.request);
         if ("error" in f) {
           d.err(`loki queue ${name}: ${item.id}: ${f.error}; failed, not run\n`);
@@ -1011,7 +1060,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         itemFlags = f;
       }
       const brief = !o.task && !itemArgv ? queueBrief(item) : null; // GAP-PODS: a brief (text) start from the Hub
-      if (!o.task && !itemArgv && brief === null && (normalizeRef(item.ref) !== item.ref || item.ref.startsWith("-"))) {
+      if (!o.task && !itemArgv && brief === null && item.kind !== "part" && (normalizeRef(item.ref) !== item.ref || item.ref.startsWith("-"))) {
         d.err(`loki queue ${name}: ${item.id} is not an issue reference; failed, not run\n`);
         try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: "not an issue reference (owner/repo#N or #N); not run" }); } catch { /* the lease expires */ }
         held = null;
@@ -1020,7 +1069,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       let runRef = brief ?? item.ref, itemLoki = d.lokiDir, taskRun: { cwd: string; logName: string } | null = null;
-      if (!o.task && !itemArgv && (brief !== null || anyRepo) && item.repo && item.repo !== repo && !isLocalRepo(item.repo)) {
+      if (!o.task && !itemArgv && item.kind !== "part" && (brief !== null || anyRepo) && item.repo && item.repo !== repo && !isLocalRepo(item.repo)) {
         // GAP-PODS: another repository's item runs from a folder of its own under this worker's .loki
         const place = itemPlace(d.lokiDir, item, brief, o.ci.env ?? process.env);
         if ("fail" in place) {
@@ -1032,6 +1081,20 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           continue;
         }
         taskRun = { cwd: place.cwd, logName: `item-${item.id}` };
+      }
+      let part: PartPrep | null = null; // fleet lane 5: a part item runs in a managed worktree of this worker's clone of the program's origin
+      if (!o.task && item.kind === "part") {
+        let pp: PartPrep | { fail: string };
+        try { pp = await preparePart(item, d.lokiDir, o.ci.env ?? process.env); } catch (e) { pp = { fail: `could not prepare the part: ${e instanceof Error ? e.message : String(e)}` }; }
+        if ("fail" in pp) {
+          d.err(`loki queue ${name}: ${item.id} (${item.ref}): ${pp.fail}\n`);
+          try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: pp.fail }); } catch { /* the lease expires */ }
+          held = null;
+          dropCheckoutLock(d.lokiDir, lockId);
+          if (once) { last = 1; break; }
+          continue;
+        }
+        part = pp; runRef = pp.slice; taskRun = { cwd: pp.wt, logName: pp.logName };
       }
       if (o.task) {
         let prep: Awaited<ReturnType<typeof prepareTask>>;
@@ -1069,7 +1132,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         refreshCheckoutLock(itemLoki, lockId);
         let okBeat = false;
         try {
-          const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec });
+          const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, ...(part ? { stage: "running" } : {}) });
           if (h.status === 409 || h.status === 404) { lost = true; runAbort.abort(); return; }
           okBeat = h.status === 200;
         } catch { /* unanswered */ }
@@ -1079,8 +1142,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       const t0 = Date.now();
       let res: RunResult;
       try {
-        const itemPr = typeof item.request?.pr === "boolean" ? item.request.pr : pr;
-        res = await d.runner(runRef, { pr: itemPr, ...(d.draft ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal, env: { ...runHubEnv(o.ci.env ?? process.env, item.id), ...itemFlags.env, ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}` } });
+        const itemPr = part ? false : typeof item.request?.pr === "boolean" ? item.request.pr : pr; // a part never opens a pull request: the driver's program does
+        res = await d.runner(runRef, { pr: itemPr, ...(d.draft && !part ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal, env: { ...runHubEnv(o.ci.env ?? process.env, item.id), ...itemFlags.env, ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}`, ...(part ? part.env : {}) } });
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       } finally {
@@ -1104,6 +1167,29 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       busy = 0;
+      if (part) { // fleet lane 5: fence, push, complete; the completion carries a summary only, the driver labels from the pushed receipt
+        const pe = o.ci.env ?? process.env, verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
+        let beat = { status: 0, body: {} as Record<string, unknown> };
+        for (let k = 0; k < 3 && beat.status !== 200 && beat.status !== 409 && beat.status !== 404; k++) { try { beat = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, stage: "pushing" }); } catch { await sleep(1000); } }
+        if (beat.status !== 200) { d.err(`loki queue ${name}: ${item.id}: ${beat.status === 409 || beat.status === 404 ? "the lease was lost before the push" : "the Hub did not confirm the lease before the push"}; nothing was pushed or completed\n`); held = null; if (once) { last = 1; break; } continue; }
+        const pushed = await pushPart(part, pe);
+        if (!pushed.ok) {
+          d.err(`loki queue ${name}: ${item.id}: ${pushed.why}${pushed.lost ? "; not completed" : "; failed"}\n`);
+          if (!pushed.lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, { lease_token: token, error: pushed.why }); } catch { /* the lease expires */ } }
+          held = null; if (once) { last = 1; break; } continue;
+        }
+        const result = { rc: res.rc, verdict, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: part.runId, head: pushed.head, evidence: pushed.evidence, branch: part.names.branch };
+        let fin = { status: 0, body: {} as Record<string, unknown> };
+        for (let k = 0; k < 3 && fin.status !== 200 && fin.status !== 409; k++) { try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, { lease_token: token, result }); } catch { await sleep(1000); } }
+        d.err(`loki queue ${name}: ${item.id}: part ${verdict}, pushed ${part.names.branch} at ${pushed.head.slice(0, 12)}${fin.status === 200 ? "" : fin.status === 409 ? "; the lease was lost before the completion, so the driver does not take it from this worker" : "; the completion was not recorded, its lease will expire"}\n`);
+        const rmw = Bun.spawnSync(["git", "-C", part.git, "worktree", "remove", part.wt], { stdout: "pipe", stderr: "pipe" }); // never --force: a worktree git calls unclean stays for a look
+        if (rmw.exitCode !== 0) d.err(`loki queue ${name}: ${item.id}: its worktree stays at ${part.wt}\n`);
+        held = null; last = res.rc; if (typeof res.costUsd === "number") spent += res.costUsd;
+        const row: DigestRow = { ref: item.ref, verdict, pr: null, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : "NOT RECORDED", note: "" };
+        rows.push(row); d.onResult?.({ ref: item.ref, res, row, seconds: (Date.now() - t0) / 1000 });
+        if (once) break;
+        continue;
+      }
       const prUrl = PR_RE.exec(res.output)?.[0] ?? null;
       const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
       const result = { rc: res.rc, verdict, pr: prUrl, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: res.runId ?? null };

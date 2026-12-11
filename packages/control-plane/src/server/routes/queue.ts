@@ -350,9 +350,12 @@ const held = (sqlite: Database, id: string, token: unknown): Row | QueueResult =
 const isResult = (x: Row | QueueResult): x is QueueResult => "status" in x && "body" in x;
 
 /** Extend a held lease. 409 lease_lost when the token does not hold the item (expired and taken, completed, cancelled). */
-export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_seconds?: unknown }, o: { now?: Date } = {}): QueueResult {
+/** F5 (#828): a heartbeat may carry the worker's stage (running, pushing); a change of stage is one queue.stage actions row, so the item's stage is read
+ *  from its newest such row (itemView) and repeated beats of one stage write nothing. */
+export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_seconds?: unknown; stage?: unknown }, o: { now?: Date } = {}): QueueResult {
   const secs = b.lease_seconds === undefined ? 300 : Number.isInteger(b.lease_seconds) && (b.lease_seconds as number) >= 1 && (b.lease_seconds as number) <= 3600 ? (b.lease_seconds as number) : NaN;
   if (Number.isNaN(secs)) return bad("lease_seconds must be an integer from 1 to 3600");
+  if (b.stage !== undefined && (typeof b.stage !== "string" || !/^[a-z][a-z _-]{0,39}$/.test(b.stage))) return bad("stage must be 1 to 40 lower-case letters, spaces, _ or -");
   const t = o.now ?? new Date();
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
@@ -361,6 +364,7 @@ export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unkno
     if (isResult(r)) { out = r; return; }
     const expires = new Date(t.getTime() + secs * 1000).toISOString();
     sqlite.query("update queue_items set lease_expires_at = ?, updated_at = ? where id = ?").run(expires, t.toISOString(), id);
+    if (typeof b.stage === "string" && stageOf(sqlite, id) !== b.stage) record(sqlite, t.toISOString(), "stage", id, b.stage, { owner: r.lease_owner, stage: b.stage });
     out = { status: 200, body: { id, lease_expires_at: expires } };
   }).immediate();
   return out;
@@ -550,8 +554,10 @@ export function hubQueues(ctx: Pick<RouteCtx, "queue" | "sqlite" | "act" | "app"
 
 const HUB_ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
-/** What the UI shows for one item: state, place in line (queued only, 1 = next), age in seconds, the worker holding it, and the run it made. */
-export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null } {
+/** F5 (#828): the newest stage a heartbeat reported for an item, or null. */
+export const stageOf = (sqlite: Database, id: string): string | null => (sqlite.query("select result from actions where kind = 'queue.stage' and target = ? order by id desc limit 1").get(id) as { result: string } | null)?.result ?? null;
+/** What the UI shows for one item: state, place in line (queued only, 1 = next), age in seconds, the worker holding it, the run it made and the stage its worker reported. */
+export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null; stage: string | null } {
   let position: number | null = null;
   if (r.state === "queued") {
     const ahead = sqlite.query(`select count(*) n from queue_items where state = 'queued' and kind = ? and (priority > ? or (priority = ? and (created_at < ? or (created_at = ? and rowid < (select rowid from queue_items where id = ?)))))`)
@@ -559,7 +565,7 @@ export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { st
     position = ahead.n + 1;
   }
   const res = parseJson(r.result) as { run_id?: unknown } | null;
-  return { state: r.state, position, age_s: Math.max(0, Math.round((now.getTime() - Date.parse(r.created_at)) / 1000)), runner: r.lease_owner, run_id: typeof res?.run_id === "string" ? res.run_id : null };
+  return { state: r.state, position, age_s: Math.max(0, Math.round((now.getTime() - Date.parse(r.created_at)) / 1000)), runner: r.lease_owner, run_id: typeof res?.run_id === "string" ? res.run_id : null, stage: r.state === "leased" ? stageOf(sqlite, r.id) : null };
 }
 
 /** The runners table's newest queue worker report: when it was, and a plain sentence once none came in LOKI_HUB_RUNNER_QUIET_MIN minutes (10). */
