@@ -10,7 +10,6 @@ import { fixEffort, resolveEffort, sessionCaps } from "./effort_policy.ts";
 import { extractRuntimeEvidence } from "./runtime_evidence.ts";
 import { buildTime, firstEventMs, reconciledTotalS } from "./receipt_time.ts";
 import { stageCapability } from "./stage_capability.ts";
-import { repairRewrites, restoreRewrites, sysEditEnabled } from "../e10ext/systematic_edit.ts";
 import { changedFiles } from "../util/check_result.ts";
 import { standardsHook } from "../util/skill_checks.ts";
 import { fragmentWriterOn, scaffoldRecord, writeReleaseNoteFragment } from "../project_model/conventions.ts";
@@ -36,7 +35,6 @@ export function registerContrib(): void {
     if (bomErr) throw bomErr;
   };
   hooks.runtimeEvidence = (task) => extractRuntimeEvidence(task) as unknown as Record<string, unknown> | null;
-  hooks.sysEdit = (repoDir, baseSha) => { if (!sysEditEnabled()) return null; const rep = repairRewrites(repoDir, baseSha); return rep.rewrites.length ? { rewrites: rep.rewrites as unknown as Record<string, unknown>[], undo: () => { restoreRewrites(repoDir, rep); } } : null; };
   hooks.scaffold = (repoDir, baseSha, task, summary) => { if (!fragmentWriterOn()) return null; const r = writeReleaseNoteFragment(repoDir, changedFiles(repoDir, baseSha), task, summary, { base: baseSha }); return scaffoldRecord(r); }; // TR: a skip reason comes back as { skipped }
   hooks.standards = (p) => standardsHook(p); // D1: organisation standards packs, observed after the build and reported only
   registerModule("./status.ts", () => import("./status.ts"));

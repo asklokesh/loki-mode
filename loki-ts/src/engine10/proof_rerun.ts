@@ -24,7 +24,7 @@ import { isTestFile } from "../util/test_file_text.ts";
 /** RW-02 TITLE STAND-IN (LOKI_E10_TITLE_ACCEPTANCE, default on; 0/off/false/no opts out): the lines of a run on the proof road whose task has no acceptance
  *  list of its own. The plan's intent-card "Acceptance:" lines when a plan session ran for its own reasons (a large or hard task, consent); otherwise the
  *  task's title line (the first line of the task text on intake's record, whole, up to 500 characters) is the one item. No plan session is added to get lines: a plan makes the implement stage leave the coverage
- *  fold, the patch path and the systematic-edit completion (they run only with no plan), and costs a session. Without a stand-in a prose issue had no line,
+ *  fold and the patch path (they run only with no plan), and costs a session. Without a stand-in a prose issue had no line,
  *  and passing checks of Loki's own run counted for nothing (playwright 44124 given as an issue file: 2 passing checks, proof.rerun statuses []). The title
  *  is on intake's record before the implement session starts, so the session cannot change it. */
 export const titleAcceptanceOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_TITLE_ACCEPTANCE"] ?? "").trim());
