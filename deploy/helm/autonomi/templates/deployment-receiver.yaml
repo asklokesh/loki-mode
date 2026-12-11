@@ -1,0 +1,127 @@
+{{- /*
+Optional webhook receiver (receiver.enabled, off by default): autonomy/trigger-server.py with
+the Hub queue on, so a GitHub `issues` delivery becomes a `start` item the worker pods run.
+It holds the owner token (enqueue is owner-only on the Hub) and the webhook secret, and no
+model key or GitHub token. See the receiver block in values.yaml.
+*/}}
+{{- if .Values.receiver.enabled }}
+{{- if not (include "autonomi.hubQueueOn" .) }}
+{{- fail "receiver.enabled needs the Hub queue: set worker.mode to deployment or serverless and worker.hubQueue.enabled=true (the receiver only enqueues; the workers run the builds)" }}
+{{- end }}
+{{- if not .Values.receiver.webhookSecret.name }}
+{{- fail "receiver.enabled needs receiver.webhookSecret.name: an existing Secret holding the GitHub webhook secret (key receiver.webhookSecret.key)" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "autonomi.fullname" . }}-receiver
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: receiver
+spec:
+  replicas: {{ .Values.receiver.replicas }}
+  selector:
+    matchLabels:
+      {{- include "autonomi.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: receiver
+  template:
+    metadata:
+      labels:
+        {{- include "autonomi.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: receiver
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.security.podSecurityContext | nindent 8 }}
+      containers:
+        - name: receiver
+          image: {{ include "autonomi.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - python3
+            - /opt/loki-mode/autonomy/trigger-server.py
+            - --port
+            - {{ .Values.receiver.port | quote }}
+            - --workers
+            - {{ .Values.receiver.workers | quote }}
+            - --queue-size
+            - {{ .Values.receiver.queueSize | quote }}
+          workingDir: /workspace
+          ports:
+            - name: http
+              containerPort: {{ .Values.receiver.port }}
+              protocol: TCP
+          env:
+            # Issues go to this release's Hub queue; the workers run them.
+            - name: LOKI_QUEUE
+              value: "control"
+            - name: LOKI_CONTROL_URL
+              value: "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}"
+            # Owner token: POST /v1/queue/items is owner-only on the Hub today.
+            {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
+            - name: GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.receiver.webhookSecret.name | quote }}
+                  key: {{ .Values.receiver.webhookSecret.key | quote }}
+            {{- with .Values.receiver.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.receiver.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.security.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # .loki/triggers (delivery dedupe, source health) is written under the working directory.
+            - name: state
+              mountPath: /workspace
+      volumes:
+        - name: state
+          emptyDir: {}
+      {{- with .Values.receiver.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.receiver.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.receiver.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "autonomi.fullname" . }}-receiver
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: receiver
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.receiver.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "autonomi.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: receiver
+{{- end }}

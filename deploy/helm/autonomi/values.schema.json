@@ -101,6 +101,7 @@
     },
 
     "service": { "type": "object" },
+    "receiver": { "type": "object", "description": "Optional webhook receiver (autonomy/trigger-server.py) that turns GitHub issues into Hub queue items; off by default." },
 
     "ingress": {
       "type": "object",

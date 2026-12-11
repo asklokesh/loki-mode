@@ -443,6 +443,56 @@ service:
   port: 47821
 
 # ---------------------------------------------------------------------------
+# Webhook receiver (optional, off by default)
+# ---------------------------------------------------------------------------
+# Runs autonomy/trigger-server.py with the Hub queue on (LOKI_QUEUE=control):
+# a GitHub `issues` delivery (action opened, trusted author) becomes one
+# `start` item on this release's Hub queue, and the worker pods run it with
+# --pr. The receiver pod gets no model key and no GitHub token, so it builds
+# nothing itself.
+#
+# Only GitHub `issues` deliveries reach the workers. Every other trigger
+# source of the trigger server (pull_request, workflow_run, Sentry,
+# PagerDuty, /jobs, Slack, Linear, Jira, Teams) still runs `loki start` inside
+# the receiver pod, where it fails for lack of credentials: subscribe the
+# GitHub webhook to "Issues" only.
+#
+# Needs the Hub queue: worker.mode deployment or serverless with
+# worker.hubQueue.enabled (the render fails otherwise).
+#
+# Token: enqueueing (POST /v1/queue/items) is owner-only on the Hub today (a
+# worker-role token gets 403), so the receiver reads the Control Plane owner
+# token (secrets.controlTokenKey in the control token Secret). There is no
+# narrower enqueue scope yet.
+#
+# The Service is ClusterIP; exposing it to GitHub (an Ingress or a load
+# balancer with TLS on the receiver's path) is left to the operator.
+# Never installed on a real cluster: rendered with `helm template` only.
+receiver:
+  enabled: false
+  replicas: 1
+  port: 7373
+  # Dispatch threads and the in-memory queue size of the trigger server.
+  workers: 4
+  queueSize: 64
+  # REQUIRED when enabled: an existing Secret holding the GitHub webhook secret
+  # (GITHUB_WEBHOOK_SECRET); deliveries are checked against it (HMAC).
+  webhookSecret:
+    name: ""
+    key: "github-webhook-secret"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
 # Ingress
 # ---------------------------------------------------------------------------
 ingress:
