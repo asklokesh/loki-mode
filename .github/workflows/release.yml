@@ -364,12 +364,28 @@ jobs:
         run: |
           set -uo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
+          # A rerun of a release finds the version already published; the registry refuses a duplicate version,
+          # so ask it first (and again after a refused publish) and pass when it already serves this version.
+          served() { [ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 \
+            "https://registry.modelcontextprotocol.io/v0/servers/io.github.asklokesh%2Floki-mode/versions/${VERSION}")" = "200" ]; }
+          if served; then
+            echo "io.github.asklokesh/loki-mode ${VERSION} is already published on the MCP registry; nothing to do"
+            echo "ALREADY PUBLISHED io.github.asklokesh/loki-mode ${VERSION} on the MCP registry" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if ! ./mcp-publisher login github-oidc; then
             echo "::warning::MCP registry not updated: mcp-publisher login github-oidc failed (registry down or OIDC refused; the release is not affected)"; exit 1
           fi
-          out="$(./mcp-publisher publish 2>&1)"; rc=$?
+          # GitHub runs this step with bash -e: capture the exit code inside if, or a failed publish ends the
+          # step before its output is printed.
+          if out="$(./mcp-publisher publish 2>&1)"; then rc=0; else rc=$?; fi
           printf '%s\n' "$out"
           if [ "$rc" -ne 0 ]; then
+            if served; then
+              echo "io.github.asklokesh/loki-mode ${VERSION} is already published on the MCP registry; nothing to do"
+              echo "ALREADY PUBLISHED io.github.asklokesh/loki-mode ${VERSION} on the MCP registry" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             echo "::warning::MCP registry not updated: mcp-publisher publish exited ${rc} for io.github.asklokesh/loki-mode ${VERSION}: $(printf '%s' "$out" | tail -1)"; exit 1
           fi
           echo "PUBLISHED io.github.asklokesh/loki-mode ${VERSION} to the MCP registry" >> "$GITHUB_STEP_SUMMARY"
