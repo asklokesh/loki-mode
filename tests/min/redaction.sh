@@ -24,6 +24,10 @@
 # that ends a line and starts with a key prefix (npm_config) is masked (display only); M9 with no cut shape it equals redactSecrets; M10 it is
 # idempotent; M11 it stays linear (the same growth harness).
 #
+# R2 (#741): proofFacts masks its listing, tail and script text itself. R3 (#741): the repo card brief masks a setup run's
+# output. R4 (#739): keepRunFiles keeps a proof run folder's text files (no binary, link or node_modules), cut to 64 KB from the end, masked.
+# Expected red (not yet planted): R2 without the .map(maskOutbound) in proofFacts; R3 with redactSecrets back.
+#
 # loki improve DATA (marks, agreement, the training export): tests/min/fixtures/improve/data.ts holds D1 to D9 and prints PASS or FAIL per leg. The
 # secret shapes this suite plants (a GitHub token, an Anthropic key, an AWS key) plus two home paths are planted in a run's task text and a check
 # name and must not reach an export file. Planted defects (each reverted afterwards, in loki-ts/src/metrics/improve_data.ts):
@@ -100,6 +104,31 @@ const mb: ((n: number) => string)[] = [(n) => "ey" + "J".repeat(1) + "a".repeat(
 let mw = 0, ms = 0;
 for (const build of mb) { const small = best(build(50000), maskOutbound), big = best(build(400000), maskOutbound); mw = Math.max(mw, big / Math.max(small, 5)); if (big >= 4000) ms++; }
 res("M11 maskOutbound growth 50k to 400k stays under 32x (worst " + mw.toFixed(1) + "x) and no 400k call takes 4s", mw < 32 && ms === 0);
+
+// R2 (#741): proofFacts masks every string it returns (result listing, tail, script text), cut shapes included, so no caller needs its own mask.
+const pf = await import("$ROOT/loki-ts/src/engine10/proof_rerun.ts"), rm = await import("$ROOT/loki-ts/src/e10ext/repomemory.ts"), fs = await import("node:fs");
+const cutGh = "gh" + "p_A1b2C3d4E5", cutJwt = H.slice(0, 22), pfDir = "$T/pf";
+fs.mkdirSync(pfDir, { recursive: true });
+fs.writeFileSync(pfDir + "/" + pf.PROOF_SCRIPT, "#!/usr/bin/env bash\n# the old key was " + cutGh + "\nloki_cmd 1 'push' git push\n");
+const facts = pf.proofFacts(pfDir, { exit: 1, seconds: 1, proved: 0, failed: 1, tail: "login ok " + cutJwt, script_chars: 10, stopped: 0, left: 0, lines: {}, checks: [{ item: "1", what: "push | exit 1 | remote rejected " + cutGh, ok: false }] } as never, true).join("\n");
+res("R2 proofFacts carries no raw step output (listing, tail and script masked)", facts.includes("[REDACTED") && !facts.includes("A1b2C3d4E5") && !facts.includes(cutJwt.slice(0, 12)) && facts.includes("remote rejected"));
+
+// R3 (#741): the repo card brief shows a setup run's output through maskOutbound (a cut Bearer value at a line end is masked).
+const cardDir = "$T/card";
+fs.mkdirSync(cardDir + "/.github", { recursive: true });
+fs.writeFileSync(cardDir + "/" + rm.CARD_FILE, rm.renderCardFile({ v: 1, repo: "x", facts: [{ kind: "setup", key: "setup", text: "set -e\necho setup", sha: "", lock: "", commit_time: 0, run: "r" }] }));
+const brief = rm.repoCardBrief(cardDir, null, {}, { result: "stopped", seconds: 1, trials: 0, tail: "psql failed\nAuthorization header was Bearer " + "Ab12Cd34Ef56" });
+res("R3 the repo card brief masks the setup run's output (" + (brief ? "brief written" : "no brief") + ")", !!brief && JSON.stringify(brief).includes("setup-stopped") && !JSON.stringify(brief).includes("Ab12Cd34Ef56"));
+
+// R4 (#739): keepRunFiles keeps the text files a proof script left in its run folder, bounded and masked, and replaces the previous run's copy.
+const kr = "$T/kr", krFrom = kr + "/run", krTo = kr + "/out", fullGh = "gh" + "p_" + "A1b2C3d4E5".repeat(4);
+fs.mkdirSync(krFrom + "/sub", { recursive: true }); fs.mkdirSync(krFrom + "/node_modules", { recursive: true }); fs.mkdirSync(krTo, { recursive: true });
+fs.writeFileSync(krTo + "/old.txt", "from the run before");
+fs.writeFileSync(krFrom + "/server.log", "listening on 3000\ntoken " + fullGh + "\n"); fs.writeFileSync(krFrom + "/sub/app.log", "migrated\n");
+fs.writeFileSync(krFrom + "/data.bin", Buffer.from([1, 0, 2, 3])); fs.writeFileSync(krFrom + "/node_modules/dep.log", "dep\n");
+fs.writeFileSync(krFrom + "/big.log", "x".repeat(200000) + "LAST-LINE\n"); fs.symlinkSync("/etc/hosts", krFrom + "/hosts.link");
+const kept = pf.keepRunFiles(krFrom, krTo), big = fs.readFileSync(krTo + "/big.log", "utf8"), srv = fs.readFileSync(krTo + "/server.log", "utf8");
+res("R4 keepRunFiles keeps text logs only (" + kept.join(",") + "), cut to the end of a long one, masked, and drops the previous copy", kept.join(",") === "big.log,server.log,sub/app.log" && big.length <= 64000 && big.endsWith("LAST-LINE\n") && srv.includes("[REDACTED") && !srv.includes(fullGh) && !fs.existsSync(krTo + "/old.txt") && pf.PROOF_RUN_FILES === "proof-run-files");
 TS
 
 out="$(bun run "$T/redact-check.ts" 2>&1)"

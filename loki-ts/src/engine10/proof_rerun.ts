@@ -6,7 +6,7 @@
 import { defaultBudgetsOn } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
@@ -495,18 +495,47 @@ export function proofScriptRefusal(text: string): string | null {
   if (/(^|[\s;&|({])(function\s+)?(loki_http|loki_cmd|_lp)\s*\(\s*\)/.test(code)) return "the proof script redefines loki_http, loki_cmd or _lp; source loki-check.sh and use its functions unchanged";
   return null;
 }
-export interface ProofRerun { facts?: { repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string }
+/** RUN-FILES (#739): the run folder of Loki's own re-run (the empty directory the script gets) is inside the scratch, which is removed after the run, so a
+ *  log the script left there (server.log) was gone with it. Before the removal the text files in it are kept in the run directory, beside the kept script:
+ *  regular files only (no link is followed), at most 40 files, 64 KB each (the end of a longer file, where a log's failure is) and 1 MB in all, four
+ *  levels deep, never node_modules or .git, masked as run output (maskOutbound). Each re-run replaces the folder, so it always holds the last run's files. */
+export const PROOF_RUN_FILES = "proof-run-files";
+const KEEP_FILES = 40, KEEP_FILE_BYTES = 64_000, KEEP_TOTAL_BYTES = 1_000_000;
+export function keepRunFiles(from: string, to: string): string[] {
+  const kept: string[] = []; let total = 0;
+  try { rmSync(to, { recursive: true, force: true }); } catch { /* the folder is written again below */ }
+  const tail = (p: string, size: number): Buffer | null => { const n = Math.min(size, KEEP_FILE_BYTES), b = Buffer.alloc(n), fd = openSync(p, "r"); try { readSync(fd, b, 0, n, size - n); } finally { closeSync(fd); } return b.includes(0) ? null : b; }; // a NUL byte: not a text file
+  const walk = (dir: string, rel: string, depth: number): void => {
+    let entries; try { entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)); } catch { return; }
+    for (const e of entries) {
+      if (kept.length >= KEEP_FILES || total >= KEEP_TOTAL_BYTES) return;
+      const p = join(dir, e.name), r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (depth < 4 && e.name !== "node_modules" && e.name !== ".git") walk(p, r, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      try {
+        const size = statSync(p).size; if (size === 0) continue;
+        const b = tail(p, size); if (!b) continue;
+        const text = maskOutbound(b.subarray(0, Math.min(b.length, KEEP_TOTAL_BYTES - total)).toString("utf8"));
+        mkdirSync(dirname(join(to, r)), { recursive: true, mode: 0o700 }); writeFileSync(join(to, r), text, { mode: 0o600 });
+        kept.push(r); total += b.length;
+      } catch { /* an unreadable file is left out */ }
+    }
+  };
+  walk(from, "", 1);
+  return kept;
+}
+export interface ProofRerun { facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string }
 /** One run of a proof script by Loki: a new scratch directory, the helper with a token that exists only in this run, an empty directory as the argument,
  *  the user's own database settings blanked, and the ownership cleanup afterwards. `plan` gets the scratch directory and names the script and where it runs
  *  (null: nothing is run). Null when no scratch directory could be made. Never throws. */
-async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, runDir: string, plan: (scratchDir: string) => Promise<{ script: string; cwd: string; extra?: Record<string, string>; limitS?: number; after?: () => void } | null>): Promise<{ ran: boolean; exit: number | null; timedOut: boolean; seconds: number; text: string; results: string; token: string; stopped: number; left: number } | null> {
+async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, runDir: string, plan: (scratchDir: string) => Promise<{ script: string; cwd: string; extra?: Record<string, string>; limitS?: number; after?: () => void; keepFiles?: true } | null>): Promise<{ ran: boolean; exit: number | null; timedOut: boolean; seconds: number; text: string; results: string; token: string; stopped: number; left: number } | null> {
   let scratch: ReturnType<typeof createSessionScratch>;
   try { scratch = createSessionScratch(); } catch { return null; }
   const blank: Record<string, string> = {}; for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k)) blank[k] = ""; // the re-run never sees the user's own database settings either
   const token = randomBytes(8).toString("hex"); writeProofKit(scratch.dir, null); // Loki's own copy of the helper and a token that exists only in this run
-  let exit: number | null = null, out = "", ran = false, timedOut = false, seconds = 0, after: (() => void) | undefined; const resultLog = join(scratch.dir, "loki-proof-results.log"); // the helper appends every result to the file: a script that sent its checks' output to a log or to /dev/null (one did, and 16 passing checks counted as 0) is still counted
+  let exit: number | null = null, out = "", ran = false, timedOut = false, seconds = 0, after: (() => void) | undefined, keepFiles = false; const resultLog = join(scratch.dir, "loki-proof-results.log"); // the helper appends every result to the file: a script that sent its checks' output to a log or to /dev/null (one did, and 16 passing checks counted as 0) is still counted
   try {
-    const p = await plan(scratch.dir); after = p?.after;
+    const p = await plan(scratch.dir); after = p?.after; keepFiles = p?.keepFiles === true;
     if (p) {
       for (const f of HANDED) { try { const su = join(runDir, f); if (existsSync(su)) copyFileSync(su, join(scratch.dir, f)); } catch { /* a script that needs it says so */ } } // what Loki handed the session (the card's setup, and the setup fix when the setup check found one)
       const emptyDir = join(scratch.dir, "run"); mkdirSync(emptyDir, { mode: 0o700 }); // the script's argument is an EMPTY directory: the scratch itself holds Loki's helper, and a script that checks for emptiness refused it
@@ -516,6 +545,7 @@ async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | unde
     }
   } catch (e) { out = `Loki's re-run did not complete: ${(e as Error).message}`; }
   let logged = ""; try { logged = readFileSync(resultLog, "utf8").replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " "); } catch { /* no result file: the output alone is counted */ }
+  if (ran && keepFiles) keepRunFiles(join(scratch.dir, "run"), join(runDir, PROOF_RUN_FILES)); // RUN-FILES (#739): before the scratch is removed
   try { after?.(); } catch { /* what the plan could not undo is left to the scratch cleanup */ }
   const clean = cleanupSessionScratch(scratch);
   const text = out.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ");
@@ -529,7 +559,7 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   let scriptChars = 0, refusal: string | null = null, fns: ScriptFunctions | undefined; try { const t = readFileSync(script, "utf8"); scriptChars = t.length; refusal = proofScriptRefusal(t); if (fnStepsOn(env)) fns = scriptFunctions(t); } catch { return null; }
   if (refusal) return { refused: refusal, exit: null, seconds: 0, proved: 0, failed: 0, tail: `Loki did not run this proof script: ${refusal}.`, script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   writeProofKit(runDir, null); // also beside the kept script: one stored script in fourteen sourced the helper from its own directory
-  let restored: string[] = []; const r = await withTrackedRestored(repoDir, () => runProofScript(env, signal, runDir, async () => ({ script, cwd: repoDir })), (p) => { restored = p; noteHarnessRestored(runDir, p); }, env);
+  let restored: string[] = []; const r = await withTrackedRestored(repoDir, () => runProofScript(env, signal, runDir, async () => ({ script, cwd: repoDir, keepFiles: true })), (p) => { restored = p; noteHarnessRestored(runDir, p); }, env);
   if (!r) return { exit: null, seconds: 0, proved: 0, failed: 0, tail: "Loki could not create a scratch directory for its own re-run", script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   const lines = tallyProof(r.results, r.token, repoDir, fns), vals = Object.values(lines); // from the result file when it has lines, else from the output
   const out: ProofRerun = { exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
@@ -845,7 +875,9 @@ export const NO_OWN_PROOF_NOTE = "no proof script: the session left nothing Loki
 export const NO_INDEPENDENT_PROOF_NOTE = "no proof script: the independent proof session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
 export const noOwnProofNotes = (source: unknown, listed: number, r: ProofRerun | null, env: NodeJS.ProcessEnv = process.env, independent = false): string[] =>
   source === "text" && listed > 0 && !r && proofRerunOn(env) ? [NO_OWN_PROOF_NOTE] : source === "issue" && listed > 0 && !r && proofRerunOn(env) && independent ? [NO_INDEPENDENT_PROOF_NOTE] : [];
-/** The facts for the acceptance line check: what Loki's own run of the script returned, and the script itself (so a script that checks nothing is visible). */
+/** The facts for the acceptance line check: what Loki's own run of the script returned, and the script itself (so a script that checks nothing is visible).
+ *  OUTBOUND-EVIDENCE-MASK (#741): every string goes through maskOutbound here, after its cut (the result listing, the tail, the script text): these facts
+ *  reach a model brief and from there a receipt or a pull request, so no caller needs a mask of its own. The stored re-run record stays raw. */
 export function proofFacts(runDir: string, r: ProofRerun | null, expected: boolean): string[] {
   if (!r) return expected ? ["The session left no proof script ($LOKI_SCRATCH/loki-proof.sh), so Loki could not re-run anything itself. Nothing in the reply counts as proof from running."] : [];
   let script = "", cut = 0; try { const full = readFileSync(join(runDir, PROOF_SCRIPT), "utf8"); script = full.slice(0, 12000); cut = Math.max(0, full.length - 12000); } catch { /* the facts still say what ran */ }
@@ -856,7 +888,7 @@ export function proofFacts(runDir: string, r: ProofRerun | null, expected: boole
     ...(listing.length ? [`Every PROVED and FAILED line of Loki's own run, one per line:\n${listing.join("\n")}`] : []),
     `Output of Loki's own run (real, last ${TAIL_CHARS} characters):\n${r.tail || "(no output)"}`,
     `The script Loki ran (check that each PROVED line comes from a real request or command and its response, not from an unconditional echo):\n${script || "(unreadable)"}${cut > 0 ? `\n(script cut: ${cut} more characters not shown)` : ""}`,
-  ];
+  ].map(maskOutbound);
 }
 
 const recordedBase = (repoDir: string, runDir: string): { repo: string; base: string } | null => { // the base revision the run recorded (baseline.json), or none

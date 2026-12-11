@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { homeLokiDir } from "../util/paths.ts";
-import { redactSecrets, stripInvisible } from "../util/redact.ts"; // check commands only; see extractSetup for why a setup is refused, not redacted
+import { maskOutbound, redactSecrets, stripInvisible } from "../util/redact.ts"; // check commands, and a setup run's output in the brief (maskOutbound); see extractSetup for why a setup is refused, not redacted
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { storeDir } from "../util/repo_record.ts";
 
@@ -250,7 +250,7 @@ export function repoCardBrief(repoDir: string, scratchDir: string | null, env: N
     let setupFile = false;
     if (setup && scratchDir) { try { writeFileSync(join(scratchDir, SETUP_FILE), setup.text + "\n", { mode: 0o600 }); setupFile = true; } catch { setupFile = false; } }
     // SETUP CHECK: what Loki's own run of this setup on this checkout showed, in place of "check before trusting". Loki adds no seconds, run ids or directory names of its own to it.
-    const tail = check?.tail ? `\n<setup-stopped>\n${redactSecrets(check.tail)}\n</setup-stopped>` : "";
+    const tail = check?.tail ? `\n<setup-stopped>\n${maskOutbound(check.tail)}\n</setup-stopped>` : ""; // #741: the setup run's own output, cut to its last characters, so the cut shapes are masked too
     let fixFile = false; if (setup && check?.result === "patch" && check.patch && scratchDir) { try { writeFileSync(join(scratchDir, SETUP_FIX_FILE), check.patch, { mode: 0o600 }); fixFile = true; } catch { fixFile = false; } }
     const checked = !setup || !check ? [] : check.result === "pass" ? ["Setup check: Loki ran that setup on this checkout before you started and it ran to its end. Use it as it is."]
       : check.result === "patch" && check.patch && check.file ? [`Setup check: Loki ran that setup on this checkout before you started. It stops here without one change and runs to its end with it (Loki ran it both ways, then took the change out again). Without the change it stopped with:${tail}\nThe change is to one file, ${check.file}, as an earlier run in this repository made it.${fixFile ? ` It is saved at $LOKI_SCRATCH/${SETUP_FIX_FILE}: apply it before anything else (git apply "$LOKI_SCRATCH/${SETUP_FIX_FILE}"), or make a better fix for the same failure.` : " Make it before anything else, or make a better fix for the same failure."} Either way it is part of your change, so name it in your report as changed beyond the issue.\n<setup-fix>\n${check.patch.trimEnd()}\n</setup-fix>`]
