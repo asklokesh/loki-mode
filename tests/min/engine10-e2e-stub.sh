@@ -5171,7 +5171,9 @@ case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 kee
 # nothing useful (E2E_STUB_FIX=noprogress), so the first reading is FAILED. Plants (each makes the named leg fail):
 #  F1. machine.ts: drop `|| (fixInRunOn() && !judgeOff())` from the closeOpenItems gate (FIR-1 reads FAILED, no closure session).
 #  F2. machine.ts closeOpenItems: drop the `work = js.filter(... "fix" ...)` line's confidence test and give every item work (FIR-2 runs a session).
-#  F3. machine.ts closeOpenItems undo: `git revert` instead of the reset (FIR-3 head_sha differs from the branch tip).
+#  F3. machine.ts closeOpenItems undo: `git revert` instead of the reverse diff and soft reset (FIR-3 head_ok=no and the notes.md edit is reverted); or
+#      `git reset --hard <head before the round>` (FIR-3: the notes.md edit the user made during the run is lost).
+#  F5. machine.ts closeOpenItems undo: drop the preDirty `keep` list (FIR-3: the round's commit holds the notes.md edit, the reverse diff removes it).
 #  F4. fix_in_run.ts outcomeLine: drop "(disclosed, not blocking)" (the item lines hold the label: FIR-1 reads PARTIAL).
 FIRD="$T/fir"; mkdir -p "$FIRD/bin"
 cat > "$FIRD/bin/claude" <<'FIRSTUB'
@@ -5180,7 +5182,8 @@ cat > "$FIRD/bin/claude" <<'FIRSTUB'
 # (its brief carries the judge's "Instruction: ") with FIR_FIX (fixit: multiply becomes a * b; touch: a comment only); everything else is the shared stub.
 p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
 case "$p" in
-  "Question (open-items)"*) python3 -I -c '
+  "Question (open-items)"*) [ -n "${FIR_DIRTY_FILE:-}" ] && printf 'notes\nthe user is still editing this\n' > "$FIR_DIRTY_FILE"
+    python3 -I -c '
 import json, re, sys
 p, mode = sys.argv[1], sys.argv[2]
 block = p.split("Open items:\n", 1)[1].split("\n\n", 1)[0]
@@ -5201,33 +5204,40 @@ if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"Instruction: "*)
 exec "$FIX/bin/claude" "$@"
 FIRSTUB
 chmod +x "$FIRD/bin/claude"
-fir_run() { # fir_run <name> [VAR=value...] -> FIR_FACTS: "<verdict> sessions=<closure fix sessions> head_is_tip=<yes|no> items=<outcome words>"
-    local name="$1" d rid tip; shift
+fir_run() { # fir_run <name> [VAR=value...] -> FIR_FACTS: "<verdict> sessions=<closure fix sessions> head_is_tip=<yes|no> dirty=<kept|lost> items=<outcome words>"
+    local name="$1" d rid tip dirty; shift
     d="$(mktemp -d "$T/fir.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
-    git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
+    printf 'notes\n' > "$d/repo/notes.md"
+    git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml notes.md; git -C "$d/repo" commit -q -m base
+    # notes.md: a tracked file the user edits while the run is in its closure phase (a run refuses to start on a dirty tracked tree), outside the change;
+    # the wrapper writes the edit at the open-items judgment, before any round
     FIR_OUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIRD/bin/claude" FIX="$FIX" PATH="$FIX/bin:$PATH" \
-        LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        FIR_DIRTY_FILE="$d/repo/notes.md" LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
     rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$d/repo/.loki/engine.json" 2>/dev/null)"
     tip="$(git -C "$d/repo" rev-parse -q --verify "refs/heads/loki/$rid" 2>/dev/null || echo none)"
-    FIR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid/receipt.json" "$tip" "$d/fir.log" <<'FIRPY'
+    # the edit must survive: in the checkout, or on the run branch, where the existing end-of-run backstop commit takes leftover tracked edits
+    dirty=lost; { [ "$(cat "$d/repo/notes.md" 2>/dev/null)" = "$(printf 'notes\nthe user is still editing this')" ] || [ "$(git -C "$d/repo" show "$tip:notes.md" 2>/dev/null)" = "$(printf 'notes\nthe user is still editing this')" ]; } && dirty=kept
+    local bstop=""; [ "$tip" != none ] && [ "$(git -C "$d/repo" diff --name-only "$tip^" "$tip" 2>/dev/null)" = notes.md ] && bstop="$(git -C "$d/repo" rev-parse "$tip^" 2>/dev/null)"
+    FIR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid/receipt.json" "$tip" "$d/fir.log" "$dirty" "$bstop" <<'FIRPY'
 import json, os, re, sys
 try: r = json.load(open(sys.argv[1]))
 except Exception: print("no-receipt"); sys.exit(0)
 n = len(open(sys.argv[3]).read().split()) if os.path.exists(sys.argv[3]) else 0
 items = sorted({re.sub(r"^open item \d+ \([^)]*\): ([^:]*):.*$", r"\1", l) for l in r.get("not_proven", []) if l.startswith("open item ")})
 summary = [l for l in r.get("not_proven", []) if l.startswith("fix in run: ")]
-print("%s sessions=%d head_is_tip=%s items=%s summary=%s" % (r.get("verdict"), n, "yes" if r.get("head_sha") == sys.argv[2] else "no", "|".join(items), (summary or ["none"])[0][:120]))
+# head_ok: the sealed head is the branch tip, or the tip's parent when the tip is only the backstop commit of the person's notes.md edit
+print("%s sessions=%d head_ok=%s dirty=%s items=%s summary=%s" % (r.get("verdict"), n, "yes" if r.get("head_sha") in (sys.argv[2], sys.argv[5]) else "no", sys.argv[4], "|".join(items), (summary or ["none"])[0][:120]))
 FIRPY
 )"
 }
 fir_run fixed FIR_MODE=fix FIR_FIX=fixit
-case "$FIR_FACTS" in "VERIFIED sessions=1 head_is_tip=yes items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was FAILED, the published one is VERIFIED"*) ok "FIR-1 fix in run: the judge says fix now, one round closes every item, the FAILED run is published VERIFIED, each item and the round on the receipt ($FIR_FACTS)" ;; *) bad "FIR-1 fix in run gave: $FIR_FACTS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
+case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was FAILED, the published one is VERIFIED"*) ok "FIR-1 fix in run: the judge says fix now, one round closes every item, the FAILED run is published VERIFIED, each item and the round on the receipt ($FIR_FACTS)" ;; *) bad "FIR-1 fix in run gave: $FIR_FACTS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
 fir_run cannot FIR_MODE=cannot
-case "$FIR_FACTS" in "FAILED sessions=0 head_is_tip=yes items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
 fir_run nothing FIR_MODE=fix FIR_FIX=touch
-case "$FIR_FACTS" in "FAILED sessions=1 head_is_tip=yes items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone, the first reading is published and its head_sha is the run branch's tip ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone, the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
 # ---- FIX IN RUN end ----
 
 finish

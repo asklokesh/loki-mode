@@ -1,4 +1,5 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
@@ -434,6 +435,10 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const r0 = ctx.clock.now(), saved: { verify: Obj | undefined; fix: Obj | undefined; prove: Obj | undefined; commit: Obj | undefined } = { verify: outputs.verify, fix: outputs.fix, prove: outputs.prove, commit: outputs.commit };
       let head0 = ""; try { head0 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { break; }
       roundsRun++;
+      // Tracked files already modified before the round (a person editing the checkout during the run): their content now, so the undo can leave them
+      // exactly as they were. The round's commit stage takes every tracked change, theirs included.
+      const preDirty = new Map<string, string>();
+      try { for (const f of safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", "HEAD", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean)) { let h = "deleted"; try { h = safeGit(ctx.repoDir, ["hash-object", "--", f]).trim(); } catch { /* deleted in the tree */ } preDirty.set(f, h); } } catch { /* none known */ }
       ctx.emit("loop.repeat", "fix", { reason: "closure round", round, closure: true, items: work.map((w) => w.kind) });
       if (work.length) { outputs.fix = { ...outputs.fix, closure_pending: { round, items: work } }; await runStage("fix", true); }
       // D2: a round whose session changed nothing is not measured again: nothing to verify, it ends the loop
@@ -452,8 +457,36 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (legacy ? closureMoved(before.open, afterOpen, verdictAfter) : fir.roundMoved(before, { verdict: verdictAfter, open: afterOpen }));
       if (!moved) { // undo: back to the head and the measurements of the last kept reading, so what is published is exactly that reading's head
-        let undone = false;
-        try { safeGit(ctx.repoDir, ["reset", "-q", "--hard", head0]); undone = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0; } catch { undone = false; }
+        // Only what the round committed is undone: its reverse diff is applied to the index and the tree, then HEAD moves back with a soft reset, so a
+        // file the user had modified outside the change (the run may be in their own checkout) is never touched. A round that did not commit is left
+        // as the old code left it (Loki changes no file). Any failure falls back to the old revert, and seal then reads the tree as it is.
+        let undone = !committed, reverted = false;
+        if (committed) {
+          try {
+            const head1 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+            if (head1 !== head0) {
+              // a file the person had modified before the round is kept as they left it; when the round also changed it, the two cannot be told apart
+              const keep: string[] = [];
+              for (const f of safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", head0, head1]).split("\n").filter(Boolean)) {
+                const was = preDirty.get(f); if (was === undefined) continue;
+                let now = "deleted"; try { now = safeGit(ctx.repoDir, ["rev-parse", `${head1}:${f}`]).trim(); } catch { /* deleted in the round's commit */ }
+                if (now !== was) throw new Error(`the round changed ${f}, which was already modified before it`);
+                keep.push(f);
+              }
+              const back = spawnSync("git", ["-C", ctx.repoDir, "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", head1, head0, "--", ".", ...keep.map((f) => `:(exclude,literal)${f}`)], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024 });
+              if (back.status !== 0) throw new Error("git diff failed");
+              if (back.stdout.length > 0) { const ap = spawnSync("git", ["-C", ctx.repoDir, "apply", "--index", "--whitespace=nowarn"], { input: back.stdout, encoding: "buffer" }); if (ap.status !== 0) throw new Error("git apply failed"); }
+              safeGit(ctx.repoDir, ["reset", "-q", "--soft", head0]);
+              if (keep.length) safeGit(ctx.repoDir, ["reset", "-q", head0, "--", ...keep]); // unstaged again, their content in the tree untouched
+            }
+            undone = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0;
+          } catch { undone = false; }
+          if (!undone) { // the old undo: one revert commit on top; the kept reading's head is then not the tip, so seal reads again
+            try { const head1 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), [n = "loki", e = "loki@loki.invalid"] = safeGit(ctx.repoDir, ["log", "-1", "--format=%an%x00%ae", head1]).trim().split("\0"); if (head1 !== head0) safeGit(ctx.repoDir, ["-c", `user.name=${n}`, "-c", `user.email=${e}`, "revert", "--no-edit", head1]); undone = true; reverted = true; }
+            catch { try { safeGit(ctx.repoDir, ["revert", "--abort"]); } catch { /* nothing in progress */ } }
+          }
+        }
+        if (reverted) sealKept = null;
         if (undone) { outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
         else { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
         if (commitFail) note(commitFail);
