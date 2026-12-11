@@ -531,7 +531,7 @@ pinned by digest (`image.digest`). It also refuses to render without the
 enterprise file, without `config.airgap` (every switch that turns off
 nonessential outbound traffic; exception `profile.allow.nonessentialTraffic`),
 without the NetworkPolicy (`profile.allow.networkPolicyOff`), or with an
-`config.otelEndpoint`, `storage.endpoint` or init-clone repository whose host is
+`config.otelEndpoint` or init-clone repository whose host is
 not in `airgap.allowedHosts` or below an entry (`profile.allow.unlistedHosts`). [docs/air-gapped.md](../../docs/air-gapped.md)
 lists every outbound reach and what the profile does about each.
 

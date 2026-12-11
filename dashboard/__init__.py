@@ -6,7 +6,7 @@ There is no server here: the dashboard and its API are the Control Plane
 
 Modules:
     registry: the ~/.loki/dashboard/projects.json project registry
-    api_runs, api_phases, api_releases: run, phase and release readers (loki run/phases/releases)
+    api_releases: release reader (loki proof releases)
     migration_engine: loki migrate
     prompt_optimizer, failure_extractor: the bash cmd_optimize (bin/loki refuses `loki optimize` since 11.130.0)
     rigour_integration: loki audit scan

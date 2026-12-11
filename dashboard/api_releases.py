@@ -29,9 +29,8 @@ version_is_ahead=None: unknown, never False.
 THE HONESTY RULE, applied to what this domain actually measures. A tag with no
 readable creation date reads date=None, never today's date. An unparseable
 version reads version_is_ahead=None, never False. There is no cost or token
-field here, so record_is_measured() from autonomy/lib/efficiency_cost.py --
-the canonical predicate used by dashboard/api_runs.py -- has nothing to judge
-and is deliberately not imported; importing it unused would only imply a
+field here, so record_is_measured() from autonomy/lib/efficiency_cost.py
+has nothing to judge and is deliberately not imported; importing it unused would only imply a
 measurement this reader does not make.
 
 CHANGELOG.md is deliberately NOT read. It parses cleanly (`## v9.11.0`
@@ -41,8 +40,7 @@ than paths considered.
 
 Every returned envelope states `source` (the real paths read), `freshness_s`
 (age in seconds of the newest file that actually contributed, None when
-nothing did) and an explicit `reason` when empty -- the shape established by
-dashboard/api_runs.py.
+nothing did) and an explicit `reason` when empty.
 """
 
 from __future__ import annotations
@@ -54,12 +52,12 @@ from typing import Any, Optional
 
 __all__ = ["list_releases", "UNKNOWN"]
 
-# What an unmeasured value reads as. Same name and meaning as api_runs.UNKNOWN.
+# What an unmeasured value reads as.
 UNKNOWN = None
 
 _VERSION_FILE = "VERSION"
 
-# Real paths read, in the style of dashboard/api_runs.py._SOURCE_PATHS.
+# Real paths read.
 _SOURCE_PATHS = ("VERSION", "git tags (refs/tags)")
 
 # One record per tag: "<tag>\x1f<iso date>". \x1f (unit separator) cannot occur
@@ -79,8 +77,7 @@ def _mtime(path: str) -> Optional[float]:
 def _freshness(mtimes: list, now: Optional[float] = None) -> Optional[int]:
     """Age in seconds of the NEWEST file that contributed. None if none did.
 
-    Copied in behaviour from api_runs._freshness, including the clamp at 0 so
-    a file written during this call cannot report a negative age. Derived from
+    Clamped at 0 so a file written during this call cannot report a negative age. Derived from
     file mtimes ONLY: a tag's creation date is the age of the RELEASE, not the
     age of this read, and using it would misreport freshness by years.
     """

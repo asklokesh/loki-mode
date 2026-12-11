@@ -16,7 +16,35 @@ from pathlib import Path
 from typing import Iterator, Optional
 import hashlib
 
-from .api_runs import _efficiency_module
+
+_EFF_MOD = None
+_EFF_TRIED = False
+
+
+def _efficiency_module():
+    """Load autonomy/lib/efficiency_cost.py by path. None if unreachable.
+
+    autonomy/lib is not an importable package (proof-generator.py has a hyphen
+    in its name), so it is loaded by file path. Cached, including the failure,
+    so a missing file costs one stat per process rather than one per call.
+    """
+    global _EFF_MOD, _EFF_TRIED
+    if _EFF_TRIED:
+        return _EFF_MOD
+    _EFF_TRIED = True
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    mod_path = os.path.join(repo_root, "autonomy", "lib", "efficiency_cost.py")
+    try:
+        import importlib.util as ilu
+        spec = ilu.spec_from_file_location("loki_efficiency_cost", mod_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _EFF_MOD = mod
+    except Exception:
+        _EFF_MOD = None
+    return _EFF_MOD
 
 
 # Registry file location

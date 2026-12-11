@@ -210,8 +210,6 @@ COPY --chown=loki:loki agents/ ./agents/
 COPY --chown=loki:loki skills/ ./skills/
 COPY --chown=loki:loki references/ ./references/
 COPY --chown=loki:loki memory/ ./memory/
-# lokistore/ storage adapter (no importer since checkpoint_sync.py was deleted)
-COPY --chown=loki:loki lokistore/ ./lokistore/
 COPY --chown=loki:loki tools/ ./tools/
 COPY --chown=loki:loki assets/ ./assets/
 COPY --chown=loki:loki events/ ./events/

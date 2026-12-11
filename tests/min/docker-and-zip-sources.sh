@@ -600,7 +600,6 @@ ALLOW
 --set config.otelEndpoint=https://otel.public.example.com:4318|"otel.public.example.com", which is not in airgap.allowedHosts|profile.allow.unlistedHosts
 --set config.otelEndpoint=https://user@otel.evil.example.com/x --set airgap.allowedHosts[0]=example.internal|"otel.evil.example.com"|profile.allow.unlistedHosts
 --set config.otelEndpoint=http://notexample.internal:4318 --set airgap.allowedHosts[0]=example.internal|"notexample.internal"|profile.allow.unlistedHosts
---set storage.endpoint=https://s3.public.example.com|storage.endpoint points at|profile.allow.unlistedHosts
 --set workspace.initClone.enabled=true --set workspace.initClone.repo=https://github.example.com/o/r.git --set workspace.initClone.image=registry.example.internal/loki/git@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|workspace.initClone.repo points at|profile.allow.unlistedHosts
 AIR
     if helm template rel "$H" "${A[@]}" --set config.otelEndpoint=http://otel.obs.example.internal:4318 --set 'airgap.allowedHosts[0]=example.internal' >/dev/null 2>&1; then ok "air-gapped renders an OTEL endpoint below an allowed host"; else bad "air-gapped refused an OTEL endpoint below an allowed host"; fi

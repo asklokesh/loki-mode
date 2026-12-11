@@ -97,7 +97,6 @@
     "api/",
     "events/",
     "memory/",
-    "lokistore/",
     "learning/",
     "magic/",
     "templates/",

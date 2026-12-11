@@ -4414,13 +4414,6 @@ if not os.path.isdir(loki_dir):
     result['pid'] = None
     result['elapsed_time'] = 0
     result['task_counts'] = {'total': 0, 'completed': 0, 'failed': 0, 'pending': 0}
-    result['phase1'] = {
-        'findings_iters': 0,
-        'learnings_count': 0,
-        'escalations_count': 0,
-        'pause_signal': False,
-        'gate_failure_counts': {},
-    }
     print(json.dumps(result, indent=2))
     sys.exit(0)
 
@@ -4575,59 +4568,6 @@ if os.path.isdir(queue_dir):
                 pass
     task_counts['total'] = task_counts['pending'] + task_counts['completed'] + task_counts['failed']
 result['task_counts'] = task_counts
-
-# v7.5.5 (#204): Phase 1 (RARV-C closure) artifact summary -- mirror of the
-# Bun route in loki-ts/src/commands/status.ts STATUS_JSON_PY. Keep in sync.
-phase1 = {
-    'findings_iters': 0,
-    'learnings_count': 0,
-    'escalations_count': 0,
-    'pause_signal': False,
-    'gate_failure_counts': {},
-}
-state_dir = os.path.join(loki_dir, 'state')
-if os.path.isdir(state_dir):
-    try:
-        phase1['findings_iters'] = sum(
-            1 for n in os.listdir(state_dir)
-            if n.startswith('findings-') and n.endswith('.json')
-        )
-    except Exception:
-        pass
-    learnings_file = os.path.join(state_dir, 'relevant-learnings.json')
-    if os.path.isfile(learnings_file):
-        try:
-            with open(learnings_file) as f:
-                learnings = json.load(f)
-            if isinstance(learnings, list):
-                phase1['learnings_count'] = len(learnings)
-            elif isinstance(learnings, dict):
-                entries = learnings.get('entries')
-                if isinstance(entries, list):
-                    phase1['learnings_count'] = len(entries)
-        except Exception:
-            pass
-escalations_dir = os.path.join(loki_dir, 'escalations')
-if os.path.isdir(escalations_dir):
-    try:
-        phase1['escalations_count'] = sum(
-            1 for n in os.listdir(escalations_dir) if n.endswith('.md')
-        )
-    except Exception:
-        pass
-phase1['pause_signal'] = os.path.isfile(os.path.join(loki_dir, 'PAUSE'))
-gate_count_file = os.path.join(loki_dir, 'quality', 'gate-failure-count.json')
-if os.path.isfile(gate_count_file):
-    try:
-        with open(gate_count_file) as f:
-            gc = json.load(f)
-        if isinstance(gc, dict):
-            phase1['gate_failure_counts'] = {
-                k: v for k, v in gc.items() if isinstance(v, (int, float))
-            }
-    except Exception:
-        pass
-result['phase1'] = phase1
 
 print(json.dumps(result, indent=2))
 " "$skill_dir" "$loki_dir" "$dashboard_port" "$env_provider"; then
@@ -5289,7 +5229,7 @@ cmd_provider_models() {
 
 # One dashboard backend: the Control Plane (packages/control-plane, `loki control`).
 # The classic Python server (dashboard/server.py, port 57374) was removed (#677);
-# dashboard/ keeps only library modules the CLI imports (registry, phases,
+# dashboard/ keeps only library modules the CLI imports (registry,
 # releases, migration, optimizer, quality, audit). The machine-global
 # ~/.loki/dashboard/dashboard.pid is read only to stop a classic server an older
 # install started before the upgrade; nothing here starts one.
@@ -10242,7 +10182,6 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
     "LOKI_QUEUE_URL|queue consumer broker (Redis)"
-    "LOKI_METADATA_URL|metadata store"
     "LOKI_REMOTE_URL|remote build submission (loki start --remote)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_HOSTED_ENDPOINT|loki proof share --hosted"
@@ -22609,31 +22548,6 @@ for ev, props in s["events"].items():
 # dashboard endpoint, and the tests all agree. Honest: with <2 runs it prints
 # "not enough history yet", never a fabricated trend.
 cmd_trust() {
-    # CLI consolidation (Phase A): `trust detail` is the grouped form of the
-    # trust-metrics breakdown. It forwards 1:1 to cmd_trust_metrics (no handler
-    # logic moves). The bare `loki trust` remains the trajectory view. The
-    # deprecation pointer for the old `trust-metrics` name is emitted at the
-    # alias dispatch arm (main()), never here, so `trust detail` stays clean.
-    #
-    # Flag-anywhere: `detail` is accepted in any position (`trust detail`,
-    # `trust --json detail`, `trust detail --json`) so the bash route matches the
-    # bin/loki routing (which forwards on `detail` anywhere) and both routes
-    # behave byte-identically for the same input. The `detail` token is stripped
-    # and the remaining args (e.g. --json) forward to cmd_trust_metrics.
-    local _trust_detail=0
-    local _trust_rest=()
-    local _ta
-    for _ta in "$@"; do
-        if [ "$_ta" = "detail" ]; then
-            _trust_detail=1
-        else
-            _trust_rest+=("$_ta")
-        fi
-    done
-    if [ "$_trust_detail" -eq 1 ]; then
-        cmd_trust_metrics ${_trust_rest[@]+"${_trust_rest[@]}"}
-        return $?
-    fi
     local pass_args=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -22678,68 +22592,6 @@ cmd_trust() {
     # Safe empty-array expansion (bash 3.2 + set -u): ${arr[@]+"${arr[@]}"}
     # expands to nothing when pass_args is empty instead of an unbound error.
     python3 "$trust_mod" --loki-dir "$loki_dir" ${pass_args[@]+"${pass_args[@]}"}
-}
-
-# Trust-layer metrics (benchmark program section 3): the four AVAILABLE-TODAY
-# metrics nobody else can publish, computed for THIS project from the durable
-# trust-events.jsonl log plus the .loki/proofs/ corpus. Honest by construction:
-# each metric reports its own n= and says "not instrumented" rather than a
-# fabricated zero. Single project only.
-cmd_trust_metrics() {
-    local pass_args=()
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --help|-h)
-                echo -e "${BOLD}loki trust-metrics${NC} - Trust-layer metrics (single project)"
-                echo ""
-                echo "Usage: loki trust-metrics [options]"
-                echo ""
-                echo "Computes the four trust-layer metrics from this project's"
-                echo ".loki artifacts and emits .loki/metrics/trust-metrics.json"
-                echo "plus a human-readable table:"
-                echo "  1. Evidence-gate block rate (runs that caught an unproven"
-                echo "     'done' claim before honoring completion)"
-                echo "  2. Gate failure distribution per run (median, p90, per-gate)"
-                echo "  3. Council rejection / split-verdict rate"
-                echo "  4. Cost-per-VERIFIED-task (local verified denominator)"
-                echo ""
-                echo "Sources: .loki/metrics/trust-events.jsonl (durable event log)"
-                echo "and .loki/proofs/<id>/proof.json. A metric with no source"
-                echo "artifact is reported 'not instrumented', never a fake 0."
-                echo ""
-                echo "Options:"
-                echo "  --json               Machine-readable JSON output"
-                echo "  --no-cache           Do not write trust-metrics.json"
-                echo "  --help, -h           Show this help"
-                echo ""
-                echo "Scope: SINGLE PROJECT only. An --all-projects registry"
-                echo "aggregator is out of scope; run this inside each project."
-                exit 0
-                ;;
-            --json) pass_args+=("--json"); shift ;;
-            --no-cache) pass_args+=("--no-cache"); shift ;;
-            --all-projects)
-                echo -e "${RED}--all-projects is out of scope (single project only).${NC}"
-                echo "Run 'loki trust-metrics' inside each project directory."
-                exit 2
-                ;;
-            *) echo -e "${RED}Unknown option: $1${NC}" >&2; echo "Run 'loki trust-metrics --help' for usage." >&2; exit 1 ;;
-        esac
-    done
-
-    if ! command -v python3 &>/dev/null; then
-        echo -e "${RED}python3 is required for trust metrics${NC}"
-        exit 1
-    fi
-
-    local tm_mod="$_LOKI_SCRIPT_DIR/lib/trust_metrics.py"
-    if [ ! -f "$tm_mod" ]; then
-        echo -e "${RED}trust_metrics.py not found at $tm_mod${NC}"
-        exit 1
-    fi
-
-    local loki_dir="${LOKI_DIR:-.loki}"
-    python3 "$tm_mod" --loki-dir "$loki_dir" ${pass_args[@]+"${pass_args[@]}"}
 }
 
 # loki estimate: one estimator. The estimate is loki-ts/src/runner/router/cost_preview.ts,
@@ -24133,10 +23985,10 @@ print(f"  source:  {r.get('source','')}")
 ig = r.get("_ignored_executable_fields") or []
 if ig:
     print(f"  NOTE: ignored executable-looking fields (never run): {', '.join(ig)}")
-print("Stored in .loki/agents/installed.json -- visible to 'loki agent list/info/run'.")
-print("It also joins the code-review reviewer pool: when its focus keywords match")
-print("a diff it is dispatched as a real reviewer (appended to the built-in battery,")
-print("never replacing one). See skills/quality-gates.md 'Adding Your Own Reviewer'.")
+print("Stored in .loki/agents/installed.json -- use it with 'loki agent run <type> \"<prompt>\"'")
+print("or 'loki agent review <type>'; 'loki agent list/info' show it.")
+print("It does not take part in a 'loki start' run's review; that reads a reviewer agent")
+print("file instead (.loki/agents/reviewer.md). See skills/extending.md.")
 PYEOF
             else
                 echo -e "${RED}Install failed:${NC} $result"
@@ -30497,8 +30349,6 @@ cmd_proof() {
             echo "  list                 List proof-of-run artifacts in .loki/proofs/"
             echo "  releases [--json]    Release history from git tags; version_is_ahead"
             echo "                       reads UNKNOWN when it cannot be computed"
-            echo "  phases [--json]      Measured phase history from real phase_change"
-            echo "                       events; unrecorded boundaries read UNKNOWN"
             echo "  show <id> [--json]   Compact reviewer summary (label, revision, checks,"
             echo "                       requirements, modified tests); --json prints the"
             echo "                       full .loki/proofs/<id>/proof.json"
@@ -30599,42 +30449,6 @@ for r in rows:
     print("  %-14s %s%s" % (r.get("tag"), r.get("date") or "date UNKNOWN",
                             "  (current)" if r.get("is_current") else ""))
 PYREL
-            return $?
-            ;;
-        phases)
-            # CLI PARITY with GET /api/operator/phases. Both call the SAME
-            # reader (dashboard/api_phases.py), so the two surfaces cannot
-            # drift into disagreeing about the same run.
-            _phases_json=0
-            [ "${1:-}" = "--json" ] && _phases_json=1
-            python3 - "$loki_dir" "$_phases_json" <<'PYPHASES'
-import json, os, sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, os.getcwd())
-loki_dir, as_json = sys.argv[1], sys.argv[2] == "1"
-try:
-    from dashboard import api_phases
-except Exception as exc:
-    sys.stderr.write("phase history unavailable: %s\n" % exc)
-    raise SystemExit(2)
-env = api_phases.phase_history(loki_dir)
-if as_json:
-    print(json.dumps(env, indent=2))
-    raise SystemExit(0)
-segs = env.get("segments") or []
-if not segs:
-    # An empty result states WHY: "no phases" and "could not read" are
-    # different operator situations and must not print identically.
-    print("no measured phase history: %s" % (env.get("reason") or "unknown"))
-    raise SystemExit(3)
-lead = env.get("leading_phase")
-rows = ([lead] if lead else []) + list(segs)
-for seg in rows:
-    print("  %-12s start=%-14s end=%s" % (
-        seg.get("phase"),
-        seg.get("start") if seg.get("start") is not None else "UNKNOWN",
-        seg.get("end") if seg.get("end") is not None else "UNKNOWN"))
-PYPHASES
             return $?
             ;;
         list)

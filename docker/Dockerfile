@@ -132,11 +132,6 @@ COPY --chown=loki:loki docs/ ./docs/
 COPY --chown=loki:loki providers/ ./providers/
 COPY --chown=loki:loki agents/ ./agents/
 COPY --chown=loki:loki memory/ ./memory/
-# lokistore/ is the pluggable storage adapter. Its only importer,
-# autonomy/lib/checkpoint_sync.py (the object-store sync of the removed legacy
-# loop), was deleted; nothing imports it now. It still ships (package.json
-# files[]) until it is removed with the helm storage settings.
-COPY --chown=loki:loki lokistore/ ./lokistore/
 COPY --chown=loki:loki assets/ ./assets/
 COPY --chown=loki:loki tools/ ./tools/
 COPY --chown=loki:loki events/ ./events/
@@ -193,14 +188,8 @@ RUN cd loki-ts && npm install --no-save --no-package-lock @anthropic-ai/claude-a
 # mcp/requirements.txt is installed here so the MCP SDK is present in the image:
 # Glama's clean-room introspection builds this image and launches the server, and
 # a baked-in SDK lets `loki mcp` serve tools without a first-run bootstrap.
-# boto3 is included so the opt-in S3 object-store backend (LOKI_STORAGE_BACKEND=s3,
-# the k8s cross-node-resume path) works in the deployed image without a runtime
-# pip install (a pod may be read-only/offline). Without it the S3 backend raised
-# BackendNotAvailableError at runtime. GCS/Azure SDKs stay lazy (bring-your-own
-# via their own image layer) since they are less common deploy targets.
 RUN pip3 install --no-cache-dir --break-system-packages \
-    -r mcp/requirements.txt \
-    boto3
+    -r mcp/requirements.txt
 
 # Make scripts executable
 RUN chmod +x autonomy/loki autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki

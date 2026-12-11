@@ -81,32 +81,6 @@ Get detailed session status. Reads from `.loki/` flat files (dashboard-state.jso
 
 `claude_session_id` (v7.34.1) is the deterministic per-run UUID stamped at run-start, a stable identifier for the run (correlation-only). With `LOKI_SESSION_STAMP=1`, Loki derives per-iteration UUIDs from it and passes them to Claude as `--session-id`, so the iteration JSONLs under `~/.claude/projects/` are predictably named and correlate back to this run id. Empty string when the run predates the field or uses a non-Claude provider.
 
-**`loki status --json` Phase 1 block (v7.5.5+):**
-
-The `loki status --json` CLI emits a `phase1` block summarizing Phase 1
-RARV-C closure artifacts. It is present even when the session is
-inactive (with zeroed counts).
-
-```json
-{
-  "phase1": {
-    "findings_iters": 3,
-    "learnings_count": 12,
-    "escalations_count": 1,
-    "pause_signal": false,
-    "gate_failure_counts": {"code_review": 2}
-  }
-}
-```
-
-| Field | Description |
-|-------|-------------|
-| `findings_iters` | Count of `findings-*.json` files in `.loki/state/` |
-| `learnings_count` | Entries in `.loki/state/relevant-learnings.json` |
-| `escalations_count` | `.md` files in `.loki/escalations/` |
-| `pause_signal` | `true` if `.loki/PAUSE` exists |
-| `gate_failure_counts` | Per-gate failure counters from `.loki/quality/gate-failure-count.json` |
-
 **Status Values:**
 | Status | Description |
 |--------|-------------|
@@ -515,89 +489,7 @@ curl -X POST http://localhost:57374/api/checkpoints \
 
 ### Completion Council Endpoints
 
-#### `GET /api/council/state`
-Get current Completion Council state including whether the council is enabled, total votes cast, and recent verdicts.
-
-**Response:**
-```json
-{
-  "enabled": true,
-  "total_votes": 6,
-  "verdicts": [
-    {
-      "iteration": 10,
-      "result": "continue",
-      "votes_complete": 1,
-      "votes_continue": 2,
-      "timestamp": "2026-02-02T12:00:00Z"
-    }
-  ]
-}
-```
-
-#### `GET /api/council/verdicts`
-Get council vote history (decision log).
-
-**Query Parameters:**
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `limit` | number | 20 | Maximum verdicts to return |
-
-**Response:**
-```json
-{
-  "verdicts": [],
-  "details": [
-    {
-      "iteration": "10",
-      "evidence_preview": "...",
-      "members": [{"member": "member-1", "content": "..."}],
-      "contrarian": "..."
-    }
-  ]
-}
-```
-
-#### `GET /api/council/convergence`
-Get convergence tracking data for visualization. Tracks git diff hashes between iterations to detect stagnation.
-
-**Response:**
-```json
-{
-  "dataPoints": [
-    {
-      "timestamp": "2026-02-02T12:00:00",
-      "iteration": 5,
-      "files_changed": 3,
-      "no_change_streak": 0,
-      "done_signals": 1
-    }
-  ]
-}
-```
-
-#### `GET /api/council/report`
-Get the final council completion report (markdown format).
-
-**Response:**
-```json
-{
-  "report": "# Completion Council Report\n\n## Summary\n..."
-}
-```
-
-Returns `{"report": null}` if no report has been generated yet.
-
-#### `POST /api/council/force-review`
-Force an immediate council review by writing a signal file. The council will evaluate completion criteria on the next iteration.
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Council review requested"
-}
-```
+The completion council belonged to the removed legacy loop, and nothing writes `.loki/council/` any more. `GET /api/council/state`, `/verdicts`, `/convergence`, `/report`, `/transcripts` and `POST /api/council/force-review` answer `410 Gone`; the `/v1/council/*` routes were removed. A Loki 10 run reviews its own change before it seals.
 
 ---
 
@@ -1024,9 +916,6 @@ curl http://localhost:57374/api/tasks
 
 # Get memory summary
 curl http://localhost:57374/api/memory/summary
-
-# Council state
-curl http://localhost:57374/api/council/state
 
 # Get cost data
 curl http://localhost:57374/api/cost

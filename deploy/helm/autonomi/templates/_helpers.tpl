@@ -160,7 +160,7 @@ airgap (on top of enterprise):
     override), and with it the NetworkPolicy;
   - config.airgap is true (allow.nonessentialTraffic);
   - every outbound host the chart passes on (config.otelEndpoint,
-    storage.endpoint, workspace.initClone.repo when the init clone is on) is
+    workspace.initClone.repo when the init clone is on) is
     an entry of airgap.allowedHosts or below one (allow.unlistedHosts);
   - airgap.registry is set and every image the chart renders is under it and
     pinned by digest: image.digest, tests.image, and workspace.initClone.image
@@ -238,7 +238,7 @@ airgap (on top of enterprise):
 {{- fail "profile.airgap: config.airgap must be true (it turns off telemetry, the update check and the Claude Code CLI's nonessential traffic). To leave that traffic on on purpose, set profile.allow.nonessentialTraffic=true." }}
 {{- end }}
 {{- $allowed := ternary .Values.airgap.allowedHosts (list) (and (kindIs "map" .Values.airgap) (kindIs "slice" (get .Values.airgap "allowedHosts"))) }}
-{{- $urls := list (list "config.otelEndpoint" (toString .Values.config.otelEndpoint)) (list "storage.endpoint" (toString .Values.storage.endpoint)) }}
+{{- $urls := list (list "config.otelEndpoint" (toString .Values.config.otelEndpoint)) }}
 {{- if .Values.workspace.initClone.enabled }}{{ $urls = append $urls (list "workspace.initClone.repo" (toString .Values.workspace.initClone.repo)) }}{{ end }}
 {{- range $u := $urls }}
 {{- $url := index $u 1 }}

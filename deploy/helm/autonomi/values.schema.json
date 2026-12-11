@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "Autonomi (Loki Mode) Helm values",
-  "description": "Validated at `helm install/upgrade/template` time. The point is to reject a bad values file with a field-level message instead of rendering a broken manifest that fails later as a CrashLoopBackOff. Enum values here are taken from the templates themselves, not invented: worker.mode is branched on in deployment-worker.yaml and hpa-worker.yaml, and storage.backend is documented inline in values.yaml.",
+  "description": "Validated at `helm install/upgrade/template` time. The point is to reject a bad values file with a field-level message instead of rendering a broken manifest that fails later as a CrashLoopBackOff. Enum values here are taken from the templates themselves, not invented: worker.mode is branched on in deployment-worker.yaml and hpa-worker.yaml.",
   "type": "object",
   "properties": {
     "nameOverride": { "type": "string" },
@@ -110,21 +110,6 @@
         "annotations": { "type": "object" },
         "hosts": { "type": "array" },
         "tls": { "type": "array" }
-      }
-    },
-
-    "storage": {
-      "type": "object",
-      "properties": {
-        "backend": {
-          "type": "string",
-          "enum": ["", "local", "s3", "gcs", "azure-blob"],
-          "description": "Empty or 'local' means no off-cluster sync. Any other value silently disables sync rather than erroring, so the enum is what turns a typo into a visible failure."
-        },
-        "bucket": { "type": "string" },
-        "prefix": { "type": "string" },
-        "region": { "type": "string" },
-        "endpoint": { "type": "string" }
       }
     },
 

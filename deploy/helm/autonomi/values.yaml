@@ -44,7 +44,7 @@ profile:
 airgap:
   registry: ""
   # Hosts the air-gapped profile lets the chart point at (config.otelEndpoint,
-  # storage.endpoint, workspace.initClone.repo): an entry or any name below it.
+  # workspace.initClone.repo): an entry or any name below it.
   allowedHosts: []
 
 # -- `helm test` probe pod image (templates/tests/test-controlplane-health.yaml).
@@ -499,27 +499,6 @@ ingress:
 # resume model is: the Job's retried pod re-mounts the SAME volume and resumes.
 # Concurrent independent builds require separate releases (or a future
 # generateName / per-Job dynamic claim); that is not implemented here.
-# ---------------------------------------------------------------------------
-# Object-store checkpoint sync (optional, A3). LOCAL-FIRST DEFAULT: leave
-# backend empty and per-build state lives only on the durable /workspace PVC
-# (a Job's retried pod re-mounts the SAME volume and resumes). Set backend to
-# s3 | gcs | azure-blob (+ bucket/prefix/region) to ALSO push this build's
-# checkpoints off-cluster, so a pod rescheduled onto a FRESH node can hydrate
-# and resume. The worker Job sets a stable LOKI_RUN_ID (the release fullname)
-# so the off-cluster keys match across pod restarts.
-# Honest limits: the git refs/loki/cp/* worktree snapshots are NOT synced (they
-# live in .git, outside the synced .loki root); credentials come from the pod's
-# default cloud credential chain (IRSA / Workload Identity / mounted Secret).
-storage:
-  backend: ""      # "" or "local" = no off-cluster sync (default). s3|gcs|azure-blob to enable.
-  bucket: ""
-  prefix: ""
-  region: ""
-  # Custom S3-compatible endpoint URL (s3 backend only). Set for MinIO / Ceph /
-  # Cloudflare R2 / Wasabi etc. Leave empty for real AWS S3. Credentials come
-  # from the standard AWS chain (env/secret/IRSA), not this field.
-  endpoint: ""
-
 persistence:
   # Control Plane SQLite (runs, events, verdicts). Off by default: the database
   # then lives in the pod filesystem and is LOST on restart or reschedule, so
@@ -576,8 +555,8 @@ config:
   airgap: false
   # OpenTelemetry collector endpoint
   otelEndpoint: ""
-  # Enable audit logging
-  auditEnabled: "true"
+  # Audit logging is on by default and has no switch here; it is turned off
+  # only by LOKI_AUDIT_DISABLED=true in the container environment.
   # NOTE: there is intentionally no auditLogPath / checkpointDir knob. The bash
   # runtime ignores LOKI_AUDIT_LOG_PATH and LOKI_CHECKPOINT_DIR (grep-verified:
   # zero references in run.sh / loki). All state is written relative to the

@@ -11,7 +11,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 - FOLD: 58
 - REMOVED: 29
 - Total rows: 150
-- Registry paths (commands and nested subcommands): 247
+- Registry paths (commands and nested subcommands): 246
 
 ## Commands
 
@@ -166,7 +166,7 @@ Evidence (#777): real run, suite (a passing leg in a finished suite log on a rel
 | analyze | autonomy/loki | FOLD | code only | Legacy analyze flow | loki start "<goal>" |
 | demo | autonomy/loki | FOLD | code only | Legacy engine demo | loki start outside a repo |
 | run | autonomy/loki | FOLD | code only | Alias; use start | loki start |
-| trust-metrics | autonomy/loki | REMOVED |  | Alias; use trust detail | Use: loki status --json |
+| trust-metrics | autonomy/loki | REMOVED |  | Nothing writes its sources since the legacy loop was removed | Use: loki status --json |
 | serve | autonomy/loki | FOLD | code only | Alias; use api start | loki control serve |
 | open | autonomy/loki | REMOVED |  | Alias; use dashboard open | Use: loki control serve |
 
@@ -198,7 +198,7 @@ Evidence (#777): real run, suite (a passing leg in a finished suite log on a rel
 - pause: 1
 - preview: 1
 - projects: 8
-- proof: 5
+- proof: 4
 - provider: 3
 - quick: 1
 - resume: 1

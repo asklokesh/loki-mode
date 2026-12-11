@@ -991,25 +991,6 @@ if [ "${1:-}" = "start" ] && [ "$_LOKI_START_ATTEMPTS" = "1" ]; then
     exec bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
 fi
 
-# CLI consolidation (Phase A): `trust detail` is the grouped form of the
-# trust-metrics breakdown. The Bun `trust` handler only knows the trajectory
-# view (it rejects unknown args), and Phase A moves no handler logic, so the
-# `detail` subcommand lives only in bash (cmd_trust -> cmd_trust_metrics).
-# Force the bash route whenever `detail` appears as a trust arg (flag-anywhere:
-# `trust detail`, `trust --json detail`, `trust detail --json` all resolve
-# identically to the bash `trust-metrics` breakdown). Without this, only the
-# exact `trust detail` order routed to bash and `trust --json detail` hit the
-# Bun handler, which rejected `detail` to stderr while bash rejects to stdout --
-# divergent error channels for the same malformed input. Bare `trust` /
-# `trust --json` (no `detail`) stay on the Bun-native trajectory path above.
-if [ "${1:-}" = "trust" ]; then
-    for _trust_arg in "${@:2}"; do
-        if [ "$_trust_arg" = "detail" ]; then
-            exec "$BASH_CLI" "$@"
-        fi
-    done
-fi
-
 # `doctor --airgap` (egress audit) lives only in bash (_loki_airgap_audit).
 # The Bun doctor rejected the flag, so the default route had no audit at all.
 # Routed here, flag-anywhere, so the committed dist needs no rebuild and bash
@@ -1046,8 +1027,7 @@ fi
 # while the deprecated `kpis` alias actually worked, inverting the deprecation.
 # Route `report kpis` to Bun when `kpis` is the report SUBCOMMAND, i.e. the FIRST
 # non-flag token after `report`. This satisfies `report kpis`, `report kpis
-# --json`, and `report --json kpis` (the flag-anywhere orderings the trust-detail
-# precedent established), while NOT hijacking `kpis` when it appears as a
+# --json`, and `report --json kpis` (every flag-anywhere ordering), while NOT hijacking `kpis` when it appears as a
 # positional VALUE of a different report subcommand. `report export json kpis`
 # (kpis = the export output filename) must keep working exactly as on main
 # (v7.31.0): exit 0, file `kpis` created. So we scan past leading flags, take the

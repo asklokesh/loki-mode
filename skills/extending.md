@@ -29,13 +29,41 @@ or `seal.ts`), not an extension.
 
 ## The reviewer seam (R10)
 
-The loader that added user-installed agents to the code-review pool lived in
-the legacy loop (`autonomy/run.sh`), which was removed in 11.232.0.
+The review stage of a `loki start` run takes its reviewer from an agent file,
+read by `loadReviewStageAgent` in `loki-ts/src/council/role_agents.ts` and used
+by `configuredReviewer` in `loki-ts/src/engine10/stages/xreview.ts`:
+
+- It looks in `.loki/agents/` (override `LOKI_AGENTS_PROJECT_DIR`), then in
+  `~/.config/loki/agents/` (`$XDG_CONFIG_HOME/loki/agents/`, override
+  `LOKI_AGENTS_USER_DIR`). The project directory wins.
+- A `reviewer` agent is used first, then a `council` agent. A file named
+  `reviewer.md` wins over another file that declares `role: reviewer`.
+- The file is a `---` frontmatter block and a non-empty body. The body (first
+  4000 characters) is the reviewer prompt. Frontmatter keys: `role` (default:
+  the file name), `name`, `provider` (default `claude`) and `model` (used for a
+  `claude` reviewer only). An unreadable or malformed file is skipped.
+
+```markdown
+---
+role: reviewer
+name: a11y-auditor
+---
+You audit for WCAG 2.2 AA compliance: aria roles, contrast, keyboard access.
+```
+
+With no such file the review stage uses its default reviewer. The loader that added
+user-installed agents to a code-review pool lived in the legacy loop
+(`autonomy/run.sh`), which was removed in 11.232.0.
 
 ### Install
 
-Write a manifest and install it. The source may be a local path, a git repo URL,
-or a raw manifest URL (`autonomy/loki:26774`).
+`loki agent install <source>` stores a manifest in
+`.loki/agents/installed.json`. The source may be a local path, a git repo URL
+or a raw manifest URL (`agents/hub_install.py`). An installed agent is shown by
+`loki agent list` and `loki agent info`, and `loki agent run <type> "<prompt>"`
+and `loki agent review <type>` use its persona. It is not the reviewer of a
+`loki start` run; to make it one, put its persona in `.loki/agents/reviewer.md`
+as above.
 
 ```json
 {
