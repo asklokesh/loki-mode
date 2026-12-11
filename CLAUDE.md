@@ -141,6 +141,6 @@ loki_run_tmp_cleanup() {
 <!-- END LOKI_RUN_TMP_HELPERS -->
 
 ## Read when needed
-- `docs/dev/project-structure.md` - directory map, codebase knowledge graph, key functions, critical data flow, the MCP server (`mcp/server.py`, 45 tools).
-- `docs/dev/architecture-reference.md` - the 8 quality gates, legacy healing, memory system, metrics, v8 harness knobs, RARV-C closure env vars.
+- `docs/dev/project-structure.md` - directory map, codebase knowledge graph, key functions, critical data flow, the MCP server (`mcp/server.py`, 43 tools).
+- `docs/dev/architecture-reference.md` - the Loki 10 checks (verify, proof, cross-review, seal, deep verify), legacy healing, memory system, metrics, v8 harness knobs, RARV-C closure env vars.
 - `docs/dev/release-checklist.md` - full version-bump file list, dashboard build, pre-publish validation, distribution channels, local CI details.

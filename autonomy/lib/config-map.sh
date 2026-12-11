@@ -198,16 +198,16 @@ LOKI_CONFIG_COMMENTS=(
 # one.
 LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_DURABLE_STATE       # engine10/output.ts exitCodeOf (durable-state opt-in)
-    LOKI_STORAGE_BACKEND     # checkpoint_sync.py:48, lokistore/factory.py:51
+    LOKI_STORAGE_BACKEND     # lokistore/factory.py:51
     LOKI_STORAGE_BUCKET      # lokistore/factory.py:54
     LOKI_STORAGE_PREFIX      # lokistore/factory.py:57
     LOKI_STORAGE_REGION      # lokistore/factory.py:60
     LOKI_METADATA_BACKEND    # lokistore/factory.py:164
     LOKI_METADATA_URL        # lokistore/factory.py:181
     LOKI_DATA_DIR            # lokistore/factory.py:169
-    LOKI_RUN_ID              # checkpoint_sync.py:56 (per-run object-store namespace)
-    LOKI_SESSION_ID          # checkpoint_sync.py:56, autonomy/loki session paths
-    LOKI_DIR                 # checkpoint_sync.py:61, lokistore/factory.py:41
+    LOKI_RUN_ID              # set by the deploy/helm worker templates (consumer was checkpoint_sync.py)
+    LOKI_SESSION_ID          # autonomy/loki session paths
+    LOKI_DIR                 # lokistore/factory.py:41
     LOKI_BUDGET_LIMIT        # e10ext/budget_cap.ts (cost cap)
     LOKI_PROVIDER            # engine10/supervisor.ts (provider select)
     LOKI_ISSUE_PROVIDER      # autonomy/loki config show (consumer was run.sh)

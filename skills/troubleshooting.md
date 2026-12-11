@@ -199,8 +199,8 @@ The circuit breaker prevents cascading failures by temporarily disabling operati
 Loki's circuit breakers hold state IN MEMORY for the life of the run. None
 persists to a state file:
 
-- the budget breaker (`loki-ts/src/runner/budget.ts:296`), which writes
-  `.loki/metrics/budget.json` and `.loki/signals/BUDGET_EXCEEDED`
+- the budget breaker (`writeBudgetStop` in `loki-ts/src/e10ext/budget_cap.ts`),
+  which writes `.loki/runs/<id>/budget.json` when a run stops on its cap
 
 #### Reference schema (DESIGN PATTERN -- not an artifact Loki writes)
 

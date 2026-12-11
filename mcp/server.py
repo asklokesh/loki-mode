@@ -627,8 +627,6 @@ _UNTRUSTED_FIELDS = {
     "loki_agent_metrics": ("agents", "aggregate", "token_economics"),
     "loki_checkpoint_restore": ("checkpoints",),
     "loki_get_doc_coverage": ("stale_docs", "missing_docs"),
-    "loki_get_hotspots": ("hotspots",),
-    "loki_get_co_changes": ("co_changed_with",),
     "loki_metrics_efficiency": ("tool_breakdown",),
     "loki_v10_status": ("run_id", "phase", "verdict", "blocked_question"),
     "cp_run_events": ("events",),
@@ -2823,162 +2821,14 @@ async def mem_get(
 
 
 # ============================================================
-# GIT INTELLIGENCE TOOLS (Phase 4 - Repowise native equivalent)
+# DOCUMENTATION COVERAGE TOOL
 # ============================================================
-
-@mcp.tool()
-async def loki_get_hotspots(
-    limit: int = 10,
-) -> str:
-    """Get the most frequently changed files in the repository.
-    Use it to find the files that change most often so you can take extra care
-    there. Do not use it to find which files change with a given file (use
-    loki_get_co_changes) or to check documentation (use loki_get_doc_coverage).
-
-    Identifies code hotspots based on git commit frequency analysis.
-    These files deserve extra care during changes (higher risk of regressions).
-
-    Args:
-        limit: Number of top hotspot files to return (default 10, max 30)
-    """
-    _emit_tool_event_async('loki_get_hotspots', 'start',
-                           parameters={'limit': limit})
-
-    limit = min(max(1, limit), 30)
-
-    try:
-        hotspots_path = safe_path_join('.loki', 'intelligence', 'hotspots.txt')
-    except PathTraversalError:
-        _emit_tool_event_async('loki_get_hotspots', 'complete',
-                               result_status='error', error='Access denied')
-        raise
-
-    if not os.path.exists(hotspots_path):
-        _emit_tool_event_async('loki_get_hotspots', 'complete',
-                               result_status='error', error='Not available')
-        raise LokiToolError(
-            "not_found", "Git intelligence not yet generated",
-            "Run 'loki start' or wait for the next autonomous iteration",
-        )
-
-    try:
-        results = []
-        with safe_open(hotspots_path, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                # Format: "  42 path/to/file.py"
-                parts = line.split(None, 1)
-                if len(parts) == 2:
-                    try:
-                        changes = int(parts[0])
-                    except ValueError:
-                        continue
-                    results.append({"file": parts[1], "changes": changes})
-                if len(results) >= limit:
-                    break
-
-        _emit_tool_event_async('loki_get_hotspots', 'complete',
-                               result_status='success', result_count=len(results))
-        return json.dumps({"hotspots": results, "total": len(results)})
-    except Exception as e:
-        logger.error(f"loki_get_hotspots failed: {e}")
-        _emit_tool_event_async('loki_get_hotspots', 'complete',
-                               result_status='error', error=str(e))
-        raise
-
-
-@mcp.tool()
-async def loki_get_co_changes(
-    file_path: str,
-) -> str:
-    """Find files that frequently change together with a given file.
-    Use it before editing a file to learn which other files usually change with it.
-    Do not use it to rank the riskiest files overall (use loki_get_hotspots) or to
-    read code relationships (use loki_graph_query).
-
-    Uses git co-change analysis to identify coupling between files.
-    Useful for understanding hidden dependencies and ensuring related
-    files are updated together.
-
-    Args:
-        file_path: Path to the file to find co-change partners for
-    """
-    _emit_tool_event_async('loki_get_co_changes', 'start',
-                           parameters={'file_path': file_path})
-
-    try:
-        co_changes_path = safe_path_join('.loki', 'intelligence', 'co-changes.json')
-    except PathTraversalError:
-        _emit_tool_event_async('loki_get_co_changes', 'complete',
-                               result_status='error', error='Access denied')
-        raise
-
-    if not os.path.exists(co_changes_path):
-        _emit_tool_event_async('loki_get_co_changes', 'complete',
-                               result_status='error', error='Not available')
-        raise LokiToolError(
-            "not_found", "Git intelligence not yet generated",
-            "Run 'loki start' or wait for the next autonomous iteration",
-        )
-
-    try:
-        with safe_open(co_changes_path, 'r') as f:
-            pairs = json.load(f)
-
-        # Filter pairs involving the requested file. The co-changes.json
-        # producer lives outside this repo, so treat its shape as an external
-        # contract: skip malformed entries (not a 2-element pair) instead of
-        # letting one bad row raise and abort the whole tool, and skip
-        # self-pairs (a file is not its own co-change partner) which would
-        # otherwise report file_path against itself.
-        results = []
-        for entry in pairs:
-            try:
-                pair_files, count = entry
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(pair_files, (list, tuple)) or len(pair_files) != 2:
-                continue
-            # Coerce the count to int so a mixed-type producer (one row's
-            # count a string, another's an int) does not raise TypeError when
-            # results are sorted below. Skip rows whose count is not numeric.
-            try:
-                count = int(count)
-            except (ValueError, TypeError):
-                continue
-            a, b = pair_files[0], pair_files[1]
-            if a == b:
-                continue
-            if a == file_path:
-                results.append({"partner": b, "co_changes": count})
-            elif b == file_path:
-                results.append({"partner": a, "co_changes": count})
-
-        # Sort by co-change count descending
-        results.sort(key=lambda x: x["co_changes"], reverse=True)
-
-        _emit_tool_event_async('loki_get_co_changes', 'complete',
-                               result_status='success', result_count=len(results))
-        return json.dumps({
-            "file": file_path,
-            "co_changed_with": results,
-            "total": len(results)
-        })
-    except Exception as e:
-        logger.error(f"loki_get_co_changes failed: {e}")
-        _emit_tool_event_async('loki_get_co_changes', 'complete',
-                               result_status='error', error=str(e))
-        raise
-
 
 @mcp.tool()
 async def loki_get_doc_coverage() -> str:
     """Get documentation coverage status for the project.
     Use it to decide where documentation work is needed, based on the docs manifest.
-    Do not use it to find risky code (use loki_get_hotspots) or to search code (use
-    loki_code_search).
+    Do not use it to search code (use loki_code_search).
 
     Reads from the docs manifest to report which files are documented,
     which have stale documentation, and which are missing docs entirely.
@@ -3390,8 +3240,6 @@ READ_ONLY_TOOL_ALLOWLIST = frozenset({
     "mem_search",
     "mem_timeline",
     "mem_get",
-    "loki_get_hotspots",
-    "loki_get_co_changes",
     "loki_get_doc_coverage",
     # CP data tools (CP-ASK slice 2): GET-only over the Control Plane read API.
     "cp_runs_search",

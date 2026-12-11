@@ -12,7 +12,6 @@ import { runInline } from "../util/python.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { run } from "../util/shell.ts";
 import { GhError, orgKnowledgeBlock, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
-import { learningsBlock } from "../engine10/stages/implement.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
 import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
@@ -286,7 +285,7 @@ export async function runMemory(argv: readonly string[]): Promise<number> {
       const i = argv.indexOf("--task");
       const task = i >= 0 ? (argv[i + 1] ?? "") : "";
       if (i >= 0 && (task === "" || task.startsWith("--"))) { process.stderr.write("Usage: loki memory brief [--task <text>]\n"); return 2; }
-      process.stdout.write((formatLessonsForBrief(retrieveLessons(process.cwd(), task)) + learningsBlock(process.cwd()) + orgKnowledgeBlock(process.cwd(), task)).trimStart());
+      process.stdout.write((formatLessonsForBrief(retrieveLessons(process.cwd(), task)) + orgKnowledgeBlock(process.cwd(), task)).trimStart());
       return 0;
     }
     case "search": {

@@ -132,11 +132,10 @@ COPY --chown=loki:loki docs/ ./docs/
 COPY --chown=loki:loki providers/ ./providers/
 COPY --chown=loki:loki agents/ ./agents/
 COPY --chown=loki:loki memory/ ./memory/
-# lokistore/ is the pluggable storage adapter imported at runtime by
-# autonomy/lib/checkpoint_sync.py (the opt-in object-store sync). Without this
-# COPY the s3/gcs/azure backends fail with "No module named 'lokistore'" even
-# when boto3 is present. (It ships in npm via package.json files[]; the image
-# needs its own COPY.)
+# lokistore/ is the pluggable storage adapter. Its only importer,
+# autonomy/lib/checkpoint_sync.py (the object-store sync of the removed legacy
+# loop), was deleted; nothing imports it now. It still ships (package.json
+# files[]) until it is removed with the helm storage settings.
 COPY --chown=loki:loki lokistore/ ./lokistore/
 COPY --chown=loki:loki assets/ ./assets/
 COPY --chown=loki:loki tools/ ./tools/

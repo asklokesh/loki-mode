@@ -94,7 +94,6 @@ loki start [SPEC_FILE] [OPTIONS]
 | `--yes, -y` | Skip confirmation prompt |
 | `--budget AMOUNT` | Cost budget limit in USD |
 | `--skip-memory` | Skip memory context loading at startup |
-| `--fresh-prd` | Force a fresh generated PRD on a no-spec run, overriding staleness-aware reuse (v7.8.1; `--fresh-prd` name added v7.32.2). This is the name shown in the runtime reuse disclosure. Aliases: `--regen-prd`, `--regenerate-prd`, `--regen`, or `LOKI_PRD_REGEN=1` |
 
 **Examples:**
 
@@ -172,7 +171,7 @@ loki demo --dry-run   # estimate only, never spends
 
 ### `loki mcp` (v7.30.0)
 
-Launch the Loki Mode MCP server (45 tools) over stdio from any project
+Launch the Loki Mode MCP server (43 tools) over stdio from any project
 directory. Checks python3 and the MCP SDK; when dependencies are missing it
 offers a consent-gated bootstrap into the project-local `.loki/mcp-venv`
 (interactive terminals only: non-TTY and CI runs never install, printing the
@@ -1767,15 +1766,13 @@ backend at this time.
 
 **Zero-egress guarantee:** generating and opening a proof locally makes zero
 network calls. The branded card renders from embedded JSON. Share buttons are
-inert markup until you click one. Setting `LOKI_PROOF_SHARE_BUTTONS=0`
-removes the buttons entirely.
+inert markup until you click one.
 
 **Environment variables:**
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_PROOF` | `1` | Set to `0` to skip proof generation entirely |
-| `LOKI_PROOF_SHARE_BUTTONS` | `1` | Set to `0` to omit share buttons from the proof page |
 | `LOKI_PROOF_PUBLIC_URL` | (unset) | When set, embeds this URL as the share/copy target in the generated proof page. Use only when you know the page will be served from that URL (for example, after uploading to a static host). |
 | `LOKI_HOSTED_ENDPOINT` | (unset) | Operator-supplied HTTP endpoint for `loki proof share --hosted`. No official Loki backend exists; set this to your own HTML-serving host. |
 

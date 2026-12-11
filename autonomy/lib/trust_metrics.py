@@ -39,9 +39,9 @@ DATA SOURCES (the design):
     - .loki/quality/gate-failure-count.json is RESET by clear_gate_failure
     - .loki/metrics/efficiency/iteration-*.json is wiped at run start
   So this module reads two durable records instead:
-    1. .loki/metrics/trust-events.jsonl -- append-only event log written by
-       record_trust_event() (run_start, evidence_block, council_vote,
-       gate_failure). One JSON object per line.
+    1. .loki/metrics/trust-events.jsonl -- append-only event log (run_start,
+       evidence_block, council_vote, gate_failure), one JSON object per line.
+       Its only writer was the removed autonomy/run.sh; nothing writes it now.
     2. .loki/proofs/<id>/proof.json -- the persistent per-run proof corpus
        (council.final_verdict, cost, iterations).
 
@@ -57,7 +57,6 @@ Single project only; an --all-projects registry aggregator is OUT of scope
 (see cmd_trust_metrics help).
 
 Public API:
-  record_trust_event(loki_dir, event_type, **fields) -> bool
   compute_trust_metrics(loki_dir) -> dict   (schema_version 1)
   format_metrics_human(m) -> str
   format_metrics_json(m) -> str
@@ -76,9 +75,8 @@ SCHEMA_VERSION = 1
 # trust_trajectory._PASS_TOKENS for cross-module consistency).
 _PASS_TOKENS = ("APPROVE", "APPROVED", "COMPLETE", "PASS", "PASSED")
 
-# Event types written to trust-events.jsonl. Kept as constants so the writer
-# and reader cannot drift apart silently. (The writer sites were in the removed
-# autonomy/run.sh; no caller of record_trust_event remains.)
+# Event types read from trust-events.jsonl. (Their writer was in the removed
+# autonomy/run.sh; nothing writes the file now.)
 EVENT_RUN_START = "run_start"
 EVENT_EVIDENCE_BLOCK = "evidence_block"
 EVENT_COUNCIL_VOTE = "council_vote"
@@ -107,42 +105,6 @@ def _read_json(path, default=None):
 
 def _obj(v):
     return v if isinstance(v, dict) else {}
-
-
-# ---------------------------------------------------------------------------
-# Writer (called from the runtime via record_trust_event; additive, best-effort)
-# ---------------------------------------------------------------------------
-
-def record_trust_event(loki_dir, event_type, **fields):
-    """Append one durable trust event to .loki/metrics/trust-events.jsonl.
-
-    Best-effort and side-effect-only: returns True on success, False on any
-    failure, and never raises. The runtime callers must not depend on the
-    return value or on stdout (this writes nothing to stdout). Each record
-    carries run_id + iteration + ts + type so it joins to the proof corpus.
-    """
-    try:
-        out_dir = os.path.join(loki_dir, "metrics")
-        os.makedirs(out_dir, exist_ok=True)
-        record = {
-            "type": str(event_type),
-            "run_id": str(
-                fields.pop("run_id", "")
-                or os.environ.get("LOKI_SESSION_ID", "")
-                or "unknown"
-            ),
-            "iteration": _to_int(fields.pop("iteration", 0), 0),
-            "ts": str(fields.pop("ts", "") or _utc_now()),
-        }
-        # Remaining caller fields are folded in verbatim (already simple types).
-        for k, v in fields.items():
-            record[k] = v
-        line = json.dumps(record, sort_keys=True)
-        with open(os.path.join(out_dir, _EVENTS_FILENAME), "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-        return True
-    except Exception:
-        return False
 
 
 def _to_int(v, default=0):

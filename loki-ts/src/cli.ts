@@ -370,19 +370,6 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         process.stdout.write(r.lines.map((l) => `${l}\n`).join(""));
         return 0;
       }
-      if (subcmd === "reviewer-git-env") {
-        // FC-REVIEWER-GIT-CONFIG-EXEC: the bash reviewer dispatch in run.sh (removed) spawned claude with the shared git allowlist; this prints the
-        // GIT_* env reviewerGitEnv() adds, NUL-separated KEY=VALUE, for `env`. Fail-closed: non-zero + no stdout.
-        try {
-          const { reviewerGitEnv } = await import("./util/safe_git.ts");
-          const e = reviewerGitEnv(process.cwd(), process.env);
-          for (const [k, v] of Object.entries(e)) if (k.startsWith("GIT_") && v !== undefined && v !== process.env[k]) process.stdout.write(`${k}=${v}\0`);
-          return 0;
-        } catch (err) {
-          process.stderr.write(`reviewer-git-env: ${(err as Error).message}\n`);
-          return 1;
-        }
-      }
       if (subcmd === "spec-text") {
         const { runInternalSpecText } = await import("./commands/start.ts");
         return runInternalSpecText(rest.slice(1));

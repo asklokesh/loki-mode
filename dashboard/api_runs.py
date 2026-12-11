@@ -333,8 +333,8 @@ def _iterations_from_events(events: list) -> Optional[int]:
     the floor of what the run demonstrably did, which is why it is combined
     with max() against the other sources rather than trusted alone.
 
-    Events carry iteration as an int (trust_metrics.record_trust_event coerces
-    it). A run whose events all report iteration 0 has no iteration evidence,
+    Events carry iteration as an int (the removed run.sh writer coerced it).
+    A run whose events all report iteration 0 has no iteration evidence,
     so this reports None rather than claiming the run did zero iterations.
     """
     seen = [e.get("iteration") for e in events
