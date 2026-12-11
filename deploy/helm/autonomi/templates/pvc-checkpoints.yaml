@@ -1,4 +1,4 @@
-{{- if and .Values.persistence.checkpoints.enabled (not .Values.persistence.checkpoints.existingClaim) (ne (include "autonomi.workerMode" .) "none") }}
+{{- if and .Values.persistence.checkpoints.enabled (not .Values.persistence.checkpoints.existingClaim) (eq (include "autonomi.workerMode" .) "job") }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

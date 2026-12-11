@@ -19,7 +19,7 @@ spec:
 A PDB protects a long-running workload from voluntary disruption; it is
 meaningless for a run-to-completion worker Job (pod loss is handled by the
 durable volume + Job retry). The worker PDB renders ONLY in the
-(not-yet-implemented) Deployment mode.
+Deployment mode.
 */}}
 {{- if eq (include "autonomi.workerMode" .) "deployment" }}
 ---

@@ -2,8 +2,9 @@
 KEDA TriggerAuthentication for the Hub queue trigger (worker.hubQueue.scaleOnQueued).
 Its own file because it serves both KEDA objects (the deployment-mode ScaledObject
 and the serverless ScaledJob), and each of those files renders in one mode only.
-The metrics-api trigger reads GET /v1/queue/stats, which takes only the owner
-token; this hands KEDA that token from the same secret the workers read.
+The metrics-api trigger reads GET /v1/queue/stats. It uses
+worker.hubQueue.statsTokenSecret (a token with only the Hub's queue:stats scope)
+when set, else the worker token secret.
 */}}
 {{- if and (include "autonomi.hubQueueOn" .) .Values.worker.hubQueue.scaleOnQueued (or (eq (include "autonomi.workerMode" .) "serverless") .Values.keda.enabled) }}
 apiVersion: keda.sh/v1alpha1
@@ -16,6 +17,6 @@ metadata:
 spec:
   secretTargetRef:
     - parameter: token
-      name: {{ include "autonomi.hubQueueTokenSecretName" . }}
-      key: {{ include "autonomi.hubQueueTokenKey" . | quote }}
+      name: {{ include "autonomi.hubQueueStatsSecretName" . }}
+      key: {{ include "autonomi.hubQueueStatsKey" . | quote }}
 {{- end }}

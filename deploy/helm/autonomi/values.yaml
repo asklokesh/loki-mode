@@ -141,9 +141,13 @@ controlplane:
 # ---------------------------------------------------------------------------
 # The worker runs ONE autonomous build to completion (`loki start`). It is a
 # run-to-completion batch Job, not a long-running service: it has no probes and
-# serves no traffic. Pod loss (eviction, node drain, SIGKILL) is survived by the
-# durable /workspace volume below plus the run.sh crash-resume + exit-code
-# contract (activated by LOKI_DURABLE_STATE=1).
+# serves no traffic. In job mode the build's folder is the /workspace volume
+# below; a retried pod mounts the same volume. In deployment and serverless mode
+# the worker runs `loki queue work` against the Hub queue and keeps nothing on a
+# volume: when a worker pod is lost, its lease on the Hub expires, the item is
+# leased again by another worker, and the run starts again from what the Hub
+# recorded for it. NOTE: this chart has never been installed on a real cluster;
+# every statement here is from `helm template` renders and the code.
 worker:
   # false = a Control Plane only install: no worker Job, Deployment, ScaledJob,
   # HPA, Service, PDB, NetworkPolicy or /workspace claim is rendered.
@@ -175,25 +179,16 @@ worker:
   #                 always-on cost. This is the only mode that works with zero
   #                 extra infrastructure. Best for: one build per release.
   #
-  #   deployment -- long-running queue-consumer Deployment for STEADY throughput.
-  #                 A persistent worker pod loops, pulling work items from a queue
-  #                 and running a build per item. Scales horizontally via either a
-  #                 plain HPA (CPU/memory) OR a KEDA ScaledObject driven by queue
-  #                 depth (set keda.enabled=true). HONEST LIMITS: you must run a
-  #                 queue (queue.* below), the loki image must contain a
-  #                 queue-consumer loop for queue.command (the default loki image
-  #                 does NOT ship one -- supply your own command/image), and KEDA
-  #                 must be installed in-cluster for the ScaledObject to do
-  #                 anything. Best for: a backlog of builds with continuous load.
+  #   deployment -- long-running worker Deployment for STEADY throughput. Each
+  #                 pod runs `loki queue work`: it leases items from the Hub's
+  #                 queue (worker.hubQueue) and runs a build per item. Scales via
+  #                 a plain HPA (CPU/memory) OR a KEDA ScaledObject on the Hub's
+  #                 queued count (keda.enabled=true; KEDA must be installed).
   #
-  #   serverless -- scale-to-zero, event-driven Jobs via a KEDA ScaledJob. KEDA
-  #                 creates a fresh run-to-completion Job per queued item and
-  #                 scales the worker fleet from zero on demand, so there is no
-  #                 idle cost. HONEST LIMITS: same as deployment -- needs a queue,
-  #                 needs KEDA installed, and the per-item Job inherits the same
-  #                 empty-/workspace caveat as the default Job (pre-seed the volume
-  #                 or use workspace.initClone). Best for: bursty / infrequent
-  #                 builds where paying for an always-on consumer is wasteful.
+  #   serverless -- scale-to-zero Jobs via a KEDA ScaledJob. Each Job runs
+  #                 `loki queue work --once`: one item, then exit. Needs KEDA
+  #                 installed. The work folder is an emptyDir: each item is cloned
+  #                 fresh by `loki queue work`, so no volume is needed.
   #
   # Resource gating by mode:
   #   job        -> renders the worker Job (job-worker.yaml). No HPA/Service/PDB.
@@ -219,8 +214,8 @@ worker:
     target: ""
 
   # Job retry behavior. backoffLimit bounds retries of a CRASHED build (the
-  # restarted pod resumes via the durable volume). A deterministic terminal
-  # failure (run.sh exit 20) is NOT retried: podFailurePolicy in the Job
+  # restarted pod mounts the same /workspace volume). A deterministic terminal
+  # failure (exit 20) is NOT retried: podFailurePolicy in the Job
   # template fails the Job immediately on exit 20. See exitCodes below.
   backoffLimit: 6
 
@@ -230,12 +225,16 @@ worker:
   # stuck build never restarted. activeDeadlineSeconds bounds it deterministically.
   activeDeadlineSeconds: 86400
 
-  # Process-exit contract (run.sh, LOKI_DURABLE_STATE=1). Used by podFailurePolicy
+  # Process-exit contract: with LOKI_DURABLE_STATE=1 (set by the worker
+  # templates) `loki start` exits 20 on any deterministic failure
+  # (loki-ts/src/engine10/output.ts exitCodeOf). Used by podFailurePolicy
   # so the platform distinguishes "terminal failure, do not retry" from "crash,
   # retry and resume":
   #   0  -> Job Complete (no retry)
   #   20 -> deterministic terminal failure: podFailurePolicy fails the Job NOW
-  #   other nonzero / SIGKILL / eviction -> crash: retry up to backoffLimit
+  #   other nonzero / SIGKILL -> crash: retry up to backoffLimit
+  #   a pod disruption (eviction, preemption, node drain) -> retried without
+  #   counting against backoffLimit (DisruptionTarget rule)
   exitCodes:
     terminalFailure: 20
 
@@ -252,8 +251,16 @@ worker:
       cpu: "2"
       memory: 2Gi
 
+  # RuntimeClass for every worker pod (Job, Deployment, ScaledJob). Empty = the
+  # cluster default (runc). Set it to a RuntimeClass your cluster already has
+  # to run the agent in a stronger sandbox, for example "gvisor" (runsc) or
+  # "kata". The chart does not create the RuntimeClass or install the runtime;
+  # a name the cluster does not have leaves the pods unschedulable, it does not
+  # fall back to runc.
+  runtimeClassName: ""
+
   # Horizontal Pod Autoscaler (CPU/memory based). Only meaningful for the
-  # mode: "deployment" queue-consumer; an HPA cannot target a Job. hpa-worker.yaml
+  # mode: "deployment" worker; an HPA cannot target a Job. hpa-worker.yaml
   # renders ONLY when mode is "deployment" AND this is enabled. Use this for
   # resource-pressure scaling. For queue-depth scaling use keda.* instead (do NOT
   # enable both: KEDA creates and owns its own HPA from the ScaledObject).
@@ -268,28 +275,38 @@ worker:
   extraEnv: []
 
   # Runs in pods: take work from the Hub's own work queue (docs/DEPLOYMENT.md, "Runs in pods").
-  # One switch. With enabled=true and worker.mode deployment or serverless:
+  # On by default; it is the only queue the deployment and serverless modes
+  # read (a render with enabled=false in those modes fails unless queue.command
+  # names your own consumer). With worker.mode deployment or serverless:
   #   - the worker Deployment and the KEDA ScaledJob get LOKI_QUEUE=control,
-  #     LOKI_QUEUE_BACKEND=control, LOKI_CONTROL_URL (this release's Hub) and
-  #     LOKI_CONTROL_TOKEN from tokenSecret, and run `loki queue work`;
+  #     LOKI_CONTROL_URL (this release's Hub) and LOKI_CONTROL_TOKEN from
+  #     tokenSecret, and run `loki queue work` (`--once` in serverless);
   #   - the Hub (controlplane) gets LOKI_QUEUE=control, so its start clicks
   #     become queue items;
   #   - with anyRepo=true (default) a worker serves every repository its git
   #     credential can read: an issue runs in Loki's own copy of the repository,
   #     a brief in a fresh clone, each in its own folder under /workspace/.loki;
   #   - with scaleOnQueued=true (default) KEDA gets a metrics-api trigger on the
-  #     Hub's GET /v1/queue/stats (states.queued), authenticated with the same
-  #     token through a TriggerAuthentication. In deployment mode it applies
-  #     when keda.enabled=true; the serverless ScaledJob always renders.
+  #     Hub's GET /v1/queue/stats (states.queued), authenticated through a
+  #     TriggerAuthentication with statsTokenSecret below. In deployment mode it
+  #     applies when keda.enabled=true; the serverless ScaledJob always renders.
   # No effect in the default job mode. Put the git credential (GITHUB_TOKEN) and
   # the model credential (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN) in the
   # worker secret.
   hubQueue:
-    enabled: false
+    enabled: true
     anyRepo: true
-    # Secret holding the Hub owner token. Empty name: the chart's control token
-    # secret (secrets.controlToken / controlTokenFromExistingSecret).
+    # Secret holding the token the workers use (LOKI_CONTROL_TOKEN). Empty name:
+    # the chart's control token secret (secrets.controlToken /
+    # controlTokenFromExistingSecret).
     tokenSecret:
+      name: ""
+      key: ""
+    # Secret holding the token KEDA uses to read GET /v1/queue/stats. Give it a
+    # token that carries only the Hub's "queue:stats" scope, so the autoscaler
+    # never holds a token that can lease, complete or change work. Empty name
+    # and key: KEDA uses tokenSecret (the worker token), as before.
+    statsTokenSecret:
       name: ""
       key: ""
     scaleOnQueued: true
@@ -315,8 +332,8 @@ worker:
   # ref that loki resolves from GitHub. Set workspace.initClone.enabled=true (see
   # the workspace section below) to have an init-container clone the repo and place
   # the spec onto /workspace before the worker starts. This value applies to the
-  # job and serverless (per-item Job) modes; the deployment consumer takes its work
-  # from the queue instead.
+  # job mode only; deployment and serverless workers take their work from the
+  # Hub queue instead.
   spec: ""
 
 # ---------------------------------------------------------------------------
@@ -359,56 +376,23 @@ workspace:
     extraEnv: []
 
 # ---------------------------------------------------------------------------
-# Work queue (deployment + serverless modes only)
+# Work queue command (deployment + serverless modes only)
 # ---------------------------------------------------------------------------
-# The deployment (queue-consumer) and serverless (ScaledJob) modes pull build
-# work items from a queue. This block is IGNORED in the default job mode.
-#
-# HONESTY: the chart does not run a queue for you, but the loki image now SHIPS a
-# reference queue-consumer entrypoint (autonomy/queue-consumer.sh) with two REAL
-# backends: redis (BLPOP/LPOP a list) and file (pop the oldest file from a queue
-# dir, for testing/airgapped clusters). Other brokers (SQS, Pub/Sub, RabbitMQ,
-# Kafka, ...) are BRING-YOUR-OWN: override queue.command with your own consumer.
-# You still must (a) run the queue itself, and (b) install KEDA if you want
-# queue-depth scaling. Those are infrastructure prerequisites, not turnkey.
+# Deployment and serverless workers run `loki queue work` against the Hub's own
+# queue (worker.hubQueue): items are leased, a lost worker's lease expires and
+# the item is leased again. The old reference consumer that read a Redis list or
+# a folder (autonomy/queue-consumer.sh, at-most-once on Redis) is no longer the
+# chart default and is no longer wired here; to feed work from another system,
+# add it to the Hub queue (`loki queue add`, POST /v1/queue) or set
+# queue.command below to your own consumer.
 queue:
-  # Command run by the deployment consumer (loop forever) / serverless per-item
-  # Job (one item then exit). Defaults to the shipped reference consumer. The
-  # serverless ScaledJob sets LOKI_QUEUE_ONESHOT=1 so each Job processes exactly
-  # one item; the deployment consumer loops until SIGTERM. Override this with
-  # your own entrypoint to drain a broker the reference consumer does not support.
-  command:
-    - bash
-    - /opt/loki-mode/autonomy/queue-consumer.sh
-  # Reference-consumer configuration (read by autonomy/queue-consumer.sh). These
-  # are documented here; set them via queue.extraEnv (or the worker secret for
-  # connection strings). The consumer is set -u safe and falls back sensibly.
-  #
-  #   LOKI_QUEUE_BACKEND  redis | file. Default: redis if redis-cli is present in
-  #                       the image, else file. Only redis + file are implemented;
-  #                       other backends are bring-your-own (override command).
-  #   LOKI_QUEUE_KEY      redis list key to drain. Default: loki-builds.
-  #   LOKI_QUEUE_URL      redis-cli -u connection URL. Default: $REDIS_URL or
-  #                       redis://127.0.0.1:6379. Put real URLs in the secret.
-  #   LOKI_QUEUE_DIR      file-backend root (pending/processing/done/failed live
-  #                       under it). Default: .loki/queue (on the /workspace PVC).
-  #   LOKI_QUEUE_ONESHOT  1 = pull one item then exit (set automatically in
-  #                       serverless mode). Unset/0 = loop forever (deployment).
-  #
-  # A work item is a `loki start` spec: a path/brief, a GitHub issue ref
-  # (owner/repo#N), or a JSON object {"spec": "..."}.
-  #
-  # HONEST DELIVERY SEMANTICS: the redis backend is at-most-once (LPOP-then-run,
-  # no visibility timeout); a crashed build loses that item from the queue. The
-  # file backend is at-least-once (a crashed build leaves the item in
-  # processing/ for manual re-drive). For stronger guarantees bring a real broker.
-  # Additional environment for the consumer (queue connection info, etc.). Put
-  # secrets in the Secret and reference them via worker.extraEnv valueFrom, not here.
+  # Empty (default): `loki queue work` in deployment mode and
+  # `loki queue work --once` in serverless mode. Set it only to run your own
+  # consumer command instead.
+  command: []
+  # Additional environment for the worker container in deployment and
+  # serverless modes. Put secrets in the Secret, not here.
   extraEnv: []
-  #   - name: LOKI_QUEUE_BACKEND
-  #     value: redis
-  #   - name: LOKI_QUEUE_KEY
-  #     value: loki-builds
 
 # ---------------------------------------------------------------------------
 # KEDA autoscaling (deployment ScaledObject / serverless ScaledJob)
@@ -479,24 +463,20 @@ ingress:
 # ---------------------------------------------------------------------------
 # Two distinct durable volumes for two distinct concerns:
 #
-#   workspace -- mounted at /workspace (the worker WORKDIR) on the worker Job.
-#     ALL per-build state lives under the working directory because run.sh runs
-#     with cwd == /workspace and every state path is relative: .loki/state,
-#     .loki/state/checkpoints, .loki/queue, .loki/signals, .loki/logs (the
-#     worker's plain-JSONL audit), the agent feature branch, and refs/loki/cp/*
-#     in /workspace/.git. Mounting ONE durable volume here makes the entire
-#     per-build state -- checkpoints AND the worker audit log -- survive pod loss
-#     with zero code change. The claim name keeps the "checkpoints" suffix so
-#     existing `helm install` users and existingClaim references do not break;
-#     only its mountPath and semantics changed (now the whole workspace).
+#   workspace -- mounted at /workspace (the worker WORKDIR) on the job-mode
+#     worker only. `loki start` runs with cwd == /workspace and keeps its run
+#     folder (.loki) there, so a retried pod sees the same checkout and run
+#     folder. The claim name keeps the "checkpoints" suffix so existingClaim
+#     references do not break. Deployment and serverless workers do not use it:
+#     they get an emptyDir and the Hub queue holds the work.
 #
 #   controlplaneAudit -- mounted at /home/loki/.loki/dashboard/audit on the
 #     control-plane Deployment ONLY. The dashboard hash-chain audit
 #     (dashboard/audit.py) writes hash-chained JSONL to $HOME/.loki/dashboard/
 #     audit (HOME=/home/loki). This is a separate concern from the worker audit.
 #
-# NOTE: a single ReadWriteOnce workspace PVC backs ONE build per release. The
-# resume model is: the Job's retried pod re-mounts the SAME volume and resumes.
+# NOTE: a single ReadWriteOnce workspace PVC backs ONE job-mode build per
+# release: the Job's retried pod re-mounts the SAME volume.
 # Concurrent independent builds require separate releases (or a future
 # generateName / per-Job dynamic claim); that is not implemented here.
 persistence:
@@ -512,7 +492,8 @@ persistence:
     size: 1Gi
     existingClaim: ""
 
-  # Worker /workspace durable volume (per-build state + worker JSONL audit).
+  # Job-mode worker /workspace volume (the checkout and its .loki run folder).
+  # Not created in deployment or serverless mode.
   checkpoints:
     enabled: true
     storageClass: ""
@@ -557,11 +538,8 @@ config:
   otelEndpoint: ""
   # Audit logging is on by default and has no switch here; it is turned off
   # only by LOKI_AUDIT_DISABLED=true in the container environment.
-  # NOTE: there is intentionally no auditLogPath / checkpointDir knob. The bash
-  # runtime ignores LOKI_AUDIT_LOG_PATH and LOKI_CHECKPOINT_DIR (grep-verified:
-  # zero references in run.sh / loki). All state is written relative to the
-  # working directory, so durability is provided by the /workspace volume mount,
-  # not by pointing the code at /data/*. Do not reintroduce those env vars.
+  # NOTE: there is intentionally no auditLogPath / checkpointDir knob: run state
+  # is written relative to the working directory (/workspace).
   # Log level (DEBUG, INFO, WARNING, ERROR)
   logLevel: "INFO"
   # Exported as LOKI_MAX_WORKERS; no runtime code reads it today
@@ -630,11 +608,18 @@ observability:
 # Security
 # ---------------------------------------------------------------------------
 security:
+  # Pod Security "restricted" compatible: non-root, RuntimeDefault seccomp, no
+  # privilege escalation, all capabilities dropped. The worker root filesystem
+  # stays writable: the agent CLI writes its settings file directly in $HOME
+  # (/home/loki/.claude.json), which an emptyDir cannot cover without also
+  # hiding the image's /home/loki/.claude/skills link. Not proven on a cluster.
   podSecurityContext:
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
     fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
 
   containerSecurityContext:
     allowPrivilegeEscalation: false
@@ -661,7 +646,15 @@ security:
     # rule has no `from`). [{podSelector: {}}] admits only pods in this
     # namespace; add a namespaceSelector entry for your ingress controller.
     ingressFrom: []
-    # Egress rules for the worker. EMPTY = allow-all, as before.
+    # Egress rules for the worker. EMPTY = deny all egress except: DNS to
+    # kube-system, the Hub (this release's Control Plane pod on its port), and
+    # TCP 443 to public addresses (the model provider and the git host). A
+    # NetworkPolicy matches addresses, not host names, so "443 to public
+    # addresses" is as narrow as the chart can make it by itself; private
+    # ranges and the cloud metadata range (169.254.0.0/16) are excluded. To pin
+    # egress to exact hosts, route it through an egress proxy or use a CNI with
+    # name-based policy, and list those rules here instead. Applies only with
+    # security.networkPolicy.enabled=true (off by default).
     workerEgress: []
 
 # ---------------------------------------------------------------------------

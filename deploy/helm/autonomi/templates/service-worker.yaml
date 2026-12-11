@@ -1,7 +1,7 @@
 {{- /*
 A run-to-completion worker Job serves no traffic and needs no Service. This
-headless Service renders ONLY for the (not-yet-implemented) long-running
-queue-consumer Deployment mode.
+headless Service renders ONLY for the long-running
+worker Deployment mode.
 */}}
 {{- if eq (include "autonomi.workerMode" .) "deployment" }}
 apiVersion: v1

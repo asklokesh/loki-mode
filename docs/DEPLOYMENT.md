@@ -535,27 +535,31 @@ A brief (text) start from the Hub is queued too, when the start names a GitHub r
 
 The run keeps the owner token, because its event shipper posts to the Hub's ingest route, which takes only the owner token. No model session gets it: Loki removes `LOKI_CONTROL_TOKEN` from the environment of every session it starts, so the agent's shell cannot print it. On Linux an agent running as the same user could still read the run process's environment from `/proc`; run workers in pods that hold nothing else.
 
-With the Helm chart (`deploy/helm/autonomi`), one value switches all of it on:
+With the Helm chart (`deploy/helm/autonomi`), pick the deployment or serverless worker mode; the Hub queue is on by default in those modes (`worker.hubQueue.enabled: true`). The chart has never been installed on a real cluster; this is what `helm template` renders.
 
 ```yaml
 worker:
   mode: serverless           # one Job per queued item (KEDA), or deployment
   hubQueue:
-    enabled: true
+    enabled: true            # default
     anyRepo: true            # serve every repository the git credential can read
     tokenSecret:
       name: ""               # empty: the chart's own control token secret
       key: ""                # empty: secrets.controlTokenKey
+    statsTokenSecret:        # the token KEDA reads /v1/queue/stats with
+      name: ""               # empty: tokenSecret
+      key: ""
     scaleOnQueued: true      # KEDA scales on the Hub's queued count
     queuedPerWorker: "1"
 ```
 
-With `worker.hubQueue.enabled=true`:
+In those modes:
 
 - The Hub gets `LOKI_QUEUE=control`.
-- The worker Deployment and the KEDA ScaledJob get `LOKI_QUEUE=control`, `LOKI_QUEUE_BACKEND=control`, `LOKI_QUEUE_ANY_REPO=1` (with `anyRepo`), `LOKI_CONTROL_URL` (the in-cluster Hub service) and `LOKI_CONTROL_TOKEN` from `tokenSecret`, and run `loki queue work` (`--once` in a ScaledJob).
-- With `scaleOnQueued`, KEDA gets a `metrics-api` trigger on the Hub's `GET /v1/queue/stats` (the `states.queued` count, `queuedPerWorker` items per worker), and a TriggerAuthentication that gives it the same owner token. The ScaledJob always has it; a Deployment has it when `keda.enabled=true`. Your own `keda.triggers` are kept and come first.
-- Put the git and model credentials in the worker secret (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`). `/workspace` no longer needs to be a clone.
+- The worker Deployment and the KEDA ScaledJob get `LOKI_QUEUE=control`, `LOKI_QUEUE_ANY_REPO=1` (with `anyRepo`), `LOKI_CONTROL_URL` (the in-cluster Hub service) and `LOKI_CONTROL_TOKEN` from `tokenSecret`, and run `loki queue work` (`--once` in a ScaledJob). `queue.command` replaces that command with your own consumer; with neither the Hub queue nor `queue.command` the render fails.
+- `/workspace` is an `emptyDir`: each item is cloned by `loki queue work`, and nothing needs a volume. When a worker pod is lost, its lease on the Hub expires, another worker leases the item again, and the run starts again from what the Hub recorded.
+- With `scaleOnQueued`, KEDA gets a `metrics-api` trigger on the Hub's `GET /v1/queue/stats` (the `states.queued` count, `queuedPerWorker` items per worker) and a TriggerAuthentication. Set `statsTokenSecret` to a token that carries only the Hub's `queue:stats` scope so the autoscaler never holds a token that can lease or change work; left empty, it uses the worker token. The ScaledJob always has the trigger; a Deployment has it when `keda.enabled=true`. Your own `keda.triggers` are kept and come first.
+- Put the git and model credentials in the worker secret (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`).
 
 The default `job` mode ignores `worker.hubQueue`.
 

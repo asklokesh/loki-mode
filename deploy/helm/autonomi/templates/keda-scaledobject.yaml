@@ -1,5 +1,5 @@
 {{- /*
-KEDA ScaledObject for the queue-consumer Deployment. Renders ONLY when
+KEDA ScaledObject for the worker Deployment. Renders ONLY when
 worker.mode=deployment AND keda.enabled. Scales the worker Deployment by queue
 depth. KEDA must be installed in-cluster (keda.sh CRDs); the chart renders the
 CRD, it does not install the operator. Mutually exclusive with the plain HPA:

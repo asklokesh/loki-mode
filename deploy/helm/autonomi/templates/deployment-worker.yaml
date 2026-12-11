@@ -1,13 +1,10 @@
 {{- /*
-Long-running queue-consumer Deployment. Renders ONLY in worker.mode=deployment.
+Long-running worker Deployment. Renders ONLY in worker.mode=deployment.
 The default mode is "job" (a run-to-completion batch Job in job-worker.yaml); in
 that default this template renders nothing. This is the steady-throughput model:
-a persistent pod drains a work queue and runs a build per item.
-
-HONESTY: the chart does not run a queue (you must run Redis/SQS/etc yourself), but
-the default loki image now ships a reference redis/file queue-consumer
-(autonomy/queue-consumer.sh, the queue.command default); override it only for a
-different backend. Replica count is managed by the worker.autoscaling HPA or the
+each pod runs `loki queue work` (queue.command overrides it), leasing items from
+the Hub queue and running a build per item. A lost pod's lease expires on the
+Hub and the item is leased again by another worker. Replica count is managed by the worker.autoscaling HPA or the
 keda ScaledObject when either is enabled; otherwise it is the static worker.replicas.
 */}}
 {{- if eq (include "autonomi.workerMode" .) "deployment" }}
@@ -43,31 +40,28 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
-      # GRACE PERIOD IS LOAD-BEARING HERE. queue-consumer.sh traps TERM and
-      # deliberately lets the CURRENT BUILD FINISH before exiting -- its comment
-      # promises "no item is left half-processed by our own shutdown".
-      #
-      # Kubernetes' default terminationGracePeriodSeconds is 30. A build takes
-      # minutes. Without this value that guarantee is VOID: on any rolling
-      # upgrade, node drain or scale-down, the pod is SIGKILLed 30s after TERM,
-      # mid-build, and the user gets a half-written workspace and no receipt --
-      # the silent-failure shape this project exists to prevent.
+      # Kubernetes' default grace period is 30 seconds; a build takes minutes.
+      # This gives the running item time to finish after SIGTERM on a rolling
+      # upgrade, node drain or scale-down. An item cut off anyway is not lost:
+      # its Hub lease expires and another worker leases it again.
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      {{- with .Values.worker.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.security.podSecurityContext | nindent 8 }}
       containers:
         - name: worker
           image: {{ include "autonomi.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- with .Values.queue.command }}
-          # Queue-draining consumer command. Defaults to the shipped reference
-          # consumer (autonomy/queue-consumer.sh) in LOOP mode: a long-running
-          # pod that pulls items and runs a build per item until SIGTERM. Override
-          # for a different queue backend. (One-shot mode is only for the
-          # serverless ScaledJob; this Deployment intentionally loops.)
           command:
+            {{- with .Values.queue.command }}
             {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- else }}
+            - loki
+            - queue
+            - work
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "autonomi.fullname" . }}
@@ -82,12 +76,9 @@ spec:
             # worker.hubQueue: take work from the Hub's queue (loki queue work)
             {{- . | nindent 12 }}
             {{- end }}
-            # Same durable-state contract as the Job: per-build state is written
-            # under /workspace (the WORKDIR), backed by the durable volume below.
+            # Exit 20 on a deterministic failure, as in the Job.
             - name: LOKI_DURABLE_STATE
               value: "1"
-            - name: LOKI_RUN_ID
-              value: {{ include "autonomi.fullname" . | quote }}
             {{- with .Values.queue.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -99,16 +90,12 @@ spec:
           securityContext:
             {{- toYaml .Values.security.containerSecurityContext | nindent 12 }}
           volumeMounts:
-            {{- if .Values.persistence.checkpoints.enabled }}
             - name: workspace
               mountPath: /workspace
-            {{- end }}
       volumes:
-        {{- if .Values.persistence.checkpoints.enabled }}
+        # Scratch only: the Hub queue holds the work, not this volume.
         - name: workspace
-          persistentVolumeClaim:
-            claimName: {{ .Values.persistence.checkpoints.existingClaim | default (printf "%s-checkpoints" (include "autonomi.fullname" .)) }}
-        {{- end }}
+          emptyDir: {}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

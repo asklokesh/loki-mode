@@ -82,7 +82,37 @@ spec:
     {{- if and (kindIs "slice" $we) $we }}
     {{- toYaml $we | nindent 4 }}
     {{- else }}
-    - {}
+    # Default deny, then: DNS, the Hub, and TCP 443 to public addresses (model
+    # provider, git host). A NetworkPolicy matches addresses, not names; pin
+    # exact hosts with security.networkPolicy.workerEgress and an egress proxy.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "autonomi.controlplane.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ include "autonomi.controlPort" . }}
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - port: 443
+          protocol: TCP
     {{- end }}
 {{- end }}
 {{- end }}

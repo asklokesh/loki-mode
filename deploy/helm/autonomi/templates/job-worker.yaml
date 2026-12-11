@@ -30,12 +30,13 @@ spec:
   # which could never detect a wedged build (pgrep -f loki matched the hung
   # process and the probe shell itself).
   activeDeadlineSeconds: {{ .Values.worker.activeDeadlineSeconds }}
-  # Enforce the run.sh process-exit contract cluster-side. Without this a Job
+  # Enforce the process-exit contract cluster-side (`loki start` with
+  # LOKI_DURABLE_STATE=1 exits 20 on a deterministic failure). Without this a Job
   # retries ANY nonzero exit, so a deterministically-failing build (exit 20)
   # would burn the whole backoffLimit before failing.
   #   exit 20 (terminal failure) -> fail the Job NOW, do not retry.
-  #   eviction / node-loss       -> do NOT count against backoffLimit (clean
-  #                                 pod-loss resume off the durable volume).
+  #   eviction / preemption /    -> do NOT count against backoffLimit; the new
+  #   node drain                    pod mounts the same /workspace volume.
   #   any other nonzero / SIGKILL-> counts as a crash, retries up to backoffLimit.
   # podFailurePolicy requires restartPolicy: Never (stable in Kubernetes 1.31+).
   podFailurePolicy:
@@ -65,9 +66,11 @@ spec:
       serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
       # podFailurePolicy requires restartPolicy: Never. On a crash the Job
       # controller starts a FRESH pod (Never does not restart the container in
-      # place); that pod re-mounts the durable /workspace PVC and resumes from
-      # the last checkpoint via the run.sh crash-resume path.
+      # place); that pod re-mounts the same /workspace PVC (checkout and .loki).
       restartPolicy: Never
+      {{- with .Values.worker.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.security.podSecurityContext | nindent 8 }}
       {{- if and .Values.workspace.initClone.enabled .Values.persistence.checkpoints.enabled }}
@@ -125,17 +128,10 @@ spec:
             - name: LOKI_CONTROL_URL
               value: "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}"
             {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
-            # Activates the run.sh durable-state assertion, crash-resume, and the
-            # process-exit contract honored by podFailurePolicy above. All
-            # per-build state is written under /workspace (the WORKDIR), which is
-            # backed by the durable volume mounted below.
+            # Exit 20 on any deterministic failure (engine10/output.ts
+            # exitCodeOf), the code podFailurePolicy above fails the Job on.
             - name: LOKI_DURABLE_STATE
               value: "1"
-            # Stable run id across pod restarts of THIS Job (the Helm fullname).
-            # Its reader, the object-store checkpoint sync, was removed; nothing
-            # in the image reads it now.
-            - name: LOKI_RUN_ID
-              value: {{ include "autonomi.fullname" . | quote }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -145,9 +141,8 @@ spec:
             {{- toYaml .Values.security.containerSecurityContext | nindent 12 }}
           volumeMounts:
             {{- if .Values.persistence.checkpoints.enabled }}
-            # ONE durable volume at the WORKDIR makes the entire per-build state
-            # (.loki/state, checkpoints, queue, signals, the worker JSONL audit,
-            # the feature branch, refs/loki/cp/* in .git) survive pod loss.
+            # One volume at the WORKDIR: the checkout and its .loki run folder
+            # outlive the pod, so a retried pod sees them.
             - name: workspace
               mountPath: /workspace
             {{- end }}

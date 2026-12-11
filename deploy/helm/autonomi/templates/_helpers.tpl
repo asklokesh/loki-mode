@@ -305,6 +305,9 @@ multiple templates is harmless (the first failing one stops the render).
 {{- if and .Values.worker.autoscaling.enabled .Values.keda.enabled }}
 {{- fail "Set only one of worker.autoscaling.enabled or keda.enabled (KEDA manages its own HPA)." }}
 {{- end }}
+{{- if and (has .Values.worker.mode (list "deployment" "serverless")) (not (include "autonomi.hubQueueOn" .)) (not .Values.queue.command) }}
+{{- fail (printf "worker.mode=%s takes its work from the Hub queue: set worker.hubQueue.enabled=true, or set queue.command to your own consumer." .Values.worker.mode) }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -467,6 +470,19 @@ or serverless mode).
 {{- end }}
 {{- end }}
 
+{{- /* The KEDA stats token: worker.hubQueue.statsTokenSecret when both its name
+and key are set (a token with only the Hub's queue:stats scope), else the worker
+token above. */}}
+{{- define "autonomi.hubQueueStatsSecretName" -}}
+{{- $s := .Values.worker.hubQueue.statsTokenSecret }}
+{{- if and $s $s.name $s.key }}{{ $s.name }}{{ else }}{{ include "autonomi.hubQueueTokenSecretName" . }}{{ end }}
+{{- end }}
+
+{{- define "autonomi.hubQueueStatsKey" -}}
+{{- $s := .Values.worker.hubQueue.statsTokenSecret }}
+{{- if and $s $s.name $s.key }}{{ $s.key }}{{ else }}{{ include "autonomi.hubQueueTokenKey" . }}{{ end }}
+{{- end }}
+
 {{- define "autonomi.hubQueueTokenKey" -}}
 {{- if and .Values.worker.hubQueue .Values.worker.hubQueue.tokenSecret .Values.worker.hubQueue.tokenSecret.key }}
 {{- .Values.worker.hubQueue.tokenSecret.key }}
@@ -495,8 +511,6 @@ queue is on and a secret is named there, else the chart's control token.
 {{- define "autonomi.hubQueueEnv" -}}
 {{- if include "autonomi.hubQueueOn" . -}}
 - name: LOKI_QUEUE
-  value: "control"
-- name: LOKI_QUEUE_BACKEND
   value: "control"
 {{- if .Values.worker.hubQueue.anyRepo }}
 - name: LOKI_QUEUE_ANY_REPO

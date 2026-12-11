@@ -5,12 +5,10 @@ item and scales the fleet from zero on demand, so there is no idle cost. KEDA
 must be installed in-cluster (keda.sh CRDs); the chart renders the CRD, it does
 not install the operator.
 
-HONESTY: needs a queue + KEDA, and each per-item Job inherits the same
-empty-/workspace caveat as the default Job (pre-seed the volume or use
-workspace.initClone). The per-item command defaults to queue.command, which ships
-a reference redis/file consumer (autonomy/queue-consumer.sh); supply your own only
-for a different queue backend. This template forces it into one-shot mode so each
-Job processes exactly one item.
+Each Job runs `loki queue work --once` (queue.command overrides it): it leases
+one item from the Hub queue, clones what it needs into an emptyDir /workspace,
+runs it and exits. When the pod is lost the Hub lease expires and the item is
+leased again by a later Job, which starts it again from the Hub's record.
 */}}
 {{- if eq (include "autonomi.workerMode" .) "serverless" }}
 apiVersion: keda.sh/v1alpha1
@@ -26,6 +24,20 @@ spec:
   jobTargetRef:
     backoffLimit: {{ .Values.worker.backoffLimit }}
     activeDeadlineSeconds: {{ .Values.worker.activeDeadlineSeconds }}
+    # Same rules as the job-mode Job: exit 20 is a deterministic failure (fail
+    # now); a pod disruption (eviction, preemption, node drain) does not count
+    # against backoffLimit. Needs restartPolicy: Never (Kubernetes 1.31+).
+    podFailurePolicy:
+      rules:
+        - action: FailJob
+          onExitCodes:
+            containerName: worker
+            operator: In
+            values:
+              - {{ .Values.worker.exitCodes.terminalFailure }}
+        - action: Ignore
+          onPodConditions:
+            - type: DisruptionTarget
     template:
       metadata:
         {{- with .Values.worker.podAnnotations }}
@@ -41,25 +53,24 @@ spec:
         {{- end }}
         serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
         restartPolicy: Never
+        {{- with .Values.worker.runtimeClassName }}
+        runtimeClassName: {{ . | quote }}
+        {{- end }}
         securityContext:
           {{- toYaml .Values.security.podSecurityContext | nindent 10 }}
-        {{- if and .Values.workspace.initClone.enabled .Values.persistence.checkpoints.enabled }}
-        # Optional repo-clone init-container, identical to the Job path: seeds
-        # /workspace before the worker runs so a per-item Job is not empty.
-        initContainers:
-          {{- include "autonomi.workspace.initContainer" . | nindent 10 }}
-        {{- end }}
         containers:
           - name: worker
             image: {{ include "autonomi.image" . }}
             imagePullPolicy: {{ .Values.image.pullPolicy }}
-            {{- with .Values.queue.command }}
-            # Per-item consumer command. The default loki image ships a reference
-            # redis/file queue-consumer (autonomy/queue-consumer.sh, the
-            # queue.command default); override for a different backend or image.
             command:
+              {{- with .Values.queue.command }}
               {{- toYaml . | nindent 14 }}
-            {{- end }}
+              {{- else }}
+              - loki
+              - queue
+              - work
+              - --once
+              {{- end }}
             envFrom:
               - configMapRef:
                   name: {{ include "autonomi.fullname" . }}
@@ -70,20 +81,11 @@ spec:
                 value: "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}"
               {{- include "autonomi.workerControlTokenEnv" . | nindent 14 }}
               {{- with include "autonomi.hubQueueEnv" . }}
-              # worker.hubQueue: take one item from the Hub's queue (loki queue work --once)
+              # worker.hubQueue: take one item from the Hub's queue
               {{- . | nindent 14 }}
               {{- end }}
-              # Serverless ScaledJob = ONE work item per Job. Force the reference
-              # consumer into one-shot mode so it pulls a single item and exits,
-              # instead of draining the whole queue in a single Job (which would
-              # defeat the per-item scale-to-zero model). Deployment (loop) mode
-              # does NOT set this, so the long-running consumer keeps looping.
-              - name: LOKI_QUEUE_ONESHOT
-                value: "1"
               - name: LOKI_DURABLE_STATE
                 value: "1"
-              - name: LOKI_RUN_ID
-                value: {{ include "autonomi.fullname" . | quote }}
               {{- with .Values.queue.extraEnv }}
               {{- toYaml . | nindent 14 }}
               {{- end }}
@@ -95,16 +97,12 @@ spec:
             securityContext:
               {{- toYaml .Values.security.containerSecurityContext | nindent 14 }}
             volumeMounts:
-              {{- if .Values.persistence.checkpoints.enabled }}
               - name: workspace
                 mountPath: /workspace
-              {{- end }}
         volumes:
-          {{- if .Values.persistence.checkpoints.enabled }}
+          # Scratch only: the Hub queue holds the work, not this volume.
           - name: workspace
-            persistentVolumeClaim:
-              claimName: {{ .Values.persistence.checkpoints.existingClaim | default (printf "%s-checkpoints" (include "autonomi.fullname" .)) }}
-          {{- end }}
+            emptyDir: {}
         {{- with .Values.worker.nodeSelector }}
         nodeSelector:
           {{- toYaml . | nindent 10 }}
@@ -121,8 +119,8 @@ spec:
   triggers:
     {{- . | nindent 4 }}
   {{- else }}
-  # HONESTY: no keda.triggers supplied. This ScaledJob is inert and never scales
-  # until you add at least one trigger (see keda.triggers in values.yaml).
+  # No trigger: worker.hubQueue.scaleOnQueued is off and keda.triggers is
+  # empty, so this ScaledJob never scales until you add one.
   triggers: []
   {{- end }}
 {{- end }}

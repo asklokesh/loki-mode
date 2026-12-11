@@ -469,18 +469,27 @@ if command -v helm >/dev/null 2>&1; then
     case "$t" in *LOKI_AIRGAP*|*LOKI_TENANCY*|*@latest*|*"Error"*) bad "old-typed values switched a profile setting on or failed to render" ;; *) ok "old-typed values switch no profile setting on (string config.airgap, tenancy, malformed digest ignored)" ;; esac
     if helm template rel "$H" --set secrets.controlToken=E3PINNED > "$T/def.yaml" 2>"$T/def.err"; then
         d="$(cat "$T/def.yaml")"
-        case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*seccompProfile*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, seccomp, ingress from, digest)" ;; esac
+        case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, ingress from, digest; seccomp RuntimeDefault is the default since #828)" ;; esac
         has "default render still has the chart-made token Secret" "$d" "name: rel-autonomi-control-token"
         has "default render still has the worker Job" "$d" "name: rel-autonomi-worker"
         has "default render still mounts the service account token in the Control Plane pod" "$d" "automountServiceAccountToken: true"
     else
         bad "default render failed: $(head -c 200 "$T/def.err")"
     fi
-    # GAP-PODS: worker.hubQueue.enabled is one switch for runs in pods: the Hub queue env on the Hub, the worker and the ScaledJob, the token
-    # from the named secret, and a metrics-api trigger on GET /v1/queue/stats with its TriggerAuthentication. Off (the default) renders none of it.
-    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.enabled=true --set worker.hubQueue.tokenSecret.name=hub-owner --set worker.hubQueue.tokenSecret.key=TOKEN > "$T/hubq.yaml" 2>"$T/hubq.err"; then
+    # GAP-PODS / #828: worker.hubQueue (on by default) is the deployment and serverless work source: the Hub queue env on the Hub, the worker
+    # and the ScaledJob run `loki queue work`, the token from the named secret, and a metrics-api trigger on GET /v1/queue/stats with its
+    # TriggerAuthentication (statsTokenSecret when set). Off with no queue.command, the render fails.
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.tokenSecret.name=hub-owner --set worker.hubQueue.tokenSecret.key=TOKEN --set worker.runtimeClassName=gvisor > "$T/hubq.yaml" 2>"$T/hubq.err"; then
         hq="$(cat "$T/hubq.yaml")"
-        has "hub queue: the worker takes Hub work (LOKI_QUEUE_BACKEND=control)" "$hq" "name: LOKI_QUEUE_BACKEND"
+        has "hub queue: the ScaledJob runs loki queue work --once" "$hq" "- loki
+              - queue
+              - work
+              - --once"
+        has "hub queue: the ScaledJob does not count a pod disruption as a failure" "$hq" "type: DisruptionTarget"
+        has "hub queue: the ScaledJob work folder is an emptyDir, not a claim" "$hq" "emptyDir: {}"
+        has "worker: runtimeClassName reaches the pod" "$hq" 'runtimeClassName: "gvisor"'
+        has "worker: seccomp RuntimeDefault (Pod Security restricted)" "$hq" "type: RuntimeDefault"
+        case "$hq" in *LOKI_RUN_ID*|*queue-consumer*|*LOKI_QUEUE_BACKEND*|*rel-autonomi-checkpoints*) bad "hub queue: a removed setting, the old consumer or the workspace claim still renders" ;; *) ok "hub queue: no LOKI_RUN_ID, old consumer or workspace claim" ;; esac
         has "hub queue: the worker serves any repository" "$hq" "name: LOKI_QUEUE_ANY_REPO"
         has "hub queue: KEDA scales on the Hub's queued count" "$hq" "valueLocation: states.queued"
         has "hub queue: KEDA reads /v1/queue/stats on the in-cluster Hub" "$hq" "url: http://rel-autonomi-controlplane:47821/v1/queue/stats"
@@ -489,10 +498,21 @@ if command -v helm >/dev/null 2>&1; then
     else
         bad "hub queue render failed: $(head -c 200 "$T/hubq.err")"
     fi
-    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless > "$T/hubq0.yaml" 2>/dev/null; then
-        case "$(cat "$T/hubq0.yaml")" in *LOKI_QUEUE_ANY_REPO*|*TriggerAuthentication*|*states.queued*) bad "hub queue off still renders Hub queue settings" ;; *) ok "hub queue off (the default) renders no Hub queue settings" ;; esac
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.statsTokenSecret.name=hub-stats --set worker.hubQueue.statsTokenSecret.key=STATS > "$T/hubqs.yaml" 2>/dev/null; then
+        has "hub queue: KEDA reads queue stats with the stats token secret" "$(cat "$T/hubqs.yaml")" 'name: hub-stats
+      key: "STATS"'
     else
-        bad "serverless render without the hub queue failed"
+        bad "serverless render with a stats token failed"
+    fi
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.enabled=false --set 'queue.command={my-consumer}' > "$T/hubq0.yaml" 2>/dev/null; then
+        case "$(cat "$T/hubq0.yaml")" in *LOKI_QUEUE_ANY_REPO*|*TriggerAuthentication*|*states.queued*) bad "hub queue off still renders Hub queue settings" ;; *) ok "hub queue off with an own queue.command renders no Hub queue settings" ;; esac
+    else
+        bad "serverless render with an own queue.command failed"
+    fi
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.enabled=false > /dev/null 2>&1; then
+        bad "serverless with neither the Hub queue nor queue.command rendered"
+    else
+        ok "serverless with neither the Hub queue nor queue.command refuses to render"
     fi
     if helm template rel "$H" "${E[@]}" > "$T/ent.yaml" 2>"$T/ent.err"; then
         python3 -I - "$T/ent.yaml" > "$T/ent.res" 2>&1 <<'PY'

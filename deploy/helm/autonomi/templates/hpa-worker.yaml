@@ -1,6 +1,6 @@
 {{- /*
 An HPA cannot target a Job; the default worker is a run-to-completion Job. This
-renders ONLY for the (not-yet-implemented) long-running queue-consumer
+renders ONLY for the long-running worker
 Deployment mode, so enabling autoscaling in the default Job mode is a no-op
 rather than producing an HPA pointed at a nonexistent Deployment.
 */}}
