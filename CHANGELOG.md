@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.243.0 - `loki deploy` and `loki github publish` work with the default engine's receipts
+
+A fault fix (#838) and more cleanup (#777). Nothing here was run through the test suites yet; see Limits.
+
+### Fixed
+- `loki deploy --execute` and `loki github publish` looked for a receipt only in a folder older releases wrote, so they refused every run by the default engine with "no Evidence Receipt found". They now read the run receipts. The gate takes the newest receipt that records the commit being deployed and refuses unless its recorded tree is that commit's tree, the change from its base commit re-derived on this machine matches the hash in the receipt, and `loki verify <run id>` passes. Each refusal is one line: TAMPERED, UNCHECKED, UNSIGNED, or intact but the run did not verify.
+- `loki outcomes` reads run receipts and reports whether each run's change survived or was reverted.
+- The per-run history in `loki cost` (also `--json` and `--csv`) and the Hub's cost timeline list one row per run: run id, sealed time, model, cost and verdict.
+- `loki own` and `loki handoff` print the handoff the run wrote; `--md` copies it into the project.
+- `loki status --json` under the shell route prints the run status. The fleet runs view and the MCP state tool read each project's newest run.
+- Bare `loki verify` goes to the default engine whenever a run exists, and the shell verifier's banner no longer reports NOT VERIFIED because of files from older releases.
+
+### Removed
+- `loki deploy --allow-unanchored`: a run receipt always records the commit it verified, so there is nothing unanchored to allow. The flag exits with one line.
+- `loki receipt passport` and `loki receipt chain`, with pointers to `loki verify <run id> --export-dsse` and `loki verify <run id>`.
+- `loki cockpit`, bare `loki metrics` and `loki report metrics`: everything they showed came from the removed engine. Each prints one line pointing to `loki status`, `loki runs` or `loki report kpis`. `loki metrics prometheus` is unchanged.
+- The Hub's tasks routes answer 410 with a pointer to the queue and runs routes; nothing wrote what they read.
+- From JSON outputs, fields nothing can fill: `iteration` in fleet runs, `files_changed` in cost history, `autonomy_state` and `continuity_exists` in the MCP state tool (which gains `latest_run`).
+- The chart receiver's route that published a signing key which signed nothing. Workers sign the receipts they seal.
+
+### Size
+- 45 files, 475 lines added and 5,316 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the chart lints; the release syntax gate, version consistency and the secret scan pass; no label file changed.
+- The deploy gate was tried on temporary repositories with a receipt signed under a throwaway home: a good receipt passes; a moved HEAD, a bad signature, a wrong tree and a wrong change hash each refuse with their own line. `loki outcomes` and the cost history were tried the same way.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). No real deploy and no real `loki github publish` was made with the new gate.
+- The gate trusts receipts signed by a key this machine holds. A receipt sealed on another machine reads UNCHECKED and refuses unless its public key is listed as a retired key.
+- When two runs recorded the same commit, the gate reads only the newer receipt; if that one did not verify, the deploy is refused even if the older one did.
+- Scripts in the tools folder that read the older proof format remain; they are not `loki` commands and find nothing to read. The "current run" section of `loki cost` still reads a metrics folder the default engine may not write.
+
+### Truth meter
+- Truth meter: not measured on this candidate (14d68f404); no score exists on this machine.
+
 ## v11.242.0 - every `loki receipt` command acts on a run id and its receipt; the MCP registry job passes on a rerun
 
 More of the cleanup (#777, #837). Nothing here was run through the test suites yet; see Limits.
