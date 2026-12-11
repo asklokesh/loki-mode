@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.234.0 - goals worked as a program of parts (`loki start --program`); ultracode for large tasks; no size or count limit Loki sets itself
+
+Second part of the work to remove every limit Loki itself imposes and to let a goal run for days or weeks (#827). Nothing here was run through the test suites or a real model run yet; see Limits.
+
+### Added
+- `loki start --program "<goal>"` (experimental): a goal is worked as a program. A planner plans one round of parts at a time from a record on disk; each part is an ordinary run with its own receipt and its acceptance lines handed over word for word; parts land on a program branch (created first when you are on the default branch, never silently on it). An expired login, spent credit, a usage pause or a cancel sends the part back to planned and exits without counting as a failure. At the end the driver re-runs each part's kept proof on the final tree, reopens any line that is not green there, and prints an account: parts with receipts, lines proven and by which receipt, lines dropped with reasons, the file inventory, the old-behaviour comparison, cost and time, the label and the reason it is not higher, and the push and pull request commands. A bare `loki start` in a folder with an open program continues it; `--fresh --program` sets the old one aside and starts new.
+- `loki status` shows a program: its goal, round, parts by state, lines proven, whether it is running, waiting (with the reset time) or stopped, cost and the next step. `loki answer` reaches the next round's planner. Output is unchanged when no program exists.
+- The build session of a task judged large runs with Claude Code's ultracode (its own multi-agent workflows) by default, on both routes. Small and normal tasks are unchanged. The run records "requested", and "used" only when a nested agent was actually seen. `LOKI_E10_ULTRACODE=0` turns it off; `=1` forces it on.
+
+### Changed
+- No default cap on judge calls (it was 6 per run). The same question on an unchanged tree is answered from the run's record at no cost.
+- A session the watchdog stopped is continued, but only while a measured count improves or a planned file appears; the first resume without either ends it.
+- A pause lasts until you resume or cancel (the hang rule was ending it after 30 minutes).
+- The watchdog treats a multi-agent session's progress and finished nested agents as signs of life, and still ends one that only churns agents without changing a file (about 3 hours by default).
+- Plans, promises, acceptance lists, proofs and reviews cover the whole goal: no cut at 5 promise lines, 10 plan lines, 12 proof asks, 50 acceptance lines or 240,000 characters of diff. Large diffs and long lists are checked in parts, and the record says how many; a part that got no answer is a not-checked line, never a pass.
+- A prompt over 100,000 bytes goes to Claude on standard input, and a brief of that size goes to the session as a file, so the operating system's per-argument limit no longer applies. No default 2 hour timeout on engine sessions.
+- The Hub's New work box takes 100,000 characters (was 10,000), and a description too large for one argument is started as a file.
+- A user's `--parallel` above 4, continue count above 10, proof loop count, split slice count and modernize worker count are honoured.
+- A split whose planner could not answer (login, limit, credit) exits resumable instead of running the whole task as one run; a local split keeps running independent parts after one fails.
+
+### Removed
+- 72 settings that no code read, with their documentation; three MCP tools that read files only the removed engine wrote (the server has 45 tools); about 1,000 lines of documentation of the removed engine's settings and gates; comments in 75 files that described it as running.
+- The fixed counts and cuts listed above.
+
+### Not shipped, and why
+- Automatic entry into a program from a one-line goal. It waits for one real-model program run and for the pull request at the end; until then the flag is the entry.
+- Loading a repository's own Claude Code setup (skills, hooks, subagents, MCP servers) inside engine sessions. On the command-line route a repository setting could switch off Loki's command guard; it waits for the container tier.
+- Parallel parts and a pull request per round.
+
+### Size
+- 166 files, about 2,540 lines added and 2,030 deleted. Product source: about 1,650 added, 940 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the release syntax gate passes; no label file changed.
+- One program was run end to end through the real engine on the test stub: two parts over two rounds, the closing check, label VERIFIED; a part that broke an earlier part's work was caught by the closing check; a kill -9 mid-part was recovered and the part recorded once; a large goal without the flag took the ordinary path with one judge call. That run found and fixed three faults before release.
+- Unit checks for the judge reuse, the watchdog rules, the nested-agent counter, the review in parts and the program record were run once from source.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- No real model has answered a program planning round. The program road is unmeasured on cost, time and outcome.
+- Ultracode has not been seen on a real large task: its cost is unmeasured, and whether a headless session waits for its workflow to finish is not confirmed. On the command-line route the watchdog cannot observe a workflow.
+- Dollars include nested agents when Claude Code reports its total; a session killed first may miss them, and says so. Token counts cover the main agent only.
+- These changes reach ordinary runs: judge questions past the old sixth call now make model calls; the promise judge reads the whole task; long plans reach the implementer in full. Their effect on small-task cost and labels is not measured.
+- Program parts run one after another, on one machine, in one repository. With no proof road, or for a line with no kept proof script, the line cannot be shown green at the end and the program ends PARTIAL.
+- A program does not restart by itself after a reboot; `loki start` in the folder continues it.
+
+### Truth meter
+- Truth meter: not measured on this candidate (fe8a77dc1); no score exists on this machine.
+
 ## v11.233.0 - a run waits out a usage limit and goes on by itself; Loki's own default limits removed (first part)
 
 First part of the work to remove every limit Loki itself imposes, so a goal can run for days or weeks (#827). Nothing here was run through the test suites or a real run yet; see Limits.
