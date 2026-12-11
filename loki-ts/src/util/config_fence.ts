@@ -7,27 +7,30 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { LOCKFILE, MANIFEST, manifestChanged } from "../e10ext/commit_filter.ts";
 import { isFencedPath, taskNamesFenced, TEST_DIR } from "./config_paths.ts";
 import { safeGit } from "./safe_git.ts";
+import { fullSpecText } from "./spec_file.ts";
 
 const MAX_BYTES = 32 * 1024 * 1024, LIST_BUFFER = 256 * 1024 * 1024, LIST_TIMEOUT_MS = 60_000; // the ls-files output of a 100k-file repo is megabytes: the default 1 MiB buffer would throw
-export const FENCE_TASK_MAX = 8000; // one length at tool time and at restore time
 export const FENCE_STAGES: ReadonlySet<string> = new Set(["implement", "fix"]);
 /** Default ON; LOKI_CONFIG_FENCE=0 opts out. A task that names a setting concept (strict, coverage threshold, setup file, lint rule, a dependency to add) is allowed the matching config edit (util/config_paths.ts). */
 export const fenceEnabled = (stage: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean => !!stage && FENCE_STAGES.has(stage) && env["LOKI_CONFIG_FENCE"] !== "0";
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 160);
 
-/** The task text the engine already carries (the env var, else the run's issue json), cut once to FENCE_TASK_MAX. Empty when unknown: the fence then holds. */
+/** The task text the engine already carries (the env var, else the run's issue json), whole. NO-LIMITS (#827): the 8000-character cut is gone, so a file the task
+ *  names past that point is allowed at tool time and at restore time alike. A spec handed over as its file stays in its pointer form here (session.ts carries
+ *  this text in an environment string, which the OS bounds); allowFor reads the whole file. Empty when unknown: the fence then holds. */
 export function fenceTask(env: NodeJS.ProcessEnv = process.env, runDir?: string): string {
-  if (env["LOKI_E10_TASK_TEXT"]) return env["LOKI_E10_TASK_TEXT"].slice(0, FENCE_TASK_MAX);
+  if (env["LOKI_E10_TASK_TEXT"]) return env["LOKI_E10_TASK_TEXT"];
   for (const p of [env["LOKI_E10_ISSUE_JSON"], runDir ? join(runDir, "issue.json") : undefined]) {
     if (!p || !existsSync(p)) continue;
-    try { const i = JSON.parse(readFileSync(p, "utf8")) as { title?: string; body?: string }; const t = [i.title, i.body].filter((s) => typeof s === "string" && s).join("\n\n"); if (t) return t.slice(0, FENCE_TASK_MAX); } catch { /* unreadable: next */ }
+    try { const i = JSON.parse(readFileSync(p, "utf8")) as { title?: string; body?: string }; const t = [i.title, i.body].filter((s) => typeof s === "string" && s).join("\n\n"); if (t) return t; } catch { /* unreadable: next */ }
   }
   return "";
 }
 
 export type FenceAllow = (rel: string) => boolean;
-/** A fenced path is editable when the task names it or a spec conflict allowlisted it for this session. */
-export const allowFor = (task: string, allowed: Iterable<string> = []): FenceAllow => { const a = new Set(allowed); return (rel) => a.has(rel) || taskNamesFenced(task, rel); };
+/** A fenced path is editable when the task names it or a spec conflict allowlisted it for this session. The task is matched whole: a spec task in its pointer
+ *  form (util/spec_file.ts specTaskText) is read from its file once, here (fullSpecText; the pointer text itself when the file cannot be read). */
+export const allowFor = (task: string, allowed: Iterable<string> = []): FenceAllow => { const a = new Set(allowed), whole = fullSpecText(task); return (rel) => a.has(rel) || taskNamesFenced(whole, rel); };
 
 // HARNESS-OUTPUTS: a stage brief can name a file under .loki/ for the session to write (plan-output.txt, plan-scope.json, project-model.answer.json,
 // spec-criteria.json). session.ts passes those exact absolute paths in this env var; the .loki/ deny lets each one through and nothing else.

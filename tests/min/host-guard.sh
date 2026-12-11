@@ -479,7 +479,7 @@ import { join } from "node:path";
 const [src, T] = process.argv.slice(2) as [string, string];
 const { createConfigFenceHook } = await import(`${src}/runner/host_guard.ts`);
 const { createSessionRunner } = await import(`${src}/engine10/session.ts`);
-const { readFenceRecord, fenceNotes, capFenceVerdict, mergeDenials, snapshotFenced, restoreFenced, allowFor, FENCE_TASK_MAX } = await import(`${src}/util/config_fence.ts`);
+const { readFenceRecord, fenceNotes, capFenceVerdict, mergeDenials, snapshotFenced, restoreFenced, allowFor } = await import(`${src}/util/config_fence.ts`);
 const { isFencedPath } = await import(`${src}/util/config_paths.ts`);
 const { LOCKFILE_NAMES } = await import(`${src}/util/lock_ecosystems.ts`);
 const { LOCKFILE: CF_LOCK } = await import(`${src}/e10ext/commit_filter.ts`);
@@ -622,9 +622,9 @@ say("leg12-kept", ["tests/tsconfig.json", "test/jest.config.json", "__tests__/x/
   await go("it13c"); await go("it13d"); say("leg13-forged-created-line-allows-nothing", readFileSync(join(d, "tsconfig.json"), "utf8").includes('"strict":false')); }
 // 5. a fixture project's config is test data, never deleted or fenced
 r = await run("leg8", "Fix src/a.ts", `mkdir -p tests/fixtures/app; printf '{}' > tests/fixtures/app/tsconfig.json; echo LOKI_DONE`); await r.call("it8"); say("leg8-fixture-kept", existsSync(join(r.d, "tests/fixtures/app/tsconfig.json")));
-// 6. one task text at tool time and at restore time (cut once, to FENCE_TASK_MAX)
+// 6. one task text at tool time and at restore time, whole (#827: the 8000-character cut is gone, so a name past it allows the edit at both)
 r = await run("leg9", "y".repeat(9000) + " now enable tsconfig strict", `printf '%s' "\${#LOKI_E10_FENCE_TASK}" > fence-len.txt; sed -i.bak 's/false/true/' tsconfig.json; rm -f tsconfig.json.bak; echo LOKI_DONE`); await r.call("it9");
-say("leg9-env-len", readFileSync(join(r.d, "fence-len.txt"), "utf8")); say("leg9-cap", FENCE_TASK_MAX); say("leg9-restore-uses-same-text", readFileSync(join(r.d, "tsconfig.json"), "utf8").includes('"strict":false'));
+say("leg9-env-len", readFileSync(join(r.d, "fence-len.txt"), "utf8")); say("leg9-restore-uses-same-text", readFileSync(join(r.d, "tsconfig.json"), "utf8").includes('"strict":false'));
 // 7. a restore that cannot write (read-only file) is reported, never thrown; the rest is still restored
 r = await run("leg10", "Fix src/a.ts", `printf 'export default { x: 1 };\n' > vitest.config.ts; sed -i.bak 's/false/true/' tsconfig.json; rm -f tsconfig.json.bak; chmod 444 tsconfig.json; echo LOKI_DONE`); res = await r.call("it10");
 say("leg10-resolved", res.markers.done); say("leg10-other-restored", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim());
@@ -729,8 +729,8 @@ fchk "allowlist is named on the receipt" "leg6-note true"
 
 fchk "LOKI_CONFIG_FENCE=0: a session keeps its config edit" "leg7-opt-out-edit-kept true"
 fchk "a created fixture project config is not deleted" "leg8-fixture-kept true"
-fchk "tool-time task text is cut to FENCE_TASK_MAX" "leg9-env-len 8000"
-fchk "restore uses the same cut text (a name past the cut does not allow)" "leg9-restore-uses-same-text true"
+fchk "tool-time task text is the whole task (#827: no 8000-character cut)" "leg9-env-len 9027"
+fchk "restore uses the same whole text (a name past 8000 characters allows the edit)" "leg9-restore-uses-same-text false"
 fchk "restore failure does not stop the session" "leg10-resolved true"
 fchk "restore failure: the other file is still restored" "leg10-other-restored export default {};"
 fchk "restore failure is recorded" "leg10-failure-recorded true"
