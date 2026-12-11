@@ -12,14 +12,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
     LOKI_LEGACY_BASH LOKI_TS_ENTRY BUN_FROM_SOURCE
 export PYTHONDONTWRITEBYTECODE=1
 export LOKI_TELEMETRY_DISABLED=true DO_NOT_TRACK=1 LOKI_NO_UPDATE_CHECK=1 CI=true \
-    LOKI_NO_BROWSER=1 LOKI_DASHBOARD=false LOKI_CONTROL=0 LOKI_DELEGATE_PR=0 \
-    LOKI_JUDGE=off # JUDGE (features/opus_consult.ts): no model judgment call in a hermetic test; the judge legs pass LOKI_JUDGE=on with a stubbed call
-# RELEASE B2 (2026-12-10): every claude text task now takes the work road by default (proved promise lines decide the label). The e2e stub writes no proof
-# script, so under that default a stub text run would leave its lines unproved and end PARTIAL. The suites therefore run with the documented opt-out and
-# DO NOT EXERCISE THE NEW DEFAULT; the work-road legs (RW-02, B2) opt in with LOKI_E10_ONE_ROAD=1, and the DEFAULT ROAD legs (#819, engine10-e2e-stub.sh
-# DR-1 to DR-4) unset it. The stub writes a proof script under E2E_STUB_PROOF=multiply (opt-in: a default-on proof would change the no-script legs and
-# every mode whose change is not multiply()). Dropping this line needs one full pass to see which expectations move, and E2E_STUB_PROOF set beside it.
-export LOKI_E10_ONE_ROAD=0
+    LOKI_NO_BROWSER=1 LOKI_DASHBOARD=false LOKI_CONTROL=0 LOKI_DELEGATE_PR=0
+# The suites run on the user defaults (#819): the work road for a text task and the judges on. The e2e stub writes a proof script and answers each judge
+# question with no usable answer, so the rule decides (tests/min/fixtures/e2e/bin/claude); a leg that tests the plain road sets LOKI_E10_ONE_ROAD=0 itself.
 # A test that runs inside a container (some CI does) must not bind the dashboard for publishing; legs that test that set it themselves.
 export LOKI_IN_CONTAINER=0
 
@@ -40,6 +35,14 @@ mkdir -p "$T/home"
 # skip their legs (run-safety's 18 real-vitest legs, twice on 2026-11-19). Only the download cache is shared; no npm config or credentials are.
 export npm_config_cache="${npm_config_cache:-${HOME:+$HOME/.npm}}"
 export HOME="$T/home"
+# No real model, ever (#819, the judges are on): no caller key or token reaches a suite, and Claude Code's config dir is the throwaway one. With
+# CLAUDE_CONFIG_DIR set, Claude Code (the real CLI on PATH and the SDK's bundled binary, which a tool-less judge call off the CLI invoker runs) names its
+# macOS keychain item with a hash of that dir, so it never finds the person's login (cli-entrypoints.sh SIGN-IN GUARD). false-verified.sh's opt-in real
+# mode (FV_REAL_CLAUDE, a person runs it) keeps the caller's sign-in.
+if [ -z "${FV_REAL_CLAUDE:-}" ]; then
+    unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+    export CLAUDE_CONFIG_DIR="$HOME/.claude"
+fi
 
 ok()  { printf '  PASS: %s\n' "$1"; _min_pass=$((_min_pass + 1)); }
 bad() { printf '  FAIL: %s\n' "$1"; _min_fail=$((_min_fail + 1)); }

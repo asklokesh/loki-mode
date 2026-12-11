@@ -3380,6 +3380,7 @@ unset -f rw3_vm
 RWD="$T/rw02"; mkdir -p "$RWD/bin" "$RWD/cfg"
 cat > "$RWD/bin/claude" <<RWSTUB
 #!/bin/bash
+export E2E_STUB_PROOF="\${E2E_STUB_PROOF:-off}" # these legs script the session's proof (rw_proof, cfg/proof.sh); with none, the session leaves none
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ]; then
   [ -f "$RWD/cfg/proof.sh" ] && cp "$RWD/cfg/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"
   if [ -f "$RWD/cfg/shrink" ] && [ -f "\$LOKI_SCRATCH/acceptance.txt" ]; then head -1 "\$LOKI_SCRATCH/acceptance.txt" > "\$LOKI_SCRATCH/acceptance.new" && mv "\$LOKI_SCRATCH/acceptance.new" "\$LOKI_SCRATCH/acceptance.txt"; fi
@@ -3409,8 +3410,8 @@ rw_engine() { # rw_engine <name> <task or file> [VAR=value...] -> RWOUT, RWRUN (
     RWDIR="$d"; RWP="$d/prompt"
     # LOKI_E10_DEFAULT_BUDGETS=1 below: the RW-02 legs read the issue cap rule (cap=2400), which sizes only a run cap; with no budget there is none (NO-DEFAULT-BUDGET)
     RWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$RWD/bin/claude" PATH="$FIX/bin:$PATH" \
-        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$RWP" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" LOKI_E10_ONE_ROAD=1 "$@" \
-        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null 2>&1)" # RELEASE B2: the RW-02 legs opt in to the work road (lib.sh sets the opt-out for the other suites); a leg that passes LOKI_E10_ONE_ROAD overrides it
+        E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$RWP" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null 2>&1)" # the work road is the default (RELEASE B2); a leg that passes LOKI_E10_ONE_ROAD=0 takes the plain road
     RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; RWSTAGES="$(tr '\n' ' ' < "$d/stub.log" 2>/dev/null)"
     echo "    sessions $name: $RWSTAGES"
 }
@@ -5124,12 +5125,13 @@ grep -q "KW-READ-MARK" "$KW_BRIEF" 2>/dev/null && grep -q "<untrusted-repository
     || bad "KNOW-READ: brief has mark=$(grep -c KW-READ-MARK "$KW_BRIEF" 2>/dev/null) gone=$(grep -c KW-GONE-MARK "$KW_BRIEF" 2>/dev/null); event '$KW_EV'"
 # ---- KNOW-WRITE end ----
 
-# ---- DEFAULT ROAD (#819): the work road a text task takes by default since v11.222.0 (lib.sh still exports LOKI_E10_ONE_ROAD=0 for every other leg) ----
-# These legs unset that opt-out, so they run the road a user gets. The stub writes a proof script only under E2E_STUB_PROOF=multiply (fixtures/e2e/bin/claude):
-# a real session on this road leaves one. Plants (each makes the named leg fail):
-#  D1. fixtures/e2e/bin/claude: drop the E2E_STUB_PROOF block (DR-1 reads PARTIAL: no proof, no fail-then-pass test).
-#  D2. that block: drop the "multiply gives" print, so a failure without the change is silent (DR-1 reads PARTIAL: proof_rerun.ts failsWithoutChange).
-#  D3. that block: check only that multiply exists (`typeof m === "function"`) (DR-2 reads the wrong multiply as met).
+# ---- DEFAULT ROAD (#819): the work road a text task takes by default since v11.222.0; every suite now runs it (tests/min/lib.sh sets no opt-out) ----
+# These legs pin it with the shared stub and no wrapper. The stub writes a proof script by default (fixtures/e2e/bin/claude _stub_proof), as a real session
+# on this road does; E2E_STUB_PROOF=off turns it off. Plants (each makes the named leg fail):
+#  D1. fixtures/e2e/bin/claude: drop the trap that calls _stub_proof (DR-1 reads PARTIAL: no proof, no fail-then-pass test).
+#  D2. _stub_proof: drop the "multiply gives" print, so a failure without the change is silent (DR-1 reads PARTIAL: proof_rerun.ts failsWithoutChange).
+#  D3. _stub_proof: check only that multiply exists (`typeof m === "function"`) (DR-2 reads the wrong multiply as met).
+#  D5. _stub_proof_on: return 1 for an unset E2E_STUB_PROOF (DR-1 reads PARTIAL: the default writes no proof).
 #  D4. supervisor.ts workRoad: return false (DR-1 and DR-3 read road=text).
 dr_run() { # dr_run <name> [VAR=value...]: the plain e2e task on the default road (LOKI_E10_ONE_ROAD unset), the shared stub, no wrapper -> RWOUT, RWRUN
     local name="$1" d; shift
@@ -5141,32 +5143,37 @@ dr_run() { # dr_run <name> [VAR=value...]: the plain e2e task on the default roa
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
     RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
 }
-dr_run proved E2E_STUB_PROOF=multiply; DRF="$(rw_facts)"
+dr_run proved; DRF="$(rw_facts)"
 # lines=0: the task has no list of its own; its one line is the title stand-in (src=title)
 case "$DRF" in "VERIFIED road=work source=text lines=0 receipt=met own=1 reruns=yes noscript=no "*) ok "DR-1 default road: a plain text task whose stub session leaves a proof script of the right multiply() is VERIFIED, its one line met by Loki's own run ($DRF)" ;; *) bad "DR-1 default road gave: $DRF ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-400))" ;; esac
-dr_run wrong E2E_STUB_PROOF=multiply E2E_STUB_MODE=wrong; DRF="$(rw_facts)"
+dr_run wrong E2E_STUB_MODE=wrong; DRF="$(rw_facts)"
 case "$DRF" in VERIFIED*|ALREADY_SATISFIED*) bad "DR-2 default road: a wrong multiply() with the same proof script reads $DRF" ;; *" road=work "*"receipt=unmet "*) ok "DR-2 default road: a wrong multiply() with the same proof script is held, its line unmet ($DRF)" ;; *) bad "DR-2 default road gave: $DRF" ;; esac
-dr_run noproof; DRF="$(rw_facts)"
-case "$DRF" in "PARTIAL road=work "*) ok "DR-3 default road: with no proof script (the stub's default, why lib.sh keeps LOKI_E10_ONE_ROAD=0 for the other legs) the right change is PARTIAL, never VERIFIED ($DRF)" ;; *) bad "DR-3 default road gave: $DRF" ;; esac
-dr_run optout E2E_STUB_PROOF=multiply LOKI_E10_ONE_ROAD=0; DRF="$(rw_facts)"
-case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 keeps the plain road and its VERIFIED, with the proof knob on ($DRF)" ;; *) bad "DR-4 opt-out gave: $DRF" ;; esac
+dr_run noproof E2E_STUB_PROOF=off; DRF="$(rw_facts)"
+case "$DRF" in "PARTIAL road=work "*) ok "DR-3 default road: with no proof script (E2E_STUB_PROOF=off) the right change is PARTIAL, never VERIFIED ($DRF)" ;; *) bad "DR-3 default road gave: $DRF" ;; esac
+dr_run optout LOKI_E10_ONE_ROAD=0; DRF="$(rw_facts)"
+case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 keeps the plain road and its VERIFIED, with the stub's proof on ($DRF)" ;; *) bad "DR-4 opt-out gave: $DRF" ;; esac
 # ---- DEFAULT ROAD end ----
 
 # ---- FIX IN RUN (founder order 2026-12-10, engine10/fix_in_run.ts, machine.ts closeOpenItems): a run that would end FAILED or PARTIAL has a model sort each
 # open item (fix now, not this change, cannot in this run) and fixes the fix-now items in the same run before seal. The judge is answered by the wrapper
-# below (FIR_MODE), the closure session's fix by FIR_FIX; LOKI_JUDGE=on for these legs only. The run: a wrong multiply(), normal fix rounds that change
-# nothing useful (E2E_STUB_FIX=noprogress), so the first reading is FAILED. Plants (each makes the named leg fail):
+# below (FIR_MODE), the closure session's fix by FIR_FIX; the judges are on, the user default (tests/min/lib.sh). The run: a wrong multiply(), normal fix
+# rounds that change nothing useful (E2E_STUB_FIX=noprogress), so the first reading is FAILED. FIR-4 (#800) instead gets its first hold from the seal
+# review alone (FIR_REVIEW, below). Plants (each makes the named leg fail):
 #  F1. machine.ts: drop `|| !judgeOff()` from the closeOpenItems gate (FIR-1 reads FAILED, no closure session).
 #  F2. machine.ts closeOpenItems: drop the `work = js.filter(... "fix" ...)` line's confidence test and give every item work (FIR-2 runs a session).
 #  F3. machine.ts closeOpenItems undo: `git revert` instead of the reverse diff and soft reset (FIR-3 head_ok=no and the notes.md edit is reverted); or
 #      `git reset --hard <head before the round>` (FIR-3: the notes.md edit the user made during the run is lost).
 #  F5. machine.ts closeOpenItems undo: drop the preDirty `keep` list (FIR-3: the round's commit holds the notes.md edit, the reverse diff removes it).
 #  F4. fix_in_run.ts outcomeLine: drop "(disclosed, not blocking)" (the item lines hold the label: FIR-1 reads PARTIAL).
+#  F6. machine.ts closeOpenItems: break when the first reading is PARTIAL (FIR-4 reads PARTIAL, no closure session: a seal-only finding is held).
+#  F7. fix_in_run.ts openItemsOf: skip the review kinds as it skips "review note" (FIR-4: the seal's block never reaches the judge or the builder).
 FIRD="$T/fir"; mkdir -p "$FIRD/bin"
 cat > "$FIRD/bin/claude" <<'FIRSTUB'
 #!/bin/bash
 # FIX IN RUN leg wrapper: answers the open-items judge from FIR_MODE (fix | cannot), any other judge with no usable answer, and the closure fix session
-# (its brief carries the judge's "Instruction: ") with FIR_FIX (fixit: multiply becomes a * b; touch: a comment only); everything else is the shared stub.
+# (its brief carries the judge's "Instruction: ") with FIR_FIX (fixit: multiply becomes a * b; touch: a comment only; negtest: adds a multiply test with a
+# negative number); everything else is the shared stub. FIR_REVIEW=late: every review reads the tree and blocks only a right multiply() that no test checks
+# with a negative number, so the reads while multiply() is wrong pass and the first block comes from the seal review (FIR-4).
 p=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && p="$a"; prev="$a"; done
 case "$p" in
   "Question (open-items)"*) [ -n "${FIR_DIRTY_FILE:-}" ] && printf 'notes\nthe user is still editing this\n' > "$FIR_DIRTY_FILE"
@@ -5181,12 +5188,19 @@ for l in block.split("\n"):
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "stub\n" + json.dumps({"items": items}), "total_cost_usd": 0.001}))' "$p" "${FIR_MODE:-fix}"; exit 0 ;;
   "Question ("*) echo '{"type":"result","subtype":"success","is_error":false,"result":"no answer","total_cost_usd":0}'; exit 0 ;;
 esac
+if [ "${FIR_REVIEW:-}" = late ]; then case "$p" in *"code reviewer"*)
+  [ -n "${FIR_LOG:-}" ] && echo review >> "$FIR_LOG.reviews"
+  if grep -q 'return a \* b;' calc.ts 2>/dev/null && ! grep -q 'multiply(-2, 3)' calc.test.ts 2>/dev/null; then
+    echo '{"type":"result","result":"VERDICT: BLOCK\n- DEFECT: no test checks multiply with a negative number (calc.test.ts)","total_cost_usd":0.01}'
+  else echo '{"type":"result","result":"VERDICT: PASS","total_cost_usd":0.01}'; fi
+  exit 0 ;; esac; fi
 if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"Instruction: "*)
   [ -n "${FIR_LOG:-}" ] && echo closurefix >> "$FIR_LOG"
   case "${FIR_FIX:-fixit}" in
     fixit) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])' ;;
     touch) printf '// closure round touched this\n' >> calc.ts ;;
     fixbreak) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])'; printf '{"ok": false}\n' > data.json ;;
+    negtest) printf '\ntest("multiply negative", () => {\n  expect((calc as unknown as { multiply: (a: number, b: number) => number }).multiply(-2, 3)).toBe(-6);\n});\n' >> calc.test.ts ;;
   esac
   echo "LOKI_DONE"; exit 0 ;; esac; fi
 if [ "${LOKI_E10_STAGE:-}" = implement ] && [ -n "${FIR_UTIL_EDIT:-}" ] && [ -f util.ts ] && ! grep -q 'touched by the build' util.ts; then printf '// touched by the build\n' >> util.ts; fi
@@ -5202,7 +5216,7 @@ fir_run() { # fir_run <name> [VAR=value...] -> FIR_FACTS: "<verdict> sessions=<c
     # notes.md: a tracked file the user edits while the run is in its closure phase (a run refuses to start on a dirty tracked tree), outside the change;
     # the wrapper writes the edit at the open-items judgment, before any round
     FIR_OUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIRD/bin/claude" FIX="$FIX" PATH="$FIX/bin:$PATH" \
-        FIR_DIRTY_FILE="$d/repo/notes.md" LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        FIR_DIRTY_FILE="$d/repo/notes.md" LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
     rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$d/repo/.loki/engine.json" 2>/dev/null)"
     tip="$(git -C "$d/repo" rev-parse -q --verify "refs/heads/loki/$rid" 2>/dev/null || echo none)"
@@ -5227,6 +5241,24 @@ fir_run cannot FIR_MODE=cannot
 case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
 fir_run nothing FIR_MODE=fix FIR_FIX=touch
 case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone, the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+# FIR-4 (#800): a finding first raised by the final seal review reaches the builder on the default settings. The verify fix round makes multiply() right
+# (E2E_STUB_FIX=fixit) after every in-run read, which passed the wrong one; the seal review then blocks for a missing negative-number test, the open-items
+# judge says fix now, one closure turn adds the test, the seal review reads it and passes, and that reading is published. Also asserted from the events: no
+# in-run review handed the finding back (every review.early handed 0) and a seal review ran more than once (FIR_LOG.reviews counts every review read).
+fir_run seal FIR_MODE=fix FIR_FIX=negtest FIR_REVIEW=late E2E_STUB_FIX=fixit LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1
+FIR4_EV="$(python3 -I - "$(dirname "$(ls "$T"/fir.seal.*/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")" <<'FIR4PY'
+import json, os, sys
+try: ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
+except Exception: print("no-events"); sys.exit(0)
+handed = sum(int((e.get("data") or {}).get("handed") or 0) for e in ev if e["type"] == "review.early")
+rounds = sum(1 for e in ev if e["type"] == "loop.repeat" and (e.get("data") or {}).get("closure") is True)
+print("early_handed=%d closure_rounds=%d" % (handed, rounds))
+FIR4PY
+)"
+FIR4_READS="$(cat "$T"/fir.seal.*/fir.log.reviews 2>/dev/null | wc -l | tr -d ' ')"
+case "$FIR_FACTS $FIR4_EV" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was PARTIAL, the published one is VERIFIED"*" early_handed=0 closure_rounds=1")
+    [ "${FIR4_READS:-0}" -ge 2 ] && ok "FIR-4 fix in run (#800): a finding only the seal review raised gets one builder turn on the default settings, the seal review reads the fix and the PARTIAL run is published VERIFIED ($FIR_FACTS $FIR4_EV reads=$FIR4_READS)" || bad "FIR-4: the seal review read only $FIR4_READS time(s) ($FIR_FACTS $FIR4_EV)" ;;
+    *) bad "FIR-4 fix in run (#800) gave: $FIR_FACTS $FIR4_EV reads=$FIR4_READS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
 # ---- FIX IN RUN end ----
 
 # ---- SCOPED ROUNDS: a fix-in-run round with a session is measured by verify's quick path (the checks that went to the builder, then the tests of the
@@ -5243,7 +5275,7 @@ sr_run() { # sr_run <name> [VAR=value...] -> SR_FACTS: "<verdict> verifies=<n> s
     printf 'import { expect, test } from "bun:test";\nimport { KIND } from "./util";\n\ntest("kind", () => {\n  expect(KIND).toBe("util");\n});\n' > "$d/repo/util.test.ts"
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml data.json other.test.ts util.ts util.test.ts; git -C "$d/repo" commit -q -m base
     SR_OUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIRD/bin/claude" FIX="$FIX" PATH="$FIX/bin:$PATH" \
-        LOKI_JUDGE=on LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong FIR_UTIL_EDIT=1 E2E_STUB_FIX=noprogress FIR_MODE=fix E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
+        LOKI_JUDGE_MAX=50 E2E_STUB_MODE=wrong FIR_UTIL_EDIT=1 E2E_STUB_FIX=noprogress FIR_MODE=fix E2E_STUB_LOG="$d/stub.log" FIR_LOG="$d/fir.log" LOKI_E10_PLAN=1 GH_TOKEN="$CANARY" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
     rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$d/repo/.loki/engine.json" 2>/dev/null)"
     SR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid" <<'SRPY'

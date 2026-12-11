@@ -800,7 +800,7 @@ console.log([errCard === null, onPath.length === 1 && onPath[0].on_path === true
 # `bare ||` from skip (the bare rows read today's reasons).
 PLB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
-for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // hermetic: no judge call (lib.sh sets it; the wipe above removed it)
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // this unit reads the rule-only plan record; a judge call off the CLI invoker would run the SDK binary
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), pr = await import(R + "/loki-ts/src/engine10/proof_rerun.ts");
 const errs = []; process.stderr.write = (s) => { errs.push(String(s)); return true; };
 const run = async (name, intake, mode) => {
@@ -828,7 +828,7 @@ console.log(out.join("|"));
 # from skip (the plan row reads skipped:small:true:false:false). Plant (4): plan.ts: drop "&& !pr.preset" from judgedPlan (the preset row reads planned).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
-for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // hermetic: no judge call (lib.sh sets it; the wipe above removed it)
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // this unit reads the rule-only plan record; a judge call off the CLI invoker would run the SDK binary
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), sz = await import(R + "/loki-ts/src/engine10/sizing.ts");
 const run = async (name, task, judged) => {
   const d = T + "/jup-" + name, rd = d + "/.loki/runs/r"; fs.mkdirSync(rd, { recursive: true }); execSync("git init -q", { cwd: d });

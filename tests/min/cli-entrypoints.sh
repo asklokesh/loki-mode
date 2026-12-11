@@ -505,8 +505,9 @@ fi
 #   H6. bin/loki: drop the R_ENGINE=answer arm: start --answer reaches no loki answer (nothing is BLOCKED is not printed).
 HT="$T/help-true"; mkdir -p "$HT/out"
 (cd "$HT" && git init -q repo && cd repo && git config user.name t && git config user.email t@example.com && git commit -q --allow-empty -m init && printf '# PRD\n\nAdd a hello function.\n' > prd.md)
-# ht DIR CMD: run CMD (a shell string; "$L" is bin/loki) in DIR, print its output then "rc=N" (a dummy key lets the dry-run preflight pass; nothing calls a model)
-ht() { (cd "$1" && L="$ROOT/bin/loki" LOKI_CONTROL=0 ANTHROPIC_API_KEY=dummy-not-a-key timeout 60 bash -c "$2" </dev/null 2>&1; printf '\nrc=%s\n' "$?"); }
+# ht DIR CMD: run CMD (a shell string; "$L" is bin/loki) in DIR, print its output then "rc=N" (a dummy key lets the dry-run preflight pass; nothing calls a model:
+# LOKI_JUDGE=off, because a judge off the CLI invoker would send that dummy key to the API)
+ht() { (cd "$1" && L="$ROOT/bin/loki" LOKI_CONTROL=0 LOKI_JUDGE=off ANTHROPIC_API_KEY=dummy-not-a-key timeout 60 bash -c "$2" </dev/null 2>&1; printf '\nrc=%s\n' "$?"); }
 ht_fail() { case "$1" in *$'\nrc=2'|*"Unknown option"*|*"Unknown subcommand"*|*"Unknown command"*|*"Unknown configuration key"*|*"unknown flag"*|*"unknown option"*|*"is not supported"*) return 0 ;; esac; return 1; }
 ht_n=0; ht_bad=""
 ht_probe() { # LABEL CMD [MUST-CONTAIN] [DIR]
@@ -649,5 +650,23 @@ nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 [ "$nr_wired" = "3" ] && ok "newer-release notice is wired into start, engine10 (loki start) and control serve" || bad "runNotice calls in cli.ts: $nr_wired (want 3)"
 
 check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
+
+# SIGN-IN GUARD (#819): the suites run with the judges on, and a judge call off the CLI invoker runs the SDK's bundled Claude Code binary, so no suite may
+# be able to sign in. Under the suite environment (tests/min/lib.sh): no key or token from the caller, CLAUDE_CONFIG_DIR inside the run's temp dir (Claude
+# Code then names its keychain item with a hash of that dir), and every real Claude Code binary this machine could run (the one on PATH, the bundled one)
+# reports loggedIn false. Plants: drop the CLAUDE_CONFIG_DIR export from lib.sh (cfg reads unset), or drop its unset line and run with a key exported.
+sg_cfg=unset; case "${CLAUDE_CONFIG_DIR:-}" in "$T"/*) sg_cfg=throwaway ;; ?*) sg_cfg="outside the suite temp dir: $CLAUDE_CONFIG_DIR" ;; esac
+sg_keys="${ANTHROPIC_API_KEY:+ ANTHROPIC_API_KEY}${ANTHROPIC_AUTH_TOKEN:+ ANTHROPIC_AUTH_TOKEN}${CLAUDE_CODE_OAUTH_TOKEN:+ CLAUDE_CODE_OAUTH_TOKEN}"
+sg_bins=(); sg_on_path="$(command -v claude 2>/dev/null || true)"
+case "$sg_on_path" in '' | "$ROOT"/tests/*) ;; *) sg_bins+=("$sg_on_path") ;; esac
+for b in "$ROOT"/loki-ts/node_modules/@anthropic-ai/claude-agent-sdk-*/claude; do [ -x "$b" ] && sg_bins+=("$b"); done
+sg_bad=""; sg_to=(); command -v timeout >/dev/null 2>&1 && sg_to=(timeout 30)
+for b in ${sg_bins[@]+"${sg_bins[@]}"}; do
+    sg_out="$(${sg_to[@]+"${sg_to[@]}"} "$b" auth status 2>&1 </dev/null)"
+    printf '%s' "$sg_out" | tr -d ' \n' | grep -q '"loggedIn":false' || sg_bad="$sg_bad $b"
+done
+[ "$sg_cfg" = throwaway ] && [ -z "$sg_keys" ] && [ -z "$sg_bad" ] \
+    && ok "sign-in guard: no caller key or token, a throwaway CLAUDE_CONFIG_DIR, and ${#sg_bins[@]} real Claude Code binary(ies) report loggedIn false under the suite environment" \
+    || bad "sign-in guard: config dir $sg_cfg, keys set:${sg_keys:- none}, signed in:${sg_bad:- none}"
 
 finish

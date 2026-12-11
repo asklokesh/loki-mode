@@ -14,7 +14,8 @@
 #   apply: replay a fixed change with no model (benchmarks/h2h calibration configs). The first implement session in the repo
 #     applies E2E_STUB_APPLY_PATCH (git apply) once, marked by the file E2E_STUB_APPLY_MARK; every later implement or fix
 #     session changes nothing; every one ends LOKI_DONE. The acceptance line check answers MET for lines 1 to 40, the
-#     cross-review answers VERDICT: PASS, and every other call (plan, intake, prove, listing, Wall author) gets an empty reply.
+#     cross-review answers VERDICT: PASS, and every other call (plan, intake, prove, listing, Wall author) gets an empty reply; a judge question gets
+#     the no-opinion reply every mode gets (JUDGE below), and the stub writes no proof script in this mode (PROOF below).
 # E2E_STUB_NOFINISH=once|never|still|unfinished|conflict|conflictcited (unfinished: every reply ends LOKI_UNFINISHED, the continue changes nothing; conflict: the first reply
 #   is a LOKI_SPEC_CONFLICT citing no test and a continue finishes; conflictcited: every non-continue reply is a conflict citing calc.test.ts:3): the first implement reply has no finish line (LOKI_BLOCKED summary); a continue then finishes (once), keeps editing
 #   without finishing (never) or changes nothing (still). once writes multiply() only on the continue; never and still write it on the first turn.
@@ -120,6 +121,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$prompt" in
+  "Question ("*) stage=judge ;; # LOKI_JUDGE (features/opus_consult.ts judge): first, the evidence it quotes (task, diff, findings) can match any arm below
   "Finish pass."*) stage=implement ;; # VF LOKI_E10_VERIFIED_FINISH: the fresh finish session (self_review.ts verifiedFinishBrief); its brief carries the diff, so it is matched first
   "Loki acceptance line check."*) stage=linecheck ;; # Q1 ISSUE-ACCEPTANCE: the seal's tool-less per-line check (stages/xreview.ts issueLineCheck); E2E_STUB_LINECHECK_FILE holds the reply
   "Loki attempts review"*) stage=attemptsreview ;; # LOKI_E10_ATTEMPTS: the tool-less tie review (features/attempts.ts reviewTie); before every other match, the diffs it quotes can hold any text
@@ -134,6 +136,57 @@ case "$prompt" in
   *) stage=other ;;
 esac
 is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
+# JUDGE (the suites run with the judges on, the user default): every judge question gets a priced success reply that holds no JSON object, so judge()
+# records outcome "schema" and each caller's rule decides, as it did under LOKI_JUDGE=off. It answers before every log (as the patch call does), so legs
+# that count or list sessions see the sessions they saw before. A leg that scripts an answer wraps this stub (the FIX IN RUN wrapper in
+# tests/min/engine10-e2e-stub.sh). E2E_STUB_JUDGE_LOG gets the question's key per call.
+if [ "$stage" = judge ]; then
+  trap - EXIT
+  if [ -n "${E2E_STUB_JUDGE_LOG:-}" ]; then printf '%s\n' "$prompt" | sed -n '1s/^Question (\([^)]*\)).*/\1/p' >> "$E2E_STUB_JUDGE_LOG"; fi
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"stub judge: no opinion, so the rule decides","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0}}'
+  exit 0
+fi
+# PROOF (#819, on by default; E2E_STUB_PROOF=off|0|none|no turns it off; E2E_STUB_MODE=apply, a no-model calibration replay, writes none unless
+# E2E_STUB_PROOF=multiply|on asks): an implement session that was given a scratch directory (LOKI_SCRATCH, the proof road: a text task on the default work
+# road, or an issue run) and leaves a change writes $LOKI_SCRATCH/loki-proof.sh as it ends, on every exit path of this stub, as a real session on that road
+# does, unless one is already there (a leg's own wrapper put it). One check per acceptance line ($LOKI_SCRATCH/acceptance.txt, else one line), each the
+# same real behaviour check of the functions the change adds to calc.ts or calc.py: multiply gives 6 for (2, 3) and -6 for (-2, 3); any other added
+# function (slice_<id>, milestone_<n>, subtract, negate, square, scale) is exported and callable. It prints what it got, so a failure without the change is
+# a real one, not a silent one (proof_rerun.ts failsWithoutChange). A right multiply() proves its lines; a wrong one (E2E_STUB_MODE=wrong) fails them. A
+# change that adds no function to calc.ts or calc.py (stack mode, a settings.py edit) gets no script: the stub cannot know what that change should do.
+_stub_proof_on() {
+  case "${E2E_STUB_PROOF:-}" in 0 | off | none | no) return 1 ;; '') [ "${E2E_STUB_MODE:-}" != apply ] ;; *) return 0 ;; esac
+}
+_stub_proof() {
+  { [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ] && [ ! -f "$LOKI_SCRATCH/loki-proof.sh" ]; } || return 0
+  local src=calc.ts names n_lines chk desc i list
+  [ -f calc.py ] && src=calc.py
+  [ -f "$src" ] || return 0
+  if git ls-files --error-unmatch -- "$src" >/dev/null 2>&1; then # the functions this change adds (HEAD is the base during implement)
+    names="$(git diff HEAD -- "$src" 2>/dev/null | sed -n -e 's/^+export function \([A-Za-z0-9_]*\)(.*/\1/p' -e 's/^+def \([A-Za-z0-9_]*\)(.*/\1/p' | sort -u | tr '\n' ' ')"
+  else
+    names="$(sed -n -e 's/^export function \([A-Za-z0-9_]*\)(.*/\1/p' -e 's/^def \([A-Za-z0-9_]*\)(.*/\1/p' "$src" | sort -u | tr '\n' ' ')"
+  fi
+  names="${names% }"; [ -n "$names" ] || return 0
+  n_lines=1; [ -f "$LOKI_SCRATCH/acceptance.txt" ] && n_lines="$(grep -c . "$LOKI_SCRATCH/acceptance.txt" 2>/dev/null)"; case "${n_lines:-}" in '' | *[!0-9]* | 0) n_lines=1 ;; esac
+  if [ "$names" = multiply ]; then # the check the DEFAULT ROAD legs (DR-1, DR-2) were written against, unchanged
+    desc="multiply(2, 3) is 6 and multiply(-2, 3) is -6"
+    if [ "$src" = calc.py ]; then chk="python3 -c 'import calc; m = getattr(calc, \"multiply\", None); got = [m(2, 3), m(-2, 3)] if m else \"no multiply\"; print(\"multiply gives\", got); raise SystemExit(0 if got == [6, -6] else 1)'"
+    else chk="bun -e 'import * as c from \"./calc\"; const m = (c as Record<string, unknown>).multiply as ((a: number, b: number) => number) | undefined; const got = typeof m === \"function\" ? [m(2, 3), m(-2, 3)] : \"no multiply export\"; console.log(\"multiply gives \" + JSON.stringify(got)); process.exit(JSON.stringify(got) === \"[6,-6]\" ? 0 : 1)'"; fi
+  else
+    desc="the functions the change adds run: ${names// /, }"
+    list="$(printf '"%s",' $names)"; list="[${list%,}]"
+    if [ "$src" = calc.py ]; then chk="python3 -c 'import calc; f = lambda n: getattr(calc, n, None); got = {n: (\"missing\" if not callable(f(n)) else [f(n)(2, 3), f(n)(-2, 3)] if n == \"multiply\" else \"callable\") for n in $list}; print(\"calc gives\", got); raise SystemExit(0 if all((v == [6, -6]) if n == \"multiply\" else (v == \"callable\") for n, v in got.items()) else 1)'"
+    else chk="bun -e 'import * as c from \"./calc\"; const m = c as Record<string, unknown>; const got: Record<string, unknown> = {}; let ok = true; for (const n of $list) { const f = m[n] as ((a: number, b: number) => number) | undefined; if (typeof f !== \"function\") { got[n] = \"missing\"; ok = false; } else if (n === \"multiply\") { const v = [f(2, 3), f(-2, 3)]; got[n] = v; ok = ok && JSON.stringify(v) === \"[6,-6]\"; } else got[n] = \"function\"; } console.log(\"calc gives \" + JSON.stringify(got)); process.exit(ok ? 0 : 1)'"; fi
+  fi
+  { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'; i=1; while [ "$i" -le "$n_lines" ]; do printf 'loki_cmd %s "%s" %s\n' "$i" "$desc" "$chk"; i=$((i + 1)); done; } > "$LOKI_SCRATCH/loki-proof.sh"
+}
+# Armed on the way out of every implement call, so the early exits (a continue, a remedy resume, the -rv turn, a prove repair) write it too; never beside
+# the WORK-RECOVERY trap (that session is stopped before it ends).
+if [ "$stage" = implement ] && _stub_proof_on && [ -z "$(trap -p EXIT)" ]; then trap _stub_proof EXIT; fi
+# A later turn of the same session (a proof or review hand-back on the work road) does not append a second copy of a function this change already added:
+# two top-level declarations of one name make the module fail to load. The base's own functions do not count (diff against HEAD, the base during implement).
+_stub_added() { git diff HEAD -- calc.ts 2>/dev/null | grep -q "^+export function $1("; }
 # One locked append per call: the argv line is several KB (the secret deny rules), and parallel stage calls
 # (plan beside wall) would otherwise interleave their writes into broken lines.
 if [ -n "${E2E_STUB_ARGV_LOG:-}" ]; then
@@ -506,7 +559,7 @@ if [ "$stage" = "implement" ]; then
       if [ -f calc.py ]; then printf '\ndef multiply(a, b):\n    return a %s b\n' "$op" >> calc.py
       else printf '\nexport function multiply(a: number, b: number): number {\n  return a %s b;\n}\n' "$op" >> calc.ts; fi
     elif [ "${E2E_STUB_MODE:-}" = "wrong" ]; then
-      printf '\nexport function multiply(a: number, b: number): number {\n  return a + b;\n}\n' >> calc.ts
+      _stub_added multiply || printf '\nexport function multiply(a: number, b: number): number {\n  return a + b;\n}\n' >> calc.ts
     elif [ "${E2E_STUB_MODE:-}" = "breakadd" ]; then # MEASURED-LABELS: a right multiply() (the multiply Wall passes) that also changes add(), so calc.test.ts passes on base and fails on head
       python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("return a + b;", "return a + b + 1;", 1))'
       printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
@@ -524,23 +577,11 @@ if [ "$stage" = "implement" ]; then
     elif [ -n "${E2E_STUB_DONE_CONFLICT:-}" ]; then # MEASURED-LABELS: does the work once (a resume adds no second copy) and still declines part of the issue with a conflict claim
       grep -q 'function multiply' calc.ts || printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
     else
-    printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
+    _stub_added multiply || printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
     fi
     [ -n "${E2E_STUB_REPLY_MARK:-}" ] && echo "$E2E_STUB_REPLY_MARK" # Q1 PROVE: a line only the implementer's reply carries (the prover's brief must not)
     if [ -n "${E2E_STUB_DONE_CONFLICT:-}" ]; then echo "LOKI_SPEC_CONFLICT: $E2E_STUB_DONE_CONFLICT"; else echo "LOKI_DONE"; fi
   fi
-fi
-# E2E_STUB_PROOF=multiply (#819, opt-in): an implement session that was given a scratch directory (LOKI_SCRATCH, the proof road: a text run on the default
-# work road, or an issue run) and left a change in the tree writes $LOKI_SCRATCH/loki-proof.sh, as a real session on that road does, unless one is already
-# there (a leg's own wrapper put it). One check per acceptance line ($LOKI_SCRATCH/acceptance.txt, else one line), each the same real behaviour check: the
-# repository's multiply gives 6 for (2, 3) and -6 for (-2, 3). It prints what it got, so a failure without the change is a real one, not a silent one
-# (proof_rerun.ts failsWithoutChange). A right multiply() proves its lines; a wrong one (E2E_STUB_MODE=wrong) or none fails them. Unset: no proof script, as before.
-if [ "$stage" = "implement" ] && [ "${E2E_STUB_PROOF:-}" = multiply ] && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ] && [ ! -f "$LOKI_SCRATCH/loki-proof.sh" ] \
-   && { ! git diff --quiet HEAD -- 2>/dev/null || [ -n "$(git ls-files --others --exclude-standard 2>/dev/null)" ]; }; then
-  n_lines=1; [ -f "$LOKI_SCRATCH/acceptance.txt" ] && n_lines="$(grep -c . "$LOKI_SCRATCH/acceptance.txt" 2>/dev/null)"; case "${n_lines:-}" in '' | *[!0-9]* | 0) n_lines=1 ;; esac
-  if [ -f calc.py ]; then chk="python3 -c 'import calc; m = getattr(calc, \"multiply\", None); got = [m(2, 3), m(-2, 3)] if m else \"no multiply\"; print(\"multiply gives\", got); raise SystemExit(0 if got == [6, -6] else 1)'"
-  else chk="bun -e 'import * as c from \"./calc\"; const m = (c as Record<string, unknown>).multiply as ((a: number, b: number) => number) | undefined; const got = typeof m === \"function\" ? [m(2, 3), m(-2, 3)] : \"no multiply export\"; console.log(\"multiply gives \" + JSON.stringify(got)); process.exit(JSON.stringify(got) === \"[6,-6]\" ? 0 : 1)'"; fi
-  { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'; i=1; while [ "$i" -le "$n_lines" ]; do printf 'loki_cmd %s "multiply(2, 3) is 6 and multiply(-2, 3) is -6" %s\n' "$i" "$chk"; i=$((i + 1)); done; } > "$LOKI_SCRATCH/loki-proof.sh"
 fi
 if [ "$stage" = "implement" ] && [ -n "${E2E_STUB_SLEEP:-}" ]; then sleep "$E2E_STUB_SLEEP"; fi
 exit 0

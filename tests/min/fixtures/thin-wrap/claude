@@ -16,8 +16,10 @@
 #                "<who> start|end <epoch ms>" lines to $TW_LOG.t; the reviewer writes its own PID to $TW_LOG.rpid (leg 17 checks that PID only)
 # TW_LOG gets "<LOKI_ITERATION> <kind>" for every -p call this wrapper answers or passes on; TW_PROMPTS gets each prompt as <dir>/<LOKI_ITERATION>.
 real="$(cd "$(dirname "${BASH_SOURCE[0]}")/../e2e/bin" && pwd -P)/claude"
+export E2E_STUB_PROOF="${E2E_STUB_PROOF:-off}" # these cells script every proof script (author.sh, proof.sh, proof2.sh); the e2e stub's default proof stays off
 case " $* " in *" -p "*) ;; *) exec "$real" "$@" ;; esac
 prompt=""; prev=""; for a in "$@"; do [ "$prev" = "-p" ] && prompt="$a"; prev="$a"; done
+case "$prompt" in "Question ("*) exec "$real" "$@" ;; esac # a judge question (the suites run with the judges on): the e2e stub answers it, unlogged here
 it="${LOKI_ITERATION:-none}"; st="${LOKI_E10_STAGE:-none}"; cfg="${TW_CFG:-/nonexistent}"
 [ -n "${TW_PROMPTS:-}" ] && { mkdir -p "$TW_PROMPTS"; printf '%s\n' "$prompt" > "$TW_PROMPTS/$it"; }
 logit() { [ -n "${TW_LOG:-}" ] && echo "$it $1" >> "$TW_LOG"; return 0; }
