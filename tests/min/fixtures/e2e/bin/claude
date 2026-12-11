@@ -115,11 +115,12 @@ if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then # TEN-STABILITY-09: th
   echo '{"loggedIn":true}'
   exit 0
 fi
-prompt=""; flags=""
+prompt=""; flags=""; p_last=0
 while [ $# -gt 0 ]; do
-  if [ "$1" = "-p" ]; then prompt="${2:-}"; shift; else flags="$flags $1"; fi
+  if [ "$1" = "-p" ]; then [ $# -eq 1 ] && p_last=1; prompt="${2:-}"; shift; else flags="$flags $1"; fi
   shift
 done
+[ "$p_last" = 1 ] && [ ! -t 0 ] && prompt="$(cat)" # #827: a `-p` with no prompt argument takes the prompt on stdin, as the real CLI does (providers.ts, over ARGV_PROMPT_MAX bytes)
 case "$prompt" in
   "Question ("*) stage=judge ;; # LOKI_JUDGE (features/opus_consult.ts judge): first, the evidence it quotes (task, diff, findings) can match any arm below
   "Finish pass."*) stage=implement ;; # VF LOKI_E10_VERIFIED_FINISH: the fresh finish session (self_review.ts verifiedFinishBrief); its brief carries the diff, so it is matched first

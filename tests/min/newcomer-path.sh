@@ -439,21 +439,22 @@ out="$(cd "$REPO" && "${l009_env[@]}" LOKI_SDK_LOOP=1 LOKI_RECEIPT_SIGNING_KEY_F
 [ "$(printf '%s\n' "$out" | grep -c 'LOKI_SDK_LOOP')" = 1 ] && ok "LOKI_SDK_LOOP=1 start prints the notice once" || bad "LOKI_SDK_LOOP=1 start notice count is $(printf '%s\n' "$out" | grep -c 'LOKI_SDK_LOOP')"
 e10_receipt "$REPO" "LOKI_SDK_LOOP=1 start ./prd.md"; no_legacy "$REPO" "LOKI_SDK_LOOP=1 start ./prd.md"
 # A PRD just under 100000 bytes (the largest carried word for word) runs engine10 to a receipt with --session-model small (which adds a context pack to
-# the brief) on the claude CLI invoker, where the prompt reaches the CLI as one argument: the largest LOKI_E10_BRIEF and the
-# largest CLI argument stay under Linux's 131072-byte per-string limit. It also seals on the SDK under LOKI_SDK_MODE=full with
+# the brief) on the claude CLI invoker. The brief carries the PRD; one over 100000 bytes reaches the session as a file
+# (LOKI_E10_BRIEF_FILE) and the CLI on stdin (#827), so no environment string and no CLI argument reaches Linux's
+# 131072-byte per-string limit. It also seals on the SDK under LOKI_SDK_MODE=full with
 # only a key and no claude CLI. --dry-run on a bigger PRD previews it with no size refusal.
 bigprd() { { printf '# PRD\n\nAdd a multiply(a, b) function to calc.ts.\n\n<!-- '; head -c "$2" /dev/zero | tr '\0' 'x'; printf ' -->\n'; } > "$1"; }
 SIZER="$T/size-claude"
-printf '#!/usr/bin/env bash\nm=0; for a in "$@"; do [ "${#a}" -gt "$m" ] && m=${#a}; done\nb=${LOKI_E10_BRIEF:-}; echo "${#b} $m" >> "$E2E_SIZE_LOG"\nexec "%s" "$@"\n' "$E2E/bin/claude" > "$SIZER"; chmod +x "$SIZER"
+printf '#!/usr/bin/env bash\nm=0; for a in "$@"; do [ "${#a}" -gt "$m" ] && m=${#a}; done\nb=${LOKI_E10_BRIEF:-}; e=${#b}; [ -n "${LOKI_E10_BRIEF_FILE:-}" ] && b="$(cat "$LOKI_E10_BRIEF_FILE")"; echo "${#b} $m $e" >> "$E2E_SIZE_LOG"\nexec "%s" "$@"\n' "$E2E/bin/claude" > "$SIZER"; chmod +x "$SIZER"
 fixture_repo big-cli
 bigprd "$REPO/big.md" 98900
 [ "$(wc -c < "$REPO/big.md" | tr -d ' ')" -gt 98000 ] && [ "$(wc -c < "$REPO/big.md" | tr -d ' ')" -le 100000 ] && ok "big PRD fixture is $(wc -c < "$REPO/big.md" | tr -d ' ') bytes" || bad "big PRD fixture size is off"
 out="$(cd "$REPO" && "${l009_env[@]}" LOKI_CLAUDE_CLI="$SIZER" E2E_SIZE_LOG="$T/size.log" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/l009j.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start ./big.md --no-pr --session-model small </dev/null 2>&1)"; rc=$?
 case "$out" in *"Argument list too long"*|*E2BIG*|*"legacy engine"*) bad "99 KB PRD --session-model small on the claude CLI invoker: E2BIG or legacy (exit $rc)" ;; *) ok "99 KB PRD --session-model small on the claude CLI invoker: no E2BIG, no legacy (exit $rc)" ;; esac
 e10_receipt "$REPO" "99 KB PRD --session-model small on the claude CLI invoker"; no_legacy "$REPO" "99 KB PRD --session-model small"
-mb="$(awk '$1 > m { m = $1 } END { print m + 0 }' "$T/size.log" 2>/dev/null)"; ma="$(awk '$2 > m { m = $2 } END { print m + 0 }' "$T/size.log" 2>/dev/null)"
-[ "${mb:-0}" -gt 98000 ] && [ "${mb:-0}" -lt 131072 ] && ok "99 KB PRD: largest LOKI_E10_BRIEF is $mb bytes (under 128 KiB, and it carries the PRD)" || bad "99 KB PRD: largest LOKI_E10_BRIEF is ${mb:-none} bytes"
-[ "${ma:-0}" -gt 98000 ] && [ "${ma:-0}" -lt 131072 ] && ok "99 KB PRD: largest claude CLI argument is $ma bytes (under 128 KiB)" || bad "99 KB PRD: largest claude CLI argument is ${ma:-none} bytes"
+mb="$(awk '$1 > m { m = $1 } END { print m + 0 }' "$T/size.log" 2>/dev/null)"; ma="$(awk '$2 > m { m = $2 } END { print m + 0 }' "$T/size.log" 2>/dev/null)"; me="$(awk '$3 > m { m = $3 } END { print m + 0 }' "$T/size.log" 2>/dev/null)"
+[ "${mb:-0}" -gt 98000 ] && ok "99 KB PRD: the largest brief is $mb bytes (it carries the PRD)" || bad "99 KB PRD: largest brief is ${mb:-none} bytes"
+[ "${me:-0}" -le 100000 ] && [ "${ma:-0}" -lt 131072 ] && ok "99 KB PRD: largest LOKI_E10_BRIEF string $me bytes and largest claude CLI argument $ma bytes (under 128 KiB)" || bad "99 KB PRD: LOKI_E10_BRIEF ${me:-none} or CLI argument ${ma:-none} bytes too large"
 fixture_repo big-sdk
 bigprd "$REPO/big.md" 98900
 out="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_INVOKER -u LOKI_PROVIDER -u LOKI_ENGINE ANTHROPIC_BASE_URL=http://127.0.0.1:9 \

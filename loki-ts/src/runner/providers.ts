@@ -15,6 +15,7 @@
 import { mkdirSync, existsSync, readFileSync, realpathSync, appendFileSync, writeFileSync, lstatSync, readdirSync } from "node:fs";
 import { delimiter, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { run as shellRun, shellQuote } from "../util/shell.ts";
+import { ARGV_PROMPT_MAX, defaultBudgetsOn } from "../engine10/types.ts";
 import { envWithPwd, MAX_TURNS_EXIT } from "./worker_proc.ts";
 import { neutralizeEngineMarkers } from "./retry_class.ts"; // FC-AGENT-TEXT-FORGES-ENGINE-MARKER: a provider CLI stdout is agent text
 import {
@@ -653,8 +654,12 @@ export function claudeProvider(): ProviderInvoker {
           : []),
         // claude.sh:32 PROVIDER_PROMPT_FLAG
         "-p",
-        legacyUserSource && !sessionArgv.includes("--resume") ? projectGuidance(call.cwd) + call.prompt : call.prompt, // #668: the instruction files the dropped project source used to load (a resumed session already holds them)
       ];
+      const prompt = legacyUserSource && !sessionArgv.includes("--resume") ? projectGuidance(call.cwd) + call.prompt : call.prompt; // #668: the instruction files the dropped project source used to load (a resumed session already holds them)
+      // #827: a prompt over ARGV_PROMPT_MAX bytes goes on stdin (`claude -p` with no prompt argument reads it there), never as one argument, so a large
+      // issue body, brief or context pack never meets the operating system's per-argument limit (128 KiB on Linux). A smaller one stays an argument.
+      const onStdin = Buffer.byteLength(prompt) > ARGV_PROMPT_MAX;
+      if (!onStdin) argv.push(prompt);
 
       // caveman output-token compression. Mirrors the run.sh main-loop wiring.
       // The MAIN RARV loop (call.mainLoop) is FREE-FORM generation -> ACTIVATE
@@ -692,6 +697,7 @@ export function claudeProvider(): ProviderInvoker {
         cwd: call.cwd,
         env: { ...otelPassthroughEnv(process.env), ...cavemanEnv, ...modelRouteEnv(process.env), ...engine10CacheTtlEnv(process.env), ...autoMemoryEnv(process.env, memory !== undefined) },
         timeoutMs: _callTimeoutMs,
+        ...(onStdin ? { input: prompt } : {}),
       });
       await writeCaptured(call.iterationOutputPath, neutralizeEngineMarkers(r.stdout), neutralizeEngineMarkers(r.stderr));
 
@@ -707,8 +713,11 @@ export function claudeProvider(): ProviderInvoker {
 // Resolve LOKI_PROVIDER_CALL_TIMEOUT (seconds) to ms. Unset gives 7200s, 0 or
 // negative gives undefined (deliberate no timeout), a non-numeric value warns
 // once on stderr and uses the 7200s default instead of dropping the safety cap.
+// NO-DEFAULT-BUDGET (plan L6): unset, an engine session (LOKI_E10_STAGE) gets no call timeout unless LOKI_E10_DEFAULT_BUDGETS is on; the session runner's
+// silence and loop kills (engine10/session.ts) still end a hung session.
 export function providerCallTimeoutMs(env: NodeJS.ProcessEnv): number | undefined {
   const raw = env["LOKI_PROVIDER_CALL_TIMEOUT"];
+  if (raw === undefined && env["LOKI_E10_STAGE"] && !defaultBudgetsOn(env)) return undefined;
   let sec = Number(raw ?? "7200");
   if (!Number.isFinite(sec)) {
     process.stderr.write(

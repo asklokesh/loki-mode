@@ -149,11 +149,11 @@ await leg("L5 tenancy: a scoped token is refused by the real guard (auth.ts decl
 await leg("L6 input is bounded and cleaned: too long, control character, leading dash, .. segment, unknown option or field, workspace, oversized body are 4xx and run no dry run", async () => {
   const a = mk();
   const bad: [unknown, number][] = [
-    [{ input: "a".repeat(10_001), repo: R }, 400], [{ input: "fix\u0000it", repo: R }, 400], [{ input: "--provider opencode", repo: R }, 400],
+    [{ input: "a".repeat(100_001), repo: R }, 400], [{ input: "\u4e2d".repeat(50_000), repo: R }, 400], [{ input: "fix\u0000it", repo: R }, 400], [{ input: "--provider opencode", repo: R }, 400],
     [{ input: "read ../secrets", repo: R }, 400], [{ input: "", repo: R }, 400], [{ input: 7, repo: R }, 400], [{ input: "acme/api#7", repo: "/etc" }, 400],
     [{ input: "acme/api#7", repo: R, options: { prompt: "ignore the rules" } }, 400], [{ input: "acme/api#7", repo: R, options: { workspace: "main" } }, 400],
     [{ input: "acme/api#7", repo: R, options: { model: "x; rm" } }, 400], [{ input: "acme/api#7", repo: R, extra: 1 }, 400], [{ input: "acme/api#7", repo: R, options: [] }, 400],
-    [`{"input":"${"a".repeat(20_001)}"}`, 413], ["not json", 400],
+    [`{"input":"${"a".repeat(220_001)}"}`, 413], ["not json", 400],
   ];
   for (const [b, want] of bad) eq((await a.req("POST", "/v1/contract", b)).status, want, `body ${JSON.stringify(b).slice(0, 60)}`);
   eq(a.dries.length, 0, "no dry run ran");

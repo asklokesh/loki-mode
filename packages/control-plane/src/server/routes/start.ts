@@ -8,7 +8,7 @@ import { audit } from "../audit.ts";
 import { basename, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
-import { checkMany, hubEnv, planMany, planStart, registryRepos, runCheck, spawnStart, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
+import { checkMany, hubEnv, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
 import { defaultGh, issueKey, liveLease, openLokiPrs, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
@@ -60,7 +60,7 @@ export function mount(ctx: RouteCtx): void {
     const text = await c.req.text();
     let body: unknown;
     try { body = JSON.parse(text); } catch { return null; }
-    const r = text.length > 20_000 ? null : f(body);
+    const r = text.length > START_BODY_MAX ? null : f(body);
     if (!r) return null;
     audit(db, { kind, target: typeof (body as { target?: unknown; repo?: unknown } | null)?.target === "string" ? (body as { target: string }).target : String((body as { repo?: unknown } | null)?.repo ?? ""), result: r.status === 200 ? "queued" : "refused", detail: JSON.stringify(r.body).slice(0, 500) });
     return c.json(r.body, r.status);
@@ -69,7 +69,7 @@ export function mount(ctx: RouteCtx): void {
     if (!local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
     if (!originOk(c.req.header("origin"))) return c.json({ error: "origin not allowed" }, 403);
     const text = await c.req.text();
-    if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
+    if (text.length > START_BODY_MAX) return c.json({ error: "body too large" }, 413);
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
     const target = typeof (body as { target?: unknown } | null)?.target === "string" ? (body as { target: string }).target : undefined;
@@ -130,7 +130,7 @@ export function mount(ctx: RouteCtx): void {
     if (!local(c)) return refuse(403, "loopback JSON requests only");
     if (!originOk(c.req.header("origin"))) return refuse(403, "origin not allowed");
     const text = await c.req.text();
-    if (text.length > 20_000) return refuse(413, "body too large");
+    if (text.length > START_BODY_MAX) return refuse(413, "body too large");
     let body: unknown;
     try { body = JSON.parse(text); } catch { return refuse(400, "invalid JSON"); }
     const repo = (body as { repo?: unknown } | null)?.repo;

@@ -15,9 +15,13 @@ const ISSUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9
 // A free-text task: whatever a person types to describe the work (quotes, colons, parentheses, "...", several lines). It reaches `loki start` as ONE
 // argv element with no shell, the same as the queue's instruction (KI1), so no character needs refusing for safety. Refused: control characters other
 // than tab and newline, a leading "-" (the CLI would read it as a flag), and more than TASK_MAX characters.
-export const TASK_MAX = 10000; // /v1/start and /v1/contract bodies are capped at 20,000 characters
+export const TASK_MAX = 100_000;
+/** The /v1/start and /v1/contract body cap: a task at TASK_MAX with every character JSON-escaped (a newline or tab is two) still fits, with room for the options. */
+export const START_BODY_MAX = 2 * TASK_MAX + 20_000;
+/** The task reaches `loki start` as ONE argv element, and Linux caps one at 131072 bytes (MAX_ARG_STRLEN): a longer multibyte text is refused with that reason. */
+const TASK_ARGV_BYTES = 120_000;
 const TASK_BAD = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-const taskRefusal = (t: string): string | null => t === "" ? "describe the work, or give an issue as owner/repo#N" : t.startsWith("-") ? "the description must not start with a dash" : t.length > TASK_MAX ? `the description is ${t.length} characters; the limit is ${TASK_MAX}` : TASK_BAD.test(t) ? "the description contains a control character; paste it as plain text" : null;
+const taskRefusal = (t: string): string | null => t === "" ? "describe the work, or give an issue as owner/repo#N" : t.startsWith("-") ? "the description must not start with a dash" : t.length > TASK_MAX ? `the description is ${t.length} characters; the limit is ${TASK_MAX}` : Buffer.byteLength(t) > TASK_ARGV_BYTES ? `the description is ${Buffer.byteLength(t)} bytes; it reaches loki start as one argument, which the operating system caps near 128 KiB, so shorten it or save it as a file and start that file` : TASK_BAD.test(t) ? "the description contains a control character; paste it as plain text" : null;
 const hasDotDot = (t: string): boolean => t.split(/[\\/\s]/).some((seg) => seg === "..");
 
 /** Child env: the server's own secrets and bind config never reach a spawned run. */

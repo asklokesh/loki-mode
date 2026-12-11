@@ -416,7 +416,7 @@ await leg("B3 issues: a repository with no local folder and no record is listed 
 
 await leg("B3 start-issues: each guard refuses in order (peer, origin, size, JSON, repo, numbers, cap, parallel), nothing spawned, each audited", async () => {
   const t = mkHub(), s0 = spawned.length;
-  const big = "x".repeat(20_001), bad = { numbers: [], per_run_usd: 0, parallel: 9 };
+  const big = "x".repeat(220_001), bad = { numbers: [], per_run_usd: 0, parallel: 9 };
   const cases: [string, Parameters<typeof post>[2], number, string][] = [
     ["peer", { peer: "10.0.0.7", origin: "https://evil.example", raw: big }, 403, "loopback JSON requests only"],
     ["content type", { ctype: "text/plain", origin: "https://evil.example", raw: big }, 403, "loopback JSON requests only"],

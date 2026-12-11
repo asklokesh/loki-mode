@@ -17,7 +17,7 @@ import { readSessionId } from "../runner/session_resume.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions } from "./types.ts";
-import { armTimer, SESSION_MODE_ENV } from "./types.ts";
+import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
 import { sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, engine10StaticPrefix, sessionPinModel } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
@@ -112,7 +112,14 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   delete env["LOKI_E10_SEAL_EXISTING_PATCH"]; // CW-12 B2: defense in depth, no session env ever carries the external diff path
   env["LOKI_ITERATION"] = opts.iterationId;
   env["LOKI_E10_STAGE"] = opts.stage;
-  env["LOKI_E10_BRIEF"] = opts.brief;
+  // #827: a brief over ARGV_PROMPT_MAX bytes reaches the session child as a file next to its iteration log, never as one environment string (Linux caps one
+  // at 128 KiB); a smaller one stays in LOKI_E10_BRIEF, as before.
+  delete env["LOKI_E10_BRIEF_FILE"];
+  if (Buffer.byteLength(opts.brief) > ARGV_PROMPT_MAX) {
+    const f = join(opts.cwd ?? process.cwd(), ".loki", `iteration-${opts.iterationId}.brief`);
+    mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, opts.brief, { mode: 0o600 });
+    delete env["LOKI_E10_BRIEF"]; env["LOKI_E10_BRIEF_FILE"] = f;
+  } else env["LOKI_E10_BRIEF"] = opts.brief;
   delete env["LOKI_SCRATCH"]; delete env["LOKI_SCRATCH_SINCE"]; delete env["LOKI_E10_TASK_MEMORY_DIR"]; delete env["LOKI_E10_TASK_CARD"]; delete env["LOKI_E10_CARD_BASE"]; delete env["LOKI_E10_CARD_RUN_DIR"]; // Q1 RUN-SCRATCH: never inherited, so a user's own value can never relax the host guard; TASK MEMORY: only the implement stage's sessionEnv names a memory directory
   if (opts.sessionEnv) for (const [k, v] of Object.entries(opts.sessionEnv)) env[k] = v;
   if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k)) delete env[k]; // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
@@ -333,7 +340,7 @@ export async function sessionChildMain(): Promise<never> {
   const invoker = await resolveProvider(provider);
   const result = await invoker.invoke({
     provider,
-    prompt: process.env["LOKI_E10_BRIEF"] ?? "",
+    prompt: process.env["LOKI_E10_BRIEF_FILE"] ? readFileSync(process.env["LOKI_E10_BRIEF_FILE"], "utf8") : process.env["LOKI_E10_BRIEF"] ?? "",
     tier: process.env["LOKI_E10_TIER"] ?? "development",
     cwd: process.cwd(),
     iterationOutputPath: `.loki/iteration-${process.env["LOKI_ITERATION"] ?? "0"}.log`,

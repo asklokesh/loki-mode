@@ -21,6 +21,7 @@ export type ShellOpts = {
   signal?: AbortSignal; // abort: SIGTERM, then SIGKILL after 2s (same as a timeout)
   onFirstStdout?: () => void; // fires once when the first stdout byte arrives (a throwing callback is ignored)
   silenceMs?: number; // NO-DEFAULT-BUDGET: stop the process after this long with no stdout or stderr byte; a non-finite timeoutMs implies cmdSilenceS()
+  input?: string; // #827: written to the child's stdin, then closed (no input: stdin is not connected, as before)
 };
 
 // v7.77.0 (W77-D LOW): cap how many bytes we slurp from a child's stdout.
@@ -111,6 +112,7 @@ export async function run(
     stderr: "pipe",
     env: envWithPwd(opts.env ? { ...process.env, ...opts.env } : process.env, opts.cwd),
     cwd: opts.cwd,
+    ...(opts.input !== undefined ? { stdin: new Blob([opts.input]) } : {}),
     ...(opts.group ? { detached: true } : {}),
   });
 

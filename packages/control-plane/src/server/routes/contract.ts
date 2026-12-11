@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
-import { childEnv, planStart, registryRepos, TASK_MAX } from "../spawn.ts";
+import { childEnv, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
@@ -26,7 +26,7 @@ export const MAX_PREVIEWS = 500;
 /** Dry runs at once: MAX_PREVIEWS counts stored previews only, so concurrent requests are capped here (each dry run may take DRY_RUN_TIMEOUT_MS). */
 export const MAX_DRY_RUNS = 2;
 export const MAX_INPUT = TASK_MAX; // the same free-text limit /v1/start applies
-const MAX_BODY = 20_000, MAX_STDOUT = 256 * 1024, MAX_STDERR = 16 * 1024, MAX_REPO = 4096;
+const MAX_BODY = START_BODY_MAX, MAX_STDOUT = 256 * 1024, MAX_STDERR = 16 * 1024, MAX_REPO = 4096;
 const OPTION_KEYS = ["provider", "model", "budget", "roles", "split"] as const;
 const ID = /^ctr_[0-9a-f]{24}$/;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/; // tab and newline are text: a description may run over several lines

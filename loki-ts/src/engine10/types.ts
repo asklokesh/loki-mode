@@ -23,6 +23,9 @@ export const deepCapS = (env: NodeJS.ProcessEnv = process.env): number => (defau
  *  A run ends when it is done or makes no progress (NO_PROGRESS_ROUNDS, SILENCE_KILL_S, LOOP_KILL_S, HANG_SILENCE_S below). A user time limit (LOKI_E10_CAP_S,
  *  loki.yaml budgets.run_cap_s, LOKI_RUN_DEADLINE_S or `loki start --max-time`) restores every budget exactly as before, and so does LOKI_E10_DEFAULT_BUDGETS=1
  *  (the control arm). Inside the worker "no limit" is capS = Infinity; a timer is never armed with it (util/run_cap.ts armTimer: Bun fires a delay over 2^31-1 ms at once). */
+/** #827: the largest prompt or brief carried as one argv or environment string (bytes); a bigger one goes on stdin (the claude CLI) or in a file (the
+ *  session child). Linux caps one such string at 131072 bytes. */
+export const ARGV_PROMPT_MAX = 100_000;
 export const defaultBudgetsOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_DEFAULT_BUDGETS"] ?? "").trim());
 /** True when this process runs with budgets: the control knob, or LOKI_E10_CAP_S set at all (the supervisor sets it from every user time limit, and only then).
  *  A set but unusable value fails closed: budgets stay on and the cap falls back to DEFAULT_CAP_S with a warning, as before. */
