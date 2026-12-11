@@ -24,7 +24,7 @@ Everything that exists today, including:
 - proof-of-run generation and local inspection: `loki proof list|show|open`.
 - Sharing a proof to a GitHub Gist: `loki proof share <id>` (uses your own `gh`
   auth; no Loki service involved).
-- Benchmark harness (`loki bench`), healing (`loki heal`), all CLI commands.
+- Healing (`loki heal`), all CLI commands.
 - Self-hosting the hosted publish endpoint: `loki proof share --hosted` posts to
   YOUR `LOKI_HOSTED_ENDPOINT`. Running your own endpoint is free.
 - Control Plane access control, env-gated, not paywalled: the owner token (`LOKI_CONTROL_TOKEN`) and, off by

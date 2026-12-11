@@ -1702,7 +1702,7 @@ show_help_all() {
     echo ""
     echo "Integration and maintenance (hidden from the front page; they keep working):"
     echo "  stats memory backup restore kpis report crash contract slack engine10 review mcp acp github"
-    echo "  ci modernize self-update secrets sandbox docker web test bench compliance enterprise"
+    echo "  ci modernize self-update secrets sandbox docker web test compliance enterprise"
     echo "  audit metrics magic workspace agents trigger merge policy heal outcomes knowledge lessons address ask"
     echo "  improve telemetry cost outbox claim"
     echo ""
@@ -2127,10 +2127,9 @@ detect_arg_type() {
 # Start Loki Mode
 # The ONE allowlist of cmd_start flags. _loki_start_flag_kind sets
 # _LOKI_START_FLAG_KIND to value | optional | bool, or returns 1 for an unknown
-# flag. The --workspace brief scan and the --resume scan both read it, so a value
-# is never mistaken for a brief or run id and an unknown flag exits 64 like the
-# parser's own catch-all. tests/test-cli-allow-haiku-flag.sh checks it against the
-# cmd_start case arms, so the parser and this list cannot drift apart. --model and
+# flag. The --workspace brief scan, the --resume scan and the cmd_start parser all
+# read it, so a value is never mistaken for a brief or run id and an unknown flag
+# exits 64 in each. --model and
 # the other Bun/engine10 flags are handled by bin/loki before cmd_start runs, so
 # they are unknown to cmd_start's pre-scans by design.
 _loki_start_flag_kind() {
@@ -2148,9 +2147,9 @@ _loki_start_flag_kind() {
 
 # Optional-value cmd_start flags (--mirofish [URL]). The one decision on whether
 # the NEXT token is the flag's value: non-empty and not another --flag. The
-# cmd_start --mirofish arm and both scans use it, so they cannot disagree.
+# cmd_start parser and both scans use it, so they cannot disagree.
 _loki_start_optval_consumes() { [[ -n "${1:-}" && "${1:-}" != --* ]]; }
-# Same message and exit code as the cmd_start parser's catch-all arm.
+# The one unknown-flag refusal of cmd_start (its parser and both scans).
 _loki_start_unknown_flag() { echo -e "${RED}Unknown option: $1${NC}"; exit 64; }
 
 # Exit-code mapping for the engine10 resume REPORTER, used only by cmd_resume.
@@ -2415,31 +2414,9 @@ cmd_start() {
     fi
     set -- ${_ps_rest[@]+"${_ps_rest[@]}"}
 
-    local args=()
-    local prd_file=""
-    local provider=""
-    local brief_text=""           # R7: explicit one-line brief (--brief "...")
-    local bmad_project_path=""
-    local openspec_change_path=""
-    local mirofish_url=""
-    local mirofish_docker_image=""
-    local mirofish_bg=false
-    local mirofish_disabled=false
-    local no_plan=false  # v6.81.1: --no-plan opts out of auto-plan display
-    local repo_depth="full"          # repository targets default to full verification
-    local repo_depth_explicit=""     # "" | "fast" | "full" -- what the operator asked for
-    local remote_url="${LOKI_REMOTE_URL:-}"   # --remote: submit to a deployed cluster
-
-    # v6.84.0: unified entry point -- explicit mode overrides + issue-mode args
-    local explicit_mode=""            # "prd" | "issue" | "" (auto-detect)
-    local positional_arg=""           # raw positional arg for mode detection
-    local issue_ref_explicit=""       # --issue value (when explicit_mode=issue)
-    local issue_mode_args=()          # captured issue-mode flags (--dry-run, --pr, etc.)
-    local issue_output_file=""
-    local issue_use_worktree=false
-    local issue_create_pr=false
-    local issue_auto_merge=false
-    local issue_run_detached=false
+    # Every task runs on the Loki 10 engine through bin/loki. What is left here prints the help,
+    # refuses an unknown flag (exit 64), and shows the offline sample receipt when there is no task.
+    local positional_arg="" has_input=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -2570,503 +2547,8 @@ cmd_start() {
                 echo "Note: 'loki run' is a deprecated alias for 'loki start' with an issue ref."
                 exit 0
                 ;;
-            --provider)
-                if [[ -n "${2:-}" ]]; then
-                    if [[ "$2" == --* ]]; then
-                        echo -e "${RED}Missing value for --provider flag${NC}"
-                        exit 1
-                    fi
-                    provider="$2"
-                    args+=("--provider" "$provider")
-                    shift 2
-                else
-                    echo -e "${RED}--provider requires a value (claude or opencode)${NC}"
-                    exit 1
-                fi
-                ;;
-            --provider=*)
-                provider="${1#*=}"
-                args+=("--provider" "$provider")
-                shift
-                ;;
-            --parallel)
-                args+=("--parallel")
-                shift
-                ;;
-            --attempts)
-                # 11.3.0 T5: N>=2 is routed to the Bun route by bin/loki; N=1 is today's behavior.
-                if [[ "${2:-}" != "1" ]]; then
-                    echo -e "${RED}--attempts N (2-5) needs the Bun route: run via bin/loki${NC}"
-                    exit 1
-                fi
-                shift 2
-                ;;
-            --attempts=1)
-                shift
-                ;;
-            --allow-haiku)
-                # Enable Haiku for the fast tier. Mirrors the LOKI_ALLOW_HAIKU=true
-                # env var (consumed by providers/claude.sh). Documented in
-                # loki --help; previously only the env var worked here, so
-                # `loki start ./prd.md --allow-haiku` aborted with "Unknown option".
-                # Exported, and also kept as an arg.
-                export LOKI_ALLOW_HAIKU=true
-                args+=("--allow-haiku")
-                shift
-                ;;
-            --regen-prd|--regenerate-prd|--regen|--fresh-prd)
-                # v7.8.1: force a fresh generated PRD on a no-PRD run, overriding
-                # the staleness-aware reuse (decide_generated_prd_action in the
-                # removed legacy loop read LOKI_PRD_REGEN; nothing reads it now).
-                # --fresh-prd is the documented alias surfaced in the reuse
-                # disclosure line ("pass --fresh-prd to regenerate").
-                export LOKI_PRD_REGEN=1
-                shift
-                ;;
-            --bg|--background)
-                args+=("--bg")
-                shift
-                ;;
-            --simple)
-                export LOKI_COMPLEXITY=simple
-                shift
-                ;;
-            --complex)
-                export LOKI_COMPLEXITY=complex
-                shift
-                ;;
-            --github)
-                export LOKI_GITHUB_IMPORT=true
-                shift
-                ;;
-            --no-dashboard)
-                export LOKI_DASHBOARD=false
-                shift
-                ;;
-            --api)
-                export LOKI_START_API=true
-                shift
-                ;;
-            --sandbox)
-                export LOKI_SANDBOX_MODE=true
-                shift
-                ;;
-            --isolation|--isolation=*)
-                # Unified per-run isolation dial (rec #4). ONE canonical knob that
-                # subsumes the fragmented --parallel (worktree) and --sandbox
-                # (docker) flags, matching the zeroshot none/worktree/docker model
-                # while keeping every existing flag working as an alias:
-                #   none     -> default (in-place; exactly today's behavior)
-                #   worktree -> git-worktree isolation (same mechanism as --parallel)
-                #   docker   -> Docker sandbox (same mechanism as --sandbox)
-                # Fail-closed on an unknown value: never silently downgrade to a
-                # weaker isolation than the operator asked for.
-                local _iso_val
-                if [[ "$1" == --isolation=* ]]; then
-                    _iso_val="${1#--isolation=}"; shift
-                else
-                    _iso_val="${2:-}"; shift 2 2>/dev/null || shift
-                fi
-                case "$_iso_val" in
-                    none|"")
-                        : ;;  # default: no isolation, in-place
-                    worktree|wt)
-                        args+=("--parallel") ;;
-                    docker|sandbox)
-                        export LOKI_SANDBOX_MODE=true ;;
-                    *)
-                        echo -e "${RED}Error: --isolation must be one of: none, worktree, docker (got '${_iso_val}')${NC}" >&2
-                        return 2 ;;
-                esac
-                ;;
-            --skip-memory)
-                export LOKI_SKIP_MEMORY=true
-                shift
-                ;;
-            --compliance)
-                if [[ -n "${2:-}" ]]; then
-                    export LOKI_COMPLIANCE_PRESET="$2"
-                    echo -e "${CYAN}Compliance mode: $2${NC}"
-                    shift 2
-                else
-                    echo -e "${RED}--compliance requires a preset name (default, healthcare, fintech, government)${NC}"
-                    exit 1
-                fi
-                ;;
-            --compliance=*)
-                local compliance_val="${1#*=}"
-                export LOKI_COMPLIANCE_PRESET="$compliance_val"
-                echo -e "${CYAN}Compliance mode: $compliance_val${NC}"
-                shift
-                ;;
-            --yes|-y)
-                export LOKI_AUTO_CONFIRM=true
-                shift
-                ;;
-            # Wall-clock cap. Accepts plain seconds or a suffix (30m, 2h) --
-            # an operator setting a build timeout thinks in minutes and hours,
-            # and forcing them to compute 7200 invites the off-by-3600 error.
-            --max-duration)
-                if [[ -n "${2:-}" ]]; then
-                    local _md="$2" _mdn _mdmul=1
-                    case "$_md" in
-                        *s) _mdn="${_md%s}" ;;
-                        *m) _mdn="${_md%m}"; _mdmul=60 ;;
-                        *h) _mdn="${_md%h}"; _mdmul=3600 ;;
-                        *)  _mdn="$_md" ;;
-                    esac
-                    if ! [[ "$_mdn" =~ ^[0-9]+$ ]] || [ "$_mdn" -eq 0 ]; then
-                        echo "Error: --max-duration must be a positive duration (e.g. 5400, 90m, 2h); got '$2'" >&2
-                        return 1
-                    fi
-                    export LOKI_MAX_DURATION=$(( _mdn * _mdmul ))
-                    shift 2
-                else
-                    echo "Error: --max-duration requires a value (e.g. 90m)" >&2
-                    return 1
-                fi
-                ;;
-            # NO-DEFAULT-BUDGET: an opt-in outer time limit (LOKI_RUN_DEADLINE_S); same duration forms as --max-duration.
-            --max-time)
-                if [[ -n "${2:-}" ]]; then
-                    local _mt="$2" _mtn _mtmul=1
-                    case "$_mt" in
-                        *s) _mtn="${_mt%s}" ;;
-                        *m) _mtn="${_mt%m}"; _mtmul=60 ;;
-                        *h) _mtn="${_mt%h}"; _mtmul=3600 ;;
-                        *)  _mtn="$_mt" ;;
-                    esac
-                    if ! [[ "$_mtn" =~ ^[0-9]+$ ]] || [ "$_mtn" -eq 0 ]; then
-                        echo "Error: --max-time must be a positive duration (e.g. 5400, 90m, 2h); got '$2'" >&2
-                        return 1
-                    fi
-                    export LOKI_RUN_DEADLINE_S=$(( _mtn * _mtmul ))
-                    shift 2
-                else
-                    echo "Error: --max-time requires a value (e.g. 90m)" >&2
-                    return 1
-                fi
-                ;;
-            # Verbosity. --quiet suppresses [INFO]/[STEP]; warnings and errors
-            # always print, so a quiet run can still say why it failed.
-            --quiet)
-                export LOKI_LOG_LEVEL=warn
-                shift
-                ;;
-            --log-level)
-                if [[ -n "${2:-}" ]]; then
-                    case "$2" in
-                        debug|info|warn|error)
-                            export LOKI_LOG_LEVEL="$2"
-                            ;;
-                        *)
-                            echo "Error: --log-level must be debug, info, warn, or error (got '$2')" >&2
-                            return 1
-                            ;;
-                    esac
-                    shift 2
-                else
-                    echo "Error: --log-level requires a value (debug|info|warn|error)" >&2
-                    return 1
-                fi
-                ;;
-            --bmad-project)
-                if [[ -n "${2:-}" ]]; then
-                    bmad_project_path="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--bmad-project requires a path to a BMAD project directory${NC}"
-                    exit 1
-                fi
-                ;;
-            --bmad-project=*)
-                bmad_project_path="${1#*=}"
-                shift
-                ;;
-            --openspec)
-                if [[ -n "${2:-}" ]]; then
-                    openspec_change_path="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--openspec requires a path to an OpenSpec change directory${NC}"
-                    exit 1
-                fi
-                ;;
-            --openspec=*)
-                openspec_change_path="${1#*=}"
-                shift
-                ;;
-            --mirofish)
-                if _loki_start_optval_consumes "${2:-}"; then
-                    mirofish_url="$2"
-                    shift 2
-                else
-                    mirofish_url="http://localhost:5001"
-                    shift
-                fi
-                ;;
-            --mirofish=*)
-                mirofish_url="${1#*=}"
-                shift
-                ;;
-            --mirofish-docker)
-                if [[ -n "${2:-}" ]]; then
-                    mirofish_docker_image="$2"
-                    mirofish_url="${mirofish_url:-http://localhost:5001}"
-                    shift 2
-                else
-                    echo -e "${RED}--mirofish-docker requires a Docker image name${NC}"
-                    exit 1
-                fi
-                ;;
-            --mirofish-docker=*)
-                mirofish_docker_image="${1#*=}"
-                mirofish_url="${mirofish_url:-http://localhost:5001}"
-                shift
-                ;;
-            --mirofish-rounds)
-                if [[ -n "${2:-}" ]]; then
-                    export LOKI_MIROFISH_ROUNDS="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--mirofish-rounds requires a number${NC}"
-                    exit 1
-                fi
-                ;;
-            --mirofish-rounds=*)
-                export LOKI_MIROFISH_ROUNDS="${1#*=}"
-                shift
-                ;;
-            --mirofish-timeout)
-                if [[ -n "${2:-}" ]]; then
-                    export LOKI_MIROFISH_TIMEOUT="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--mirofish-timeout requires seconds${NC}"
-                    exit 1
-                fi
-                ;;
-            --mirofish-timeout=*)
-                export LOKI_MIROFISH_TIMEOUT="${1#*=}"
-                shift
-                ;;
-            --mirofish-bg)
-                mirofish_bg=true
-                shift
-                ;;
-            --no-mirofish)
-                mirofish_disabled=true
-                shift
-                ;;
-            --no-plan)
-                no_plan=true
-                shift
-                ;;
-            --fast|--repo-fast)
-                # Fail closed on a conflict, same doctrine as --isolation below:
-                # never silently downgrade to weaker verification than asked for.
-                # --full wins regardless of order, so `--fast --full` and
-                # `--full --fast` both keep the gates ON.
-                if [ "$repo_depth_explicit" != "full" ]; then
-                    repo_depth="fast"
-                    repo_depth_explicit="fast"
-                fi
-                shift
-                ;;
-            --full|--repo-full)
-                repo_depth="full"
-                repo_depth_explicit="full"
-                shift
-                ;;
-            --brief)
-                # R7: explicit one-line brief (escape hatch for single-word
-                # briefs that detect_arg_type would otherwise treat as a PRD
-                # path). Forces the zero-config first-run brief sub-path.
-                if [[ -n "${2:-}" ]] && [[ "${2:-}" != --* ]]; then
-                    brief_text="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--brief requires a one-line description (e.g., --brief \"build a todo app\")${NC}"
-                    exit 1
-                fi
-                ;;
-            --brief=*)
-                brief_text="${1#*=}"
-                shift
-                ;;
-            --budget)
-                if [[ -n "${2:-}" ]]; then
-                    if ! echo "$2" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
-                        echo -e "${RED}--budget requires a numeric USD amount (e.g., --budget 5.00)${NC}"
-                        exit 1
-                    fi
-                    # Reject a non-positive budget: a 0 (or 0.00) cap makes
-                    # check_budget_limit pause before any work runs (cost >= 0 is
-                    # always true), which looks like a silent hang. Require > 0.
-                    if ! awk -v b="$2" 'BEGIN{exit !(b+0 > 0)}'; then
-                        echo -e "${RED}--budget must be greater than 0 (a 0 budget pauses before any work)${NC}" >&2
-                        exit 1
-                    fi
-                    export LOKI_BUDGET_LIMIT="$2" LOKI_BUDGET_SOURCE=flag
-                    shift 2
-                else
-                    echo -e "${RED}--budget requires a USD amount (e.g., --budget 5.00)${NC}"
-                    exit 1
-                fi
-                ;;
-            --budget=*)
-                local budget_val="${1#*=}"
-                if ! echo "$budget_val" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
-                    echo -e "${RED}--budget requires a numeric USD amount (e.g., --budget=5.00)${NC}"
-                    exit 1
-                fi
-                # Reject a non-positive budget (see --budget arm above).
-                if ! awk -v b="$budget_val" 'BEGIN{exit !(b+0 > 0)}'; then
-                    echo -e "${RED}--budget must be greater than 0 (a 0 budget pauses before any work)${NC}" >&2
-                    exit 1
-                fi
-                export LOKI_BUDGET_LIMIT="$budget_val" LOKI_BUDGET_SOURCE=flag
-                shift
-                ;;
-            # TEN-COST-01: opt-in cost profile; fills only unset levers (explicit env wins).
-            --haiku)
-                loki_apply_haiku_optin --haiku
-                shift
-                ;;
-            --cost|--cost=*)
-                if [[ "$1" == --cost=* ]]; then _cost_val="${1#*=}"; _cost_n=1; else _cost_val="${2:-}"; _cost_n=2; fi
-                case "$_cost_val" in
-                    lean) loki_lean_levers "--cost lean"
-                          export LOKI_COST_PROFILE=lean
-                          echo "cost profile lean: LOKI_ROUTER=$LOKI_ROUTER LOKI_E10_TRIM=$LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER=$LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS=$LOKI_E10_SMALL_MAX_CHARS" ;;
-                    off) ;;
-                    *) echo -e "${RED}--cost must be lean or off${NC}" >&2; exit 2 ;;
-                esac
-                shift "$_cost_n"
-                ;;
-            # v6.84.0: explicit mode flags (override auto-detection)
-            --prd)
-                if [[ -n "${2:-}" ]] && [[ "${2:-}" != --* ]]; then
-                    explicit_mode="prd"
-                    prd_file="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--prd requires a file path${NC}"
-                    exit 1
-                fi
-                ;;
-            --prd=*)
-                explicit_mode="prd"
-                prd_file="${1#*=}"
-                shift
-                ;;
-            --issue)
-                if [[ -n "${2:-}" ]] && [[ "${2:-}" != --* ]]; then
-                    explicit_mode="issue"
-                    issue_ref_explicit="$2"
-                    shift 2
-                else
-                    echo -e "${RED}--issue requires a URL, number, or issue key${NC}"
-                    exit 1
-                fi
-                ;;
-            --issue=*)
-                explicit_mode="issue"
-                issue_ref_explicit="${1#*=}"
-                shift
-                ;;
-            # v6.84.0: issue-mode flags (only meaningful when input is an issue)
-            --dry-run)
-                issue_mode_args+=("--dry-run")
-                shift
-                ;;
-            --no-start)
-                issue_mode_args+=("--no-start")
-                shift
-                ;;
-            --output)
-                if [[ -n "${2:-}" ]]; then
-                    issue_output_file="$2"
-                    issue_mode_args+=("--output" "$2")
-                    shift 2
-                else
-                    echo -e "${RED}--output requires a file path${NC}"
-                    exit 1
-                fi
-                ;;
-            --output=*)
-                issue_output_file="${1#*=}"
-                issue_mode_args+=("--output=${1#*=}")
-                shift
-                ;;
-            --worktree|-w)
-                issue_use_worktree=true
-                issue_mode_args+=("--worktree")
-                shift
-                ;;
-            --pr)
-                issue_use_worktree=true
-                issue_create_pr=true
-                issue_mode_args+=("--pr")
-                shift
-                ;;
-            --prepare-pr)
-                # Feature 1: the SAME `loki start <issue>` entrypoint carries the
-                # prepare-only flag through to cmd_run. Does not set
-                # issue_create_pr -- preparing is not publishing.
-                issue_use_worktree=true
-                issue_mode_args+=("--prepare-pr")
-                shift
-                ;;
-            --ship)
-                issue_use_worktree=true
-                issue_create_pr=true
-                issue_auto_merge=true
-                issue_mode_args+=("--ship")
-                shift
-                ;;
-            --detach|-d)
-                issue_use_worktree=true
-                issue_run_detached=true
-                issue_mode_args+=("--detach")
-                shift
-                ;;
-            # #691: unified config-file aliases. Already applied by the main()
-            # pre-pass (loki_maybe_apply_config_file); these arms only consume
-            # the flag+path so the loop does not misread the path as the PRD
-            # positional, and do NOT forward it.
-            --config|--vars|--env-file)
-                # Guard the shift 2: a dangling flag (path omitted, flag is the
-                # last arg) would underflow shift 2 and, under set -euo pipefail,
-                # abort the command SILENTLY. Give an honest actionable error.
-                if [ "$#" -ge 2 ]; then
-                    shift 2
-                else
-                    echo "loki: $1 requires a file path (e.g. --config .loki/config.yaml)" >&2
-                    exit 1
-                fi
-                ;;
-            --config=*|--vars=*|--env-file=*)
-                shift
-                ;;
-            --remote)
-                if [ "$#" -ge 2 ]; then
-                    remote_url="$2"
-                    shift 2
-                else
-                    echo "loki: --remote requires a URL (e.g. --remote https://loki.example.com)" >&2
-                    exit 1
-                fi
-                ;;
-            --remote=*)
-                remote_url="${1#--remote=}"
-                shift
-                ;;
             --)
-                # End-of-options: everything after is positional. Lets a caller
-                # pass an untrusted spec that might start with '-' safely, e.g.
-                # `loki start -- "$spec"` from the queue consumer, so a crafted
-                # work item can never be parsed as a flag.
+                # End-of-options: everything after is positional, so a spec that starts with '-' is never read as a flag.
                 shift
                 if [ -z "$positional_arg" ] && [ "$#" -ge 1 ]; then
                     positional_arg="$1"
@@ -3074,12 +2556,23 @@ cmd_start() {
                 break
                 ;;
             -*)
-                echo -e "${RED}Unknown option: $1${NC}"
-                exit 64
+                _loki_start_flag_kind "$1" || _loki_start_unknown_flag "$1"
+                local _ps_val="" _ps_n=1
+                if [[ "$1" == --*=* ]]; then
+                    _ps_val="${1#*=}"
+                elif [ "$_LOKI_START_FLAG_KIND" = value ]; then
+                    [ "$#" -ge 2 ] || { echo -e "${RED}$1 requires a value${NC}" >&2; exit 1; }
+                    _ps_val="$2"; _ps_n=2
+                elif [ "$_LOKI_START_FLAG_KIND" = optional ] && _loki_start_optval_consumes "${2:-}"; then
+                    _ps_n=2
+                fi
+                # A flag that names the input or the provider makes this a run, never the offline sample.
+                case "${1%%=*}" in
+                    --brief|--prd|--issue|--provider|--remote|--bmad-project|--openspec) [ -z "$_ps_val" ] || has_input=1 ;;
+                esac
+                shift "$_ps_n"
                 ;;
             *)
-                # Capture first positional arg for unified mode detection.
-                # Additional positional args are ignored (same as prior behavior).
                 if [ -z "$positional_arg" ]; then
                     positional_arg="$1"
                 fi
@@ -3090,13 +2583,8 @@ cmd_start() {
 
     # No task and no git repo: do not ask for a provider and do not spend.
     # The offline receipt (same sample as loki tour) is the first thing they see.
-    # An explicit provider (--provider or LOKI_PROVIDER) keeps its preflight, so a
-    # missing or unknown provider still fails loudly instead of showing a sample.
-    if [ -z "$brief_text" ] && [ -z "$prd_file" ] && [ -z "$positional_arg" ] \
-       && [ -z "$provider" ] && [ -z "${LOKI_PROVIDER:-}" ] \
-       && [ -z "$explicit_mode" ] && [ -z "${LOKI_PRD_FILE:-}" ] \
-       && [ -z "$remote_url" ] && [ -z "${_ps_ws:-}" ] && [ "${_ps_deploy:-0}" != 1 ] \
-       && [ -z "${bmad_project_path:-}" ] && [ -z "${openspec_change_path:-}" ]; then
+    if [ -z "$positional_arg" ] && [ "$has_input" = 0 ] && [ -z "${LOKI_PROVIDER:-}" ] \
+       && [ -z "${LOKI_PRD_FILE:-}" ] && [ -z "${LOKI_REMOTE_URL:-}" ]; then
         if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             echo "No repo and no task. Showing a real receipt (no key, no spend)."
             echo ""
@@ -9955,36 +9443,7 @@ if [[ "$LOKI_CREATE_PR" == "true" ]]; then
     branch_current=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
     if [[ -n "$branch_current" && "$branch_current" != "main" && "$branch_current" != "master" ]]; then
         git push origin "$branch_current" 2>/dev/null || true
-        # Proven PR (v7.90.0): render this run's Evidence Receipt into the PR body
-        # so even the detached --pr/--ship path proves itself. The proof + the
-        # run-id pointer (.loki/state/last-proof-id.txt) exist by now (the
-        # `loki start` above generated them). On by default (LOKI_PROVEN_PR=0
-        # opts out); degrades safely to the plain body if anything is missing.
-        # The renderer is print-only + honesty-gated (green only when the proof
-        # headline is VERIFIED); it can never make a receipt-less PR look proven.
         _pr_body="Implemented by Loki Mode"
-        if [[ "${LOKI_PROVEN_PR:-1}" != "0" ]]; then
-            # Resolve the renderer from the ALREADY-RESOLVED autonomy dir passed
-            # in by the parent (LOKI_SCRIPT_DIR_RESOLVED = _LOKI_SCRIPT_DIR, which
-            # is symlink-safe). Do NOT recompute from `command -v loki` -- on
-            # npm/bun/brew global installs that is an UNRESOLVED bin symlink, so
-            # dirname-based guessing misses the lib and the receipt silently no-ops
-            # on the dominant install channels (council cIb_r2). Fall back to the
-            # old dirname guesses only if the resolved dir was not passed.
-            _pp_lib="${LOKI_SCRIPT_DIR_RESOLVED:-}/lib/proof-pr.sh"
-            [[ -f "$_pp_lib" ]] || _pp_lib="$(dirname "$LOKI_CMD")/../autonomy/lib/proof-pr.sh"
-            [[ -f "$_pp_lib" ]] || _pp_lib="$(dirname "$LOKI_CMD")/autonomy/lib/proof-pr.sh"
-            _pp_id=""
-            [[ -f .loki/state/last-proof-id.txt ]] && _pp_id="$(cat .loki/state/last-proof-id.txt 2>/dev/null)"
-            _pp_proof=".loki/proofs/${_pp_id}/proof.json"
-            if [[ -n "$_pp_id" && -f "$_pp_proof" && -f "$_pp_lib" ]]; then
-                # shellcheck source=/dev/null
-                if source "$_pp_lib" 2>/dev/null && declare -f render_evidence_receipt_md >/dev/null 2>&1; then
-                    _pp_block="$(render_evidence_receipt_md "$_pp_proof" "" "" 2>/dev/null || true)"
-                    [[ -n "$_pp_block" ]] && _pr_body="Implemented by Loki Mode"$'\n\n'"$_pp_block"
-                fi
-            fi
-        fi
         gh pr create --title "$LOKI_PR_TITLE" --body "$_pr_body" --head "$branch_current" 2>/dev/null || true
     fi
 fi
@@ -10014,7 +9473,6 @@ INNER_SCRIPT_EOF
         # Pass all variables safely via environment
         LOKI_RUN_DIR="$(pwd)" \
         LOKI_CMD="$loki_cmd" \
-        LOKI_SCRIPT_DIR_RESOLVED="$_LOKI_SCRIPT_DIR" \
         LOKI_SESSION_ID="$session_id" \
         LOKI_WORKTREE_BRANCH="$branch_name" \
         LOKI_PRD_PATH="$detach_prd" \
@@ -10126,23 +9584,6 @@ Provider: ${issue_provider}
 ## Changes
 $(git log --oneline "main..HEAD" 2>/dev/null || echo "See diff")"
 
-            # Same receipt the published path appends, so a prepared PR body is
-            # byte-for-byte what would be posted. Print-only and honesty-gated.
-            if [ "${LOKI_PROVEN_PR:-1}" != "0" ] && declare -f render_evidence_receipt_md >/dev/null 2>&1; then
-                local _pp_idfile=".loki/state/last-proof-id.txt"
-                if [ -s "$_pp_idfile" ]; then
-                    local _pp_rid=""
-                    _pp_rid="$(cat "$_pp_idfile" 2>/dev/null || true)"
-                    if [ -n "$_pp_rid" ] && [ -f ".loki/proofs/$_pp_rid/proof.json" ]; then
-                        local _pp_receipt=""
-                        _pp_receipt="$(render_evidence_receipt_md ".loki/proofs/$_pp_rid/proof.json" "" "" 2>/dev/null || true)"
-                        [ -n "$_pp_receipt" ] && _pp_body="${_pp_body}
-
-${_pp_receipt}"
-                    fi
-                fi
-            fi
-
             mkdir -p .loki/state 2>/dev/null || true
             printf '%s\n' "$_pp_title" > .loki/state/pr-title.txt 2>/dev/null || true
             printf '%s\n' "$_pp_body" > .loki/state/pr-body.md 2>/dev/null || true
@@ -10169,28 +9610,6 @@ Provider: ${issue_provider}
 
 ## Changes
 $(git log --oneline "main..HEAD" 2>/dev/null || echo "See diff")"
-
-            # Proven PR (Loop 6): append the Evidence Receipt to the body. One
-            # append covers BOTH the gh and glab branches below. Default-on;
-            # LOKI_PROVEN_PR=0 -> body byte-identical to before. The proof lives
-            # under the project .loki resolved from the run_id pointer; empty
-            # expected_head_sha by design (R-DET-1 run_id pointer is the guard).
-            if [ "${LOKI_PROVEN_PR:-1}" != "0" ] && declare -f render_evidence_receipt_md >/dev/null 2>&1; then
-                local _gh_idfile=".loki/state/last-proof-id.txt"
-                if [ -s "$_gh_idfile" ]; then
-                    local _gh_rid=""
-                    _gh_rid="$(cat "$_gh_idfile" 2>/dev/null || true)"
-                    if [ -n "$_gh_rid" ] && [ -f ".loki/proofs/$_gh_rid/proof.json" ]; then
-                        local _gh_receipt=""
-                        _gh_receipt="$(render_evidence_receipt_md ".loki/proofs/$_gh_rid/proof.json" "" "" 2>/dev/null || true)"
-                        if [ -n "$_gh_receipt" ]; then
-                            pr_body="${pr_body}
-
-${_gh_receipt}"
-                        fi
-                    fi
-                fi
-            fi
 
             case "${issue_provider:-github}" in
                 github|brief)
@@ -14190,11 +13609,10 @@ cmd_quick() {
             echo ""
             echo "Options:"
             echo "  --help, -h       Show this help and exit"
-            echo "  --verbose, -v    Show setup and progress output (same as LOKI_VERBOSE=1)"
+            echo "  --verbose, -v    Show setup and progress output"
             echo ""
             echo "Environment:"
             echo "  LOKI_MAX_ITERATIONS    Override the default 3-iteration cap"
-            echo "  LOKI_VERBOSE=1         Show setup and progress output (default is quiet)"
             echo ""
             echo "See also: loki start (full RARV cycle), loki run (alias for start)"
             return 0
@@ -15337,7 +14755,6 @@ cmd_heal_help() {
     echo "Environment Variables:"
     echo "  LOKI_HEAL_MODE              Enable healing mode (auto-set by 'loki heal')"
     echo "  LOKI_HEAL_PHASE             Override starting phase"
-    echo "  LOKI_HEAL_PRESERVE_FRICTION Warn before removing friction points (default: true)"
     echo "  LOKI_HEAL_STRICT            Block all behavioral changes (default: false)"
     echo ""
     echo "Examples:"
@@ -17975,7 +17392,7 @@ welcome update self-update rollback merge failover cluster enterprise remote dep
 sandbox api mcp magic compound assets export wiki control docs explain why audit compliance \
 welcome update self-update rollback failover cluster enterprise remote deploy docker \
 sandbox api mcp acp magic compound assets export wiki control docs explain why audit compliance \
-secrets analyze optimize bench ci reset cleanup notify trigger voice sentrux \
+secrets analyze optimize ci reset cleanup notify trigger voice sentrux \
 worktree wt projects cp rc trust-metrics serve agent code self_update test help version \
 chat route agents models edit receipt setup diff undo"
     local best
@@ -18538,9 +17955,6 @@ main() {
             # owner (what was built, is it working, how to run/deploy, what is left).
             # `loki handoff` is an alias for `loki own`.
             cmd_own "$@"
-            ;;
-        bench)
-            cmd_bench "$@"
             ;;
         version|--version|-v)
             cmd_version "$@"
@@ -22072,11 +21486,9 @@ _merge_pr_gated() {
         return 1
     fi
     if $need_verified; then
-        local pid="" headline="" pj="" ph="" cands=() dirty_n=0 unknown_n=0
-        # Resolve the proof recorded for THIS head: the run pointer first, then
-        # any proof in .loki/proofs whose facts.git.head_sha equals the PR head.
-        [ -f .loki/state/last-proof-id.txt ] && pid="$(cat .loki/state/last-proof-id.txt 2>/dev/null)"
-        [ -z "$pid" ] || cands+=(".loki/proofs/${pid}/proof.json")
+        local headline="" pj="" ph="" cands=() dirty_n=0 unknown_n=0
+        # Resolve the proof recorded for THIS head: any proof in .loki/proofs
+        # whose facts.git.head_sha equals the PR head.
         cands+=(.loki/proofs/*/proof.json)
         if command -v jq >/dev/null 2>&1; then
             # Every clean proof for this head must agree: an older VERIFIED
@@ -25689,64 +25101,9 @@ USER TASK: ${prompt}"
             ;;
 
         start)
-            local agent_type="${1:-}"
-            local prd="${2:-}"
-            if [ -z "$agent_type" ] || [ -z "$prd" ]; then
-                echo -e "${RED}Usage: loki agent start <type> \"<prompt>\" or loki agent start <type> <prd-file>${NC}"
-                return 1
-            fi
-
-            # Get persona
-            local persona
-            persona=$(AGENT_TYPE="$agent_type" TYPES_FILE="$types_file" python3 -c "
-import json, os
-with open(os.environ['TYPES_FILE']) as f:
-    agents = json.load(f)
-try:
-    import importlib.util as _ilu
-    _hp = os.path.join(os.path.dirname(os.path.abspath(os.environ['TYPES_FILE'])), 'hub_install.py')
-    _sp = _ilu.spec_from_file_location('loki_hub_install', _hp)
-    _hub = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_hub)
-    _seen = {a.get('type') for a in agents}
-    for _i in _hub.installed_agent_list():
-        if _i.get('type') not in _seen:
-            agents.append(_i)
-except Exception:
-    pass
-for a in agents:
-    if a['type'] == os.environ['AGENT_TYPE']:
-        print(a['persona'])
-        break
-" 2>/dev/null)
-
-            if [ -z "$persona" ]; then
-                echo -e "${RED}Unknown agent type: $agent_type${NC}"
-                return 1
-            fi
-
-            echo -e "${BOLD}Starting autonomous session as: $agent_type${NC}"
-
-            # Set agent persona as env var (the removed legacy loop read it;
-            # nothing reads it now)
-            export LOKI_AGENT_PERSONA="$persona"
-            export LOKI_AGENT_TYPE="$agent_type"
-
-            # Delegate to regular start
-            if [ -f "$prd" ]; then
-                cmd_start "$prd"
-            else
-                # Treat as inline prompt - create temp PRD
-                # BUG-PU-003: Use .loki/ directory instead of /tmp so the
-                # removed legacy loop could find it after exec replaced this
-                # process. The temp file in /tmp was never cleaned because
-                # cmd_start used exec.
-                mkdir -p "$LOKI_DIR"
-                local tmp_prd="$LOKI_DIR/agent-prd-$$.md"
-                echo "# Agent Task: $agent_type" > "$tmp_prd"
-                echo "" >> "$tmp_prd"
-                echo "$prd" >> "$tmp_prd"
-                cmd_start "$tmp_prd"
-            fi
+            # The persona loop ran on the removed legacy engine.
+            echo -e "${RED}loki agent start ran the removed legacy engine. Run the task instead: loki start \"<task>\"${NC}" >&2
+            return 2
             ;;
 
         review)
@@ -25879,7 +25236,6 @@ PYEOF
             echo "  list [--swarm NAME]        List all agent types (built-in + installed)"
             echo "  info <type>                Show agent type details"
             echo "  run <type> \"<prompt>\"       Single-shot: run prompt with agent persona"
-            echo "  start <type> <prd|prompt>  Full autonomous loop with agent persona"
             echo "  review [type]              Code review with agent persona (default: ops-security)"
             echo "  install <source>           Install a community agent (local/git/url manifest)"
             echo "  installed                  List agents installed from a hub source"
@@ -25890,7 +25246,6 @@ PYEOF
             echo "  loki agent list --swarm engineering"
             echo "  loki agent info eng-frontend"
             echo "  loki agent run eng-frontend \"Create a responsive navbar\""
-            echo "  loki agent start eng-backend ./api-prd.md"
             echo "  loki agent review ops-security"
             echo "  loki agent install ./my-agent/manifest.json"
             echo "  loki agent install https://github.com/owner/loki-agent-rust.git"
@@ -32105,58 +31460,6 @@ PYEOF
             return 1
             ;;
     esac
-}
-
-# loki bench - head-to-head benchmark harness (R2).
-# Subcommands: run <task> | vs <task> | list | verify <result.json> | attribution.
-# Thin pass-through to benchmarks/bench/run.sh (shared python core runner.py).
-# CREDIBILITY: Loki NEVER grades its own success. Success is decided by a
-# held-out acceptance command run by the grader OUTSIDE the agent (exit code).
-# No council / RARV-C / LLM-judge participates in scoring. See
-# benchmarks/SCHEMA-adapter.md and benchmarks/SCHEMA-result.md.
-cmd_bench() {
-    local bench_sh="$SKILL_DIR/benchmarks/bench/run.sh"
-    if [ ! -f "$bench_sh" ]; then
-        # The benchmarks/ harness (~8MB, mostly historical result dumps) is a
-        # dev/research feature deliberately omitted from the published package
-        # (.npmignore excludes benchmarks/). On a packaged install it is absent,
-        # so degrade honestly instead of a bare "not found" that reads like a
-        # broken install. Run it from a loki-mode source checkout.
-        echo "loki bench: the benchmark harness is not available." >&2
-        echo "It was removed from the loki-mode repository in v11.102.0 and is being rebuilt as a" >&2
-        echo "public head-to-head benchmark. Nothing was run." >&2
-        return 0
-    fi
-    local sub="${1:-}"
-    case "$sub" in
-        ""|--help|-h|help)
-            echo -e "${BOLD}loki bench${NC} - head-to-head benchmark harness (R2)"
-            echo ""
-            echo "Usage: loki bench <subcommand> [args] [options]"
-            echo ""
-            echo "Subcommands:"
-            echo "  run <task>      Run Loki only on a task-spec"
-            echo "  vs <task>       Run all configured tools on a task-spec (head-to-head)"
-            echo "  list            List available task-specs"
-            echo "  verify <file>   Recompute task_hash + check tool versions for a result.json"
-            echo "  oracles         Are the graders trustworthy? Hash-bound, no spend, no provider"
-            echo "  report <files>  Build results.json + RESULTS.md from per-tool result-rows"
-            echo "  attribution     Same-model harness attribution: raw Claude Code vs Loki (--dry-run, --execute)"
-            echo ""
-            echo "Options:"
-            echo "  --trials N      Number of trials per tool (default 3)"
-            echo "  --model NAME    Override the model"
-            echo "  --effort LIST   Comma list of effort levels (low,medium,high,xhigh,max); one result per level"
-            echo "  --emit-proof    Emit an R1 proof-of-run for the Loki trial(s)"
-            echo "  --out-dir DIR   (report) output dir for results.json + RESULTS.md"
-            echo ""
-            echo "Loki NEVER grades its own success: a held-out acceptance command run"
-            echo "by the grader OUTSIDE the agent decides success by exit code."
-            [ "$sub" = "" ] && return 1
-            return 0
-            ;;
-    esac
-    bash "$bench_sh" "$@"
 }
 
 # loki own - finish-and-own (v7.88.0): a plain-English ownership handoff for a

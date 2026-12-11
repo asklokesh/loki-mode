@@ -61,7 +61,6 @@ LOKI_SLACK_SIGNING_SECRET=your-signing-secret
 ### Microsoft Teams Integration
 
 ```
-LOKI_TEAMS_WEBHOOK_URL=https://outlook.office.com/webhook/...
 LOKI_TEAMS_WEBHOOK_SECRET=your-webhook-secret
 ```
 

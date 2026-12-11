@@ -80,9 +80,8 @@ PYEOF
 # Spend lives in .loki/metrics/budget.json under "budget_used".
 #
 # It was read as "current_spend" until v9.50.0, a key NO production writer has
-# ever emitted. Every writer of that file (loki-ts/src/runner/budget.ts and
-# autonomy/loki now; the former run.sh and classic dashboard server too) wrote
-# "budget_used".
+# ever emitted. Every writer that file has had (autonomy/loki, and the removed
+# run.sh, classic dashboard server and Bun budget writer) wrote "budget_used".
 #
 # Effect of the bug: spend always read 0, so --max-budget-usd was handed the
 # FULL cap on every call instead of the remainder, and the per-call backstop
@@ -968,14 +967,8 @@ loki_caveman_supported() {
 
 # Activation knob: is caveman compression ENABLED for free-form subcalls?
 # DEFAULT ON (LOKI_CAVEMAN unset or 1). Opt out with LOKI_CAVEMAN=0.
-#
-# CROSS-COUPLING GUARD: LOKI_LEGACY_COMPLETION_MATCH=true still turns activation
-# off, as it did when the removed legacy loop detected completion by grepping
-# its main-loop prose for the completion promise (compression would have mangled
-# that prose). Nothing greps that prose now; the guard only keeps the old opt-out.
 loki_caveman_enabled() {
     [ "${LOKI_CAVEMAN:-1}" = "0" ] && return 1
-    [ "${LOKI_LEGACY_COMPLETION_MATCH:-false}" = "true" ] && return 1
     return 0
 }
 

@@ -12,7 +12,6 @@ enqueue a build against a deployed cluster:
 
     POST /jobs           {"spec": "<ref-or-brief>"}  -> 202 {"id": ...}
     GET  /jobs/<id>                                  -> job status
-    GET  /jobs/<id>/proof                            -> that job's Evidence Receipt
 
 Security note: a webhook secret is REQUIRED. If no secret is configured the
 server still starts (so /health and /status stay available for operators), but
@@ -86,7 +85,6 @@ try:
         build_jwks,
         load_retired_public_keys,
         load_signing_key,
-        sign_attestation,
     )
     _ATTESTATION_AVAILABLE = True
 except ImportError:  # pragma: no cover - only on a stripped install
@@ -100,9 +98,6 @@ except ImportError:  # pragma: no cover - only on a stripped install
 
     def load_retired_public_keys():
         return []
-
-    def sign_attestation(*_a, **_k):
-        return ""
 
 
 # A GitHub repository full_name is "owner/repo". Both segments are restricted to
@@ -171,11 +166,6 @@ JOB_STATUS_FAILED = "failed"
 JOB_STATUS_UNKNOWN = "unknown"
 JOB_TERMINAL_STATUSES = (JOB_STATUS_PASSED, JOB_STATUS_FAILED, JOB_STATUS_UNKNOWN)
 
-# A run id names a directory under .loki/proofs/. The removed run.sh minted it
-# as "run-<utc>-<pid>-<rand>" or "proof-<utc>-<pid>-<rand>"; this is the alphabet
-# those forms use. Applied to the pointer file's contents (never to a request
-# path) so a corrupt pointer cannot name an arbitrary path.
-RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def valid_spec(spec):
@@ -299,55 +289,6 @@ def get_loki_dir():
     loki_dir = Path(".loki") / "triggers"
     loki_dir.mkdir(parents=True, exist_ok=True)
     return loki_dir
-
-
-def read_proof_pointer():
-    """Return the run id in .loki/state/last-proof-id.txt, or "" if absent.
-
-    generate_proof_of_run in the removed autonomy/run.sh wrote this pointer
-    atomically after emitting a receipt, naming the directory it wrote
-    (.loki/proofs/<run_id>/); nothing in the repo writes it now. It was the
-    ONLY durable link from a finished build to its proof: the run id was minted
-    inside run.sh and was deliberately NOT derivable from LOKI_SESSION_ID (the
-    persisted per-run id file wins over the env var), so the server cannot
-    predict it and must observe it instead.
-
-    The pointer is global to the working directory and is not written at all
-    when LOKI_PROVEN_PR=0. Both cases are handled by the caller, which fails
-    closed rather than guessing.
-    """
-    try:
-        return Path(".loki/state/last-proof-id.txt").read_text(
-            encoding="utf-8"
-        ).strip()
-    except (OSError, UnicodeDecodeError):
-        return ""
-
-
-def read_proof(run_id):
-    """Return the parsed proof.json for run_id, or None if unreadable.
-
-    run_id comes from the server-written pointer above, never from a request
-    path, so there is no traversal sink here. It is still constrained to the
-    id alphabet as defense in depth, since a corrupt pointer file must not be
-    able to name an arbitrary path.
-    """
-    # RUN_ID_RE alone is not enough: it permits "." and "..", and ".." would
-    # resolve to .loki/proof.json, one level above the proofs directory. The
-    # dot-forms are rejected outright and the resolved path is then confined
-    # under .loki/proofs, so no run id -- however corrupt -- escapes it.
-    if not run_id or run_id in (".", "..") or not RUN_ID_RE.match(run_id):
-        return None
-    proofs_root = (Path(".loki") / "proofs").resolve()
-    target = (proofs_root / run_id / "proof.json").resolve()
-    if proofs_root not in target.parents:
-        return None
-    try:
-        with open(target) as f:
-            data = json.load(f)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def load_config():
@@ -2473,13 +2414,7 @@ class Dispatcher:
         # Reply targets (Slack response_url / Linear issue) keyed by job_id,
         # written only by the verified /slack and /linear handlers.
         self._reply_targets = collections.OrderedDict()
-        # Proof-attribution bookkeeping. The proof pointer is global to the
-        # working directory, so a receipt only identifies a job when that job
-        # was the only build that could have written it. All three are updated
-        # on EVERY dispatch (webhook and remote-submit alike) under _jobs_lock.
-        self._dispatch_seq = 0    # monotonic count of dispatches
-        self._pending = 0         # dispatches with no receipt seen yet
-        self._last_pointer = read_proof_pointer()
+        self._dispatch_seq = 0    # monotonic count of dispatches, under _jobs_lock
         # Idempotency: remember recently seen GitHub delivery IDs so a
         # redelivered webhook (GitHub retries on non-2xx, and operators can
         # manually redeliver) does not dispatch the same build twice. Bounded
@@ -2597,81 +2532,6 @@ class Dispatcher:
             self._remember(delivery_id)
             return False
 
-    def _begin_proof_window(self, job_id=None):
-        """Record that a build was dispatched, snapshotting the proof pointer.
-
-        Called for EVERY dispatch, not just remotely-submitted ones. A webhook
-        build (issues / pull_request / workflow_run) runs `loki start` in the
-        same working directory and writes the same global pointer, so if it
-        finished during a submitted job's window and was not counted here, its
-        receipt would be attributed to that job. That is exactly the
-        borrowed-receipt failure this design exists to prevent.
-
-        Attribution is deliberately NOT resolved when the dispatch returns.
-        `loki start` can outlast the dispatch wait window, and the
-        build runs for minutes and writes its receipt at the very end -- so a
-        window closed at dispatch-return would always see an unchanged pointer
-        and every real build would 404. Resolution happens lazily in
-        get_job_proof_id() instead, at the moment someone asks.
-        """
-        with self._jobs_lock:
-            self._dispatch_seq += 1
-            # A build whose receipt has not yet appeared stays PENDING. While
-            # any earlier dispatch is pending, a pointer change is ambiguous:
-            # it could be that build finishing late rather than this one. The
-            # snapshot is only taken when this job is the sole pending build.
-            pointer = read_proof_pointer()
-            if pointer != self._last_pointer:
-                # Every pending build's receipt could be the one that just
-                # landed, so none of them can claim it, and the slate clears.
-                self._last_pointer = pointer
-                self._pending = 0
-            sole = self._pending == 0
-            self._pending += 1
-            entry = self._jobs.get(job_id) if job_id else None
-            if entry is not None:
-                entry["_proof_before"] = pointer
-                entry["_proof_seq"] = self._dispatch_seq
-                entry["_proof_sole"] = sole
-
-    def _resolve_proof_id(self, entry):
-        """Attribute the current proof pointer to `entry`, or refuse to guess.
-
-        Caller holds _jobs_lock. Returns (run_id, reason): exactly one is set.
-
-        A CHANGED pointer means some build wrote a receipt since this job was
-        dispatched. That identifies THIS job's receipt only if no other build
-        was dispatched afterwards -- otherwise the pointer names whichever
-        finished last, and handing that to this submitter would give them
-        someone else's evidence labelled as theirs. Worse than the 404 an
-        absent receipt already returns, so a contended window resolves to
-        nothing.
-
-        An UNCHANGED pointer means no receipt has been written yet (the build
-        is still running, produced none, or LOKI_PROVEN_PR=0 suppressed the
-        pointer). Also nothing: we never fall back to the newest directory
-        under .loki/proofs/, which would serve an unrelated earlier run.
-        """
-        before = entry.get("_proof_before", "")
-        seq = entry.get("_proof_seq")
-        if seq is None:
-            return "", "this job was not dispatched with proof tracking"
-        # Attributable only when this job was the sole pending build at
-        # dispatch (nothing earlier could still write a receipt) AND nothing
-        # has been dispatched since (nothing later could have written the one
-        # we are about to read). Either alone is insufficient: without the
-        # first, a second job claims the first job's receipt; without the
-        # second, a job claims a receipt a later build produced.
-        if not entry.get("_proof_sole") or seq != self._dispatch_seq:
-            return "", (
-                "another build was dispatched during this job's window, so "
-                "the proof pointer cannot be attributed to this job"
-            )
-        after = read_proof_pointer()
-        if after and after != before:
-            return after, ""
-        return "", "this job wrote no Evidence Receipt"
-
     def record_job(self, job_id, status, summary=""):
         """Create or update the status record for a remotely-submitted job."""
         with self._jobs_lock:
@@ -2727,18 +2587,6 @@ class Dispatcher:
                 return stored
         return rec
 
-    def get_job_proof_id(self, job_id):
-        """Return (run_id, reason) for job_id. Exactly one is non-empty.
-
-        Resolved lazily, at ask time, because a detached build finishes long
-        after its dispatch returns (see _begin_proof_window).
-        """
-        with self._jobs_lock:
-            entry = self._jobs.get(job_id)
-            if entry is None:
-                return "", "unknown job id"
-            return self._resolve_proof_id(entry)
-
     def metrics(self):
         """Queue depth and saturation, for autoscaling and for operators.
 
@@ -2751,12 +2599,10 @@ class Dispatcher:
         `queue_saturation` is depth/maxsize, so a chart can target a fraction
         without knowing the absolute size an operator configured.
 
-        Reads `_pending` under the same lock that writes it; `qsize()` is
-        approximate by design in CPython and is documented as such rather than
-        presented as exact.
+        `qsize()` is approximate by design in CPython and is documented as such
+        rather than presented as exact.
         """
         with self._jobs_lock:
-            pending = self._pending
             dispatched = self._dispatch_seq
         depth = self.queue.qsize()
         maxsize = self.queue.maxsize or 1
@@ -2765,7 +2611,6 @@ class Dispatcher:
             "queue_maxsize": maxsize,
             "queue_saturation": round(depth / maxsize, 4),
             "dispatched_total": dispatched,
-            "awaiting_receipt": pending,
             "note": "queue_depth is approximate (queue.qsize semantics); scale on "
                     "queue_saturation, never on CPU -- a worker blocked on a model "
                     "call is idle by CPU measure while the backlog grows.",
@@ -2825,10 +2670,8 @@ class Dispatcher:
                   else None)
         if job_id:
             self.record_job(job_id, "running")
-        # Counted for every dispatch, including webhook builds that
-        # have no job_id: they write the same global proof pointer, so
-        # an uncounted one would be misattributed to a submitted job.
-        self._begin_proof_window(job_id)
+        with self._jobs_lock:
+            self._dispatch_seq += 1
         status = None
         try:
             summary, status = dispatch_event(
@@ -2943,8 +2786,6 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
             self._handle_jwks()
         elif path == "/metrics":
             self._handle_metrics()
-        elif path.startswith("/jobs/") and path.endswith("/proof"):
-            self._handle_job_proof(path[len("/jobs/"):-len("/proof")])
         elif path.startswith("/jobs/"):
             self._handle_job_status(path[len("/jobs/"):])
         else:
@@ -3037,85 +2878,6 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
             private_key=self.signing_key,
             retired_public_keys=self.retired_pubkeys,
         ))
-
-    def _handle_job_proof(self, job_id):
-        """GET /jobs/<id>/proof -- that job's Evidence Receipt.
-
-        Returns proof.json UNWRAPPED at the top level. The detached gpg
-        signature, when the build made one, already lives inside it at
-        verification.gpg_signature, and the integrity hash is computed over the
-        receipt with `verification` stripped. Wrapping the body in an envelope
-        would therefore break hash recomputation for a client that writes the
-        response to disk, making every honest receipt read as tampered.
-
-        Same bearer-token auth and fail-closed behavior as POST /jobs. A job
-        that produced no attributable proof is a 404: a synthesized or
-        borrowed-from-another-run receipt would be worse than none, since its
-        whole value is that the submitter can check it without trusting us.
-        """
-        if not self._check_api_auth():
-            return
-        job = self.dispatcher.get_job(job_id) if self.dispatcher else None
-        if job is None:
-            self._send_json(404, {"error": "unknown job id"})
-            return
-        run_id, reason = self.dispatcher.get_job_proof_id(job_id)
-        proof = read_proof(run_id) if run_id else None
-        if proof is None:
-            self._send_json(404, {
-                "error": "no proof available for this job",
-                "reason": reason or "the recorded receipt could not be read",
-            })
-            return
-        self._send_json(200, self._attest(proof, job_id, run_id))
-
-    def _attest(self, proof, job_id, run_id):
-        """Attach a signed attestation to a receipt, if signing is configured.
-
-        The JWT is bound to `verification.hash` -- the digest the receipt ALREADY
-        records over itself with `verification` stripped. Signing any other value
-        would let the attestation and the checker's own recomputation disagree
-        while both looked valid, which is worse than not signing at all.
-
-        The token is added under `verification.attestation`, which sits inside
-        the subtree the hash excludes. Putting it anywhere else would change the
-        bytes the hash covers and make every honest receipt read as tampered the
-        moment it was signed.
-
-        Returns the receipt UNCHANGED when signing is unconfigured or the hash
-        is missing. An unsigned receipt is a valid state with an existing
-        verdict; a receipt claiming an attestation it does not have is not.
-        """
-        if self.signing_key is None:
-            return proof
-        verification = proof.get("verification")
-        if not isinstance(verification, dict):
-            return proof
-        receipt_hash = verification.get("hash") or ""
-        if not receipt_hash:
-            # No self-recorded digest means there is nothing to bind to. Signing
-            # the whole body instead would attest to bytes the checker never
-            # recomputes, so the honest move is to leave it unsigned.
-            logging.warning(
-                "receipt attestation: run %s has no verification.hash; left UNSIGNED",
-                run_id,
-            )
-            return proof
-        token = sign_attestation(
-            self.signing_key, self.signing_kid,
-            job_id=job_id, run_id=run_id, receipt_hash=receipt_hash,
-            verification=verification,
-        )
-        if not token:
-            return proof
-        # Copied rather than mutated: read_proof returns a fresh parse today, but
-        # a future cache would make in-place mutation compound tokens across
-        # requests.
-        out = dict(proof)
-        out["verification"] = dict(verification)
-        out["verification"]["attestation"] = token
-        out["verification"]["attestation_kid"] = self.signing_kid
-        return out
 
     def _read_body(self, max_bytes=None):
         """Read and return the request body, or None if it was refused.

@@ -402,9 +402,7 @@ export LOKI_CAVEMAN_LEVEL=full        # lite | full (default) | ultra | wenyan*
 ```
 
 Savings are output-token-only and bounded; Loki discloses the savings class and
-never quotes a dollar figure. When `LOKI_LEGACY_COMPLETION_MATCH=true`, main-loop
-activation is auto-disabled so compression cannot mangle the prose
-completion-promise grep.
+never quotes a dollar figure.
 
 ---
 

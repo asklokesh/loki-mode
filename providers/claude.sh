@@ -475,27 +475,6 @@ provider_get_tier_param() {
     fi
 }
 
-# Canonical model-override / session-model normalization (single source of
-# truth once shared by the removed run.sh, the dashboard, and the estimator;
-# no caller remains in the repo). Trim leading and
-# trailing whitespace, lowercase, and accept ONLY an exact allowlisted alias.
-# Interior whitespace (e.g. "fab le") is therefore rejected rather than silently
-# collapsed into "fable". bash 3.2 safe (no ${var,,}); uses tr for lowercasing.
-# Echoes the canonical alias on success, or the empty string when the input is
-# not an exact allowlisted alias.
-loki_normalize_model_alias() {
-    local raw="$1"
-    # Trim leading/trailing whitespace (interior whitespace preserved so a
-    # value like "fab le" stays "fab le" and fails the exact-match below).
-    raw="${raw#"${raw%%[![:space:]]*}"}"
-    raw="${raw%"${raw##*[![:space:]]}"}"
-    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
-    case "$raw" in
-        haiku|sonnet|opus|fable) printf '%s' "$raw" ;;
-        *) printf '%s' "" ;;
-    esac
-}
-
 # Shared cost-ceiling clamp (single source of truth for LOKI_MAX_TIER). Given a
 # resolved model name and a tier hint, return the model clamped down to the
 # operator's LOKI_MAX_TIER ceiling. Used by resolve_model_for_tier (and, before
@@ -620,8 +599,7 @@ resolve_model_for_tier() {
         development) model="$PROVIDER_MODEL_DEVELOPMENT" ;;
         fast)        model="$PROVIDER_MODEL_FAST" ;;
         # fable unavailable, collapse to opus. Claude Fable 5 is not available at
-        # the Claude API ("use Opus 4.8"). The fable tier label and session-pin
-        # parsing (loki_normalize_model_alias still accepts "fable") stay; only
+        # the Claude API ("use Opus 4.8"). The fable tier label stays; only
         # the RESOLVED dispatch model becomes opus, matching the estimator and
         # dashboard so the session-pin parity matrix agrees (v7.39.1).
         fable)       model="opus" ;;

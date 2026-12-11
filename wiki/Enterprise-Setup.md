@@ -182,19 +182,6 @@ curl -H "Authorization: Bearer $LOKI_SLACK_BOT_TOKEN" \
   https://slack.com/api/auth.test
 ```
 
-### Microsoft Teams Notifications
-
-```bash
-export LOKI_TEAMS_WEBHOOK_URL="https://your-tenant.webhook.office.com/..."
-```
-
-**Verify:**
-```bash
-curl -X POST "$LOKI_TEAMS_WEBHOOK_URL" \
-  -H "Content-Type: application/json" \
-  -d '{"text": "Loki Mode test"}'
-```
-
 ## Environment Variable Reference
 
 ### Core
@@ -238,7 +225,6 @@ login; on a Control Plane without `LOKI_CONTROL_TOKEN` they only make the legacy
 | `LOKI_SLACK_BOT_TOKEN` | -- | Slack bot token |
 | `LOKI_SLACK_SIGNING_SECRET` | -- | Slack signing secret |
 | `LOKI_SLACK_WEBHOOK` | -- | Slack webhook URL |
-| `LOKI_TEAMS_WEBHOOK_URL` | -- | Teams webhook URL |
 | `LOKI_TEAMS_WEBHOOK_SECRET` | -- | Teams webhook secret |
 
 ## SDKs

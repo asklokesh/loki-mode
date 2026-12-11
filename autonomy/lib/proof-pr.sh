@@ -21,10 +21,9 @@
 # line. Production callers pass an empty expected_head_sha (the session commit
 # sits BETWEEN proof generation and PR creation, so the post-commit branch
 # head is structurally offset from the proof's pre-commit head; feeding it would
-# false-degrade every legitimate receipt). The anti-stale guarantee on the
-# production path is R-DET-1: the persisted run_id pointer (.loki/state/
-# last-proof-id.txt), not a head comparison. The R-DET-2 capability stays intact
-# and is exercised by the SDET fixtures.
+# false-degrade every legitimate receipt). The caller picks the proof file, so
+# the renderer does no head comparison of its own. The R-DET-2 capability stays
+# intact and is exercised by the SDET fixtures.
 #
 # set -e SAFE: this lib may be sourced under `set -uo pipefail` or
 # `set -euo pipefail` (loki). Every fallible command ends with `|| true` or sits

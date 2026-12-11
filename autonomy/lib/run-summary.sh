@@ -13,21 +13,16 @@ loki_run_summary() {
     _LOKI_SUMMARY_PRINTED=1
     local code="${1:-0}" start_sha="${2:-${_LOKI_RUN_START_SHA:-}}"
     local loki_dir="${LOKI_DIR:-${TARGET_DIR:-.}/.loki}"
-    local result="done-unverified" files="" ins="" del="" shortstat="" cost="" receipt="" next=""
+    local result="done-unverified" files="" ins="" del="" shortstat="" cost="" next=""
     local elapsed=$(( $(date +%s) - ${SESSION_START_EPOCH:-$(date +%s)} ))
 
-    # Result: verified only when a proof exists and the run exited 0.
-    local rid="" proof=""
-    if [ -s "$loki_dir/state/last-proof-id.txt" ]; then rid="$(head -n1 "$loki_dir/state/last-proof-id.txt" 2>/dev/null | tr -d '[:space:]')"; fi
-    case "$rid" in *[!A-Za-z0-9._-]*) rid="" ;; esac
-    [ -n "$rid" ] && [ -f "$loki_dir/proofs/$rid/proof.json" ] && proof="$loki_dir/proofs/$rid/proof.json"
+    # Result: a bash command records no receipt, so an exit 0 is done-unverified.
     case "$code" in
-        0) if [ -n "$proof" ]; then result="verified"; else result="done-unverified"; fi ;;
+        0) result="done-unverified" ;;
         130|143) result="stopped" ;;
         *) result="failed" ;;
     esac
     [ -f "$loki_dir/STOPPED" ] && result="stopped"
-    [ -n "$proof" ] && receipt="$proof"
 
     # Files changed vs run-start SHA (excluding .loki and .git).
     if [ -n "$start_sha" ]; then
@@ -60,7 +55,6 @@ except Exception:
     if [ -n "${LOKI_SUMMARY_COST:-}" ]; then cost="$LOKI_SUMMARY_COST"; cost_exact=true; fi
 
     case "$result" in
-        verified) if [ "${files:-0}" != "0" ] && [ -n "$files" ]; then next="loki diff"; else next="loki status"; fi ;;
         done-unverified) next="loki verify" ;;
         stopped) next="loki status" ;;
         *) if [ -n "$files" ] && [ "$files" != "0" ]; then next="loki undo"; else next="loki doctor"; fi ;;
@@ -88,14 +82,14 @@ except Exception:
     if [ "${LOKI_SUMMARY_JSON:-0}" = "1" ]; then
         printf '{"result":"%s","files_changed":%s,"insertions":%s,"deletions":%s,"cost_usd":%s,"cost_estimated":%s,"elapsed_s":%s,"receipt":%s,"next":"%s"}\n' \
             "$result" "${files:-null}" "${ins:-null}" "${del:-null}" "${cost:-null}" "$([ "$cost_exact" = true ] && echo false || echo true)" "$elapsed" \
-            "$([ -n "$receipt" ] && printf '"%s"' "$receipt" || printf 'null')" "$next"
+            null "$next"
         return 0
     fi
 
     local c0="" c1=""
     if [ -t 1 ] && [ -z "${NO_COLOR+x}" ]; then
         c1=$'\033[0m'
-        case "$result" in verified) c0=$'\033[32m' ;; done-unverified) c0=$'\033[33m' ;; *) c0=$'\033[31m' ;; esac
+        case "$result" in done-unverified) c0=$'\033[33m' ;; *) c0=$'\033[31m' ;; esac
     fi
     local files_h="unknown" cost_h="not measured"
     [ -n "$files" ] && files_h="${files} changed (+${ins} -${del})"
@@ -107,6 +101,5 @@ except Exception:
     printf 'Files:    %s\n' "$files_h"
     printf 'Cost:     %s\n' "$cost_h"
     printf 'Elapsed:  %s\n' "$elapsed_h"
-    [ -n "$receipt" ] && printf 'Receipt:  %s\n' "$receipt"
     printf 'next:     %s  (or: loki chat --attach)\n' "$next_h"
 }

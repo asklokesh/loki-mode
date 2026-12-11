@@ -855,10 +855,8 @@
     if (!html) {
       html = '<span class="note">No live URL recorded for this run.</span>';
     }
-    // Share row. Honors the LOKI_PROOF_SHARE_BUTTONS opt-out: the generator sets
-    // body[data-share-buttons] to "0" when the operator disabled share buttons,
-    // in which case the entire share row is omitted (the actions show only the
-    // live-URL line, byte-equivalent intent to pre-share-row behavior).
+    // Share row. body[data-share-buttons] set to "0" omits the entire share row
+    // (the actions show only the live-URL line).
     // Otherwise: the X/LinkedIn buttons appear only when a public URL exists
     // (default local runs have public_url=null, so they degrade to copy-only).
     // The intent URLs are NOT in this markup: they are assembled at click time

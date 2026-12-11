@@ -65,10 +65,6 @@ const BOOL_ENV_FLAGS = new Map<string, [string, string]>([
   ["--allow-haiku", ["LOKI_ALLOW_HAIKU", "true"]],
   ["--simple", ["LOKI_COMPLEXITY", "simple"]],
   ["--complex", ["LOKI_COMPLEXITY", "complex"]],
-  ["--regen-prd", ["LOKI_PRD_REGEN", "1"]],
-  ["--regenerate-prd", ["LOKI_PRD_REGEN", "1"]],
-  ["--regen", ["LOKI_PRD_REGEN", "1"]],
-  ["--fresh-prd", ["LOKI_PRD_REGEN", "1"]],
   ["--skip-memory", ["LOKI_SKIP_MEMORY", "true"]],
   ["--fresh", ["LOKI_NO_RESUME", "1"]], // SB-12: skip the interrupted-run offer; engine10 reads LOKI_NO_RESUME
   ["--base-current", ["LOKI_BASE_CURRENT", "1"]], // PR-BASE: build on the current branch; the pull request targets that branch (util/base_guard.ts prBasePlan)
@@ -159,7 +155,7 @@ export const START_USAGE =
   "                        [--provider claude|opencode] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
   "                        [--completion-promise TEXT] [--base-wait S] [--max-wait S]\n" +
   "                        [--prd FILE | --brief TEXT] [--simple|--complex] [--allow-haiku]\n" +
-  "                        [--regen-prd] [--skip-memory] [--cost lean|off] [--haiku]\n" +
+  "                        [--skip-memory] [--cost lean|off] [--haiku]\n" +
   "                        [--spec FILE | --spec-first] [--dry-run]\n" +
   "                        [--plan-model M] [--dev-model M] [--test-model M] [--review-model M] [--advisor-model M]\n" +
   "                        [--helper-model M] [--escalate-model M] [--models plan=M,dev=M,...]\n" +

@@ -13,7 +13,6 @@ Complete reference for all Loki Mode environment variables.
 | `LOKI_BASE_WAIT` | `60` | Base wait time (seconds) |
 | `LOKI_MAX_WAIT` | `3600` | Maximum wait time (seconds) |
 | `LOKI_SKIP_PREREQS` | `false` | Skip prerequisite checks |
-| `LOKI_HUD` | `1` | Live in-terminal build HUD: a single per-iteration status line (phase, iter N/max, cost, files changed, timing). Shown only on an interactive TTY foreground run; off-TTY/CI/`--bg` output is byte-identical. Set `0` to disable. |
 
 ---
 
@@ -63,7 +62,6 @@ Complete reference for all Loki Mode environment variables.
 | `LOKI_FORCE_NEW_SESSION` | (unset) | Set to `1` to force a new session even for an interactive `loki start` (v7.7.34). Note: this detaches the controlling terminal, so Ctrl+C in the terminal will no longer reach the run; use `loki stop` or the dashboard Stop button instead. Mainly for testing the group-kill path. |
 | `LOKI_SETTING_SOURCES` | `on` | When `on` (default), Loki passes `--setting-sources user,project,local` to the Claude provider (when supported) to pin which settings sources load, so the invocation does not drift with Claude Code's implicit default (v7.8.0). Behavior-neutral. Set to `off` to use Claude Code's default. |
 | `LOKI_PARTIAL_MESSAGES` | `on` | When `on` (default), Loki passes `--include-partial-messages` so the agent output streams to the dashboard/terminal in real time (v7.8.0). The stream-json parser de-dupes the final message so text is not printed twice. Set to `off` to receive output only at message boundaries. |
-| `LOKI_PRD_REGEN` | (unset) | Set to `1` to force a no-PRD `loki start` to regenerate the PRD from scratch, overriding the v7.8.1 staleness-aware reuse (which reuses `.loki/generated-prd.md` when the codebase is unchanged and updates it incrementally when changed). Equivalent to `loki start --fresh-prd` (aliases: `--regen-prd`, `--regenerate-prd`, `--regen`). |
 | `LOKI_STRICT_MCP` | `1` | When on (default), Loki adds `--strict-mcp-config` wherever it already passes an explicit `--mcp-config` bundle (v7.33.0), so a run loads MCP servers ONLY from that curated bundle (which includes your `~/.claude/mcp.json` overlay) and ignores all other MCP sources (an auto-discovered working-directory `.mcp.json` and any settings-injected configs), keeping runs reproducible. Set to `0` to let other MCP sources load. Gated on CLI support (older `claude` degrades to no-op). |
 | `LOKI_BARE_SUBCALLS` | `1` | When on (default), Loki passes `--bare` to its cheap, self-contained internal subcalls (USAGE generation, conflict resolution, the bash-route reviewer/adversarial/council votes, the grill) to skip hooks/LSP/auto-memory/CLAUDE.md auto-discovery for a faster, cheaper, cache-friendlier call (v7.33.0). Does NOT apply to the main RARV loop (so PRD/codebase analysis, which rides that loop, is unaffected) nor to the Bun-route council voter (it deliberately keeps auto-discovered context to preserve voter judgment). IMPORTANT: `--bare` reads Anthropic auth strictly from `ANTHROPIC_API_KEY` or an `apiKeyHelper` (it does not read OAuth/keychain), so Loki only enables it when one of those is present; on a subscription/OAuth login the subcalls run full-auth exactly as before (no behavior change). Set to `0` to disable entirely. Gated on CLI support. |
 | `LOKI_REVIEW_TOOL_GUARD` | `1` | When on (default), Loki passes `--disallowedTools` to reviewer/adversarial/council subcalls denying Edit/Write/NotebookEdit and the common git-mutation forms (commit/reset/push/checkout/clean/rm/stash, including the `git -C`/`--git-dir`/`-c` flag-prefixed forms) so a review agent does not casually mutate your tree (v7.33.0). Read-only git stays allowed. This is a guardrail, not a sandbox (a determined agent can still write via other shell commands); commit before agent waves. Set to `0` to disable. Gated on CLI support. |
@@ -194,7 +192,6 @@ export LOKI_COUNCIL_STAGNATION_LIMIT=3
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_PROOF` | `1` | Set to `0` to skip proof generation entirely |
-| `LOKI_PROOF_SHARE_BUTTONS` | `1` | Set to `0` to omit share buttons from the generated proof page |
 | `LOKI_PROOF_PUBLIC_URL` | (unset) | When set, embeds this URL as the share/copy target in the generated proof page. Only useful when you know the page will be served from that URL (for example, after uploading to a static HTML host). Has no effect on the zero-egress local proof. |
 | `LOKI_HOSTED_ENDPOINT` | (unset) | Operator-supplied HTTP endpoint for `loki proof share --hosted`. No official Loki hosted backend exists; operators point this at their own HTML-serving host. Gist publishing (`loki proof share <id>` without `--hosted`) does not use this variable. |
 
@@ -204,11 +201,6 @@ export LOKI_COUNCIL_STAGNATION_LIMIT=3
 - Share buttons are inert markup until clicked; nothing leaves your machine automatically.
 - Publishing to a GitHub Gist does NOT produce a rich social preview. The gist page serves GitHub's own og tags; the raw gist URL is text/plain, not scraped by social crawlers.
 - A rich og:image preview requires an HTML-serving host (via `LOKI_HOSTED_ENDPOINT`). There is no official Loki hosted backend at this time.
-
-**Example - Disable share buttons:**
-```bash
-export LOKI_PROOF_SHARE_BUTTONS=0
-```
 
 **Example - Set the public URL at generate time (for a known static host):**
 ```bash

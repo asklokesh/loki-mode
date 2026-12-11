@@ -3202,70 +3202,16 @@ PYEOF
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
-# A-134: when this tree holds a legacy Evidence Receipt, report its integrity digest
-# (proof-verify.py's own canonical re-hash, no second canonicalizer). Silent otherwise.
+# A tree that holds legacy proofs under .loki/proofs is NOT VERIFIED: nothing records which
+# proof belongs to this run, so no receipt can be checked. A tree that never recorded a proof
+# says so aloud and does not claim a receipt check.
 _verify_receipt_digest() {
-    local rid pj lib rc=0
-    rid="$(cat .loki/state/last-proof-id.txt 2>/dev/null || true)"
-    # a missing or unusable run-id pointer must not silently skip the receipt check.
-    # Proofs on disk with no pointer to one is NOT VERIFIED; a tree that never recorded a
-    # proof (nothing to verify) says so aloud and does not claim a receipt check.
-    if [ -z "$rid" ]; then
-        if compgen -G ".loki/proofs/*/proof.json" >/dev/null 2>&1; then
-            echo "receipt: NOT VERIFIED (no last-proof-id.txt pointer, but proofs exist under .loki/proofs; the receipt was not checked)"
-            return 1
-        fi
-        echo "receipt: NONE (no proof was recorded in this tree; no receipt was checked)"
-        return 0
-    fi
-    case "$rid" in *[!A-Za-z0-9._-]*)
-        echo "receipt: NOT VERIFIED (last-proof-id.txt holds an unusable id; the receipt was not checked)"
-        return 1 ;;
-    esac
-    pj=".loki/proofs/$rid/proof.json"
-    if [ ! -f "$pj" ]; then
-        echo "receipt: NOT VERIFIED (last-proof-id.txt names ${rid} but .loki/proofs/${rid}/proof.json is missing; the receipt was not checked)"
+    if compgen -G ".loki/proofs/*/proof.json" >/dev/null 2>&1; then
+        echo "receipt: NOT VERIFIED (proofs exist under .loki/proofs, but none is recorded for this run; the receipt was not checked)"
         return 1
     fi
-    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
-    python3 -E -c "import sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]
-import importlib.util, json
-sys.path.insert(0, sys.argv[1])
-sp = importlib.util.spec_from_file_location('pv', sys.argv[1] + '/proof-verify.py')
-m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
-p = json.load(open(sys.argv[2]))
-ok = m.verify_integrity(p)['hash_ok']
-h = (p.get('verification') or {}).get('hash') or ''
-print('receipt_sha256: ' + h if ok else 'receipt: TAMPERED (integrity hash does not match proof.json)' if h else 'receipt: NOT CHECKABLE (no hash recorded)')
-sys.exit(0 if ok else 3)" "$lib" "$pj" 2>/dev/null || rc=$?
-    [ "$rc" -ne 3 ] || return 1
-    # Provenance: the deploy gate's own verdict (Ed25519 attestation against the local
-    # key plus LOKI_RECEIPT_RETIRED_PUBKEYS; unknown kid or no key is UNCHECKED, which fails per D76).
-    # Defined in autonomy/loki, so it is absent when verify.sh runs standalone.
-    declare -f _deploy_receipt_verdict >/dev/null 2>&1 || { echo "attestation: UNCHECKED (run via loki verify)"; return 1; }
-    local att
-    att="$(_deploy_receipt_verdict "$pj")"
-    # UNSIGNED is never a pass; --allow-unsigned / LOKI_VERIFY_ALLOW_UNSIGNED=1 accepts it, said aloud.
-    if [ "$att" = "UNSIGNED" ]; then
-        if [ "${VERIFY_ALLOW_UNSIGNED:-0}" = "1" ] || [ "${LOKI_VERIFY_ALLOW_UNSIGNED:-}" = "1" ]; then
-            printf 'attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)\n'
-            return 0
-        fi
-        printf 'attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)\n'
-        return 1
-    fi
-    printf 'attestation: %s\n' "$att"
-    # UNCHECKED (a well-formed token whose kid no local key matches, or a check that
-    # could not run) is not a pass: anyone can mint a foreign-kid token. rc 2, VERDICT not VERIFIED.
-    if [ "$att" = "UNCHECKED" ]; then
-        echo "  Not verified: no local key matches this attestation, so who signed it is unproven."
-        echo "  Cross-machine path: loki verify --pubkey FILE <run-id> checks a Loki 10 run receipt"
-        echo "  (.loki/runs/<run-id>/receipt.json) against the signer's public key (JWK or PEM)."
-        echo "  It does not read a legacy .loki/proofs proof.json; for that, add the signer's public"
-        echo "  key to LOKI_RECEIPT_RETIRED_PUBKEYS on this machine."
-        return 1
-    fi
-    [ "$att" != "TAMPERED" ]
+    echo "receipt: NONE (no proof was recorded in this tree; no receipt was checked)"
+    return 0
 }
 
 verify_main() {

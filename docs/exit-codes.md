@@ -94,7 +94,7 @@ unchanged.
 
 `loki quick` has no `--json` flag; its structured result is `loki why --json`, schema: `schemas/why-result.schema.json` (`state.lastExitCode` carries the ladder above).
 
-Code 3 only ever raises an exit of 0, in quiet and `LOKI_VERBOSE=1` modes alike;
+Code 3 only ever raises an exit of 0, in quiet and `--verbose` modes alike;
 it never lowers another nonzero code. Edited assertion lines are disclosed in
 the receipt (`tests_integrity:assertions_edited`) and keep exit 0. A NOT VERIFIED
 headline caused by unproven gates alone also keeps exit 0. The signal is the
@@ -125,33 +125,16 @@ not rank above UNCHECKED.
 | Engine | UNSIGNED without the flag | With `--allow-unsigned` or `LOKI_VERIFY_ALLOW_UNSIGNED=1` |
 |---|---|---|
 | Engine10 (`loki-ts`, `verify_cmd.ts`) | exit 3, `attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)` | exit 0, `attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)` |
-| Legacy shell (`autonomy/verify.sh`) | BLOCKED (non-zero) | the receipt line passes with the same accepted line |
 
-### UNCHECKED attestations and a missing run-id pointer on legacy (D76)
+### Legacy proofs on the shell verifier (D76)
 
-Legacy `loki verify` (`autonomy/verify.sh`) no longer passes a receipt whose
-attestation it cannot evaluate. A well-formed token whose kid matches no local key
-(and no `LOKI_RECEIPT_RETIRED_PUBKEYS` entry) prints `attestation: UNCHECKED`,
-exits 2 (BLOCKED) and the `VERDICT:` line is not VERIFIED, matching engine10.
-Anyone can mint a token with a foreign kid, so exit 0 was a downgrade path. The
-output names the honest cross-machine path: `loki verify --pubkey FILE <run-id>`
-checks a Loki 10 run receipt against the signer's public key, but it does not read
-a legacy `.loki/proofs/<id>/proof.json`; for a legacy receipt signed elsewhere, add
-the signer's public key (PEM) to `LOKI_RECEIPT_RETIRED_PUBKEYS`. A token signed by
-the local key still verifies with exit 0.
-
-Run standalone (`bash autonomy/verify.sh`, outside the `loki` CLI), the script
-has no attestation verdict helper, so every receipt prints
-`attestation: UNCHECKED (run via loki verify)` and the receipt check fails. This
-holds even with `--allow-unsigned`, which accepts only a receipt the CLI has
-classified as UNSIGNED. Run `loki verify` to evaluate the attestation.
-
-A missing `.loki/state/last-proof-id.txt` no longer skips the receipt check. If
-proofs exist under `.loki/proofs` the run is `receipt: NOT VERIFIED` (exit 2); a
-pointer naming a missing proof is the same. A tree that never recorded a proof
-prints `receipt: NONE (no proof was recorded in this tree; no receipt was checked)`
-and is not failed for it, because there is nothing to verify; that line is not a
-receipt pass.
+Legacy `loki verify` (`autonomy/verify.sh`) checks no `.loki/proofs` receipt:
+nothing records which proof belongs to the run. If proofs exist under
+`.loki/proofs` the run is `receipt: NOT VERIFIED` (exit 2). A tree that never
+recorded a proof prints `receipt: NONE (no proof was recorded in this tree; no
+receipt was checked)` and is not failed for it, because there is nothing to
+verify; that line is not a receipt pass. A Loki 10 run receipt is checked by
+`loki verify <run-id>` (`--pubkey FILE` checks it against the signer's public key).
 
 Engine10 `loki verify [run-id]` exits: 0 verified, 1 tampered, 2 unchecked,
 3 unsigned (refused), 4 run outcome not verified (a sealed receipt of a FAILED or

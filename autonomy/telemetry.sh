@@ -193,7 +193,7 @@ _loki_detect_channel() {
 _loki_known_command() {
     case "${1:-}" in
         --help|--version|-h|-v|agent|analyze|api|assets\
-        |audit|bench|checkpoint|ci|cleanup|cluster|cockpit|code\
+        |audit|checkpoint|ci|cleanup|cluster|cockpit|code\
         |completion|completions|compliance|compound|config|context|control|cost|council|cp\
         |crash|ctx|dashboard|demo|deploy|docker|docs|doctor\
         |dogfood|enterprise|explain|export|factory|failover|github|grill|handoff\
