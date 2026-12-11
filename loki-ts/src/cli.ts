@@ -285,6 +285,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "control": {
       // D56 control plane (on by default; LOKI_CONTROL=0 disables, handled inside runControl).
       // bash cmd_control (autonomy/loki) is the no-bun fallback.
+      if (rest[0] === "serve") await runNotice(); // E3: the newer-release line, never waiting on the network
       const { runControl } = await import("./commands/control.ts");
       return runControl(rest);
     }
@@ -458,6 +459,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
 
     case "start": {
       // The Loki 10 engine for --attempts, --spec and --dry-run (see the header of commands/start.ts).
+      await runNotice(); // E3: the shim sends these start forms here; every other start reaches engine10 below
       const { runStart } = await import("./commands/start.ts");
       return runStart(rest);
     }
@@ -516,6 +518,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "engine10": {
+      await runNotice(); // E3: loki start / loki "<task>" / loki owner/repo#N reach here from the shim
       const { runEngine10 } = await import("./engine10/cli.ts");
       const { registryLoader } = await import("./engine10/registry.ts");
       (await import("./contrib/index.ts")).registerContrib();
@@ -552,6 +555,13 @@ installCrashHandlers();
 // Standard convention: 128 + signal number.
 // A Loki 10 supervisor (runner/worker_proc.ts spawnWorker) sets this symbol while it owns the stop: it terminates the
 // worker gracefully, records usage, and exits 130 itself, so these immediate exits must stand down.
+/** E3: the newer-release line before a run or the Hub starts (util/update_check.ts noticeOnRun); never throws, never waits on the network. */
+async function runNotice(): Promise<void> {
+  try {
+    const [{ noticeOnRun }, { getVersion }] = await Promise.all([import("./util/update_check.ts"), import("./version.ts")]);
+    noticeOnRun(getVersion());
+  } catch { /* a notice never breaks the command it is attached to */ }
+}
 const ownsStop = (): boolean => (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] === true;
 process.on("SIGINT", () => { if (!ownsStop()) process.exit(130); });
 process.on("SIGTERM", () => { if (!ownsStop()) process.exit(143); });

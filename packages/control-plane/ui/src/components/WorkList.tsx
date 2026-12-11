@@ -9,7 +9,7 @@ import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./Filter
 import { useEffect, useMemo, useState } from "react";
 import { useWork } from "../lib/data";
 import {
-  ago, attemptsText, workHref, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, repoName, rowsSignature, runKey, runTitle, tone,
+  ago, attemptsText, workHref, bucketOfTitle, chipText, groupRuns, hiddenText, LIST_FILTERS, matchesFilter, money, prKind, unpricedWhy, repoName, rowsSignature, runKey, runTitle, tone,
   workBucketSeen, workChipClass, workInRepo, workLabelText, workMatches, workMoney, workReason, workSub, workTone, WORK_FILTERS, type ListFilter, type PrView, type Tone, type WorkFilter, type WorkGroup,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
@@ -185,7 +185,7 @@ function RunList({ title, sub, rows, selected, filter, onClearFilter, empty, mor
     <a key={runKey(r)} className={`row${sub ? " sub" : ""}`} href={href.run(r.source_id, r.run_id)} aria-selected={selected === runKey(r)} data-run={runKey(r)}>
       <span className="ic"><Dot t={tone(r)} /></span>
       <span className="t">{sub ? `Attempt from ${ago(r.started_at ?? r.last_event_at)}` : runTitle(r)}</span>
-      <span className="r"><Chip r={r} /><small>{money(r)}</small></span>
+      <span className="r"><Chip r={r} /><small title={unpricedWhy(r) ?? undefined}>{money(r)}</small></span>
       <span className="s">{sub ? r.run_id : <>{repoName(r)} · {sourceOf(r)} · {ago(r.started_at ?? r.last_event_at)}</>}{prs !== undefined && r.pr_url ? <> · <span className={`prmark ${prKind(r, prs)}`}>{PR_WORDS[prKind(r, prs)]}</span></> : null}{extra}</span>
     </a>
   );

@@ -375,7 +375,7 @@ console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { pr
   j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } }])),
   j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip.why, strip.duration].join("|"));
 ' 2>&1)"
-[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised lin...' ] \
+[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised...' ] \
     && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage, or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
     || bad "Release B Hub gave: $PRV"
 

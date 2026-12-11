@@ -12,6 +12,7 @@ import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verif
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
 import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
+import { clipWords } from "../../../../loki-ts/src/util/term_width.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 
@@ -122,16 +123,22 @@ export function runFilterSql(f: RunFilter) {
     ? sql` or (${runs.runnerId} is null and not exists (select 1 from runner_runs rr2 where rr2.source_id = ${runs.sourceId} and rr2.run_id = ${runs.runId}) and exists (select 1 from local_repos l where l.source_id = ${runs.sourceId}))` : sql``})` : undefined;
   return and(byRunner, f.actor ? eq(runs.actor, f.actor) : undefined, f.model ? eq(runs.model, f.model) : undefined, f.since ? gte(runs.startedAt, f.since) : undefined);
 }
-/** The task title the intake stage recorded (its `title`, else the first line of `task`), for sidebar rows of runs that have no issue ref. Null when intake has not completed. */
-export function taskTitle(db: Db, sourceId: string, runId: string): string | null {
-  const d = db.select({ data: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "stage.completed"), eq(events.stage, "intake"))).orderBy(asc(events.seq)).limit(1).get()?.data as Record<string, unknown> | undefined;
-  return titleOf(d);
-}
-/** taskTitle's rule on an intake stage.completed data object already read (GET /v1/work reads them in one query). */
+/** The intake stage.completed data of a run; undefined when intake has not completed. */
+const intakeData = (db: Db, sourceId: string, runId: string): Record<string, unknown> | undefined =>
+  db.select({ data: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "stage.completed"), eq(events.stage, "intake"))).orderBy(asc(events.seq)).limit(1).get()?.data as Record<string, unknown> | undefined;
+/** The task title the intake stage recorded (its `title`, else the first line of `task`), cut at a word to 140 characters, for list rows of runs
+ *  that have no issue ref. Null when intake has not completed. GET /v1/work reads the intake data of a page in one query. */
 export function titleOf(d: Record<string, unknown> | undefined | null): string | null {
-  const raw = str(d?.["title"]) ?? str(d?.["task"]);
-  const t = raw?.split("\n")[0]?.trim();
-  return t ? (t.length > 140 ? `${t.slice(0, 139)}...` : t) : null;
+  const t = fullTitleOf(d);
+  return t ? clipWords(t, 140) : null;
+}
+/** E1: the uncut title for the work page. Intake before 11.221 cut the title at 72 characters mid-word ("... design and up"): when the task's first line
+ *  starts with the recorded title (less any "..." the cut added) and is longer, the first line is the full title. Otherwise the recorded title. */
+export function fullTitleOf(d: Record<string, unknown> | undefined | null): string | null {
+  const title = str(d?.["title"])?.split("\n")[0]?.trim(), line = str(d?.["task"])?.split("\n")[0]?.trim();
+  if (!title) return line || null;
+  const stem = title.replace(/\.\.\.$/, "").trimEnd();
+  return line && line.length > stem.length && line.startsWith(stem) ? line : title;
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
@@ -168,7 +175,8 @@ export function holdingItems(plain: readonly PlainHold[], dlItems: readonly Disp
   return items;
 }
 const withLive = (db: Db, r: typeof runs.$inferSelect) => {
-  const p = { ...parseRun(r), title: taskTitle(db, r.sourceId, r.runId) };
+  const intake = intakeData(db, r.sourceId, r.runId), full = fullTitleOf(intake), title = titleOf(intake);
+  const p = { ...parseRun(r), title, ...(full && full !== title ? { title_full: full } : {}) };
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
   return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
 };

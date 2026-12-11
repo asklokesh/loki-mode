@@ -4,7 +4,7 @@
 // detail, its events and stream, its checks, the pr-state route and the work list; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useState } from "react";
 import { continueRun, deleteRun, getDecisions, getPrState, getRunChecks, getRunDetail, getWork, getWorkItem, notServed, publishRun, stopRun, type CheckItem, type WorkCaps, type PrStateEntry, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, canContinue, canDo, continuesLine, continuesOf, earlierAttempts, fixableItems, fixNote, statusSentence, workCostLine, workHref, duration, groupHolding, groupHolds, holdingCount, holdingLine, hostOf, isRunning, labelOf, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runKey, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, type Bucket, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
@@ -261,10 +261,10 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
         <div className="dwrap">
           {back}
           <div className="eyebrow">{eyebrow}</div>
-          <h2 className="h-title">{runTitle(r)}</h2>
+          <h2 className="h-title">{r.title_full ?? runTitle(r)}</h2>
           <div className="meta">
             {running ? <span className="chip run">{now.name}</span> : <Chip r={r} />}
-            {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span>{money(r)} spent</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
+            {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{spentPhrase(r)}</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
             {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
@@ -292,7 +292,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
                 <div className="card"><h3>Promised</h3>
                   <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                 <div className="card"><h3>Spend so far</h3>
-                  <p className="plain"><b>{money(r)}.</b>{earlierRange(work, r.run_id)}</p></div>
+                  <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p></div>
               </div>
             </div>
             <Actions r={r} d={d} running bucket={bucket} reason={null} items={[]} why={[]} onDismiss={onDismiss} onGone={onGone} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} caps={caps} sw={sw} onRetry={retry} />
@@ -309,7 +309,7 @@ export function RunPage({ r, d, err, section, back, bucket, onDismiss, onGone, e
               {(() => { const ro = ranOn(r); return ro ? <a className="card fact" href={ro.href ?? undefined}><div className="k">Ran on</div><div className="v" style={{ fontSize: 15 }}>{ro.name}</div><div className="s">{ro.detail}; started by {ro.by}</div></a> : null; })()}
               {has.open ? <a className={`card fact${holding ? " t-ink" : ""}`} href={to("open")}><div className="k">To check</div><div className={`v${holding ? " warn" : ""}`}>{holding}</div><div className="s">{holding ? `${holding === 1 ? "keeps" : "keep"} it from verified` : "nothing holds the label"}</div></a> : null}
               {has.change && r.diff_stat ? <a className="card fact" href={to("change")}><div className="k">Change</div><div className="v">{files.length} file{files.length === 1 ? "" : "s"}</div><div className="s"><span className="ok">+{r.diff_stat.added.toLocaleString("en-US")}</span> <span className="bad">-{r.diff_stat.removed.toLocaleString("en-US")}</span> lines</div></a> : null}
-              <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v">{money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>
+              <a className="card fact" href={to("cost")}><div className="k">Cost and time</div><div className="v" title={unpricedWhy(r) ?? undefined}>{money(r) === "unpriced" ? "No dollar price" : money(r)}</div><div className="s">{typeof r.wall_s === "number" ? duration(r.wall_s) : r.model ?? "time not recorded"}</div></a>
             </div>
             <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} />
             <Disclosed rest={rest} openHref={to("open")} />
@@ -590,13 +590,13 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
         <p className="sub" style={{ marginTop: 10 }}>
           {c && c.proof !== null ? `The proof session cost ${usd(c.proof)}; it runs inside Build. ` : ""}
           {c && c.other !== null && !cut ? `${usd(c.other)} of the total is not carried by any stage's cost record. ` : ""}
-          {`${running ? "Spent so far" : "Total"} ${money(r)}${r.model ? ` on ${r.model}` : ""}.`}
+          {`${running ? "Spent so far" : "Total"} ${money(r) === "unpriced" ? "has no dollar price" : money(r)}${r.model ? ` on ${r.model}` : ""}.`}{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}
           {!c ? " Cost per stage is read from the run's events, which have not loaded." : cut ? " This run has more events than the page reads, so the stage costs may be incomplete." : ""}
         </p>
       </div>
       <div className="grid2">
-        <div className="card"><h3>{running ? "Spent so far" : "Spent"}</h3><div className="big">{money(r)}</div>
-          {r.cost_usd === null && r.total_sessions > 0 ? <p className="note">{r.measured_sessions} of {r.total_sessions} sessions priced</p> : null}
+        <div className="card"><h3>{running ? "Spent so far" : "Spent"}</h3><div className="big">{money(r) === "unpriced" ? "No dollar price" : money(r)}</div>
+          {unpricedWhy(r) ? <p className="note">{unpricedWhy(r)}</p> : null}
           <dl className="kv" style={{ marginTop: 12 }}>
             {r.model ? <><dt>Model</dt><dd>{r.model}</dd></> : null}
             {r.provider ? <><dt>Provider</dt><dd>{r.provider}</dd></> : null}

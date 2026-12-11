@@ -510,6 +510,12 @@ await leg("R3b an owner override is recorded with who, when and why, shown as an
   ok((rv.db.$client.query("select kind, target from actions where kind = 'accuracy.override'").all() as unknown[]).length === 1, "audited");
   eq((await post({ pr_url: PR("lk/rev", 26), outcome: "clear", reason: "the scan is right after all" })).status, 200, "clear");
   eq(stats.ledgerRows(rv.db, null, null, tr).find((x: any) => x.change_id === "rv-6")?.source, "pr_outcomes", "cleared");
+  // E4: a realistic reason (double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) is accepted as one line.
+  // Red if stats.ts drops the line-break fold before the printable-character check (the second line made it a 400).
+  const S = `Reverted by hand: it's the "auth" fix (see src/auth/session.ts)... squashed into #31.\nThe scan missed it.`;
+  const rs = await post({ pr_url: PR("lk/rev", 26), outcome: "reverted", reason: S });
+  eq([rs.status, (await rs.json() as { reason?: string }).reason], [200, S.replace("\n", " ")], "two-line reason accepted as one line");
+  eq((await post({ pr_url: PR("lk/rev", 26), outcome: "clear", reason: "back to the scan" })).status, 200, "cleared again");
 });
 await leg("R9 a GitHub failure prints the exit code and a fixed reason, never gh's own text", async () => {
   const lines: string[] = [], w = process.stderr.write;

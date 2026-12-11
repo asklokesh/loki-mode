@@ -141,6 +141,15 @@ await leg("S2 over-long text (2001 characters) is refused 422 text_too_long and 
   eq(r.status, 202, "2000 characters (multi-byte) accepted");
 });
 
+// E4: a person's realistic direction (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) is accepted whole.
+// Red if cleanSteerText gains a character allowlist (the text is stored as quoted data, never run), e.g. refusing [^\w\s.,]+ with 422.
+await leg("S2b a realistic sentence is accepted and kept: quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash and two lines", async () => {
+  const s = await setup();
+  const S = `Please keep the "Save" button where it is: it's what people click first (see docs/ui/settings.md)... and don't change the public API, because two other teams call it from their own services.\nSecond line: also check the mobile layout (iOS 26/27) and the "Cancel" link.`;
+  const r = await call(s.app, "POST", s.path(), { body: { text: S } });
+  eq(r.status, 202, "accepted");
+  ok(readFileSync(s.inbox, "utf8").includes(`> Second line: also check the mobile layout (iOS 26/27) and the "Cancel" link.`), "both lines reach the inbox unchanged");
+});
 await leg("S3 a second direction while the first waits is refused 409 direction_pending; the same text or request_id again answers 200 deduped; a CLI steer waiting blocks it too", async () => {
   const s = await setup();
   const a = await call(s.app, "POST", s.path(), { body: { text: "use the existing helper", request_id: "r-1" } });

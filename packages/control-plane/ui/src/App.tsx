@@ -15,9 +15,9 @@ import { Runners } from "./components/Runners";
 import { GetStarted } from "./components/GetStarted";
 import { Connect } from "./components/Connect";
 import { Real } from "./components/Real";
-import { getWork, notServed, type WorkCounts, type WorkItem } from "./api";
+import { getService, getWork, notServed, type WorkCounts, type WorkItem } from "./api";
 import { repoList, useData, usePrState, useSeen, useTenancy, useTheme } from "./lib/data";
-import { bucket, bucketByLatest, isRunning, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
+import { bucket, bucketByLatest, isRunning, releaseLine, repoName, runKey, TITLES, VIEWS, workCountsSeen, workInRepo, type View } from "./lib/model";
 import { href, parse, useRoute } from "./lib/router";
 
 const PAGE = 100;
@@ -48,6 +48,15 @@ export function App() {
   const [seen, markSeen] = useSeen();
   const [theme, toggleTheme] = useTheme();
   const tenancy = useTenancy();
+  // E3: the newer-release line in the sidebar; read once at load and hourly (the server answers from its update-check cache, never waiting on the registry)
+  const [release, setRelease] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true, retried = false, again: ReturnType<typeof setTimeout> | undefined;
+    // a server whose cache was cold answers null while its registry read runs: ask once more shortly after
+    const read = (): void => { getService().then((s) => { if (!live) return; setRelease(releaseLine(s)); if (!s.latest_version && !retried) { retried = true; again = setTimeout(read, 15_000); } }, () => undefined); };
+    read(); const t = setInterval(read, 3_600_000);
+    return () => { live = false; clearInterval(t); if (again) clearTimeout(again); };
+  }, []);
   const [chg, setChg] = useState<ListState>({ status: "", repo: "", q: "", cursors: [null] });
   const [navOpen, setNavOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
@@ -136,7 +145,7 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
+    <Shell view={isPage || view === "changes" ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || (view === "changes" && !!route.change)) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on}>
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} runs={d.runs} actions={paletteActions({ repos, org: tenancy.on, onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />

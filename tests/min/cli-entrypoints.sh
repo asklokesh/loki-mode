@@ -612,6 +612,29 @@ await startMany({ repoDir: process.env.HT + "/repo", slug: "o/r", numbers: [1, 2
 console.log(JSON.stringify({ limit: calls.some((c) => c.startsWith("issue list") && / --limit 7( |$)/.test(c)), peak }));' 2>&1 | tail -1)"
 [ "$ht_m" = '{"limit":true,"peak":2}' ] && ok "start owner/repo --label L --limit N --parallel K reaches issues run: N issues listed, K in flight" || bad "startMany limit/parallel: $ht_m"
 
+# E3: the newer-release line on `loki start` and `loki control serve` (util/update_check.ts noticeOnRun). Red if cli.ts stops calling
+# runNotice on start, engine10 or control serve, if noticeOnRun waits on the fetcher, prints twice in a day, ignores LOKI_NO_UPDATE_CHECK=1,
+# or tells a person with a newer copy shadowed on PATH to update. The registry is never read: the fetcher is injected and the cache is under $T.
+mkdir -p "$T/shadow/pkg/bin" && printf '#!/bin/sh\n' > "$T/shadow/pkg/bin/loki" && chmod +x "$T/shadow/pkg/bin/loki" && printf '{"version":"99.0.0"}\n' > "$T/shadow/pkg/package.json"
+nr="$(cd "$ROOT/loki-ts" && UC="$T/update-check.json" SH="$T/shadow" bun -e '
+const u = await import("./src/util/update_check.ts");
+const out = []; const write = (m) => out.push(m);
+const base = { cacheFile: process.env.UC, isTTY: true, env: {}, write, installPath: "/x/lib/node_modules/loki-mode/bin/loki" };
+let calls = 0; const fetcher = async () => { calls++; return "11.220.0"; };
+const first = u.noticeOnRun("11.212.1", { ...base, fetcher, now: 1000 });
+await new Promise((r) => setTimeout(r, 20));
+const second = u.noticeOnRun("11.212.1", { ...base, fetcher, now: 2000 });
+const third = u.noticeOnRun("11.212.1", { ...base, fetcher, now: 3000 });
+const nextDay = u.noticeOnRun("11.212.1", { ...base, fetcher, now: 2000 + 86400001 });
+const sameDay = u.noticeOnRun("11.212.1", { ...base, fetcher, now: 2000 + 86400002 });
+const off = u.noticeOnRun("11.212.1", { ...base, fetcher, env: { LOKI_NO_UPDATE_CHECK: "1" }, now: 9e12 });
+const shadow = u.noticeOnRun("11.212.1", { ...base, fetcher, cacheFile: process.env.UC + ".2", env: { PATH: process.env.SH + "/pkg/bin" }, now: 1000 });
+console.log(JSON.stringify({ first, second, third, nextDay, sameDay, off, shadow, calls, lines: out.length, line: out[0], shadowLine: out[2].startsWith("Loki Mode 99.0.0 is installed at ") }));' 2>&1 | tail -1)"
+nr_want='{"first":false,"second":true,"third":false,"nextDay":true,"sameDay":false,"off":false,"shadow":true,"calls":3,"lines":3,"line":"Loki Mode 11.220.0 is available; you are running 11.212.1. Update: npm i -g loki-mode  (or bun install -g loki-mode). LOKI_NO_UPDATE_CHECK=1 turns this off.\n","shadowLine":true}'
+[ "$nr" = "$nr_want" ] && ok "newer-release notice: never waits on the registry, one line at most once a day, off with LOKI_NO_UPDATE_CHECK=1, a shadowed copy named first" || bad "newer-release notice: $nr"
+nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
+[ "$nr_wired" = "3" ] && ok "newer-release notice is wired into start, engine10 (loki start) and control serve" || bad "runNotice calls in cli.ts: $nr_wired (want 3)"
+
 check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
 
 finish

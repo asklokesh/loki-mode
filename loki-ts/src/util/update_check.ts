@@ -62,15 +62,21 @@ export function isNewer(latest: string, current: string): boolean {
 // True when an update check should be skipped without touching disk or network.
 // Exported for tests.
 export function shouldSkipUpdateCheck(): boolean {
-  const optOut = (process.env["LOKI_NO_UPDATE_CHECK"] ?? "").trim().toLowerCase();
-  if (optOut === "1" || optOut === "true" || optOut === "yes") return true;
-  // Air-gap: no outbound attempt of any kind (same exact-"true" rule as the
-  // bash route, autonomy/loki maybe_print_update_hint).
-  if (process.env["LOKI_AIRGAP"] === "true") return true;
-  // Common CI signal: most CI providers set CI=true/1/anything non-empty.
-  if (process.env["CI"]) return true;
+  if (updateCheckOff(process.env)) return true;
   // Only nudge interactive users; never in pipes, redirects, or daemons.
   if (!process.stdout.isTTY) return true;
+  return false;
+}
+
+// E3: the opt-outs every caller honours, TTY aside (the Hub is a daemon with no
+// terminal and still shows its line): LOKI_NO_UPDATE_CHECK=1/true/yes, air-gap
+// (same exact-"true" rule as the bash route, autonomy/loki
+// maybe_print_update_hint) and CI (most providers set CI to something non-empty).
+export function updateCheckOff(env: NodeJS.ProcessEnv = process.env): boolean {
+  const optOut = (env["LOKI_NO_UPDATE_CHECK"] ?? "").trim().toLowerCase();
+  if (optOut === "1" || optOut === "true" || optOut === "yes") return true;
+  if (env["LOKI_AIRGAP"] === "true") return true;
+  if (env["CI"]) return true;
   return false;
 }
 
@@ -117,7 +123,8 @@ function writeFailure(file: string, now: number): void {
 function writeCache(file: string, c: UpdateCache): void {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(c), "utf-8");
+    const shownAt = readShownAt(file); // E3: a refresh keeps the once-a-day record of the run notice
+    writeFileSync(file, JSON.stringify(shownAt === null ? c : { ...c, shownAt }), "utf-8");
   } catch {
     // best-effort: a non-writable HOME must never break `loki version`
   }
@@ -127,9 +134,11 @@ function writeCache(file: string, c: UpdateCache): void {
 // error (offline, timeout, non-2xx, bad JSON, missing version) returns null.
 async function fetchLatest(): Promise<string | null> {
   try {
+    // E3: a plain read of the published version; the only header besides accept is a
+    // generic client name, and nothing about this machine or person is sent.
     const res = await fetch(REGISTRY_URL, {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { accept: "application/json" },
+      headers: { accept: "application/json", "user-agent": "loki-mode-update-check" },
     });
     if (!res.ok) return null;
     const body = (await res.json()) as { version?: unknown };
@@ -167,6 +176,104 @@ export async function resolveLatest(
   }
   writeCache(cacheFile, { checkedAt: now, latest });
   return latest;
+}
+
+// E3: the latest version from a fresh (< 24h) cache only; never the network.
+export function cachedLatest(now: number = Date.now(), cacheFile: string = defaultCachePath()): string | null {
+  const cached = readCache(cacheFile);
+  return cached && now - cached.checkedAt >= 0 && now - cached.checkedAt < CACHE_TTL_MS ? cached.latest : null;
+}
+
+// E3: a reader for a caller that must never wait on the network (a run, the
+// Hub's GET /v1/service): it answers from the fresh cache, and when the cache is
+// stale it starts one background registry read (resolveLatest: one fetch a day,
+// failures remembered 15 min) and answers with the last known version meanwhile
+// (null only before the first read ever finished). Off (null, no
+// read) under updateCheckOff. `fetcher` is the injectable source tests use, so
+// no test reaches the registry.
+export function latestReader(opts: {
+  env?: NodeJS.ProcessEnv;
+  fetcher?: () => Promise<string | null>;
+  cacheFile?: string;
+  now?: () => number;
+} = {}): () => string | null {
+  let inflight: Promise<unknown> | null = null;
+  return () => {
+    try {
+      if (updateCheckOff(opts.env ?? process.env)) return null;
+      const now = opts.now?.() ?? Date.now(), file = opts.cacheFile ?? defaultCachePath();
+      const v = cachedLatest(now, file);
+      if (v !== null) return v;
+      if (inflight === null) {
+        inflight = resolveLatest(now, opts.fetcher, file).catch(() => null).finally(() => { inflight = null; });
+      }
+      return readCache(file)?.latest ?? null; // the last known answer while the refresh runs (null only before the first registry read)
+    } catch {
+      return null;
+    }
+  };
+}
+
+function readShownAt(file: string): number | null {
+  try {
+    const v = (JSON.parse(readFileSync(file, "utf-8")) as { shownAt?: unknown }).shownAt;
+    if (typeof v === "number") return v;
+  } catch {
+    // missing/corrupt -> never shown
+  }
+  return null;
+}
+
+// E3: the newer-release line on the commands people run (`loki start` and the
+// other engine runs, `loki control serve`). Before 11.221 the Bun route printed
+// the nudge only from `loki version`: the shim sends `loki start` straight to
+// the Bun engine, past the bash cmd_start that held the nudge, so a person five
+// releases behind was never told. Rules: one line on stderr, at most once a day
+// (shownAt in the cache file), only on a terminal, off with
+// LOKI_NO_UPDATE_CHECK=1 (and air-gap, CI). It never waits: it reads the cache,
+// and a stale cache starts a background registry read whose answer the next run
+// prints. Returns true when it printed.
+export function noticeOnRun(
+  current: string,
+  opts: {
+    now?: number;
+    fetcher?: () => Promise<string | null>;
+    write?: (msg: string) => void;
+    cacheFile?: string;
+    env?: NodeJS.ProcessEnv;
+    isTTY?: boolean;
+    installPath?: string;
+  } = {},
+): boolean {
+  try {
+    const env = opts.env ?? process.env;
+    if (updateCheckOff(env) || !(opts.isTTY ?? process.stdout.isTTY)) return false;
+    if (parseSemver(current) === null) return false;
+    const file = opts.cacheFile ?? defaultCachePath(), now = opts.now ?? Date.now();
+    // A shadowed install first, as in maybePrintUpdateHint: "update" cannot help when the newer copy is already on disk.
+    const shadowed = findShadowedNewerInstall(current, env);
+    const latest = shadowed ? null : latestReader({ env, ...(opts.fetcher ? { fetcher: opts.fetcher } : {}), cacheFile: file, now: () => now })();
+    const line = shadowed
+      ? `Loki Mode ${shadowed.version} is installed at ${shadowed.path} but ${current} is running: another loki earlier on PATH wins (see \`which -a loki\`). LOKI_NO_UPDATE_CHECK=1 turns this off.\n`
+      : latest !== null && isNewer(latest, current)
+        ? `Loki Mode ${latest} is available; you are running ${current}. Update: ${updateCommandFor(opts.installPath ?? process.argv[1] ?? "")}. LOKI_NO_UPDATE_CHECK=1 turns this off.\n`
+        : null;
+    if (line === null) return false;
+    const shownAt = readShownAt(file);
+    if (shownAt !== null && now - shownAt >= 0 && now - shownAt < CACHE_TTL_MS) return false;
+    try {
+      let prev: Record<string, unknown> = {};
+      try { const o = JSON.parse(readFileSync(file, "utf-8")) as unknown; if (o && typeof o === "object" && !Array.isArray(o)) prev = o as Record<string, unknown>; } catch { /* none yet */ }
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ ...prev, shownAt: now }), "utf-8");
+    } catch {
+      return false; // cannot record it -> stay silent rather than repeat on every run
+    }
+    (opts.write ?? ((m: string) => process.stderr.write(m)))(line);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // A SHADOWED INSTALL is a newer loki-mode that is already installed but sits

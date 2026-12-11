@@ -65,6 +65,7 @@ svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:
 .repo.none{padding:6px 12px;color:var(--fg3);font-size:13px}
 .repo.filtered{color:var(--fg)}
 .side .foot{margin-top:auto;padding-top:16px;display:grid;gap:10px}
+.side .foot .upd{font-size:12px;line-height:1.35;color:var(--fg3);text-decoration:none}.side .foot .upd:hover{color:var(--fg)}
 .tog{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--fg2);padding:2px 12px}
 .sw{width:32px;height:19px;border-radius:999px;background:var(--line2);position:relative;flex:none;transition:background .15s}
 .sw::after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .15s}

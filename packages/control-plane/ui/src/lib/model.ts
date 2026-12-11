@@ -72,6 +72,39 @@ export function bucket(r: RunRow, blocked: ReadonlySet<string>, seen: ReadonlySe
 export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
   typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : typeof r.partial_usd === "number" && r.partial_usd > 0 ? `$${r.partial_usd.toFixed(2)}+` : "unpriced";
 
+const semver = (v: string): number[] | null => { const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v.trim()); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
+/** E3: "11.220.0 is available; this Hub runs 11.212.1" when the server reports a newer published release than the one it runs, else null
+ *  (unknown, the same, older, a prerelease or the check off). */
+export function releaseLine(s: { version: string; latest_version?: string | null } | null | undefined): string | null {
+  const l = s?.latest_version ? semver(s.latest_version) : null, c = s ? semver(s.version) : null;
+  if (!l || !c) return null;
+  const newer = l[0]! !== c[0]! ? l[0]! > c[0]! : l[1]! !== c[1]! ? l[1]! > c[1]! : l[2]! > c[2]!;
+  return newer ? `${s!.latest_version} is available; this Hub runs ${s!.version}` : null;
+}
+type CostFacts = Pick<RunRow, "cost_usd" | "partial_usd" | "measured_sessions" | "total_sessions" | "input_tokens" | "output_tokens" | "token_sessions" | "status">;
+const tokenCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)} million` : n >= 1000 ? `${Math.round(n / 1000).toLocaleString("en-US")} thousand` : String(n));
+/** E2: the usage a run recorded, in words ("12 thousand tokens in and 40 thousand out"); null when no session recorded tokens. Measured, never priced. */
+export function usageWords(r: Pick<RunRow, "input_tokens" | "output_tokens" | "token_sessions">): string | null {
+  const i = typeof r.input_tokens === "number" ? r.input_tokens : 0, o = typeof r.output_tokens === "number" ? r.output_tokens : 0;
+  return r.token_sessions === 0 || i + o <= 0 ? null : `${tokenCount(i)} tokens in and ${tokenCount(o)} out`;
+}
+/** E2: why a run shows no full dollar figure, in plain words, with the usage it did record. Null when the run is priced. Never a guessed price:
+ *  a session on a subscription, or on a provider that reports no price, records no dollars, and Loki shows none rather than an estimate. */
+export function unpricedWhy(r: CostFacts): string | null {
+  if (typeof r.cost_usd === "number") return null;
+  const use = usageWords(r), used = use ? ` It used ${use}.` : "";
+  if (r.total_sessions === 0) return r.status === "running" ? "No model session has finished yet, so nothing is measured so far." : `No model session recorded a cost for this run.${used}`;
+  const why = "a run on a subscription has no dollar price, and some providers report none";
+  if (r.measured_sessions > 0) return `${r.measured_sessions} of ${r.total_sessions} sessions reported a dollar price, so ${money(r)} is the least this run cost. The others reported none: ${why}.${used}`;
+  return `No session reported a dollar price: ${why}. Loki shows no figure rather than a guess.${used}`;
+}
+/** E2: a run's spend as a short phrase for a header ("$1.20 spent", "12 thousand tokens in and 40 thousand out, no dollar price"), never "unpriced spent". */
+export function spentPhrase(r: CostFacts): string {
+  if (typeof r.cost_usd === "number" || (typeof r.partial_usd === "number" && r.partial_usd > 0)) return `${money(r)} spent`;
+  const use = usageWords(r);
+  return use ? `${use}, no dollar price` : r.status === "running" && r.total_sessions === 0 ? "nothing measured yet" : "no dollar price";
+}
+
 /** A cause group's cost in words: the sum with how many runs had a measured price, or "not measured". Never $0 for an unpriced group. */
 export function causeCost(g: { count: number; cost: { usd: number | null; priced: number } }): string {
   if (g.cost.usd === null) return "not measured";
@@ -624,8 +657,9 @@ export const continuesLine = (c: Continues): string =>
 
 /** The cost line of a piece of work: the total across attempts and the latest attempt's own. */
 export function workCostLine(w: Pick<WorkItem, "attempts" | "cost_usd_total" | "latest">): string {
-  const m = (v: number | null): string => (typeof v === "number" ? `$${v.toFixed(2)}` : "unpriced");
-  return w.attempts > 1 ? `${m(w.cost_usd_total)} across ${w.attempts} attempts; the latest attempt ${m(w.latest.cost_usd)}.` : `${m(w.cost_usd_total)}.`;
+  const m = (v: number | null): string => (typeof v === "number" ? `$${v.toFixed(2)}` : "no dollar price");
+  const why = typeof w.cost_usd_total === "number" ? "" : " Not every attempt reported a dollar price (a run on a subscription, or on a provider that reports none, has no price), so no total is shown.";
+  return (w.attempts > 1 ? `${m(w.cost_usd_total)} across ${w.attempts} attempts; the latest attempt ${m(w.latest.cost_usd)}.` : `${m(w.cost_usd_total)}.`) + why;
 }
 /** The attempts of a piece of work other than the latest, newest first. */
 export const earlierAttempts = (w: Pick<WorkItem, "runs" | "latest">): WorkItem["runs"] => w.runs.filter((r) => !(r.source_id === w.latest.source_id && r.run_id === w.latest.run_id));

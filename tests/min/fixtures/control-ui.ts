@@ -57,6 +57,23 @@ await leg("unpriced cost reads unpriced, never $0", () => {
   eq(model.money({ cost_usd: null, partial_usd: 1.5 }), "$1.50+", "partial");
   eq(model.money({ cost_usd: 0, partial_usd: null }), "$0.00", "measured zero");
 });
+// E2: red if unpricedWhy returns null for an unpriced run, guesses a dollar figure, or spentPhrase goes back to `${money(r)} spent` ("unpriced spent").
+await leg("an unpriced run says why in plain words and shows the tokens it used, never a price", () => {
+  const ok = (c: boolean, w: string) => { if (!c) throw new Error(w); };
+  const base = { cost_usd: null, partial_usd: null, measured_sessions: 0, total_sessions: 3, token_sessions: 3, input_tokens: 12400, output_tokens: 40100, status: "completed" };
+  const why = model.unpricedWhy(base) ?? "";
+  ok(why.includes("a run on a subscription has no dollar price") && why.includes("12 thousand tokens in and 40 thousand out") && !why.includes("$"), `why: ${why}`);
+  eq(model.spentPhrase(base), "12 thousand tokens in and 40 thousand out, no dollar price", "header phrase");
+  eq(model.spentPhrase({ ...base, token_sessions: 0, input_tokens: null, output_tokens: null, total_sessions: 0, status: "running" }), "nothing measured yet", "running, nothing yet");
+  ok((model.unpricedWhy({ ...base, measured_sessions: 1, partial_usd: 0.5 }) ?? "").startsWith("1 of 3 sessions reported a dollar price"), "partly priced");
+  eq([model.unpricedWhy({ ...base, cost_usd: 1.2 }), model.spentPhrase({ ...base, cost_usd: 1.2 })], [null, "$1.20 spent"], "priced");
+  ok(model.workCostLine({ attempts: 1, cost_usd_total: null, latest: { cost_usd: null } }).startsWith("no dollar price. Not every attempt reported a dollar price"), "work cost line");
+});
+// E3: red if releaseLine compares as strings ("11.9.0" > "11.10.0") or shows a line for an equal or older release.
+await leg("the sidebar release line shows only a newer stable release", () => {
+  eq(model.releaseLine({ version: "11.212.1", latest_version: "11.220.0" }), "11.220.0 is available; this Hub runs 11.212.1", "newer");
+  eq([model.releaseLine({ version: "11.10.0", latest_version: "11.9.0" }), model.releaseLine({ version: "11.220.0", latest_version: "11.220.0" }), model.releaseLine({ version: "11.220.0", latest_version: null }), model.releaseLine({ version: "unknown", latest_version: "11.220.0" }), model.releaseLine({ version: "11.1.0", latest_version: "12.0.0-rc.1" })], [null, null, null, null, null], "older, same, unknown, prerelease");
+});
 await leg("weekly spend counts unpriced runs apart", () => {
   const now = Date.parse("2026-11-26T12:00:00Z");
   const w = model.weekly([row({ verdict: "VERIFIED", status: "completed", cost_usd: 2 }), row({ verdict: "FAILED", status: "completed" }), row({ verdict: "VERIFIED", status: "completed", cost_usd: 1, started_at: "2026-11-10T10:00:00Z" })], now);
@@ -364,6 +381,12 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       eq([typed.status, existsSync(mark), readAnswerFile(adir, "e10-q746model")?.decide, readAnswerFile(adir, "e10-q746model")?.text], [200, false, false, "Follow the task (13)"], "typed after decide");
       writeFileSync(mark, createHash("sha256").update("another answer\n").digest("hex"));
       eq(readAnswerFile(adir, "e10-q746model")?.decide, false, "foreign marker");
+    });
+    // E4: red if writeAnswer gains a character allowlist (the answer is stored as a file the run reads as data, never run).
+    await leg("answer: a realistic sentence (quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) is accepted and stored whole", async () => {
+      const S = `Follow the task: it's what the "billing" team asked for (see docs/api/v2.md)... keep multiply(3, 4) at 13 for now.\nSecond line: the old test can go once v1.2 is retired.`;
+      const r = await answer("e10-q746old", { answer: S });
+      eq([r.status, readAnswerFile(adir, "e10-q746old")?.text], [200, S], "accepted, stored unchanged");
     });
     await leg("answer file (tenancy M2, review 2 item 7): tenancy off reads as before; on, one directory is read as before, several: only this repository's own source id counts", async () => {
       const { mkdirSync } = await import("node:fs");

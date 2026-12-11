@@ -168,6 +168,46 @@ await leg("a run with no issue ref is its own piece of work, even with the same 
   t.close();
 });
 
+// E1: red if titleOf goes back to t.slice(0, 139) / intake's slice(0, 72) without the task's first line (the title ends "... design and up").
+await leg("a title cut mid-word by an older intake reads whole: list and work page show the task's first line, a long one cut at a word", async () => {
+  const t = mk();
+  const line = "modernize application interface with glossy ios 26/27 like design and update the settings page";
+  await put(t, "s1", "w-cut1", { repo: "acme/api", title: line.slice(0, 72), task: `${line}\n\nmore detail` });
+  const long = `${"word ".repeat(40)}end`;
+  await put(t, "s1", "w-cut2", { repo: "acme/api", title: long.slice(0, 72), task: long });
+  const w = (await call(t, "/v1/work")).json.work as any[];
+  eq(w.find((x) => x.id === "run:s1/w-cut1")?.title, line, "old cut title reads whole");
+  const lt: string = w.find((x) => x.id === "run:s1/w-cut2")?.title ?? "";
+  ok(lt.endsWith("...") && lt.length <= 140 && /^(word )+word\.\.\.$/.test(lt), `long title cut at a word: ${lt}`);
+  const d = (await call(t, "/v1/runs/s1/w-cut2")).json;
+  eq([d.title === lt, d.title_full], [true, long], "work page keeps the full title");
+  t.close();
+});
+
+// E3: red if app.ts versions() drops latest_version, or reads the registry itself instead of the injected latestVersion source.
+await leg("GET /v1/service names the newest release from the injected source, and null when none is given (no registry read in a test)", async () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, latestVersion: () => "99.0.0" });
+  eq((await call(t, "/v1/service")).json.latest_version, "99.0.0", "injected latest");
+  t.close();
+  const u = mk();
+  eq((await call(u, "/v1/service")).json.latest_version, null, "no source: null");
+  u.close();
+});
+
+// E4: PUT /v1/config stores a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) in a
+// text field and reads it back unchanged. Red if the config route gains a character allowlist on string values (they are YAML data, never run).
+await leg("PUT /v1/config takes a realistic sentence in a text field and reads it back unchanged", async () => {
+  const t = mk(), repo = join(T, `app-${n}`, "repo");
+  writeFileSync(join(repo, "loki.yaml"), "# my config\nmodels:\n  default: sonnet\n");
+  const S = `Please keep the "Save" button where it is: it's what people click first (see docs/ui/settings.md)... and don't change the public API, because two other teams call it from their own services.\nSecond line: also check the mobile layout (iOS 26/27) and the "Cancel" link.`;
+  const g = (await call(t, "/v1/config")).json;
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/config", { method: "PUT", headers: { host: "127.0.0.1", "content-type": "application/json", "if-match": g.etag }, body: JSON.stringify({ config: { ...g.config, knowledge_sources: [S] } }) }), LOOP);
+  eq(r.status, 200, `PUT ${await r.clone().text()}`);
+  eq((await call(t, "/v1/config")).json.config.knowledge_sources, [S], "read back unchanged");
+  t.close();
+});
+
 await leg("hidden rule: a Loki command line recorded as a run is hidden; never one with an issue ref, a pull request or a receipt", async () => {
   for (const [s, want] of [["doctor --json", true], ["config path", true], ["status --help", true], ["route start fix-the-login-bug", true], ["loki doctor", true], ["doctor", true],
     ["fix the login bug", false], ["status page redesign", false], ["verify run tests now", false], ["Doctor --json", false], ["deploy", false], ["", false]] as const) eq(work.commandShaped(s), want, `commandShaped(${JSON.stringify(s)})`);
@@ -810,7 +850,10 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   await put(t, "srcCarry", "w-c1", { repo: "Acme/API", issue: "Acme/API#81", verdict: "FAILED", started: { max_cost_usd: 0 } });
   await put(t, "srcCarry", "w-c2", { repo: "Acme/API", issue: "Acme/API#82", verdict: "FAILED", started: { max_cost_usd: 4.5, provider: "opencode" } });
   await put(t, "srcCarry", "w-c3", { repo: "Acme/API", issue: "Acme/API#83", verdict: "FAILED" });
-  await put(t, "srcCarry", "w-c4", { repo: "Acme/API", verdict: "FAILED", task: "tidy the readme", started: { change_id: "chg-brief-1" } });
+  // E4: the recorded task is a realistic sentence (double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines); the retry
+  // hands it to loki start as one --brief argument. Red if spawn.ts taskRefusal regains a character rule (it refused such text before 11.217.1).
+  const BRIEF = `Tidy the readme: it's out of date (see docs/setup.md)... and keep the "Quick start" section.\nSecond line: fix the broken link to the API page.`;
+  await put(t, "srcCarry", "w-c4", { repo: "Acme/API", verdict: "FAILED", task: BRIEF, started: { change_id: "chg-brief-1" } });
   t.db.insert(schema.localRepos).values({ sourceId: "srcCarry", realpath: R, name: "carry-co", discoveredAt: ts() }).run();
   // the Hub's own record of how w-c3 was started (spawn.ts StartRequests writes it once the run is found)
   const rq = join(T, `app-${n}`, "requests", "runs"); mkdirSync(rq, { recursive: true });
@@ -820,7 +863,7 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   eq([c1.r.status, c1.x.argv, c1.r.json.carried], [200, [BIN, "start", "Acme/API#81", "--provider", "claude"], { from: "run", provider: "claude" }], `a zero cap is not a cap ${c1.r.text.slice(0, 200)}`);
   eq([c2.r.status, c2.x.argv], [200, [BIN, "start", "Acme/API#82", "--provider", "opencode", "--budget", "4.5"]], "the recorded provider and positive cap");
   eq([c3.r.status, c3.x.argv, c3.x.env.LOKI_SESSION_MODEL, c3.r.json.carried.from], [200, [BIN, "start", "Acme/API#83", "--provider", "claude", "--budget", "3", "--plan-model", "opus"], "sonnet", "hub"], "the Hub's own options");
-  eq([c4.r.status, c4.x.argv.slice(1, 4), c4.x.env.LOKI_CHANGE_ID, c4.r.json.change_id], [200, ["start", "--brief", "tidy the readme"], "chg-brief-1", "chg-brief-1"], `brief joins its change ${c4.r.text.slice(0, 200)}`);
+  eq([c4.r.status, c4.x.argv.slice(1, 4), c4.x.env.LOKI_CHANGE_ID, c4.r.json.change_id], [200, ["start", "--brief", BRIEF], "chg-brief-1", "chg-brief-1"], `brief joins its change ${c4.r.text.slice(0, 200)}`);
   ok(!("LOKI_CHANGE_ID" in c3.x.env), "an issue retry sets no change id (the issue names it)");
   eq(spawned.length - s0, 4, "one spawn each");
   t.close();
@@ -850,13 +893,16 @@ await leg("HUB send back: a retry with {note} delivers the note to the new run a
   await put(t, "srcNote", "w-n1", { repo: "Acme/API", issue: "Acme/API#91", verdict: "PARTIAL" });
   t.db.insert(schema.localRepos).values({ sourceId: "srcNote", realpath: R, name: "repo", discoveredAt: ts() }).run();
   mode("run");
-  const r = await post(t, "/v1/runs/srcNote/w-n1/retry", { body: { note: "Restore the original test (weakened tests: a.test.ts) and rerun." } }); tracked(r);
+  // E4: the send-back note is a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines).
+  // Red if the retry route or cleanSteerText gains a character allowlist (the note is stored as quoted data, never run).
+  const NOTE = `Restore the original test (weakened tests: a.test.ts) and rerun... it's the "any error" check that hides a wrong status (see src/api/jobs.ts).\nSecond line: keep the new fixture.`;
+  const r = await post(t, "/v1/runs/srcNote/w-n1/retry", { body: { note: NOTE } }); tracked(r);
   eq([r.status, r.json.state, r.json.note_carried], [200, "running", true], `retry ${r.text.slice(0, 300)}`);
   let v: any = null;
   for (let i = 0; i < 60; i++) { v = await getJ(t, `/v1/start-requests/${r.json.request_id}`); if (v.note?.status !== "pending") break; await Bun.sleep(100); }
   eq(v.note, { status: "delivered", reason: null }, `note ${JSON.stringify(v)}`);
   const inbox = readFileSync(join(R, ".loki", "HUMAN_INPUT.md"), "utf8");
-  ok(inbox.includes(`@${r.json.run_id}`) && inbox.includes("> Restore the original test (weakened tests: a.test.ts) and rerun."), `addressed to the new run: ${inbox.slice(0, 300)}`);
+  ok(inbox.includes(`@${r.json.run_id}`) && inbox.includes(`> ${NOTE.split("\n")[0]}\n> Second line: keep the new fixture.`), `addressed to the new run: ${inbox.slice(0, 400)}`);
   eq(audits(t, "run.steer").at(-1)?.target, `${r.json.source_id}/${r.json.run_id}`, "audited as a direction to that run");
   const bad = await post(t, "/v1/runs/srcNote/w-n1/retry", { body: { note: "x".repeat(2001) } });
   eq([bad.status, bad.json.code], [400, "note_text_too_long"], "an over-long note is refused, nothing started");
