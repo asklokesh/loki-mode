@@ -5321,12 +5321,16 @@ console.log(out.join("|"));' "$ROOT" "$l353_d" 2>&1)"
 case "$L353" in "no run branch was created|the run branch loki/"*" holds no change and the working tree has no changes, so no work was kept|the run branch loki/"*" holds no change; the working tree has uncommitted changes: a.txt, new.ts|old work is kept on loki/"*) ok "#353 kept work: an empty branch and a claim-commit-only branch list the changed paths, a branch with a change is named ($L353)" ;; *) bad "#353 kept work gave '$L353'" ;; esac
 # ---- #353 KEPT WORK end ----
 
-# ---- #683 DEEP STATUS BESIDE THE RECEIPT: a green loki/deep-verify on a PARTIAL receipt says the receipt verdict first; VERIFIED and no verdict read as
-# before. Plant: drop a.facts?.verdict from the deepStatusDescription call in receipt_surface.ts postDeepResults, or the lead in deepStatusDescription.
-L683="$(bun -e 'const rs = await import(process.argv[1] + "/loki-ts/src/util/receipt_surface.ts"); const c = [{ name: "full suite: unit", result: "pass" }];
-const p = rs.deepStatusDescription(c, "success", "PARTIAL"), v = rs.deepStatusDescription(c, "success", "VERIFIED"), n = rs.deepStatusDescription(c, "success");
-console.log([p.startsWith("Receipt is PARTIAL, not ready to merge. Loki deep verify: no new failure") && p.length <= 140, v === n && v.startsWith("Loki deep verify: no new failure")].join(","));' "$ROOT" 2>&1)"
-[ "$L683" = "true,true" ] && ok "#683 deep status: a green deep verify beside a PARTIAL receipt leads with the receipt verdict; VERIFIED reads as before" || bad "#683 deep status gave '$L683'"
+# ---- #683 DEEP STATUS BESIDE THE RECEIPT: a green loki/deep-verify on a PARTIAL receipt says the receipt verdict first, inside GitHub's 140 characters
+# even beside the longest description; VERIFIED and no verdict read as before; deepCommentFacts carries the verdict from receipt.json. Plants: drop the lead
+# in receipt_surface.ts deepStatusDescription (legs 1 and 2 red), or the verdict in stages/deep.ts deepCommentFacts (leg 4 red). The postDeepResults call is not covered here.
+l683_d="$(mktemp -d "$T/l683.XXXXXX")"
+L683="$(bun --no-env-file --config=/dev/null -e 'const [root, d] = process.argv.slice(1), rs = await import(root + "/loki-ts/src/util/receipt_surface.ts"), dp = await import(root + "/loki-ts/src/engine10/stages/deep.ts");
+const { writeFileSync } = await import("node:fs"), c = [{ name: "full suite: unit", result: "pass" }], u = [{ name: "full suite: a", result: "fail", base_compare: "not_measured" }, { name: "full suite: b", result: "fail", base_compare: "not_measured" }];
+const p = rs.deepStatusDescription(c, "success", "PARTIAL"), v = rs.deepStatusDescription(c, "success", "VERIFIED"), n = rs.deepStatusDescription(c, "success"), un = rs.deepStatusDescription(u, "success", "PARTIAL");
+writeFileSync(d + "/receipt.json", JSON.stringify({ verdict: "PARTIAL", base_sha: "a".repeat(40) }));
+console.log([p.startsWith("Receipt PARTIAL. Loki deep verify: no new failure"), un.startsWith("Receipt PARTIAL. ") && un.length <= 140 && un.endsWith(rs.deepStatusDescription(u, "success")), v === n && v.startsWith("Loki deep verify: no new failure"), dp.deepCommentFacts(d, null).verdict === "PARTIAL"].join(","));' "$ROOT" "$l683_d" 2>&1)"
+[ "$L683" = "true,true,true,true" ] && ok "#683 deep status: a green deep verify beside a PARTIAL receipt leads with the receipt verdict within 140 characters; VERIFIED reads as before; the verdict comes from receipt.json" || bad "#683 deep status gave '$L683'"
 # ---- #683 DEEP STATUS end ----
 
 # ---- #756 ROUTE --session: the shell route refuses a missing, empty, flag-shaped or repeated --session value as commands/start.ts does, and never takes the

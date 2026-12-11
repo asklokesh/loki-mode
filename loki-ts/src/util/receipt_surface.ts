@@ -277,7 +277,7 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
 /** The loki/deep-verify status description in plain words (GitHub keeps 140 characters). Checks already failing on the base are named as such, never as failures.
  *  #683: a sealed receipt that is not VERIFIED (or ALREADY_SATISFIED) leads the description, so a green deep verify never sits beside a PARTIAL receipt without saying so. */
 export function deepStatusDescription(checks: readonly CommentCheck[], statusState: "success" | "failure" | "error", receiptVerdict?: string | null): string {
-  const lead = receiptVerdict && receiptVerdict !== "VERIFIED" && receiptVerdict !== "ALREADY_SATISFIED" ? `Receipt is ${receiptVerdict}, not ready to merge. ` : "";
+  const lead = receiptVerdict && receiptVerdict !== "VERIFIED" && receiptVerdict !== "ALREADY_SATISFIED" ? `Receipt ${receiptVerdict}. ` : "";
   const nf = checks.filter(blamed).length, unk = checks.filter(unknownCause).length, pre = checks.filter(preExisting).length;
   const d = nf ? `Loki deep verify: ${plural(nf, "check fails", "checks fail")} on this change` : unk ? `${plural(unk, "check", "checks")} not compared with the base; run ${unk === 1 ? "it" : "them"} on your default branch before you merge (Loki deep verify)`
     : statusState === "error" ? "Loki deep verify: no result recorded"
