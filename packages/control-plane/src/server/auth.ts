@@ -55,7 +55,7 @@ export function insecureBindWarning(env: Record<string, string | undefined>): st
 export function hostGuard(): MiddlewareHandler {
   return async (c, next) => {
     if (!isLoopbackHost(c.req.header("host"))) return c.json({ error: "host not allowed" }, 403);
-    await next();
+    return next();
   };
 }
 
