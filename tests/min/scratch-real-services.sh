@@ -251,21 +251,24 @@ OLC o20 '["met", "met"]' && ok "O20 replay of e10-20261210T173128Z-1a40 lines 3 
 OLC o21 '["met?", "met?"]' && OLC o21why '[true, true]' && OLC o21ev '[true, true]' && ok "O21 plant (LOKI_E10_OWN_CODE_NAMES=0, literals read as names): both lines met by their 2 passing checks, each with a question on nselect and exploded (#770, the 1a40 replay)" || bad "O21: $OL"
 OLC o22 '[["require", "stripe"], ["don", "t", "call", "sendgrid"], ["log"], ["stripe"], ["provider", "sendgrid"], ["fetch", "https", "api", "stripe", "com", "v1"]]' && ok "O22 one-token literals and specifiers still name their product (require('stripe'), 'stripe', provider: 'sendgrid', a URL); an apostrophe is not a literal; the phrase 'Database Exploded' is read by neither rule" || bad "O22: $OL"
 # ---- Outside question (#770): labels come only from measurements. A line whose checks pass in Loki's own run on a changed tree is met; the outside-product
-# text rule adds a question there instead of NOT MET. An unchanged tree (the already-done path) keeps it unmet. A failed step names its check, exit and output file.
-# Plants (each shown red, then restored, in direct runs from source): treeChanged always true (O23 reads met?); treeChanged without the ls-files leg (O24 reads
-# unmet); the .loki pathspec exclusion dropped (O24 .loki-only reads met?); the split misses "no result after" (O25 check 3 carries the command); the exit regex
+# text rule adds a question there instead of NOT MET. "Changed" means a tracked file differs from the base (.loki and loki_wall_* excluded); an untracked file
+# never counts, so the already-done path (no commit, seal.ts alreadyRealLines) keeps the line unmet. A failed step names its check, exit and output file.
+# Plants (each shown red, then restored, in direct runs from source): treeChanged always true (O23 reads met?); an untracked leg added back (O24 untracked
+# reads met?); the .loki or loki_wall_ exclusion dropped (O24 reads met?); the split misses "no result after" (O25 check 3 carries the command); the exit regex
 # loosened or the fields added when the proof did not finish (O25); notAddressedNotes drops the question branch (O26 notes and label read PARTIAL, work);
 # pr.ts without the question status (O26 cell reads met).
 echo "TEST: outside question on a met line, failed check fields (#770)"
 own_fixture "$T/oq-o23" src/errors.ts 'const sentry = 1;'; git -C "$T/oq-o23" reset -q --hard # nothing changed after the base: the already-done shape
 own_fixture "$T/oq-o24" README.md 'charge an amount'; git -C "$T/oq-o24" reset -q --hard; mkdir -p "$T/oq-o24/src"; printf 'const sentry = 1;\n' > "$T/oq-o24/src/new.ts" # untracked only
-own_fixture "$T/oq-o24l" README.md 'charge an amount'; git -C "$T/oq-o24l" reset -q --hard; mkdir -p "$T/oq-o24l/.loki"; printf '{}\n' > "$T/oq-o24l/.loki/state.json" # only Loki's own dir
+own_fixture "$T/oq-o24s" src/new.ts 'const sentry = 1;' # the same file added to the index: a tracked change
+own_fixture "$T/oq-o24l" .loki/state.json '{}' # only Loki's own dir, added to the index
+own_fixture "$T/oq-o24w" tests/loki_wall_pay.test.ts 'test(1)' # only a Wall file, added to the index
 OQ="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), ic = await import(process.env.ROOT + "/loki-ts/src/util/intent_card.ts"), hl = await import(process.env.ROOT + "/loki-ts/src/engine10/hold_labels.ts"), pr = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts"), cp = await import("node:child_process");
 const head = (d) => cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), tag = (x) => x.status + (x.question ? "?" : ""), T = process.env.T;
 const st = (dir) => m.ruleStatus(["Integrate Sentry"], { exit: 0, seconds: 1, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 2, failed: 0, http: 0 } }, facts: { repo: dir, base: head(dir) } })[0];
-const r = {}, a = st(T + "/oq-o23"), b = st(T + "/oq-o24");
-r.o23 = [tag(a), /the line names sentry/.test(a.reason ?? "")]; r.o24 = [tag(b), /the line names sentry/.test(b.question ?? ""), tag(st(T + "/oq-o24l"))];
+const r = {}, a = st(T + "/oq-o23"), u = st(T + "/oq-o24"), b = st(T + "/oq-o24s");
+r.o23 = [tag(a), /the line names sentry/.test(a.reason ?? "")]; r.o24 = [tag(u), /the line names sentry/.test(u.reason ?? ""), tag(b), /the line names sentry/.test(b.question ?? ""), tag(st(T + "/oq-o24l")), tag(st(T + "/oq-o24w"))];
 const tl = m.tallyProof(["LOKI-PROOF tk FAILED 1: rejects bad id | exit 3 | cmd: npx vitest run a.test.ts| FAIL x", "LOKI-PROOF tk FAILED 2: signs in | wanted 200, got 500 | {}", "LOKI-PROOF tk FAILED 3: boots | no result after 60 s | cmd: npm start| y"].join("\n"), "tk");
 r.o25 = m.ruleStatus(["a", "b", "c"], { exit: 1, seconds: 1, proved: 0, failed: 3, tail: "", script_chars: 1, stopped: 0, left: 0, lines: tl }).map((x) => [x.status, x.check, x.exit, x.output]);
 r.o25b = [Object.keys(m.ruleStatus(["a"], { exit: null, seconds: 1, proved: 0, failed: 1, tail: "", script_chars: 1, stopped: 0, left: 0, lines: tl })[0]).sort(), Object.keys(m.ruleStatus(["a"], null)[0]).sort()];
@@ -280,7 +283,7 @@ echo "    $OQ"
 OQC() { python3 -I -c 'import json, sys
 o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$OQ" "$1" "$2" 2>/dev/null; }
 OQC o23 '["unmet", true]' && ok "O23 already-done shape: passing checks, a line naming sentry, nothing changed after the base: still unmet with the reason (#770)" || bad "O23: $OQ"
-OQC o24 '["met?", true, "unmet"]' && ok "O24 an untracked new file counts as a change (met with a question on sentry); a new file under .loki alone does not (unmet) (#770)" || bad "O24: $OQ"
+OQC o24 '["unmet", true, "met?", true, "unmet", "unmet"]' && ok "O24 an untracked new file alone is not a change (unmet, as before); the same file in the index is (met with a question on sentry); .loki or a loki_wall_ file alone is not (#770)" || bad "O24: $OQ"
 OQC o25 '[["unmet", "rejects bad id", 3, "proof-rerun.json"], ["unmet", "signs in", null, "proof-rerun.json"], ["unmet", "boots", null, "proof-rerun.json"]]' && OQC o25b '[["line", "reason", "status"], ["line", "reason", "status"]]' && ok "O25 a failed step names its check, the exit of a cmd step and proof-rerun.json; a run that did not finish or had no script adds no fields (#770)" || bad "O25: $OQ"
 OQC o26 '[["acceptance line 1 names an outside product: q", "not addressed: b"], true]' && OQC o26label '["READY FOR REVIEW", ["decision"]]' && OQC o26cell '[[true, true]]' && ok "O26 a question row gives an open note that displays READY FOR REVIEW as a decision and a pull request cell with the question; with no question the notes are the old ones (#770)" || bad "O26: $OQ"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----

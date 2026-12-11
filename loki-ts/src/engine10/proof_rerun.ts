@@ -935,8 +935,10 @@ function outsideFacts(repo: string, base: string, line: string, asks: readonly s
   let manifestAdded = 0; for (const l of num.split("\n")) { const [a, , f] = l.split("\t"); if (f && MANIFEST.test(f) && /^\d+$/.test(a ?? "")) manifestAdded += Number(a); }
   return { absent, inManifest: [...inManifest], manifestAdded };
 }
-/** OUTSIDE-QUESTION (item 3, #770): whether the checkout differs from `base`: a tracked change (committed or not) or a new file git does not ignore, `.loki` excluded. null when git fails. */
-const treeChanged = (repo: string, base: string): boolean | null => { const d = gitOut(repo, ["diff", "--name-only", "-z", base, "--", ".", ":(exclude).loki"]), u = gitOut(repo, ["ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).loki"]); return d === null || u === null ? null : d !== "" || u !== ""; };
+/** OUTSIDE-QUESTION (item 3, #770): whether a tracked file differs from `base` (committed or not), `.loki` and Loki's Wall files (loki_wall_*) excluded. null when git
+ *  fails. Untracked files never count: install-owned paths (install_created) are untracked only, and the already-done seal path (seal.ts alreadyRealLines) must
+ *  not read a question row as met on an unchanged commit. Cost: mid-implement, a session that has only added new files is handed the line back once more. */
+const treeChanged = (repo: string, base: string): boolean | null => { const d = gitOut(repo, ["diff", "--name-only", "-z", base, "--", ".", ":(exclude).loki", ":(exclude,glob)**/loki_wall_*"]); return d === null ? null : d !== ""; };
 /** The fixed rule: an acceptance line is met when Loki's own run has at least one passing check for its number and no failing one, and (when `base` is
  *  given and its comparison is available) at least one of those checks does not also pass on the base commit. No model is asked. A passing check that read nothing
  *  of the product or the tree (stepKind inert) is not counted. OUTBOUND-EVIDENCE-MASK (#682): the run text quoted in an evidence or reason goes through
