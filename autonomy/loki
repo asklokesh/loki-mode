@@ -19883,7 +19883,7 @@ cmd_cost() {
                 echo ""
                 echo "Usage: loki cost [options]"
                 echo ""
-                echo "Shows the current run's spend (from .loki/metrics/efficiency/),"
+                echo "Shows the newest run's spend (its receipt, else its cost events, in .loki/runs/),"
                 echo "per-run history (the receipts in .loki/runs/), model routing by spend, and"
                 echo "budget status. Budgets warn at 80% and hard-stop at 100%."
                 echo ""
@@ -20007,20 +20007,6 @@ YELLOW = "\033[33m" if use_color else ""
 RED = "\033[31m" if use_color else ""
 NC = "\033[0m" if use_color else ""
 
-# Reuse the shared cost lib (single source of truth). Never duplicate the
-# cost-summing logic; collect_efficiency returns usd=None when nothing was
-# recorded, which we surface honestly.
-collect_efficiency = None
-if skill_dir:
-    lib_dir = os.path.join(skill_dir, "autonomy", "lib")
-    if lib_dir not in sys.path:
-        sys.path.insert(0, lib_dir)
-    try:
-        from efficiency_cost import collect_efficiency as _ce
-        collect_efficiency = _ce
-    except Exception:
-        collect_efficiency = None
-
 def _fmt_usd(v):
     if v is None:
         return "not recorded"
@@ -20035,41 +20021,59 @@ def _fmt_usd(v):
         s += "0"
     return "$" + s
 
-# --- current run aggregate (reuse collect_efficiency, single source) -----
-# We do NOT re-implement the cost sum here: efficiency_cost.collect_efficiency
-# is the single source of truth (shared with the proof generator and the R2
-# benchmark adapters). On a broken install where the lib is missing, we degrade
-# honestly rather than ship a divergent 5th copy of the cost math.
+# --- current run: the newest run in .loki/runs (by run id) ---------------
+# Its sealed receipt's cost.usd when there is one, else the sum of the usd its
+# cost events carry; tokens are summed from the same cost events. None, never
+# 0.0, when nothing recorded a figure.
+current_run = None
 current_cost = None
 current_tokens = None
 current_model = ""
-lib_available = collect_efficiency is not None
-if lib_available:
+_runs_dir = os.path.join(loki_dir, "runs")
+try:
+    _ids = sorted(d for d in os.listdir(_runs_dir) if os.path.isfile(os.path.join(_runs_dir, d, "events.jsonl")))
+except OSError:
+    _ids = []
+if _ids:
+    current_run = _ids[-1]
+    _rd = os.path.join(_runs_dir, current_run)
+    _sum, _found = 0.0, False
+    _tk = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0}
     try:
-        cost_dict, current_model = collect_efficiency(loki_dir)
-        current_cost = cost_dict.get("usd")
-        # collect_efficiency ALREADY sums the token breakdown, including the
-        # cache tiers. This surface took only the dollar figure and dropped the
-        # rest, so a consumer could see WHAT a run cost but nothing about WHY --
-        # and cache reads are typically ~98% of input volume, the single
-        # biggest lever on that number.
-        current_tokens = {
-            k: int(cost_dict.get(k) or 0)
-            for k in ("input_tokens", "output_tokens",
-                      "cache_read_tokens", "cache_creation_tokens")
-        }
-        _read_in = current_tokens["input_tokens"] + current_tokens["cache_read_tokens"]
-        current_tokens["total_tokens"] = sum(
-            current_tokens[k] for k in ("input_tokens", "output_tokens",
-                                        "cache_read_tokens", "cache_creation_tokens"))
-        # Absent tokens leave the ratio null rather than 0.0: a zero would read
-        # as "the cache never hit", which is a claim about a cold cache, not an
-        # absence of data.
-        current_tokens["cache_hit_ratio"] = (
-            round(current_tokens["cache_read_tokens"] / _read_in, 4) if _read_in > 0 else None
-        )
-    except Exception:
-        current_cost = None
+        for _line in open(os.path.join(_rd, "events.jsonl")):
+            try:
+                _e = json.loads(_line)
+            except ValueError:
+                continue
+            if not isinstance(_e, dict):
+                continue
+            _d = _e.get("data") if isinstance(_e.get("data"), dict) else {}
+            if _e.get("type") == "run.started" and isinstance(_d.get("model"), str):
+                current_model = _d["model"]
+            elif _e.get("type") == "cost":
+                _u = _d.get("usd")
+                if isinstance(_u, (int, float)) and not isinstance(_u, bool):
+                    _sum += float(_u)
+                    _found = True
+                for _k in _tk:
+                    if isinstance(_d.get(_k), int) and not isinstance(_d.get(_k), bool):
+                        _tk[_k] += _d[_k]
+    except OSError:
+        pass
+    try:
+        _rc = json.load(open(os.path.join(_rd, "receipt.json")))
+        _ru = (_rc.get("cost") or {}).get("usd") if isinstance(_rc, dict) else None
+        if isinstance(_ru, (int, float)) and not isinstance(_ru, bool):
+            _sum, _found = float(_ru), True
+        if not current_model and isinstance(_rc, dict) and isinstance(_rc.get("model"), str):
+            current_model = _rc["model"]
+    except (OSError, ValueError):
+        pass
+    current_cost = round(_sum, 6) if _found else None
+    if any(_tk.values()):
+        _read_in = _tk["input_tokens"] + _tk["cache_read_tokens"]
+        current_tokens = dict(_tk, total_tokens=sum(_tk.values()),
+                              cache_hit_ratio=round(_tk["cache_read_tokens"] / _read_in, 4) if _read_in > 0 else None)
 
 # --- per-run history from the sealed receipts in .loki/runs/<id>/receipt.json ---
 runs = []
@@ -20147,8 +20151,8 @@ if budget_limit is not None:
 # A recorded ZERO is not a reading: the removed legacy loop's check_budget_limit
 # wrote "budget_used": 0 for a run it never measured. Same rule as the dashboard
 # (server.py budget readers): only a positive recorded figure counts, and a
-# measured zero comes from current_cost, which collect_efficiency leaves None
-# unless a record passes record_is_measured.
+# measured zero comes from current_cost, which is None unless the newest run
+# recorded a figure.
 if isinstance(budget_used_recorded, (int, float)) and budget_used_recorded > 0:
     budget_used = budget_used_recorded
 elif isinstance(current_cost, (int, float)):
@@ -20195,11 +20199,11 @@ if cost_csv:
 if show_json:
     out = {
         "current_run": {
+            "run_id": current_run,
             "cost_usd": current_cost,
             "model": current_model or None,
             "cost_recorded": current_cost is not None,
             "tokens": current_tokens,
-            "cost_lib_available": lib_available,
         },
         "runs": runs,
         "runs_count": len(runs),
@@ -20226,14 +20230,13 @@ print(DIM + "=" * 50 + NC)
 
 print()
 print(CYAN + "Current run" + NC)
-if not lib_available:
-    print(DIM + "  Cost library unavailable (efficiency_cost.py not found)." + NC)
-    print(DIM + "  Current-run spend cannot be computed on this install." + NC)
+if current_run is None:
+    print("  No run yet (a loki start run records one in .loki/runs).")
 elif current_cost is None:
-    print("  Cost not recorded for this run.")
+    print("  " + current_run + ": cost not recorded.")
 else:
     mtxt = (" (" + current_model + ")") if current_model else ""
-    print("  Spend: " + BOLD + _fmt_usd(current_cost) + NC + mtxt)
+    print("  " + current_run + ": " + BOLD + _fmt_usd(current_cost) + NC + mtxt)
 
 print()
 print(CYAN + "Project history" + NC)
