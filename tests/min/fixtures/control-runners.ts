@@ -13,6 +13,8 @@
 //   P12 H reports to a discovered Control Plane: RN11. P13 C id file written before the LOKI_CONTROL_URL gate: RN10. P14 Q LOKI_RUNNER_KIND set
 //   without LOKI_CONTROL_URL: RN14. P15 Q the worker reports holding 0: RN13. P16 C no prompt report when the held item changes: RN13.
 //   P17 C the name defaults to the hostname again (2026-12-09, after dfeafe97d): RN10 alone.
+// RELEASE C (2026-12-10, legs written, not run; each leg names its own planted defect beside it): RN11 and RN14 rewritten (a discovered loopback Hub
+//   now gets reports), RN2 and RN10 updated (no "older Loki"; a neutral name toward a remote Hub), RN16 to RN25 new. The list helper reads gone rows.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostname } from "node:os";
@@ -54,7 +56,8 @@ const ingest = async (a: App, source: string, run: string, o: { repo?: string; d
   const r = await call(a, "POST", "/v1/ingest", { body: { source, run_id: run, events: ev } });
   eq(r.status, 200, `ingest ${run}`);
 };
-const list = async (a: App) => { const r = await call(a, "GET", "/v1/runners"); eq(r.status, 200, "GET /v1/runners"); return r.body.runners as Record<string, unknown>[]; };
+// RELEASE C hides gone runners by default (RN20 pins that); the older legs read the whole list, gone rows included, as they did before
+const list = async (a: App) => { const r = await call(a, "GET", "/v1/runners?include_gone=1"); eq(r.status, 200, "GET /v1/runners"); return r.body.runners as Record<string, unknown>[]; };
 
 await leg("RN15 registered: routes/index.ts mounts registerRunners and auth.ts ROUTE_SCOPES declares exactly RUNNER_ROUTE_SCOPES", () => {
   eq(R.RUNNER_ROUTE_SCOPES.map(([m, p]: readonly string[]) => AUTH.requiredScope(m, p)), R.RUNNER_ROUTE_SCOPES.map((x: readonly string[]) => x[2]), "declared scopes");
@@ -79,7 +82,7 @@ await leg("RN2 an old-format run (no identity) still appears, grouped under its 
   eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident(), source: SRC2, run_id: "new-1" } })).status, 200, "report");
   const rows = await list(a);
   const un = rows.filter((r) => r.identity === "none");
-  eq(un.map((r) => [r.id, r.name, r.kind, r.running, r.source, r.state]), [[`source:${SRC}`, "unnamed runner (older Loki)", "unknown", 1, SRC, "live"]], "unnamed group");
+  eq(un.map((r) => [r.id, r.name, r.kind, r.running, r.source, r.state]), [[`source:${SRC}`, "no runner identity reported", "unknown", 1, SRC, "live"]], "unnamed group"); // RELEASE C: never "older Loki"
   eq(rows.filter((r) => r.identity === "reported").map((r) => r.running), [1], "the reported runner holds new-1");
   a.close();
 });
@@ -209,10 +212,10 @@ await leg("RN10 the reporting side: no LOKI_CONTROL_URL sends nothing and writes
   eq([i1!.name, i1!.kind], ["build box", "cli"], "name and kind");
   eq((statSync(join(home, ".loki", "runner-id")).mode & 0o777).toString(8), "600", "mode");
   eq(RR.runnerKind({ CI: "true" }), "ci", "ci"); eq(RR.runnerIdentity({ ...e, CI: "1" }, "ci")!.id, `${i1!.id}.ci`, "ci id");
-  eq(Object.keys(i1!).sort(), ["id", "kind", "name", "version"], "nothing else about the machine");
+  eq(Object.keys(i1!).sort(), ["id", "kind", "name", "version", "where"], "nothing else about the machine (where: machine, container, pod or ci)");
   const anon = RR.runnerIdentity({ HOME: home, LOKI_CONTROL_URL: "http://cp.example/" }, "cli")!;
-  eq(anon.name, "unnamed", "no LOKI_RUNNER_NAME: unnamed, never the hostname");
-  ok(anon.name !== hostname(), "not the hostname");
+  eq(anon.name, `runner-${anon.id.replace(/[^A-Za-z0-9]/g, "").slice(-6)}`, "no LOKI_RUNNER_NAME toward a remote Hub: a neutral name from the id, never the hostname"); // RELEASE C lead decision 1
+  ok(anon.name !== hostname() && !anon.name.includes("@"), "not the hostname, no user");
 });
 
 // ---------- end to end through the real ship hook and a real server ----------
@@ -234,11 +237,14 @@ const e2e = async (name: string, explicit: boolean) => {
   srv.stop(true);
   return { a, seen, rows, idFile: existsSync(join(home, ".loki", "runner-id")) };
 };
-await leg("RN11 differential, default local run (no LOKI_CONTROL_URL, a discovered local Control Plane): events ship as before, no runner report, no id file", async () => {
+// RELEASE C (rewritten): a default local run (no LOKI_CONTROL_URL) shipping to a discovered loopback Hub reports its runner, named user@host, so a Hub-form
+// or terminal run on this machine is a named, versioned, live runner. Planted defect: ship_hook.ts reports only when shipEnabled(env) (the row reads "none").
+await leg("RN11 default local run with a discovered loopback Hub: events ship, the runner reports with a user@host name, the id file is made once, the run is on that row", async () => {
   const r = await e2e("local", false);
   ok(r.seen.includes("POST /v1/ingest"), `the run shipped: ${r.seen.join(", ")}`);
-  eq([r.seen.filter((s) => s.includes("/runners")), r.idFile], [[], false], "nothing new sent or written");
-  eq(r.rows.map((x) => [x.identity, x.running]), [["none", 1]], "the run shows as the unnamed runner, as an older Loki's would");
+  ok(r.seen.includes("POST /v1/runners/report") && r.idFile, `reported and the id file written: ${r.seen.join(", ")}`);
+  eq(r.rows.map((x) => [x.identity, x.running]), [["reported", 1]], "one reported runner holds the run");
+  ok(/^[^@\s]+@[^@\s.]+$/.test(String(r.rows[0]?.name)), `user@host name: ${String(r.rows[0]?.name)}`);
   r.a.close();
 });
 await leg("RN12 end to end with LOKI_CONTROL_URL: the run reports its identity, the runner row holds the run, and no unnamed group remains", async () => {
@@ -280,12 +286,103 @@ await leg("RN13 queue worker end to end with LOKI_CONTROL_URL: it reports capaci
   ok(w.reports.every((r) => (r.runner as { id: string }).id.endsWith(".queue")), "queue id");
   w.a.close();
 });
-await leg("RN14 differential, queue worker without LOKI_CONTROL_URL (a discovered local Control Plane): it runs the item as before, sends no report, sets no LOKI_RUNNER_KIND, writes no id file", async () => {
+// RELEASE C (rewritten): a queue worker with no LOKI_CONTROL_URL and a discovered loopback Hub reports itself and marks its run's kind, like an
+// operator-named one. Planted defect: queue.ts drops the discovered URL (runnerReportsOn(o.env) only): the row is missing and the child kind unset.
+await leg("RN14 queue worker without LOKI_CONTROL_URL, discovered loopback Hub: it runs the item, reports itself, sets LOKI_RUNNER_KIND=queue and writes the id file", async () => {
   const w = await worker("local", false);
   eq(w.rc, 0, "work --once");
   ok(w.seen.includes("POST /v1/queue/lease"), `the worker used the queue: ${w.seen.join(", ")}`);
-  eq([w.childKind, w.seen.filter((s) => s.includes("/runners/report")), w.idFile], [undefined, [], false], "nothing new");
+  eq([w.childKind, w.seen.some((s) => s.includes("/runners/report")), w.idFile], ["queue", true, true], "reports like an operator-named worker");
   w.a.close();
+});
+
+// ---- RELEASE C runner identity (legs written 2026-12-10, not run: the founder deferred suites to the final pass). Each names its planted defect.
+const ingestStarted = async (a: App, source: string, run: string, sd: Record<string, unknown>, o: { done?: boolean; ts?: string } = {}) => {
+  const ev = [makeEvent(run, 0, "run.started", null, { origin_repo: "acme/api", ...sd })]; if (o.ts) (ev[0] as { ts: string }).ts = o.ts;
+  if (o.done) ev.push(makeEvent(run, 1, "run.completed", null, { verdict: "PARTIAL" }));
+  eq((await call(a, "POST", "/v1/ingest", { body: { source, run_id: run, events: ev } })).status, 200, `ingest ${run}`);
+};
+const RID = "rn_CCCCCCCCCCCCCCCCCCCCCC", LID = "rn_DDDDDDDDDDDDDDDDDDDDDD";
+// Defect: runner_report.ts runnerName returns user@host whatever the URL (drop the readable check): the remote name reads user@host.
+await leg("RN16 a remote Control Plane (LOKI_CONTROL_URL not loopback) gets a neutral name from the id, never user or host; LOKI_RUNNER_NAME still wins; a loopback one gets user@host", async () => {
+  const home = join(T, "home-rn16"); mkdirSync(home, { recursive: true });
+  const rem = RR.runnerIdentity({ HOME: home, LOKI_CONTROL_URL: "http://10.1.2.3:47821" }, "cli")!, loc = RR.runnerIdentity({ HOME: home, LOKI_CONTROL_URL: "http://127.0.0.1:47821" }, "cli")!;
+  eq([rem.name.startsWith("runner-"), rem.name.includes("@"), RR.runnerIdentity({ HOME: home, LOKI_CONTROL_URL: "http://10.1.2.3:47821", LOKI_RUNNER_NAME: "build box" }, "cli")!.name], [true, false, "build box"], "remote names");
+  ok(/^[^@\s]+@[^@\s.]+$/.test(loc.name), `loopback name ${loc.name}`);
+});
+// Defect: runners.ts listRunners skips the runs.runner_id branch (the run falls into the "no runner identity reported" group).
+await leg("RN17 a run that reached the Hub with no live report (watcher or backfill) is attributed to the runner its run.started recorded; no unattributed group remains", async () => {
+  const a = mk();
+  await ingestStarted(a, SRC, "rec-1", { runner: { id: RID, name: "pod-7", kind: "queue", where: "pod", pool: "workers", version: "11.218.0" }, actor: "ana", started_by: "queue:q_9" });
+  const rows = await list(a);
+  eq(rows.map((r) => [r.id, r.name, r.identity, r.where, r.pool, r.version, r.running, r.repos]), [[RID, "pod-7", "recorded", "pod", "workers", "11.218.0", 1, ["acme/api"]]], "recorded row");
+  a.close();
+});
+// Defect: runners.ts drops the local_repos fallback (the run reads the "no runner identity reported" group).
+await leg("RN18 a run with no identity whose source is a checkout on this Hub's machine lists under the machine's own runner, identity local, without writing an id file", async () => {
+  const a = mk(); await ingestStarted(a, SRC2, "loc-1", {});
+  sq(a).query("insert into local_repos (source_id, realpath, name, discovered_at) values (?, ?, ?, ?)").run(SRC2, "/x/api", "api", new Date().toISOString());
+  process.env.LOKI_RUNNER_ID = LID;
+  try { eq((await list(a)).map((r) => [r.id, r.identity, r.running]), [[LID, "local", 1]], "local row"); } finally { delete process.env.LOKI_RUNNER_ID; }
+  a.close();
+});
+// Defect: runners.ts counts running work on a gone row (the old group reads running 1).
+await leg("RN19 a gone group never counts running work (a run killed without run.completed stays open forever)", async () => {
+  const a = mk(); await ingestStarted(a, SRC, "old-open", {}, { ts: "2026-01-01T00:00:00.000Z" });
+  eq((await list(a)).map((r) => [r.state, r.running]), [["gone", 0]], "gone, not running");
+  a.close();
+});
+// Defects: runners.ts ignores the pool field on report (the pool filter reads []); shows gone rows by default (hidden_gone 0 and the gone row listed).
+await leg("RN20 pools, filters and hidden gone: two runners of one pool are two rows that ?pool= returns; ?state=live leaves out a quiet one; the default hides gone rows and counts them", async () => {
+  const a = mk(), B = "rn_BBBBBBBBBBBBBBBBBBBBBB", G = "rn_GGGGGGGGGGGGGGGGGGGGGG", now = Date.now();
+  for (const [id, at] of [[ID, now], [B, now - 10 * 60_000], [G, now - 2 * 86_400_000]] as const) eq(R.report(sq(a) as never, a.db as never, { runner: ident({ id, pool: "p" }) }, { now: new Date(at) }).status, 200, `report ${id}`);
+  const q = async (qs: string) => (await call(a, "GET", `/v1/runners${qs}`)).body;
+  eq(((await q("?pool=p&include_gone=1")).runners as Record<string, unknown>[]).map((r) => r.id).sort(), [B, G, ID].sort(), "pool filter");
+  eq(((await q("?state=live")).runners as Record<string, unknown>[]).map((r) => r.id), [ID], "live only");
+  const d = await q(""); eq([(d.runners as Record<string, unknown>[]).map((r) => r.id).sort(), d.hidden_gone], [[B, ID].sort(), 1], "gone hidden and counted");
+  a.close();
+});
+// Defect: runner_report.ts sends kind "pod" for a pod (KINDS refuses it: 400).
+await leg("RN21 the wire contract holds for an older Hub: a report with where and pool is accepted, kind stays cli, queue or ci, and an unknown where is ignored", async () => {
+  const a = mk(), home = join(T, "home-rn21"); mkdirSync(home, { recursive: true });
+  const id = RR.runnerIdentity({ HOME: home, KUBERNETES_SERVICE_HOST: "x", HOSTNAME: "web-0", LOKI_RUNNER_POOL: "web" }, "cli")!;
+  eq([id.kind, id.where, id.pool], ["cli", "pod", "web"], "identity");
+  eq((await call(a, "POST", "/v1/runners/report", { body: { runner: id } })).status, 200, "accepted");
+  eq((await call(a, "POST", "/v1/runners/report", { body: { runner: { ...ident({ id: "rn_HHHHHHHHHHHHHHHHHHHHHH" }), where: "moon" } } })).status, 200, "unknown where ignored, not refused");
+  eq((await list(a)).filter((r) => r.id === "rn_HHHHHHHHHHHHHHHHHHHHHH").map((r) => r.where), [null], "where not stored");
+  a.close();
+});
+// Defect: runner_report.ts passes LOKI_RUNNER_ID through raw (the id fails ID_RE and the report is refused).
+await leg("RN22 LOKI_RUNNER_ID: any stable string is hashed into a valid rn_ id, the same on every run; a valid rn_ id is used as is; no id file is written", async () => {
+  const home = join(T, "home-rn22"); mkdirSync(home, { recursive: true });
+  const a1 = RR.runnerBaseId({ HOME: home, LOKI_RUNNER_ID: "web-7" }), a2 = RR.runnerBaseId({ HOME: home, LOKI_RUNNER_ID: "web-7" });
+  eq([a1 === a2, R.ID_RE.test(a1), RR.runnerBaseId({ HOME: home, LOKI_RUNNER_ID: ID }), existsSync(join(home, ".loki", "runner-id"))], [true, true, ID, false], "override");
+});
+// Defects: runs.ts runFilterSql drops the claim and local branches (the runner filter misses a claimed run); work.ts ignores actor (all runs).
+await leg("RN23 the work and run lists filter by runner (recorded or claimed) and by person; a run row carries its runner, actor and started_by", async () => {
+  const a = mk();
+  await ingestStarted(a, SRC, "rec-2", { runner: { id: RID, name: "pod-7", where: "pod", version: "11.218.0" }, actor: "ana", started_by: "hub:local" });
+  await ingestStarted(a, SRC2, "other", { actor: "bo" });
+  eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident(), source: SRC2, run_id: "other" } })).status, 200, "claim");
+  const ids = async (qs: string) => ((await call(a, "GET", `/v1/work?bucket=all&${qs}`)).body.work as { latest: { run_id: string } }[]).map((w) => w.latest.run_id).sort();
+  eq([await ids(`runner=${RID}`), await ids(`runner=${ID}`), await ids("actor=ana")], [["rec-2"], ["other"], ["rec-2"]], "filters");
+  const row = ((await call(a, "GET", "/v1/runs?runner=" + RID)).body.runs as Record<string, unknown>[])[0]!;
+  eq([row.runner, row.actor, row.started_by], [{ id: RID, name: "pod-7", where: "pod", pool: null, version: "11.218.0" }, "ana", "hub:local"], "run row");
+  a.close();
+});
+// Defect: spawn.ts hubEnv drops LOKI_STARTED_BY (the child env has none); runner_report.ts startedBy accepts any text (a made-up value reads as given).
+await leg("RN24 a Hub start names who started the run: the child env carries LOKI_STARTED_BY=hub:local and run.started records it; anything else reads cli", async () => {
+  const { hubEnv } = await import(join(CP, "server/spawn.ts"));
+  eq([hubEnv("http://127.0.0.1:47821/v1/start").LOKI_STARTED_BY, hubEnv("http://hub.example/v1/start").LOKI_STARTED_BY], ["hub:local", "hub:local"], "child env");
+  eq([RR.startedBy({ LOKI_STARTED_BY: "hub:local" }), RR.startedBy({ LOKI_STARTED_BY: "queue:q_1" }), RR.startedBy({ LOKI_STARTED_BY: "evil" }), RR.startedBy({})], ["hub:local", "queue:q_1", "cli", "cli"], "recorded");
+});
+// Defects: fleet.ts counts every registry entry again (Projects reads 3); running reads the registered pid alone (Running reads 1 with no run.pid).
+await leg("RN25 the machine's project count skips folders that are gone or temporary, and running needs a live run.pid in the folder, not a recycled pid", async () => {
+  const F = await import(join(CP, "server/routes/fleet.ts")), reg = join(T, "reg-rn25.json"), real = join(ROOT, "packages");
+  mkdirSync(join(T, "tmp-proj"), { recursive: true });
+  writeFileSync(reg, JSON.stringify({ projects: { a: { path: join(T, "tmp-proj"), pid: process.pid }, b: { path: "/no/such/folder", pid: process.pid }, c: { path: real, pid: process.pid, status: "running" } } }));
+  const f = F.fleetSummary(true, reg);
+  eq([f.total_runs, f.running_runs, f.skipped_folders], [1, 0, 2], "counts");
 });
 
 process.stdout.write(out.join("\n") + "\n");

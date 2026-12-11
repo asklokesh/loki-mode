@@ -1,16 +1,20 @@
 // Runner registry, reporting side (Loki Hub). New file: ship_hook.ts starts shipping and commands/queue.ts runs the queue worker, but no module owns
 // a machine-level identity sent to a remote Control Plane. A run (or a queue worker) reports a small identity to POST /v1/runners/report at start
 // and on a fixed timer: a random id stored once under ~/.loki, a display name, the Loki version, the kind, and for a queue worker its capacity and
-// the items it holds. Nothing else about the machine. Sent ONLY when the caller's own env sets LOKI_CONTROL_URL: a run shipping to a discovered
-// local instance (no LOKI_CONTROL_URL) sends nothing new and creates no id file. Never throws; a server without the route (404) is ignored.
-import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
+// the items it holds, where it runs (machine, container, pod, ci) and an optional pool label. Sent when the caller's env sets LOKI_CONTROL_URL, or
+// (RELEASE C) to a discovered Hub on a loopback address, which is this machine. The name: LOKI_RUNNER_NAME when set; else user@shorthost (a pod's
+// HOSTNAME) only when nothing leaves the machine (no Hub, or a loopback one); toward a remote Hub a neutral name made from the id. The same identity is
+// recorded on run.started (recordedRunner), so a run that reaches the Hub through the watcher or a backfill is still attributed. Never throws.
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { homedir, hostname, userInfo } from "node:os";
+import { isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { join } from "node:path";
 import { getVersion } from "../version.ts";
 
 export type RunnerKind = "cli" | "queue" | "ci";
-export interface RunnerIdentity { id: string; name: string; kind: RunnerKind; version: string; capacity?: number; holding?: number }
+export type RunnerWhere = "machine" | "container" | "pod" | "ci";
+export interface RunnerIdentity { id: string; name: string; kind: RunnerKind; version: string; where?: RunnerWhere; pool?: string; capacity?: number; holding?: number }
 export interface RunnerReport { runner: RunnerIdentity; source?: string; run_id?: string }
 
 /** Every 60 s while a run or a worker lives. The server's live window is three of these. */
@@ -18,11 +22,15 @@ export const REPORT_EVERY_MS = 60_000;
 export const NAME_MAX = 80;
 const ID_RE = /^rn_[A-Za-z0-9_-]{16,40}$/;
 
-/** The only gate: the operator named a Control Plane. A discovered local instance never counts (it is not set in env). */
-export const runnerReportsOn = (env: NodeJS.ProcessEnv): string | null => {
+/** Where reports go: the operator-named Control Plane (LOKI_CONTROL_URL), else a discovered Hub on a loopback address (this machine). Null otherwise. */
+export const runnerReportsOn = (env: NodeJS.ProcessEnv, discovered?: string | null): string | null => {
   const u = (env.LOKI_CONTROL_URL ?? "").trim();
-  return u ? u.replace(/\/+$/, "") : null;
+  if (u) return u.replace(/\/+$/, "");
+  const d = (discovered ?? "").trim().replace(/\/+$/, "");
+  return d && isLoopbackHttp(d) ? d : null;
 };
+/** A readable default name may be used: no Control Plane is named, or the named one is on a loopback address (nothing leaves the machine). */
+export const readableNameOk = (env: NodeJS.ProcessEnv, url?: string | null): boolean => { const u = (url ?? env.LOKI_CONTROL_URL ?? "").trim(); return !u || isLoopbackHttp(u.replace(/\/+$/, "")); };
 
 /** Control and format characters removed, whitespace collapsed, capped. */
 export const cleanName = (s: string): string => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
@@ -35,10 +43,40 @@ export function runnerKind(env: NodeJS.ProcessEnv, self?: "queue"): RunnerKind {
 }
 
 const idFile = (env: NodeJS.ProcessEnv): string => join(env.HOME || homedir(), ".loki", "runner-id");
+/** LOKI_RUNNER_ID: a valid rn_ id is used as is; any other stable string (a StatefulSet pod name) is hashed into that form, the same every time. */
+export const runnerIdOverride = (env: NodeJS.ProcessEnv): string | null => { const v = (env.LOKI_RUNNER_ID ?? "").trim(); if (!v) return null; return ID_RE.test(v) ? v : `rn_${createHash("sha256").update(v).digest("base64url").slice(0, 22)}`; };
+const WHERE: readonly RunnerWhere[] = ["machine", "container", "pod", "ci"];
+/** ci when CI is set, pod when KUBERNETES_SERVICE_HOST is set, container when /.dockerenv or /run/.containerenv exists, else machine; LOKI_RUNNER_WHERE overrides. */
+export function runnerWhere(env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): RunnerWhere {
+  const o = (env.LOKI_RUNNER_WHERE ?? "").trim().toLowerCase() as RunnerWhere; if (WHERE.includes(o)) return o;
+  return env.CI ? "ci" : env.KUBERNETES_SERVICE_HOST ? "pod" : exists("/.dockerenv") || exists("/run/.containerenv") ? "container" : "machine";
+}
+/** LOKI_RUNNER_POOL, else for CI the repository and ":ci" (GITHUB_REPOSITORY or CI_PROJECT_PATH), else none. */
+export function runnerPool(env: NodeJS.ProcessEnv): string | undefined {
+  const p = cleanName(env.LOKI_RUNNER_POOL ?? "") || (env.CI ? cleanName(env.GITHUB_REPOSITORY || env.CI_PROJECT_PATH || "") : "");
+  return p ? (env.LOKI_RUNNER_POOL?.trim() ? p : `${p}:ci`).slice(0, NAME_MAX) : undefined;
+}
+/** The display name: LOKI_RUNNER_NAME; else, when a readable name may be used, a pod's HOSTNAME or user@shorthost; else "runner-" and the id's tail. */
+export function runnerName(env: NodeJS.ProcessEnv, id: string, readable: boolean): string {
+  const set = cleanName(env.LOKI_RUNNER_NAME ?? ""); if (set) return set;
+  if (readable) {
+    if (env.KUBERNETES_SERVICE_HOST && env.HOSTNAME) return cleanName(env.HOSTNAME) || `runner-${id.replace(/[^A-Za-z0-9]/g, "").slice(-6)}`;
+    try { const u = cleanName(userInfo().username), h = cleanName(hostname().split(".")[0] ?? ""); if (u && h) return cleanName(`${u}@${h}`); } catch { /* no user or host: the neutral name */ }
+  }
+  return `runner-${id.replace(/[^A-Za-z0-9]/g, "").slice(-6)}`;
+}
+/** Who started the run, as Loki set it: hub:<who> (a Hub start), queue:<item id> (a queue worker), else cli. */
+export function startedBy(env: NodeJS.ProcessEnv): string { const v = cleanName(env.LOKI_STARTED_BY ?? ""); return /^(hub|queue):\S/.test(v) ? v : "cli"; }
 
+/** The machine's runner id without creating it (LOKI_RUNNER_ID, else the stored file): the Hub reads it on a GET to attribute its own machine's runs. */
+export function readRunnerBaseId(env: NodeJS.ProcessEnv): string | null {
+  const over = runnerIdOverride(env); if (over) return over;
+  try { const v = readFileSync(idFile(env), "utf8").trim(); return ID_RE.test(v) ? v : null; } catch { return null; }
+}
 /** The stored random id, created once: written whole to a private temp file (mode 0600) and linked into place, so a reader never sees a
  *  half-written file and a lost race reads the winner's id. null when it cannot be read or made. */
 export function runnerBaseId(env: NodeJS.ProcessEnv): string | null {
+  const over = runnerIdOverride(env); if (over) return over;
   const f = idFile(env);
   const read = (): string | null => { try { const v = readFileSync(f, "utf8").trim(); return ID_RE.test(v) ? v : null; } catch { return null; } };
   const have = read();
@@ -54,11 +92,15 @@ export function runnerBaseId(env: NodeJS.ProcessEnv): string | null {
 }
 
 /** The identity this process reports. The id is per kind (a worker and a plain run on one machine are two rows). */
-export function runnerIdentity(env: NodeJS.ProcessEnv, kind: RunnerKind, extra: { capacity?: number; holding?: number } = {}, version: () => string = getVersion): RunnerIdentity | null {
+export function runnerIdentity(env: NodeJS.ProcessEnv, kind: RunnerKind, extra: { capacity?: number; holding?: number } = {}, version: () => string = getVersion, url?: string | null): RunnerIdentity | null {
   const base = runnerBaseId(env);
   if (!base) return null;
-  const name = cleanName(env.LOKI_RUNNER_NAME ?? "") || "unnamed"; // never the machine hostname: the name goes to a remote Control Plane only when the person sets it
-  return { id: kind === "cli" ? base : `${base}.${kind}`, name, kind, version: version(), ...extra };
+  const id = kind === "cli" ? base : `${base}.${kind}`, pool = runnerPool(env);
+  return { id, name: runnerName(env, id, readableNameOk(env, url)), kind, version: version(), where: runnerWhere(env), ...(pool ? { pool } : {}), ...extra };
+}
+/** RELEASE C: the runner and who started the run, for run.started (supervisor.ts), so the run is attributed however it reaches a Hub. {} when no id can be made. */
+export function recordedRunner(env: NodeJS.ProcessEnv): { runner?: RunnerIdentity; started_by: string } {
+  try { const id = runnerIdentity(env, runnerKind(env)); return { ...(id ? { runner: id } : {}), started_by: startedBy(env) }; } catch { return { started_by: startedBy(env) }; }
 }
 
 /** One POST. Returns the HTTP status, or 0 when nothing answered. Never throws. */
@@ -76,19 +118,19 @@ export async function sendRunnerReport(url: string, token: string | undefined, b
 
 /** A run's reports: one now, then every REPORT_EVERY_MS on an unref'd timer, until the process exits or the returned stop is called. A 404 (a
  *  server older than the registry) stops the timer. Returns null, having touched nothing, when LOKI_CONTROL_URL is not set. */
-export function startRunReports(o: { env: NodeJS.ProcessEnv; source: string; runId: string; fetchImpl?: typeof fetch; everyMs?: number }): (() => void) | null {
-  const url = runnerReportsOn(o.env);
+export function startRunReports(o: { env: NodeJS.ProcessEnv; source: string; runId: string; discovered?: string | null; fetchImpl?: typeof fetch; everyMs?: number }): (() => void) | null {
+  const url = runnerReportsOn(o.env, o.discovered);
   if (!url) return null;
-  const id = runnerIdentity(o.env, runnerKind(o.env));
+  const id = runnerIdentity(o.env, runnerKind(o.env), {}, getVersion, url);
   if (!id) return null;
   return loop(url, o.env.LOKI_CONTROL_TOKEN, () => ({ runner: id, source: o.source, run_id: o.runId }), o.fetchImpl, o.everyMs);
 }
 
 /** A queue worker's reports: capacity 1 (the worker runs one item at a time) and the items it holds now. Null when LOKI_CONTROL_URL is not set. */
-export function startWorkerReports(o: { env: NodeJS.ProcessEnv; holding: () => number; fetchImpl?: typeof fetch; everyMs?: number }): (() => void) | null {
-  const url = runnerReportsOn(o.env);
+export function startWorkerReports(o: { env: NodeJS.ProcessEnv; holding: () => number; discovered?: string | null; fetchImpl?: typeof fetch; everyMs?: number }): (() => void) | null {
+  const url = runnerReportsOn(o.env, o.discovered);
   if (!url) return null;
-  const id = runnerIdentity(o.env, "queue");
+  const id = runnerIdentity(o.env, "queue", {}, getVersion, url);
   if (!id) return null;
   return loop(url, o.env.LOKI_CONTROL_TOKEN, () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())) } }), o.fetchImpl, o.everyMs);
 }

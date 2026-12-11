@@ -61,12 +61,21 @@ export const runs = sqliteTable("runs", {
   integrityKeyFp: text("integrity_key_fp"), // key-set fingerprint the integrity result was computed under; a change triggers a boot recompute
   integrityReasons: text("integrity_reasons"), // JSON string[]
   changeId: text("change_id"), // A1: run.started data.change_id, else the run id; null only on a row an older Loki wrote (the boot sync fills it)
+  // RELEASE C runner identity, from run.started (e10ext/runner_report.ts recordedRunner); null on a run an older Loki wrote
+  runnerId: text("runner_id"),
+  runnerName: text("runner_name"),
+  runnerWhere: text("runner_where"),
+  runnerPool: text("runner_pool"),
+  lokiVersion: text("loki_version"),
+  actor: text("actor"),
+  startedBy: text("started_by"),
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
   index("runs_verdict").on(t.verdict),
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
+  index("runs_runner").on(t.runnerId),
 ]);
 
 // A1 CHANGE GRAPH: one row per Change, a projection folded from the runs rows of the change plus its change events (policy.decided,
@@ -419,6 +428,8 @@ export const runners = sqliteTable("runners", {
   version: text("version"),
   capacity: integer("capacity"),
   holding: integer("holding"),
+  whereKind: text("where_kind"), // RELEASE C: machine, container, pod or ci, as the runner reported it
+  pool: text("pool"), // RELEASE C: the pool label the runner reported (LOKI_RUNNER_POOL, or the CI repository)
   firstSeen: text("first_seen").notNull(),
   lastHeardAt: text("last_heard_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);

@@ -12,7 +12,7 @@ import { currentActor } from "../auth.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { displayFactsOf, displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { runFolderOf } from "../repos.ts";
-import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, titleOf, type HoldingItem } from "../runs.ts";
+import { DISPLAY_TYPES, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_RUNS = 500, WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
@@ -56,7 +56,7 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 
 // ---- GET /v1/work ----
 /** change: only the piece of work one of whose attempts carries this change id (or whose item id is this), for GET /v1/work/:id. */
-export interface WorkQuery { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string }
+export interface WorkQuery extends RunFilter { bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
@@ -79,6 +79,7 @@ export function listWork(db: Db, q: WorkQuery) {
   const where = and(
     q.repo ? sql`lower(${runs.originRepo}) = ${q.repo.toLowerCase()}` : undefined, // Owner/Name and owner/name are one repository (GitHub ignores case)
     q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
+    runFilterSql(q), // RELEASE C: runner, actor, model, since (applied before the WORK_MAX_RUNS cap)
   );
   const fetched = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(WORK_MAX_RUNS + 1).all();
   const rows = fetched.slice(0, WORK_MAX_RUNS), truncated = fetched.length > WORK_MAX_RUNS;
@@ -244,7 +245,7 @@ export function mount(ctx: RouteCtx): void {
     if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered or all" }, 400);
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
-    return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos: scopedRepos() }), caps: capsOf(c, null) });
+    return c.json({ ...listWork(db, { bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos: scopedRepos(), ...runFilterQuery(q) }), caps: capsOf(c, null) });
   });
   // One piece of work by its change id (any attempt's, so the page still opens after a retry that took a new id) or its item id, with every
   // attempt, newest first, and what this Hub can do for it (caps). The same rows and rules as GET /v1/work; a scoped token sees only its repositories.

@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { readRunnerBaseId } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import { conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
@@ -55,7 +56,17 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     lastSeq: f.lastSeq, lastEventAt: evs[evs.length - 1]?.ts ?? null, tampered: Number(tampered),
     attested: Number(integ.attested), sigChecked: Number(integ.sig_checked), integrityKeyFp: keys.fingerprint ?? "", integrityReasons: JSON.stringify(integ.reasons),
     changeId: str(sd.change_id) ?? runId, // A1: a run that recorded no change_id (every run before it existed) is a Change of its own
+    ...runnerColumns(sd), // RELEASE C: the runner and who started it, as run.started recorded them
   };
+}
+/** RELEASE C: the runner columns of a run from its run.started data (e10ext/runner_report.ts recordedRunner); every field checked and capped, null when
+ *  absent or malformed, so an older Loki's run reads all null and a hand-edited log cannot put an invalid id in the column. */
+const RUNNER_ID_RE = /^rn_[A-Za-z0-9_-]{16,40}(\.(queue|ci))?$/, WHERE_KINDS = new Set(["machine", "container", "pod", "ci"]);
+const capText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, n) : null);
+export function runnerColumns(sd: Record<string, unknown>): { runnerId: string | null; runnerName: string | null; runnerWhere: string | null; runnerPool: string | null; lokiVersion: string | null; actor: string | null; startedBy: string | null } {
+  const r = (sd.runner && typeof sd.runner === "object" && !Array.isArray(sd.runner) ? sd.runner : {}) as Record<string, unknown>, id = typeof r.id === "string" && RUNNER_ID_RE.test(r.id) ? r.id : null;
+  return { runnerId: id, runnerName: id ? capText(r.name, 80) : null, runnerWhere: id && typeof r.where === "string" && WHERE_KINDS.has(r.where) ? r.where : null, runnerPool: id ? capText(r.pool, 80) : null,
+    lokiVersion: typeof r.version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(r.version) ? r.version : null, actor: capText(sd.actor, 80), startedBy: capText(sd.started_by, 80) };
 }
 
 /** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
@@ -92,7 +103,25 @@ export const parseRun = (r: typeof runs.$inferSelect) => ({
   effective_verdict: effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }),
   status: r.endedAt ? "completed" : "running", elapsed_s: elapsedS(r),
   change_id: r.changeId ?? r.runId, // A1: the Change this run belongs to (GET /v1/changes/:id)
+  // RELEASE C: which runner ran it and who started it, as run.started recorded them (null on an older Loki's run)
+  runner: r.runnerId ? { id: r.runnerId, name: r.runnerName, where: r.runnerWhere, pool: r.runnerPool, version: r.lokiVersion } : null, actor: r.actor, started_by: r.startedBy,
 });
+/** RELEASE C: the run list filters a person picks in the Hub (runner, actor, model, since), as one where clause. A runner matches the run its run.started
+ *  recorded or a live report claimed; this Hub's own machine (localId) also matches its checkouts' runs that carry no identity, as GET /v1/runners
+ *  attributes them. Undefined when no filter is set. */
+export interface RunFilter { runner?: string; actor?: string; model?: string; since?: string; localId?: string | null }
+/** The RunFilter of a request's query: each value at most 200 characters (longer is ignored), since an ISO date; the local id read only when a runner is asked for. */
+export function runFilterQuery(q: Record<string, string | undefined>): RunFilter {
+  const v = (k: string): string | undefined => { const x = (q[k] ?? "").trim(); return x && x.length <= 200 ? x : undefined; };
+  const since = v("since"), runner = v("runner");
+  return { ...(runner ? { runner, localId: readRunnerBaseId(process.env) } : {}), ...(v("actor") ? { actor: v("actor") } : {}), ...(v("model") ? { model: v("model") } : {}), ...(since && Number.isFinite(Date.parse(since)) ? { since: new Date(since).toISOString() } : {}) };
+}
+export function runFilterSql(f: RunFilter) {
+  const id = f.runner?.trim();
+  const byRunner = id ? sql`(${runs.runnerId} = ${id} or exists (select 1 from runner_runs rr where rr.source_id = ${runs.sourceId} and rr.run_id = ${runs.runId} and rr.runner_id = ${id})${f.localId && f.localId === id
+    ? sql` or (${runs.runnerId} is null and not exists (select 1 from runner_runs rr2 where rr2.source_id = ${runs.sourceId} and rr2.run_id = ${runs.runId}) and exists (select 1 from local_repos l where l.source_id = ${runs.sourceId}))` : sql``})` : undefined;
+  return and(byRunner, f.actor ? eq(runs.actor, f.actor) : undefined, f.model ? eq(runs.model, f.model) : undefined, f.since ? gte(runs.startedAt, f.since) : undefined);
+}
 /** The task title the intake stage recorded (its `title`, else the first line of `task`), for sidebar rows of runs that have no issue ref. Null when intake has not completed. */
 export function taskTitle(db: Db, sourceId: string, runId: string): string | null {
   const d = db.select({ data: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "stage.completed"), eq(events.stage, "intake"))).orderBy(asc(events.seq)).limit(1).get()?.data as Record<string, unknown> | undefined;
@@ -200,7 +229,7 @@ export function recomputeLegacy(db: Db): number {
   }
 }
 
-export interface ListQuery { verdict?: string; repo?: string; since?: string; until?: string; group_id?: string; limit?: number; cursor?: string;
+export interface ListQuery extends Omit<RunFilter, "since"> { verdict?: string; repo?: string; since?: string; until?: string; group_id?: string; limit?: number; cursor?: string;
   /** Tenancy (A4): only runs whose origin_repo, lower-cased, is in this list; an empty list matches nothing. Absent: no filter (today's behaviour). */
   repos?: string[] }
 
@@ -214,6 +243,7 @@ export function listRuns(db: Db, q: ListQuery) {
     q.since ? gte(runs.startedAt, q.since) : undefined,
     q.until ? lt(runs.startedAt, q.until) : undefined,
     q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
+    runFilterSql({ runner: q.runner, actor: q.actor, model: q.model, localId: q.localId }),
   );
   const total = db.select({ n: sql<number>`count(*)` }).from(runs).where(where).get()?.n ?? 0;
   const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(limit).offset(offset).all();
