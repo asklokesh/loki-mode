@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.239.0 - a program opens its pull request and can span repositories; true Hub metrics; 33 old opt-out switches removed
+
+Fleet architecture lane 10 (#828) and a large cleanup (#777, #830, #833). Nothing here was run through the test suites or a real model run yet; see Limits.
+
+### Programs
+- A program opens ONE pull request at the end, for its program branch, when an origin exists and `--no-pr` was not passed. An open pull request for the branch is found and updated, not created twice. It is a draft unless the program is VERIFIED on the commit that was pushed. It never pushes to the default branch. The body is the account: the goal, the label with the base and tree it describes, the parts, each goal line with the receipt that proved it (named by run id and hash, never a local path), and what is not proven.
+- A program can span several repositories (experimental). A part names its repository; it is found among repositories the program already uses, your answer to a held question, `--repo <dir>` (repeatable, with `--program`), or a registered checkout that matches exactly once. An unknown or ambiguous name holds the program and asks you; nothing is cloned from a name a model chose. Each repository gets its own program branch, worktrees, integration, label and pull request. A goal line that needs several repositories counts only when its check passes with their final trees present side by side; otherwise it stays open and the program reads PARTIAL. The account gives each repository's label and pull request, the order to merge them, and one overall line. `loki status` shows each repository.
+- A single-repository program is unchanged (its record and output match a hash recorded on 11.238.0).
+
+### Fixed
+- The Hub's `/v1/metrics` reported files the default engine never writes. It now reports `loki_run_active`, `loki_runs_total`, `loki_runs_by_verdict` and `loki_cost_usd` from the engine's own run records.
+- Earned merge (`LOKI_EARNED_MERGE=1`) refused every pull request, because its per-path history read a folder nothing writes. `loki trust --check` now reads receipts and derives each run's changed paths from the receipt's own base and head commits. It counts VERIFIED receipts for a path; it does not check that the run's pull request was merged.
+- `loki why` and `loki next` said "no run found" after a real run. `loki why` shows `loki status`; `loki next --suggest` uses the current run.
+- A GitHub "issue opened" webhook, with the Hub queue on, becomes one queue item the workers build. It used to run inside the receiver, which has no credentials to build with.
+
+### Removed
+- Metrics, by name (a dashboard or alert that uses one needs updating): loki_session_status, loki_iteration_current, loki_iteration_max, loki_tasks_total, loki_agents_active, loki_agents_total, loki_events_total, loki_uptime_seconds, loki_receipts_total, loki_receipts_by_verdict, loki_receipts_with_provenance.
+- 33 undocumented switches whose only job was to turn a shipped default back off, with the code they guarded. Those defaults now always apply; notably the review during the build stage on issue runs, the Wall referee, and the overlap of the no-regression check with verify.
+- The older Helm chart (helm/loki-mode): its webhook path never worked. The one chart is deploy/helm/autonomi, which gains an optional webhook receiver (off by default).
+- The expectation-ledger gate, healing hooks nothing called, an unused audit verifier, an audit prune that never ran, the legacy end-state handling behind `loki why` and `loki next`, and the judge and Wall settings that duplicated others.
+- A config file that still sets the removed council's keys validates, with a line per key saying it is ignored.
+
+### Documented
+- The earned-merge settings, five settings whose effect was unclear, and why unattended incident-triggered runs keep a default limit (10 dollars, 30 minutes: nobody chose to start that run; any value you set replaces it and 0 removes it).
+- The metrics pages are rewritten from the route, including their dashboard and alert examples.
+
+### Size
+- 96 files, 1,323 lines added and 5,173 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the chart lints and renders in 13 configurations and refuses 3 invalid ones with a reason; the release syntax gate, version consistency and the secret scan pass; no label file changed.
+- The metrics route was checked on a fixture with two receipts and a live run; earned merge on a throwaway repository with three receipts.
+- The program checks pass with stand-ins, including two repositories with one part depending on the other, and a line spanning repositories kept open when proven in only one.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). Legs rewritten for the removed switches have not run; one fallback after a fix round lost its end-to-end check.
+- No real GitHub pull request was opened by a program: GitHub was a stub and the test origin was local. No real model has planned a program.
+- A part's own run sees only its own repository, so with the real engine a goal line that needs two repositories can be proven only by the closing check, not inside a part. A remote (`--hub`) part in a second repository is not run. A new repository joins without an approval step.
+- The optional webhook receiver holds the Hub owner token, because queueing work is owner-only today; a narrow intake role is being built. Leave the receiver off on an exposed network until then. Only GitHub issue events reach the workers.
+- The chart has never been installed on a real cluster.
+
+### Truth meter
+- Truth meter: not measured on this candidate (7e0fbd8e9); no score exists on this machine.
+
 ## v11.238.1 - a keep list for variables your tests need inside agent sessions
 
 Closes a gap opened in 11.237.0, where secret-looking environment variables stopped reaching agent sessions with no way to keep one a project's tests need (#836, #834). Nothing here was run through the test suites yet; see Limits.
