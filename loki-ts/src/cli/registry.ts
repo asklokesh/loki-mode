@@ -318,7 +318,6 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("web", "HIDE", "bash", "Web UI", "Overlaps Control Plane UI"),
   cmd("preview", "FOLD", "bash", "Preview the built app", "Delivery", { migrate: "loki deploy" }),
   cmd("telemetry", "HIDE", "bash", "Telemetry controls", "Privacy surface; no config key replaces it yet", { aliases: ["otel"] }),
-  cmd("syslog", "HIDE", "bash", "System log forwarding", "Legacy log paths"),
   cmd("explain", "FOLD", "bash", "Explain code", "Knowledge", { migrate: "loki chat" }),
   cmd("docs", "FOLD", "bash", "Open docs", "Core", { migrate: "loki help" }),
   cmd("test", "HIDE", "bash", "Run project tests", "Legacy runner"),

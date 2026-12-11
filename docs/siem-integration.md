@@ -40,7 +40,6 @@ loki start ./prd.md
 | `LOKI_AUDIT_SYSLOG_HOST` | - | Syslog server hostname or IP |
 | `LOKI_AUDIT_SYSLOG_PORT` | `514` | Syslog server port |
 | `LOKI_AUDIT_SYSLOG_PROTO` | `udp` | Protocol: `udp` or `tcp` |
-| `LOKI_SYSLOG_FACILITY` | `local0` | Syslog facility (local0-local7) |
 
 There is no minimum-severity filter: `LOKI_SYSLOG_SEVERITY` appeared in an
 earlier version of this page and is not read by any code. Everything audited is
@@ -65,11 +64,9 @@ enterprise:
 ### Testing
 
 ```bash
-# Test syslog connectivity
-loki syslog test
-
-# Send test event
-loki syslog test --message "Test event from Loki Mode"
+# Send a test event straight to the syslog server (Loki has no test command;
+# an earlier `loki syslog test` printed success without sending anything)
+logger -n syslog.example.com -P 514 "Test event from Loki Mode"
 
 # Verify on syslog server
 tail -f /var/log/loki-mode.log
@@ -588,7 +585,6 @@ logger -n syslog.example.com -P 514 "Test from Loki Mode"
 
 # Verify syslog configuration
 echo $LOKI_AUDIT_SYSLOG_HOST
-loki syslog test
 
 # Check recent audit entries
 loki enterprise audit tail

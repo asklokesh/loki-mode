@@ -124,11 +124,6 @@ _loki_completion() {
             COMPREPLY=( $(compgen -W "${agent_cmds}" -- "$cur") )
             ;;
 
-        syslog)
-            local syslog_cmds="test status help"
-            COMPREPLY=( $(compgen -W "${syslog_cmds}" -- "$cur") )
-            ;;
-
         claim)
             # loki claim list [--json] | loki claim --takeover <n> [--yes] (hidden command, ADR-0007 issue claims)
             if [[ "$prev" == "--takeover" ]]; then
