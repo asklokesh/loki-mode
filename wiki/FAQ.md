@@ -160,15 +160,15 @@ loki notify test
 ### What enterprise features are available?
 
 - Token-based API authentication
-- Audit logging for compliance
+- A per-run event log and signed receipt (`.loki/runs/<run id>/`, checked with `loki verify`), and a record of actions taken through the Control Plane (`GET /v1/audit`); see [[Audit Logging]]
 - Docker sandbox for isolation
 - Project registry for multi-project management
 - Staged autonomy for approval gates
 
-All are opt-in:
+The run records need no setup. API authentication is opt-in on the Control Plane:
 ```bash
-export LOKI_ENTERPRISE_AUTH=true
-export LOKI_ENTERPRISE_AUDIT=true
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # owner token
+export LOKI_TENANCY=1                                  # optional: organisations, roles, scoped tokens
 ```
 
 ---
@@ -292,11 +292,10 @@ This runs in an isolated Docker container.
 
 ### Is there an enterprise version?
 
-Loki Mode is entirely free, including all enterprise features. The CLI is source-available (BUSL-1.1). Enterprise features like workspaces, audit logging, Helm and ECS deployment, budget limits, and Slack integration ship in the free CLI and are enabled via configuration (below):
+Loki Mode is entirely free, including all enterprise features. The CLI is source-available (BUSL-1.1). Enterprise features like workspaces, signed run receipts, Helm and ECS deployment, budget limits, and Slack integration ship in the free CLI and are enabled via configuration, for example the Control Plane owner token:
 
 ```bash
-export LOKI_ENTERPRISE_AUTH=true
-export LOKI_ENTERPRISE_AUDIT=true
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 ```
 
 ### How do I get support?

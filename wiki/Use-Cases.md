@@ -198,7 +198,6 @@ loki enterprise token generate ci-pipeline \
 
 # Configure environment
 export LOKI_ENTERPRISE_AUTH=true
-export LOKI_ENTERPRISE_AUDIT=true
 export LOKI_SANDBOX_MODE=true
 export LOKI_STAGED_AUTONOMY=true
 ```
@@ -211,7 +210,6 @@ pipeline {
     environment {
         LOKI_API_TOKEN = credentials('loki-ci-token')
         LOKI_ENTERPRISE_AUTH = 'true'
-        LOKI_ENTERPRISE_AUDIT = 'true'
     }
 
     stages {
@@ -236,8 +234,8 @@ pipeline {
 
     post {
         always {
-            sh 'loki enterprise audit tail > audit-log.txt'
-            archiveArtifacts artifacts: 'audit-log.txt'
+            // each run's event log and signed receipt
+            archiveArtifacts artifacts: '.loki/runs/*/events.jsonl, .loki/runs/*/receipt.json', allowEmptyArchive: true
         }
     }
 }
@@ -273,7 +271,6 @@ loki projects sync
 ```bash
 # Maximum security settings
 export LOKI_ENTERPRISE_AUTH=true
-export LOKI_ENTERPRISE_AUDIT=true
 export LOKI_SANDBOX_MODE=true
 export LOKI_STAGED_AUTONOMY=true
 export LOKI_AUTONOMY_MODE=supervised
@@ -293,14 +290,15 @@ export LOKI_PHASE_WEB_RESEARCH=false
 
 **Audit Export:**
 ```bash
-# Export audit logs for compliance review
-loki enterprise audit summary > monthly-audit.json
+# Every run receipt whose head commit is in a range, with index.csv and a verify.sh
+loki receipt bundle --audit v1.4.0..v1.5.0 --out monthly-audit.tgz
 
-# Forward to SIEM
-curl -X POST https://siem.company.com/api/logs \
-  -H "Authorization: Bearer $SIEM_TOKEN" \
-  -d @monthly-audit.json
+# Actions taken through the Control Plane (page with next_cursor for more than 200)
+curl -s -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+  "http://127.0.0.1:47821/v1/audit?since=2026-11-01&until=2026-12-01&limit=200" > hub-actions.json
 ```
+
+Loki does not forward these to a SIEM; ship the files with your own tooling (see [[Audit Logging]]).
 
 ---
 

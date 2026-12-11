@@ -47,43 +47,17 @@ dashboard server, which was removed (#677); nothing reads them now.
 
 ## Audit Logging
 
-Compliance-ready audit trails for all operations.
+Loki keeps three records: each run's event log
+(`.loki/runs/<run id>/events.jsonl`), its signed receipt
+(`.loki/runs/<run id>/receipt.json`, checked with `loki verify <run id>`), and,
+on a Control Plane, the Hub's `actions` table. How to read and export each one,
+and the gaps (no syslog or SIEM export, no retention setting for Hub actions),
+are in [Audit Logging](Audit-Logging) and
+[docs/audit-logging.md](https://github.com/asklokesh/loki-mode/blob/main/docs/audit-logging.md).
 
-### Configuration
-
-Audit logging is **enabled by default** since v5.37.0. To disable:
-
-```bash
-export LOKI_AUDIT_DISABLED=true
-```
-
-### View Audit Logs
-
-```bash
-# Summary
-loki enterprise audit summary
-
-# Recent entries
-loki enterprise audit tail
-```
-
-### Audit Log Format
-
-Logs are stored in JSONL format at `~/.loki/dashboard/audit/`:
-
-```json
-{
-  "timestamp": "2026-02-02T12:00:00Z",
-  "action": "session.start",
-  "user": "token:ci-bot",
-  "resource": "session:sess-123",
-  "details": {
-    "prd": "my-app.md",
-    "provider": "claude"
-  },
-  "ip": "192.168.1.100"
-}
-```
+Removed: the dashboard audit log under `~/.loki/dashboard/audit/`,
+`loki enterprise audit`, and `LOKI_AUDIT_DISABLED` / `LOKI_ENTERPRISE_AUDIT`.
+Nothing has written that log since the Python dashboard server was removed.
 
 ### Tracked Actions
 
@@ -107,6 +81,10 @@ detail; never a token or its hash). The actor is `local` for the owner, `user:<i
 | `ask.start`, `ask.cancel` | an Ask question is started or cancelled |
 | `service.restart`, `service.stop` | the Control Plane is restarted or stopped from the dashboard |
 | `tenancy.org.create`, `tenancy.org.repos`, `tenancy.team.create`, `tenancy.team.add`, `tenancy.user.create`, `tenancy.member.add`, `tenancy.member.remove`, `tenancy.token.create`, `tenancy.token.revoke` | a tenancy command changed (or was refused to change) the store |
+| `run.steer`, `run.decision`, `run.publish`, `run.ready`, `run.start_issue`, `run.start_issues`, `contract.preview`, `contract.start` | other run actions taken through the Hub |
+| `runner.key`, `runner.forget`, `runner.seen`, `runner.changed` | a runner's key is trusted or forgotten, or a runner is seen or changes |
+| `accuracy.override` | an owner corrects an accuracy figure |
+| kinds starting `queue.` | queue changes (enqueue, cancel, lease state changes, halt and open-item caps); deleted after `LOKI_QUEUE_RETENTION_DAYS` (default 30) |
 
 Run removal (`run.remove`), `loki control prune` and the start-up fixture cleanup are recorded in a separate `audit` table, which
 `GET /v1/audit` does not return.
@@ -122,13 +100,6 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
 curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
      "http://127.0.0.1:47821/v1/audit/summary"
 ```
-
-### Log Rotation
-
-Logs are automatically rotated:
-- Daily rotation
-- 30-day retention (configurable)
-- Compressed archives
 
 ---
 
@@ -165,27 +136,6 @@ export LOKI_TLS_KEY=key.pem
 Not implemented. The OIDC login of the classic dashboard server was removed with that server (#677). `LOKI_OIDC_ISSUER` and
 `LOKI_OIDC_CLIENT_ID` no longer enable a login; on a Control Plane with no `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes
 refuse every request. Use `LOKI_CONTROL_TOKEN` and, for several people or services, scoped tokens (above).
-
----
-
-## Agent Action Audit Trail
-
-All agent actions are logged to `.loki/logs/agent-audit.jsonl`:
-
-```json
-{
-  "timestamp": "2026-02-12T18:30:00Z",
-  "action": "git_commit",
-  "agent": "development",
-  "details": {"message": "Add authentication module", "files_changed": 3}
-}
-```
-
-View with CLI:
-```bash
-loki audit log
-loki audit count
-```
 
 ---
 
@@ -465,7 +415,6 @@ services:
       - "57374:57374"
     environment:
       - LOKI_ENTERPRISE_AUTH=true
-      - LOKI_ENTERPRISE_AUDIT=true
       - LOKI_DASHBOARD_HOST=0.0.0.0
       - LOKI_TLS_CERT=/certs/cert.pem
       - LOKI_TLS_KEY=/certs/key.pem
@@ -508,8 +457,6 @@ spec:
         env:
         - name: LOKI_ENTERPRISE_AUTH
           value: "true"
-        - name: LOKI_ENTERPRISE_AUDIT
-          value: "true"
         livenessProbe:
           httpGet:
             path: /health/live
@@ -531,7 +478,7 @@ spec:
 ### Security Checklist
 
 - [ ] Set `LOKI_CONTROL_TOKEN` for API access (and `LOKI_TENANCY=1` with scoped tokens for several people or services)
-- [ ] Enable `LOKI_ENTERPRISE_AUDIT` for compliance
+- [ ] Keep `.loki/runs/` (event logs and receipts) and check runs with `loki verify`
 - [ ] Use `LOKI_SANDBOX_MODE` for untrusted code
 - [ ] Enable `LOKI_SANDBOX_MODE` first: SANDBOX-SCOPED, so `LOKI_ALLOWED_PATHS`
       and `LOKI_BLOCKED_COMMANDS` enforce nothing without it
@@ -542,10 +489,9 @@ spec:
 - [ ] Set `LOKI_SANDBOX_NETWORK=none` if the run needs no network (default `bridge`)
 - [ ] Use `LOKI_STAGED_AUTONOMY` for sensitive ops
 - [ ] Rotate tokens regularly
-- [ ] Review audit logs periodically
+- [ ] Review Hub actions (`GET /v1/audit`) periodically
 - [ ] Enable `LOKI_TLS_CERT` and `LOKI_TLS_KEY` for HTTPS
 - [ ] Set up `/metrics` endpoint monitoring
-- [ ] Configure syslog forwarding for SIEM integration
 
 ### Token Management
 
@@ -557,7 +503,6 @@ spec:
 
 ### Audit Compliance
 
-- Enable audit logging before production use
-- Configure log retention per compliance requirements
-- Set up log forwarding to SIEM
-- Regular audit log review
+- Keep each run's `.loki/runs/<run id>/` directory, or a `loki receipt bundle` of it, for as long as your policy requires
+- Ship `.loki/runs/*/events.jsonl` with your own log shipper, and page `GET /v1/audit` for Hub actions; Loki has no SIEM forwarding (see docs/siem-integration.md)
+- Review Hub actions regularly

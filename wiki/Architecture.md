@@ -449,7 +449,7 @@ Deduplication: MD5 hash prevents 71% duplicates
 
 Token storage: ~/.loki/dashboard/tokens.json
 Hash: SHA256 (constant-time compare)
-Audit: ~/.loki/dashboard/audit/*.jsonl
+Audit: .loki/runs/<id>/events.jsonl + receipt.json; Hub actions at GET /v1/audit
 ```
 
 ---

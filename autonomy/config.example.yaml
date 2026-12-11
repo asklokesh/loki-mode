@@ -42,8 +42,6 @@ resources:
 security:
   # Require approval before execution (staged autonomy)
   staged_autonomy: false
-  # Enable audit logging
-  audit_log: false
   # Limit concurrent agent spawning
   max_parallel_agents: 10
   # Run in sandboxed container (requires Docker)

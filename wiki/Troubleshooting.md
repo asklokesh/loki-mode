@@ -375,17 +375,22 @@ loki memory clear patterns
 
 ### Audit Logs Missing
 
-**Solutions:**
+`~/.loki/dashboard/audit/` is no longer written: that log belonged to the removed Python dashboard server, and `LOKI_ENTERPRISE_AUDIT` no longer exists. The records now are:
 
-1. **Ensure enabled:**
+1. **A run's event log and receipt:**
    ```bash
-   export LOKI_ENTERPRISE_AUDIT=true
+   ls .loki/runs/<run id>/      # events.jsonl and receipt.json
+   loki verify <run id>
    ```
+   No receipt means the run did not reach its seal stage.
 
-2. **Check directory:**
+2. **Actions taken through the Control Plane:**
    ```bash
-   ls -la ~/.loki/dashboard/audit/
+   curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" "http://127.0.0.1:47821/v1/audit?limit=20"
    ```
+   A `loki start` on a laptop is not in this table. Without `LOKI_TENANCY=1` every row's actor is `local`.
+
+See [[Audit Logging]].
 
 ---
 

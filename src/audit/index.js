@@ -18,7 +18,6 @@
 var { AuditLog } = require('./log');
 var compliance = require('./compliance');
 var { ResidencyController } = require('./residency');
-var crosslink = require('./crosslink');
 
 var _log = null;
 var _residency = null;
@@ -201,27 +200,6 @@ function flush() {
 }
 
 /**
- * Link the run manifest (loki-run.json bill-of-materials) into the agent
- * audit chain so it becomes hash-chained and verifiable against the
- * evidence chain. No-op (honest) when the manifest is absent.
- * See src/audit/crosslink.js (linkManifest).
- */
-function linkManifest(opts) {
-  if (!_initialized) init();
-  return crosslink.linkManifest(Object.assign({ projectDir: _projectDir }, opts || {}));
-}
-
-/**
- * Verify the run-manifest link: agent chain integrity AND the on-disk
- * manifest still matching the hash pinned by the most recent
- * manifest-link anchor. See src/audit/crosslink.js (verifyManifestLink).
- */
-function verifyManifestLink(opts) {
-  if (!_initialized) init();
-  return crosslink.verifyManifestLink(Object.assign({ projectDir: _projectDir }, opts || {}));
-}
-
-/**
  * Destroy audit trail (for testing).
  */
 function destroy() {
@@ -245,8 +223,6 @@ module.exports = {
   getSummary: getSummary,
   flush: flush,
   destroy: destroy,
-  linkManifest: linkManifest,
-  verifyManifestLink: verifyManifestLink,
 };
 
 // CLI entry point: `node src/audit/index.js report <type> <projectDir>`.

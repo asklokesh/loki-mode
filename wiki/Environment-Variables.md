@@ -66,8 +66,7 @@ Complete reference for all Loki Mode environment variables.
 | `LOKI_BARE_SUBCALLS` | `1` | When on (default), Loki passes `--bare` to its cheap, self-contained internal subcalls (USAGE generation, conflict resolution, the reviewer and adversarial votes, the grill) to skip hooks/LSP/auto-memory/CLAUDE.md auto-discovery for a faster, cheaper, cache-friendlier call (v7.33.0). Does NOT apply to the main RARV loop (so PRD/codebase analysis, which rides that loop, is unaffected) nor to the Bun-route council voter (it deliberately keeps auto-discovered context to preserve voter judgment). IMPORTANT: `--bare` reads Anthropic auth strictly from `ANTHROPIC_API_KEY` or an `apiKeyHelper` (it does not read OAuth/keychain), so Loki only enables it when one of those is present; on a subscription/OAuth login the subcalls run full-auth exactly as before (no behavior change). Set to `0` to disable entirely. Gated on CLI support. |
 | `LOKI_REVIEW_TOOL_GUARD` | `1` | When on (default), Loki passes `--disallowedTools` to reviewer and adversarial subcalls denying Edit/Write/NotebookEdit and the common git-mutation forms (commit/reset/push/checkout/clean/rm/stash, including the `git -C`/`--git-dir`/`-c` flag-prefixed forms) so a review agent does not casually mutate your tree (v7.33.0). Read-only git stays allowed. This is a guardrail, not a sandbox (a determined agent can still write via other shell commands); commit before agent waves. Set to `0` to disable. Gated on CLI support. |
 | `LOKI_NO_SESSION_PERSIST` | `0` | When `1`, Loki passes `--no-session-persistence` so a run leaves no Claude session state on disk (useful for ephemeral/CI runs) (v7.34.0). Default `0` (sessions persist as before). Gated on CLI support. |
-| `LOKI_AUDIT_LOG` | `true` | Enable audit logging |
-| `LOKI_AUDIT_DISABLED` | `false` | Disable audit logging |
+| `LOKI_AUDIT_LOG` | - | Accepted and ignored (`loki config validate` says so); the audit log it switched was removed |
 | `LOKI_MAX_PARALLEL_AGENTS` | `10` | Max concurrent agents |
 | `LOKI_SANDBOX_MODE` | `false` | Run in Docker sandbox |
 | `LOKI_ALLOWED_PATHS` | - | SANDBOX-SCOPED: host paths the sandbox may mount writable. Does NOT restrict agent writes. |
@@ -102,12 +101,10 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_ENTERPRISE_AUTH` | `false` | Enable token authentication |
-| `LOKI_ENTERPRISE_AUDIT` | `false` | Force audit on (legacy, audit is now on by default) |
-| `LOKI_AUDIT_DISABLED` | `false` | Disable audit logging (overridden by LOKI_ENTERPRISE_AUDIT=true) |
-| `LOKI_AUDIT_SYSLOG_HOST` | - | Syslog server hostname for audit forwarding |
-| `LOKI_AUDIT_SYSLOG_PORT` | `514` | Syslog server port |
-| `LOKI_AUDIT_SYSLOG_PROTO` | `udp` | Syslog protocol (`udp` or `tcp`) |
-| `LOKI_AUDIT_NO_INTEGRITY` | `false` | Disable SHA-256 chain hashing on audit entries |
+| `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` in a `loki receipt bundle --audit` archive runs |
+| `LOKI_AUDIT_EXPECT_KID` | unset | Key id that `verify.sh` requires; same as its `--expect-kid` |
+
+Removed with the dashboard audit log (read by nothing now): `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_DISABLED`, `LOKI_AUDIT_SYSLOG_HOST`, `LOKI_AUDIT_SYSLOG_PORT`, `LOKI_AUDIT_SYSLOG_PROTO`, `LOKI_AUDIT_NO_INTEGRITY`, `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_RETENTION_DAYS`. Where audit records live now: [[Audit Logging]].
 
 ### OIDC / SSO Authentication (not implemented)
 
@@ -320,10 +317,6 @@ export LOKI_AUTO_MERGE=true
 ```bash
 # Prometheus scraping
 # Point Prometheus at the Control Plane: http://localhost:47821/v1/metrics (owner token required when LOKI_CONTROL_TOKEN is set)
-
-# Syslog forwarding
-export LOKI_AUDIT_SYSLOG_HOST=syslog.example.com
-export LOKI_AUDIT_SYSLOG_PORT=514
 
 # Budget limit
 export LOKI_BUDGET_LIMIT=10.00

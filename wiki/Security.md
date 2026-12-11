@@ -104,7 +104,6 @@ A scoped token can read its organisation's runs and answer a blocked question; i
 | `admin` | Full access (all scopes) |
 | `operator` | Session control, read/write |
 | `viewer` | Read-only |
-| `auditor` | Read + audit log access |
 
 ```bash
 loki enterprise token generate viewer-bot --scopes read --expires 30
@@ -180,58 +179,35 @@ sandbox:
 
 ## Audit Logging
 
-Enable audit logging for compliance:
+Nothing to enable. Loki keeps three records:
+
+| Record | Where | Integrity |
+|--------|-------|-----------|
+| Run event log | `.loki/runs/<run id>/events.jsonl`, append-only, written only by the run's supervisor | bound into the receipt by `events_sha256` |
+| Receipt | `.loki/runs/<run id>/receipt.json`, sealed at the end of the run | signed with an Ed25519 key (`LOKI_RECEIPT_SIGNING_KEY`, `LOKI_RECEIPT_SIGNING_KEY_FILE`, else `~/.loki/keys/receipt-ed25519.pem` generated on first use) |
+| Hub actions | the Control Plane's `actions` table, `GET /v1/audit` (owner token) | none beyond the database; the writer never stores secrets |
 
 ```bash
-export LOKI_ENTERPRISE_AUDIT=true
+loki verify <run id>     # signature, event log hash, seq continuity, no tamper.detected event
+loki receipt key         # public key to verify on another machine: loki verify --pubkey <file>
 ```
 
-### Logged Events
+The receipt key normally lives on the machine that ran the run, so a receipt
+shows the log was not changed after the seal by someone without that key; it
+does not protect against someone who controls that machine. Lines appended to
+the event log after the seal are not covered. See
+`docs/AUDIT-CHAIN-THREAT-MODEL.md`.
 
-| Event | Data Captured |
-|-------|---------------|
-| Session start/stop | Timestamp, user, spec path (PRD/issue ref) |
-| API requests | Endpoint, method, status |
-| Token usage | Token name, action |
-| Errors | Error type, context |
+Gaps: there is no syslog, file or SIEM export of the Hub `actions` rows other
+than paging `GET /v1/audit`, no retention setting for them, and no streaming.
+Actions outside the Hub (a `loki start` on a laptop) are recorded only in the
+run's event log and receipt. Full details: [[Audit Logging]].
 
-### Audit Log Location
-
-```bash
-# View audit logs
-ls ~/.loki/dashboard/audit/
-
-# Tail recent entries
-loki enterprise audit tail
-```
-
-### Log Integrity (v5.38.0)
-
-Audit entries include SHA-256 chain hashes for tamper detection:
-
-```json
-{
-  "timestamp": "2026-02-12T18:00:00Z",
-  "event": "session.start",
-  "chain_hash": "a1b2c3..."
-}
-```
-
-Each entry's hash includes the previous entry's hash, so corruption or truncation anywhere in the file invalidates every later entry. Use `verify_log_integrity()` to validate the chain programmatically.
-
-The hash is unkeyed and the genesis is a constant, so this detects accidental damage rather than deliberate rewriting: an attacker with write access can recompute the whole chain. See `docs/AUDIT-CHAIN-THREAT-MODEL.md` for the reproduction and for what would close the gap (an external witness or an off-machine signature).
-
-### Syslog Forwarding (v5.37.1)
-
-Forward audit events to external syslog servers:
-
-```bash
-export LOKI_AUDIT_SYSLOG_HOST=syslog.example.com
-export LOKI_AUDIT_SYSLOG_PORT=514
-export LOKI_AUDIT_SYSLOG_PROTO=udp  # or tcp
-```
-
-Security-relevant actions are forwarded at WARNING level to facility LOG_LOCAL0.
+Removed: the hash-chained dashboard audit log under `~/.loki/dashboard/audit/`,
+its syslog forwarding, `loki enterprise audit`, and `LOKI_ENTERPRISE_AUDIT` /
+`LOKI_AUDIT_SYSLOG_*`. Nothing has written that log since the Python dashboard
+server was removed; `python3 dashboard/audit.py verify <dir>` still checks one
+an older install left.
 
 ---
 
@@ -246,7 +222,7 @@ Security-relevant actions are forwarded at WARNING level to facility LOG_LOCAL0.
 
 ### For Teams
 
-1. **Enable audit logging** - Track all actions for compliance
+1. **Keep run records** - Keep `.loki/runs/` and check runs with `loki verify`
 2. **Use sandbox** - Isolate execution in shared environments
 3. **Rotate tokens** - Set expiration on API tokens
 4. **Review learnings** - Check cross-project learnings before sharing
@@ -255,13 +231,12 @@ Security-relevant actions are forwarded at WARNING level to facility LOG_LOCAL0.
 
 1. **Enable all enterprise features**:
    ```bash
-   export LOKI_ENTERPRISE_AUTH=true
-   export LOKI_ENTERPRISE_AUDIT=true
+   export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # owner token for the Control Plane
    export LOKI_SANDBOX_MODE=true
    ```
 
 2. **Use token scopes** - Limit token permissions
-3. **Centralize logging** - Export audit logs to SIEM
+3. **Centralize logging** - Ship `.loki/runs/*/events.jsonl` and paged `GET /v1/audit` output with your own log shipper (Loki has no SIEM forwarding)
 4. **Network policies** - Restrict outbound connections in sandbox
 
 ---
@@ -276,7 +251,8 @@ These files contain sensitive data and should be protected:
 | `~/.loki/dashboard/tokens.json` | API tokens (hashed) | chmod 600 |
 | `~/.loki/learnings/*.jsonl` | Project patterns | Review before sharing |
 | `.loki/logs/*.log` | Session logs | May contain code snippets |
-| `.loki/logs/agent-audit.jsonl` | Agent action log | Chain-hashed, chmod 600 |
+| `.loki/runs/<run id>/events.jsonl` | Run event log | What the run did; review before sharing |
+| `~/.loki/keys/receipt-ed25519.pem` | Receipt signing private key | chmod 600 (Loki sets it), directory 700 |
 
 ---
 

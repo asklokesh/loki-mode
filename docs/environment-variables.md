@@ -564,8 +564,8 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_E10_DASHBOARD_PORT` | `57375` | Port of the run dashboard (1 to 65535). |
 | `LOKI_COCKPIT_PROTOCOL` | detected | `iterm2`, `kitty` or `none` forces the terminal image protocol of the cockpit. |
 | `LOKI_VERIFY_TASK_FILE` | unset | For a run started from text: the current task file `loki verify` compares with the sealed task, to say whether it drifted. |
-| `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` inside an exported receipt bundle runs to verify the receipt. |
-| `LOKI_AUDIT_EXPECT_KID` | unset | Key id the `verify.sh` inside an exported receipt bundle requires; same as its `--expect-kid`. |
+| `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` inside a `loki receipt bundle --audit` archive runs to verify each receipt. |
+| `LOKI_AUDIT_EXPECT_KID` | unset | Key id the `verify.sh` inside a `loki receipt bundle --audit` archive requires; same as its `--expect-kid`. |
 | `LOKI_CONTROL_RESTART_MAX` | `5` | Crashes allowed in 10 minutes before `loki control serve` stops restarting its server and records why (`loki control status` prints it). `0` never restarts. 20 in 24 hours is the other limit. |
 | `LOKI_CONTROL_RESTART_BACKOFF_MS` | `1000` | Delay before the first restart; it doubles each time up to 30 seconds. |
 | `LOKI_QUEUE` | unset (off) | `control` turns on the Control Plane work queue (new, off by default, exercised against stubs only; see [the work queue section of the enterprise page](../wiki/Enterprise.md#work-queue-loki_queuecontrol)). On a `loki control serve` server it mounts `/v1/queue`; for `loki queue`, the trigger server and `autonomy/queue-consumer.sh` (`LOKI_QUEUE_BACKEND=control`) it uses that queue. Unset, every one of them behaves exactly as before. |

@@ -30,11 +30,12 @@ The history was replaced wholesale and `verifyChain()` reported `valid: true`.
 ### The same holds for the dashboard chain
 
 `dashboard/audit.py` is a separate implementation with the same property:
-genesis is the constant `"0" * 64` (`:58`, `:115`), and `_compute_chain_hash`
-(`:194-200`) is an unkeyed `sha256(prev_hash + entry_json)`. Its own docstring
-at `:197` overstates what the chain proves. Forged with the writer's exact recipe
-(`json.dumps(entry, sort_keys=True, default=str)`, field `_integrity_hash`,
-`:369-371`), `verify_log_integrity` reports:
+genesis is the constant `"0" * 64` (`_GENESIS`), and `_compute_chain_hash` is an
+unkeyed `sha256(prev_hash + entry_json)`. Its writer has since been deleted (see
+"What exists today"); the verifier still recomputes each entry with the recipe
+that writer used (`json.dumps(entry, sort_keys=True, default=str)`, field
+`_integrity_hash`, in `verify_log_integrity`). Forged with that recipe,
+`verify_log_integrity` reports:
 
 ```
 forged verdict: {'valid': True, 'entries_checked': 2, 'first_tampered_line': None, ...}
@@ -81,27 +82,37 @@ that matters for a receipt a third party is meant to trust.
 
 ## What exists today
 
-- `reconcileWitnessedPrefix` (`src/audit/crosslink.js`) compares each witnessed
-  tip in `.loki/audit/witness.jsonl` against the agent chain entry at that
-  position, and `loki audit verify-manifest` folds the result into its verdict.
-  The comparison is prefix-based on purpose: a chain grows after a witness.
-- Nothing writes a witness. The writer (`writeWitness`) and the unified
+- No witness exists. `src/audit/crosslink.js` (`reconcileWitnessedPrefix`) and
+  the `loki audit link-manifest` and `loki audit verify-manifest` commands that
+  used it were deleted: they anchored `.loki/loki-run.json`, which only the
+  removed legacy loop wrote. The writer (`writeWitness`) and the unified
   agent-plus-dashboard verifier (`crossLink`, `verifyUnified`) had no caller and
   were removed, and `LOKI_AUDIT_WITNESS_COMMAND` was read only by the deleted
   event subscriber.
 - Nothing writes an agent chain either: that subscriber (`src/audit/subscriber.js`,
   started only by the legacy loop removed in 11.232.0) was deleted.
-- The dashboard audit log writer (`log_event` in `dashboard/audit.py`) is
-  imported by nothing since the Python dashboard server was removed. Its
-  `verify_log_integrity` and the `python3 dashboard/audit.py verify|tip|prefix|prune`
-  commands still read logs written by older installs.
+- The dashboard audit log writer (`log_event`, rotation, retention and syslog
+  forwarding) was deleted with the Python dashboard server it belonged to, so
+  nothing has written `~/.loki/dashboard/audit/` since. `dashboard/audit.py` is
+  now only a verifier for logs older installs left there:
+  `verify_log_integrity()` and `python3 dashboard/audit.py verify|tip <dir>` and
+  `prefix <dir> <n>`. The settings that configured the writer
+  (`LOKI_AUDIT_DISABLED`, `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_SYSLOG_*`,
+  `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_NO_INTEGRITY`,
+  `LOKI_AUDIT_RETENTION_DAYS`) are gone with it.
+- What a Loki 10 run does have is different from both chains: its event log
+  `.loki/runs/<run id>/events.jsonl` is bound by `events_sha256` into a receipt
+  signed with an Ed25519 key, and `loki verify` checks both (see
+  [audit-logging.md](audit-logging.md)). The signing key normally sits on the
+  same machine as the run, so the off-machine limits above still apply to it.
 
 ## Current honest claim
 
 Until a witness or off-machine signature is wired, the supportable claim is:
 
-> The audit log is hash-chained, which detects corruption and truncation. It is
-> not tamper-proof against an adversary with write access to the log.
+> A log written with either hash chain (the agent chain or the dashboard chain,
+> both now without a writer) detects corruption and truncation. It is not
+> tamper-proof against an adversary with write access to the log.
 
 Do not describe the current chain as tamper-proof, tamper-resistant, or as
 evidence a third party can rely on for integrity against a motivated writer.

@@ -86,13 +86,13 @@ rules:
 
 ### Audit Trail
 
-Hash-chained logging with SHA-256. Every API call is recorded in JSONL format. Supports log rotation, syslog forwarding, and chain integrity verification.
+Each run writes an append-only event log (`.loki/runs/<run id>/events.jsonl`) and, at the end, a receipt that records the SHA-256 of that log and is signed with an Ed25519 key; `loki verify <run id>` checks both. On a Control Plane, actions taken through the Hub are rows in its `actions` table, read with `GET /v1/audit` (owner token). See [Audit Logging](Audit-Logging).
 
-The chain detects corruption and truncation. It is NOT tamper-proof: the hash is unkeyed and the genesis value is a constant (`dashboard/audit.py:58,194-200`), so anyone who can write the log can recompute a consistent chain over invented history. This is reproduced in `docs/AUDIT-CHAIN-THREAT-MODEL.md`. An intact chain is not evidence of integrity against a motivated writer; a broken one is good evidence of a problem.
+Gaps: no syslog, file or SIEM export of the Hub rows other than paging `GET /v1/audit`; no retention setting for them; no streaming. The receipt key normally lives on the machine that ran the run, so a receipt does not protect against someone who controls that machine (`docs/AUDIT-CHAIN-THREAT-MODEL.md`).
 
-`GET /api/compliance` summarizes the agent audit log. It is a log summary, not a compliance certification or attestation; Loki Mode holds none.
+Removed: the hash-chained dashboard audit log under `~/.loki/dashboard/audit/`, its log rotation and syslog forwarding (`LOKI_AUDIT_SYSLOG_HOST` and the other `LOKI_AUDIT_*` settings), and `GET /api/compliance`, which now answers 410. `python3 dashboard/audit.py verify <dir>` still checks a log an older install left behind; that chain is unkeyed, so it detects corruption and truncation but not a deliberate rewrite.
 
-**Activate:** Enabled by default. Configure syslog with `LOKI_AUDIT_SYSLOG_HOST`.
+**Activate:** Nothing to turn on.
 
 ### Integrations
 

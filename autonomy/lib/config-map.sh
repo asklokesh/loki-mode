@@ -24,7 +24,7 @@ fi
 _LOKI_CONFIG_MAP_SOURCED=1
 
 #===============================================================================
-# 2a. Canonical mapping array (58 keys)
+# 2a. Canonical mapping array (57 keys)
 #
 # Copied verbatim from parse_simple_yaml's set_from_yaml calls in the removed
 # autonomy/run.sh, so env-var names matched the legacy loop. model.compaction_interval is EXCLUDED
@@ -46,7 +46,6 @@ LOKI_CONFIG_MAP=(
     "resources.mem_threshold:LOKI_RESOURCE_MEM_THRESHOLD"
     # security
     "security.staged_autonomy:LOKI_STAGED_AUTONOMY"
-    "security.audit_log:LOKI_AUDIT_LOG"
     "security.max_parallel_agents:LOKI_MAX_PARALLEL_AGENTS"
     "security.sandbox_mode:LOKI_SANDBOX_MODE"
     "security.allowed_paths:LOKI_ALLOWED_PATHS"
@@ -117,7 +116,6 @@ LOKI_CONFIG_COMMENTS=(
     "resources.cpu_threshold:CPU percentage threshold to warn"
     "resources.mem_threshold:Memory percentage threshold to warn"
     "security.staged_autonomy:Require approval before execution (staged autonomy)"
-    "security.audit_log:Enable audit logging"
     "security.max_parallel_agents:Limit concurrent agent spawning"
     "security.sandbox_mode:Run in sandboxed container (requires Docker)"
     "security.allowed_paths:Comma-separated paths agents can modify (empty = all)"
@@ -187,6 +185,7 @@ LOKI_CONFIG_COMMENTS=(
 # still validates. Each entry is <yaml key prefix>|<env var prefix>|<why it does nothing>.
 LOKI_CONFIG_IGNORED=(
     "completion.council|LOKI_COUNCIL_|the completion council was removed with the legacy loop; nothing reads it"
+    "security.audit_log|LOKI_AUDIT_LOG|the dashboard audit log was removed; a run's record is .loki/runs/<id>/events.jsonl and its receipt"
 )
 
 # The ignored entry for a dotted YAML key or a LOKI_ env name, or nothing.

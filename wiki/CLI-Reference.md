@@ -1007,7 +1007,7 @@ loki projects remove my-saas-app
 
 ### `loki enterprise`
 
-Manage enterprise features: organisations, users and scoped API tokens (with `LOKI_TENANCY=1`), and audit trails. OIDC login is not implemented.
+Manage enterprise features: organisations, users and scoped API tokens (with `LOKI_TENANCY=1`). OIDC login is not implemented.
 
 ```bash
 loki enterprise [SUBCOMMAND]
@@ -1023,8 +1023,7 @@ loki enterprise [SUBCOMMAND]
 | `token list [--all]` | List tokens |
 | `token revoke {ID\|NAME}` | Revoke token |
 | `token delete {ID\|NAME}` | Delete token |
-| `audit summary` | Audit summary |
-| `audit tail` | Recent audit entries |
+| `audit` | Removed; prints where the audit records are now and exits 2 |
 
 **Examples:**
 
@@ -1041,13 +1040,9 @@ loki enterprise token list --all
 
 # Revoke a token
 loki enterprise token revoke ci-bot
-
-# View audit summary
-loki enterprise audit summary
-
-# View recent audit entries
-loki enterprise audit tail
 ```
+
+`loki enterprise audit` was removed (it read the dashboard audit log, which nothing writes any more); it prints a pointer and exits 2. A run's record is `.loki/runs/<run id>/events.jsonl` and its receipt (`loki verify <run id>`); actions taken through the Control Plane are at `GET /v1/audit`. See [[Audit Logging]].
 
 ---
 
@@ -1398,21 +1393,15 @@ already exists, so a deprecated alias run in a fresh directory leaves no trace.
 
 ### `loki audit`
 
-View agent action audit trail (v5.38.0).
+Quality checks on the project. Subcommands: `scan`, `lint`, `test`.
 
 ```bash
-loki audit [SUBCOMMAND]
+loki audit scan [--preset default|healthcare|fintech|government] [--export]   # quality scan
+loki audit lint                                                                # static analysis
+loki audit test                                                                # test coverage check
 ```
 
-**Examples:**
-
-```bash
-# View recent audit entries
-loki audit log
-
-# Count total entries
-loki audit count
-```
+`loki audit log`, `loki audit count`, `loki audit link-manifest` and `loki audit verify-manifest` were removed: the files they read (`.loki/logs/agent-audit.jsonl`, `.loki/loki-run.json`) have no writer. A run's record is `.loki/runs/<run id>/events.jsonl` and its signed receipt; check both with `loki verify <run id>`. See [[Audit Logging]].
 
 ---
 

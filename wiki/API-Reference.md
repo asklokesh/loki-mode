@@ -600,10 +600,10 @@ List all API tokens.
 Revoke or delete a token.
 
 #### `GET /api/enterprise/audit`
-Query audit logs (requires `LOKI_ENTERPRISE_AUDIT=true`).
+Legacy path. The Control Plane's legacy route table maps it to `GET /v1/audit`, which returns the Hub's `actions` table (actions taken through the Control Plane); call `/v1/audit` directly. It is not the removed dashboard audit log, and `LOKI_ENTERPRISE_AUDIT` no longer exists. See [[Audit Logging]].
 
 #### `GET /api/enterprise/audit/summary`
-Get audit activity summary.
+Legacy path mapped to `GET /v1/audit/summary`: counts of run removals by action and actor over `days`.
 
 ---
 

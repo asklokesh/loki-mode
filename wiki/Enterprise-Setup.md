@@ -101,27 +101,23 @@ loki policy check pr
 
 ### Audit Logging
 
-Enabled by default. Configure optional features:
-
-```bash
-# Syslog forwarding
-export LOKI_AUDIT_SYSLOG_HOST="syslog.company.com"
-export LOKI_AUDIT_SYSLOG_PORT="514"
-export LOKI_AUDIT_SYSLOG_PROTO="udp"
-
-# Log rotation (defaults shown)
-export LOKI_AUDIT_MAX_SIZE_MB="10"
-export LOKI_AUDIT_MAX_FILES="10"
-```
+Nothing to configure. Every run writes its event log and signed receipt to
+`.loki/runs/<run id>/`, and the Control Plane records actions taken through it
+in its `actions` table. There is no syslog or SIEM forwarding and no retention
+setting for those rows; see [Audit Logging](Audit-Logging) for how to read and
+export each record. The old dashboard audit log and its settings
+(`LOKI_AUDIT_SYSLOG_*`, `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`) were
+removed with the Python dashboard server.
 
 **Verify:**
 ```bash
 # Recent actions recorded by the Control Plane: dashboard actions (start, stop, retry, resume, settings, workspace, merge, checkpoints),
 # answers given with an API token, and every tenancy command that changes the store (organisations, teams, users, members, tokens);
 # the full list of kinds is in Enterprise-Features, Tracked Actions
-curl "http://127.0.0.1:47821/v1/audit?limit=5"
+curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" "http://127.0.0.1:47821/v1/audit?limit=5"
 
-# There is no HTTP route that verifies the hash chain
+# A run's event log and receipt
+loki verify <run id>
 ```
 
 ### Authentication
@@ -209,16 +205,12 @@ curl -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
 
 ### Audit
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_AUDIT_DISABLED` | `false` | Disable audit logging |
-| `LOKI_ENTERPRISE_AUDIT` | -- | Force-enable audit |
-| `LOKI_AUDIT_NO_INTEGRITY` | `false` | Disable hash chain |
-| `LOKI_AUDIT_MAX_SIZE_MB` | `10` | Log rotation size |
-| `LOKI_AUDIT_MAX_FILES` | `10` | Max rotated files |
-| `LOKI_AUDIT_SYSLOG_HOST` | -- | Syslog host |
-| `LOKI_AUDIT_SYSLOG_PORT` | `514` | Syslog port |
-| `LOKI_AUDIT_SYSLOG_PROTO` | `udp` | Syslog protocol |
+No audit settings. The removed dashboard audit log's variables
+(`LOKI_AUDIT_DISABLED`, `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_NO_INTEGRITY`,
+`LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_SYSLOG_HOST`,
+`LOKI_AUDIT_SYSLOG_PORT`, `LOKI_AUDIT_SYSLOG_PROTO`) are read by nothing.
+`LOKI_AUDIT_VERIFIER` and `LOKI_AUDIT_EXPECT_KID` configure the `verify.sh` in
+a `loki receipt bundle --audit` archive (see Environment Variables).
 
 ### OIDC
 

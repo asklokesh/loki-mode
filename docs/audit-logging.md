@@ -1,543 +1,275 @@
 # Audit Logging
 
-> **Control Plane migration:** the classic dashboard UI and port 57374 are removed in Loki Mode 10.8; the UI is the Control Plane (`loki dashboard`, default port 47821). Examples below that use port 57374 or `/api/*` describe the legacy API server. See [control-plane-migration.md](control-plane-migration.md) for the `/v1/*` mapping and what is not yet available.
+What Loki records about what it did, where each record lives, how to read and
+export it, and what is missing.
 
-Audit trails for Loki Mode operations.
+There are three records:
 
-## Overview
+| Record | Where | Written by | Covers |
+|--------|-------|------------|--------|
+| Run event log | `<repo>/.loki/runs/<run id>/events.jsonl` | the run's supervisor | everything one run did, stage by stage |
+| Receipt | `<repo>/.loki/runs/<run id>/receipt.json` | the seal stage at the end of the run | the run's outcome, bound to its event log and signed |
+| Hub actions | the Control Plane's SQLite table `actions` | the Control Plane (Hub) | actions people and services take through the Hub |
 
-Audit logging captures significant events for security monitoring, debugging, and usage analytics. Audit logging is **enabled by default**.
+A `loki start` run on a laptop writes the first two and nothing else. The
+third exists only where a Control Plane (`loki control serve`) is running, and
+only for actions sent through it.
 
-## Configuration
+> Removed: the dashboard audit log (`~/.loki/dashboard/audit/`), its syslog
+> forwarding and its settings (`LOKI_AUDIT_DISABLED`, `LOKI_ENTERPRISE_AUDIT`,
+> `LOKI_AUDIT_SYSLOG_HOST`, `LOKI_AUDIT_SYSLOG_PORT`, `LOKI_AUDIT_SYSLOG_PROTO`,
+> `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_NO_INTEGRITY`,
+> `LOKI_AUDIT_RETENTION_DAYS`), `loki enterprise audit`, `loki audit log`,
+> `loki audit count`, `loki audit link-manifest` and `loki audit verify-manifest`.
+> The dashboard log was written by the Python dashboard server, which was
+> removed; nothing has written it since. `LOKI_AUDIT_LOG` (`security.audit_log`
+> in `loki.yaml`) is accepted and ignored, and `loki config validate` says so.
+> `LOKI_AUDIT_LEVEL`, `LOKI_AUDIT_EXCLUDE_EVENTS`, `LOKI_AUDIT_LOG_PATH` and
+> `LOKI_AUDIT_WITNESS_COMMAND` are read by nothing.
+> To check a log an older install left behind, see
+> [Logs from older installs](#logs-from-older-installs).
 
-### Enable/Disable Audit Logging
+## 1. The run event log
 
-Audit logging is on by default. To disable:
-
-```bash
-export LOKI_AUDIT_DISABLED=true
-```
-
-The legacy variable `LOKI_ENTERPRISE_AUDIT=true` still works and will force audit logging on regardless of `LOKI_AUDIT_DISABLED`.
-
-### Configuration File
-
-```yaml
-# .loki/config.yaml
-enterprise:
-  audit:
-    enabled: true              # Audit logging enabled (default)
-    level: info                # Minimum level: debug, info, warning, error
-    retention_days: 90         # Days to keep logs
-    max_file_size: 100         # MB per file before rotation
-    compress: true             # Compress rotated files
-    integrity_check: true      # Enable SHA-256 chain hashing
-    syslog_enabled: false      # Forward to external syslog
-    exclude_events:            # Events to exclude
-      - api.request
-    include_metadata:          # Additional metadata fields
-      - environment
-      - deployment_id
-```
-
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_AUDIT_DISABLED` | `false` | Set to `true` to disable audit logging |
-| `LOKI_ENTERPRISE_AUDIT` | `false` | Force audit on (legacy, audit is now on by default) |
-| `LOKI_AUDIT_MAX_SIZE_MB` | `10` | Rotate the log once it exceeds this size |
-| `LOKI_AUDIT_MAX_FILES` | `10` | Number of rotated log files to keep |
-| `LOKI_AUDIT_SYSLOG_HOST` | - | Syslog server hostname for forwarding |
-| `LOKI_AUDIT_SYSLOG_PORT` | `514` | Syslog server port |
-| `LOKI_AUDIT_SYSLOG_PROTO` | `udp` | Syslog protocol: `udp` or `tcp` |
-| `LOKI_AUDIT_NO_INTEGRITY` | `false` | Disable SHA-256 chain hashing |
-
-## Logged Events
-
-### Session Events
-
-| Event | Description |
-|-------|-------------|
-| `session.start` | Session started with PRD |
-| `session.stop` | Session stopped (manual or automatic) |
-| `session.pause` | Session paused |
-| `session.resume` | Session resumed |
-| `session.complete` | Session completed successfully |
-| `session.fail` | Session failed with error |
-
-### API Events
-
-| Event | Description |
-|-------|-------------|
-| `api.request` | API request received |
-| `api.response` | API response sent |
-| `api.error` | API error occurred |
-
-### Authentication Events
-
-The token and OIDC events (`auth.token.*`, `auth.fail`, `auth.oidc.*`) were written by the removed classic server. The Control Plane writes no authentication events; with `LOKI_TENANCY=1` the audit row of an action names the token holder as its actor.
-
-### Task Events
-
-| Event | Description |
-|-------|-------------|
-| `task.create` | Task created in queue |
-| `task.start` | Task started by agent |
-| `task.complete` | Task completed successfully |
-| `task.fail` | Task failed with error |
-
-### Agent Events
-
-| Event | Description |
-|-------|-------------|
-| `agent.spawn` | Agent spawned |
-| `agent.action` | Agent performed action |
-| `agent.complete` | Agent completed work |
-| `agent.fail` | Agent encountered error |
-
-## Log Format
-
-### JSONL Format
-
-Audit logs use JSON Lines format (one JSON object per line):
+Every run writes `<repo>/.loki/runs/<run id>/events.jsonl`. It is append-only
+JSON Lines, and only the run's supervisor writes it. Each line is one envelope:
 
 ```json
-{
-  "timestamp": "2026-02-15T14:30:00.000Z",
-  "event": "session.start",
-  "level": "info",
-  "actor": "user",
-  "details": {
-    "prd": "./prd.md",
-    "provider": "claude",
-    "parallel": false
-  },
-  "metadata": {
-    "hostname": "dev-machine",
-    "pid": 12345,
-    "version": "X.Y.Z"
-  }
-}
+{"v":1,"seq":0,"ts":"2026-12-11T09:30:00.000Z","run":"<run id>","type":"run.started","stage":null,"data":{}}
 ```
 
-### Fields
+| Field | Meaning |
+|-------|---------|
+| `v` | envelope version, always `1` |
+| `seq` | position in the log; starts at `0` and rises by one with no gaps |
+| `ts` | ISO-8601 UTC time |
+| `run` | the run id |
+| `type` | event type, for example `run.started`, `run.completed`, `receipt.sealed` |
+| `stage` | the stage that wrote it, or `null` |
+| `data` | the event's fields |
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `timestamp` | ISO 8601 | Event timestamp in UTC |
-| `event` | string | Event type (e.g., `session.start`) |
-| `level` | string | Log level: debug, info, warning, error |
-| `actor` | string | Who performed the action (user, token:name, agent:type) |
-| `resource` | string | Resource affected (optional) |
-| `details` | object | Event-specific details |
-| `metadata` | object | System metadata (hostname, PID, version) |
-| `chain_hash` | string | SHA-256 chain hash for integrity |
+The envelope is defined in `loki-ts/src/engine10/events.ts`.
 
-## Log Location
+### Reading it
 
 ```bash
-# Audit log directory
-~/.loki/dashboard/audit/
+# Every event of a run, one per line
+jq -c . .loki/runs/<run id>/events.jsonl
 
-# Daily rotation
-audit-2026-02-15.jsonl
-audit-2026-02-14.jsonl
-audit-2026-02-13.jsonl
-
-# Compressed archives (after rotation)
-audit-2026-02-12.jsonl.gz
-audit-2026-02-11.jsonl.gz
+# Event types and their counts
+jq -r .type .loki/runs/<run id>/events.jsonl | sort | uniq -c
 ```
 
-## CLI Commands
+### Exporting it
 
-### View Summary
+The file is the export: copy it, or use `loki receipt bundle <run id>` (below),
+which copies it together with the receipt and the public key.
+
+## 2. The receipt
+
+At the end of a run the seal stage (`loki-ts/src/engine10/stages/seal.ts`)
+writes `<repo>/.loki/runs/<run id>/receipt.json`. Among other fields it records
+`events_sha256`, the SHA-256 of the event log at seal time, so the receipt is
+bound to the log.
+
+The receipt is signed with an Ed25519 key when one is available, looked up in
+this order:
+
+1. `LOKI_RECEIPT_SIGNING_KEY` (the PEM itself)
+2. `LOKI_RECEIPT_SIGNING_KEY_FILE` (a path to the PEM)
+3. `~/.loki/keys/receipt-ed25519.pem`, generated on first use (file mode 0600,
+   directory 0700)
+
+Print the public key, as a JWK with its key id (`kid`):
 
 ```bash
-loki enterprise audit summary
+loki receipt key        # same output as: loki keys export
 ```
 
-Output:
-
-```
-Audit Log Summary (Last 24 Hours)
-
-Events by Type:
-  session.start:    5
-  session.complete: 4
-  session.fail:     1
-  api.request:     42
-  auth.token.use:  15
-
-Events by Level:
-  info:    58
-  warning:  3
-  error:    1
-
-Events by Actor:
-  user:         10
-  token:ci-bot: 35
-  agent:dev:    13
-```
-
-### Tail Recent Entries
+### Checking a run
 
 ```bash
-# Last 20 entries of the newest log file (takes no flags)
-loki enterprise audit tail
+loki verify              # latest run
+loki verify <run id>
+loki verify --help       # every option and exit code
 ```
 
-### Search and export logs
+`loki verify` recomputes the receipt hash, checks its signature, and checks the
+event log against it. The event log checks (`checkEventLog` in
+`loki-ts/src/engine10/verify_cmd.ts`) are:
 
-`loki enterprise audit` has exactly two subcommands: `summary` and `tail`.
-There is no `search` and no `export` (an earlier version of this page
-documented both, with filter flags that do not exist). The log is newline
--delimited JSON on disk, so query and export it with ordinary tools:
+- `events.jsonl` exists next to the receipt;
+- a prefix of it that ends on a line boundary hashes to `events_sha256`;
+- `seq` runs from `0` with no gap, and no line was edited or removed;
+- the file holds no blank lines or stray whitespace, which the writer never
+  produces;
+- no `tamper.detected` event is present (the supervisor writes one when it sees
+  the log modified during the run).
+
+A signed receipt also has a signed `log.sealed` line after `run.completed` in
+the log, which `loki verify` checks against the same key.
+
+Verdicts and exit codes:
+
+| Exit | Verdict |
+|------|---------|
+| 0 | VERIFIED |
+| 1 | TAMPERED |
+| 2 | UNCHECKED (could not be checked, for example no key for the receipt's `kid`) |
+| 3 | UNSIGNED (refused unless `--allow-unsigned`) |
+| 4 | the receipt is intact but the run's outcome was not VERIFIED |
+| 66 | no runs found |
+
+What the check does not cover: lines appended after the seal. The receipt
+binds a prefix of the log, and lines after the `log.sealed` line are not
+authenticated, so treat only the events up to the seal as covered by the
+receipt.
+
+### Checking on another machine
+
+A receipt reads VERIFIED only when the verifier has its public key: the local
+key set, `--pubkey <file>`, or a key registered in `loki.yaml`
+`receipts.trusted_keys`. With no key for its `kid` the verdict is UNCHECKED
+(exit 2).
 
 ```bash
-# One file per day: ~/.loki/dashboard/audit/audit-YYYY-MM-DD.jsonl
-AUDIT=~/.loki/dashboard/audit
-
-# Search by action
-cat "$AUDIT"/audit-*.jsonl | jq -c 'select(.action == "delete")'
-
-# Search by date range
-cat "$AUDIT"/audit-*.jsonl | jq -c 'select(.timestamp >= "2026-02-01" and .timestamp <= "2026-02-15")'
-
-# Search by user
-cat "$AUDIT"/audit-*.jsonl | jq -c 'select(.user_id == "ci-bot")'
-
-# Export failed actions
-cat "$AUDIT"/audit-*.jsonl | jq -s 'map(select(.success == false))' > errors.json
+loki receipt key > pubkey.jwk          # on the machine that signed
+loki verify --pubkey pubkey.jwk <run id or receipt.json>
 ```
 
-The built-in views:
+### Exporting and sharing
+
+| Command | What it produces |
+|---------|------------------|
+| `loki receipt bundle <run id> [--out <dir>]` | a directory with `receipt.json`, `events.jsonl`, `pubkey.jwk` and `VERIFY.md`; check it with `loki verify --pubkey pubkey.jwk receipt.json` |
+| `loki receipt bundle --audit <from>..<to> [--out <file.tgz>]` | one archive with every run receipt whose head commit is in the range, an `index.csv` (`run_id,commit,verdict,date`) and a `verify.sh` that re-checks them |
+| `loki verify --export-dsse [run id]` | the receipt of a VERIFIED or ALREADY_SATISFIED run as an in-toto Statement in a DSSE envelope; `loki verify` accepts that file too |
+| `loki receipt share <id>` | publishes the proof page as a GitHub Gist (secret by default) after a redaction preview |
+| `loki receipt badge <id>` | a "Verified by Loki" markdown badge, printed only when the receipt verifies |
+
+`verify.sh` in an `--audit` archive runs `LOKI_AUDIT_VERIFIER` if set, else an
+installed `loki`, and requires the key id in `LOKI_AUDIT_EXPECT_KID` (or
+`--expect-kid`) when given. See [environment-variables.md](environment-variables.md).
+`loki receipt list` and `loki receipt show` read proof pages from earlier
+releases (`.loki/proofs/<id>/`), not `.loki/runs/`.
+
+## 3. Hub actions (`GET /v1/audit`)
+
+The Control Plane writes one row to its SQLite table `actions` for each action
+taken through it (`packages/control-plane/src/server/audit.ts`). Columns:
+
+| Column | Meaning |
+|--------|---------|
+| `ts` | ISO-8601 time |
+| `actor` | `local` for the owner (and for every request without `LOKI_TENANCY=1`); with tenancy, a scoped token's label (`user:<id>@<org>` or `service:<name>@<org>`), and `cli:<OS user>` for `loki enterprise` tenancy commands; never a token |
+| `kind` | what was done, for example `run.start`, `run.stop` |
+| `target` | what it was done to (clipped to 500 characters) |
+| `result` | the outcome, for example `ok`, `refused`, `error` |
+| `detail` | free text (clipped to 2000 characters) |
+
+The writer never stores secrets. Kinds recorded include run start, stop, retry,
+resume and steer; service stop and restart; queue changes (enqueue, cancel,
+lease state changes, halt and open-item caps, written by
+`routes/queue.ts` into the same table with `queue.` kinds); runner key trust
+and forget (`runner.key`, `runner.forget`); accuracy overrides
+(`accuracy.override`); workspace saves (`workspace.save`); checkpoint create
+and rollback; config writes; merge actions. An answer to a blocked run is
+recorded (`run.answer`) only when it is sent with a scoped token; answers sent
+with the owner token are not.
+
+### Reading and exporting
+
+`GET /v1/audit` needs the owner token when `LOKI_CONTROL_TOKEN` is set (scoped
+tokens cannot read it). Without a token the Control Plane listens on 127.0.0.1
+only. Rows come newest first.
+
+| Query | Meaning |
+|-------|---------|
+| `limit` | rows per page, 1 to 200 (default 50) |
+| `cursor` | the `next_cursor` of the previous page |
+| `actor` | exact match |
+| `kind` | exact match, or a prefix ending in `.` (for example `run.`) |
+| `since`, `until` | ISO dates; `since` is inclusive, `until` exclusive |
+
+The answer is `{"actions": [...], "total": N, "next_cursor": "..." or null}`.
 
 ```bash
-loki enterprise audit summary   # aggregate counts
-loki enterprise audit tail      # most recent entries
+curl -s -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+  "http://127.0.0.1:47821/v1/audit?kind=run.&since=2026-12-01&limit=200"
 ```
 
-## API Endpoints
-
-### Get Audit Entries
+To export every row, page until `next_cursor` is null. The cursor is an offset
+into newest-first rows, so rows written while you page shift the pages; fix
+`until` to the time you started:
 
 ```bash
-# Recent entries
-curl "http://localhost:57374/api/audit?limit=50"
-
-# With filters
-curl "http://localhost:57374/api/audit?event=session.start&limit=100"
-
-# Date range
-curl "http://localhost:57374/api/audit?start=2026-02-01&end=2026-02-15"
+UNTIL=$(date -u +%Y-%m-%dT%H:%M:%SZ); CURSOR=0
+while [ -n "$CURSOR" ]; do
+  PAGE=$(curl -s -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
+    "http://127.0.0.1:47821/v1/audit?until=$UNTIL&limit=200&cursor=$CURSOR")
+  echo "$PAGE" | jq -c '.actions[]'
+  CURSOR=$(echo "$PAGE" | jq -r '.next_cursor // empty')
+done > hub-actions.jsonl
 ```
 
-### Query Parameters
+### Run removals (`GET /v1/audit/summary`)
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `start` | ISO date | Start timestamp |
-| `end` | ISO date | End timestamp |
-| `event` | string | Filter by event type |
-| `level` | string | Filter by level (debug, info, warning, error) |
-| `actor` | string | Filter by actor |
-| `limit` | number | Max results (default: 100) |
-| `offset` | number | Pagination offset |
+A second table, `audit`, records run removals: `loki control prune`,
+`DELETE /v1/runs/<source>/<run>`, and the startup clean-up of test fixture
+runs. Each row is written before the rows it describes are deleted.
+`GET /v1/audit/summary?days=N` (default 7, loopback only without a token)
+returns counts by action and by actor over the last N days. There is no route
+that lists its rows.
 
-### Get Summary
+## Gaps
 
-```bash
-curl http://localhost:57374/api/audit/summary
-```
+- There is no file, CSV, syslog or SIEM export of the Hub `actions` rows; the
+  only way out is paging `GET /v1/audit`.
+- There is no retention setting for the Hub `actions` rows. Rows with `queue.`
+  kinds are deleted after `LOKI_QUEUE_RETENTION_DAYS` (default 30); every other
+  row is kept until the database is removed.
+- There is no streaming of audit records to another system.
+- Actions taken outside the Hub, such as a `loki start` on a laptop, are not in
+  the `actions` table; their record is the run's event log and receipt.
+- An `actions` row can be missing: the writer never fails the action it
+  records, so if the insert fails the action still happens with no row.
+- Without `LOKI_TENANCY=1`, every `actions` row has the actor `local`: the Hub
+  does not know which person acted.
+- The receipt is signed with a key on the machine that ran the run. It shows the
+  log was not changed after the seal by anyone without that key; it does not
+  protect against someone who controls that machine and its key. See
+  [AUDIT-CHAIN-THREAT-MODEL.md](AUDIT-CHAIN-THREAT-MODEL.md).
 
-Response:
+## OpenTelemetry is not an audit log
 
-```json
-{
-  "period": "24h",
-  "total_events": 62,
-  "by_type": {
-    "session.start": 5,
-    "session.complete": 4,
-    "api.request": 42
-  },
-  "by_level": {
-    "info": 58,
-    "warning": 3,
-    "error": 1
-  }
-}
-```
+The OTEL bridge (`src/observability/otel-bridge.js`) is a process you start by
+hand with `LOKI_OTEL_ENDPOINT` set; with `LOKI_OTEL_GENAI=1` it exports each
+finished run under `.loki/runs/` as spans. It is for tracing and dashboards: it
+is not signed, not complete if the bridge was not running, and nothing checks
+it. See [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md).
 
-## Log Integrity
+## Logs from older installs
 
-Audit entries are chain-hashed with SHA-256 for tamper detection.
-
-### How It Works
-
-Each audit entry includes a `chain_hash` field:
-
-1. First entry hashes against a genesis hash (`0` * 64)
-2. Each subsequent entry hashes: `SHA256(previous_hash + current_entry_json)`
-3. Any modification to a past entry invalidates all subsequent hashes
-
-### Verification
-
-There is no `loki audit verify` subcommand (`loki audit` has `log`, `count`,
-and `scan`). Verify the chain through the Python API:
-
-```bash
-# Python verification
-from dashboard.audit import verify_log_integrity
-
-result = verify_log_integrity("~/.loki/dashboard/audit/audit-2026-02-15.jsonl")
-print(f"Valid: {result['valid']}")
-print(f"Entries checked: {result['entries_checked']}")
-if not result['valid']:
-    print(f"First tampered line: {result['first_tampered_line']}")
-```
-
-You can also verify a whole audit directory from the command line:
+`dashboard/audit.py` now only verifies the hash-chained logs an older install
+wrote under `~/.loki/dashboard/audit/`:
 
 ```bash
 python3 dashboard/audit.py verify ~/.loki/dashboard/audit
+python3 dashboard/audit.py tip ~/.loki/dashboard/audit
+python3 dashboard/audit.py prefix ~/.loki/dashboard/audit <n>
 ```
 
-It prints one JSON object and exits 0 for a verified chain, 1 for a tampered
-chain, and 2 on a usage error or when it checked nothing (a missing or empty
-directory, or only files with no integrity hashes; the JSON then carries
-`"status": "nothing_checked"`). Nothing checked is not a verified chain.
-`python3 dashboard/audit.py tip <dir>` is unchanged and still exits 0 on an
-empty chain.
+`verify_log_integrity()` can be imported from the same file. That chain is
+unkeyed: it detects corruption and truncation, not a deliberate rewrite (see
+[AUDIT-CHAIN-THREAT-MODEL.md](AUDIT-CHAIN-THREAT-MODEL.md)).
 
-### Disabling Chain Hashing
+The agent hash chain (`<project>/.loki/audit/audit.jsonl`, `src/audit/log.js`)
+also has no writer: the subscriber that wrote it was removed with the legacy
+loop. `loki compliance snapshot` still reads that chain if one is present, and
+reports zero entries when it is not.
 
-```bash
-export LOKI_AUDIT_NO_INTEGRITY=true
-```
+## See also
 
-## SIEM Integration
-
-### Syslog Forwarding
-
-Forward audit events to external syslog servers for SIEM integration:
-
-```bash
-export LOKI_AUDIT_SYSLOG_HOST=syslog.example.com
-export LOKI_AUDIT_SYSLOG_PORT=514
-export LOKI_AUDIT_SYSLOG_PROTO=udp
-```
-
-Details:
-- Uses Python stdlib `logging.handlers.SysLogHandler`
-- Facility: `LOG_LOCAL0`
-- Security actions forwarded at `WARNING` level
-- Fire-and-forget: syslog failures do not block audit writes
-- Supports both UDP and TCP protocols
-
-### Splunk
-
-```bash
-# Configure Splunk Universal Forwarder
-/opt/splunkforwarder/bin/splunk add monitor ~/.loki/dashboard/audit/ \
-  -sourcetype loki:audit \
-  -index security
-
-# Or use HTTP Event Collector
-curl -H "Authorization: Splunk YOUR-HEC-TOKEN" \
-     -d "$(cat ~/.loki/dashboard/audit/audit-2026-02-15.jsonl)" \
-     https://splunk.example.com:8088/services/collector/raw
-```
-
-### Datadog
-
-```yaml
-# datadog.yaml
-logs:
-  - type: file
-    path: /home/user/.loki/dashboard/audit/*.jsonl
-    source: loki-mode
-    service: loki-mode
-    tags:
-      - env:production
-      - team:devops
-```
-
-### Elastic SIEM
-
-```bash
-# Filebeat configuration
-cat > /etc/filebeat/inputs.d/loki-audit.yml <<EOF
-- type: log
-  enabled: true
-  paths:
-    - /home/user/.loki/dashboard/audit/*.jsonl
-  json.keys_under_root: true
-  fields:
-    log_type: audit
-    application: loki-mode
-  tags: ["loki", "audit"]
-EOF
-
-# Restart Filebeat
-systemctl restart filebeat
-```
-
-## Agent Action Audit
-
-In addition to dashboard audit logs, agent actions are tracked separately.
-
-### Location
-
-`.loki/logs/agent-audit.jsonl`
-
-### Tracked Actions
-
-| Action | Description |
-|--------|-------------|
-| `cli_invoke` | CLI command executed by agent |
-| `git_commit` | Git commit performed by agent |
-| `file_write` | File write operation |
-| `file_delete` | File delete operation |
-| `session_start` | Agent session started |
-| `session_stop` | Agent session stopped |
-
-### Entry Format
-
-```json
-{
-  "timestamp": "2026-02-15T14:30:00Z",
-  "action": "git_commit",
-  "agent": "development",
-  "branch": "loki/session-20260215-143022-12345",
-  "details": {
-    "message": "Add authentication module",
-    "files_changed": 3,
-    "insertions": 150,
-    "deletions": 20
-  }
-}
-```
-
-### CLI Commands
-
-Note that `loki audit` reads the agent-action audit trail, which is a separate
-store from the enterprise audit log covered above.
-
-```bash
-# View recent agent actions (optional positional line count, default 50)
-loki audit log
-loki audit log 200
-
-# Count total agent actions
-loki audit count
-
-# Run a quality scan
-loki audit scan --preset default
-```
-
-`loki audit log` takes a line count, not filter flags; an earlier version of
-this page showed `--action git_commit`, which is not implemented. Filter with
-`grep` or `jq` over `.loki/audit.jsonl` instead.
-
-## Troubleshooting
-
-### Logs Not Being Created
-
-```bash
-# Check if audit logging is enabled
-loki enterprise status
-
-# Verify directory exists and is writable
-ls -la ~/.loki/dashboard/audit/
-mkdir -p ~/.loki/dashboard/audit/
-chmod 700 ~/.loki/dashboard/audit/
-
-# Check disk space
-df -h ~/.loki/
-
-# Test log write
-echo '{"test": "entry"}' >> ~/.loki/dashboard/audit/test.jsonl
-```
-
-### Missing Events
-
-```bash
-# Check audit status and recent events
-loki enterprise audit summary
-
-# Confirm audit is not disabled (it is ON by default)
-echo "${LOKI_AUDIT_DISABLED:-unset}"
-```
-
-There is no minimum-severity filter and no per-event exclude list. Audit
-logging is all-or-nothing: on by default, off with `LOKI_AUDIT_DISABLED=true`.
-`LOKI_AUDIT_LEVEL` and `LOKI_AUDIT_EXCLUDE_EVENTS` appeared in an earlier
-version of this page and were never implemented.
-
-### Disk Space Issues
-
-```bash
-# Check current usage
-du -sh ~/.loki/dashboard/audit/
-
-# Find large log files
-find ~/.loki/dashboard/audit/ -type f -size +100M
-
-# Manually clean old logs
-find ~/.loki/dashboard/audit/ -name "*.jsonl" -mtime +30 -delete
-
-# Bound disk use via rotation (there is no built-in compression option)
-export LOKI_AUDIT_MAX_SIZE_MB=5
-export LOKI_AUDIT_MAX_FILES=4
-```
-
-### Syslog Not Forwarding
-
-```bash
-# Test syslog connectivity
-nc -zv syslog.example.com 514
-
-# Check syslog configuration
-echo $LOKI_AUDIT_SYSLOG_HOST
-echo $LOKI_AUDIT_SYSLOG_PORT
-
-# Test manual syslog send
-logger -n syslog.example.com -P 514 "Test from Loki Mode"
-```
-
-## Best Practices
-
-### Security
-
-1. Enable audit logging in production (enabled by default)
-2. Set appropriate retention period for compliance
-3. Enable integrity checking (SHA-256 chain hashing)
-4. Forward logs to external SIEM
-5. Restrict access to audit logs (file permissions 600)
-6. Encrypt audit logs at rest
-7. Monitor for suspicious patterns
-
-### Performance
-
-1. Use async logging to avoid blocking
-2. Rotate logs daily
-3. Compress rotated logs
-4. Set reasonable retention period
-
-### Compliance
-
-1. Document audit logging configuration
-2. Test log integrity verification regularly
-3. Perform quarterly audit log reviews
-4. Export logs for long-term archival
-5. Integrate with compliance monitoring tools
-
-## See Also
-
-- [Authentication Guide](authentication.md) - owner token and scoped API tokens (OIDC is not implemented)
-- [Authorization Guide](authorization.md) - roles and scopes (`LOKI_TENANCY=1`)
-- [Enterprise Features](../wiki/Enterprise-Features.md) - Complete enterprise guide
-- [Network Security](network-security.md) - Security controls
+- [SIEM Integration](siem-integration.md)
+- [Authentication](authentication.md) and [Authorization](authorization.md)
+- [AUDIT-CHAIN-THREAT-MODEL.md](AUDIT-CHAIN-THREAT-MODEL.md)

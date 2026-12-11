@@ -579,8 +579,8 @@ config:
   airgap: false
   # OpenTelemetry collector endpoint
   otelEndpoint: ""
-  # Audit logging is on by default and has no switch here; it is turned off
-  # only by LOKI_AUDIT_DISABLED=true in the container environment.
+  # Audit: each run's event log and signed receipt (.loki/runs/<id>/) and the
+  # Hub's actions (GET /v1/audit). Neither has a switch.
   # NOTE: there is intentionally no auditLogPath / checkpointDir knob: run state
   # is written relative to the working directory (/workspace).
   # Log level (DEBUG, INFO, WARNING, ERROR)

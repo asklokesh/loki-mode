@@ -70,8 +70,9 @@ A build proceeds through these stages:
 6. **Seal.** `stages/seal.ts` labels the run VERIFIED only when every check
    passed, an agent-independent check ran and passed, and nothing is open;
    otherwise PARTIAL or FAILED. It writes and signs the receipt.
-7. **Deliver.** The output is a Git repository with source, tests, configs,
-   audit logs, and a re-checkable Evidence Receipt.
+7. **Deliver.** The output is a Git repository with source, tests and configs,
+   the run's event log (`.loki/runs/<id>/events.jsonl`), and a re-checkable
+   Evidence Receipt.
 
 The orchestration logic lives in one implementation, the Loki 10 engine
 (`loki-ts/src/engine10/`), reached through `bin/loki` and `autonomy/route.sh`.
@@ -197,10 +198,9 @@ mcp/                       Model Context Protocol server
   magic_tools.py / managed_tools.py  Tool registries
   lsp_proxy.py             LSP proxy (references, definitions, symbols)
 
-dashboard/                 FastAPI control-plane backend
-  server.py                100+ endpoints, WebSocket event stream
-  control.py / auth.py     Run control and authentication
-  database.py / audit.py   Persistence and audit logging
+dashboard/                 Python library modules the CLI imports (registry, releases,
+                           migrate, rigour scan); audit.py only verifies audit logs
+                           older installs wrote (the FastAPI server was removed)
 packages/control-plane/    Control Plane: browser UI and service (Bun)
 
 api/                       REST API (TypeScript/Deno-style)

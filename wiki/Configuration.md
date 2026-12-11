@@ -110,9 +110,6 @@ security:
   # Require approval before autonomous execution
   staged_autonomy: false
 
-  # Enable audit logging
-  audit_log: false
-
   # Maximum concurrent agents
   max_parallel_agents: 10
 
@@ -136,8 +133,6 @@ enterprise:
   # Enable token-based authentication
   auth: false
 
-  # Enable enterprise audit logging
-  audit: false
 
 #-------------------------------------------------------------------------------
 # SDLC Phases (all enabled by default)
@@ -316,7 +311,6 @@ notifications:
 # .loki/config.yaml
 security:
   staged_autonomy: true
-  audit_log: true
   sandbox_mode: true
   allowed_paths: "/app/src,/app/tests"
 
