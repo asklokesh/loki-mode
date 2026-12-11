@@ -81,6 +81,10 @@
 #  45. deploy/hub/Dockerfile: drop `COPY --from=build /src/loki-ts/data ./loki-ts/data`: the server exits 1 at load (ENOENT
 #      finding-schema.json), so the refusal leg and the start leg fail. That was the state of the image before this lane.
 #  46. deploy/hub/Dockerfile: drop the autonomy/lib/setup-requirements.json COPY: the same two legs fail (ENOENT at load).
+#  47. autonomy/loki _LOKI_AIRGAP_EGRESS_ENV: drop the LOKI_SERVICENOW_URL row: the airgap registry guard names it unlisted
+#      and the doctor leg does not name its host.
+#  48. the airgap registry leg: drop packages/control-plane from AIRGAP_TREES: the fixture mutation under it stays green
+#      and its leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need python3
@@ -742,5 +746,35 @@ if [ -r /proc/self/mountinfo ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
 else
     echo "  SKIP: doctor tmpfs store leg: needs Linux /proc/self/mountinfo and a writable /dev/shm"
 fi
+
+# Air-gap registry (FC-EGRESS-AUDIT-HAND-LISTED, #325): every LOKI_*_(URL|HOST|ENDPOINT|WEBHOOK|ISSUER) or DATABASE_URL name read
+# under the shipped trees is in autonomy/loki's egress registry or its non-egress list, and `loki doctor --airgap` names the host
+# of a registry variable that is set (host only, never the path) with its disable step.
+LOKI_SH="$ROOT/autonomy/loki"
+AIRGAP_TREES=(autonomy loki-ts/src providers dashboard packages/control-plane)
+ag_registry="$(awk '/^_LOKI_AIRGAP_EGRESS_ENV=\(/{f=1;next} f&&/^\)/{f=0} f{gsub(/^ *"|\|.*$/,"");print}' "$LOKI_SH")"
+ag_not="$(awk '/^_LOKI_AIRGAP_EGRESS_NOT=\(/{f=1;next} f&&/^\)/{f=0} f{gsub(/^ *"|\|.*$/,"");print}' "$LOKI_SH")"
+ag_unlisted() {
+    local n
+    for n in $(cd "$1" && grep -rhoE 'LOKI_[A-Z_]*(URL|HOST|ENDPOINT|WEBHOOK|ISSUER)[A-Z_]*|DATABASE_URL' --exclude='*.md' --exclude-dir=node_modules --exclude-dir=dist "${AIRGAP_TREES[@]}" 2>/dev/null | sort -u); do
+        printf '%s\n%s\n' "$ag_registry" "$ag_not" | grep -qx "$n" || printf '%s ' "$n"
+    done
+}
+[ -n "$ag_registry" ] && [ -n "$ag_not" ] || bad "airgap registry: _LOKI_AIRGAP_EGRESS_ENV or _LOKI_AIRGAP_EGRESS_NOT is empty or unreadable"
+ag_left="$(ag_unlisted "$ROOT")"
+[ -z "$ag_left" ] && ok "airgap registry: every egress-looking env reader in ${AIRGAP_TREES[*]} is registered or marked non-egress" || bad "airgap registry: unlisted egress-looking names: $ag_left"
+mkdir -p "$T/agfx/loki-ts/src" "$T/agfx/packages/control-plane/src"
+printf 'const u = process.env.LOKI_FOO_URL;\n' > "$T/agfx/loki-ts/src/foo.ts"
+printf 'const h = process.env.LOKI_BAR_HOST;\n' > "$T/agfx/packages/control-plane/src/bar.ts"
+[ "$(ag_unlisted "$T/agfx")" = "LOKI_BAR_HOST LOKI_FOO_URL " ] && ok "airgap registry mutation: a new reader under loki-ts/src and under packages/control-plane goes red" || bad "airgap registry mutation: the guard missed a new reader: $(ag_unlisted "$T/agfx")"
+ag_out="$(cd "$T" && env -i PATH="$PATH" HOME="$T/home" LOKI_NO_UPDATE_CHECK=1 LOKI_MIROFISH_URL=https://mirofish.example.invalid/secret-path \
+    LOKI_SERVICENOW_URL=https://acme.example.invalid/secret-path bash "$LOKI_SH" doctor --airgap 2>&1 || true)"
+case "$ag_out" in
+    *secret-path*) bad "doctor --airgap printed a URL path, not only the host" ;;
+    *mirofish.example.invalid*"unset LOKI_MIROFISH_URL"*) case "$ag_out" in
+        *acme.example.invalid*"unset LOKI_SERVICENOW_URL"*) ok "doctor --airgap names the LOKI_MIROFISH_URL and LOKI_SERVICENOW_URL hosts with their disable steps" ;;
+        *) bad "doctor --airgap does not name the LOKI_SERVICENOW_URL host" ;; esac ;;
+    *) bad "doctor --airgap does not name the LOKI_MIROFISH_URL host" ;;
+esac
 
 finish

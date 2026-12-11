@@ -14627,8 +14627,8 @@ EOF
 
 # FC-EGRESS-AUDIT-HAND-LISTED: the registry of every env var that names an outbound
 # host. _loki_airgap_audit walks it, so a configured webhook, tracker, remote or model
-# gateway is named in the audit. tests/test-airgap-commands.sh greps autonomy/,
-# loki-ts/src, providers, and dashboard for LOKI_*_(URL|HOST|ENDPOINT|WEBHOOK|ISSUER)
+# gateway is named in the audit. tests/min/docker-and-zip-sources.sh (airgap registry leg) greps autonomy/,
+# loki-ts/src, providers, dashboard and packages/control-plane for LOKI_*_(URL|HOST|ENDPOINT|WEBHOOK|ISSUER)
 # and DATABASE_URL readers and fails on any name that
 # is in neither list. Entry: NAME|what it reaches.
 _LOKI_AIRGAP_EGRESS_ENV=(
@@ -14647,6 +14647,7 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_JIRA_URL|Jira write-back"
     "JIRA_BASE_URL|Jira write-back (alias of LOKI_JIRA_URL)"
     "LOKI_LINEAR_URL|Linear write-back"
+    "LOKI_SERVICENOW_URL|ServiceNow write-back"
     "LOKI_MODEL_BASE_URL|model route base URL"
     "LOKI_AUDIT_SYSLOG_HOST|dashboard audit log forwarding to a remote syslog server"
     "LOKI_OIDC_ISSUER|dashboard OIDC sign-in (fetches the issuer discovery document and JWKS keys)"
@@ -14685,6 +14686,11 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_HOST_RUNTIME_WRITE_PATHS|filesystem paths for the host-guard sandbox, not a host"
     "LOKI_HOST_SEATBELT|a boolean switch for the host-guard sandbox, not a host"
     "LOKI_HOST_SEATBELT_PROBE_SHA|a hash of the host-guard sandbox probe, not a host"
+    "LOKI_CONTROL_HOST|the bind address of loki control serve, not a destination"
+    "LOKI_CONTROL_PUBLIC_URL|the address a container wrapper published for the host to reach, never contacted"
+    "LOKI_CONTROL_HUB_URL|loopback URL of the Hub that spawned the run, refused unless loopback"
+    "LOKI_WEBHOOK_SECRET|a secret, not a host"
+    "LOKI_PAGERDUTY_WEBHOOK_SECRET|a secret, not a host"
 )
 
 # _loki_airgap_configured_egress -- one TSV line per configured outbound host that is
