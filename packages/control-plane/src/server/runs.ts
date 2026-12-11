@@ -116,6 +116,12 @@ export function runFilterQuery(q: Record<string, string | undefined>): RunFilter
   const since = v("since"), runner = v("runner");
   return { ...(runner ? { runner, localId: readRunnerBaseId(process.env) } : {}), ...(v("actor") ? { actor: v("actor") } : {}), ...(v("model") ? { model: v("model") } : {}), ...(since && Number.isFinite(Date.parse(since)) ? { since: new Date(since).toISOString() } : {}) };
 }
+/** HUB FILTERS R2: the runs a filter keeps, as "source\0run" keys, for a route that filters rows in memory (stats, outcomes, causes); null when no
+ *  filter is set (keep every row). The same rule as the run and work lists (runFilterSql), so every view filters a runner or a person the same way. */
+export function runKeysMatching(db: Db, f: RunFilter): Set<string> | null {
+  const w = runFilterSql(f); if (!w) return null;
+  return new Set(db.select({ s: runs.sourceId, r: runs.runId }).from(runs).where(w).all().map((x) => `${x.s}\0${x.r}`));
+}
 export function runFilterSql(f: RunFilter) {
   const id = f.runner?.trim();
   const byRunner = id ? sql`(${runs.runnerId} = ${id} or exists (select 1 from runner_runs rr where rr.source_id = ${runs.sourceId} and rr.run_id = ${runs.runId} and rr.runner_id = ${id})${f.localId && f.localId === id

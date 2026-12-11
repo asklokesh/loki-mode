@@ -2,6 +2,7 @@
 // An unpriced run is never summed as zero: its known part is reported as partial, and a window with nothing priced reads null.
 // GET /v1/stats/outcomes?since=<ISO>&repo=<origin>: L002 outcome metrics (sessions, fix rounds, escalations, cache-read share, cost per VERIFIED run,
 // first-pass rate, wall time percentiles), for the window and per repo. `loki stats --outcomes` computes the same numbers from local runs through computeOutcomes.
+import { runFilterQuery, runKeysMatching } from "../runs.ts";
 import { eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
@@ -63,8 +64,8 @@ export function outcomeClass(r: VerdictFields): OutcomeClass | null {
 
 const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 
-export function computeStats(db: Db, since: string | null): Stats {
-  const all = db.select().from(runs).all().filter((r) => !since || (r.startedAt !== null && r.startedAt >= since));
+export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null }) => boolean = () => true): Stats {
+  const all = db.select().from(runs).all().filter((r) => (!since || (r.startedAt !== null && r.startedAt >= since)) && keep(r)); // HUB FILTERS R2: keep is the view's repository, runner, person and model filter
   const by: Record<string, number> = {};
   let finished = 0, running = 0, blocked = 0, verified = 0, unchecked = 0, failed = 0, satisfied = 0, other = 0;
   let mUsd = 0, mRuns = 0, pUsd = 0, pRuns = 0;
@@ -411,18 +412,25 @@ function safeAccuracy(db: Db, since: string | null, repo: string | null) {
 
 const badSince = (s: string): boolean => !/^\d{4}-\d{2}-\d{2}/.test(s) || Number.isNaN(Date.parse(s));
 
+/** HUB FILTERS R2: a view's row filter from its query: repo (case-insensitive owner/name), and runner, actor and model through runs.ts runFilterSql (the
+ *  rule the run and work lists use), read once as a key set. Keeps every row when none is set. since stays with each route (its own parse). */
+export function viewFilter(db: Db, q: (k: string) => string | undefined): (r: { sourceId: string; runId: string; originRepo: string | null }) => boolean {
+  const repo = (q("repo") ?? "").trim().toLowerCase(), f = runFilterQuery({ runner: q("runner"), actor: q("actor"), model: q("model") }), keys = runKeysMatching(db, f);
+  return (r) => (!repo || (r.originRepo ?? "").toLowerCase() === repo) && (!keys || keys.has(`${r.sourceId}\0${r.runId}`));
+}
 // Typed by the two fields it reads (not RouteCtx) so `loki stats --outcomes` can import this file without type-checking the whole route registry.
 export function mount(ctx: { app: Hono; db: Db }): void {
   ctx.app.get("/v1/stats", (c) => {
     const since = c.req.query("since") ?? null;
     if (since !== null && badSince(since)) return c.json({ error: "since must be an ISO date or timestamp" }, 400);
-    return c.json(computeStats(ctx.db, since === null ? null : new Date(since).toISOString()));
+    return c.json(computeStats(ctx.db, since === null ? null : new Date(since).toISOString(), viewFilter(ctx.db, (k) => c.req.query(k))));
   });
   ctx.app.get("/v1/stats/outcomes", (c) => {
     const since = c.req.query("since") ?? null, repo = c.req.query("repo") ?? null;
     if (since !== null && badSince(since)) return c.json({ error: "since must be an ISO date or timestamp" }, 400);
     const iso = since === null ? null : new Date(since).toISOString();
-    const rows = ctx.db.select().from(runs).all().filter((r) => (!iso || (r.startedAt !== null && r.startedAt >= iso)) && (repo === null || (r.originRepo ?? "(unknown)") === repo));
+    const keep = viewFilter(ctx.db, (k) => (k === "repo" ? undefined : c.req.query(k))); // HUB FILTERS R2: runner, person and model; repo keeps its own exact rule below
+    const rows = ctx.db.select().from(runs).all().filter((r) => (!iso || (r.startedAt !== null && r.startedAt >= iso)) && (repo === null || (r.originRepo ?? "(unknown)") === repo) && keep(r));
     return c.json({ since: iso, repo, ...outcomesReport(rows), accuracy: safeAccuracy(ctx.db, iso, repo) });
   });
   // D3: an owner correction of one pull request's revert outcome (`loki outcomes override`). Owner only (ROUTE_SCOPES "machine"), JSON only, a

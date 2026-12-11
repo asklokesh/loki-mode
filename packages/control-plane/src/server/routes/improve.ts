@@ -8,6 +8,7 @@ import { join, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { events, localRepos, runs } from "../../db/schema.ts";
+import { runFilterQuery, runKeysMatching } from "../runs.ts";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import { recordOf, runLessonIdsOf, type ImproveRecord } from "../../../../../loki-ts/src/metrics/improve.ts";
 import { causesOf, escalationTopRank, sinceOf, type CausesReport } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
@@ -58,11 +59,11 @@ function localReceipt(io: CausesIo, repoReal: string, runId: string): { receipt:
 /** The causes report for the stored runs (at most the newest CAUSES_MAX_RUNS), narrowed by repo and since. Never throws on a bad record: a run that
  *  cannot be read is skipped as unreadable. `repo` matches a run's origin repository (owner/name, or its name), the repository of its issue ref, the
  *  name of its local checkout, or its source id. */
-export function causesFromDb(db: Db, q: { repo: string | null; since: string | null }, io: CausesIo = defaultCausesIo, topRank: number = escalationTopRank()): CausesReport {
+export function causesFromDb(db: Db, q: { repo: string | null; since: string | null; keys?: ReadonlySet<string> }, io: CausesIo = defaultCausesIo, topRank: number = escalationTopRank()): CausesReport {
   const locals = new Map(db.select().from(localRepos).all().map((r) => [r.sourceId, r] as const));
   const want = q.repo;
   const rows = db.select({ sourceId: runs.sourceId, runId: runs.runId, originRepo: runs.originRepo, issueRef: runs.issueRef, startedAt: runs.startedAt, endedAt: runs.endedAt }).from(runs).all()
-    .filter((r) => want === null || r.originRepo === want || (r.originRepo ?? "").endsWith(`/${want}`) || issueRepo(r.issueRef) === want || locals.get(r.sourceId)?.name === want || r.sourceId === want)
+    .filter((r) => !q.keys || q.keys.has(`${r.sourceId}\0${r.runId}`)).filter((r) => want === null || r.originRepo === want || (r.originRepo ?? "").endsWith(`/${want}`) || issueRepo(r.issueRef) === want || locals.get(r.sourceId)?.name === want || r.sourceId === want)
     .sort((a, b) => ((b.startedAt ?? "") < (a.startedAt ?? "") ? -1 : (b.startedAt ?? "") > (a.startedAt ?? "") ? 1 : b.runId < a.runId ? -1 : b.runId > a.runId ? 1 : 0))
     .slice(0, CAUSES_MAX_RUNS);
   const records: ImproveRecord[] = [], eventsOf = new Map<string, { events: EventEnvelope[]; repo: string }>();
@@ -93,6 +94,7 @@ export function mount(ctx: RouteCtx): void {
     const rawSince = c.req.query("since") ?? null, repo = c.req.query("repo") || null;
     const since = rawSince === null || rawSince === "" ? null : sinceOf(rawSince, Date.now());
     if (rawSince && since === null) return c.json({ error: "since must be a count of days or hours (30d, 12h) or a date (YYYY-MM-DD)" }, 400);
-    return c.json({ ...causesFromDb(ctx.db, { repo, since }), repo, since });
+    const keys = runKeysMatching(ctx.db, runFilterQuery({ runner: c.req.query("runner"), actor: c.req.query("actor"), model: c.req.query("model") })); // HUB FILTERS R2
+    return c.json({ ...causesFromDb(ctx.db, { repo, since, ...(keys ? { keys } : {}) }), repo, since });
   });
 }
