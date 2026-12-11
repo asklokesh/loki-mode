@@ -14,9 +14,6 @@ function _loki {
                 start|quick)
                     _loki_start
                     ;;
-                compound)
-                    _loki_compound
-                    ;;
                 provider)
                     _loki_provider
                     ;;
@@ -365,18 +362,6 @@ function _loki_claim {
         '--help[Show help]'
 }
 
-function _loki_compound {
-    local -a cmds
-    cmds=(
-        'list:List solutions by category'
-        'show:Show solutions in a category'
-        'search:Search across solutions'
-        'run:Trigger compounding manually'
-        'stats:Show solution statistics'
-        'help:Compound help'
-    )
-    _describe -t cmds 'compound subcommand' cmds
-}
 
 function _loki_provider {
     local -a cmds

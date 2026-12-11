@@ -12,9 +12,10 @@ decisions that shaped the current structure.
 ## System Overview
 
 At its core, Loki Mode is an autonomous orchestration engine wrapped in a trust
-layer. The orchestrator runs iterative RARV cycles (Reason, Act, Reflect,
-Verify) against a provider CLI, and a closure stage (the "C" in RARV-C) refuses
-to declare work "done" until deterministic evidence supports the claim. Verify
+layer. The Loki 10 engine runs a fixed stage order (intake, plan, implement,
+verify, seal, pull request) against a provider CLI or the Agent SDK, and the
+seal refuses to declare work "done" until deterministic evidence supports the
+claim. Verify
 checks, an agent-independent proof, a cross-review of the committed diff where
 the risk tier calls for it, and the seal stand between an in-progress build and
 a VERIFIED label (`skills/quality-gates.md`).

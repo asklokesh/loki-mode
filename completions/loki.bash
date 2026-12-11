@@ -65,10 +65,6 @@ _loki_completion() {
             COMPREPLY=( $(compgen -W "show on off export compact standards --json --help" -- "$cur") )
             ;;
 
-        compound)
-            local compound_cmds="list show search run stats help"
-            COMPREPLY=( $(compgen -W "${compound_cmds}" -- "$cur") )
-            ;;
 
         provider)
             if [[ $cword -ge 3 && ( "${words[2]}" == "list" || "${words[2]}" == "info" ) ]]; then

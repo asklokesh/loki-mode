@@ -4595,7 +4595,7 @@ cmd_stats() {
             echo "Usage: loki stats [options]"
             echo ""
             echo "Prints session-level statistics: tasks completed, iterations,"
-            echo "tokens used, cost, council votes, gate verdicts."
+            echo "tokens used, cost, gate verdicts."
             echo ""
             echo "Options:"
             echo "  --json          JSON output (machine-readable)"
@@ -8645,7 +8645,7 @@ cmd_cockpit() {
                 echo "Usage: loki cockpit [options]"
                 echo ""
                 echo "Renders the Autonomi cockpit (iteration, phase, tier, provider, gates,"
-                echo "council votes, verdict, budget, and the multi-repo fleet) as an inline"
+                echo "verdict, budget, and the multi-repo fleet) as an inline"
                 echo "image in supported terminals. Falls back to a text summary + the browser"
                 echo "dashboard on terminals without inline-image support."
                 echo ""
@@ -14255,7 +14255,6 @@ PYASSESS
     if [[ -f "$hooks_file" ]]; then
         # shellcheck source=hooks/migration-hooks.sh
         source "$hooks_file"
-        load_migration_hook_config "$codebase_path"
     fi
 
     # Export healing environment variables for hooks

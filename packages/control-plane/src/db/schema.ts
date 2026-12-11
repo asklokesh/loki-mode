@@ -244,7 +244,7 @@ export const users = sqliteTable("users", {
   createdAt: text("created_at").notNull(),
 });
 
-// role: owner | admin | member | viewer (tenancy.ts ROLE_SCOPES)
+// role: owner | admin | member | viewer | worker (tenancy.ts ROLE_SCOPES; worker is a queue worker's service token)
 export const memberships = sqliteTable("memberships", {
   orgId: text("org_id").notNull().references(() => orgs.id),
   userId: text("user_id").notNull().references(() => users.id),

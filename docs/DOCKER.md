@@ -217,14 +217,11 @@ docker run -it \
 # Check status
 docker run -it -v "$(pwd)":/workspace asklokesh/loki-mode status
 
-# Build a PRD interactively from templates
-docker run -it -v "$(pwd)":/workspace asklokesh/loki-mode init
-
-# Generate PRD from a GitHub issue
+# Build a GitHub issue (init and issue were removed; start takes the issue)
 docker run -it \
   -e GITHUB_TOKEN="$GITHUB_TOKEN" \
   -v "$(pwd)":/workspace \
-  asklokesh/loki-mode issue https://github.com/org/repo/issues/42
+  asklokesh/loki-mode start https://github.com/org/repo/issues/42
 ```
 
 ## Providers
