@@ -745,12 +745,76 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const irrelevant = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
     answer(null);
     const failed = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env, gh: fakeGh({}).gh });
-    const offGh = fakeGh({});
-    const off = await rc.outcomesBrief({ runDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env: { ...env, LOKI_OUTCOMES: "off" }, gh: offGh.gh });
-    oc.__setJudgeCallForTests(null);
     const rec = JSON.parse(readFileSync(join(runDir, "outcomes-brief.json"), "utf8")) as { rows: string[] };
+    const offGh = fakeGh({}), offDir = join(T, "o8-off"); mkdirSync(offDir, { recursive: true });
+    const off = await rc.outcomesBrief({ runDir: offDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env: { ...env, LOKI_OUTCOMES: "off", LOKI_COMPARE_ID: "pair-1" }, gh: offGh.gh });
+    oc.__setJudgeCallForTests(null);
+    eq(JSON.parse(readFileSync(join(offDir, "outcomes-brief.json"), "utf8")), { off: true, bytes: 0, comparison_id: "pair-1" }, "an off run records that it was off, with its pair id");
     eq([block?.split("\n")[0], block?.includes("keep test names stable"), block?.includes("- #2 (run e10-o8, label VERIFIED): merged; edits after delivery: 2 commits after delivery, 1 file, +5 -5 (test/x.test.ts)"), prompts[0]?.includes("Fix the parser"), irrelevant, failed, off, offGh.calls.length, rec.rows],
       ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", true, true, true, null, null, null, 0, ["e10-o8"]], `block: ${block}`);
+  });
+}
+
+// ---- #773 / #772 compare: recorded runs with and without shared knowledge or the earlier-outcomes block (metrics/compare_arms.ts). Run copies are
+// written as a run leaves them: events.jsonl through EventLog, knowledge-read.json or outcomes-brief.json beside it. ----
+{
+  const ca = await import(join(ROOT, "loki-ts/src/metrics/compare_arms.ts"));
+  const { EventLog } = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
+  type Seed = { id: string; arm: "with" | "off" | "none" | "unknown" | "nocopy" | "pack"; label: string; usd?: number | null; wall?: number; fixes?: number; pair?: string; issue?: number };
+  const seedCompare = (name: string, input: "knowledge" | "outcomes", runs: Seed[]) => {
+    const d = mkRepo(name, true, `https://github.com/acme/${name}.git`), r = rr.repoRecord(d, { env: { ...process.env, LOKI_RECORD_LOOKUP: "0" } });
+    for (const x of runs) {
+      rr.appendRun(r.dir, { ev: "start", run_id: x.id, host_id: "h", source_id: "0123456789abcdef", path: "", kind: "user", issue: x.issue ?? 1, branch: `loki/issue-${x.issue ?? 1}`, started_at: "2026-12-01T00:00:00Z" });
+      let copy: string | null = null;
+      if (x.arm !== "nocopy") {
+        copy = `runs/${x.id}`; const cd = join(r.dir, copy); mkdirSync(cd, { recursive: true });
+        const log = new EventLog(join(cd, "events.jsonl"), x.id, () => "2026-12-01T00:00:00.000Z");
+        log.append("run.started", null, {});
+        if (x.arm === "pack" || x.arm === "unknown") log.append("knowledge.pack", "implement", { enabled: true, passages: 0, chars: 0, ...(x.arm === "pack" ? { committed: { files: 1, kept: 2, dropped: [] } } : {}) });
+        for (let i = 0; i < (x.fixes ?? 0); i++) log.append("fix.round", "fix", { round: i + 1 });
+        log.append("run.completed", null, { verdict: x.label, pr_url: null, not_proven: [], cost_usd: x.usd === undefined ? 1 : x.usd, wall_s: x.wall ?? 600 });
+        const pair = x.pair ?? null;
+        if (x.arm !== "unknown" && x.arm !== "pack") writeFileSync(join(cd, input === "knowledge" ? "knowledge-read.json" : "outcomes-brief.json"), JSON.stringify(input === "knowledge"
+          ? { v: 1, switch: x.arm === "off" ? "off" : "on", read: x.arm === "with", pages: [], facts: x.arm === "with" ? 2 : 0, bytes: x.arm === "with" ? 300 : 0, comparison_id: pair }
+          : x.arm === "off" ? { off: true, bytes: 0, comparison_id: pair } : { refreshed: 0, skipped_for_time: 0, comparison_id: pair, rows: [], bytes: x.arm === "with" ? 400 : 0 }));
+      }
+      rr.appendRun(r.dir, { ev: "end", run_id: x.id, host_id: "h", ended_at: "2026-12-01T01:00:00Z", verdict: x.label, pr_url: null, pushed: null, worktree: "none", kept_reason: null, copy });
+    }
+    return { d, dir: r.dir };
+  };
+  await leg("CM1 too few runs: 2 with (one an older run whose knowledge.pack event kept facts) and 1 without says so in plain words with the minimum and why; nothing claimed", () => {
+    const { dir } = seedCompare("cm1", "knowledge", [{ id: "e10-a", arm: "pack", label: "VERIFIED" }, { id: "e10-b", arm: "with", label: "PARTIAL" }, { id: "e10-c", arm: "off", label: "VERIFIED" }]);
+    const c = ca.compare("knowledge", "x", ca.armRuns(dir, "knowledge"));
+    eq([c.with.n, c.without.n, c.enough, c.enough_pairs, c.verdict], [2, 1, false, false, "Too few runs to say anything about shared knowledge: 2 with and 1 without (0 pairs); at least 5 in each arm, or 5 pairs, are needed, because with fewer one run moves the finish rate by 20 points or more."], "too few");
+  });
+  await leg("CM2 enough runs: finish rate, median cost (unpriced runs counted apart), median time and mean fix rounds per arm; without joins switched-off and nothing-to-read runs; an older run with no record is unknown and a run with no copy is counted apart", () => {
+    const runs: Seed[] = [
+      ...[1, 2, 3, 4, 5].map((i): Seed => ({ id: `e10-w${i}`, arm: "with", label: i <= 4 ? "VERIFIED" : "PARTIAL", usd: i === 5 ? null : i, wall: 60 * i, fixes: i === 1 ? 2 : 0 })),
+      ...[1, 2, 3].map((i): Seed => ({ id: `e10-o${i}`, arm: "off", label: i === 1 ? "ALREADY_SATISFIED" : "FAILED", usd: 2, wall: 300, fixes: 1 })),
+      ...[1, 2].map((i): Seed => ({ id: `e10-n${i}`, arm: "none", label: i === 1 ? "VERIFIED" : "PARTIAL", usd: 4, wall: 900, fixes: 3 })),
+      { id: "e10-u", arm: "unknown", label: "VERIFIED" }, { id: "e10-x", arm: "nocopy", label: "VERIFIED" },
+    ];
+    const { dir } = seedCompare("cm2", "knowledge", runs), c = ca.compare("knowledge", "x", ca.armRuns(dir, "knowledge"));
+    eq([c.with.n, c.with.finished, c.with.median_usd, c.with.priced, c.with.median_seconds, c.with.mean_fix_rounds], [5, 4, 2.5, 4, 180, 0.4], "with");
+    eq([c.without.n, c.without.finished, c.without.median_usd, c.without.median_seconds, c.without.mean_fix_rounds, c.without_off, c.without_none, c.unknown, c.no_copy, c.enough], [5, 2, 2, 300, 1.8, 3, 2, 1, 1, true], "without");
+    yes(/^Measured over 5 runs with shared knowledge and 5 without; only the 0 pairs ran the same issue, the arm totals mix different issues and times\. These are counts and medians, not a significance test/.test(c.verdict), c.verdict);
+  });
+  await leg("CM3 pairs: two runs of the same issue sharing LOKI_COMPARE_ID, one in each arm, count as a pair (two different issues with one id do not); better means finished where the other did not; 5 pairs are enough on their own", () => {
+    const runs: Seed[] = [];
+    for (const [i, a, b] of [[1, "VERIFIED", "PARTIAL"], [2, "VERIFIED", "VERIFIED"], [3, "PARTIAL", "VERIFIED"], [4, "VERIFIED", "FAILED"], [5, "PARTIAL", "PARTIAL"]] as [number, string, string][])
+      runs.push({ id: `e10-p${i}w`, arm: "with", label: a, pair: `k${i}`, issue: 10 + i }, { id: `e10-p${i}o`, arm: "off", label: b, pair: `k${i}`, issue: 10 + i });
+    runs.push({ id: "e10-lone", arm: "with", label: "VERIFIED", pair: "k9" }, { id: "e10-xa", arm: "with", label: "VERIFIED", pair: "k8", issue: 20 }, { id: "e10-xb", arm: "off", label: "FAILED", pair: "k8", issue: 21 });
+    const { dir } = seedCompare("cm3", "knowledge", runs), c = ca.compare("knowledge", "x", ca.armRuns(dir, "knowledge"));
+    eq([c.pairs, c.enough_pairs, c.enough], [{ n: 5, with_better: 2, without_better: 1, same: 2 }, true, true], "pairs");
+  });
+  await leg("CM4 outcomes: the arm comes from outcomes-brief.json (a block of bytes, switched off, or nothing), and merged as delivered is read from outcomes.jsonl; loki runs --compare prints the table and a bad name exits 1", async () => {
+    const { d, dir } = seedCompare("cm4", "outcomes", [{ id: "e10-a", arm: "with", label: "VERIFIED" }, { id: "e10-b", arm: "off", label: "VERIFIED" }, { id: "e10-c", arm: "none", label: "PARTIAL" }]);
+    rr.appendOutcome(dir, { v: 1, run_id: "e10-a", pr_url: "https://github.com/acme/cm4/pull/1", read_at: "2026-12-02T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-12-01T12:00:00Z", delivered_head: "a".repeat(40), final_head: "a".repeat(40), edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null });
+    const c = ca.compare("outcomes", "x", ca.armRuns(dir, "outcomes")), lines: string[] = [];
+    const rc0 = ca.runCompare("outcomes", false, { repoDir: d, out: (s: string) => lines.push(s) });
+    const bad = ca.runCompare("nonsense", false, { repoDir: d, out: () => {} });
+    eq([c.with.n, c.with.merged_as_delivered, c.with.outcomes_read, c.without_off, c.without_none, rc0, bad], [1, 1, 1, 1, 1, 0, 1], "outcomes arm");
+    yes(lines.join("").startsWith("Earlier-outcomes block in github.com/acme/cm4:\n  with     runs   1  finished 100% (1)") && lines.join("").includes("Too few runs to say anything about the earlier-outcomes block"), lines.join(""));
   });
 }
 

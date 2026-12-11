@@ -391,10 +391,11 @@ export const OUTCOMES_RUN_DEADLINE_MS = 10_000;
 export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runId: string }, task: string, o: { env?: NodeJS.ProcessEnv; gh?: OutcomeGh; clock?: () => number } = {}): Promise<string | null> {
   const env = o.env ?? process.env;
   try {
-    if (/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim())) return null;
+    const cmp = (await import("../metrics/compare_arms.ts")).comparisonId(env); // #773: a with/without pair shares it
+    if (/^(0|off|false|no)$/i.test((env["LOKI_OUTCOMES"] ?? "").trim())) { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ off: true, bytes: 0, comparison_id: cmp })}\n`, "utf8"); } catch { /* evidence only */ } return null; }
     const fresh = await refreshOutcomes(ctx.repoDir, { env, exceptRun: ctx.runId, deadlineMs: OUTCOMES_RUN_DEADLINE_MS, ...(o.gh ? { gh: o.gh } : {}), ...(o.clock ? { clock: o.clock } : {}) }); // an issue run waits at most ~10 s: the rest is read by loki runs --outcomes or the next run
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
-    const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ refreshed: fresh.read, skipped_for_time: fresh.skipped_for_time, ...(fresh.skipped ? { refresh_skipped: fresh.skipped } : {}), ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
+    const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ refreshed: fresh.read, skipped_for_time: fresh.skipped_for_time, comparison_id: cmp, ...(fresh.skipped ? { refresh_skipped: fresh.skipped } : {}), ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
     if (!rows.length) { note({ rows: [], relevant: null, advice: null, bytes: 0 }); return null; }
     const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
     const { judge } = await import("../features/opus_consult.ts");

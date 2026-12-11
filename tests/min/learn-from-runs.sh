@@ -786,6 +786,11 @@ case "$res" in *PASS*) ;; *) bad "loop driver printed no legs: $(head -3 <<< "$r
 # KNOWLEDGE.md (on by default): no loki.yaml writes a run file and the page; the first run fills setup and test from the card; a second run adds one
 # line; two run files in any order give a byte-identical page; a stale page is regenerated; the AGENTS.md pointer is added once; pointer: false adds
 # none; the 11.214.0 flat layout is still read; the pointer and knowledge files add no scope note; loki knowledge on|off edits loki.yaml.
+# #796 and #773 (written 2026-12-11, not yet run in this suite; each plant tried once against the legs run directly): the card's setup script becomes
+# numbered cited steps (plant K1: the squashed script as one fact); the first page carries the Project Model's test command (plant K2: initialFacts skips
+# commands.test); knowledge-read.json is written with or without a read, with LOKI_COMPARE_ID and the project-docs passages (plant K3: written only
+# when facts were read); a proof-harness setup script gives only the steps a person runs, cited, and a (cd x && cmd) card command reaches the page
+# (plants K4: citeStep without the cd chain; K5: no heredoc skip; K6: no manifest-script citation).
 # READ PATH (same driver): CLAUDE.md, rules and AGENTS.md come from the base commit, never the run branch; symlink refused; cut recorded; bidi
 # stripped by the one shared function; opencode base copy; host kind per remote; rungs L0/L1/L2 with reasons through a fake exec (no network).
 mkdir -p "$T/home-know"
