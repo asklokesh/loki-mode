@@ -78,8 +78,8 @@ export function usageLimitOfRun(ev: readonly EventEnvelope[]): { stage: string; 
 export function usageWaitsOf(ev: readonly EventEnvelope[]): { count: number; seconds: number } {
   const at = currentAttempt(ev); let count = 0, seconds = 0;
   at.forEach((e, i) => {
-    if (e.type !== "session.waiting" || e.data.heartbeat === true) return;
-    const end = at.slice(i + 1).find((x) => x.type !== "session.waiting") ?? at[at.length - 1]!, s = (Date.parse(end.ts) - Date.parse(e.ts)) / 1000;
+    if (e.type !== "session.waiting" || e.data.reason !== "usage_limit" || e.data.heartbeat === true) return; // a pause also sends session.waiting (reason "paused", util/run_control.ts): never a usage wait
+    const end = at.slice(i + 1).find((x) => x.type !== "session.waiting" || x.data.reason !== "usage_limit") ?? at[at.length - 1]!, s = (Date.parse(end.ts) - Date.parse(e.ts)) / 1000;
     count++; if (Number.isFinite(s) && s > 0) seconds += s;
   });
   return { count, seconds };
