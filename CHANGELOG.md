@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.225.0 (2026-12-10)
+
+Roadmap item 5, learn from outcomes, and filters on the rest of the Hub.
+
+### Added: learn from outcomes
+- Loki reads what happened to its earlier pull requests on a repository: merged, closed or still open; whether people changed the work after it was delivered (counts of commits, files and lines, and file names, never contents); whether it was later reverted; and the check results. It reads only, from the repository's own host, and only when `gh` is signed in there.
+- The outcomes are recorded per repository, next to the run record.
+- An issue run gets a short block about them in the builder's brief when a model reading them judges them relevant to the task, with the evidence rows shown. It is advice only and changes no label. `LOKI_OUTCOMES=off` turns it off.
+- `loki runs --outcomes` prints the table.
+
+### Added: filters on the rest of the Hub
+- Changes, Spend and results, Why runs fail and the audit log can be filtered by repository, runner, person, model and date (the audit log: who, action and date). Filters are applied on the server where a list is paged, and they are part of the page link.
+- The repository page lists the runners that worked on it.
+
+### Fixed
+- The Evidence section of release notes no longer prints paths from the machine that made the release.
+
+### Limits
+- Checked by typecheck, by running the changed functions directly, and by read-only reads of real pull requests. The test suites were not run, and no run has yet carried the outcomes block in its brief.
+- An issue run on a repository with earlier pull requests makes one more small model call and waits at most 10 seconds for the reads; what is not read in time is read by the next run or the command.
+- "Changed after delivery" compares the delivered commit with the pull request's final head, not with the merge commit. Only check runs are read, not commit statuses.
+- Whether this advice improves later runs is not measured.
+- Filter choices list the people, models and runners seen in the newest runs. Why runs fail has no filter by label. No page was checked in a browser.
+
+### Truth meter
+- Truth meter: not measured on this candidate (d056283f1); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (d056283f1).
+- False VERIFIED set: not run on this candidate (d056283f1).
+- Blind score: not run on this candidate (d056283f1).
+- Real runs: not run on this candidate (none recorded for v11.225.0).
+
 ## v11.224.0 (2026-12-10)
 
 Roadmap items 4 and 9. Zero false VERIFIED: a set of known-wrong changes that Loki is run against, with the ones it misses published as named gaps. Release discipline: every release now states its evidence. Also four small honesty fixes in the Hub and the command line.
