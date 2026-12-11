@@ -29,8 +29,9 @@ GitHub  --webhook-->  receiver  --enqueue-->  Hub queue  --lease-->  worker  -->
 
 The **receiver** (`autonomy/trigger-server.py`, `receiver.enabled=true`, off by
 default) checks the webhook's HMAC signature and turns an opened issue into a
-`start` item on the Control Plane's work queue. It holds the Hub owner token
-(enqueueing is owner-only today) and no model key or GitHub token, so it builds
+`start` item on the Control Plane's work queue. It holds an intake-role API
+token (it may add queue items for its organisation's repositories and nothing
+else) and never the owner token, a model key or a GitHub token, so it builds
 nothing.
 
 The **workers** (`loki queue work`, `worker.mode` deployment or serverless with
@@ -69,9 +70,15 @@ the webhook secret as a value:
 
 ```bash
 kubectl create secret generic gh-hook --from-literal=github-webhook-secret='<that value>'
+# the receiver's own token: role intake (queue:enqueue only), in an organisation
+# that lists the repositories (LOKI_TENANCY=1 on the Hub; docs/authentication.md)
+loki enterprise token create hook-intake --org acme --role intake
+kubectl create secret generic loki-intake --from-literal=token='<the lkt_ token>'
 helm upgrade --install loki deploy/helm/autonomi \
   --set worker.mode=deployment --set worker.hubQueue.enabled=true \
-  --set receiver.enabled=true --set receiver.webhookSecret.name=gh-hook
+  --set controlplane.tenancy=true \
+  --set receiver.enabled=true --set receiver.webhookSecret.name=gh-hook \
+  --set receiver.tokenSecret.name=loki-intake
 ```
 
 The workers need the model key and a GitHub token in the chart's Secret
@@ -177,7 +184,8 @@ Putting an item on the queue starts a build, with no GitHub involved. This is
 the fastest way to prove a deployment works end to end, and it is how you
 re-drive a build that failed.
 
-Kubernetes: add a `start` item to the Hub's queue with the owner token (from a
+Kubernetes: add a `start` item to the Hub's queue with the owner token or an
+intake-role token of the repository's organisation (from a
 pod in the namespace, or through a port-forward to the Control Plane):
 
 ```bash

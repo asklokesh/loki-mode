@@ -522,7 +522,17 @@ export function mount(ctx: RouteCtx): void {
   const g = queueGuard(ctx, "work queue");
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
-  app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => enqueue(sqlite, b))));
+  // #828: an intake token (queue:enqueue) enqueues only for its own organisation's repositories; the owner enqueues for any. The open-item caps
+  // apply to both alike (enqueue); the halt stops leasing, not enqueueing, for both.
+  const scopedOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+  app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => {
+    const org = scopedOrg();
+    if (org !== null) {
+      const repo = typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : null;
+      if (repo === null || !orgRepos(ctx.db, org).includes(repo)) return { status: 403, body: { error: `this token may enqueue only for organisation ${org}'s repositories`, code: "repo_not_in_org" } };
+    }
+    return enqueue(sqlite, b);
+  })));
   app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {
     const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;

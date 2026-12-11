@@ -460,10 +460,16 @@ service:
 # Needs the Hub queue: worker.mode deployment or serverless with
 # worker.hubQueue.enabled (the render fails otherwise).
 #
-# Token: enqueueing (POST /v1/queue/items) is owner-only on the Hub today (a
-# worker-role token gets 403), so the receiver reads the Control Plane owner
-# token (secrets.controlTokenKey in the control token Secret). There is no
-# narrower enqueue scope yet.
+# Token: the receiver never gets the owner token. It needs an intake-role API
+# token (scope queue:enqueue: it may add queue items for its organisation's
+# repositories and nothing else; not lease, cancel, read items or change
+# settings), so the Hub must run with tenancy on (controlplane.tenancy=true)
+# and the organisation must list the repositories. Create the token and put it
+# in a Secret you manage:
+#   loki enterprise token create hook-intake --org acme --role intake
+#   kubectl create secret generic loki-intake --from-literal=token='<lkt_...>'
+# The render fails without controlplane.tenancy, receiver.tokenSecret.name or
+# receiver.webhookSecret.name.
 #
 # The Service is ClusterIP; exposing it to GitHub (an Ingress or a load
 # balancer with TLS on the receiver's path) is left to the operator.
@@ -475,6 +481,10 @@ receiver:
   # Dispatch threads and the in-memory queue size of the trigger server.
   workers: 4
   queueSize: 64
+  # REQUIRED when enabled: an existing Secret holding the intake-role token.
+  tokenSecret:
+    name: ""
+    key: "token"
   # REQUIRED when enabled: an existing Secret holding the GitHub webhook secret
   # (GITHUB_WEBHOOK_SECRET); deliveries are checked against it (HMAC).
   webhookSecret:

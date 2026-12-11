@@ -1,12 +1,19 @@
 {{- /*
 Optional webhook receiver (receiver.enabled, off by default): autonomy/trigger-server.py with
 the Hub queue on, so a GitHub `issues` delivery becomes a `start` item the worker pods run.
-It holds the owner token (enqueue is owner-only on the Hub) and the webhook secret, and no
-model key or GitHub token. See the receiver block in values.yaml.
+It holds an intake-role token (queue:enqueue only: it can add items for its organisation's
+repositories and nothing else) and the webhook secret, never the owner token, a model key or a
+GitHub token. See the receiver block in values.yaml.
 */}}
 {{- if .Values.receiver.enabled }}
 {{- if not (include "autonomi.hubQueueOn" .) }}
 {{- fail "receiver.enabled needs the Hub queue: set worker.mode to deployment or serverless and worker.hubQueue.enabled=true (the receiver only enqueues; the workers run the builds)" }}
+{{- end }}
+{{- if not (include "autonomi.on" (list .Values "controlplane" "tenancy")) }}
+{{- fail "receiver.enabled needs controlplane.tenancy=true: the receiver authenticates with an intake-role API token, which the Hub accepts only with tenancy on (it never gets the owner token)" }}
+{{- end }}
+{{- if not .Values.receiver.tokenSecret.name }}
+{{- fail "receiver.enabled needs receiver.tokenSecret.name: an existing Secret holding an intake-role token (loki enterprise token create <name> --org <org> --role intake), key receiver.tokenSecret.key" }}
 {{- end }}
 {{- if not .Values.receiver.webhookSecret.name }}
 {{- fail "receiver.enabled needs receiver.webhookSecret.name: an existing Secret holding the GitHub webhook secret (key receiver.webhookSecret.key)" }}
@@ -62,8 +69,12 @@ spec:
               value: "control"
             - name: LOKI_CONTROL_URL
               value: "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}"
-            # Owner token: POST /v1/queue/items is owner-only on the Hub today.
-            {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
+            # An intake-role token (queue:enqueue only), never the owner token.
+            - name: LOKI_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.receiver.tokenSecret.name | quote }}
+                  key: {{ .Values.receiver.tokenSecret.key | quote }}
             - name: GITHUB_WEBHOOK_SECRET
               valueFrom:
                 secretKeyRef:

@@ -185,7 +185,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // cycle, its lease limited to its organisation's repositories (routes/queue.ts), and queue:stats for depth; enqueue, cancel, settings and
   // reading items stay the owner's.
   ["GET", "/v1/queue/items", "machine"],
-  ["POST", "/v1/queue/items", "machine"],
+  ["POST", "/v1/queue/items", "queue:enqueue"], // #828: the owner, or an intake token (its own organisation's repositories, routes/queue.ts)
   ["GET", "/v1/queue/items/:id", "machine"],
   ["GET", "/v1/queue/stats", "queue:stats"],
   ["POST", "/v1/queue/lease", "queue:work"],
@@ -233,7 +233,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];
-const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "runs:write": 4, "org:admin": 5, machine: 6 };
+const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "runs:write": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
 const COMPILED = ROUTE_SCOPES.map(([m, p, s]) => ({ m, re: toRe(p), s }));
 /** The scope a request needs, or null when no route declares it. Where several declarations match, the strictest wins. HEAD is GET. */

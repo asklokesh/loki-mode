@@ -27,6 +27,9 @@ answer.
 
 The store (the Control Plane's SQLite file, `~/.loki/control/control.db` by default, `LOKI_CONTROL_DB` or `--db` to change it) holds
 organisations, teams, users, memberships with a role (owner, admin, member, viewer), projects with their repositories, and API tokens.
+Two roles exist only for service tokens: `worker` (`queue:work` and `queue:stats`: lease and finish queue items of its organisation's
+repositories, and read the queue depth) and `intake` (`queue:enqueue`: add queue items for its organisation's repositories, nothing else; it
+cannot lease, cancel, read items or change settings). No other role holds a `queue:` scope, so an admin token gains neither.
 
 ```bash
 export LOKI_TENANCY=1
@@ -36,6 +39,7 @@ loki enterprise user create alice --email alice@example.com
 loki enterprise member add acme alice --role member
 loki enterprise token create alice-laptop --org acme --user alice --expires 90
 loki enterprise token create dash-bot --org acme --role viewer                # a service token (read only)
+loki enterprise token create hook-intake --org acme --role intake             # a webhook receiver: enqueue only
 loki enterprise token list [--org acme] [--all] [--json]
 loki enterprise token revoke alice-laptop --org acme
 ```

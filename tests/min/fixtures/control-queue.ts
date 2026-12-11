@@ -1416,6 +1416,30 @@ await leg("F4d worker token (#828): role worker holds only queue:work and queue:
   a.close();
 });
 
+await leg("F4e intake token (#828): role intake holds only queue:enqueue; it enqueues for its organisation's repositories and is refused everywhere else, another organisation's or a repository-less item included; the open-item cap applies; no other role or default token gains the scope", async () => {
+  eq(ten.ROLE_SCOPES.intake, ["queue:enqueue"], "the intake role");
+  for (const r of ["owner", "admin", "member", "viewer", "worker"]) ok(!(ten.ROLE_SCOPES[r] as string[]).includes("queue:enqueue"), `${r} does not hold queue:enqueue`);
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  ten.createOrg(a.db, { id: "acme" }); ten.createOrg(a.db, { id: "beta" });
+  ten.addProjectRepos(a.db, { orgId: "acme", repos: ["acme/api"] }); ten.addProjectRepos(a.db, { orgId: "beta", repos: ["beta/web"] });
+  const t = ten.createToken(a.db, { orgId: "acme", name: "hook", role: "intake" });
+  eq(t.scopes, ["queue:enqueue"], "an intake token carries the one scope by default");
+  ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
+  const adm = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" });
+  ok(!(adm.scopes as string[]).includes("queue:enqueue"), "an admin token made without scopes does not gain queue:enqueue");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: adm.token, body: { kind: "start", ref: "acme/api#9", repo: "acme/api" } })).status, 403, "admin token cannot enqueue");
+  const put = await call(a, "POST", "/v1/queue/items", { tok: t.token, body: { kind: "start", ref: "acme/api#1", repo: "Acme/API.git", request: { pr: true } } });
+  eq([put.status, (put.body.item as { repo: string } | undefined)?.repo], [201, "acme/api"], "it enqueues for its own organisation's repository");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: t.token, body: { kind: "start", ref: "beta/web#1", repo: "beta/web" } })).status, 403, "not for another organisation's repository");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: t.token, body: { kind: "trigger.job", ref: "x", repo: null } })).status, 403, "not without a repository of its organisation");
+  eq((await call(a, "POST", "/v1/queue/settings", { tok: "own", body: { max_open: 1 } })).status, 200, "owner sets a cap of one open item");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: t.token, body: { kind: "start", ref: "acme/api#2", repo: "acme/api" } })).status, 429, "the open-item cap applies to it");
+  const id = (put.body.item as { id: string }).id;
+  for (const [m, p, body] of [["POST", "/v1/queue/lease", { owner: "x" }], ["GET", "/v1/queue/items", undefined], ["GET", `/v1/queue/items/${id}`, undefined], ["POST", `/v1/queue/items/${id}/cancel`, {}], ["GET", "/v1/queue/settings", undefined], ["POST", "/v1/queue/settings", { halt: true }], ["GET", "/v1/queue/stats", undefined], ["GET", "/v1/runs", undefined]] as const)
+    eq((await call(a, m, p, { tok: t.token, body })).status, 403, `intake refused on ${m} ${p}`);
+  a.close();
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);

@@ -449,6 +449,23 @@ running with no worker at all and no error anywhere.
   serve the route to the owner token only, so a narrower token gets a 401 there
   and KEDA does not scale.
 
+### Webhook receiver (optional)
+
+`receiver.enabled=true` (off by default) runs `autonomy/trigger-server.py` as
+a Deployment and ClusterIP Service. A GitHub `issues` delivery becomes a
+`start` item on this release's Hub queue, and the workers run it with `--pr`;
+every other trigger source still runs inside the receiver pod and fails there,
+so subscribe the webhook to Issues only. The receiver holds the webhook secret
+(`receiver.webhookSecret`) and an intake-role API token
+(`receiver.tokenSecret`; `loki enterprise token create <name> --org <org>
+--role intake`), which may add queue items for its organisation's
+repositories and nothing else. It never mounts the owner token, a model key or
+a GitHub token. The render fails without the Hub queue (`worker.mode`
+deployment or serverless with `worker.hubQueue.enabled`), without
+`controlplane.tenancy=true` (the Hub accepts API tokens only with tenancy on),
+or without either secret name. Expose `/webhook` through your own Ingress with
+TLS. Rendered with `helm template` only; never installed on a real cluster.
+
 ### Worker sandbox and network
 
 - Every worker pod runs non-root with seccomp `RuntimeDefault`, no privilege

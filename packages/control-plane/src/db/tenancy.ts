@@ -13,7 +13,7 @@ import { actions, apiTokens, memberships, orgs, projectRepos, projects, teamMemb
 // Exactly the values autonomy/loki _loki_tenancy_on accepts, so the two never disagree (LOKI_TENANCY=tRuE is off in both).
 export const tenancyOn = (env: Record<string, string | undefined>): boolean => ["1", "true", "TRUE", "True"].includes(env.LOKI_TENANCY ?? "");
 
-export const ROLES = ["owner", "admin", "member", "viewer", "worker"] as const;
+export const ROLES = ["owner", "admin", "member", "viewer", "worker", "intake"] as const;
 export type Role = (typeof ROLES)[number];
 /** What a scoped token can be granted. `machine` (this machine's settings, runs started here, cross-organisation views) is never granted to a
  *  role: only the LOKI_CONTROL_TOKEN holder (the owner of this Control Plane) has it. */
@@ -21,7 +21,9 @@ export type Role = (typeof ROLES)[number];
 // API token can never ingest. It reaches POST /v1/ingest, POST /v1/runners/report and GET /v1/cost/usage (auth.ts ROUTE_SCOPES).
 // #828: `queue:work` (lease, heartbeat, complete, fail, release; lease is limited to the token's organisation's repositories) and `queue:stats`
 // (queue depth only, for an autoscaler) belong to the one role `worker` and to no other role, so no existing token or default token widens.
-export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "runs:ingest", "queue:work", "queue:stats", "machine"] as const;
+// #828: `queue:enqueue` (POST /v1/queue/items only, for its own organisation's repositories) belongs to the one role `intake`: what a webhook
+// receiver holds instead of the owner token. No other role gains it.
+export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "machine"] as const;
 export type Scope = (typeof SCOPES)[number];
 /** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
 export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
@@ -30,6 +32,7 @@ export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
   member: ["runs:read", "runs:write", "org:read"],
   viewer: ["runs:read", "org:read"],
   worker: ["queue:work", "queue:stats"], // #828: a queue worker's service token: create it with --role worker
+  intake: ["queue:enqueue"], // #828: a webhook receiver's service token: create it with --role intake
 };
 export const isRole = (r: unknown): r is Role => typeof r === "string" && (ROLES as readonly string[]).includes(r);
 export const isScope = (s: unknown): s is Scope => typeof s === "string" && (SCOPES as readonly string[]).includes(s);
