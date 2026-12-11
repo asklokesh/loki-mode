@@ -777,7 +777,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   let refusedAs: PreflightBlocker = "other"; // AN-08
   recS?.start(`loki/${runId}`);
   const res = await runSupervisor({
-    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: "gh is not signed in (run gh auth login to get a pull request next time)" } : {}),
+    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, sizedQuote: afterSizing, notProvenShown: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: "gh is missing or not signed in (install gh and run gh auth login to get a pull request next time)" } : {}),
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), // CLEAN-TITLE road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd,

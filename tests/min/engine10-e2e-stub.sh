@@ -5286,7 +5286,7 @@ ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/repo/.loki/runs/*/events.
 rg = next((e["data"] for e in ev if e["type"] == "rungs"), {})
 note = "noted" if "gh is not logged in" in open(sys.argv[1] + "/out.log").read() else "silent"
 print("%s|%s|%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for n in rg.get("not_reached", [])))), note))' "$l801_d")"
-case "$L801" in "0|gh is not signed in"*"|noted") ok "#801 rungs reason: gh not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
+case "$L801" in "0|gh is missing or not signed in"*"|noted") ok "#801 rungs reason: a gh that is missing or not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
 # ---- #801 RUNGS REASON end ----
 
 # ---- #230 SEALED HEAD: branchHeadProblem (util/run_outputs.ts, called by stages/pr.ts runPr before any push) passes a branch at the receipt's head_sha
