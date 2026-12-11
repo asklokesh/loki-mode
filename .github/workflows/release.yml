@@ -13,6 +13,7 @@ name: Release
 #   publish-python-sdk           PyPI loki-mode-sdk
 #   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature
 #   attach-sbom                  SPDX SBOMs (npm tarball, image) attached to the GitHub Release; provenance attested; all continue-on-error
+#   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
 # Tests, the PR fast tier, nightly, security audit, smoke and SDK-freshness
 # workflows were deleted: run them locally (bash scripts/local-ci.sh). Every publish job is idempotent on
 # rerun; npm is never unpublished (npm deprecate is allowed).
@@ -305,6 +306,73 @@ jobs:
           set -uo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
           bash scripts/npm-dist-tags.sh "$VERSION"
+
+  # MCP registry (#215): io.github.asklokesh/loki-mode points at the npm package, and the registry checks that package (package.json
+  # mcpName) when it takes a version, so this runs only after verify-npm-registry proved npm serves it. GitHub OIDC (id-token: write), no
+  # stored credential. mcp-publisher is pinned and its Sigstore bundle verified before it runs, as the registry's own GitHub Actions guide
+  # (docs/modelcontextprotocol-io/github-actions.mdx) does. Additive: nothing needs it and continue-on-error keeps a registry outage from
+  # failing the release; every failure prints one ::warning:: line naming what did not happen.
+  publish-mcp-registry:
+    needs: verify-npm-registry
+    if: ${{ !cancelled() && needs.verify-npm-registry.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.23
+    steps:
+      - name: Checkout (server.json and VERSION)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            VERSION
+            server.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check server.json names this version
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '\n' < VERSION)"
+          got="$(jq -r '[.version, (.packages[0].version // "")] | join(" ")' server.json)"
+          [ "$got" = "$VERSION $VERSION" ] || { echo "::warning::MCP registry not updated: server.json says '${got}', VERSION is ${VERSION} (the release is not affected)"; exit 1; }
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          if ! curl --fail --location --silent --show-error --max-time 60 --output "$archive" "$base_url/$archive" \
+             || ! curl --fail --location --silent --show-error --max-time 60 --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"; then
+            echo "::warning::MCP registry not updated: could not download mcp-publisher ${MCP_PUBLISHER_VERSION} (the release is not affected)"; exit 1
+          fi
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive" || { echo "::warning::MCP registry not updated: the mcp-publisher signature did not verify (the release is not affected)"; exit 1; }
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Publish server.json to the MCP registry (GitHub OIDC)
+        run: |
+          set -uo pipefail
+          VERSION="$(tr -d '\n' < VERSION)"
+          if ! ./mcp-publisher login github-oidc; then
+            echo "::warning::MCP registry not updated: mcp-publisher login github-oidc failed (registry down or OIDC refused; the release is not affected)"; exit 1
+          fi
+          out="$(./mcp-publisher publish 2>&1)"; rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::MCP registry not updated: mcp-publisher publish exited ${rc} for io.github.asklokesh/loki-mode ${VERSION}: $(printf '%s' "$out" | tail -1)"; exit 1
+          fi
+          echo "PUBLISHED io.github.asklokesh/loki-mode ${VERSION} to the MCP registry" >> "$GITHUB_STEP_SUMMARY"
 
   # Tag and GitHub Release. Needs nothing, so it runs in parallel with npm.
   release:
