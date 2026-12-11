@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.244.0 - the deploy gate takes the newest receipt that verifies; `loki cost` shows the current run; old proof-format tools removed
+
+More of the cleanup (#777, #838). Nothing here was run through the test suites yet; see Limits.
+
+### Fixed
+- `loki deploy --execute` and `loki github publish`: when more than one run recorded the commit being deployed, the gate takes the newest receipt that passes every check. Before, it read only the newest receipt and refused if that one did not pass, even when an earlier run of the same commit had verified. If none passes, the refusal gives the newest one's reason. Every check is unchanged.
+- The "Current run" section of `loki cost` (and `current_run` in `--json`) reads the newest run: the receipt's cost, or the sum of the run's cost events while it is still running, with tokens and model from the run's own events. It read a metrics folder the default engine does not write. `--json` gains `current_run.run_id`.
+
+### Removed
+- 23 scripts in the tools folder that read the proof format of older releases (receipt, merge-gate and cost tools), a helper they used and a page template. Nothing in Loki, its images or its workflows called them, and they found nothing to read.
+- The image-rendering packages and data file whose only user was the removed cockpit.
+
+### Changed
+- Two config keys nothing reads (`model.prompt_repetition`, `model.confidence_routing`) are accepted and ignored with a line each, and are out of the example config.
+
+### Size
+- 43 files, 137 lines added and 9,566 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; a frozen install and the build pass with the packages removed; the release syntax gate, version consistency and the secret scan pass; no label file changed.
+- The gate was tried on a temporary repository with two receipts for one commit: older verified and newer with a bad signature passes on the older; both bad refuses with the newer one's line; no receipt gives the no-receipt line. The cost section was tried on a temporary folder with an unsealed run.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). No real deploy was made.
+- `loki cost --detail` still reads the older metrics folder.
+- Ten other scripts in the tools folder have no caller either; they are not proof-format tools and were left.
+
+### Truth meter
+- Truth meter: not measured on this candidate (01fa960a2); no score exists on this machine.
+
 ## v11.243.0 - `loki deploy` and `loki github publish` work with the default engine's receipts
 
 A fault fix (#838) and more cleanup (#777). Nothing here was run through the test suites yet; see Limits.
