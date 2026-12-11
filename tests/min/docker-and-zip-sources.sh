@@ -757,7 +757,7 @@ ag_not="$(awk '/^_LOKI_AIRGAP_EGRESS_NOT=\(/{f=1;next} f&&/^\)/{f=0} f{gsub(/^ *
 ag_unlisted() {
     local n
     for n in $(cd "$1" && grep -rhoE 'LOKI_[A-Z_]*(URL|HOST|ENDPOINT|WEBHOOK|ISSUER)[A-Z_]*|DATABASE_URL' --exclude='*.md' --exclude-dir=node_modules --exclude-dir=dist "${AIRGAP_TREES[@]}" 2>/dev/null | sort -u); do
-        printf '%s\n%s\n' "$ag_registry" "$ag_not" | grep -qx "$n" || printf '%s ' "$n"
+        grep -qx "$n" <<<"$ag_registry"$'\n'"$ag_not" || printf '%s ' "$n" # here-string: no writer to kill under pipefail
     done
 }
 [ -n "$ag_registry" ] && [ -n "$ag_not" ] || bad "airgap registry: _LOKI_AIRGAP_EGRESS_ENV or _LOKI_AIRGAP_EGRESS_NOT is empty or unreadable"
