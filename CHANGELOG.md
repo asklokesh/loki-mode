@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.240.0 - a narrow intake role for the webhook receiver; audit pages that describe what exists; a server database URL is refused
+
+Security and honesty fixes (#828, #831, #832, #835) and more deletion (#777). Nothing here was run through the test suites yet; see Limits.
+
+### Security
+- A new `intake` role whose tokens can only queue work (`queue:enqueue`): they can POST to the queue and nothing else. No lease, no settings, no cancel, no reading items, and only for their own organisation's repositories. No existing role or token gains the scope. The open-item cap applies to it.
+- The chart's optional webhook receiver now uses an intake-role token from its own secret. It no longer holds the Hub owner token, a model key or a GitHub token. The chart refuses to render the receiver without tenancy on (the Hub accepts role tokens only then) or without that secret.
+- The Hub's database setting given a server database URL (for example one starting with postgres://) is refused at start with one line and a non-zero exit. Before, the URL was treated as a file path and the Hub quietly ran on a SQLite file named after it. The value is never echoed.
+- The chart refuses more than one Hub replica in every configuration. One combination of storage settings used to render two Hubs, each with its own separate database behind one service.
+
+### Audit, made true
+- Removed: the dashboard audit log writer and its settings (rotation, retention, syslog forwarding, the on and off switches). It belonged to a server removed long ago and nothing called it, so the audit entries four pages described were never written. `loki enterprise audit`, `loki audit log`, `loki audit count`, `loki audit link-manifest` and `loki audit verify-manifest` read or anchored files nothing writes; they are removed or point to where records live. Logs left by older installs can still be verified.
+- The audit pages now describe the three records that exist, each with how to read and export it: the event log of each run, the signed receipt (`loki verify`), and the Hub's record of who did what (GET /v1/audit).
+- The gaps are stated in those pages: no file, syslog or SIEM export of the Hub's records (paging the route is the only way out); no retention setting for them; no streaming to another system; actions taken outside the Hub are not recorded there; if writing a record fails the action still happens; without tenancy the actor is always "local"; lines appended to a run's event log after its seal are not covered by `loki verify`.
+- `loki heal --strict` and its setting are removed: they never blocked anything. The help says what `loki heal` enforces (the phase gate on `--resume`).
+
+### Removed
+- The unstarted HTTP API server (the api folder and its launcher, about 9,900 lines). Nothing in Loki started it; the Hub covers what it did. `loki api` itself is unchanged.
+- A setting nothing ever set (`LOKI_START_API`).
+
+### Changed
+- `loki config show` prints only settings something reads. It had been printing removed-engine values as current.
+- A config file that still sets the removed audit key, or the removed autonomy and perpetual-mode keys, validates with a line per key saying it is ignored.
+- The cost-controls page matches the code: two caps, cost and time, neither set by default; a cap reached before the seal ends BUDGET_STOP with exit 3 and the work is kept as a commit.
+- An enterprise page no longer promises staged-autonomy modes that nothing reads.
+
+### Size
+- 81 files, 843 lines added and 13,156 deleted.
+
+### Evidence
+- Type check clean for loki-ts and the control-plane server; the chart lints, renders in 13 configurations and refuses 4 invalid ones naming the missing value; the release syntax gate, version consistency and the secret scan pass; no label file changed.
+- The server database refusal was tried on five entry points in a throwaway folder: each exited non-zero with the line, no password appeared, no file was created.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). The new intake-role check parses but was not run.
+- The chart has never been installed on a real cluster; a manual scale of the Hub after install is not prevented by a render-time check.
+- Through the receiver only GitHub issue events reach the workers. With an intake token the receiver's own job and chat sources cannot lease work and fail in the receiver pod.
+- Still to come: `loki receipt list` and `loki receipt show` read a folder from older releases and show nothing; the compose file's receiver has the gap the removed chart had.
+
+### Truth meter
+- Truth meter: not measured on this candidate (4906eddd8); no score exists on this machine.
+
 ## v11.239.0 - a program opens its pull request and can span repositories; true Hub metrics; 33 old opt-out switches removed
 
 Fleet architecture lane 10 (#828) and a large cleanup (#777, #830, #833). Nothing here was run through the test suites or a real model run yet; see Limits.
