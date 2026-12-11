@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.226.2 (2026-12-10)
+
+First deletion pass: 2,349 lines removed, 10 added, no behaviour change intended.
+
+### Removed
+- 82 exported TypeScript declarations that nothing in the repository refers to, with the private helpers and imports only they used. Most are test hooks no test calls and leftover helpers in the modernize, contract, checkpoint and retry code.
+- Two source files no module imports (the old project graph builder and a satisfaction helper).
+- 19 shell functions nothing calls, including the body of the already refused `voice` command and nine unused terminal UI helpers.
+- Three scripts in `autonomy/` that nothing runs or documents: the old API server script (`loki api` has not started it for some time), a gate policy helper and a silence report helper.
+
+### Limits
+- Checked by typecheck, shell syntax checks and a repository-wide search showing each removed name is referenced nowhere else. The test suites were not run.
+- Not provable from inside the repository: that nothing outside it loads a removed test hook by name or runs one of the three removed scripts directly.
+- Larger removals are listed but not done, because they need the full test pass or a product decision: the bash bodies of commands that are already refused (about 3,900 lines), the legacy engine behind `--engine legacy` (about 30,000 lines), 111 undocumented environment switches and 52 old opt-out switches.
+
+### Truth meter
+- Truth meter: not measured on this candidate (a74aa3831); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (a74aa3831).
+- False VERIFIED set: not run on this candidate (a74aa3831).
+- Blind score: not run on this candidate (a74aa3831).
+- Real runs: not run on this candidate (none recorded for v11.226.2).
+
 ## v11.226.1 (2026-12-10)
 
 `loki start --help` now lists every option it accepts.
