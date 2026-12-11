@@ -496,7 +496,7 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   /** Set by the program driver (commands/issues_run.ts startProgram): the goal line ids the part was handed, the old-behaviour tests it seals, the later
    *  part that re-scoped it, its own measured cost (null when unmeasured) and whether it is the closing part. */
   lines?: string[]; seals?: string[]; superseded_by?: string | null; usd?: number | null; closing?: boolean }
-export interface ProgramWave { n: number; parts: Record<string, ProgramPart> }
+export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
 export interface ProgramInventory { patterns: string[]; commit: string | null; files: string[]; excluded: Record<string, string>; measured_at: string }
 /** How the oracle was shown to test something: the modernize oracle's own seal (its coverage floor), or the sealed tests run with the old units removed. */
@@ -504,7 +504,7 @@ export type OracleEvidence = { kind: "coverage"; mid: string; unit: string } | {
 export interface ProgramOracle { ref: string; commit: string; files: { path: string; sha256: string }[]; sealed_by: { part: string; receipt: string }; evidence: OracleEvidence | null }
 export interface ProgramAnswer { wave: number; at: string; source: string; text: string }
 export interface ProgramRecord extends MilestoneRecord {
-  goal: string; waves: ProgramWave[]; acceptance: AcceptanceLine[]; inventory: ProgramInventory | null; oracle: ProgramOracle | null; answers: ProgramAnswer[];
+  goal: string; waves: RecordWave[]; acceptance: AcceptanceLine[]; inventory: ProgramInventory | null; oracle: ProgramOracle | null; answers: ProgramAnswer[];
   opened_by: { host: string; pid: number; pid_start: string | null; at: string }; complete: boolean; best: { open: number; counted: number } | null;
   /** Set by the program driver: the branch the program works on, each planner session's cost (null when unmeasured) and when it was first opened. */
   branch?: string | null; plan_usd?: (number | null)[]; first_opened?: string;
@@ -578,8 +578,8 @@ export function findPart(rec: ProgramRecord, id: string): ProgramPart | null {
   return null;
 }
 /** Adds wave n+1 with its parts (ids unique in the wave; a dependency names a part of this wave or an earlier one). */
-export function planWave(p: Program, parts: { id: string; title: string; slice: string; depends_on?: string[] }[]): ProgramWave {
-  const wave: ProgramWave = { n: p.rec.waves.length + 1, parts: {} };
+export function addProgramWave(p: Program, parts: { id: string; title: string; slice: string; depends_on?: string[] }[]): RecordWave {
+  const wave: RecordWave = { n: p.rec.waves.length + 1, parts: {} };
   for (const x of parts) {
     if (!UNIT_ID_RE.test(x.id) || wave.parts[x.id]) throw new Error(`program part id ${JSON.stringify(x.id)} is not a valid unique id`);
     wave.parts[x.id] = { id: x.id, title: x.title, slice: x.slice, depends_on: [...(x.depends_on ?? [])], state: "planned", run_id: null, worktree: null, started_at: null, result: null, note: null };

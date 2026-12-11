@@ -424,7 +424,7 @@ const R = D + "/repo"; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", 
 for (const [n, c] of [["a.cbl", "A"], ["b.cbl", "B"], ["t.test", "T"]]) fs.writeFileSync(R + "/" + n, c + "\n");
 g(R, "add", "a.cbl", "b.cbl", "t.test"); g(R, "commit", "-q", "-m", "base"); const base = g(R, "rev-parse", "HEAD");
 const G1 = "modernize the app"; let p = rg.openProgram(R, G1);
-rg.planWave(p, [{ id: "p1", title: "one", slice: "s1" }, { id: "p2", title: "two", slice: "s2" }, { id: "p3", title: "three", slice: "s3" }, { id: "p4", title: "four", slice: "s4", depends_on: ["p2"] }]);
+rg.addProgramWave(p, [{ id: "p1", title: "one", slice: "s1" }, { id: "p2", title: "two", slice: "s2" }, { id: "p3", title: "three", slice: "s3" }, { id: "p4", title: "four", slice: "s4", depends_on: ["p2"] }]);
 rg.startPart(p, "p1", { run_id: null, worktree: null }); rg.finishPart(R, p, "p1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: base, receipt: null }, "HEAD");
 p = rg.readProgram(R, G1); const seen = [], tasks = {};
 const ms = ["one", "two", "three", "four"].map((t, i) => ({ n: i + 1, title: t, body: t }));
@@ -434,7 +434,7 @@ let q = rg.readProgram(R, G1).rec; const st = (r, id) => rg.findPart(r, id).stat
 f.push([seen.join("+"), st(q, "p1"), st(q, "p2"), st(q, "p3"), st(q, "p4"), code !== 0, tasks[3].includes("1. one") && !tasks[3].includes("2. two")].join(":"));
 g(R, "checkout", "-q", "-b", "side"); fs.writeFileSync(R + "/c.txt", "c\n"); g(R, "add", "c.txt"); g(R, "commit", "-q", "-m", "side"); const side = g(R, "rev-parse", "HEAD"); g(R, "checkout", "-q", "main");
 const P2 = rg.openProgram(R, "goal two");
-rg.planWave(P2, ["x1", "x2", "x3", "x4"].map((id) => ({ id, title: id, slice: id })));
+rg.addProgramWave(P2, ["x1", "x2", "x3", "x4"].map((id) => ({ id, title: id, slice: id })));
 rg.finishPart(R, P2, "x1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: base, receipt: "r1" }, "HEAD");
 rg.finishPart(R, P2, "x2", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: side, receipt: "r2" }, "side");
 rg.startPart(P2, "x3", { run_id: "e10-x3", worktree: rg.programWorktreeRoot(P2) + "/x3" });
@@ -445,7 +445,7 @@ f.push([rv.done.join("+"), rv.lost.join("+"), rv.inFlight.map((x) => x.id + "@" 
 const O = D + "/origin.git"; cp.execFileSync("git", ["init", "-q", "--bare", O]); g(R, "remote", "add", "origin", O); g(R, "push", "-q", "origin", "side:refs/heads/main"); g(R, "fetch", "-q", "origin");
 const remBefore = rg.partLanded(R, side, "refs/remotes/origin/main");
 g(R, "push", "-q", "-f", "origin", base + ":refs/heads/main"); g(R, "fetch", "-q", "origin");
-const P3 = rg.openProgram(R, "goal three"); rg.planWave(P3, [{ id: "y1", title: "y1", slice: "y1" }]); P3.rec.waves[0].parts.y1.state = "done"; P3.rec.waves[0].parts.y1.result = { verdict: "VERIFIED", rc: 0, head_sha: side, receipt: null }; rg.writeProgram(P3.path, P3.rec);
+const P3 = rg.openProgram(R, "goal three"); rg.addProgramWave(P3, [{ id: "y1", title: "y1", slice: "y1" }]); P3.rec.waves[0].parts.y1.state = "done"; P3.rec.waves[0].parts.y1.result = { verdict: "VERIFIED", rc: 0, head_sha: side, receipt: null }; rg.writeProgram(P3.path, P3.rec);
 f.push([remBefore, rg.partLanded(R, side, "refs/remotes/origin/main"), rg.recoverProgram(R, rg.readProgram(R, "goal three"), "refs/remotes/origin/main").lost.join("+")].join(":"));
 const mk = (n, closed, best = null) => ({ acceptance: Array.from({ length: n }, (_, i) => ({ id: "L" + (i + 1), state: closed.includes(i + 1) ? "proven" : "open" })), best });
 const ra = rg.waveProgress(mk(3, []), mk(8, [])), rb = rg.waveProgress(mk(8, [], ra.best), mk(8, [1, 2])), rc2 = rg.waveProgress(mk(8, [2], rb.best), mk(8, [1, 2]));
@@ -513,13 +513,13 @@ f.push([a0 === a1, j0 === j1, a0.startsWith(rs.NO_RUN_HINT), b0 === b1.replace(/
 // 2 a program: parts done, running (waiting on a usage limit), held, lost, superseded, not started; a dropped line; an open question
 const R = repo("prog"), GOAL = "port the billing app to go", head = g(R, "rev-parse", "HEAD"), RUN3 = "e10-20261211T010000Z-p3", RUN4 = "e10-20261211T010000Z-p4";
 const p = rg.openProgram(R, GOAL);
-rg.planWave(p, [{ id: "p1", title: "pin billing behaviour", slice: "s" }, { id: "p2", title: "port invoices", slice: "s" }, { id: "p3", title: "port taxes", slice: "s" }, { id: "p4", title: "port refunds", slice: "s" }, { id: "p5", title: "port reports", slice: "s" }]);
+rg.addProgramWave(p, [{ id: "p1", title: "pin billing behaviour", slice: "s" }, { id: "p2", title: "port invoices", slice: "s" }, { id: "p3", title: "port taxes", slice: "s" }, { id: "p4", title: "port refunds", slice: "s" }, { id: "p5", title: "port reports", slice: "s" }]);
 rg.finishPart(R, p, "p1", { run_id: null, verdict: "VERIFIED", rc: 0, head_sha: head, receipt: ".loki/runs/e10-p1/receipt.json" }, "HEAD");
 rg.finishPart(R, p, "p2", { run_id: null, verdict: "FAILED", rc: 1, head_sha: null, receipt: ".loki/runs/e10-p2/receipt.json" }, "HEAD");
 rg.startPart(p, "p3", { run_id: RUN3, worktree: null }); ev(R, RUN3, "run.started", {}); ev(R, RUN3, "session.waiting", { reason: "usage_limit", resets_at: "2026-12-12T03:00:00.000Z", heartbeat: false });
 rg.finishPart(R, p, "p4", { run_id: RUN4, verdict: "SPEC_CONFLICT", rc: 5, head_sha: null, receipt: null }, "HEAD"); ev(R, RUN4, "run.started", {}); ev(R, RUN4, "stage.completed", { task: "port refunds" }, "intake"); ev(R, RUN4, "run.completed", { verdict: "SPEC_CONFLICT" });
 p.rec.waves[0].parts.p5.state = "lost"; rg.writeProgram(p.path, p.rec);
-rg.planWave(p, [{ id: "p2", title: "port invoices, smaller", slice: "s" }]);
+rg.addProgramWave(p, [{ id: "p2", title: "port invoices, smaller", slice: "s" }]);
 const [L1, L2] = rg.addAcceptance(p, 1, [{ text: "invoices match" }, { text: "taxes match" }, { text: "fax export works" }]); rg.proveLine(p, L1, { part: "p1", receipt: ".loki/runs/e10-p1/receipt.json" }); rg.dropLine(p, "L3", "no customer uses fax");
 const s1 = await st.programStatus(R), c = s1.status.counts, t1 = await cap(R, []), jj = JSON.parse(await cap(R, ["--json"]));
 f.push([c.done, c.running, c.held, c.lost, c.superseded, c["not started"], s1.status.state, s1.status.waiting_for.reason, s1.status.waiting_for.resets_at, s1.status.wave, s1.status.acceptance.proven + "/" + s1.status.acceptance.total, s1.status.acceptance.dropped[0].reason,

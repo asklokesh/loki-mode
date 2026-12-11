@@ -1208,7 +1208,7 @@ async function runPartsLocal(o: EpicCoreIn, d: EpicDeps, plan: Extract<Decomposi
   let prior: import("../features/speed/run_group.ts").ProgramRecord | null = null;
   try { const j = JSON.parse(readFileSync(path, "utf8")) as import("../features/speed/run_group.ts").ProgramRecord; prior = j && j.spec_sha256 === key && Array.isArray(j.waves) && j.waves.length === 1 ? j : null; } catch { /* a first run of these parts */ }
   const prog = { path, rec: prior ?? { spec_sha256: key, spec_path: null, milestones: [], goal: o.issue.title, waves: [], acceptance: [], inventory: null, oracle: null, answers: [], opened_by: { host: osHostname(), pid: process.pid, pid_start: null, at: new Date().toISOString() }, complete: false, best: null } };
-  if (!prior) rg.planWave(prog, order.map((s) => ({ id: safe.get(s.id)!, title: s.title, slice: s.title, depends_on: s.depends_on.map((x) => safe.get(x)!) })));
+  if (!prior) rg.addProgramWave(prog, order.map((s) => ({ id: safe.get(s.id)!, title: s.title, slice: s.title, depends_on: s.depends_on.map((x) => safe.get(x)!) })));
   await rg.runMilestonesLocal(missions, { repoDir: o.repoDir, env: { ...o.env, ...o.childEnv }, provider: o.provider, spec, specPath: null, say: d.out, out: () => {}, program: { prog, ids: order.map((s) => safe.get(s.id)!) },
     run: async (task, ro) => {
       const s = order[ro.part - 1]!; // keyed by the part the runner is told, so a skipped or held part never shifts another part's result
@@ -1416,7 +1416,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       rg.recoverProgram(o.repoDir, p, "HEAD"); // a part whose commit left HEAD is lost and its lines reopen
       if (await capReached()) { stopped = "the user's cap was reached"; break; }
       const last = p.rec.waves.at(-1), resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
-      let wave: import("../features/speed/run_group.ts").ProgramWave, before: import("../features/speed/run_group.ts").ProgramRecord;
+      let wave: import("../features/speed/run_group.ts").RecordWave, before: import("../features/speed/run_group.ts").ProgramRecord;
       if (last && resume.length) { wave = last; before = structuredClone(p.rec); d.out(`loki: program ${progId}: continuing round ${wave.n} (${resume.map((x) => x.id).join(", ")})\n`); }
       else {
         const n = p.rec.waves.length + 1;
@@ -1441,7 +1441,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (plan.kind === "complete") {
           const lines = p.rec.acceptance.filter((l) => l.state !== "dropped");
           const id = `close-${n}`;
-          wave = rg.planWave(p, [{ id, title: `Re-prove every goal line on the final tree (${id})`, slice: ["This is the closing part of a larger goal that was built in earlier parts, all already in this folder.",
+          wave = rg.addProgramWave(p, [{ id, title: `Re-prove every goal line on the final tree (${id})`, slice: ["This is the closing part of a larger goal that was built in earlier parts, all already in this folder.",
             "Do not build anything new. Check each acceptance line below against this tree, prove it by running the code, and change code only where a line is not met. If every line already holds, make no change.",
             `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].join("\n\n") }]);
           Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id) }); rg.writeProgram(p.path, p.rec); // complete is written only when the closing part shows every line on the final tree, so a wait during it leaves the program open
@@ -1449,7 +1449,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         } else {
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           for (const s of plan.slices) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
-          wave = rg.planWave(p, plan.slices.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x)!),
+          wave = rg.addProgramWave(p, plan.slices.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x)!),
             slice: [`This is part ${ids.get(s.id)} of round ${n} of a larger goal delivered in parts; earlier parts are already built in this folder. Implement only this part.`, `Part: ${s.title}`, s.files.length ? `Likely files: ${s.files.join(", ")}` : "", `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].filter(Boolean).join("\n\n") })));
           for (const s of plan.slices) {
             const id = ids.get(s.id)!, x = wave.parts[id]!, known = (s.lines ?? []).filter((l) => p!.rec.acceptance.some((a) => a.id === l));
