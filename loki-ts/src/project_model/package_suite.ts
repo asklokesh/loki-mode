@@ -63,6 +63,17 @@ export function workspaceWideFiles(specs: readonly { cwd: string }[], changed: r
   const inPkg = (f: string): boolean => below.some((d) => f === d || f.startsWith(`${d}/`));
   return { files: changed.filter((f) => !f.startsWith('"') && !inPkg(f) && WORKSPACE_WIDE.test(f)), judgeable: !changed.some((f) => f.startsWith('"')) };
 }
+/** RELEASE D3: why the suites in scope are in scope, one receipt line: how many of all, the packages the changed files own, those added as dependents,
+ *  and the file that put every suite in scope (a workspace-wide file, or an unreadable path) when that is the reason. Lets a run that checked the whole
+ *  workspace say why. Pure. */
+export function scopeLine(all: readonly { cwd: string }[], run: readonly { cwd: string }[], changed: readonly string[], roots: readonly string[] = []): string {
+  const clean = (d: string): string => d.replace(/\/+$/, "") || ".", dirs = [...new Set([...all.map((s) => clean(s.cwd)), ...roots.map(clean)])];
+  const ww = workspaceWideFiles(all, changed, roots), quoted = changed.find((f) => f.startsWith('"'));
+  const ownerOf = (f: string): string | undefined => dirs.filter((d) => d === "." || f === d || f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
+  const owned = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))].sort(), inRun = [...new Set(run.map((s) => clean(s.cwd)))], deps = inRun.filter((d) => !owned.includes(d)).sort();
+  const why = quoted ? `every suite: an unreadable changed path (${quoted.slice(0, 80)})` : ww.files.length && run.length === all.length ? `every suite: workspace-wide file ${ww.files.slice(0, 3).join(", ")}` : `owned: ${owned.slice(0, 8).join(", ") || "none"}${deps.length ? `; dependents of those: ${deps.length} (${deps.slice(0, 5).join(", ")}${deps.length > 5 ? ", ..." : ""})` : ""}`;
+  return `${NA_PREFIX}verify scope: ${run.length} of ${all.length} package suites checked; ${why}`;
+}
 /** RELEASE D3: a model's reading of workspace-wide changes: whether every package must be checked, and if not which packages (by dir) they can affect. */
 export interface ScopeJudgment { full: boolean; packages: string[]; reason: string }
 export function scopeJudgmentOf(v: unknown, dirs: readonly string[]): ScopeJudgment | null {
@@ -178,6 +189,7 @@ export async function runPackageSuites(
   const specs = sc ? sc.run : opts.ownedOnly ? ownedSuites(all, opts.changed ?? []) : all; // NTF: the suites of the packages that own the changed files, never the whole workspace
   if (!specs.length && !sc) return false;
   for (const s of sc?.skipped ?? []) notProven.add(scopedOutNote(s));
+  notProven.add(sc && opts.changed ? scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root)) : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
   for (const spec of specs) {
     const { name, cmd, cwd, run: line, go } = spec, timeoutMs = typeof opts.timeoutMs === "function" ? opts.timeoutMs() : opts.timeoutMs;
     const reused = opts.reuse?.({ name, cmd, cwd }) ?? null;

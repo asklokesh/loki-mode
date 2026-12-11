@@ -2690,5 +2690,11 @@ const jd = ps.scopeJudgmentOf({ full: false, packages: ["packages/b/", "nope"], 
 console.log([d1.join(","), ww.files.join(","), q, jd.packages.join(","), narrow.run.map((s) => s.cwd).join(","), String(ps.scopeJudgmentOf({ full: "no" }, roots))].join("|"));' 2>&1)"
 [ "$D13" = "true,true,true,false|package-lock.json|false|packages/b|packages/a,packages/b,packages/c|null" ] \
     && ok "D1 base dependencies through the view when the plain link is refused, opt-out kept; D3 workspace-wide files judged, unknown dirs dropped, the narrowed scope keeps owned, named and dependent packages" || bad "D1/D3 gave: $D13"
+# RELEASE D3 scope reason (written, not run): every verify that runs package suites records why they were in scope, so a run that checked the whole
+# workspace says whether a workspace-wide file, an unreadable path or the dependency closure did it. Plant: scopeLine drops the dependents part (row 1 lacks it).
+D3S="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const ps = await import("./src/project_model/package_suite.ts"), all = [{ cwd: "packages/a" }, { cwd: "packages/b" }, { cwd: "packages/c" }, { cwd: "." }], roots = all.map((s) => s.cwd), dep = (r) => (r === "packages/c" ? ["packages/a"] : []);
+console.log([["packages/a/x.ts"], ["yarn.lock"]].map((ch) => ps.scopeLine(all, ps.scopedSuites(all, ch, dep, roots).run, ch, roots)).join("|"));' 2>&1)"
+[ "$D3S" = "n/a: verify scope: 2 of 4 package suites checked; owned: packages/a; dependents of those: 1 (packages/c)|n/a: verify scope: 4 of 4 package suites checked; every suite: workspace-wide file yarn.lock" ] && ok "D3 scope reason: the receipt says how many suites ran and why" || bad "D3 scope reason gave: $D3S"
 
 finish
