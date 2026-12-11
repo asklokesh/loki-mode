@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.227.0 (2026-12-10)
+
+A run that would end FAILED or PARTIAL now keeps working in the same run. A model reads each open item and decides whether Loki can fix it now.
+
+### Added
+- Fix in run, on by default. Before sealing, a run whose reading is FAILED or PARTIAL hands its open items and their evidence to a model, which puts each one in one of three outcomes: fix now (with an instruction for the builder), not this change's fault, or cannot be done in this run. The reason for each is written on the receipt and in the Outcome.
+- Items the model marks fix now go to a fix round in the same run: one builder session, a verify, the proof re-check, a commit and a new reading. Rounds repeat until the run reads VERIFIED or a round makes no progress.
+- A round's verify first runs the checks that were failing and the tests of the files the round changed. A failure there ends the round without running the rest. A pass runs everything else, so VERIFIED always rests on a complete verify.
+- A measured fact is never re-judged. A check that was measured as failing before the change, or that Loki could not finish checking, is always "not this change's fault".
+- A round that changes nothing, or that does not improve the reading, is undone before anything is published, so the label can only improve. The undo touches only what the round committed.
+- There is no default budget for these rounds. Only caps you set apply.
+- There is no new switch. `LOKI_JUDGE=off`, which already turns Loki's model judgments off, turns this off too.
+
+### Changed
+- `--verified` runs now publish the reading their closure rounds kept, instead of evaluating the seal a second time.
+- A run whose normal fix rounds stalled now also gets these rounds.
+
+### Limits
+- Not measured on a real run. The model's decisions, how often a round fixes something, and the added cost are unknown. Listed as experimental.
+- A round that fixes its items still pays one complete verify, the one VERIFIED needs. The saving on a failing round is not measured on a real repository.
+- The judge has a per-run call limit (6 by default, `LOKI_JUDGE_MAX`). At the limit, or when the judge gives no usable answer, the run seals its last kept reading, as before this release.
+- This does not catch a wrong change that reads VERIFIED: nothing holds such a run, so it never enters a fix round.
+- Checked by typecheck, seven stand-in runs with an injected judge answer (a fix that turns FAILED into VERIFIED, a "cannot" that spends no session, a round that closes nothing and is undone with a person's edit left intact, and four on which checks a round runs), and the calibration replay, which ran on the commit before the round's verify was narrowed and does not reach a fix round. The stand-in runs all start from FAILED. The test suites were not run.
+
+### Truth meter
+- Truth meter: not measured on this candidate (a5fbd5c14); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (a5fbd5c14).
+- False VERIFIED set: not run on this candidate (a5fbd5c14).
+- Blind score: not run on this candidate (a5fbd5c14).
+- Real runs: not run on this candidate (none recorded for v11.227.0).
+
 ## v11.226.2 (2026-12-10)
 
 First deletion pass: 2,349 lines removed, 10 added, no behaviour change intended.
