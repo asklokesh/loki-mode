@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.221.0 (2026-12-10)
+
+Roadmap item 8, first part: verify stops wasting the run and stops blaming a change for failures that were already there. Found on a blind comparison run where Loki ended FAILED on a change that broke nothing, after two hours and eight times the cost of plain Claude Code.
+
+### Fixed
+- On a large repository, failing checks are now measured on the base commit with the repository's dependencies available. Before, a dependency folder with more than 50,000 entries was not linked into the base copy, every base run died on its first import, and every failure that was already there was counted against the change. On the measured run that turned 45 old failures into a FAILED label.
+- When the base cannot be measured, a failing check is attributed before any fixing: a check in a package the change touched, or one that depends on it, still gets a fix round; a check in an untouched, unrelated package is held as "base not measured, not attributed to this change"; where the structure is not known a model reads the failure and the changed files, and "cannot tell" gets one fix round at most. The receipt records how each check was attributed.
+- A fix round that changes no file ends fixing at once. Before, the same tree was checked again and a second empty round was allowed; on the measured run that cost 70 minutes.
+- Loki's own log folder is written at the repository root, never under the folder a command happened to run in. Before, a command run inside a folder of Rust crates left a `.loki` folder there, and Cargo failed to load the workspace.
+- A change to a lockfile, root manifest or shared config no longer runs every package's tests when a model reading that change says other packages cannot be affected. With no answer, everything runs, as before.
+- Verify records which package suites it checked and why, so a run that checks everything says what made it do so.
+
+### Limits
+- Checked by typecheck and by running the changed functions directly. The test suites were not run on this change, and no real run has been made on this version. The expected saving on the measured run (about 70 minutes and under 2 USD of a 2 hour, 8 USD excess) is an estimate.
+- On the measured run the change touched 9 packages, 4 of them libraries many others use, so verify ran the full suites of 26 packages (the 9 plus those that depend on them), about 18 minutes. Running dependents' whole suites is unchanged in this release.
+- A Rust check still cannot be measured on the base commit; it is attributed by structure instead.
+- Most of the extra cost on the measured run was in the build session itself, not in verify. That is not addressed here.
+
+### Truth meter
+- Truth meter: not measured on this candidate (8f2bb9c83); no score exists on this machine.
+
 ## v11.220.0 (2026-12-10)
 
 Runners have an identity. Every run says which runner ran it and who started it, the Runners page and the work lists can be filtered, and the counts on the Runners page are true.
