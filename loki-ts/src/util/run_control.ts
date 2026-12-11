@@ -1,9 +1,10 @@
 // P12-10: pause / resume / cancel requests for a Loki 10 run. `loki pause|resume|cancel` write one small request file in the
 // run dir; the engine reads it at stage boundaries only (never mid-stage). A cancel records cancel_requested then
 // cancel_effective. An unknown or malformed request is ignored. No existing module owns run-control requests (grepped src/).
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultBudgetsOn, hangSilenceS } from "../engine10/types.ts";
+import { runOwnerAlive, verifyRunPid } from "./run_pid.ts";
 
 export const RUN_CONTROL_FILE = "control-request.json";
 export type RunControlAction = "pause" | "resume" | "cancel";
@@ -14,6 +15,23 @@ export function writeRunControl(runDir: string, action: RunControlAction, ts: nu
   const p = join(runDir, RUN_CONTROL_FILE), tmp = `${p}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ action, ts }));
   renameSync(tmp, p);
+}
+
+/** The newest run under a runs root (<repo>/.loki/runs) whose supervisor is alive (its run.pid names a live process with the recorded start time), or
+ *  null. `loki stop`, `loki pause|resume|cancel` and the Hub's control routes act on this run. */
+export function liveRun(runsRoot: string): { id: string; dir: string } | null {
+  let ids: string[];
+  try { ids = readdirSync(runsRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "legacy-branches").map((d) => d.name).sort(); } catch { return null; }
+  for (const id of ids.reverse()) { const dir = join(runsRoot, id); if (runOwnerAlive(dir)) return { id, dir }; }
+  return null;
+}
+
+/** Stops a run now: SIGTERM to the supervisor recorded in its run.pid, after verifyRunPid's checks (the Hub's per-run stop route does the same). The
+ *  supervisor forwards the signal to its worker and the run ends. Never signals by name or pattern. */
+export function stopRunNow(dir: string, id: string): { ok: true; pid: number } | { ok: false; reason: string } {
+  const v = verifyRunPid(dir, id);
+  if (!v.ok) return v;
+  try { process.kill(v.pid, "SIGTERM"); return { ok: true, pid: v.pid }; } catch (e) { return { ok: false, reason: `could not signal the run: ${(e as Error).message}` }; }
 }
 
 /** The pending request, or null when absent, unreadable or not a known action. */

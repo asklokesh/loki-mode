@@ -66,7 +66,7 @@ The host `loki dashboard` lists every project whether it runs via local `loki st
 
 Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over one port). The unified view is the host `loki dashboard`. To bring up the dashboard for a single containerized run instead, use `loki docker start --api prd.md`, which publishes the container's dashboard on `127.0.0.1:47822` (the first free port from 47822, or `LOKI_DASHBOARD_PORT`) for that one container. Open it with `#token=<token>` appended; the token is in `./.loki/dashboard/control-token` (0600) unless you set `LOKI_CONTROL_TOKEN`.
 
-Stopping a containerized build: the dashboard Stop button (and `loki stop`) signals a `loki docker` project by writing `.loki/STOP` into the bind-mounted workspace, which the in-container runner honors at the next iteration boundary. So Stop is reliable but not instant for Docker projects: a build can take up to one provider iteration to wind down, versus the immediate signal a host process receives. To stop a container immediately, use `docker stop loki-<hash-of-path>`.
+Stopping a containerized build: `loki stop` in the project folder stops its container (`docker stop loki-<hash-of-path>`, the same thing you can run yourself). The run inside the container is not stopped through a file in the workspace: the Loki 10 engine reads no `.loki/STOP`.
 
 ## Quick Start (docker compose)
 

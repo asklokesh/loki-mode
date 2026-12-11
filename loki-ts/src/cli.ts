@@ -325,6 +325,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  or human with a one-line reason. Driven by loki backlog.",
           "  tracker-list    List the open items of a Jira project or Linear team",
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
+          "  stop-run        Stop this folder's live Loki 10 run now (SIGTERM after the",
+          "                  run.pid checks). Driven by loki stop.",
           "  role-preview    Check the per-role models and print one line per role",
           "                  (exit 2 on a bad value). Driven by the issue dry-run.",
           "  delivery-record Put an executed deploy on its Change (deploy.recorded).",
@@ -338,6 +340,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         ].join("\n");
         process.stdout.write(`${help}\n`);
         return 0;
+      }
+      if (subcmd === "stop-run") {
+        // `loki stop` (autonomy/loki cmd_stop) on a Loki 10 run: SIGTERM to this folder's live run after the run.pid checks.
+        const { runStopVerb } = await import("./commands/run_status.ts");
+        return runStopVerb(process.env);
       }
       if (subcmd === "sdk-judge") {
         // v8: bash->raw-SDK judge bridge. Reads a prompt + JSON schema, runs the

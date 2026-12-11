@@ -3485,6 +3485,17 @@ cmd_stop() {
         rm -f "$_docker_runstate" 2>/dev/null || true
     fi
 
+    # A Loki 10 run in this folder stops now: SIGTERM to the supervisor in its run.pid, after the same checks the Hub's
+    # stop route makes (loki internal stop-run). The pid files below belong to the removed legacy loop; a Loki 10 run
+    # never writes them, so without this `loki stop` reported "No active session" and left the run going.
+    local _e10_stopped=0
+    if _loki_e10_active_run; then
+        # the delegate execs bun on success; on a missing or broken bun it returns 1 with the reason, said here (the subshell drops it otherwise)
+        if ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate internal stop-run || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop needs the Bun engine to stop a Loki 10 run: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ); then
+            _e10_stopped=1
+        fi
+    fi
+
     # No session ID given -- stop all running sessions
     if is_session_running; then
         # Stop per-session PIDs first
@@ -3669,7 +3680,7 @@ PYDASH
         else
             echo -e "${RED}STOP signal sent. Execution will halt immediately.${NC}"
         fi
-    elif [ "$_docker_reaped" != "1" ]; then
+    elif [ "$_docker_reaped" != "1" ] && [ "$_e10_stopped" != "1" ]; then
         echo -e "${YELLOW}No active session running.${NC}"
         if [ -f "$LOKI_DIR/STOP" ]; then
             echo "STOP signal already present."

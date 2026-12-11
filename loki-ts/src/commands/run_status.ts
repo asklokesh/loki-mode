@@ -7,7 +7,7 @@ import { fold, readEvents, runCostUsd } from "../engine10/events.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { STALE_S, STAGE_ORDER, controlRunLink, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
-import { readRunControl, writeRunControl, type RunControlAction } from "../util/run_control.ts";
+import { liveRun, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
 import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
@@ -290,6 +290,16 @@ export function runControlVerb(verb: RunControlAction, env: NodeJS.ProcessEnv = 
   if (verb === "resume" && readRunControl(join(root, id)) !== "pause") { process.stderr.write(`loki resume: run ${id} is not paused\n`); return 1; }
   writeRunControl(join(root, id), verb);
   process.stdout.write(`${verb} requested for run ${id}; it takes effect at the next stage boundary\n`);
+  return 0;
+}
+
+/** `loki stop` (no --graceful) on a Loki 10 run: stops this folder's live run now (run_control.ts stopRunNow). 1 when no run is live or the signal failed. */
+export function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir: string = env.LOKI_E10_REPO_DIR ?? process.cwd()): number {
+  const live = liveRun(runsRoot(env, repoDir));
+  if (live === null) { process.stderr.write("loki stop: no live Loki 10 run in this folder\n"); return 1; }
+  const r = stopRunNow(live.dir, live.id);
+  if (!r.ok) { process.stderr.write(`loki stop: run ${live.id}: ${r.reason}\n`); return 1; }
+  process.stdout.write(`Stopped run ${live.id} (SIGTERM to pid ${r.pid})\n`);
   return 0;
 }
 

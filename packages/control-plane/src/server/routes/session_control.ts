@@ -1,14 +1,16 @@
 // CPE24-P4: session control and the Completion Council, ported from dashboard/server.py (/api/control/{pause,resume,stop}, /api/council/*).
-// Trust (HIGH tier): control accepts only the fixed ACTIONS enum, never a command string, and writes only the signal files the former run.sh
-// read (.loki/PAUSE, .loki/STOP, .loki/signals/COUNCIL_REVIEW_REQUESTED) holding a timestamp. It spawns and signals nothing.
-// Council reads are read-only, take no path from the caller, and cap what they return.
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// Trust (HIGH tier): control accepts only the fixed ACTIONS enum, never a command string, and acts on the repository's live Loki 10 run the
+// way the CLI does (loki-ts/src/util/run_control.ts): pause and resume write the run's stage-boundary request, stop sends SIGTERM to the pid in
+// its run.pid after verifyRunPid's checks. It never signals by name or pattern. (Until this change it wrote .loki/PAUSE and .loki/STOP, which only
+// the removed legacy loop read, so these actions did nothing to a Loki 10 run.) Council reads are read-only, take no path from the caller, and cap
+// what they return.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { liveRun, readRunControl, stopRunNow, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import type { Db } from "../../db/migrate.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
-import { pidAlive } from "./fleet.ts";
 import { lokiDirOf } from "./cost_ledger.ts";
 
 type Rec = Record<string, unknown>;
@@ -28,26 +30,22 @@ export function sameOrigin(c: Context): boolean {
 
 const readJson = (p: string): unknown => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
 
-function runnerPid(loki: string): number | null {
-  try { const pid = parseInt(readFileSync(join(loki, "loki.pid"), "utf8").trim(), 10); return pidAlive(pid) ? pid : null; } catch { return null; }
-}
+export interface ControlResult { status: 200 | 409 | 410 | 503; body: Rec }
 
-export interface ControlResult { status: 200 | 503; body: Rec }
-
-/** Applies one enum action to <repoDir>/.loki by writing or removing a signal file. Never signals a process. */
+/** Applies one enum action to the repository's live Loki 10 run (the newest run whose supervisor is alive). Pause and resume take effect at the
+ *  run's next stage boundary; stop ends it now. */
 export function applyControl(repoDir: string, action: ControlAction): ControlResult {
-  const loki = lokiDirOf(repoDir);
-  const running = runnerPid(loki) !== null;
-  const put = (rel: string) => { const f = join(loki, rel); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, new Date().toISOString()); };
-  if (action === "council-review") { put(join("signals", "COUNCIL_REVIEW_REQUESTED")); return { status: 200, body: { success: true, message: "Council review requested" } }; }
-  if (action === "resume") {
-    for (const n of ["PAUSE", "STOP"]) { try { unlinkSync(join(loki, n)); } catch { /* absent */ } }
-    return running ? { status: 200, body: { success: true, message: "Session resumed", process_verified: true } }
-      : { status: 503, body: { success: false, message: "Session process is not running; the signal files were cleared" } };
+  if (action === "council-review") return { status: 410, body: { success: false, message: "The completion council belonged to the removed legacy loop; a Loki 10 run reviews its own change before it seals" } };
+  const live = liveRun(join(lokiDirOf(repoDir), "runs"));
+  if (live === null) return { status: 503, body: { success: false, message: "No Loki 10 run is running in this repository" } };
+  if (action === "stop") {
+    const r = stopRunNow(live.dir, live.id);
+    return r.ok ? { status: 200, body: { success: true, message: `Stopped run ${live.id}`, run_id: live.id, process_verified: true } }
+      : { status: 503, body: { success: false, message: r.reason, run_id: live.id } };
   }
-  put(action === "pause" ? "PAUSE" : "STOP");
-  if (!running) return { status: 503, body: { success: false, message: `Session process is not running; the ${action} signal may have no effect` } };
-  return { status: 200, body: { success: true, message: action === "pause" ? "Session paused" : "Stop requested; the runner exits at its next check", process_verified: true } };
+  if (action === "resume" && readRunControl(live.dir) !== "pause") return { status: 409, body: { success: false, message: `Run ${live.id} is not paused`, run_id: live.id } };
+  writeRunControl(live.dir, action);
+  return { status: 200, body: { success: true, message: `${action === "pause" ? "Pause" : "Resume"} requested for run ${live.id}; it takes effect at the next stage boundary`, run_id: live.id, process_verified: true } };
 }
 
 /** Runs the guarded, audited control action; shared by /v1/control/:action and the legacy mappings. */
