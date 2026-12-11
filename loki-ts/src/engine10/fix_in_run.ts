@@ -5,14 +5,9 @@
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { CapReason } from "./closure.ts";
 
-/** Default on; LOKI_E10_FIX_IN_RUN=0 (off, false, no) opts out, and the run seals its first reading as before. */
-export const fixInRunOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FIX_IN_RUN"] ?? "").trim());
-
 export type ItemOutcome = "fix" | "not_this_change" | "cannot";
 export interface OpenItemIn { n: number; kind: string; detail: string; measured: boolean }
 export interface ItemJudgment { n: number; kind: string; detail: string; outcome: ItemOutcome; reason: string; instruction: string; confidence: number; measured: boolean }
-/** A "fix now" item is acted on only at this confidence or more; below it the item is disclosed and left as it is. */
-export const FIX_MIN_CONFIDENCE = 0.6;
 
 /** A hold that is a measured fact about the base or the environment: its outcome is not re-judged (a check measured as failing on the base is not called
  *  introduced, and Loki's own unfinished checking is not the change's fault). */
@@ -73,15 +68,6 @@ export function openItemsAsk(task: string, items: readonly OpenItemIn[], failing
 export function failingChecks(verify: Record<string, unknown> | undefined): string[] {
   const cs = Array.isArray(verify?.["checks"]) ? (verify!["checks"] as Record<string, unknown>[]) : [];
   return cs.filter((c) => c?.["result"] === "fail").map((c) => `${String(c["name"] ?? "check")}: ${c["pre_red"] === true ? "fails the same way on the base (measured)" : c["flaky"] === true ? "flaky (measured)" : "fails on the change"}`);
-}
-
-/** A round moved the run: the next reading is VERIFIED, or better than before (FAILED to PARTIAL), or the same with fewer open items. For a PARTIAL start
- *  this is exactly closure.ts closureMoved; a FAILED start also counts reaching PARTIAL. Pure. */
-export function roundMoved(before: { verdict: string; open: number }, after: { verdict: string; open: number }): boolean {
-  const rank = (v: string): number => (v === "VERIFIED" ? 2 : v === "PARTIAL" ? 1 : v === "FAILED" ? 0 : -1);
-  if (after.verdict === "VERIFIED") return true;
-  if (rank(after.verdict) < 0 || rank(before.verdict) < 0) return false;
-  return rank(after.verdict) > rank(before.verdict) || (rank(after.verdict) === rank(before.verdict) && after.open < before.open);
 }
 
 const OUTCOME_WORDS: Record<ItemOutcome, string> = { fix: "Loki tried to fix it in this run", not_this_change: "not caused by this change", cannot: "cannot be done in this run" };
