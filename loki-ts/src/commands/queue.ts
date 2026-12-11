@@ -20,6 +20,7 @@ import { atomicWriteText } from "../util/atomic.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
+import { armTimer } from "../engine10/types.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
 import { runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 
@@ -53,7 +54,7 @@ export interface QueueDeps {
   now: () => Date;
   out: (s: string) => void;
   err: (s: string) => void;
-  parallel?: number; // items in flight at once (default 1, capped at MAX_PARALLEL); `loki issues run --parallel`
+  parallel?: number; // items in flight at once (default 1; a user value is used as given); `loki issues run --parallel`
   draft?: boolean; // every PR opened as a draft; passed to the runner, which hands it to the existing PR path
   onResult?: (r: ItemResult) => void; // called as each item finishes (live progress lines)
 }
@@ -79,6 +80,7 @@ export interface ItemResult {
   seconds: number;
 }
 
+/** The default width where a caller picks one (loki issues run); never a ceiling on a number the user gave. */
 export const MAX_PARALLEL = 4;
 
 const REF_RE = /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+|#?\d+)$/;
@@ -326,7 +328,7 @@ export async function queueRun(args: readonly string[], d: QueueDeps): Promise<n
   const pending = [...remaining];
   const total = pending.length;
   let begun = 0;
-  const width = Math.max(1, Math.min(MAX_PARALLEL, Math.floor(d.parallel ?? 1)));
+  const p0 = Math.floor(d.parallel ?? 1), width = Number.isFinite(p0) && p0 >= 1 ? p0 : 1; // the user's number as given
   const lane = async (): Promise<void> => {
     while (stopReason === null) {
       if (cap !== null && spent >= cap) {
@@ -478,11 +480,15 @@ export function newestRecord(lokiDir: string, since: number): { verdict: string 
 
 /** RUN TOKEN (#792): the Hub env of a run a queue worker starts. The worker's own LOKI_CONTROL_TOKEN (the owner token) is never passed on; in its place
  *  the run gets a run token for this item (db/tenancy.ts mintRunToken: scope runs:ingest, so it can only ship events, report the run and read budget
- *  usage), valid for the item timeout plus an hour, by environment only. A worker with no Hub token passes none, as before. The value never reaches a
- *  model: engine10/session.ts childEnv removes LOKI_CONTROL_TOKEN from every session's environment. */
+ *  usage), by environment only: valid for the user's item time limit plus an hour, or RUN_TOKEN_LIFE_MS when there is none (or the limit is past
+ *  what the token's 10-digit expiry holds), so a token always expires. The run reads it once at start: a run that outlives it ships nothing live
+ *  after that (its events stay spooled and are retried, nothing is lost, and `loki control backfill` sends them). A worker with no Hub token
+ *  passes none, as before. The value never reaches a model: engine10/session.ts childEnv removes LOKI_CONTROL_TOKEN from every session's environment. */
+export const RUN_TOKEN_LIFE_MS = 7 * 24 * 3600_000;
 export function runHubEnv(base: NodeJS.ProcessEnv, itemId: string, now: Date = new Date()): NodeJS.ProcessEnv {
   const { LOKI_CONTROL_TOKEN: own, ...rest } = base;
-  const tok = mintRunToken(own, itemId, new Date(now.getTime() + (itemTimeoutMin(base.LOKI_QUEUE_ITEM_TIMEOUT_MIN, () => {}) + 60) * 60_000));
+  const min = itemTimeoutMin(base.LOKI_QUEUE_ITEM_TIMEOUT_MIN, () => {}), byLimit = now.getTime() + (min + 60) * 60_000;
+  const tok = mintRunToken(own, itemId, new Date(Number.isFinite(byLimit) && byLimit < 1e13 ? byLimit : now.getTime() + RUN_TOKEN_LIFE_MS));
   return tok ? { ...rest, LOKI_CONTROL_TOKEN: tok } : rest;
 }
 
@@ -492,13 +498,14 @@ export function runnerEnv(opts: RunOpts, runLoki: string): NodeJS.ProcessEnv {
   return { ...(opts.env ?? process.env), LOKI_NO_BROWSER: "1", ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
 }
 
-/** Per-item timeout in minutes: only a positive finite value that fits setTimeout is honored, else 120 with one stderr note. */
+/** Per-item time limit in minutes (LOKI_QUEUE_ITEM_TIMEOUT_MIN): the user's positive value of any size (armed through armTimer, so a delay past
+ *  2^31-1 ms is re-armed in steps). Unset means no limit (Infinity, no timer); an invalid value is ignored with one stderr note, also no limit. */
 export function itemTimeoutMin(raw: string | undefined, warn: (s: string) => void = (s) => void process.stderr.write(s)): number {
-  if (raw === undefined || raw.trim() === "") return 120;
+  if (raw === undefined || raw.trim() === "") return Infinity;
   const n = Number(raw);
-  if (Number.isFinite(n) && n > 0 && n * 60_000 <= 2_147_483_647) return n;
-  warn(`loki queue: ignoring invalid LOKI_QUEUE_ITEM_TIMEOUT_MIN=${JSON.stringify(raw)} (need a positive number of minutes); using 120\n`);
-  return 120;
+  if (Number.isFinite(n) && n > 0) return n;
+  warn(`loki queue: ignoring invalid LOKI_QUEUE_ITEM_TIMEOUT_MIN=${JSON.stringify(raw)} (need a positive number of minutes); no time limit\n`);
+  return Infinity;
 }
 
 /** Seconds between SIGTERM and SIGKILL for a worker's run group (LOKI_QUEUE_KILL_GRACE_SEC): 0.1 to 600, else 10. */
@@ -542,7 +549,7 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
       };
       if (opts.signal.aborted) stopGroup(); else opts.signal.addEventListener("abort", stopGroup, { once: true });
     }
-    const timer = opts.live ? null : setTimeout(() => stopGroup(), itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]) * 60_000);
+    const timer = opts.live ? null : armTimer(() => stopGroup(), itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]) * 60_000); // no limit unless the user set one
     const got = { so: "", se: "" };
     const read = async (s: ReadableStream<Uint8Array>, w: NodeJS.WriteStream, k: "so" | "se"): Promise<string> => {
       if (!opts.live && !opts.signal) return new Response(s).text();
@@ -553,7 +560,7 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
     const done = Promise.all([read(proc.stdout, process.stdout, "so"), read(proc.stderr, process.stderr, "se")]).then(async ([a, b]) => ({ so: a, se: b, rc: await proc.exited }));
     const r0 = await Promise.race([done, gaveUp.then(() => ({ so: got.so, se: got.se, rc: proc.exitCode ?? 137 }))]);
     const { so, se } = r0, rc = r0.rc;
-    if (timer) clearTimeout(timer);
+    timer?.clear();
     const output = so + se;
     try {
       const logDir = join(lokiDir, "queue-logs");

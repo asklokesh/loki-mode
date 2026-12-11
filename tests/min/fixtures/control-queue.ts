@@ -1298,6 +1298,39 @@ await leg("RT3 a queue worker gives its run a run token for the item, never its 
   }
   eq(queueCmd.runHubEnv({ LOKI_CONTROL_TOKEN: "own", X: "1" }, "bad id!"), { X: "1" }, "an item id a token cannot carry: no token, never the worker's");
 });
+// #827 L2: a queued or child run carries no Loki time limit; a user value of any length is kept; the run token always expires.
+await leg("L2a the item time limit: unset or invalid is no limit (Infinity), a user value of any size is kept (past 2^31-1 ms too)", () => {
+  const notes: string[] = [], w = (s: string) => { notes.push(s); };
+  eq([queueCmd.itemTimeoutMin(undefined, w), queueCmd.itemTimeoutMin("  ", w)].map(String), ["Infinity", "Infinity"], "unset");
+  eq([queueCmd.itemTimeoutMin("0.02", w), queueCmd.itemTimeoutMin("100000", w), queueCmd.itemTimeoutMin("1e9", w)], [0.02, 100000, 1e9], "user values kept");
+  eq(notes.length, 0, "no note for a usable value");
+  eq(String(queueCmd.itemTimeoutMin("x", w)), "Infinity", "invalid"); ok(notes.length === 1 && /no time limit/.test(notes[0]!) && !/120/.test(notes[0]!), `note ${JSON.stringify(notes)}`);
+  const src = readFileSync(join(ROOT, "loki-ts/src/commands/queue.ts"), "utf8");
+  ok(src.includes('armTimer(() => stopGroup(), itemTimeoutMin(process.env["LOKI_QUEUE_ITEM_TIMEOUT_MIN"]) * 60_000)') && !/setTimeout\(\(\) => stopGroup\(\), itemTimeoutMin/.test(src), "the runner arms the item limit through armTimer (Infinity arms nothing)");
+});
+await leg("L2b the run token: no item limit or one past the 10-digit expiry lives 7 days; a finite user limit keeps limit plus an hour; it always verifies and always expires", () => {
+  const now = new Date(Date.UTC(2026, 11, 11, 12, 0, 0)), sha = ten.ownerTokenSha256("own");
+  const expOf = (env: Record<string, string>) => { const t = queueCmd.runHubEnv({ LOKI_CONTROL_TOKEN: "own", ...env }, "q-l2b", now).LOKI_CONTROL_TOKEN as string | undefined; ok(!!t && t.startsWith("lkr_"), `a run token for ${JSON.stringify(env)}`); return { t: t!, exp: Number(t!.split(".")[1]) * 1000 }; };
+  const week = 7 * 24 * 3600_000;
+  for (const env of [{}, { LOKI_QUEUE_ITEM_TIMEOUT_MIN: "1e12" }, { LOKI_QUEUE_ITEM_TIMEOUT_MIN: "x" }]) {
+    const { t, exp } = expOf(env);
+    eq(exp - now.getTime(), week, `7 days for ${JSON.stringify(env)}`);
+    eq(ten.runTokenItem(sha, t, now), "q-l2b", "verifies now");
+    eq(ten.runTokenItem(sha, t, new Date(now.getTime() + week + 1000)), null, "expired after 7 days");
+  }
+  eq(expOf({ LOKI_QUEUE_ITEM_TIMEOUT_MIN: "30" }).exp - now.getTime(), 90 * 60_000, "30 minutes plus an hour");
+  eq(queueCmd.RUN_TOKEN_LIFE_MS, week, "the exported life");
+});
+await leg("L2c loki queue run --parallel: the user's number is used as given (6 in flight, not 4)", async () => {
+  const dir = join(T, "l2c", ".loki"); mkdirSync(dir, { recursive: true });
+  const base = { lokiDir: dir, governor: async () => ({ ok: true, hold: false, reason: "ok" }), now: () => new Date(), out: () => {}, err: () => {} };
+  eq(queueCmd.queueAdd(["acme/api#1", "acme/api#2", "acme/api#3", "acme/api#4", "acme/api#5", "acme/api#6"], { ...base, runner: async () => ({ rc: 0, output: "" }) }), 0, "added");
+  let inFlight = 0, most = 0, open: () => void = () => {};
+  const gate = new Promise<void>((r) => { open = r; });
+  const run = queueCmd.queueRun(["--no-pr"], { ...base, parallel: 6, runner: async () => { inFlight++; most = Math.max(most, inFlight); if (inFlight === 6) open(); await Promise.race([gate, new Promise((r) => setTimeout(r, 3000))]); inFlight--; return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0 }; } });
+  await run;
+  eq(most, 6, "items in flight at once");
+});
 
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
