@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.226.0 (2026-12-10)
+
+Roadmap item 6: whether shared knowledge and the outcomes advice help is now measurable, and nothing is claimed until it is measured. Also: a large free-text task can be built as ordered parts, off by default.
+
+### Added
+- `loki start --split` (or `LOKI_TEXT_SPLIT=1`, or the Split box under More options in the Hub's New work form) builds a text task that Loki's intake judge reads as several independent deliverables as ordered parts. The parts, their order and their acceptance lines are shown before anything is built. Each part is its own run with its own promise lines, verify and receipt. With a GitHub remote the result is one pull request; without one the parts land in order and the first part that is not VERIFIED stops the rest. The whole reads VERIFIED only when every part does.
+- Without it, a run that Loki reads as several pieces of work says so before the build, in the terminal and on the Hub's Promised card, and builds them as one, as before.
+
+### Added: measuring whether knowledge helps
+- Each run records whether shared knowledge and the outcomes block reached its brief: which pages, how many facts and how many bytes.
+- `loki runs --compare knowledge` and `loki runs --compare outcomes` compare a repository's recorded runs with and without them: finish rate, median cost, median time, fix rounds and how many were merged as delivered. With fewer than 5 runs on each side it says so and gives no comparison. It reports counts and medians and never says an input helps.
+- `LOKI_COMPARE_ID` pairs two runs of the same issue, one with `LOKI_KNOWLEDGE=off` or `LOKI_OUTCOMES=off`, so the same work can be compared directly.
+
+### Fixed
+- The cost of the size judgment made before a run starts is now counted in that run's Cost line.
+- The first knowledge page lists the test command that worked and readable setup steps. Before, a test command run from a subfolder was never listed, and the setup entry was a whole script on one line.
+
+### Limits
+- Off by default on purpose: the one measurement we have, on an issue, had the split run fail where the whole run did better. No text task has been run both ways.
+- Nothing is measured yet about knowledge or outcomes: runs made before this release carry no record, so both sides of the comparison start at zero. No default changed.
+- A run with knowledge off is not fully clean: a knowledge page already merged into the repository, and the pointer line in AGENTS.md or CLAUDE.md, are still read by the model.
+- Checked by typecheck and by running the changed functions and the existing split test cases by hand. The test suites were not run, and no real split run has been made.
+- A retried or queued run starts unsplit. On the path with no remote, a rerun that gets a different split starts over.
+- If the split is refused or yields one part, the task runs as one run and the reason is printed.
+
+### Truth meter
+- Truth meter: not measured on this candidate (6018a4dd4); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (6018a4dd4).
+- False VERIFIED set: not run on this candidate (6018a4dd4).
+- Blind score: not run on this candidate (6018a4dd4).
+- Real runs: not run on this candidate (none recorded for v11.226.0).
+
 ## v11.225.0 (2026-12-10)
 
 Roadmap item 5, learn from outcomes, and filters on the rest of the Hub.
