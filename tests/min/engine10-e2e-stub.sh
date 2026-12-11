@@ -5509,4 +5509,70 @@ while IFS= read -r line; do
 done <<< "$out"
 # ---- L3 end ----
 
+# ---- U1 (#827) ultracode for the implement stage of a large task ----
+# Unset LOKI_E10_ULTRACODE: only the implement stage of a task the run judged large asks for Claude Code's ultracode (implement.ts puts the internal
+# LOKI_E10_ULTRACODE_SESSION key in its sessionEnv); session.ts decides once (the model must list xhigh, Claude Code must be 2.1.203 or later), sets the key
+# for the child or removes it (an inherited value never decides), and records ultracode (and a note when it could not) on session.started. =1: every
+# stage, as before; =0: never. CLI route: --effort ultracode; SDK route: Settings.ultracode with effort xhigh. A session that did not ask is unchanged
+# (the BARE-SESSION D9 env pin above pins a full implement session's env). Also: a pause heartbeat is never counted as a usage wait.
+# Plants (each turns a leg red):
+#   U1-P1. session.ts ultracodeDecision: drop the stage === "implement" test: the fix-stage cell reads on.
+#   U1-P2. session.ts childEnv: skip the delete (keep an inherited key): the inherited-key cell.
+#   U1-P3. providers.ts ultracodeCall: read ultracodeOn(env) for engine10 too: the plan-stage provider cell.
+#   U1-P4. providers.ts buildSdkLoopOptions: drop the ultracode line: the SDK leg.
+#   U1-P5. output.ts usageWaitsOf: drop the reason filter: the usage-wait leg counts the pause.
+cat > "$T/u1ultra.ts" <<'TS'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const root = process.argv[2]!;
+const ss = await import(root + "/loki-ts/src/engine10/session.ts"), pv = await import(root + "/loki-ts/src/runner/providers.ts"), op = await import(root + "/loki-ts/src/engine10/output.ts");
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const d = mkdtempSync(join(tmpdir(), "u1-"));
+const K = pv.ULTRACODE_SESSION_ENV;
+const stub = (name: string, version: string): string => { const p = join(d, name); writeFileSync(p, `#!/usr/bin/env bash\necho "${version} (Claude Code)"\n`); chmodSync(p, 0o755); return p; };
+const newCli = stub("claude-new", "2.1.336"), oldCli = stub("claude-old", "2.1.100");
+const cli = (path: string, extra: Record<string, string> = {}) => ({ LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: path, PATH: process.env.PATH ?? "", ...extra });
+const withEnv = async <T>(env: Record<string, string | undefined>, f: () => T | Promise<T>): Promise<T> => { const saved: Record<string, string | undefined> = {}; for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; } try { return await f(); } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } } };
+try {
+  const claude = { provider: "claude" };
+  const imp = (o: Record<string, unknown> = {}) => ({ stage: "implement", tier: "development", model: "claude-sonnet-5-5", sessionEnv: { [K]: "1" }, ...o }) as never;
+  const dec = (o: Record<string, unknown>, env: Record<string, string>) => JSON.stringify(ss.ultracodeDecision(imp(o), claude, cli(newCli, env)));
+  res("U1 decision: a large task's implement session is on; a small one (no key), a fix session, LOKI_E10_ULTRACODE=0 and another provider are not asked; =1 asks on any stage", dec({}, {}) === '{"on":true}' && dec({ sessionEnv: undefined }, {}) === "null" && dec({ stage: "fix" }, {}) === "null" && dec({}, { LOKI_E10_ULTRACODE: "0" }) === "null" && JSON.stringify(ss.ultracodeDecision(imp(), { provider: "opencode" }, cli(newCli))) === "null" && dec({ stage: "plan", sessionEnv: undefined }, { LOKI_E10_ULTRACODE: "1" }) === '{"on":true}');
+  const noModel = ss.ultracodeDecision(imp({ model: "claude-haiku-4-5" }), claude, cli(newCli)) as { on: boolean; note?: string } | null, oldCc = ss.ultracodeDecision(imp(), claude, cli(oldCli)) as { on: boolean; note?: string } | null;
+  res("U1 decision: a model without xhigh, or Claude Code older than 2.1.203, runs as before with one plain note saying why", noModel?.on === false && /claude-haiku-4-5 does not support it/.test(noModel.note ?? "") && oldCc?.on === false && /2\.1\.100 is older than 2\.1\.203/.test(oldCc.note ?? ""));
+  const base = { iterationId: "it", brief: "b", limitS: 600, signal: new AbortController().signal, cwd: d };
+  const envs = await withEnv({ ...cli(newCli), [K]: "1", LOKI_E10_ULTRACODE: undefined }, () => [ss.childEnv({ ...base, ...(imp() as object) } as never, claude as never), ss.childEnv({ ...base, ...(imp({ sessionEnv: undefined }) as object) } as never, claude as never), ss.childEnv({ ...base, ...(imp({ stage: "fix" }) as object) } as never, claude as never)]);
+  res("U1 childEnv: the key reaches a large implement session's child; an inherited key is removed for a small implement session and for a fix session", envs[0]![K] === "1" && !(K in envs[1]!) && !(K in envs[2]!));
+  const call = (env: Record<string, string>) => pv.ultracodeCall(true, "claude-sonnet-5-5", env);
+  const f = ["--model", "x", "--effort", "high"];
+  res("U1 provider gate: an engine10 session follows the key only (=1 inherited by a plan session without the key does nothing); a non-engine10 main loop keeps LOKI_E10_ULTRACODE=1; no subcall, no xhigh-less model", call({ LOKI_E10_STAGE: "implement", [K]: "1" }) && !call({ LOKI_E10_STAGE: "plan", LOKI_E10_ULTRACODE: "1" }) && !call({ LOKI_E10_STAGE: "implement" }) && call({ LOKI_E10_ULTRACODE: "1" }) && !pv.ultracodeCall(false, "claude-sonnet-5-5", { LOKI_E10_ULTRACODE: "1" }) && !pv.ultracodeCall(true, "claude-haiku-4-5", { LOKI_E10_STAGE: "implement", [K]: "1" }) && pv.ultracodeArgv(f, true, "claude-sonnet-5-5", { LOKI_E10_STAGE: "implement", [K]: "1" })[3] === "ultracode" && pv.ultracodeArgv(f, true, "claude-sonnet-5-5", { LOKI_E10_STAGE: "implement" })[3] === "high");
+  const sdk = async (key: boolean) => withEnv({ LOKI_E10_STAGE: "implement", [K]: key ? "1" : undefined, LOKI_E10_ULTRACODE: undefined }, () => pv.buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: d }) as { settings?: Record<string, unknown>; effort?: string });
+  const on = await sdk(true), off = await sdk(false), strip = (o: { settings?: Record<string, unknown>; effort?: string }) => { const { ultracode: _u, ...s } = o.settings ?? {}; return JSON.stringify({ ...o, settings: s, effort: undefined }); };
+  res("U1 SDK route: Settings.ultracode with effort xhigh for a large implement session; without the key no ultracode setting and the tier's effort; nothing else differs", on.settings?.["ultracode"] === true && on.effort === "xhigh" && !("ultracode" in (off.settings ?? {})) && off.effort !== "xhigh" && strip(on) === strip(off));
+  // session.started records it; the child sees the key
+  const one = async (name: string, sessionEnv: Record<string, string> | undefined) => {
+    const sd = join(d, `s-${name}`); mkdirSync(join(sd, ".loki"), { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: sd });
+    const ev: { type: string; data: Record<string, unknown> }[] = [], saw = join(sd, "saw");
+    const rn = ss.createSessionRunner({ provider: "claude", lokiRoot: join(sd, ".loki"), emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", `printf '%s' "\${${K}:-none}" > '${saw}'; echo LOKI_DONE`]] });
+    await withEnv({ ...cli(newCli), LOKI_E10_ULTRACODE: undefined, LOKI_RETRY_WATCHDOG: "0" }, () => rn.run({ stage: "implement", brief: "b", tier: "development", model: "claude-sonnet-5-5", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: sd, ...(sessionEnv ? { sessionEnv } : {}) } as never));
+    return { started: ev.find((e) => e.type === "session.started")?.data ?? {}, saw: readFileSync(saw, "utf8") };
+  };
+  const big = await one("big", { [K]: "1" }), small = await one("small", undefined);
+  res("U1 session.started records ultracode:true for the large implement session and the child got the key; a small session's event has no ultracode field and its child no key", big.started["ultracode"] === true && big.saw === "1" && !("ultracode" in small.started) && !("ultracode_note" in small.started) && small.saw === "none");
+  const ts = (s: number) => new Date(Date.UTC(2026, 11, 11, 0, 0, s)).toISOString();
+  const ev = [{ type: "run.started", ts: ts(0), data: {} }, { type: "session.waiting", ts: ts(10), data: { reason: "paused", heartbeat: true } }, { type: "session.waiting", ts: ts(20), data: { reason: "usage_limit", heartbeat: false } }, { type: "session.waiting", ts: ts(50), data: { reason: "usage_limit", heartbeat: true } }, { type: "stage.started", ts: ts(80), data: {} }, { type: "session.waiting", ts: ts(90), data: { reason: "paused", heartbeat: false } }, { type: "stage.completed", ts: ts(200), data: {} }] as never;
+  const w = op.usageWaitsOf(ev);
+  res("U1 a usage wait is counted from reason usage_limit only: a pause beat (even one without heartbeat:true) is not a wait", w.count === 1 && w.seconds === 60);
+} finally { rmSync(d, { recursive: true, force: true }); }
+TS
+out="$(cd "$ROOT/loki-ts" && bun "$T/u1ultra.ts" "$ROOT" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || { bad "U1 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$out")" = 7 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 7"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+# ---- U1 end ----
+
 finish
