@@ -69,6 +69,11 @@ await leg("an unpriced run says why in plain words and shows the tokens it used,
   eq([model.unpricedWhy({ ...base, cost_usd: 1.2 }), model.spentPhrase({ ...base, cost_usd: 1.2 })], [null, "$1.20 spent"], "priced");
   ok(model.workCostLine({ attempts: 1, cost_usd_total: null, latest: { cost_usd: null } }).startsWith("no dollar price. Not every attempt reported a dollar price"), "work cost line");
 });
+// E3: red if releaseLine compares as strings ("11.9.0" > "11.10.0") or shows a line for an equal or older release.
+await leg("the sidebar release line shows only a newer stable release", () => {
+  eq(model.releaseLine({ version: "11.212.1", latest_version: "11.220.0" }), "11.220.0 is available; this Hub runs 11.212.1", "newer");
+  eq([model.releaseLine({ version: "11.10.0", latest_version: "11.9.0" }), model.releaseLine({ version: "11.220.0", latest_version: "11.220.0" }), model.releaseLine({ version: "11.220.0", latest_version: null }), model.releaseLine({ version: "unknown", latest_version: "11.220.0" }), model.releaseLine({ version: "11.1.0", latest_version: "12.0.0-rc.1" })], [null, null, null, null, null], "older, same, unknown, prerelease");
+});
 await leg("weekly spend counts unpriced runs apart", () => {
   const now = Date.parse("2026-11-26T12:00:00Z");
   const w = model.weekly([row({ verdict: "VERIFIED", status: "completed", cost_usd: 2 }), row({ verdict: "FAILED", status: "completed" }), row({ verdict: "VERIFIED", status: "completed", cost_usd: 1, started_at: "2026-11-10T10:00:00Z" })], now);

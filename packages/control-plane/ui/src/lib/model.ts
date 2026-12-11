@@ -72,6 +72,15 @@ export function bucket(r: RunRow, blocked: ReadonlySet<string>, seen: ReadonlySe
 export const money = (r: Pick<RunRow, "cost_usd" | "partial_usd">): string =>
   typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : typeof r.partial_usd === "number" && r.partial_usd > 0 ? `$${r.partial_usd.toFixed(2)}+` : "unpriced";
 
+const semver = (v: string): number[] | null => { const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v.trim()); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
+/** E3: "11.220.0 is available; this Hub runs 11.212.1" when the server reports a newer published release than the one it runs, else null
+ *  (unknown, the same, older, a prerelease or the check off). */
+export function releaseLine(s: { version: string; latest_version?: string | null } | null | undefined): string | null {
+  const l = s?.latest_version ? semver(s.latest_version) : null, c = s ? semver(s.version) : null;
+  if (!l || !c) return null;
+  const newer = l[0]! !== c[0]! ? l[0]! > c[0]! : l[1]! !== c[1]! ? l[1]! > c[1]! : l[2]! > c[2]!;
+  return newer ? `${s!.latest_version} is available; this Hub runs ${s!.version}` : null;
+}
 type CostFacts = Pick<RunRow, "cost_usd" | "partial_usd" | "measured_sessions" | "total_sessions" | "input_tokens" | "output_tokens" | "token_sessions" | "status">;
 const tokenCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)} million` : n >= 1000 ? `${Math.round(n / 1000).toLocaleString("en-US")} thousand` : String(n));
 /** E2: the usage a run recorded, in words ("12 thousand tokens in and 40 thousand out"); null when no session recorded tokens. Measured, never priced. */

@@ -75,8 +75,8 @@ export interface RouteCtx {
   startWatchMs?: number;
   /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
   service?: ServiceCtl;
-  /** the version this process started as and the one on disk now (the /health fields). */
-  versions?: () => { version: string; installed_version: string };
+  /** the version this process started as and the one on disk now (the /health fields), and E3 the newest published release (null: not known or the check is off). */
+  versions?: () => { version: string; installed_version: string; latest_version: string | null };
 }
 
 /** #743: what the restart and stop routes need. keeperPid null: no wrapper, so a restart would leave a dead dashboard (409). exit(75) asks the

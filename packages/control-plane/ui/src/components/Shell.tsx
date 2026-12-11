@@ -17,7 +17,7 @@ const label = (v: View): string => LABEL[v] ?? TITLES[v];
 
 const prefersDark = (): boolean => { try { return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches; } catch { return false; } };
 
-export function Shell({ view, down = false, counts, repos, repo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, org = false, hub = null, repoPage = null, onSearch, title, who = null, children }: {
+export function Shell({ view, down = false, counts, repos, repo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, org = false, hub = null, repoPage = null, onSearch, title, who = null, release = null, children }: {
   view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
   navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme;
   /** lane E1: the server reports tenancy on, so the Organisation link shows; off, nothing about it appears */ org?: boolean;
@@ -26,6 +26,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
   /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;
   /** the top bar's title when the page wants its own */ title?: string;
   /** the signed-in token, when tenancy is on and the server said who it is */ who?: WhoAmI | null;
+  /** E3: "11.220.0 is available; this Hub runs 11.212.1" (model.ts releaseLine), shown small at the foot of the sidebar; null hides it */ release?: string | null;
   children: ReactNode;
 }) {
   const cur = (v: View): "page" | undefined => (!hub && view === v ? "page" : undefined);
@@ -70,6 +71,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
         </nav>
         <div className="foot">
           <button className="tog" aria-pressed={dark} onClick={onToggleTheme}><span className="sw" />Dark</button>
+          {release ? <a className="upd" href={href.view("setup")} onClick={close}>{release}.</a> : null}
           {whoName ? <div className="me"><span className="av">{whoName.replace(/^[a-z]+:/i, "").slice(0, 1).toUpperCase()}</span><div>{whoName}{who?.role ? <span>{who.role}</span> : null}</div></div> : null}
         </div>
       </aside>

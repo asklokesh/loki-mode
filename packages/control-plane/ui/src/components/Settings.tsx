@@ -2,7 +2,7 @@
 // and each repository's project knowledge (CLAUDE.md and notes).
 import { useEffect, useRef, useState } from "react";
 import { getHealth, getKnowledge, getProviders, getService, restartService, stopService, type ProviderRow, type RepoKnowledge, type ServiceInfo } from "../api";
-import { restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { releaseLine, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 
 /** The Dashboard block. Restart: the service exits and its wrapper starts a new one on the same port; this page polls /health every 500 ms for up
  *  to 30 s until the PID differs. Stop asks once more before it stops. A service not started by loki cannot restart itself: Restart is disabled. */
@@ -46,7 +46,7 @@ function Dashboard({ tick }: { tick: number }) {
       {err ? <div className="err">{err}</div> : info === null ? <div className="empty">Loading</div> : (
         <>
           <dl className="kv">
-            <dt>Version</dt><dd>{info.version}{info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed ${info.installed_version})` : ""}</dd>
+            <dt>Version</dt><dd>{info.version}{info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed ${info.installed_version})` : ""}{releaseLine(info) ? <span className="note"> {releaseLine(info)}. To update, run npm i -g loki-mode (or bun install -g loki-mode), then restart this Hub.</span> : null}</dd>
             <dt>Process</dt><dd>pid {info.pid}{info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}</dd>
             <dt>Running since</dt><dd>{info.started_at ? new Date(info.started_at).toLocaleString() : "unknown"}</dd>
             {line ? <><dt>Restarts</dt><dd>{line}</dd></> : null}

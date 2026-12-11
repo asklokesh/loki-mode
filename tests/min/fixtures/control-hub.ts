@@ -184,6 +184,17 @@ await leg("a title cut mid-word by an older intake reads whole: list and work pa
   t.close();
 });
 
+// E3: red if app.ts versions() drops latest_version, or reads the registry itself instead of the injected latestVersion source.
+await leg("GET /v1/service names the newest release from the injected source, and null when none is given (no registry read in a test)", async () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, latestVersion: () => "99.0.0" });
+  eq((await call(t, "/v1/service")).json.latest_version, "99.0.0", "injected latest");
+  t.close();
+  const u = mk();
+  eq((await call(u, "/v1/service")).json.latest_version, null, "no source: null");
+  u.close();
+});
+
 await leg("hidden rule: a Loki command line recorded as a run is hidden; never one with an issue ref, a pull request or a receipt", async () => {
   for (const [s, want] of [["doctor --json", true], ["config path", true], ["status --help", true], ["route start fix-the-login-bug", true], ["loki doctor", true], ["doctor", true],
     ["fix the login bug", false], ["status page redesign", false], ["verify run tests now", false], ["Doctor --json", false], ["deploy", false], ["", false]] as const) eq(work.commandShaped(s), want, `commandShaped(${JSON.stringify(s)})`);
