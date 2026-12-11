@@ -250,7 +250,7 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   const partMax = cli ? Math.max(20_000, Math.min(LINE_CHECK_DIFF_MAX, REVIEW_ARG_BYTES - Buffer.byteLength(lineCheckPrompt(firstGroup, "", files, checks, reply, facts, { k: 1, n: 2, files, from: 1, lines: firstGroup.length })))) : LINE_CHECK_DIFF_MAX;
   const dparts = budgets || fits(cd.text) ? [{ text: cd.text, files }] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
   for (let i = 0; i < asks.length; i += budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP) groups.push({ from: i + 1, asks: asks.slice(i, i + (budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP)) });
-  if (dparts.length > 1 || groups.length > 1) return lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut);
+  if (dparts.length > 1 || groups.length > 1) return lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut, (k, n) => { try { ctx.emit("session.waiting", null, { reason: `review part ${k} of ${n}`, heartbeat: true }); } catch { /* display only */ } });
   const prompt = lineCheckPrompt(asks, dparts[0]?.text ?? cd.text, files, checks, reply, facts);
   let usd: number | null = null, calls = 0, outcome = "failed", parsed: ReturnType<typeof parseLineCheck> = null;
   for (let i = 0; i < 2 && !parsed; i++) {
@@ -260,11 +260,14 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   const base = { model, outcome, usd, calls, input_chars: LINE_CHECK_SYSTEM.length + prompt.length, diff_cut: cd.cut, diff_truncated: cd.truncated };
   return parsed ? { ...base, marks: { met: parsed.met, unmet: parsed.unmet }, evidence: parsed.evidence, reasons: parsed.reasons } : { ...base, not_reviewed: outcome === "ok" ? "the check returned no answer for any line" : `the check call did not complete (${outcome})` };
 }
-/** The line check in parts (#827, see issueLineCheck): every diff part against every line group, the same call each, merged per line. */
-export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[]): Promise<LineCheckRecord> {
-  let usd: number | null = null, calls = 0, outcome = "ok", inputChars = 0;
+/** The line check in parts (#827, see issueLineCheck): every diff part against every line group, the same call each, merged per line. onPart(k, n) runs before
+ *  each part: the calls run in this process (no child on the API route), so issueLineCheck sends a session.waiting heartbeat per part and the supervisor's
+ *  hang rule never reads a long check of a large diff as a hung worker. */
+export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[], onPart?: (k: number, n: number) => void): Promise<LineCheckRecord> {
+  let usd: number | null = null, calls = 0, outcome = "ok", inputChars = 0, part = 0;
   const met = new Map<number, string>(), unmet = new Map<number, string>(), absent = new Map<number, number>(), unread: string[] = [];
   for (const [pi, dp] of dparts.entries()) for (const g of groups) {
+    onPart?.(++part, dparts.length * groups.length);
     const prompt = lineCheckPrompt(g.asks, dp.text, files, checks, reply, facts, { k: pi + 1, n: dparts.length, files: dp.files, from: g.from, lines: groups.length > 1 ? g.asks.length : 1 }); inputChars += LINE_CHECK_SYSTEM.length + prompt.length;
     let parsed: ReturnType<typeof parseLineCheck> = null, last = "failed";
     for (let i = 0; i < 2 && !parsed; i++) {
