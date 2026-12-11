@@ -13,7 +13,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, basename, dirname, join, relative } from "node:path";
 import { homedir, hostname } from "node:os";
-import { processStartTime } from "../util/run_pid.ts";
+import { processStartTime } from "../util/run_pid.ts"; import { safeGit } from "../util/safe_git.ts";
 import { commandExists, run } from "../util/shell.ts";
 import { findPython3 } from "../util/python.ts";
 import { BOLD, CYAN, GREEN, YELLOW, RED, DIM, NC } from "../util/colors.ts";
@@ -663,7 +663,10 @@ export function otherFoldersLine(repoDir: string): string | null {
 // A long goal run as a program (features/speed/run_group.ts ProgramRecord, .loki/milestones/<id>.json), for `loki status` (printed by
 // commands/run_status.ts runModernStatus before the single-run lines). null when this folder holds no program record (a plain milestone record is
 // not one), so status output is then unchanged. Read only: never opens, stamps or writes the record. Never throws.
-export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null; note: string | null }
+export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null; note: string | null; repo?: string }
+/** Fleet lane 10: one repository of a program of several: where its checkout is, its program branch and tip, how many of its parts are done, the tree its
+ *  label was computed on, and its pull request. "." is the home repository (this folder). */
+export interface ProgramRepoRow { name: string; path: string; branch: string | null; tip: string | null; parts_done: number; parts: number; label_on: string | null; pull_request: string | null; draft: boolean | null }
 export interface ProgramQuestion { part: string; run_id: string; question: string; answer_with: string }
 export interface ProgramStatus {
   program_id: string; goal: string; record: string; wave: number; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
@@ -672,6 +675,8 @@ export interface ProgramStatus {
   acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[] };
   questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
+  /** Fleet lane 10: present only for a program that changes several repositories. */
+  repos?: ProgramRepoRow[]; held?: string | null;
 }
 export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): Promise<{ status: ProgramStatus; text: string } | null> {
   if (!existsSync(join(repoDir, ".loki", "milestones"))) return null; // no record folder: nothing is loaded
@@ -715,7 +720,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
         questions.push({ part: x.id, run_id: got.run, question: (card?.summary ?? why ?? "the part stopped on a question about the goal").replace(/\s+/g, " ").slice(0, 300), answer_with: `loki answer ${got.run} --text "<your answer>"` });
       }
       const receipt = x.result?.receipt ?? (got && existsSync(join(got.root, got.run, "receipt.json")) ? relative(repoDir, join(got.root, got.run, "receipt.json")) : null);
-      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id: x.run_id ?? got?.run ?? null, receipt, note: x.note });
+      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id: x.run_id ?? got?.run ?? null, receipt, note: x.note, ...(x.repo ? { repo: x.repo } : {}) });
     }
     const counts = { done: 0, running: 0, held: 0, lost: 0, superseded: 0, "not started": 0 } as ProgramStatus["counts"];
     for (const r of rows) counts[r.state]++;
@@ -737,6 +742,13 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : "Run loki start here: it continues the program.";
     const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped }, questions, answers: answers.length,
       usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, next };
+    if (rec.repos && Object.keys(rec.repos).length) { // fleet lane 10: each repository's own state
+      const tipOf = (dir: string, b: string | null | undefined): string | null => { if (!b) return null; try { return safeGit(dir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`]).trim() || null; } catch { return null; } };
+      const closing = new Set(rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.closing).map((x) => x.id)), mine = (n: string): ProgramPartRow[] => rows.filter((r) => r.state !== "superseded" && !closing.has(r.id) && (r.repo ?? ".") === n); // the closing check is no repository's part
+      status.repos = [{ name: ".", path: repoDir, branch: rec.branch ?? null, tip: tipOf(repoDir, rec.branch), parts_done: mine(".").filter((r) => r.state === "done").length, parts: mine(".").length, label_on: rec.label_on?.tree ?? null, pull_request: rec.publish?.url ?? null, draft: rec.publish?.draft ?? null },
+        ...Object.entries(rec.repos).map(([n, r]) => ({ name: n, path: r.path, branch: r.branch, tip: tipOf(r.path, r.branch), parts_done: mine(n).filter((x) => x.state === "done").length, parts: mine(n).length, label_on: r.label_on?.tree ?? null, pull_request: r.publish?.url ?? null, draft: r.publish?.draft ?? null }))];
+    }
+    if (rec.wanted === "held" && !rec.complete && rec.stop_reason?.startsWith("held: ") && / names the repository /.test(rec.stop_reason)) status.held = rec.stop_reason.slice(6); // fleet lane 10: the repository question; other holds print as before
     const fmt = (await import("../engine10/output.ts")).formatDuration;
     const doing = state === "finished" ? "is finished" : state === "running" ? "is running now" : state === "stopped" ? "is stopped (nothing is working on it)"
       : state === "unknown" ? `was opened on another machine (${ob.host}), so this one cannot tell whether it is running`
@@ -748,7 +760,9 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       `  Goal: ${rec.goal.replace(/\s+/g, " ").slice(0, 300)}`,
       `  Round: ${rec.waves.length} (a round is a set of parts planned together; the planner plans the next round when this one settles)`,
       `  Parts: ${counts.done} done, ${counts.running} running, ${counts.held} held, ${counts.lost} lost, ${counts.superseded} superseded, ${counts["not started"]} not started`,
-      ...rows.map((r) => `    ${r.state.padEnd(11)} ${r.id} (round ${r.wave}) ${r.title}: receipt ${r.receipt ?? "none yet"}${r.note ? ` (${r.note})` : ""}`),
+      ...rows.map((r) => `    ${r.state.padEnd(11)} ${r.id} (round ${r.wave})${r.repo ? ` in ${r.repo}` : ""} ${r.title}: receipt ${r.receipt ?? "none yet"}${r.note ? ` (${r.note})` : ""}`),
+      ...(status.repos ? [`  Repositories: ${status.repos.length} (each has its own program branch and pull request; no merge across them is atomic)`, ...status.repos.map((r) => `    ${r.name === "." ? "this folder" : r.name}: ${r.branch ?? "no branch yet"}${r.tip ? ` at ${r.tip.slice(0, 12)}` : ""}${r.name === "." ? "" : ` in ${r.path}`}; ${r.parts_done} of ${r.parts} parts done; ${r.label_on ? `labelled on ${r.label_on.slice(0, 12)}` : "not labelled yet"}; ${r.pull_request ? `pull request ${r.pull_request}${r.draft ? " (draft)" : ""}` : "no pull request yet"}`)] : []),
+      ...(status.held ? [`  Held: ${status.held}`] : []),
       `  Goal lines: ${proven} of ${acc.length} proven, ${open} open, ${dropped.length} dropped`,
       ...dropped.map((l) => `    dropped ${l.id}: ${l.text} (reason: ${l.reason ?? "none written"})`),
       ...(questions.length ? [`  Open questions (nobody has answered them; other parts go on):`, ...questions.map((q) => `    part ${q.part}: ${q.question}  Answer: ${q.answer_with}`)] : []),
