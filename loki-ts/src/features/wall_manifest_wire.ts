@@ -6,8 +6,7 @@ import { buildWallManifest, type ManifestFile } from "./wall_manifest.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
-/** On by default: the Wall author is grounded in the real exported names and types of the files the task names (repomap.txt carries paths only, so a blind author invents field names). LOKI_E10_WALL_MANIFEST=0/off/false/no turns it off. */
-export const wallManifestEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !["0", "off", "false", "no"].includes((env.LOKI_E10_WALL_MANIFEST ?? "").toLowerCase());
+// The Wall author is grounded in the real exported names and types of the files the task names (repomap.txt carries paths only, so a blind author invents field names).
 const CONFIG = /^(package\.json|bunfig\.toml|(vitest|jest)\.config\.[cm]?[jt]s|pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|go\.mod|Cargo\.toml)$/;
 const TESTISH = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/;
 const SOURCE = /\.(py|[cm]?[jt]sx?|go|rs)$/; // Go and Rust: signatures only (util/context_pack.ts langSignatures), so a Wall author sees the real constructor arguments
@@ -36,7 +35,6 @@ function blobEntries(ls: Buffer): Entry[] | null {
 }
 
 export function wallManifestFor(repoDir: string, tree: string | undefined, task: string, env: NodeJS.ProcessEnv = process.env): { text: string; sha256: string } | null {
-  if (!wallManifestEnabled(env)) return null;
   try {
     if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) return null;
     const ls = git(repoDir, ["ls-tree", "-r", "-l", "-z", tree]);

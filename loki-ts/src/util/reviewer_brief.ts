@@ -1,6 +1,5 @@
 // T4 (11.3.0): "Reviewer brief" section of the PR body. Data only: it reads git, the repo's import
-// graph and an lcov file if one exists, and never runs tests or a provider. Opt out with
-// LOKI_REVIEWER_BRIEF=0 (the PR body is then byte-identical to before). Coverage is reported only
+// graph and an lcov file if one exists, and never runs tests or a provider. Coverage is reported only
 // from a real lcov file that is not older than the changed files; nothing is inferred from names.
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, normalize, sep } from "node:path";
@@ -10,8 +9,6 @@ import { safeGit } from "./safe_git.ts";
 import { redactSecrets } from "./redact.ts";
 import { ALREADY_FAILING_ON_BASE } from "./check_result.ts";
 import { proofCardOf, renderAweProofLine } from "./receipt_surface.ts";
-
-export const reviewerBriefEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_REVIEWER_BRIEF"] !== "0";
 
 const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 const IMPORT_RE = /(?:from|import|require)\s*\(?\s*["'](\.{1,2}\/[^"']*)["']/g;

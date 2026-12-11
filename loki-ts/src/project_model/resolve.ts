@@ -4,13 +4,12 @@
 // package is the repo root (the single-package case), resolves to null: callers keep their repo-root
 // behavior byte for byte, so nothing changes for a repo that never had the problem.
 import { join } from "node:path";
-import { loadCached, projectModelEnabled } from "./discover.ts";
+import { loadCached } from "./discover.ts";
 import { projectApi, type ProjectApi } from "./api.ts";
 import type { ModelPackage } from "./schema.ts";
 
 /** The cached model of repoDir as an API, or null when disabled, absent, unknown or invalid. Never throws. */
 export function loadProjectApi(repoDir: string, env: NodeJS.ProcessEnv = process.env): ProjectApi | null {
-  if (!projectModelEnabled(env)) return null;
   try {
     const model = loadCached(repoDir);
     const api = model ? projectApi(model) : null;

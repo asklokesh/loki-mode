@@ -295,11 +295,6 @@ const reviewAcceptance = (ctx: RunContext): string[] => { const o = ctx.outputs?
 /** What verify already ran, so a reviewer with no tools never marks a line unmet only because it could not run the tests itself. */
 const reviewChecksBlock = (ctx: RunContext): string[] => { const cs = (ctx.outputs?.() ?? {}).verify?.checks; const rows = Array.isArray(cs) ? (cs as Record<string, unknown>[]).map((c) => `${String(c.name)}: ${String(c.result)}`).slice(0, 200) : []; return rows.length ? ["", "Checks the harness already ran on this change (name: result). Do not flag a line only because you could not run a test yourself; use these results:", ...rows] : []; };
 /** Runs the reviewer when enabled. Null when off. A missing CLI, a failure or a timeout is not_run with a NOT PROVEN note, never PASS. */
-/** REVIEW-THEN-FIX (LOKI_E10_REVIEW_FIX, default on, =0 opts out): the same independent review, run once DURING an issue run's implement stage, so a
- *  reproduced defect is handed back to the session while it can still fix it. At the seal the review can only downgrade: a run with every acceptance item
- *  met was sealed PARTIAL on two defects the reviewer found (a documented quoted-phrase search rejected by input validation, a documented date filter that
- *  did nothing) that the session would have fixed in minutes. */
-export const reviewFixOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REVIEW_FIX"] ?? "").trim());
 /** REVIEW-CONVERGE (founder run, 11.212.1: one finding came back three times on a change that did what the issue's own note said). The fixed rule every review
  *  prompt carries beside the kinds, so a spec ambiguity is a question for the person and never a cap a rerun cannot clear. Part of the cache-stable prefix. */
 export const REVIEW_QUESTION_RULE = "Use `QUESTION:` instead of DEFECT or UNMET when the gap is in the issue, not in the change: the change follows the existing pattern the issue itself points to, or a thing an acceptance line names does not exist in this repository. Say in one sentence what the issue asks, what the repository has, what the change did, and the two choices the person has. A reason that says the change matches the existing pattern, or that the named thing does not exist here, is a QUESTION. Questions alone are `VERDICT: FLAG`.";

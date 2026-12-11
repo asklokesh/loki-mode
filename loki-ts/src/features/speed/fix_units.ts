@@ -1,6 +1,6 @@
 // GROUP-FIX-UNITS: one bounded repair when group integration stops on a merge conflict or failing suite, run through the same unit
 // launcher, then integration restarts. Max 1 per conflict (a target fixed once and stopping again ends the loop: that is the no-progress stop); 2 per group
-// only with LOKI_E10_DEFAULT_BUDGETS=1, otherwise no count of Loki's own. LOKI_GROUP_FIX_UNITS=0 restores stop-and-name. No check is relaxed.
+// only with LOKI_E10_DEFAULT_BUDGETS=1, otherwise no count of Loki's own. No check is relaxed.
 import { spawnSync } from "node:child_process";
 import type { Dag, Unit } from "../decompose.ts";
 import type { IntegrateResult } from "../../engine10/integrate.ts";
@@ -12,7 +12,6 @@ export const MAX_FIX_UNITS = 2;
 export const maxFixUnits = (env: NodeJS.ProcessEnv): number => (defaultBudgetsOn(env) ? MAX_FIX_UNITS : Infinity);
 /** `fixFor` is the conflicting unit id or "suite"; `acceptance` goes to its frozen unit spec. */
 export type FixUnit = Unit & { fixFor: string; fixKind: "conflict" | "suite"; acceptance: string[]; done?: boolean; spec?: string; base?: string };
-export const fixEnabled = (env: NodeJS.ProcessEnv): boolean => (env["LOKI_GROUP_FIX_UNITS"] ?? "1") !== "0";
 
 /** Integration view of the DAG: a conflict fix takes its unit's place (its branch holds the resolved merge); a suite fix goes last. */
 export function effectiveDag(dag: Dag, fixes: readonly FixUnit[]): Dag {
@@ -64,7 +63,7 @@ export async function integrateWithFixes(o: { repoDir: string; env: NodeJS.Proce
   const again = async (): Promise<IntegrateResult> => io.integrate(effectiveDag(o.dag, o.fixes), o.branches, o.failed);
   let r = await again();
   const max = maxFixUnits(o.env);
-  while (!r.ok && o.failed.length === 0 && fixEnabled(o.env) && o.fixes.length < max) {
+  while (!r.ok && o.failed.length === 0 && o.fixes.length < max) {
     const target = r.conflictUnit ?? (r.suiteExit !== null && r.suiteExit !== 0 ? "suite" : "");
     if (!target || o.fixes.some((f) => f.fixFor === target || f.id === target)) break;
     const id = `fixu-${o.fixes.length + 1}`, cmd = o.testCmd.join(" ");

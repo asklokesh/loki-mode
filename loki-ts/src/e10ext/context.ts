@@ -212,7 +212,7 @@ export function briefRecord(ctx: RunContext, d: ContextDeps, model?: string): Br
   // L020: no plan and no ranked file leaves the Relevant files block out (the head of `git ls-files` named files the task never touches)
   const pack = model !== undefined && packEnabled(model) && files.length ? contextPack(ctx.repoDir, task, files, map?.entries ?? []) : null; // L021: haiku and sonnet only; Opus keeps today's bytes
   const whole = new Set((pack?.spans ?? []).filter((s) => s.symbol === null).map((s) => s.path)); // a file the pack shows whole needs no signatures
-  const sigs = process.env["LOKI_E10_SIGS"] === "0" || !files.length ? "" : signatureDigest(ctx.repoDir, files.filter((f) => !whole.has(f)).slice(0, 5));
+  const sigs = !files.length ? "" : signatureDigest(ctx.repoDir, files.filter((f) => !whole.has(f)).slice(0, 5));
   // E4: existing assertions whose expected value is the wrong value the issue reports. On by default; LOKI_E10_DEFECT_PIN=0 opts out.
   const pins = !isOff(process.env["LOKI_E10_DEFECT_PIN"]) ? findDefectPins(ctx.repoDir, task).slice(0, 5) : [];
   const guide = repoGuideBlock(ctx.repoDir), guideNamesCommand = guide.includes("run tests with"); // REPO-GUIDES: the repository's own command stands in for a detected interpreter, which could be the form the guide forbids

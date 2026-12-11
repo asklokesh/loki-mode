@@ -2,7 +2,7 @@
 // (.loki/supply-declared.json in the repo, bounded reader); the harness PROVES each one with the ecosystem's own resolver under the
 // user's config (npm view, pip index versions, cargo search, go list). The harness never parses manifest or
 // lockfile formats (FC-36). Only a declared registry dep that does not resolve is FAILED; everything the
-// tooling cannot answer is NOT PROVEN. Off with LOKI_SUPPLY_GUARD=0 (no receipt block; the brief rule is unconditional by CTO ruling).
+// tooling cannot answer is NOT PROVEN.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { run } from "../util/shell.ts";
@@ -20,7 +20,6 @@ export const DECLARED_FILE = "supply-declared.json";
 const MAX_CHECKED = 50, MAX_DECLARED = 200, MAX_FILE_BYTES = 64 * 1024, DAY_MS = 86400000;
 const MANIFESTS = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements.*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile|Pipfile\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|composer\.json|composer\.lock|pom\.xml|build\.gradle(\.kts)?)$/;
 
-export function supplyEnabled(env: NodeJS.ProcessEnv): boolean { return env["LOKI_SUPPLY_GUARD"] !== "0"; }
 /** A positive LOKI_SUPPLY_MIN_AGE_DAYS makes a younger package a hard fail; otherwise age only warns. */
 export function failAgeDays(env: NodeJS.ProcessEnv): number | null { const n = Number(env["LOKI_SUPPLY_MIN_AGE_DAYS"]); return Number.isFinite(n) && n > 0 ? n : null; }
 /** Only a nonexistent declared dependency (or an opted-in age fail) changes the verdict; VERIFIED becomes FAILED, nothing else moves. */
@@ -147,7 +146,6 @@ let injected: Resolver | null = null;
 
 export async function supplyGuard(repoDir: string, changedFiles: string[], declared: { deps: DeclaredDep[]; problem: string | null }, env: NodeJS.ProcessEnv, opts: { resolver?: Resolver; now?: number; goEnv?: Record<string, string> } = {}): Promise<SupplyResult> {
   const none: SupplyResult = { block: null, notProven: [], blocked: false };
-  if (!supplyEnabled(env)) return none;
   const touched = changedFiles.filter(isManifestPath);
   if (touched.length === 0) return none; // the diff adds or changes no dependency file
   const resolver = opts.resolver ?? injected ?? defaultResolver, now = opts.now ?? Date.now(), failAge = failAgeDays(env);

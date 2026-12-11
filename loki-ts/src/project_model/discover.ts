@@ -16,10 +16,6 @@ import { recordRunShape } from "../util/run_shape.ts";
 import { committedModelHash, computeKey, gather, isGitTracked, isSingleDirectory, shallowDirs, type Gathered } from "./gather.ts";
 import { PROJECT_MODEL_SCHEMA, parseCached, unknownModel, validateAnswer, type ProjectModel } from "./schema.ts";
 
-/** Default ON; LOKI_E10_PROJECT_MODEL=0 is the opt-out (discovery is skipped and consumers see no model). */
-export function projectModelEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env["LOKI_E10_PROJECT_MODEL"] !== "0";
-}
 /** Default ON; LOKI_E10_PM_MANIFESTS=0 sends every repo the deterministic signals do not resolve to the discovery session again. */
 export const manifestModelEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_E10_PM_MANIFESTS"] !== "0";
 /** Default OFF; LOKI_E10_PM_FANOUT_SESSION=1 sends a repo whose test script fans out over the workspace (nx, turbo, recursive pnpm) to the discovery session again. 3-day ledger: that session never returned an OK model on such a repo (every attempt on the TanStack/query tasks was killed at its limit, exit 143; the others had no stage budget left), so it spent tokens and 25-48 s for the same unknown model. */
@@ -254,10 +250,9 @@ export async function discoverProjectModel(ctx: RunContext, signal: AbortSignal,
 }
 
 /** Intake's stage-data fragment. Default ON (FC-01: verify, Wall, deep and visual evidence consume it);
- *  LOKI_E10_PROJECT_MODEL=0 opts out. Work surface (L2): any failure yields {}.
+ *  Work surface (L2): any failure yields {}.
  *  With LOKI_E10_DEFAULT_BUDGETS=1 the sessions get what is left of the intake budget (STAGE_BUDGETS.intake, the one table); otherwise discovery has no time limit. */
 export async function intakeProjectModel(ctx: RunContext, signal: AbortSignal, startedMs: number, testmap?: Parameters<typeof signalsResolve>[0]): Promise<Record<string, unknown>> {
-  if (!projectModelEnabled()) return {};
   try {
     const budgetS = defaultBudgetsOn() ? STAGE_BUDGETS.intake.limitS - (Date.now() - startedMs) / 1000 - KILL_GRACE_S - MARGIN_S : Infinity; // NO-DEFAULT-BUDGET: the same gate as the machine's unbounded stages
     const { model, cached, attempts, owner, sessionModel, source } = await discoverProjectModel(ctx, signal, { budgetS, testmap });

@@ -415,10 +415,8 @@ export function lessonStats(l: Lesson): { decided: number; verified: number } {
   return { decided, verified };
 }
 export const DEMOTE_AFTER = 3;
-const demoteOn = (): boolean => process.env["LOKI_PR_LESSON_DEMOTE"] !== "0";
 /** v2: 3+ verdict-bearing uses and none VERIFIED. Retrieval filter only; the lesson is never deleted. */
 export function isDemoted(l: Lesson): boolean {
-  if (!demoteOn()) return false;
   const { decided, verified } = lessonStats(l);
   if (l.kind === "run" && verified === 0 && l.uses.filter((u) => u.recurred === true).length >= RECUR_DEMOTE) return true; // in the brief twice and the mistake came back both times
   return decided >= DEMOTE_AFTER && verified === 0;

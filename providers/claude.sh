@@ -350,11 +350,10 @@ LOKI_AUTONOMY_EOF
     # is the mechanism behind "a cheap model in one pass matches a strong model":
     # the iteration count is a proxy for how much the first pass missed, so a
     # more directive first prompt is the lever, not more loops. Iteration-1-only
-    # (ITERATION_COUNT<=1) and gated on LOKI_FIRST_PASS_EXCELLENCE (default ON;
-    # set to 0 to disable). Grounded in the user-research directives: nail the
+    # (ITERATION_COUNT<=1). Grounded in the user-research directives: nail the
     # first working preview, WIRE the backend (a form that does nothing is the #1
     # churn), do not defer/stub, escape the AI-slop defaults.
-    if [ "${LOKI_FIRST_PASS_EXCELLENCE:-1}" != "0" ] && [ "${ITERATION_COUNT:-1}" -le 1 ] 2>/dev/null; then
+    if [ "${ITERATION_COUNT:-1}" -le 1 ] 2>/dev/null; then
         cat <<'LOKI_FIRSTPASS_EOF'
 
 [FIRST-PASS EXCELLENCE] Treat THIS pass as your one shot to ship a complete, working, verified solution. Do not produce a rough draft to refine later; the loop exists as a safety net, not a plan. Before you finish this iteration:

@@ -364,7 +364,7 @@ export function buildAutoFlags(args: AutoFlagsArgs): string[] {
     // First-pass excellence (v8): on iteration 1, append a directive that
     // front-loads intelligence so a single informed pass lands the complete,
     // working, well-designed solution instead of a draft the loop then corrects.
-    // Iteration-1-only + gated on LOKI_FIRST_PASS_EXCELLENCE (default on). MUST
+    // Iteration-1-only. MUST
     // mirror providers/claude.sh _loki_autonomy_override_text so both routes send
     // the same append at runtime (the matrix parity gate does not spawn a model,
     // so a one-route-only change would pass every gate yet diverge live).
@@ -426,14 +426,13 @@ export function leanReviewerFlags(opts: {
 // would be rejected by the binary). The SDK caller has no such constraint and
 // passes this text straight to query()'s systemPrompt append.
 //
-// Iteration-1-only, gated on LOKI_FIRST_PASS_EXCELLENCE (default on). Callers
+// Iteration-1-only. Callers
 // on BOTH routes must use this function so the two can never diverge at
 // runtime: the matrix parity gate does not spawn a model, so a one-route-only
 // change would pass every gate and still send different prompts live.
 export function autonomyAppendText(): string {
   const iter = Number.parseInt(process.env["ITERATION_COUNT"] ?? "1", 10);
-  const firstPassOn = process.env["LOKI_FIRST_PASS_EXCELLENCE"] !== "0";
-  return firstPassOn && (Number.isNaN(iter) || iter <= 1)
+  return Number.isNaN(iter) || iter <= 1
     ? AUTONOMY_OVERRIDE_TEXT + FIRST_PASS_EXCELLENCE_TEXT
     : AUTONOMY_OVERRIDE_TEXT;
 }
