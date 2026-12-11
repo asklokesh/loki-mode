@@ -10,7 +10,7 @@
 # Bash 3.2 compatible (no associative arrays, no ${var,,}).
 
 # Flags that take a separate value token.
-_ROUTE_VALUE_FLAGS=" --plan-model --dev-model --test-model --review-model --advisor-model --helper-model --escalate-model --models --provider --budget --budget-limit --max-cost --max-time --max-iterations --max-retries --session-model --session --completion-promise --base-wait --max-wait --prd --brief --attempts --spec --isolation --output --engine --mirofish-rounds --mirofish-timeout --max-duration --log-level --compliance --cost --remote --issue --bmad-project --openspec --mirofish-docker --destination --domain --env-file --health-url --health-match --workspace --config --vars --seal-existing --label --answer --limit "
+_ROUTE_VALUE_FLAGS=" --plan-model --dev-model --test-model --review-model --advisor-model --helper-model --escalate-model --models --provider --budget --budget-limit --max-cost --max-time --verify-max-time --max-iterations --max-retries --session-model --session --completion-promise --base-wait --max-wait --prd --brief --attempts --spec --isolation --output --engine --mirofish-rounds --mirofish-timeout --max-duration --log-level --compliance --cost --remote --issue --bmad-project --openspec --mirofish-docker --destination --domain --env-file --health-url --health-match --workspace --config --vars --seal-existing --label --answer --limit "
 # Flags whose value is optional (cmd_start reads one only when it is present): --mirofish takes a URL (a token that does not
 # start with --, as _loki_start_optval_consumes). Declared here so a refused one still consumes its value. --parallel is NOT
 # here: cmd_start treats it as a plain boolean (_loki_start_flag_kind). The resolver takes a number after it as its value
@@ -163,10 +163,10 @@ loki_route_resolve() {
     local verb="$1"; shift
     R_DECIDED=0; R_E10=0; R_HARD=0; R_ENGINE=""; R_REASON=""; R_INPUT_TYPE=""; R_INPUT=""
     R_PROVIDER=""; R_MODEL=""; R_NOTICE=""; R_ERR=""; R_EXPLAIN=0; R_JSON=0; R_SESSION_MODEL=""; R_SESSION_MODE=""; R_VERB=""
-    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=(); R_ANSWER_ARGS=(); R_COST=""
+    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_VERIFY_MAX_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=(); R_ANSWER_ARGS=(); R_COST=""
     if [ "$verb" = "start" ] && _route_pr_mode "$@"; then return 0; fi
 
-    local bare_type="" a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" cap_err="" input_flag="" answer_set=0 answer_text=""
+    local bare_type="" a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" verify_max="" cap_err="" input_flag="" answer_set=0 answer_text=""
     local -a positionals=() passthru=()
     local i=0 n=$#
     local -a argv=("$@")
@@ -250,6 +250,12 @@ loki_route_resolve() {
                         max_time="$(_route_duration_s "$val")"
                         if [ -z "$max_time" ] && [ -z "$cap_err" ]; then
                             cap_err="loki: --max-time '$val' is not a duration (use seconds, or 90m / 2h)"
+                        fi
+                        continue ;;
+                    --verify-max-time) # NO-DEFAULT-BUDGET: the user's time limit for one verify stage (LOKI_E10_VERIFY_MAX_S, loki-ts/src/util/run_cap.ts TIME_FLAGS)
+                        verify_max="$(_route_duration_s "$val")"
+                        if [ -z "$verify_max" ] && [ -z "$cap_err" ]; then
+                            cap_err="loki: --verify-max-time '$val' is not a duration (use seconds, or 90m / 2h)"
                         fi
                         continue ;;
                 esac
@@ -459,6 +465,7 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         R_E10_CAP_S="$max_duration"
     fi
     if [ -n "$max_time" ]; then R_DEADLINE_S="$max_time"; fi
+    if [ -n "$verify_max" ]; then R_VERIFY_MAX_S="$verify_max"; fi
     if [ -n "$provider_flag" ]; then
         if ! validate_provider "$provider_flag"; then
             R_ERR="loki: --provider $provider_flag has no Loki 10 engine invoker (use $(loki_supported_providers_joined " or "))"
@@ -633,5 +640,5 @@ _route_task_first() {
     else
         R_E10_ARGS=(--no-pr "$@")
     fi
-    R_DECIDED=1; R_E10=1; R_HARD=0; R_ENGINE=engine10; R_VERB="$verb"; R_SESSION_MODEL=""; R_SESSION_MODE=""; R_E10_CAP_S=""; R_DEADLINE_S=""
+    R_DECIDED=1; R_E10=1; R_HARD=0; R_ENGINE=engine10; R_VERB="$verb"; R_SESSION_MODEL=""; R_SESSION_MODE=""; R_E10_CAP_S=""; R_DEADLINE_S=""; R_VERIFY_MAX_S=""
 }

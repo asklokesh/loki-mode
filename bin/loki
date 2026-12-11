@@ -832,6 +832,7 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
         unset _r_kv
         if [ "$R_E10" = "1" ] && [ -n "${R_E10_CAP_S:-}" ]; then export LOKI_E10_CAP_S="$R_E10_CAP_S"; fi
         if [ "$R_E10" = "1" ] && [ -n "${R_DEADLINE_S:-}" ]; then export LOKI_RUN_DEADLINE_S="$R_DEADLINE_S"; fi # --max-time
+        if [ "$R_E10" = "1" ] && [ -n "${R_VERIFY_MAX_S:-}" ]; then export LOKI_E10_VERIFY_MAX_S="$R_VERIFY_MAX_S"; fi # --verify-max-time
         if [ "$R_E10" = "1" ] && [ "${R_COST:-}" = "lean" ]; then # --cost lean: the --haiku levers without LOKI_COST_FIRST; an explicit env value wins
             : "${LOKI_ROUTER:=auto}"; : "${LOKI_E10_TRIM:=1}"; : "${LOKI_E10_SMALL_NO_RUNNER:=1}"; : "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
             export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS LOKI_COST_PROFILE=lean
