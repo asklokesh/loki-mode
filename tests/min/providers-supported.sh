@@ -58,6 +58,8 @@
 #  20. sdk_invoker.ts classifyToolLessFailure: drop the output-cap branch (the T201 cap leg reads cap=transport, not truncated).
 #  21. sdk_invoker.ts judgeJsonOutcome: send params.schema instead of the transformed schema (judgeschema reads sent=raw), or drop
 #      the schemaViolation check (the confidence 1.5 answer reads ok).
+#  22. providers.ts osSandboxSettings: return undefined for every mode (the ossandbox leg reads sdk:on=none), or drop
+#      `...(extra.sandbox ? { sandbox: extra.sandbox } : {})` from the query() options (the wiring grep fails).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -458,6 +460,31 @@ sent=strict
 ok=ok
 bound=schema_violation:$.findings[0].confidence (range)'
 [ "$js" = "$want_js" ] && ok "judgeschema: every shipped judge schema transforms to the API-strict form, the request carries it, and an answer past an original bound is schema_violation" || { bad "judgeschema gave:"; printf '%s\n' "$js" | sed 's/^/    | /'; }
+
+# --- ossandbox: LOKI_OS_SANDBOX passes Claude Code's native Bash sandbox to worker sessions (#291) -------------------
+# Off (unset or off) sends nothing, so the options are what they were; auto and on send SandboxSettings on the SDK route
+# (Options.sandbox) and in the CLI route's --settings JSON (cliSettingsJson).
+mkdir -p "$T/osb"
+osb="$(cd "$ROOT/loki-ts" && OSBDIR="$T/osb" env -u LOKI_OS_SANDBOX -u LOKI_SCRATCH -u LOKI_E10_STAGE bun -e '
+const p = await import("./src/runner/providers.ts");
+const o = { tier: "development", model: "claude-sonnet-5-5", cwd: process.env.OSBDIR }; // buildSdkLoopOptions writes .loki/mcp-config.json under cwd
+const off = p.buildSdkLoopOptions(o);
+process.env.LOKI_OS_SANDBOX = "on"; process.env.LOKI_SCRATCH = "/s";
+const on = p.buildSdkLoopOptions(o);
+console.log([
+  `sdk:off=${"sandbox" in off ? "sent" : "none"}`,
+  `sdk:on=${on.sandbox ? JSON.stringify(on.sandbox) : "none"}`,
+  `auto=${JSON.stringify(p.osSandboxSettings({ LOKI_OS_SANDBOX: "auto" }))}`,
+  `offword=${p.osSandboxSettings({ LOKI_OS_SANDBOX: "off" }) === undefined}`,
+].join("\n"));' 2>/dev/null)"
+want_osb='sdk:off=none
+sdk:on={"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["/s"]}}
+auto={"enabled":true,"failIfUnavailable":false,"allowUnsandboxedCommands":false}
+offword=true'
+[ "$osb" = "$want_osb" ] && grep -q '...(extra.sandbox ? { sandbox: extra.sandbox } : {}),' "$ROOT/loki-ts/src/runner/providers.ts" \
+    && grep -q 'cliSettingsJson(hostGuard, sessionSettings, fence, sandbox)' "$ROOT/loki-ts/src/runner/providers.ts" \
+    && ok "ossandbox: LOKI_OS_SANDBOX off sends no sandbox; auto and on send the native sandbox on both routes, on refusing a host that cannot run it" \
+    || { bad "ossandbox gave:"; printf '%s\n' "$osb" | sed 's/^/    | /'; }
 
 # --- no removed provider name in shipped code ------------------------------
 # Allowed: the removed lists and message, GEMINI.md (an agent-rules file name), and model-family price/key rows

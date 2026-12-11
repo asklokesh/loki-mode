@@ -57,6 +57,7 @@ import type {
 import { PROVIDER_DEFAULT_MODEL, canonicalSessionPin, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeProvider } from "./provider_opencode.ts";
+import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { stripInvisible } from "../util/redact.ts";
 
@@ -494,11 +495,23 @@ export function planRouterSession(args: {
 }
 
 // One --settings JSON for the CLI route: the host guard hooks (when required) merged with the router's
-// advisor settings (when the router is on and the advisor is available).
-function cliSettingsJson(hostGuard: boolean, router: (Partial<NonNullable<RouterSessionPlan["settings"]>> & { autoMemoryDirectory?: string }) | undefined, fence?: WriteFence): string {
-  if (!router && !fence) return hostGuardSettingsJson();
+// advisor settings (when the router is on and the advisor is available) and the native sandbox block (LOKI_OS_SANDBOX).
+function cliSettingsJson(hostGuard: boolean, router: (Partial<NonNullable<RouterSessionPlan["settings"]>> & { autoMemoryDirectory?: string }) | undefined, fence?: WriteFence, sandbox?: SandboxSettings): string {
+  if (!router && !fence && !sandbox) return hostGuardSettingsJson();
   const guard = hostGuard ? (JSON.parse(hostGuardSettingsJson()) as Record<string, unknown>) : {};
-  return JSON.stringify({ ...guard, ...router, ...fence });
+  return JSON.stringify({ ...guard, ...router, ...fence, ...(sandbox ? { sandbox } : {}) });
+}
+
+/** #291: Claude Code's native Bash sandbox for a worker session, from the existing LOKI_OS_SANDBOX switch (off|auto|on, default off).
+ *  off (or unset): undefined, so nothing is sent and the session is unchanged. auto: sandbox on, a host that cannot run it runs unsandboxed
+ *  (failIfUnavailable false). on, or any other value: the session refuses to start without it. Both modes turn off the model's
+ *  dangerouslyDisableSandbox escape and add the run-owned scratch directory ($LOKI_SCRATCH) to the writable paths beside the working directory.
+ *  Shape: SandboxSettings in @anthropic-ai/claude-agent-sdk sdk.d.ts (Options.sandbox, and the sandbox key of the --settings JSON). */
+export function osSandboxSettings(env: Readonly<Record<string, string | undefined>> = process.env): SandboxSettings | undefined {
+  const mode = (env["LOKI_OS_SANDBOX"] ?? "").trim().toLowerCase();
+  if (mode === "" || mode === "off" || mode === "0" || mode === "false" || mode === "no") return undefined;
+  const scratch = env["LOKI_SCRATCH"];
+  return { enabled: true, failIfUnavailable: mode !== "auto", allowUnsandboxedCommands: false, ...(scratch ? { filesystem: { allowWrite: [scratch] } } : {}) };
 }
 
 // SAFE-3a: an engine10 implement session may Write/Edit only inside its working directory (call.cwd, the unit worktree).
@@ -584,6 +597,12 @@ export function claudeProvider(): ProviderInvoker {
         return { exitCode: 1, capturedOutputPath: call.iterationOutputPath };
       }
       const fence = claudeFlagSupported("--settings") ? implementWriteFence(call.cwd) : undefined; // an older CLI without --settings runs unfenced
+      const sandbox = osSandboxSettings();
+      if (sandbox?.failIfUnavailable && !claudeFlagSupported("--settings")) { // LOKI_OS_SANDBOX=on never runs a session it cannot sandbox
+        const message = "LOKI_OS_SANDBOX=on requires Claude CLI --settings support";
+        await writeCaptured(call.iterationOutputPath, "", message);
+        return { exitCode: 1, capturedOutputPath: call.iterationOutputPath };
+      }
       const autoFlags = ultracodeArgv(buildAutoFlags({
         tier: call.tier,
         complexity: process.env["LOKI_COMPLEXITY"] ?? "standard",
@@ -629,8 +648,8 @@ export function claudeProvider(): ProviderInvoker {
         // The run-owned scratch directory is a working directory of the session: the write fence above blocks Write and Edit outside the working
         // directories, and a session that reaches for Write (not a shell heredoc) to leave its proof script there was refused and ended unfinished.
         ...(process.env["LOKI_SCRATCH"] && claudeFlagSupported("--add-dir") ? ["--add-dir", process.env["LOKI_SCRATCH"]] : []),
-        ...(hostGuard || sessionSettings || fence
-          ? ["--settings", cliSettingsJson(hostGuard, sessionSettings, fence)]
+        ...(hostGuard || sessionSettings || fence || (sandbox && claudeFlagSupported("--settings"))
+          ? ["--settings", cliSettingsJson(hostGuard, sessionSettings, fence, sandbox)]
           : []),
         // claude.sh:32 PROVIDER_PROMPT_FLAG
         "-p",
@@ -757,6 +776,7 @@ export interface SdkLoopExtraOptions {
   model?: string;
   settings?: { advisorModel?: string; autoCompactWindow?: number; permissions?: WriteFence["permissions"]; autoMemoryDirectory?: string } & Record<string, unknown>;
   authEnv?: Record<string, string>; // the user's auth and proxy env from ~/.claude/settings.json, for a session that does not load the user source
+  sandbox?: SandboxSettings; // #291: Options.sandbox, from LOKI_OS_SANDBOX (osSandboxSettings)
   noAppend?: boolean;
   systemPrompt?: string;
   excludeDynamic?: boolean;
@@ -867,6 +887,8 @@ export function buildSdkLoopOptions(args: {
   if (memory) out.settings = { ...out.settings, ...memory };
   const fence = implementWriteFence();
   if (fence) out.settings = { ...out.settings, ...fence };
+  const sandbox = osSandboxSettings();
+  if (sandbox) out.sandbox = sandbox;
   const engine10 = Boolean(process.env["LOKI_E10_STAGE"]);
   if (engine10) {
     const sp = engine10StaticPrefix(process.env[BARE_SESSION_ENV] === "1" && !bareSessionCall(process.env) ? { ...process.env, [BARE_SESSION_ENV]: undefined } : process.env); // BARE-SESSION F5: the marker counts on an implement session only
@@ -1080,6 +1102,7 @@ export function sdkQueryProvider(): ProviderInvoker {
             ...(extra.taskBudget ? { taskBudget: extra.taskBudget } : {}),
             ...(extra.fallbackModel ? { fallbackModel: extra.fallbackModel } : {}),
             ...(extra.settings ? { settings: extra.settings } : {}),
+            ...(extra.sandbox ? { sandbox: extra.sandbox } : {}),
             ...(stageMaxTurns() ? { maxTurns: stageMaxTurns() } : {}), // engine10 liveness: a stage cannot loop forever
           },
           // biome-ignore lint/suspicious/noExplicitAny: SDK Options type is broader than our subset

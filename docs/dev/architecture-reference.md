@@ -349,6 +349,10 @@ Loki answers review comments on a pull request it opened, one more turn of the s
 
 `loki backlog` uses it for every issue worktree (`<checkout>-backlog/issue-N`, logs in `<checkout>-backlog/logs`, kept receipts in `<checkout>-backlog/receipts`). Testing aid: `LOKI_BACKLOG_LOCAL_ORIGIN=1` (off by default) lets `loki backlog` run from a checkout whose origin is an absolute path to a local bare repository, so a rehearsal's branches and PRs go to that bare repository while the run still uses GitHub for the issue itself; any URL or non-bare path keeps the refusal.
 
+## Native Bash sandbox for worker sessions (`LOKI_OS_SANDBOX`, `loki-ts/src/runner/providers.ts` osSandboxSettings)
+
+`LOKI_OS_SANDBOX` (off, auto or on; default off) turns on Claude Code's own Bash sandbox in every Claude worker session: `Options.sandbox` on the SDK route, the `sandbox` key of the `--settings` JSON on the CLI route (both are `SandboxSettings` in the Agent SDK's sdk.d.ts). Off or unset sends nothing, so a session is exactly what it was. auto and on send `enabled: true`, `allowUnsandboxedCommands: false` (the model cannot ask to run a command outside it) and, when the run has one, the run-owned scratch directory (`$LOKI_SCRATCH`) as a writable path beside the working directory. on also sends `failIfUnavailable: true`, so a host without the sandbox (bubblewrap missing on Linux, an unsupported platform, a CLI without `--settings`) refuses the session instead of running it unconfined; auto runs it unconfined with Claude Code's warning. Any other value counts as on. The same switch is read by `autonomy/lib/os_sandbox.py` (Seatbelt or bubblewrap around a provider argv). The Docker sandbox (`autonomy/sandbox.sh`) stays the stronger option.
+
 ## Project memory across runs
 
 extract_learnings_from_session (autonomy/run.sh) mirrors learnings and decisions into .loki/memory/learnings/project-*.jsonl. get_relevant_learnings adds a bounded newest-first project_memory list (15 entries, LOKI_PROJECT_MEMORY_MAX_CHARS, default 2000) to .loki/state/relevant-learnings.json at run start. LOKI_PROJECT_MEMORY=0 disables both.
