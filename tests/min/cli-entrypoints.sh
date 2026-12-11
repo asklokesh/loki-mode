@@ -651,6 +651,40 @@ nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 
 check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
 
+# BUN SAFE START (#326; ported from the tests/moat P9 bun-isolation case deleted with tests/moat): Bun reads the cwd's bunfig.toml (a preload runs code)
+# and .env for any bun it starts, so every Loki Bun entry starts with --no-env-file --config=/dev/null. From a hostile repo (a preload that writes a mark
+# and an .env canary), bin/loki's routes (status, version, completion) and the autonomy/loki delegate (provider matrix) reach a probe entry
+# (LOKI_TS_ENTRY) that records what its Bun process saw; a bare bun in the same repo is the positive control. Static half: SAFE_BUN_FLAGS
+# (runner/worker_proc.ts) and bin/loki's _LOKI_BUN_SAFE are exactly the two flags, and every shell line that spells one flag spells both.
+# Plants: drop "${_LOKI_BUN_SAFE[@]}" from bin/loki's main exec (the mark appears and the canary leaks); set _LOKI_BUN_SAFE=(--no-env-file).
+bs="$T/bunsafe"; mkdir -p "$bs/repo" "$bs/home"
+printf 'preload = ["./pre.js"]\n' > "$bs/repo/bunfig.toml"
+printf 'require("fs").writeFileSync("%s", "ran")\n' "$bs/MARK" > "$bs/repo/pre.js"
+printf 'CANARY=leaked\n' > "$bs/repo/.env"
+printf 'const fs = require("fs"); fs.appendFileSync("%s", "args=" + process.argv.slice(2).join(" ") + " canary=" + process.env.CANARY + "\\n");\n' "$bs/out.txt" > "$bs/probe.js"
+(cd "$bs/repo" && bun "$bs/probe.js" ctl) >/dev/null 2>&1 </dev/null
+bs_bad=""; bs_to=(); command -v timeout >/dev/null 2>&1 && bs_to=(timeout 60)
+{ [ -f "$bs/MARK" ] && grep -q 'canary=leaked' "$bs/out.txt" 2>/dev/null; } || bs_bad="positive control: a bare bun in the repo did not load the preload and .env;"
+rm -f "$bs/MARK" "$bs/out.txt"
+for c in status version completion; do
+    (cd "$bs/repo" && env HOME="$bs/home" LOKI_TS_ENTRY="$bs/probe.js" ${bs_to[@]+"${bs_to[@]}"} bash "$ROOT/bin/loki" "$c") >/dev/null 2>&1 </dev/null
+    grep -q "^args=$c" "$bs/out.txt" 2>/dev/null || bs_bad="$bs_bad loki $c never reached the Bun entry;"
+done
+(cd "$bs/repo" && env HOME="$bs/home" LOKI_TS_ENTRY="$bs/probe.js" ${bs_to[@]+"${bs_to[@]}"} bash "$ROOT/autonomy/loki" provider matrix) >/dev/null 2>&1 </dev/null
+grep -q '^args=provider matrix' "$bs/out.txt" 2>/dev/null || bs_bad="$bs_bad the autonomy/loki delegate never reached the Bun entry;"
+[ ! -e "$bs/MARK" ] || bs_bad="$bs_bad the repo's bunfig.toml preload ran inside a Loki Bun process;"
+! grep -q 'canary=leaked' "$bs/out.txt" 2>/dev/null || bs_bad="$bs_bad the repo's .env reached a Loki Bun process;"
+bs_def="$(sed -n 's/^export const SAFE_BUN_FLAGS = \(\[[^]]*\]\) as const;.*/\1/p' "$ROOT/loki-ts/src/runner/worker_proc.ts")"
+[ "$bs_def" = '["--no-env-file", "--config=/dev/null"]' ] || bs_bad="$bs_bad SAFE_BUN_FLAGS is [$bs_def];"
+grep -qxF '_LOKI_BUN_SAFE=(--no-env-file --config=/dev/null)' "$ROOT/bin/loki" || bs_bad="$bs_bad bin/loki _LOKI_BUN_SAFE is not exactly the two flags;"
+for f in "$ROOT/bin/loki" "$ROOT/autonomy/loki" "$ROOT"/autonomy/*.sh "$ROOT"/autonomy/lib/*.sh; do
+    [ -f "$f" ] || continue
+    bs_one="$(grep -nE -e '--no-env-file|--config=/dev/null' "$f" | grep -vE '^[0-9]+:[[:space:]]*#|_LOKI_BUN_SAFE=' | grep -vE -e '--no-env-file --config=/dev/null' | head -2 | tr '\n' ' ')"
+    [ -z "$bs_one" ] || bs_bad="$bs_bad ${f#"$ROOT"/} spells one flag without the other: $bs_one;"
+done
+[ -z "$bs_bad" ] && ok "Bun safe start: bin/loki and the autonomy/loki delegate start Bun with --no-env-file --config=/dev/null (a hostile repo's preload and .env never load), and the flag definitions are exact" \
+    || bad "Bun safe start:$bs_bad"
+
 # ROUTE TABLE (#328): every route of the engine10 subcommand table (loki-ts/src/engine10/cli.ts TABLE, the hidden supervisor-spawned ones included) and
 # the run route resolves to a function, read from the table at runtime (a new route is checked with no edit here) and loaded the way `loki` loads it:
 # registerContrib() first, then the engine's registryLoader (the bundle has no src tree to import from). Plant: rename deepWorker in stages/deep.ts, or
