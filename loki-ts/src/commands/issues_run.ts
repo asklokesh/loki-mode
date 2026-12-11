@@ -457,11 +457,10 @@ export function prepareContinue(repoDir: string, runDir: string, d: Extract<Reru
  *  and the sha256 its proof re-run recorded (proof-rerun.json `script`), for implement to run again in place of a new prover session. reasons: what that
  *  attempt's builder said about a finding it judged wrong, when its events record one. */
 export interface ContinuesAttempt { run_id: string; lines_met: number; lines_total: number; findings: number; fix_run: boolean; proof?: { path: string; sha256: string }; reasons?: string[]; proof_elsewhere?: boolean } // proof_elsewhere: a fix run whose attempt's folder is on no copy here (read from its receipt comment), so its proof is written anew
-export const continueFixOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_CONTINUE_FIX"] ?? "").trim());
 export function continuesOf(h: DraftHolds, env: NodeJS.ProcessEnv = process.env): ContinuesAttempt | undefined {
   if (!h.runId || (!h.dir && !h.receipt)) return undefined;
   let rows: unknown[] = []; try { const r = (h.receipt ?? JSON.parse(readFileSync(join(h.dir!, "receipt.json"), "utf8"))) as { issue_acceptance?: unknown }; rows = Array.isArray(r.issue_acceptance) ? r.issue_acceptance : []; } catch { /* counted as none */ }
-  const met = rows.filter((x) => (x as { status?: unknown } | null)?.status === "met").length, fix = continueFixOn(env) ? h.fix ?? null : null;
+  const met = rows.filter((x) => (x as { status?: unknown } | null)?.status === "met").length, fix = h.fix ?? null;
   const proof = fix && h.dir ? priorProof(h.dir) : null, reasons = fix && h.dir ? builderReasons(h.dir) : []; // the proof script is looked for where the receipt was read (checkout run folder, then the record copy); a comment has none
   return { run_id: h.runId, lines_met: met, lines_total: rows.length, findings: h.holds.filter((x) => x.startsWith(FINDING_LEAD)).length, fix_run: fix !== null, ...(proof ? { proof } : {}), ...(reasons.length ? { reasons } : {}), ...(fix && !h.dir ? { proof_elsewhere: true } : {}) };
 }

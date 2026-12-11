@@ -12,8 +12,8 @@
 //
 // The dispatch table always returns an invoker; an unknown name throws.
 
-import { mkdirSync, existsSync, readFileSync, realpathSync, appendFileSync, writeFileSync, lstatSync, readdirSync } from "node:fs";
-import { delimiter, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
+import { mkdirSync, existsSync, readFileSync, appendFileSync, writeFileSync, lstatSync, readdirSync } from "node:fs";
+import { dirname, join, isAbsolute, resolve } from "node:path";
 import { run as shellRun, shellQuote } from "../util/shell.ts";
 import { spawnSync } from "node:child_process";
 import { ARGV_PROMPT_MAX, defaultBudgetsOn } from "../engine10/types.ts";
@@ -354,29 +354,8 @@ function ensureParentDir(path: string): void {
   mkdirSync(parent, { recursive: true });
 }
 
-function physicalPath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
-function hostGuardRequired(cwd: string): boolean {
-  if (truthy(process.env["LOKI_HOST_GUARD"])) return true;
-  const target = process.env["LOKI_TARGET_DIR"];
-  const roots = process.env["LOKI_WORKSPACE_ROOTS"];
-  if (!target || !roots || physicalPath(target) !== physicalPath(cwd)) return false;
-  const candidate = physicalPath(cwd);
-  return roots.split(delimiter).some((root) => {
-    if (!root) return false;
-    const fromRoot = relative(physicalPath(root), candidate);
-    return fromRoot === "" || (
-      fromRoot !== ".." &&
-      !fromRoot.startsWith(`..${sep}`) &&
-      !isAbsolute(fromRoot)
-    );
-  });
+function hostGuardRequired(_cwd: string): boolean {
+  return truthy(process.env["LOKI_HOST_GUARD"]);
 }
 
 /** The CLI route's guard hook. With a config (runner/host_guard.ts hostGuardConfig) the hook is the config's argv: the absolute bash Loki resolved

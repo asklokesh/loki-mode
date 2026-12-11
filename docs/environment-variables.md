@@ -461,6 +461,8 @@ exports; a full-test failure that also fails on the base is not subtracted.
 | `LOKI_APP_PORT_RECONCILE_SECS` | `12` | Seconds Loki watches a booted app's log for the port it really listens on. |
 | `LOKI_PREP_LOCK_TIMEOUT` | `120` | Seconds a run waits for another run's worktree preparation lock. |
 | `LOKI_PUSH_RETRY_S` | `5` | Seconds before a failed push or fetch of the run branch is tried once more (0 to 60). |
+| `LOKI_ISSUES_GH_TIMEOUT_MS` | `120000` | Milliseconds each `gh` call of `loki issues run` may take. |
+| `LOKI_QUEUE_ITEM_TIMEOUT_MIN` | unset (no limit) | `loki queue work`: a time limit, in minutes, on each queue item it runs; an invalid value is ignored with a note. |
 | `LOKI_BACKLOG_STOP_GRACE_S` | `30` | Seconds `loki backlog` waits for its runs to stop after Ctrl-C or a time limit before killing them. |
 | `LOKI_CHAT_START_WAIT` | `15` | Seconds `loki chat` waits for a run started with `/run` to show up. |
 | `LOKI_WORKSPACE_PLAN_TIMEOUT` | `600` | Seconds the planning call of a multi-repository workspace run may take. |
@@ -535,6 +537,12 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_FAST_VERIFY_CACHE_DIR` | `~/.loki/cache/fast-verify` | Where `loki verify --fast` keeps its per-repository cache. |
 | `LOKI_DOCKER_IMAGE` | `asklokesh/loki-mode:latest` | Image `loki docker` runs; `--image` sets it for one call. |
 | `LOKI_DOCKER_TTY` | `auto` | `1` always gives `loki docker` a terminal, `0` never. |
+| `LOKI_DOCKER_MOUNTS` | unset | `loki sandbox start`: a JSON list of mount preset names that replaces `dockerMounts` in .loki/config/settings.json. |
+| `LOKI_NO_DOCKER_MOUNTS` | unset | `true`: `loki sandbox start` mounts no presets (same as `--no-mounts`). |
+| `LOKI_WORKTREE_BASE` | `$TMPDIR` (else /tmp) | Folder under which `loki sandbox` creates its git worktrees. |
+| `LOKI_SANDBOX_CLEANUP` | `true` | `false` keeps the sandbox worktree when `loki sandbox stop` runs. |
+| `LOKI_SANDBOX_DEPRECATION_QUIET` | unset | `1` hides the Docker Desktop microVM deprecation notice of `loki sandbox`. |
+| `LOKI_GROUP_TEST_CMD` | the repository profile's test command | The test command (whitespace-split) a parallel group runs after it integrates the units. |
 | `LOKI_TERMINAL_EXIT` | `20` | Exit code of `loki start` that the queue consumer treats as final and does not retry. |
 | `LOKI_PAGERDUTY_WEBHOOK_SECRET` | unset | Turns on `POST /pagerduty` on the trigger server and checks PagerDuty v3 signatures with it. |
 | `LOKI_PAGERDUTY_SERVICE_MAP` | unset | JSON file mapping a PagerDuty service id to a repository checkout; without it an incident starts no run. |

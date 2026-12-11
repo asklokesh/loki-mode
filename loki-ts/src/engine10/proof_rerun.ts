@@ -442,12 +442,10 @@ export const proofRerunOn = (env: NodeJS.ProcessEnv = process.env): boolean => !
 /** CONTINUE-FIX (a two-finding fix run paid a fresh 16-minute proof session to write the same proof again): a fix run (continue.json `continues.fix_run`)
  *  puts the previous attempt's kept proof script, with the setup files kept beside it, in this run's folder and the prover's scratch, but only when the
  *  script's bytes still hash to the sha256 that attempt's own proof re-run recorded (proof-rerun.json `script`). Loki then runs it against the new head
- *  exactly as it runs a script a prover wrote; seal runs it again as it always does. Returns the attempt it came from, or null (the prover writes anew).
- *  LOKI_CONTINUE_FIX=0 turns fix runs off. */
+ *  exactly as it runs a script a prover wrote; seal runs it again as it always does. Returns the attempt it came from, or null (the prover writes anew). */
 export function reusePriorProof(runDir: string, scratchDir: string): { from: string; sha256: string } | null {
   try {
     const c = (JSON.parse(readFileSync(join(runDir, "continue.json"), "utf8")) as { continues?: { run_id?: unknown; fix_run?: unknown; proof?: { path?: unknown; sha256?: unknown } } }).continues;
-    if (/^(0|off|false|no)$/i.test((process.env["LOKI_CONTINUE_FIX"] ?? "").trim())) return null;
     const from = c?.run_id, path = c?.proof?.path, sha = c?.proof?.sha256;
     if (c?.fix_run !== true || typeof from !== "string" || typeof path !== "string" || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha)) return null;
     if (!path.endsWith(`/${from}/${PROOF_SCRIPT}`)) return null; // only the kept script of the attempt it names

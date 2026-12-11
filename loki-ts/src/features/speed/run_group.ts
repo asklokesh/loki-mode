@@ -4,7 +4,7 @@
 // (seal_group.ts composeGroupReceipt) and re-verify it. Moat: exit 0 only when the group receipt verifies VERIFIED, every unit
 // receipt is VERIFIED and the suite exited 0; otherwise NOT_PROVEN (4) or 1 on a failed unit. A launcher failure, an orphan
 // criterion or an unreadable result is never VERIFIED. Resume: the same spec (spec_sha256 in dag.json) reuses its group id, DAG,
-// base and contract, and skips units whose harvested receipt still verifies at the unit branch tip (LOKI_GROUP_RESUME=0 forces fresh).
+// base and contract, and skips units whose harvested receipt still verifies at the unit branch tip.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -190,9 +190,8 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
   const { receiptSha256, verifyReceipt } = ctx.seal;
   const run = launcher ?? defaultLauncher;
   const specSha = sha256(ctx.spec);
-  const resumeOn = env.LOKI_GROUP_RESUME !== "0";
-  const exact = resumeOn ? findResumable(repoDir, specSha) : null;
-  const resumable = exact ?? (resumeOn ? findResumable(repoDir, specSha, dag.units.map((u) => u.id)) : null); // revised spec: same decomposition, different spec
+  const exact = findResumable(repoDir, specSha);
+  const resumable = exact ?? findResumable(repoDir, specSha, dag.units.map((u) => u.id)); // revised spec: same decomposition, different spec
   const revised = resumable !== null && exact === null;
   const changed = new Set<string>(); // revised spec: units whose contract slice hash changed (these rerun; the rest are skipped-unchanged)
   const groupId = resumable?.gid ?? `g${Date.now().toString(36)}`;
