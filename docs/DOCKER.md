@@ -208,7 +208,7 @@ docker run -d \
   -v "$(pwd)":/workspace \
   asklokesh/loki-mode start --bg prd.md
 
-# Quick single-task mode (max 3 iterations)
+# Quick single-task mode
 docker run -it \
   -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
   -v "$(pwd)":/workspace \
@@ -321,7 +321,7 @@ them. The full list of settings is
 | Command | Description |
 |---------|-------------|
 | `start [PRD]` | Start autonomous execution |
-| `quick "task"` | Quick single-task mode (max 3 iterations) |
+| `quick "task"` | Quick single-task mode |
 | `stop` | Stop execution |
 | `pause` / `resume` | Pause/resume execution |
 | `status [--json]` | Show current status |

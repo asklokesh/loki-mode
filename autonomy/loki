@@ -11326,25 +11326,6 @@ cmd_demo() {
     return $start_exit
 }
 
-# R7 (zero-config first run): set the lightweight TTFV execution profile.
-# Shared by `cmd_quick` and the `loki start "<brief>"` brief sub-path so the
-# fast first pass means the same thing in both: capped iterations, completion
-# council off, simple complexity tier, heavy phases off. This is HONEST fast --
-# it genuinely shortens the path to first visible value; it does not fake
-# progress. Depth is opt-in via a plain `loki start` re-run.
-# Usage: set_ttfv_lightweight_profile [max_iter]
-set_ttfv_lightweight_profile() {
-    local max_iter="${1:-${LOKI_MAX_ITERATIONS:-3}}"
-    export LOKI_MAX_ITERATIONS="$max_iter"
-    export LOKI_COMPLEXITY=simple
-    export LOKI_PHASE_CODE_REVIEW=false
-    export LOKI_PHASE_PERFORMANCE=false
-    export LOKI_PHASE_ACCESSIBILITY=false
-    export LOKI_PHASE_REGRESSION=false
-    export LOKI_PHASE_UAT=false
-    export LOKI_PHASE_WEB_RESEARCH=false
-}
-
 # R7: synthesize a forward-looking PRD from a one-line brief. Writes to a
 # unique path (caller-provided) and echoes nothing -- the file is the output.
 # Kept DISTINCT from .loki/generated-prd.md (codebase-analysis artifact) so it
@@ -11452,9 +11433,6 @@ cmd_quick() {
             echo "Options:"
             echo "  --help, -h       Show this help and exit"
             echo "  --verbose, -v    Show setup and progress output"
-            echo ""
-            echo "Environment:"
-            echo "  LOKI_MAX_ITERATIONS    Override the default 3-iteration cap"
             echo ""
             echo "See also: loki start (full RARV cycle), loki run (alias for start)"
             return 0

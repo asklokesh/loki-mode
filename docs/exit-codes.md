@@ -58,29 +58,27 @@ Written for a Kubernetes Job, an ECS task, or a systemd unit that has to decide
 whether retrying is worth anything. The distinction it draws is **will running
 this again produce a different result**.
 
+With `LOKI_DURABLE_STATE=1` a run that ends FAILED, PARTIAL, BUDGET_STOP,
+BLOCKED (spec conflict) or STALLED exits **20** instead of 1, 6, 3, 4 or 5
+(`exitCodeOf`, `loki-ts/src/engine10/output.ts`); VERIFIED and
+ALREADY_SATISFIED still exit 0, and a signal cancel (130, or 143 for SIGTERM)
+keeps its code.
+
 | Code | Meaning | Should the platform retry? |
 |---|---|---|
-| 0 | Completed, or a human stopped it (council approved, completion promise, force-stop, paused, interrupted, stopped) | No. It is done, or a person is driving. |
-| 20 | Deterministic terminal failure (failed a gate, max iterations, max retries, **budget exceeded**, **wall-clock cap reached**, policy blocked, contradictory spec) | **No.** The same inputs fail the same way; a retry only spends money to arrive here again. |
-| any other nonzero | Crash (SIGKILL, eviction, node loss) | Yes. The restarted run resumes from the durable volume. |
+| 0 | VERIFIED or ALREADY_SATISFIED | No. It is done. |
+| 20 | FAILED, PARTIAL, BUDGET_STOP, BLOCKED or STALLED | **No.** The same inputs end the same way; a retry only spends money to arrive here again. |
+| 130, 143 | Cancelled by a signal | Your call: a person or the platform stopped it. |
+| any other nonzero | Crash (SIGKILL, eviction, node loss) | Yes. |
 
-`budget_exceeded` sits with the failures deliberately. It used to exit 0 on the
-reasoning that a human would raise the cap and resume, which is true at a
-terminal and false inside a Job: there is no human, so a build stopped mid-work
-by the cost breaker was reported as a success. Exit 0 must mean the work is
-finished or a person chose to stop it.
+A cap reached (BUDGET_STOP) sits with the failures deliberately: inside a Job
+there is no human to raise the cap, so a build stopped mid-work must not read
+as a success. Exit 0 means VERIFIED or ALREADY_SATISFIED. Without the variable
+the ladder above is unchanged.
 
 Helm wires this up for you: `worker.exitCodes.terminalFailure` (default 20)
 feeds the Job's `podFailurePolicy`, so a deterministic failure fails the Job
 immediately instead of burning `backoffLimit`. Requires Kubernetes 1.31+.
-
-The bash runner implements this contract.
-
-The default engine honors the same opt-in: with `LOKI_DURABLE_STATE=1` a run that
-ends FAILED, PARTIAL, BUDGET_STOP, BLOCKED (spec conflict) or STALLED exits 20
-instead of 1, 3, 4, 5 or 6, and a success still exits 0. A signal cancel (130, or 143
-for SIGTERM) stays nonzero and retryable. Without the variable the ladder above is
-unchanged.
 
 ## `loki quick`
 

@@ -151,17 +151,6 @@ phases:
   uat: true
 
 #-------------------------------------------------------------------------------
-# Completion & Loop Control
-#-------------------------------------------------------------------------------
-completion:
-  # Explicit stop condition text
-  promise: ""
-
-  # Maximum loop iterations
-  max_iterations: 1000
-
-
-#-------------------------------------------------------------------------------
 # Model Selection & Routing
 #-------------------------------------------------------------------------------
 model:
@@ -330,9 +319,6 @@ dashboard:
 
 complexity:
   tier: simple
-
-completion:
-  max_iterations: 100
 
 notifications:
   enabled: false

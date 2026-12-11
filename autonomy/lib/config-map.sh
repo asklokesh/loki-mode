@@ -24,7 +24,7 @@ fi
 _LOKI_CONFIG_MAP_SOURCED=1
 
 #===============================================================================
-# 2a. Canonical mapping array (55 keys)
+# 2a. Canonical mapping array (49 keys)
 #
 # Copied verbatim from parse_simple_yaml's set_from_yaml calls in the removed
 # autonomy/run.sh, so env-var names matched the legacy loop. model.compaction_interval is EXCLUDED
@@ -63,13 +63,7 @@ LOKI_CONFIG_MAP=(
     "phases.regression:LOKI_PHASE_REGRESSION"
     "phases.uat:LOKI_PHASE_UAT"
     # completion
-    "completion.promise:LOKI_COMPLETION_PROMISE"
-    "completion.max_iterations:LOKI_MAX_ITERATIONS"
     # completion.uncertainty
-    "completion.uncertainty.escalation:LOKI_UNCERTAINTY_ESCALATION"
-    "completion.uncertainty.rounds:LOKI_UNCERTAINTY_ROUNDS"
-    "completion.uncertainty.nochange_min:LOKI_UNCERTAINTY_NOCHANGE_MIN"
-    "completion.uncertainty.split_rounds:LOKI_UNCERTAINTY_SPLIT_ROUNDS"
     # model (model.planning/development/fast are T1-only; verified env vars)
     "model.prompt_repetition:LOKI_PROMPT_REPETITION"
     "model.confidence_routing:LOKI_CONFIDENCE_ROUTING"
@@ -129,12 +123,6 @@ LOKI_CONFIG_COMMENTS=(
     "phases.accessibility:Enable accessibility phase"
     "phases.regression:Enable regression phase"
     "phases.uat:Enable UAT phase"
-    "completion.promise:Explicit stop condition text (empty = runs until stopped)"
-    "completion.max_iterations:Max loop iterations before exit"
-    "completion.uncertainty.escalation:Uncertainty-gated escalation toggle (0/1)"
-    "completion.uncertainty.rounds:Consecutive rounds before escalating"
-    "completion.uncertainty.nochange_min:No-change proxy threshold"
-    "completion.uncertainty.split_rounds:Council-split proxy threshold"
     "model.prompt_repetition:Enable prompt repetition for Haiku agents"
     "model.confidence_routing:Enable confidence-based routing"
     "model.planning:Model for the planning tier"
@@ -181,6 +169,9 @@ LOKI_CONFIG_COMMENTS=(
 # still validates. Each entry is <yaml key prefix>|<env var prefix>|<why it does nothing>.
 LOKI_CONFIG_IGNORED=(
     "completion.council|LOKI_COUNCIL_|the completion council was removed with the legacy loop; nothing reads it"
+    "completion|LOKI_COMPLETION_PROMISE|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "completion|LOKI_MAX_ITERATIONS|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "completion|LOKI_UNCERTAINTY_|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
     "completion.perpetual_mode|LOKI_PERPETUAL_MODE|perpetual mode belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
     "model.autonomy_mode|LOKI_AUTONOMY_MODE|autonomy modes belonged to the removed legacy loop; nothing reads this"
     "security.audit_log|LOKI_AUDIT_LOG|the dashboard audit log was removed; a run's record is .loki/runs/<id>/events.jsonl and its receipt"
