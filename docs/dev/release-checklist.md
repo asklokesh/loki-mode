@@ -73,6 +73,7 @@ entirely rather than patched again.
 ### 2. Build Control Plane
 
 `npm publish`'s `prepublishOnly` builds the Control Plane (`packages/control-plane`) automatically. Purple Lab (`web-app/`) was removed in 11.178.0.
+A leftover `web-app/` folder with no tracked file (an old build or local copy) makes `tests/min/pack-contents.sh` fail with "environment, not the product: web-app/ is an untracked local folder"; delete the folder and run again. A failure that names tracked files under `web-app/` is a product fault.
 
 ### 3. Run Tests
 

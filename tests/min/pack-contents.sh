@@ -11,7 +11,8 @@
 #   2. remove "tests/detect-mock-problems.sh" from package.json "files": the
 #      required-entry check must fail.
 #   3. create docs/SYNERGY-ROADMAP.md: the internal-doc check must fail.
-#   4. mkdir web-app: the Purple Lab removal check must fail.
+#   4. mkdir web-app (nothing tracked in it): the Purple Lab removal check must fail, naming web-app/ as an untracked local folder.
+#   4b. track a file under web-app/: the same check must fail as a product fault (the folder is part of the checkout).
 #   5. touch dashboard/server.py: the classic dashboard removal check must fail.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -65,11 +66,19 @@ required = [
     "tests/detect-semantic-test-problems.sh", "tests/detect-invariant-violations.sh",
     "tests/detect-hallucinated-deps.sh",
 ]
-# Purple Lab (web-app/, `loki web`) was removed in 11.178.0: the folder must stay gone and unlisted.
+# Purple Lab (web-app/, `loki web`) was removed in 11.178.0: the folder must stay gone and unlisted. A web-app/ folder with no tracked
+# file is a leftover in this checkout (an old build, a local copy), not the product: the failure says so, so it is not read as a regression (#797).
+import subprocess
 webapp_files = [f for f in pkg["files"] if f.startswith("web-app")]
+webapp_tracked = subprocess.run(["git", "ls-files", "--", "web-app"], capture_output=True, text=True).stdout.split()
+webapp_packed = [e for e in entries if e.startswith("web-app/")]
+webapp_detail = " ".join(webapp_files)
+if os.path.exists("web-app") and not webapp_tracked and not webapp_files and not webapp_packed:
+    webapp_detail = "environment, not the product: web-app/ is an untracked local folder in this checkout (git tracks no file in it); remove it and run again"
+elif webapp_tracked:
+    webapp_detail = ("product: web-app/ has %d tracked file(s), e.g. %s " % (len(webapp_tracked), webapp_tracked[0]) + webapp_detail).strip()
 res("Purple Lab is removed: no web-app/ folder and no web-app entry in package.json files",
-    not os.path.exists("web-app") and not webapp_files and not any(e.startswith("web-app/") for e in entries),
-    " ".join(webapp_files))
+    not os.path.exists("web-app") and not webapp_files and not webapp_packed, webapp_detail)
 
 # The classic Python dashboard server was removed (#677): the tarball keeps dashboard/ library modules only.
 classic = [e for e in entries if e in ("dashboard/server.py", "dashboard/requirements.txt", "dashboard/Dockerfile", "dashboard/auth.py") or e.startswith("collab/")]
