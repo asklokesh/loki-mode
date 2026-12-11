@@ -130,7 +130,7 @@ export function consultNotes(runDir: string): string[] {
 // LOKI_JUDGE=off turns every call off. LOKI_JUDGE_MAX (default 6) bounds calls per run in <runDir>/judgments.jsonl; past it a call returns null and the
 // rule decides. That limit is never a cost stop for the run. Dollars go to the child ledger (phase judge-<key>), so the run total counts them.
 // Both invokers judge by default. On the CLI invoker (LOKI_E10_INVOKER=cli) the call is consultCallFor's `claude -p` with no tools, no MCP, no hooks and a
-// bounded timeout, priced by withChildLedger like patch_protocol.ts; a failure or timeout is null and the rule decides. tests/min/lib.sh sets LOKI_JUDGE=off.
+// bounded timeout, priced by withChildLedger like patch_protocol.ts; a failure or timeout is null and the rule decides. The hermetic suites (tests/min/lib.sh) run with the judges on; their stub claude answers every judge question with no usable answer, so the rule decides.
 export const JUDGE_FILE = "judgments.jsonl";
 let judgeOverride: ConsultCall | null = null;
 /** TEST SEAM: replace the judge call. Production code must never call this. */
