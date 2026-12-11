@@ -247,7 +247,7 @@ export async function consumeSdkStream(
     agent_id: ORCHESTRATOR_ID,
     tool_id: ORCHESTRATOR_ID,
     agent_type: "orchestrator",
-    model: process.env["LOKI_CURRENT_MODEL"] ?? "sonnet",
+    model: ctx.requestedModel ?? "unknown", // the model the runner resolved; the provider's own report replaces it at system/init
     current_task: "Initializing...",
     status: "active",
     spawned_at: nowIso(clock),
@@ -547,6 +547,7 @@ export async function consumeSdkStream(
     // --- system/init: the provider's own model report (E-59), captured for writeResultCost below.
     if (msgType === "system" && data.subtype === "init" && typeof data.model === "string" && data.model) {
       sessionModel = data.model;
+      if (agents[ORCHESTRATOR_ID]) agents[ORCHESTRATOR_ID]!.model = data.model; // saved with the next agents.json write
       if (Array.isArray(data.tools)) {
         mcpToolCount = data.tools.filter((t) => typeof t === "string" && t.startsWith("mcp__")).length;
         const est = mcpToolCount * MCP_TOOL_DEF_TOKENS_EST, limit = Number(process.env["LOKI_MCP_TOOL_TOKEN_WARN"] ?? MCP_TOOL_TOKEN_WARN_DEFAULT);
@@ -918,9 +919,8 @@ function writeResultCost(
       ...(typeof data.num_turns === "number" ? { num_turns: data.num_turns } : {}),
       ...(typeof data.session_id === "string" && data.session_id ? { session_id: data.session_id } : {}),
       ...(process.env["LOKI_E10_RESUME_SESSION"] ? { resumed_from: process.env["LOKI_E10_RESUME_SESSION"] } : {}),
-      // P12-21: the caller's stage and attempt (env, like the resume id), so cost_breakdown can attribute per stage and retry
+      // P12-21: the caller's stage (env, like the resume id), so cost_breakdown can attribute per stage
       ...(process.env["LOKI_E10_STAGE"] ? { stage: process.env["LOKI_E10_STAGE"] } : {}),
-      ...(Number(process.env["LOKI_E10_ATTEMPT"]) >= 1 ? { attempt: Math.floor(Number(process.env["LOKI_E10_ATTEMPT"])) } : {}),
       ...modelUsageFields(data),
       ...(model ? { model } : {}),
       ...(model && requested ? { requested_model: requested, model_downgraded: modelOutcome(requested, model).downgraded } : {}), // P12-23 Q3: requested vs actual

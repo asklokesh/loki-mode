@@ -46,14 +46,11 @@ def _correlation_stamp() -> Dict[str, Any]:
     """
     Build the correlation fields to merge into every payload.
 
-    Reads LOKI_ITERATION_COUNT and LOKI_SESSION_ID from the environment.
-    Missing env vars are OMITTED (not set to None) so callers can tell
-    "unset" apart from "explicitly null". loki_version is always present.
+    Reads LOKI_SESSION_ID from the environment. A missing env var is
+    OMITTED (not set to None) so callers can tell "unset" apart from
+    "explicitly null". loki_version is always present.
     """
     stamp: Dict[str, Any] = {"loki_version": _LOKI_VERSION}
-    iteration = os.environ.get("LOKI_ITERATION_COUNT")
-    if iteration is not None and iteration != "":
-        stamp["iteration_id"] = iteration
     session = os.environ.get("LOKI_SESSION_ID")
     if session is not None and session != "":
         stamp["session_id"] = session
@@ -105,9 +102,9 @@ def emit_managed_event(
         path = dir_path / "events.ndjson"
         _maybe_rotate(path)
 
-        # Stamp correlation fields (loki_version always; iteration_id and
-        # session_id when env vars are set). Caller-supplied keys win: if
-        # the payload already carries iteration_id / session_id / loki_version
+        # Stamp correlation fields (loki_version always; session_id when
+        # the env var is set). Caller-supplied keys win: if
+        # the payload already carries session_id / loki_version
         # the explicit caller value is preserved. Single-writer invariant
         # is preserved because we only mutate the in-memory dict here; the
         # write path (file handle, lock-free append) is unchanged.

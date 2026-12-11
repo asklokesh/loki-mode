@@ -492,7 +492,7 @@ no-op, never a false-green. (Deterministic shell hooks, not LLM calls.)
 | `LOKI_HEAL_STRICT` | `false` | Block ALL behavioral changes without approval |
 
 Friction preservation is unconditional and the baseline path is hardcoded to
-`.loki/healing/behavioral-baseline/` (`autonomy/hooks/migration-hooks.sh:776`).
+`.loki/healing/behavioral-baseline/` (`autonomy/hooks/migration-hooks.sh:514`).
 Neither is configurable.
 
 ---

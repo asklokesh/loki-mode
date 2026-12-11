@@ -383,36 +383,6 @@ export function buildAutoFlags(args: AutoFlagsArgs): string[] {
   return out;
 }
 
-// Specialist reviewer routing (cost program S9). simple and standard tiers run
-// haiku with lean flags. Complex or unknown tier, HIGH-tier changes and the moat
-// reviewers keep today's behavior. LOKI_ADVISOR_MODEL (haiku|sonnet|opus) always
-// wins; only the tier aliases are honored, any other value is ignored.
-const REVIEWER_MOAT = ["security-sentinel", "devils-advocate"];
-// Advisory reviewers with no measured signal run on haiku at every tier and for
-// HIGH-tier changes. architecture-strategist is not listed: it keeps its tier.
-// LOKI_REVIEW_ADVISORY=0 skips this pin and restores the default model at every tier.
-const REVIEWER_HAIKU_ALWAYS = ["maintainer-mergeability", "test-coverage-auditor"];
-
-export function reviewerModelForTier(opts: {
-  tier?: string;
-  reviewer: string;
-  highTier?: boolean;
-  env?: Record<string, string | undefined>;
-}): string | null {
-  const env = opts.env ?? process.env;
-  const advisor = (env["LOKI_ADVISOR_MODEL"] ?? "").trim().toLowerCase();
-  if (advisor === "haiku" || advisor === "sonnet" || advisor === "opus") return advisor;
-  if (env["LOKI_REVIEWER_TIER_ROUTING"] === "0") return null;
-  if (REVIEWER_HAIKU_ALWAYS.includes(opts.reviewer)) {
-    // These two reviewers never ride the tier rule: haiku at every tier, or the
-    // account default (null) at every tier when LOKI_REVIEW_ADVISORY=0.
-    return env["LOKI_REVIEW_ADVISORY"] === "0" ? null : "haiku";
-  }
-  if (opts.highTier === true || REVIEWER_MOAT.includes(opts.reviewer)) return null;
-  const tier = (opts.tier ?? "").trim().toLowerCase();
-  return tier === "simple" || tier === "standard" ? "haiku" : null;
-}
-
 // Lean child flags for a text-only reviewer. `--tools=` MUST stay one argument:
 // the option is variadic, so `--tools ""` swallows the trailing prompt.
 //
@@ -533,13 +503,9 @@ export const FIRST_PASS_EXCELLENCE_TEXT =
 // ---------------------------------------------------------------------------
 // v7.34.0 Claude session-id stamping (Phase 1, correlation-only).
 //
-// Mirror of autonomy/lib/claude-flags.sh _loki_claude_session_uuid /
-// _loki_claude_iteration_session_uuid / loki_session_stamp_enabled. The uuids
-// MUST be byte-identical to the bash helper in claude-flags.sh (which derives them via python3's
-// uuid.uuid5) for the same trust-run-id. RFC-4122 UUIDv5 = SHA-1 over the
-// namespace bytes + the UTF-8 name, with version/variant bits forced. The
-// namespace constant below is the EXACT same literal as the bash helper; never
-// change it (changing it re-keys every run's uuid).
+// RFC-4122 UUIDv5 = SHA-1 over the namespace bytes + the UTF-8 name, with
+// version/variant bits forced (byte-identical to python3 uuid.uuid5). Never
+// change the namespace constant below (changing it re-keys every run's uuid).
 // ---------------------------------------------------------------------------
 export const CLAUDE_SESSION_NAMESPACE = "b6f3c7a2-9d41-5e8b-9c2a-3f7d6e1a4b50";
 
@@ -562,14 +528,6 @@ export function uuidv5(name: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-// Stable per-run claude session UUID: UUIDv5 of the trust-run-id. Same run id ->
-// same uuid on every route. Returns null when no run id is resolvable.
-export function claudeSessionUuid(runId?: string): string | null {
-  const id = runId ?? process.env["LOKI_TRUST_RUN_ID"] ?? "";
-  if (!id) return null;
-  return uuidv5(id);
-}
-
 // Per-iteration session UUID: UUIDv5 of "<run-id>:<iteration>" so each iteration
 // gets a DISTINCT, deterministic id. Deliberately NOT the stable per-run uuid: a
 // reused id would make claude RESUME (accumulate transcript) = Phase 2 continuity,
@@ -588,7 +546,7 @@ export function claudeIterationSessionUuid(runId?: string, iteration?: number): 
 // Emit the per-iteration --session-id ARGV flag? CONSERVATIVE DEFAULT is OFF
 // (metadata-file-only) so the default claude argv stays byte-identical to v7.33.
 // Opt IN with LOKI_SESSION_STAMP=1; gated on CLI support so an older claude
-// degrades gracefully. Mirrors loki_session_stamp_enabled in claude-flags.sh.
+// degrades gracefully.
 export function sessionStampEnabled(): boolean {
   if (process.env["LOKI_SESSION_STAMP"] !== "1") return false;
   return claudeFlagSupported("--session-id");
@@ -715,21 +673,6 @@ export function sessionResumeArgv(targetDir?: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// v7.38.0 Dynamic Workflows (ultracode) -- Bun-route parity predicate.
-//
-// Mirror of loki_workflows_enabled in autonomy/lib/claude-flags.sh. This is the
-// opt-in env knob (LOKI_USE_CLAUDE_WORKFLOWS=1, default OFF) that turns ON the
-// Phase 2 read-only-analysis workflow dispatch. It is intentionally a pure env
-// check here; the provider gate (Claude-only) and the "ultracode: " prompt
-// prefixing lived in the bash build_prompt of the former autonomy/run.sh
-// (removed in v11.232.0), and no TypeScript caller reads this today, so the knob
-// changes nothing in a Loki 10 run.
-// ---------------------------------------------------------------------------
-export function workflowsEnabled(): boolean {
-  return process.env["LOKI_USE_CLAUDE_WORKFLOWS"] === "1";
-}
-
-// ---------------------------------------------------------------------------
 // v7.x caveman output-token compressor -- Bun-route parity predicates.
 //
 // Mirror of the loki_caveman_* block in autonomy/lib/claude-flags.sh. caveman
@@ -747,7 +690,7 @@ export function workflowsEnabled(): boolean {
 //     trust gate even when a user has it globally on but LOKI_CAVEMAN=0).
 //
 // Disclosure: output-token-only savings, bounded, no price API -> savings CLASS
-// only, never a dollar figure (same posture as workflows/ultrareview).
+// only, never a dollar figure (same posture as ultrareview).
 // ---------------------------------------------------------------------------
 
 // Default compression level for free-form activation. Mirrors LOKI_CAVEMAN_LEVEL.
@@ -776,8 +719,8 @@ export function cavemanInferLevel(tier?: string): string {
 // Capability gate: provider is Claude AND the opt-out knob is not set. (The bash
 // front end additionally checks `claude` on PATH and an existing caveman install; on the
 // Bun route the CLI presence is established by the runner before this is reached,
-// so this predicate is the env-policy surface, matching the workflowsEnabled
-// convention of a pure env check with the provider gate enforced at the call.)
+// so this predicate is the env-policy surface: a pure env check with the
+// provider gate enforced at the call.)
 export function cavemanSupported(): boolean {
   if ((process.env["LOKI_PROVIDER"] || "claude") !== "claude") return false;
   if (process.env["LOKI_CAVEMAN"] === "0") return false;

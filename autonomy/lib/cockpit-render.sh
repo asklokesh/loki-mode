@@ -198,6 +198,12 @@ if focus_entry:
     if focus_entry.get("cost_usd"):
         ps["budgetUsd"] = float(focus_entry["cost_usd"])
 
+# The per-run dollar cap the engine enforces (LOKI_BUDGET_LIMIT, as e10ext/budget_cap.ts reads it); unset, 0 or unparseable shows no limit.
+try:
+    budget_limit = float(os.environ.get("LOKI_BUDGET_LIMIT", "") or 0) or None
+except ValueError:
+    budget_limit = None
+
 state = {
     "run": run_name or "cockpit",
     "iteration": ps["iteration"],
@@ -206,7 +212,7 @@ state = {
     "provider": ps["provider"] or (os.environ.get("LOKI_PROVIDER", "claude")),
     "verdict": ps["verdict"],
     "budgetUsd": ps["budgetUsd"],
-    "budgetLimitUsd": float(os.environ.get("LOKI_MAX_BUDGET_USD", "0") or 0) or None,
+    "budgetLimitUsd": budget_limit,
     "freshness": "now",
     "gates": ps["gates"],
     "council": ps["council"],

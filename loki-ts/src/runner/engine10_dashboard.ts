@@ -158,7 +158,7 @@ export function startServer(repoDir: string, port: number = DEFAULT_PORT): Dashb
         return (await import("../engine10/modernize/dashboard.ts")).modernizeRoute(repoDir);
       }
       if (url.pathname === "/version") {
-        return Response.json({ dashboard: DASHBOARD_IDENT, version: getVersion(), cliVersion: getCliVersion(), pid: process.pid });
+        return Response.json({ dashboard: DASHBOARD_IDENT, version: getVersion(), pid: process.pid });
       }
       if (url.pathname === "/api/runs") {
         return Response.json(listRuns(repoDir).map((r) => ({ ...r, panels: formatPanels(r) })));
@@ -177,14 +177,6 @@ export function startServer(repoDir: string, port: number = DEFAULT_PORT): Dashb
   const boundHost = server.hostname ?? HOSTNAME;
   return { port: boundPort, hostname: boundHost, url: `http://${boundHost}:${boundPort}/`, stop: () => server.stop(true) };
 }
-/** E-70: the "loki that launched it" version, passed in by the CLI shim (not
- *  set by this process). null when unset -- rendered as "unknown", never
- *  faked to match and hide a real mismatch. */
-export function getCliVersion(): string | null {
-  const v = process.env["LOKI_CLI_VERSION"];
-  return v && v.trim() ? v.trim() : null;
-}
-
 /** Anchored on the interpreter plus the exact route tokens, never a bare name
  *  match (ported from the former run.sh _loki_pid_looks_like_dashboard): a
  *  process merely mentioning "dashboard" in an argument cannot forge

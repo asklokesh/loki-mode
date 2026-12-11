@@ -11,9 +11,9 @@ export function renderPage(): string {
 <meta charset="utf-8">
 <title>Loki 10 dashboard</title>
 <style>
-  :root { --bg: #0b0b0c; --fg: #ddd; --muted: #888; --line: #222; --hover: #161616; --sel: #1c2b1c; --warn: #e8b339; --warn-line: #5a4a1a; --warn-bg: #2a220c; --ok: #5cb85c; --run: #4aa3df; --bad: #e5534b; --skip: #888; }
+  :root { --bg: #0b0b0c; --fg: #ddd; --muted: #888; --line: #222; --hover: #161616; --sel: #1c2b1c; --ok: #5cb85c; --run: #4aa3df; --bad: #e5534b; --skip: #888; }
   @media (prefers-color-scheme: light) {
-    :root { --bg: #fafafa; --fg: #1d1d1f; --muted: #666; --line: #ddd; --hover: #eee; --sel: #dff0df; --warn: #7a5a00; --warn-line: #e0c36a; --warn-bg: #fff6dd; --ok: #2e7d32; --run: #1565c0; --bad: #c62828; --skip: #777; }
+    :root { --bg: #fafafa; --fg: #1d1d1f; --muted: #666; --line: #ddd; --hover: #eee; --sel: #dff0df; --ok: #2e7d32; --run: #1565c0; --bad: #c62828; --skip: #777; }
   }
   body { font: 13px/1.5 ui-monospace, monospace; margin: 0; padding: 16px; background: var(--bg); color: var(--fg); }
   h1 { font-size: 15px; margin: 0 0 12px; }
@@ -34,7 +34,6 @@ export function renderPage(): string {
   #timeline { margin-top: 12px; }
   #timeline div { padding: 1px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   #version { color: var(--muted); font-weight: normal; font-size: 12px; }
-  #version-warn { display: none; color: var(--warn); border: 1px solid var(--warn-line); background: var(--warn-bg); padding: 6px 8px; margin-bottom: 12px; }
   #empty-state { display: none; border: 1px solid var(--line); padding: 12px; margin-bottom: 12px; }
   #empty-state code { background: var(--hover); padding: 1px 4px; }
   @media (max-width: 640px) {
@@ -47,7 +46,6 @@ export function renderPage(): string {
 </head>
 <body>
 <h1>Loki 10 dashboard <span id="version"></span></h1>
-<div id="version-warn"></div>
 <div id="empty-state">
   No runs yet. Start one with <code>loki start "&lt;brief&gt;"</code>. Not sure your setup works? Run <code>loki doctor</code>.
 </div>
@@ -71,15 +69,7 @@ export function renderPage(): string {
   }
   function loadVersion() {
     fetch("/version").then(function (r) { return r.json(); }).then(function (v) {
-      document.getElementById("version").textContent =
-        v.version + (v.cliVersion ? " (CLI " + v.cliVersion + ")" : " (CLI unknown)");
-      var warn = document.getElementById("version-warn");
-      if (v.cliVersion && v.cliVersion !== v.version) {
-        warn.textContent = "Version mismatch: dashboard " + v.version + " vs CLI " + v.cliVersion + ".";
-        warn.style.display = "block";
-      } else {
-        warn.style.display = "none";
-      }
+      document.getElementById("version").textContent = v.version;
     });
   }
   function loadRuns() {

@@ -605,67 +605,6 @@ loki_review_allowlist() {
     printf '%s' "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git ls-files:*),Bash(git rev-parse:*),Bash(git blame:*),Bash(cat:*),Bash(ls:*),Bash(grep:*),Bash(rg:*),Bash(find:*),Bash(head:*),Bash(tail:*),Bash(wc:*)"
 }
 
-# ---------- v7.34.0 Claude session-id stamping (Phase 1, correlation-only) -----
-# Derive a deterministic per-run UUID from the existing trust-run-id so the same
-# run always maps to the same claude session UUID, and the bash + Bun routes
-# produce BYTE-IDENTICAL uuids for the same run id. We use RFC-4122 UUIDv5
-# (SHA-1 over a stable namespace + the name). The namespace below is a fixed,
-# Loki-specific constant; never change it (changing it re-keys every run's uuid).
-# The TS mirror is loki-ts/src/providers/claude_flags.ts claudeSessionUuid().
-#
-# Phase 1 is correlation-only: the uuid is written to a metadata file and (only
-# when LOKI_SESSION_STAMP=1) emitted as a PER-ITERATION --session-id on the main
-# loop. It NEVER pins one id across the run (that is Phase 2 continuity, which
-# would accumulate transcript and compete with Loki's own injected memory).
-LOKI_CLAUDE_SESSION_NS="b6f3c7a2-9d41-5e8b-9c2a-3f7d6e1a4b50"
-
-# UUIDv5 over the Loki session namespace + an arbitrary name string. Pure
-# (stdout only), deterministic, no side effects. Uses python3 (always present on
-# the bash route; every other helper here already depends on it). Emits empty on
-# any failure so the caller degrades to metadata-only without breaking the run.
-_loki_uuid5() {
-    local name="${1:-}"
-    [ -z "$name" ] && return 0
-    command -v python3 >/dev/null 2>&1 || return 0
-    LOKI_CLAUDE_SESSION_NS="$LOKI_CLAUDE_SESSION_NS" _LOKI_UUID5_NAME="$name" \
-    python3 - <<'UUID5_PY' 2>/dev/null || true
-import os, uuid
-ns = uuid.UUID(os.environ["LOKI_CLAUDE_SESSION_NS"])
-print(uuid.uuid5(ns, os.environ["_LOKI_UUID5_NAME"]))
-UUID5_PY
-}
-
-# The stable per-run claude session UUID: UUIDv5 of the trust-run-id. Same run
-# id -> same uuid, on every route. Emits empty when no run id is resolvable.
-_loki_claude_session_uuid() {
-    local run_id="${1:-${LOKI_TRUST_RUN_ID:-}}"
-    [ -z "$run_id" ] && return 0
-    _loki_uuid5 "$run_id"
-}
-
-# The PER-ITERATION session UUID emitted on the main loop when LOKI_SESSION_STAMP=1.
-# UUIDv5 of "<run-id>:<iteration>", so every iteration gets a DISTINCT, deterministic
-# id. This is deliberately NOT the stable per-run uuid: a single pinned id reused
-# across iterations would make claude RESUME (accumulate transcript), which is
-# Phase 2 continuity, explicitly out of scope here. Distinct-per-iteration keeps
-# each iteration a fresh stateless session (byte-identical default behavior to
-# v7.33 except for the added correlation flag).
-_loki_claude_iteration_session_uuid() {
-    local run_id="${1:-${LOKI_TRUST_RUN_ID:-}}"
-    local iteration="${2:-${ITERATION_COUNT:-0}}"
-    [ -z "$run_id" ] && return 0
-    _loki_uuid5 "${run_id}:${iteration}"
-}
-
-# Predicate: emit the per-iteration --session-id ARGV flag? CONSERVATIVE DEFAULT
-# is OFF (metadata-file-only) so the default claude argv stays byte-identical to
-# v7.33 (the UX-monotonicity requirement). Opt IN with LOKI_SESSION_STAMP=1.
-# Gated on CLI support so an older claude degrades gracefully (no flag emitted).
-loki_session_stamp_enabled() {
-    [ "${LOKI_SESSION_STAMP:-0}" = "1" ] || return 1
-    loki_claude_flag_supported "--session-id"
-}
-
 # ---------- v7.36.0 ultrareview (cloud multi-agent review) gates ----------
 # `claude ultrareview [options] [target]` (Claude Code 2.1.x) runs a
 # cloud-hosted multi-agent code review of the current branch / a PR number / a
@@ -700,105 +639,6 @@ loki_ultrareview_supported() {
 # other value (unset, 0, "true", etc.) returns 1 so only the exact "1" opts in.
 loki_ultrareview_enabled() {
     [ "${LOKI_ULTRAREVIEW:-0}" = "1" ]
-}
-
-# ---------- v7.38.0 Dynamic Workflows (ultracode) gates ----------
-# Claude Code "Dynamic Workflows" are JS orchestration scripts Claude writes that
-# fan out into many background subagents. They are triggered by the `ultracode`
-# keyword in a prompt and fire under `claude -p` (verified empirically: a headless
-# workflow returned "The workflow finished"). They are:
-#   - Claude-PROVIDER-ONLY (no opencode equivalent),
-#   - require claude CLI >= 2.1.154,
-#   - cost meaningfully MORE than a normal run (a trivial workflow observed at
-#     ~$0.71 vs ~$0.01 for a plain read; there is NO price API so we never quote
-#     a dollar figure -- we disclose the cost CLASS only),
-#   - disablable via CLAUDE_CODE_DISABLE_WORKFLOWS=1 or the `disableWorkflows`
-#     setting in any Claude settings.json.
-#
-# These predicates mirror loki_ultrareview_supported/enabled exactly: read-only,
-# side-effect free, the ONLY policy surface for the optional `loki ultracode`
-# passthrough and the Phase 2 opt-in analysis dispatch. The user typing
-# `loki ultracode` (or setting LOKI_USE_CLAUDE_WORKFLOWS=1) IS the consent signal.
-
-# Minimum claude CLI version that ships Dynamic Workflows.
-LOKI_WORKFLOWS_MIN_VERSION="${LOKI_WORKFLOWS_MIN_VERSION:-2.1.154}"
-
-# Parse the installed claude CLI semantic version (e.g. "2.1.177") to stdout, or
-# empty on any failure. Mirrors the `claude --version | sed` pattern already used
-# at autonomy/loki:7888. Cached per-process so we do not shell out repeatedly.
-_loki_claude_version() {
-    if [ -z "${__LOKI_CLAUDE_VERSION_CACHE:-}" ]; then
-        if command -v claude >/dev/null 2>&1; then
-            __LOKI_CLAUDE_VERSION_CACHE="$(claude --version 2>/dev/null | head -1 | sed 's/[^0-9.]//g' | head -1)"
-        fi
-        # Sentinel so an empty real result does not re-shell every call.
-        __LOKI_CLAUDE_VERSION_CACHE="${__LOKI_CLAUDE_VERSION_CACHE:-__none__}"
-        export __LOKI_CLAUDE_VERSION_CACHE
-    fi
-    [ "$__LOKI_CLAUDE_VERSION_CACHE" = "__none__" ] && return 0
-    printf '%s' "$__LOKI_CLAUDE_VERSION_CACHE"
-}
-
-# Dotted-version >= compare: returns 0 when $1 >= $2, 1 otherwise. Pure, no
-# external tools beyond awk (always present). Pads missing components with 0.
-_loki_version_ge() {
-    local have="${1:-}" want="${2:-}"
-    [ -z "$have" ] && return 1
-    [ -z "$want" ] && return 0
-    awk -v a="$have" -v b="$want" '
-    function cmp(x, y,   na, nb, i, n, xi, yi) {
-        na = split(x, A, ".")
-        nb = split(y, B, ".")
-        n = (na > nb) ? na : nb
-        for (i = 1; i <= n; i++) {
-            xi = (i <= na) ? A[i] + 0 : 0
-            yi = (i <= nb) ? B[i] + 0 : 0
-            if (xi > yi) return 1
-            if (xi < yi) return -1
-        }
-        return 0
-    }
-    BEGIN { exit (cmp(a, b) >= 0) ? 0 : 1 }
-    '
-}
-
-# True when CLAUDE_CODE_DISABLE_WORKFLOWS=1 OR a `disableWorkflows` setting is
-# active in any Claude settings source. Best-effort, read-only (not a full JSON
-# parse, but rejects the obvious cases). Returns 0 (disabled) / 1 (not disabled).
-_loki_workflows_disabled() {
-    [ "${CLAUDE_CODE_DISABLE_WORKFLOWS:-0}" = "1" ] && return 0
-    local f
-    for f in "$HOME/.claude/settings.json" "$HOME/.config/claude/settings.json" \
-             "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
-             "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
-        [ -f "$f" ] || continue
-        # Match "disableWorkflows": true (tolerating whitespace around the colon).
-        grep -Eq '"disableWorkflows"[[:space:]]*:[[:space:]]*true' "$f" 2>/dev/null && return 0
-    done
-    return 1
-}
-
-# Capability gate: is the active provider Claude AND the claude CLI present AND
-# version >= the workflows minimum AND workflows not disabled? Returns 0 when
-# workflows can run, 1 otherwise (so callers emit an honest message + clean exit).
-loki_workflows_supported() {
-    # Provider must be Claude (Tier 1). Workflows are Claude-only.
-    [ "${LOKI_PROVIDER:-claude}" = "claude" ] || return 1
-    command -v claude >/dev/null 2>&1 || return 1
-    _loki_workflows_disabled && return 1
-    local ver
-    ver="$(_loki_claude_version)"
-    _loki_version_ge "$ver" "$LOKI_WORKFLOWS_MIN_VERSION" || return 1
-    return 0
-}
-
-# Non-interactive opt-in: is LOKI_USE_CLAUDE_WORKFLOWS=1 set? This is the env knob
-# that turns ON the Phase 2 read-only-analysis workflow dispatch. Default OFF. Any
-# value other than the exact "1" returns 1 so only an explicit opt-in counts. This
-# is independent of the `loki ultracode` passthrough (which is itself an explicit
-# user invocation and does not require this flag).
-loki_workflows_enabled() {
-    [ "${LOKI_USE_CLAUDE_WORKFLOWS:-0}" = "1" ]
 }
 
 # ---------- v7.x caveman output-token compressor gates ----------
@@ -836,7 +676,7 @@ loki_workflows_enabled() {
 # Disclosure (honest, no fabricated figures): caveman compresses OUTPUT tokens
 # only, not input/thinking; savings are real but bounded. There is no price API,
 # so we disclose the savings CLASS, never a dollar amount (same posture as the
-# ultrareview/workflows gates).
+# ultrareview gates).
 
 
 # The compression level for free-form activation. Maps directly to caveman's
@@ -868,7 +708,7 @@ LOKI_CAVEMAN_LEVEL="${LOKI_CAVEMAN_LEVEL:-full}"
 #
 # claude-flags.sh is sourced by EVERY bash tree that can spawn a parsed claude
 # subcall: providers/claude.sh, grill.sh (standalone `loki grill`), and the loki
-# standalone review/workflows commands (on-demand). Exporting off HERE makes the
+# standalone review commands (on-demand). Exporting off HERE makes the
 # whole spawned subprocess tree inherit suppression -- caveman's SessionStart
 # hook reads process.env CAVEMAN_DEFAULT_MODE -- closing grill.sh, every existing
 # parsed subcall, and any FUTURE one by construction. ACTIVATION on the handful of free-form generation sites overrides
@@ -954,7 +794,6 @@ _loki_caveman_installed() {
 # Claude AND the claude CLI is present AND caveman is already installed (Loki no
 # longer installs it) AND it is not disabled by the LOKI_CAVEMAN knob. Returns 0 when usable, 1
 # otherwise (callers emit an honest message + degrade to an uncompressed run).
-# Mirrors loki_workflows_supported's shape (provider + CLI + not-disabled).
 loki_caveman_supported() {
     # Provider must be Claude (Tier 1). caveman is Claude-Code-only.
     [ "${LOKI_PROVIDER:-claude}" = "claude" ] || return 1

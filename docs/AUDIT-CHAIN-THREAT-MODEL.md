@@ -103,25 +103,21 @@ legitimately grows after a witness, so requiring the tips to match would fire on
 normal operation, and a guard that fires on normal operation gets turned off.
 Both directions are mutation-tested.
 
-The subscriber writes a witness at session end and every
-`LOKI_AUDIT_WITNESS_INTERVAL_SEC` (default 300; `LOKI_AUDIT_WITNESS=0` opts out).
-Periodic witnessing matters because a witness taken only at shutdown is lost to
-SIGKILL, which is when the trail matters most.
-
 **What is still open, precisely.** A local witness file is itself rewritable by
 the same adversary. What the reconciliation buys is that forging now requires
 rewriting the chain AND every witness consistently, rather than the chain alone.
-That is a higher bar, not a closed door. The closed door is
-`LOKI_AUDIT_WITNESS_COMMAND`, which ships the witness line off the machine to a
-WORM mount or timestamping authority: an out-of-band copy is the only form that
-survives an adversary who controls this host. It is off by default because it
-needs infrastructure we cannot assume.
+That is a higher bar, not a closed door. The closed door is an external witness
+command (`writeWitness` with `witnessCommand` in `src/audit/crosslink.js`), which
+ships the witness line off the machine to a WORM mount or timestamping
+authority: an out-of-band copy is the only form that survives an adversary who
+controls this host. Nothing passes one today: `LOKI_AUDIT_WITNESS_COMMAND` was
+read only by the deleted subscriber.
 
 Two honest limits that remain:
 
-- Nothing starts the subscriber: the legacy loop (`autonomy/run.sh`) started
-  it when `LOKI_AUDIT_ENABLED=true` and was removed in 11.232.0, so no install
-  writes an agent chain or a witness. The dashboard audit log
+- Nothing writes an agent chain or a witness: the event subscriber that did
+  (`src/audit/subscriber.js`, started only by the legacy loop removed in
+  11.232.0) was deleted. The dashboard audit log
   (`dashboard/audit.py`) is separate: on by default, off with
   `LOKI_AUDIT_DISABLED=true`.
 - Nothing yet witnesses on the Bun route.

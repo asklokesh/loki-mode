@@ -15,7 +15,7 @@
 - **Artifacts**: `.loki/healing/` (friction-map.json, failure-modes.json, institutional-knowledge.md). `loki heal` seeds failure-modes.json as `{"modes":[]}` and the prompt asks the agent to fill it; no code appends to it (NOT WIRED, issue #200)
 - **Review**: `legacy-healing-auditor` specialist added to code review pool (gated)
 - **Gate**: backward-compatibility / legacy-healing auditor (healing mode; not one of the 8 numbered gates) blocks removal of unclassified friction
-- **Hooks**: `hook_pre_healing_modify()` (`autonomy/hooks/migration-hooks.sh:348`), `hook_post_healing_modify()` (`:576`), `hook_healing_phase_gate()`. NOT WIRED (issue #200): the pre/post modify hooks are defined and unit-tested but have no production caller, so the snapshot/revert pairing contract and the failure-modes.json append inside them are not enforced in a real heal run
+- **Hooks**: `hook_pre_healing_modify()` (`autonomy/hooks/migration-hooks.sh:89`), `hook_post_healing_modify()` (`:317`), `hook_healing_phase_gate()`. NOT WIRED (issue #200): the pre/post modify hooks are defined and unit-tested but have no production caller, so the snapshot/revert pairing contract and the failure-modes.json append inside them are not enforced in a real heal run
 - **Memory**: `FrictionPoint` and `FailureMode` schemas for healing-specific memory entries
 - **Skill**: `skills/healing.md` | **Reference**: `references/legacy-healing-patterns.md`
 
@@ -106,7 +106,6 @@ Bump 2026-11-26 (11.187.0, Dependabot #641 and #642): agent-sdk 0.3.318 -> 0.3.3
 
 These ran only on the bash loop (`autonomy/run.sh`), which was removed with its `loki internal phase1-hooks` bridge and the findings, learnings, counter-evidence and handoff writers it drove: `LOKI_INJECT_FINDINGS`, `LOKI_OVERRIDE_COUNCIL`, `LOKI_AUTO_LEARNINGS` and `LOKI_HANDOFF_MD` have no reader.
 
-- `LOKI_REVIEW_ADVISORY` -- default on (`0` restores blocking). architecture-strategist, maintainer-mergeability and test-coverage-auditor are mandatory to run, not to block: they still run and their findings are recorded (`advisory: true` per reviewer plus `advisory_critical` / `advisory_high` in the review `aggregate.json`, one display-only row in the Evidence Receipt), but they carry no veto. `has_blocking` ignores them; security-sentinel and the other reviewers still block. maintainer-mergeability and test-coverage-auditor are routed to haiku at every tier. The advisory (non-blocking) arm lived in the removed bash loop; on Loki 10 the knob keeps only the haiku routing in `loki-ts/src/providers/claude_flags.ts`.
 
 ## engine10 sizing knobs (`loki-ts/src/engine10/sizing.ts`)
 

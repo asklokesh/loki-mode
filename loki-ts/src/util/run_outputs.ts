@@ -724,17 +724,15 @@ export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env
   for (const d of [join(repoDir, ".loki"), join(policyRootDir(repoDir), ".loki"), dataDir]) for (const f of ["policies.json", "policies.yaml"]) if (existsSync(join(d, f))) return join(d, f); // a file in a linked worktree itself is found so the engine refuses it
   return null;
 }
-/** run.started intent record: who asked (LOKI_ACTOR, else the repo user.name), under which policy (sha256 of the policies file, null when none) and,
- *  for `loki answer`, which BLOCKED run this run resolves (LOKI_PARENT_RUN) and the sha256 of the answer. Redacted; absent keys stay null. */
+/** run.started intent record: who asked (LOKI_ACTOR, else the repo user.name) and under which policy (sha256 of the policies file, null when none).
+ *  Redacted; absent keys stay null. `loki answer` resumes the blocked run itself, and its run.resumed event carries the answer and answer_sha256. */
 export function runIntent(repoDir: string, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
   let actor = (env.LOKI_ACTOR ?? "").trim();
   if (!actor) { try { actor = safeGit(repoDir, ["config", "user.name"]).trim(); } catch { /* no identity configured */ } }
   const pf = policyFile(repoDir, env);
   let policy: string | null = null;
   if (pf) { try { policy = createHash("sha256").update(readFileSync(pf)).digest("hex"); } catch { /* unreadable: leave null */ } }
-  const parent = /^[A-Za-z0-9._-]{1,128}$/.test(env.LOKI_PARENT_RUN ?? "") ? env.LOKI_PARENT_RUN! : null;
-  const ans = /^[0-9a-f]{64}$/.test(env.LOKI_ANSWER_SHA ?? "") ? env.LOKI_ANSWER_SHA! : null;
-  return { actor: actor ? redactSecrets(actor).slice(0, 200) : null, policy_revision: policy, parent_run: parent, answered_run: parent, answer_sha256: parent ? ans : null, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" } : {}) }; // B3: only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1)
+  return { actor: actor ? redactSecrets(actor).slice(0, 200) : null, policy_revision: policy, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" } : {}) }; // B3: only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1)
 }
 export const STATUS_MARKER = "<!-- loki-status -->";
 const plain = (t: string): string => t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/[<>`@]/g, " ").slice(0, 500); // a reason can echo worker text: no markup, no mentions

@@ -1,32 +1,19 @@
 #!/usr/bin/env bash
 #===============================================================================
-# Migration Hooks Engine
+# Healing Hooks
 #
-# Deterministic shell-level enforcement for migration pipelines.
-# These hooks run WHETHER THE AGENT COOPERATES OR NOT.
-# They are NOT LLM calls. They are shell scripts with binary pass/fail.
+# Deterministic shell-level enforcement for `loki heal`. These are NOT LLM
+# calls: they are shell functions with binary pass/fail.
 #
-# Lifecycle points:
-#   pre_file_edit    - Before agent modifies any source file (can BLOCK)
-#   post_file_edit   - After agent modifies a source file (runs tests)
-#   post_step        - After agent declares a migration step complete
-#   pre_phase_gate   - Before transitioning between phases
-#   on_agent_stop    - When agent tries to declare migration complete
-#
-# Configuration:
-#   .loki/migration-hooks.yaml (project-level, optional)
-#   Defaults applied when no config exists.
+# Live caller: `loki heal --resume` (autonomy/loki cmd_heal) sources this file
+# and runs hook_healing_phase_gate on a phase transition.
 #
 # Environment:
-#   LOKI_MIGRATION_ID     - Current migration identifier
-#   LOKI_MIGRATION_DIR    - Path to migration artifacts directory
 #   LOKI_CODEBASE_PATH    - Path to target codebase
-#   LOKI_CURRENT_PHASE    - Current migration phase
-#   LOKI_CURRENT_STEP     - Current step ID (during migrate phase)
-#   LOKI_TEST_COMMAND      - Test command to run (auto-detected or configured)
-#   LOKI_FEATURES_PATH    - Path to features.json
-#   LOKI_AGENT_ID         - ID of the current agent
-#   LOKI_FILE_PATH        - Path of file being modified (for file hooks)
+#   LOKI_TEST_COMMAND     - Test command to run (auto-detected when unset)
+#   LOKI_HEAL_MODE        - "true" inside a heal run (gates are no-ops otherwise)
+#   LOKI_HEAL_PHASE       - Current healing phase
+#   LOKI_AGENT_ID         - ID of the current agent (activity log only)
 #===============================================================================
 
 set -euo pipefail
@@ -34,55 +21,11 @@ set -euo pipefail
 # shellcheck disable=SC2034
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Load project-specific hook config if it exists
+# Kept as a no-op because autonomy/loki cmd_heal still calls it. The hooks that
+# read .loki/migration-hooks.yaml (pre/post file edit, post step, pre phase gate,
+# on agent stop) had no caller and were removed; no remaining hook reads a config.
 load_migration_hook_config() {
-    local codebase_path="${1:-.}"
-    local config_file="${codebase_path}/.loki/migration-hooks.yaml"
-
-    # Defaults (used by other functions in this file; SC2034 disabled for globals-via-function pattern)
-    # shellcheck disable=SC2034
-    HOOK_POST_FILE_EDIT_ENABLED=true
-    # shellcheck disable=SC2034
-    HOOK_POST_STEP_ENABLED=true
-    # shellcheck disable=SC2034
-    HOOK_PRE_PHASE_GATE_ENABLED=true
-    # shellcheck disable=SC2034
-    HOOK_ON_AGENT_STOP_ENABLED=true
-    # shellcheck disable=SC2034
-    HOOK_POST_FILE_EDIT_ACTION="run_tests"
-    # shellcheck disable=SC2034
-    HOOK_POST_FILE_EDIT_ON_FAILURE="block_and_rollback"
-    # shellcheck disable=SC2034
-    HOOK_POST_STEP_ON_FAILURE="reject_completion"
-    # shellcheck disable=SC2034
-    HOOK_ON_AGENT_STOP_ON_FAILURE="force_continue"
-
-    if [[ -f "$config_file" ]] && command -v python3 &>/dev/null; then
-        # Parse YAML config safely using read/declare instead of eval
-        while IFS='=' read -r key val; do
-            case "$key" in
-                HOOK_*) printf -v "$key" '%s' "$val" ;;
-            esac
-        done < <(python3 -c "
-import sys
-try:
-    import yaml
-    with open('${config_file}') as f:
-        cfg = yaml.safe_load(f) or {}
-    hooks = cfg.get('hooks', {})
-    for key, val in hooks.items():
-        if isinstance(val, dict):
-            for k, v in val.items():
-                safe_key = 'HOOK_' + key.upper() + '_' + k.upper()
-                safe_val = str(v).replace(chr(10), ' ').replace(chr(13), '')
-                print(f'{safe_key}={safe_val}')
-        elif isinstance(val, bool):
-            safe_key = 'HOOK_' + key.upper() + '_ENABLED'
-            print(f'{safe_key}={\"true\" if val else \"false\"}')
-except Exception as e:
-    print(f'# Hook config parse warning: {e}', file=sys.stderr)
-" 2>/dev/null || true)
-    fi
+    :
 }
 
 # Auto-detect test command for the codebase
@@ -117,10 +60,8 @@ detect_test_command() {
         # turn into a hard BLOCK (see is_no_test_cmd). The bare token also fails
         # if eval'd directly (command-not-found, exit 127) so the default is
         # fail-closed even if a string check is ever missed.
-        # Outside healing mode, preserve the prior fail-open behavior: the
-        # non-healing consumers (post_file_edit, post_step, pre_phase_gate) run
-        # this via `eval` and a bare token there would exit 127 -> taken block
-        # -> destructive (e.g. reverting a user edit in a repo with no tests).
+        # Outside healing mode, keep the prior fail-open echo so an `eval` of
+        # the result never exits 127.
         if [[ "${LOKI_HEAL_MODE:-false}" == "true" ]]; then
             echo "__LOKI_NO_TEST_CMD__"
         else
@@ -135,206 +76,6 @@ detect_test_command() {
 # "tests ran and passed" (allow) and "tests ran and failed" (block).
 is_no_test_cmd() {
     [[ "${1:-}" == "__LOKI_NO_TEST_CMD__" ]]
-}
-
-# Resolve the directory used to store pre-edit snapshots for the migration
-# (non-healing) hooks. Prefers LOKI_MIGRATION_DIR; falls back to a per-codebase
-# .loki/migration dir so the snapshot/revert pair works even when no migration
-# dir was exported. Echoes the resolved directory.
-_migration_snapshot_dir() {
-    local codebase_path="${LOKI_CODEBASE_PATH:-.}"
-    local migration_dir="${LOKI_MIGRATION_DIR:-}"
-    if [[ -n "$migration_dir" ]]; then
-        printf '%s' "$migration_dir"
-    else
-        printf '%s' "${codebase_path}/.loki/migration"
-    fi
-}
-
-# Hook: pre_file_edit - runs BEFORE ANY agent modifies a source file.
-# Captures a pre-edit snapshot so post_file_edit can revert ONLY the edit on
-# test failure (instead of a blanket `git checkout` that nukes unrelated
-# uncommitted changes and silently no-ops for untracked files). Mirrors the
-# pairing contract of hook_pre_healing_modify / hook_post_healing_modify.
-hook_pre_file_edit() {
-    local file_path="${1:-}"
-    [[ "${HOOK_POST_FILE_EDIT_ENABLED:-true}" != "true" ]] && return 0
-    [[ -z "$file_path" ]] && return 0
-    local snap_base
-    snap_base=$(_migration_snapshot_dir)
-    # Enforce the pairing contract: if the snapshot cannot be captured, BLOCK the
-    # edit. Proceeding would leave post_file_edit's block_and_rollback path with
-    # no snapshot to restore -- a test failure would then leave the broken edit
-    # in place (silent revert failure). Fail loud/closed here instead.
-    if ! _heal_snapshot_save "$snap_base" "$file_path"; then
-        echo "HOOK_BLOCKED: could not capture a pre-edit snapshot for ${file_path}; refusing to edit without a revert path. Check that ${snap_base}/snapshots is writable."
-        return 1
-    fi
-    return 0
-}
-
-# Hook: post_file_edit - runs after ANY agent modifies a source file
-hook_post_file_edit() {
-    local file_path="${1:-}"
-    local codebase_path="${LOKI_CODEBASE_PATH:-.}"
-    local migration_dir="${LOKI_MIGRATION_DIR:-}"
-
-    [[ "$HOOK_POST_FILE_EDIT_ENABLED" != "true" ]] && return 0
-
-    # Log the edit
-    if [[ -n "$migration_dir" ]]; then
-        local log_entry
-        log_entry="{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"event\":\"file_edit\",\"file\":\"${file_path}\",\"agent\":\"${LOKI_AGENT_ID:-unknown}\"}"
-        echo "$log_entry" >> "${migration_dir}/activity.jsonl" 2>/dev/null || true
-    fi
-
-    # Run tests
-    local test_cmd
-    test_cmd=$(detect_test_command "$codebase_path")
-    local test_result_file
-    test_result_file=$(mktemp)
-
-    if ! eval "$test_cmd" > "$test_result_file" 2>&1; then
-        local test_output
-        test_output=$(cat "$test_result_file")
-        rm -f "$test_result_file"
-
-        case "${HOOK_POST_FILE_EDIT_ON_FAILURE}" in
-            block_and_rollback)
-                # Revert ONLY the edit using the pre-edit snapshot captured by
-                # hook_pre_file_edit. Do NOT use `git checkout -- "$file_path"`:
-                # that discards ALL uncommitted changes to the file (not just
-                # this edit) and silently no-ops for an untracked file while
-                # still claiming the change was reverted. Report what happened.
-                local snap_base revert_msg
-                snap_base=$(_migration_snapshot_dir)
-                revert_msg=$(_heal_snapshot_restore "$snap_base" "$file_path") || true
-                echo "HOOK_BLOCKED: Tests failed after editing ${file_path}. ${revert_msg}"
-                echo "Test output: ${test_output}"
-                return 1
-                ;;
-            warn)
-                echo "HOOK_WARNING: Tests failed after editing ${file_path}."
-                return 0
-                ;;
-            *)
-                return 1
-                ;;
-        esac
-    fi
-
-    rm -f "$test_result_file"
-    return 0
-}
-
-# Hook: post_step - runs after agent declares a migration step complete
-hook_post_step() {
-    local step_id="${1:-}"
-    local codebase_path="${LOKI_CODEBASE_PATH:-.}"
-
-    [[ "$HOOK_POST_STEP_ENABLED" != "true" ]] && return 0
-
-    # Run full test suite
-    local test_cmd
-    test_cmd=$(detect_test_command "$codebase_path")
-
-    if ! eval "$test_cmd" >/dev/null 2>&1; then
-        case "${HOOK_POST_STEP_ON_FAILURE}" in
-            reject_completion)
-                echo "HOOK_REJECTED: Step ${step_id} completion rejected. Tests do not pass."
-                return 1
-                ;;
-            *)
-                return 1
-                ;;
-        esac
-    fi
-
-    return 0
-}
-
-# Hook: pre_phase_gate - mechanical verification before phase transition
-hook_pre_phase_gate() {
-    local from_phase="${1:-}"
-    local to_phase="${2:-}"
-    local migration_dir="${LOKI_MIGRATION_DIR:-}"
-
-    [[ "$HOOK_PRE_PHASE_GATE_ENABLED" != "true" ]] && return 0
-
-    case "${from_phase}:${to_phase}" in
-        understand:guardrail)
-            # Require: docs directory exists, features.json exists with >0 features
-            [[ ! -d "${migration_dir}/docs" ]] && echo "GATE_BLOCKED: No docs/ directory" && return 1
-            local feat_count
-            feat_count=$(python3 -c "
-import json, sys
-try:
-    with open('${migration_dir}/features.json') as f:
-        data = json.load(f)
-    features = data.get('features', data) if isinstance(data, dict) else data
-    print(len(features) if isinstance(features, list) else 0)
-except: print(0)
-" 2>/dev/null || echo 0)
-            [[ "$feat_count" -eq 0 ]] && echo "GATE_BLOCKED: features.json has 0 features" && return 1
-            ;;
-        guardrail:migrate)
-            # Require: ALL characterization tests pass
-            local test_cmd
-            test_cmd=$(detect_test_command "${LOKI_CODEBASE_PATH:-.}")
-            if ! eval "$test_cmd" >/dev/null 2>&1; then
-                echo "GATE_BLOCKED: Characterization tests do not pass"
-                return 1
-            fi
-            ;;
-        migrate:verify)
-            # Require: all steps completed in migration plan
-            local pending
-            pending=$(python3 -c "
-import json
-try:
-    with open('${migration_dir}/migration-plan.json') as f:
-        plan = json.load(f)
-    steps = plan.get('steps', [])
-    print(len([s for s in steps if s.get('status') != 'completed']))
-except: print(-1)
-" 2>/dev/null || echo -1)
-            [[ "$pending" -ne 0 ]] && echo "GATE_BLOCKED: ${pending} steps still pending (or plan missing)" && return 1
-            ;;
-    esac
-
-    return 0
-}
-
-# Hook: on_agent_stop - prevents premature victory declaration
-hook_on_agent_stop() {
-    local features_path="${LOKI_FEATURES_PATH:-}"
-
-    [[ "$HOOK_ON_AGENT_STOP_ENABLED" != "true" ]] && return 0
-    if [[ -z "$features_path" ]]; then
-        echo "HOOK_BLOCKED: LOKI_FEATURES_PATH not set. Cannot verify features."
-        return 1
-    fi
-    [[ ! -f "$features_path" ]] && return 0
-
-    local failing
-    failing=$(python3 -c "
-import json
-try:
-    with open('${features_path}') as f:
-        data = json.load(f)
-    features = data.get('features', data) if isinstance(data, dict) else data
-    if isinstance(features, list):
-        print(len([f for f in features if not f.get('passes', False)]))
-    else: print(0)
-except: print(0)
-" 2>/dev/null || echo 0)
-
-    if [[ "$failing" -gt 0 ]]; then
-        echo "HOOK_BLOCKED: ${failing} features still failing. Cannot declare migration complete."
-        return 1
-    fi
-
-    return 0
 }
 
 #===============================================================================

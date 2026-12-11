@@ -45,8 +45,7 @@ management.
 - `crash.sh`, `grill.sh`, `docker-run.sh` - Crash capture, spec interrogation
   and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
-  `quality-gate.sh`, `session-init.sh`, `store-episode.sh`, `track-metrics.sh`,
-  `validate-bash.sh`.
+  `quality-gate.sh`, `store-episode.sh`, `track-metrics.sh`, `validate-bash.sh`.
 - `lib/` - Helper library: proof verification (`proof-verify.py`, `proof-pr.sh`,
   `proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
   claude flags, MCP config and launch kit.
@@ -119,7 +118,7 @@ across projects.
 - `embeddings.py`, `vector_index.py` - Optional embedding-based similarity.
 - `cross_project.py`, `knowledge_graph.py` - Cross-project
   recall, knowledge graph, and RAG prompt injection (v7.1.0+).
-- `app_graph.py`, `error_log.py`, `ingest.py`, `namespace.py`, `replay.py`,
+- `error_log.py`, `ingest.py`, `namespace.py`, `replay.py`,
   `unified_access.py` - Supporting modules.
 - `layers/` - Progressive disclosure (index, timeline, full detail).
 - `managed_memory/` - Managed memory client, gated on
