@@ -722,7 +722,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (textGoal) {
       const open = existsSync(join(repoDir, ".loki", "milestones")) && process.env.LOKI_NO_RESUME !== "1" ? (await import("../features/speed/run_group.ts")).openProgramFor(repoDir, task) : null; // #827: the same goal with an open program continues it (--fresh sets the old record aside and starts a new program), never as one run beside it
       if (open) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: open.rec.goal, ...(fresh ? { fresh: true } : {}) });
-      if (program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task, ...(fresh ? { fresh: true } : {}) }); // #827: --program, the one way in for a new program
+      if (program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true, ...(fresh ? { fresh: true } : {}) }); // #827: --program, the one way in for a new program (and the one way to restart a stopped one)
       const judged = await textIntakeSize(repoDir, runDir, task); modelTitle = judged?.title;
       if (PROGRAM_AUTO_ENTRY && judged?.program) return irm.startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task }); // #827: a large goal the judge reads as a program (off: PROGRAM_AUTO_ENTRY)
       if (judged?.size === "large") {

@@ -495,9 +495,15 @@ export interface PartResult { verdict: string | null; rc: number; head_sha: stri
 export interface ProgramPart { id: string; title: string; slice: string; depends_on: string[]; state: PartState; run_id: string | null; worktree: string | null; started_at: string | null; result: PartResult | null; note: string | null;
   /** Set by the program driver (commands/issues_run.ts startProgram): the goal line ids the part was handed, the old-behaviour tests it seals, the later
    *  part that re-scoped it, its own measured cost (null when unmeasured) and whether it is the closing part. */
-  lines?: string[]; seals?: string[]; superseded_by?: string | null; usd?: number | null; closing?: boolean }
+  lines?: string[]; seals?: string[]; superseded_by?: string | null; usd?: number | null; closing?: boolean;
+  /** Fleet lane 1: the paths this part may write (from the planner's files; [] overlaps everything, so the part runs alone), its attempt count, its
+   *  attempt branch and the commit it was cut from, the paths its last attempt actually touched, what the integrator did with it, and the part it fixes. */
+  write_scope?: string[]; attempt?: number; branch?: string | null; base_sha?: string | null; touched?: string[];
+  merge?: { state: "merged" | "conflict" | "red" | "outside_scope"; at: string; tree?: string; why?: string; files?: string[] } | null; fix_of?: string | null }
 export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
-export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
+export interface AcceptanceLine { id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null;
+  /** Fleet lane 1: the tree the line was last shown green on (a check run on the integration tree after a merge, or the closing check), and the target base commit merged into it then. */
+  proven_on?: { tree: string; base: string | null } | null }
 export interface ProgramInventory { patterns: string[]; commit: string | null; files: string[]; excluded: Record<string, string>; measured_at: string }
 /** How the oracle was shown to test something: the modernize oracle's own seal (its coverage floor), or the sealed tests run with the old units removed. */
 export type OracleEvidence = { kind: "coverage"; mid: string; unit: string } | { kind: "red_without_old"; command: string; exit_code: number; removed: string[] };
@@ -510,6 +516,13 @@ export interface ProgramRecord extends MilestoneRecord {
   branch?: string | null; plan_usd?: (number | null)[]; first_opened?: string;
   /** The sealed old-behaviour tests run on the final tree with the inventoried old files removed: the command, its exit code and the HEAD it ran on. */
   final_check?: { command: string; exit_code: number; head: string } | null;
+  /** Shared with lanes F2 and the login helper (read exactly these): what the driver intends (running; stopped on completion, cancel, the no-progress
+   *  stop or `loki control stop --all`; held while it waits for a person), why it stopped, the no-progress count, and how many starts in a row resumed
+   *  it with no progress since. A stopped program is never continued by a bare start; `loki start --program` with its goal restarts it. */
+  wanted?: "running" | "stopped" | "held"; stop_reason?: string | null; no_progress_rounds?: number; resumes_without_progress?: number;
+  /** Fleet lane 1: the managed integration worktree (its scratch branch; the program branch moves only by compare-and-swap), the branch the program was
+   *  made from (its target base), and the (base, tree) commits the label was computed on. */
+  integration?: { id: string; worktree: string } | null; base_branch?: string | null; label_on?: { base: string | null; tree: string; at: string } | null;
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}
@@ -552,14 +565,14 @@ export function openProgram(repoDir: string, goal: string, planText?: string): P
 }
 /** The open (not complete) program for this goal, or with no goal the most recently written open program in this checkout; null when none. Never reads LOKI_NO_RESUME. */
 export function openProgramFor(repoDir: string, goal?: string): Program | null {
-  if (goal !== undefined && goal.trim() !== "") { const p = readProgram(repoDir, goal); return p && !p.rec.complete ? p : null; }
+  if (goal !== undefined && goal.trim() !== "") { const p = readProgram(repoDir, goal); return p && !p.rec.complete && p.rec.wanted !== "stopped" ? p : null; } // a stopped program is never continued by a plain start
   const dir = join(repoDir, ".loki", "milestones");
   let names: string[] = [], best: (Program & { at: number }) | null = null;
   try { names = readdirSync(dir); } catch { return null; }
   for (const n of names) {
     if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
     const path = join(dir, n), r = readJson(path);
-    if (!isProgram(r) || r.complete) continue;
+    if (!isProgram(r) || r.complete || r.wanted === "stopped") continue;
     let at = 0; try { at = statSync(path).mtimeMs; } catch { continue; }
     if (!best || at > best.at) best = { path, rec: r, at };
   }

@@ -47,3 +47,43 @@ export async function rerunWalls(runner: WallRunner, repoDir: string, merged: re
   }
   return out;
 }
+
+// ---- Program road (#827, fleet lane 1): one part merged into a long-lived program branch, then checked on the merged tree -------------------------
+// engine10/integrate.ts stays the group road's batch integrator (it creates a fresh branch, refuses an existing one and stops at the first conflict).
+// This is its one-part sibling for the program driver: the same --no-ff merge and conflict-or-abort rule, in a given worktree on its own scratch
+// branch, then the caller's checks on the merged tree, then a compare-and-swap of the program branch (update-ref <ref> <new> <expected old>), so a
+// second or stale driver can never move it. A conflict, a red check or a lost race leaves the program branch where it was.
+export type MergeOneResult =
+  | { kind: "merged"; head: string; tree: string }
+  | { kind: "conflict"; files: string[] }
+  | { kind: "red"; why: string }
+  | { kind: "lost_race"; tip: string }
+  | { kind: "error"; why: string };
+export interface MergeOneOpts {
+  wt: string; // the integration worktree (managed, on its own scratch branch)
+  ref: string; // the program branch, e.g. refs/heads/loki/prog-<key>
+  expectOld: string; // the program branch tip the merge is built on
+  commit: string; // what to merge: a part's attempt head, or the target base tip
+  message: string;
+  ident?: readonly string[]; // -c user.name/-c user.email for the merge commit when the repository has no identity
+  checks: (wt: string) => Promise<{ ok: boolean; why?: string }>; // run on the merged tree; red aborts the merge
+}
+export async function mergeOnePart(o: MergeOneOpts): Promise<MergeOneResult> {
+  const { safeGitSpawn } = await import("./safe_git.ts");
+  const git = (args: string[]): { status: number | null; out: string; err: string } => { const r = safeGitSpawn(o.wt, [...(o.ident ?? []), "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" }); return { status: r.status, out: String(r.stdout ?? "").trim(), err: String(r.stderr ?? "").trim() }; };
+  const back = (): void => { if (git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0) git(["merge", "--abort"]); git(["reset", "-q", "--hard", o.expectOld]); git(["clean", "-fdq", "-e", ".loki"]); };
+  back(); // a merge left half done by a killed driver, or a tree an earlier check dirtied, is put back to the program tip first
+  if (git(["rev-parse", "HEAD"]).out !== o.expectOld) return { kind: "error", why: `the integration worktree cannot be put at ${o.expectOld.slice(0, 12)}` };
+  const m = git(["merge", "--no-ff", "--no-edit", "-m", o.message, o.commit]);
+  if (m.status !== 0) {
+    const inProgress = git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0, files = git(["diff", "--name-only", "--diff-filter=U"]).out.split("\n").filter(Boolean);
+    back();
+    return inProgress || files.length ? { kind: "conflict", files } : { kind: "error", why: `merge failed (not a conflict): ${m.err.split("\n").pop() ?? ""}` };
+  }
+  let c: { ok: boolean; why?: string };
+  try { c = await o.checks(o.wt); } catch (e) { c = { ok: false, why: `the check could not run: ${(e as Error).message}` }; }
+  if (!c.ok) { back(); return { kind: "red", why: c.why ?? "a check failed on the merged tree" }; }
+  const head = git(["rev-parse", "HEAD"]).out, tree = git(["rev-parse", "HEAD^{tree}"]).out;
+  if (git(["update-ref", "-m", o.message, o.ref, head, o.expectOld]).status !== 0) { const tip = git(["rev-parse", "-q", "--verify", o.ref]).out; back(); return { kind: "lost_race", tip }; }
+  return { kind: "merged", head, tree };
+}
