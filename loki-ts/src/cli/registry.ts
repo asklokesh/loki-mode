@@ -206,7 +206,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("status", "Show control plane reachability", { flags: [bool("--json", "Print one JSON object")] }),
     ],
   }),
-  cmd("runs", "FOLD", "bun", "List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust", "R100-008: one list over the loki projects registry", { migrate: "loki status", flags: [json, bool("--remote", "This repository's Loki pull requests on GitHub, each receipt verified, unchecked or unverified; refreshes this machine's run record")] }),
+  cmd("runs", "FOLD", "bun", "List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust", "R100-008: one list over the loki projects registry", { migrate: "loki status", flags: [json, bool("--remote", "This repository's Loki pull requests on GitHub, each receipt verified, unchecked or unverified; refreshes this machine's run record"), bool("--outcomes", "What happened to this repository's Loki pull requests after delivery: merged as delivered or edited, closed, reverted, checks (reads GitHub first unless --no-refresh)"), bool("--no-refresh", "With --outcomes: print only what the record holds, no GitHub read")] }),
   cmd("intent", "FOLD", "bun", "Show a past run's intent card", "Read-only intent view", { migrate: "loki status <run>", subcommands: [sub("show", "Print the intent card and answer", { positionals: [runId] })] }),
   cmd("kpis", "HIDE", "bun", "KPI snapshot (alias of report kpis)", "Bun-native KPI report", { flags: [json, str("--since", "<Nd|YYYY-MM-DD>", "Limit iteration totals to a window")] }),
   cmd("improve", "HIDE", "bun", "Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export)", "New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons", {
@@ -453,6 +453,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Show knowledge, turn it on or off", "loki knowledge show, on, off; LOKI_KNOWLEDGE=off", NO_EVIDENCE),
   feat("Knowledge in its own pull request", "loki.yaml knowledge.delivery: separate-pr", NO_EVIDENCE, "prev"),
   feat("Accept a held review question, or answer it in words", "loki answer <run> --accept, --text", NO_EVIDENCE),
+  feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
 
 export function classOf(c: CmdSpec): CmdClass {
