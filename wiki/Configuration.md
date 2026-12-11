@@ -120,8 +120,12 @@ security:
   # (empty = all). Does not restrict agent writes inside the workspace.
   allowed_paths: ""
 
-  # Comma-separated blocked commands
-  blocked_commands: "rm -rf /,dd if=,mkfs,:(){ :|:& };:"
+  # Comma-separated command substrings `loki sandbox run` refuses. Unset, the
+  # sandbox blocks: rm -rf /, dd if=, mkfs and the bash fork bomb. A value may
+  # not contain $ ` | ; & < > ( ) { } [ ] or a backslash (config values are
+  # exported to the environment), so a pattern like the fork bomb can only come
+  # from that built-in default.
+  # blocked_commands: "rm -rf /,dd if=,mkfs"
 
   # Enable prompt injection via HUMAN_INPUT.md
   prompt_injection: false
@@ -162,9 +166,6 @@ model:
 
   # Confidence-based model routing
   confidence_routing: true
-
-  # Context compaction interval
-  compaction_interval: 25
 
 #-------------------------------------------------------------------------------
 # Parallel Workflows

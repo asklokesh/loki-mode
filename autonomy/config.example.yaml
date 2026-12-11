@@ -48,8 +48,12 @@ security:
   sandbox_mode: false
   # Comma-separated paths agents can modify (empty = all)
   allowed_paths: ""
-  # Comma-separated blocked shell commands
-  blocked_commands: "rm -rf /,dd if=,mkfs,:(){ :|:& };:"
+  # Comma-separated command substrings `loki sandbox run` refuses. Unset, the
+  # sandbox blocks: rm -rf /, dd if=, mkfs and the bash fork bomb. A value may
+  # not contain $ ` | ; & < > ( ) { } [ ] or a backslash (config values are
+  # exported to the environment), so a pattern like the fork bomb can only come
+  # from that built-in default.
+  # blocked_commands: "rm -rf /,dd if=,mkfs"
 
 #===============================================================================
 # Testing Phases (enable/disable specific test phases)
@@ -75,8 +79,6 @@ model:
   prompt_repetition: true
   # Enable confidence-based routing
   confidence_routing: true
-  # Suggest compaction every N iterations
-  compaction_interval: 25
 
 #===============================================================================
 # Parallel Execution (Git Worktrees)
