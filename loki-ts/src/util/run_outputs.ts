@@ -447,14 +447,15 @@ async function signedReceiptFacts(runDir: string, runId: string, events: readonl
   return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" || v === "PARTIAL" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
 }
 
-/** The run branch must still sit on the sealed head_sha, or on commits that pass onlyWallPublish (this run's trailer, only sealed Wall files, byte-equal to the seal). Anything else was added after the seal. */
-function branchHeadProblem(repoDir: string, runId: string, receipt: Record<string, unknown>): string | null {
+/** The run branch must still sit on the sealed head_sha, or on commits that pass onlyWallPublish (this run's trailer, only sealed Wall files, byte-equal to the seal). Anything else was added after the seal.
+ *  The publish resume, publishFinished and the live pull request stage (stages/pr.ts runPr) all ask this before a push. */
+export function branchHeadProblem(repoDir: string, runId: string, receipt: Record<string, unknown>, branch = `loki/${runId}`): string | null {
   const sealed = receipt["head_sha"];
   if (typeof sealed !== "string" || !/^[0-9a-f]{40,64}$/.test(sealed)) return "receipt.json carries no head_sha to compare the run branch with";
   let tip = "";
-  try { tip = safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim(); } catch { return `run branch loki/${runId} is missing`; }
+  try { tip = safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]).trim(); } catch { return `run branch ${branch} is missing`; }
   if (tip === sealed || onlyWallPublish(repoDir, receipt, sealed, tip)) return null;
-  return `run branch loki/${runId} is at ${tip.slice(0, 12)} but the receipt sealed ${sealed.slice(0, 12)}; a commit added after the seal is never published`;
+  return `run branch ${branch} is at ${tip.slice(0, 12)} but the receipt sealed ${sealed.slice(0, 12)}; a commit added after the seal is never published`;
 }
 
 /** Resumes the publish phase. Reuses the sealed receipt; appends run.resumed, pr.opened and run.completed. */
@@ -525,11 +526,9 @@ export async function publishFinished(repoDir: string, runId: string, deps: Resu
   if (!origin) { out("publish: no origin remote; nothing to publish\n"); return 2; }
   const gate = prGate(repoDir, runId);
   if ("deny" in gate) { out(`publish: ${gate.deny}\n`); return 5; }
-  const headProblem = branchHeadProblem(repoDir, runId, facts.receipt);
-  if (headProblem) { out(`publish: refused: ${headProblem}\n`); return 5; }
   const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
-  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps, { headSha: safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim() }); // the run branch tip (branchHeadProblem above: the sealed head, or only sealed Wall files on it), never the checkout's HEAD
+  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps, { headSha: safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim() }); // the run branch tip (runPr refuses it unless it is the sealed head, or only sealed Wall files on it), never the checkout's HEAD
   const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null };
   if (r.status !== "completed" || !d.pr_url) { out(`publish: failed: ${plainLine(r.reason ?? "no PR url", 600)}; the work is still on branch loki/${plainLine(runId, 80)}\n`); return 5; }
   try { writeFileSync(join(runDir, PUBLISHED_FILE), JSON.stringify({ run_id: runId, url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null, at: new Date().toISOString() }) + "\n"); } catch { /* the pull request is open; the record is a convenience */ }

@@ -17,7 +17,7 @@ import { specPrLine } from "../../util/spec_file.ts"; import { triagePrLine } fr
 import { REPO_ROOT } from "../../util/paths.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
-import { parseSliceHead, sealAccuracyOfFile, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
+import { branchHeadProblem, parseSliceHead, sealAccuracyOfFile, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
 import { postReceiptComment, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, draftEarlyOn, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { idempotencyKey, runOnce } from "../../util/outbox.ts";
@@ -293,6 +293,12 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   { // EMPTY-PUSH: never push a branch that changes nothing against the run's base (FireLater#24 on 11.162.0 pushed one, then gh pr create failed); unknown goes on
     const b0 = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha, runBase = typeof b0 === "string" && /^[0-9a-f]{40,64}$/.test(b0) ? b0 : typeof ctx.baseSha === "string" && /^[0-9a-f]{40,64}$/.test(ctx.baseSha) ? ctx.baseSha : null;
     if (runBase && diffAgainstBase(ctx.repoDir, runBase, `refs/heads/${ctx.branch}`) === false) { const why = `nothing to push: ${ctx.branch} has no change against the base ${runBase.slice(0, 12)}`, miss = closeRunDraft({ runDir: ctx.runDir, scriptPath: opts.pushScriptPath ?? DEFAULT_PUSH_SH, env: pushEnv(ctx.repoDir, pinnedOrigin), reason: "it made no change against the base branch", timeoutMs: prChildTimeoutMs() }); return { status: "skipped", data: miss ? { not_proven: [miss] } : {}, reason: why }; } // ADR-0007: this run's own draft is closed with one sentence
+  }
+  { // #230 SEALED-HEAD: a sealed receipt vouches for one head; the branch is published only at that head (or with only this run's sealed Wall files on it).
+    // A sealed FAILED run is the one exception: its draft may carry the backstop commit of what the run left uncommitted (supervisor.ts guardedBackstop), and it vouches for nothing.
+    const rc = ((): Record<string, unknown> | null => { try { return seal.receipt_path ? JSON.parse(readFileSync(seal.receipt_path, "utf8")) as Record<string, unknown> : null; } catch { return null; } })();
+    const hp = rc && seal.verdict !== "FAILED" ? branchHeadProblem(ctx.repoDir, ctx.runId, rc, ctx.branch) : null;
+    if (hp) return { status: "failed", data: {}, reason: `the pull request was not opened: ${hp}. Nothing was pushed; the work is kept on ${ctx.branch}` };
   }
   mkdirSync(ctx.runDir, { recursive: true });
   // #687 CONTINUE: a run that continued a draft (commands/issues_run.ts prepareContinue) publishes on that draft's branch, so the same pull request
