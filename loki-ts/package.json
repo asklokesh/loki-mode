@@ -1,7 +1,7 @@
 {
   "name": "@loki-mode/orchestrator",
   "version": "0.1.0-alpha.1",
-  "description": "Loki Mode TypeScript orchestrator (Bun runtime). Parallel implementation alongside autonomy/run.sh during Phase 1 of the bash->Bun migration. See docs/architecture/ADR-001-runtime-migration.md.",
+  "description": "Loki Mode TypeScript engine (Bun runtime), the one engine since the bash loop was removed. See docs/architecture/ADR-001-runtime-migration.md.",
   "private": true,
   "type": "module",
   "engines": {

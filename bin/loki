@@ -821,10 +821,6 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
     loki_route_dispatch "$@" || _r_rc=$?
     case "$_r_rc" in 7) exit 0 ;; 8) exit 2 ;; esac
     if [ "$R_DECIDED" = "1" ]; then
-        if [ "$_LOKI_START_ATTEMPTS" = "1" ] && [ "$R_ENGINE" = "legacy" ]; then
-            echo "loki: --attempts runs only the Loki 10 engine, but this call routes to the legacy engine ($R_REASON); drop --attempts or the legacy request." >&2
-            exit 2
-        fi
         _R_APPLIED=1
         if [ -n "$R_SESSION_MODEL" ]; then
             case "$R_SESSION_MODEL" in small) R_SESSION_MODEL=fast ;; medium) R_SESSION_MODEL=development ;; high) R_SESSION_MODEL=planning ;; esac

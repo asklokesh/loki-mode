@@ -349,7 +349,7 @@ flowchart TB
     <div class="card accent"><h3>Scope control <span class="pill live">Live</span></h3><p>The commit contains only files the task needs. Unrelated edits are reverted and listed under NOT PROVEN.</p></div>
     <div class="card warn"><h3>Control Plane <span class="pill preview">Preview</span></h3><p>Stateless service (Bun, Hono, Drizzle). Runs ship events to it; it serves history, live runs and stats from real events only.</p></div>
     <div class="card warn"><h3>Deployment <span class="pill preview">Preview</span></h3><p>Docker image and Helm chart ship in <code>deploy/</code>. Team deployment of the Control Plane is being built.</p></div>
-    <div class="card bad"><h3>Legacy engine <span class="pill legacy">Legacy</span></h3><p><code>autonomy/run.sh</code> still serves <code>loki start ./prd.md</code> and a few other commands. Removal is in progress.</p></div>
+    <div class="card accent"><h3>One engine <span class="pill live">Live</span></h3><p>The previous bash loop (<code>autonomy/run.sh</code>) was removed. Every input runs on Loki 10; <code>--engine legacy</code> is refused with one line.</p></div>
   </div>
 
   <h2>Release path</h2>

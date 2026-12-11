@@ -479,7 +479,7 @@ start_worktree_sandbox() {
     log_info "  Provider: $provider"
 
     # Build loki command
-    local loki_cmd="$SKILL_DIR/autonomy/run.sh"
+    local loki_cmd="$SKILL_DIR/bin/loki start" # the Loki 10 engine (the legacy run loop was removed)
     if [[ -n "$prd_path" ]]; then
         if [[ -f "$sandbox_path/$prd_path" ]]; then
             loki_cmd="$loki_cmd $prd_path"
@@ -816,8 +816,8 @@ start_docker_desktop_sandbox() {
     _desktop_build_env_args
 
     # Build loki command - use SKILL_DIR (the loki-mode install directory) rather than
-    # PROJECT_DIR, which is the user's project and may not contain autonomy/run.sh
-    local loki_cmd="bash ${SKILL_DIR}/autonomy/run.sh"
+    # PROJECT_DIR, which is the user's project and may not contain bin/loki
+    local loki_cmd="bash ${SKILL_DIR}/bin/loki start"
     if [[ -n "$prd_path" ]]; then
         local abs_prd
         abs_prd=$(cd "$(dirname "$prd_path")" && pwd)/$(basename "$prd_path")

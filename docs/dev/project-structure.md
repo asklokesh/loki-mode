@@ -59,9 +59,7 @@ docs/                       # Architecture documentation
   CLI-INVENTORY.md          # Generated command inventory (from loki-ts/src/cli/registry.ts)
   v10/                      # User guides: GUIDE.md, GUIDE-MODERNIZE.md, DEPS.md
   dev/                      # Developer reference docs (this file and its siblings)
-autonomy/                   # Runtime and autonomous execution
-  context-tracker.py        # Context window usage tracking
-  notification-checker.py   # Notification trigger evaluation
+autonomy/                   # Bash CLI (loki), the route decision (route.sh) and shared shell helpers
 templates/                  # 21 PRD templates (saas, cli, discord-bot, etc.)
 benchmarks/                 # benchmark harnesses
 ```
@@ -75,8 +73,6 @@ Line counts approximate; re-run `wc -l` for exact.
 | File | Lines | Role |
 |---|---|---|
 | `autonomy/loki` | ~32,700 | CLI (102 cmd_ functions, dispatch at `loki:main`) |
-| `autonomy/run.sh` | ~20,400 | Orchestration engine (RARV loop) |
-| `autonomy/completion-council.sh` | ~3,800 | Completion detection (council voting) |
 | `dashboard/` | library | CLI-side Python helpers (registry, migration, phases, releases); the FastAPI server was removed (#677) |
 | `memory/retrieval.py` | ~2,100 | Task-aware memory retrieval |
 | `memory/storage.py` | ~2,000 | File-based memory backend |
@@ -93,19 +89,6 @@ Verified against v7.5.13 source on 2026-04-29. Line numbers drift; re-verify wit
 |---|---|---|
 | `cmd_start()` | `autonomy/loki` | Start autonomous execution |
 | `main()` (CLI) | `autonomy/loki` | CLI dispatch |
-| `main()` (runner) | `autonomy/run.sh` | Runner entry point |
-| `run_autonomous()` | `autonomy/run.sh` | Main iteration loop |
-| `build_prompt()` | `autonomy/run.sh` | Prompt construction |
-| `save_state()` | `autonomy/run.sh` | Persist state |
-| `council_should_stop()` | `autonomy/completion-council.sh` | Completion decision |
-| `run_code_review()` | `autonomy/run.sh` | 3-reviewer code review |
-| `create_checkpoint()` | `autonomy/run.sh` | Snapshot state |
-| `store_episode_trace()` | `autonomy/run.sh` | Memory storage bridge |
-| `check_human_intervention()` | `autonomy/run.sh` | PAUSE/STOP/INPUT signals |
-| `detect_complexity()` | `autonomy/run.sh` | Auto-detect project complexity |
-| `get_rarv_tier()` | `autonomy/run.sh` | Map iteration to model tier |
-| `check_budget_limit()` | `autonomy/run.sh` | Budget circuit breaker |
-| `is_rate_limited()` | `autonomy/run.sh` | Rate limit detection |
 | `cmd_heal()` | `autonomy/loki` | Legacy system healing |
 | `hook_pre_healing_modify()` | `autonomy/hooks/migration-hooks.sh` | Friction safety gate |
 | `hook_post_healing_modify()` | `autonomy/hooks/migration-hooks.sh` | Characterization test verification |
@@ -130,7 +113,7 @@ Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" f
 
 ### Critical Data Flow
 
-A PRD enters via `loki start` (`autonomy/loki:622`), which execs `run.sh`. The `run_autonomous()` loop (`autonomy/run.sh:10253`) builds prompts via `build_prompt()` (`autonomy/run.sh:8987`) injecting RARV instructions, SDLC phases, memory context, queue tasks, and checklist status. The provider is invoked (Claude via `-p` flag, opencode via `run --auto -m <provider/model>`). Post-iteration, the system runs checklist verification, app runner management, playwright smoke tests, and code review. Completion is determined by a council vote (`council_should_stop` at `autonomy/completion-council.sh:1605`), completion promise text, or max iterations. All components communicate through `.loki/` filesystem state files.
+A task (a goal, a PRD file or an issue ref) enters through `bin/loki`, which sources `autonomy/route.sh` to decide the route and hands the run to the Loki 10 engine (`loki-ts/src/engine10/supervisor.ts`): intake, plan, implement, verify, review, seal and pull request, each stage writing its events to `.loki/runs/<run id>/events.jsonl` and the run sealing a signed receipt. The previous bash loop (`autonomy/run.sh`) was removed; `--engine legacy` is refused in one line by `route.sh`, and a PRD of any size runs (one over 100000 bytes is handed to the engine as its file, `--prd PATH`).
 
 **Deprecated entrypoints:**
 - `loki run <issue-ref>` is a deprecated alias for `loki start <issue-ref>` since v6.84.0. Emits a `cli_command_deprecated` telemetry event. See `autonomy/loki:4436-4456`. Prefer `loki start`.

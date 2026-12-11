@@ -34,7 +34,7 @@ class CLIBridge {
     // Determine loki script location
     this.lokiDir = Deno.env.get("LOKI_DIR") ||
       new URL("../../", import.meta.url).pathname.replace(/\/$/, "");
-    this.lokiPath = `${this.lokiDir}/autonomy/run.sh`;
+    this.lokiPath = `${this.lokiDir}/bin/loki`; // the loki CLI (start, --version, ...); the legacy run loop was removed
     // Initialize StateManager for state file access
     this.stateManager = new StateManager({
       lokiDir: `${this.lokiDir}/.loki`,

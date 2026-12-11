@@ -255,8 +255,8 @@ class ProcessManager {
     this.startedAt = new Date().toISOString();
 
     // Build command
-    const runScript = path.join(PROJECT_DIR, 'autonomy', 'run.sh');
-    const args = [];
+    const runScript = path.join(PROJECT_DIR, 'bin', 'loki'); // the loki CLI: the legacy run loop was removed
+    const args = ['start'];
     if (provider && provider !== 'claude') {
       args.push('--provider', provider);
     }
@@ -264,7 +264,7 @@ class ProcessManager {
       args.push(prd);
     }
 
-    // Spawn run.sh
+    // Spawn loki start
     this.process = spawn('bash', [runScript, ...args], {
       cwd: PROJECT_DIR,
       env: {

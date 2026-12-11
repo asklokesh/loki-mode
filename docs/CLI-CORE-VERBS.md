@@ -33,7 +33,7 @@ provider; other providers and model routes are additions selected with
 `start` flags: `--no-pr`, `--deep`, `--provider NAME`, `--model ID`, `--max-cost USD`
 (aliases `--budget`, `--budget-limit`), `--session-model TIER`, `--session full|bare|auto`
 (the build session; see `docs/environment-variables.md`), `-v` (verbose),
-`--quiet`, `--json`, `--detach` (`-d`), `--engine legacy|engine10`, `--explain-route`,
+`--quiet`, `--json`, `--detach` (`-d`), `--engine engine10`, `--explain-route`,
 `--isolation none|worktree` (`-w` for worktree; setting `LOKI_ISOLATION`: the whole run works in its own git
 worktree under `~/.loki/worktrees`, so your checkout and branch are never touched; the worktree is removed after
 its pull request opens and kept, named in the summary, otherwise). Flags that

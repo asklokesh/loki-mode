@@ -4752,7 +4752,7 @@ print([r.get("source") for e in ev if e["type"]=="intent.revised" for r in e["da
 # ---- HUB-STEER end ----
 
 # ---- DELIVER-ENG begin (FireLater#102 on 11.212.0: 17 of 17 lines met, proof passed 117 checks, PARTIAL with NO pull request) ----
-# A. PUSH-REASON / PUSH-RETRY: _loki_trusted_push (the run.sh region engine10-push.sh evals, by its own anchors) keeps git's stderr, cleaned of
+# A. PUSH-REASON / PUSH-RETRY: _loki_trusted_push (the region in engine10-push.sh, read by its anchors) keeps git's stderr, cleaned of
 #    credentials, in _LOKI_PUSH_ERR and tries a failed push once more; a refusal (rc 2) is never retried. A stub runner plays the network: it
 #    fails the first push with a token-bearing error, and the second goes to a local bare repo. The real engine10-push.sh (local mode, a bare
 #    origin whose pre-receive hook rejects) puts git's words on its die line.
@@ -4760,7 +4760,7 @@ print([r.get("source") for e in ev if e["type"]=="intent.revised" for r in e["da
 #    userinfo sed made a no-op (the redaction leg finds x-access-token); the token-shape sed made a no-op (the redaction leg finds the bare token);
 #    die without ${_LOKI_PUSH_ERR} in local mode (the die-line leg misses the hook words); a failed copy into the temp repo returns at once, not
 #    retried (the partial-clone fetch leg reads rc 1, 1 fetch).
-de_region="$(awk '/^_LOKI_WITHHELD_TOKENS=""$/ { on = 1 } on { print } on && /^_loki_withhold_github_tokens\(\) \{$/ { last = 1 } last && /^}$/ { exit }' "$ROOT/autonomy/run.sh")"
+de_region="$(awk '/^_LOKI_WITHHELD_TOKENS=""$/ { on = 1 } on { print } on && /^_loki_withhold_github_tokens\(\) \{$/ { last = 1 } last && /^}$/ { exit }' "$ROOT/autonomy/lib/engine10-push.sh")"
 DE="$T/deliver-eng"; mkdir -p "$DE/bin" "$DE/bare.git"
 git init -q --bare "$DE/bare.git"
 git init -q -b main "$DE/repo" && git -C "$DE/repo" -c user.name=s -c user.email=s@example.invalid -c commit.gpgSign=false commit -q --allow-empty -m base \

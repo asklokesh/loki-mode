@@ -13,7 +13,7 @@ Describe what this PR does and why.
 
 ## Checklist
 
-- [ ] Shell scripts pass syntax validation (`bash -n autonomy/run.sh && bash -n autonomy/loki`)
+- [ ] Shell scripts pass syntax validation (`bash -n autonomy/loki && bash -n bin/loki`)
 - [ ] All existing tests pass
 - [ ] New tests added for new functionality (where applicable)
 - [ ] No emojis in code, comments, documentation, or commit messages

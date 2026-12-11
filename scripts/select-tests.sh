@@ -835,7 +835,7 @@ for f in "${CHANGED[@]}"; do
     # would select almost the whole tree; use the function names touched in
     # the diff's hunks instead.
     case "$f" in
-        autonomy/run.sh | autonomy/loki)
+        autonomy/loki)
             funcs=""
             if [ "$MODE" = "git" ] && command -v python3 >/dev/null 2>&1; then
                 funcs="$(changed_functions "$f" "$BASE_REF" "$HEAD_REF")"

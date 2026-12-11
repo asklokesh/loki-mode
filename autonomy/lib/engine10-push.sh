@@ -32,9 +32,8 @@
 # (_LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN=<url>). The target repository is
 # always derived from that pin, never from the agent-writable tree.
 #
-# The push and gh helpers are not copied: this sources exactly the run.sh
-# region tests/test-trusted-push-agent-config.sh extracts, by the same awk
-# anchors, and fails closed when an anchor is missing.
+# The push and gh helpers live below, in this file: the legacy run loop that
+# used to own them (autonomy/run.sh) was removed, and this child is their only user.
 set -o pipefail
 
 log_warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -45,23 +44,595 @@ die() { printf 'engine10-push: %s\n' "$1" >&2; exit "${2:-2}"; } # the message o
 _e10_pinned="${_LOKI_ORIGIN_PINNED:-}"
 _e10_origin="${_LOKI_PINNED_ORIGIN:-}"
 
-_e10_run_sh="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)/run.sh"
-[ -f "$_e10_run_sh" ] || die "run.sh not found at $_e10_run_sh" 3
-_e10_region="$(awk '
-    /^_LOKI_WITHHELD_TOKENS=""$/ { on = 1 }
-    on { print }
-    on && /^_loki_withhold_github_tokens\(\) \{$/ { last = 1 }
-    last && /^}$/ { done = 1; exit }
-    END { if (!done) exit 3 }
-' "$_e10_run_sh")" || die "run.sh trusted-push anchors not found; refusing to push" 3
-for _e10_fn in _loki_trusted_push _loki_with_github_tokens _loki_run_neutral _loki_github_repo_from_url _loki_push_err_clean; do
-    # No pipe into grep -q: under pipefail, grep exiting on its first match
-    # SIGPIPEs the still-writing printf (rc 141), which read as "missing"
-    # intermittently under CPU load and silently skipped the push.
-    [[ $'\n'"$_e10_region"$'\n' == *$'\n'"${_e10_fn}() {"$'\n'* ]] \
-        || die "run.sh region lacks ${_e10_fn}; refusing to push" 3
-done
-eval "$_e10_region" || die "run.sh region failed to load" 3
+# ---- trusted push and gh helpers (moved here from the removed legacy run loop, which sourced the same region) ----
+_LOKI_WITHHELD_TOKENS=""
+_LOKI_GIT_CONFIG_COUNT_UNSUPPORTED=""
+_LOKI_GH_TOKEN_REAL_HAD=""
+_LOKI_GH_TOKEN_REAL_VAL=""
+_LOKI_GITHUB_TOKEN_REAL_HAD=""
+_LOKI_GITHUB_TOKEN_REAL_VAL=""
+_LOKI_GH_ENT_TOKEN_REAL_HAD=""
+_LOKI_GH_ENT_TOKEN_REAL_VAL=""
+_LOKI_GITHUB_ENT_TOKEN_REAL_HAD=""
+_LOKI_GITHUB_ENT_TOKEN_REAL_VAL=""
+_LOKI_GH_CONFIG_SCOPED=""
+_LOKI_GH_CONFIG_DIR_HAD=""
+_LOKI_GH_CONFIG_DIR_OLD=""
+_LOKI_GIT_CRED_SCOPED=""
+_LOKI_GIT_CONFIG_COUNT_OLD=""
+_LOKI_GIT_CONFIG_COUNT_HAD=""
+_LOKI_GIT_CRED_INDEX=""
+_LOKI_GH_SENTINEL=""
+_LOKI_SSH_AUTH_SOCK_HAD=""
+_LOKI_SSH_AUTH_SOCK_OLD=""
+_LOKI_GIT_SSH_COMMAND_HAD=""
+_LOKI_GIT_SSH_COMMAND_OLD=""
+_LOKI_SSH_WITHHELD=""
+_LOKI_GH_INHERITED=""
+
+# Restore the real value (or absence) of one of the 4 token vars, using the
+# per-var _HAD/_VAL pair captured by _loki_gh_capture. Bash has no portable
+# array-of-names-by-reference here, so this is spelled out per var rather than
+# looped over a dynamic name. Also used by the --bg relaunch path to hand the
+# REAL values to the relaunched child (see call site below).
+_loki_restore_one_token() {
+    local _var="$1" _had="$2" _val="$3"
+    if [ -n "$_had" ]; then
+        export "$_var=$_val"
+    else
+        unset "$_var"
+    fi
+}
+
+# Capture the REAL pre-withhold state exactly once per process: the 4 token
+# vars, GH_CONFIG_DIR, and GIT_CONFIG_COUNT. Idempotent via _LOKI_WITHHELD_TOKENS
+# as the guard, so a later _loki_gh_apply (called after a trusted command
+# restores and re-applies) never re-captures its own sentinel/scoped state as
+# if it were the original.
+_loki_gh_capture() {
+    [ -z "$_LOKI_WITHHELD_TOKENS" ] || return 0
+    local _v
+    # GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/GIT_CONFIG_VALUE_n were introduced in
+    # git 2.31.0 (2021-03-15); an older git silently ignores them, leaving the
+    # credential.helper reset a no-op with no error -- the exact
+    # fail-open-with-no-signal this fix must not have. Detected once per
+    # process (not on every apply) from `git --version`; a `git version
+    # X.Y.Z` line below 2.31 sets the flag so _loki_withhold_github_tokens can
+    # warn once. Ubuntu 24.04 (2.43) and Debian bookworm (2.39), the two base
+    # images this project ships (Dockerfile, Dockerfile.sandbox), are both
+    # well above this floor; the warning matters for an operator's own older
+    # git (e.g. RHEL 8 ships 2.18).
+    if command -v git >/dev/null 2>&1; then
+        local _gv _gv_major _gv_minor
+        _gv="$(git --version 2>/dev/null)"
+        case "$_gv" in
+            git\ version\ [0-9]*.[0-9]*.*)
+                _gv="${_gv#git version }"
+                _gv_major="${_gv%%.*}"
+                _gv="${_gv#*.}"
+                _gv_minor="${_gv%%.*}"
+                case "$_gv_major" in *[!0-9]*) _gv_major="" ;; esac
+                case "$_gv_minor" in *[!0-9]*) _gv_minor="" ;; esac
+                if [ -n "$_gv_major" ] && [ -n "$_gv_minor" ]; then
+                    if [ "$_gv_major" -lt 2 ] || { [ "$_gv_major" -eq 2 ] && [ "$_gv_minor" -lt 31 ]; }; then
+                        _LOKI_GIT_CONFIG_COUNT_UNSUPPORTED=1
+                    fi
+                fi
+                ;;
+        esac
+    fi
+    # Cross-runtime/nested-`loki start` guard: a bash child spawned by an
+    # ALREADY-withheld process (Bun's delegateToBash forwarding
+    # {...process.env}, or an agent literally invoking `loki start` inside its
+    # own withheld session) inherits the PARENT's sentinel/scoped state as
+    # ordinary env vars. Without this guard this process would capture that
+    # inherited state as if it were the operator's real original and restore
+    # to it for its own trusted calls -- i.e. Loki's own push/PR would use the
+    # inherited garbage sentinel instead of a real credential. Detect the
+    # sentinel shape (see _LOKI_GH_SENTINEL below) and treat it, and the
+    # scoped GH_CONFIG_DIR/credential.helper reset that came with it, as
+    # ABSENT rather than as the real original.
+    local _inherited_sentinel=""
+    case "${GH_TOKEN:-}" in "ghp""_LOKIWITHHELDsentinel"*INVALID) _inherited_sentinel=1 ;; esac # split so a secret scanner never reads a token shape
+    # Nested-run rule (BACKLOG 149 round 4): an inherited sentinel means this
+    # run was started from INSIDE an already-withheld session -- an agent
+    # running `loki start` in its own session, or a build started from the
+    # dashboard that start_dashboard spawned after the withhold. Such a run has
+    # no real credentials to restore on ANY channel, and reopening any of them
+    # for its "trusted" push would hand an agent-chosen repo/branch the
+    # operator's credential helper or default SSH keys. So it fails CLOSED on
+    # every channel: _loki_gh_restore becomes a no-op and Loki's own push/PR
+    # from a nested run runs with the withheld state (and fails). Before this
+    # rule the channels disagreed (HTTPS helper chain and default SSH keys
+    # reopened, agent socket closed).
+    [ -z "$_inherited_sentinel" ] || _LOKI_GH_INHERITED=1
+    if [ -n "$_inherited_sentinel" ]; then
+        : # GH_TOKEN/GITHUB_TOKEN/GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN
+          # all get the SAME sentinel per _loki_gh_apply, so one check covers
+          # all 4 -- _LOKI_*_REAL_HAD stays unset for each, meaning "restore to
+          # absent", not "restore to this garbage value". The same inherited
+          # process also had SSH_AUTH_SOCK unset and GIT_SSH_COMMAND=false by
+          # this same apply, so _LOKI_SSH_AUTH_SOCK_HAD/_LOKI_GIT_SSH_COMMAND_HAD
+          # stay unset too (restore to absent, not to `false`) -- see the SSH
+          # capture below, gated on this same flag.
+    else
+        if [ -n "${GH_TOKEN+x}" ]; then _LOKI_GH_TOKEN_REAL_HAD=1; _LOKI_GH_TOKEN_REAL_VAL="$GH_TOKEN"; fi
+        if [ -n "${GITHUB_TOKEN+x}" ]; then _LOKI_GITHUB_TOKEN_REAL_HAD=1; _LOKI_GITHUB_TOKEN_REAL_VAL="$GITHUB_TOKEN"; fi
+        if [ -n "${GH_ENTERPRISE_TOKEN+x}" ]; then _LOKI_GH_ENT_TOKEN_REAL_HAD=1; _LOKI_GH_ENT_TOKEN_REAL_VAL="$GH_ENTERPRISE_TOKEN"; fi
+        if [ -n "${GITHUB_ENTERPRISE_TOKEN+x}" ]; then _LOKI_GITHUB_ENT_TOKEN_REAL_HAD=1; _LOKI_GITHUB_ENT_TOKEN_REAL_VAL="$GITHUB_ENTERPRISE_TOKEN"; fi
+    fi
+    # SSH sentinel (BACKLOG 149 round 3): capture the real pre-withhold state
+    # of SSH_AUTH_SOCK and GIT_SSH_COMMAND, same inherited-sentinel guard as
+    # the token vars above (GIT_SSH_COMMAND=false is this fix's own withheld
+    # value, never an operator's real config -- an operator who genuinely
+    # wants `false` as their ssh command is not a real scenario worth
+    # preserving across the guard).
+    if [ -z "$_inherited_sentinel" ]; then
+        if [ -n "${SSH_AUTH_SOCK+x}" ]; then _LOKI_SSH_AUTH_SOCK_HAD=1; _LOKI_SSH_AUTH_SOCK_OLD="$SSH_AUTH_SOCK"; fi
+        if [ -n "${GIT_SSH_COMMAND+x}" ] && [ "$GIT_SSH_COMMAND" != "false" ]; then
+            _LOKI_GIT_SSH_COMMAND_HAD=1
+            _LOKI_GIT_SSH_COMMAND_OLD="$GIT_SSH_COMMAND"
+        fi
+    fi
+    for _v in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do
+        _LOKI_WITHHELD_TOKENS="${_LOKI_WITHHELD_TOKENS:+$_LOKI_WITHHELD_TOKENS }$_v"
+    done
+    # An inherited scoped GH_CONFIG_DIR (bash's loki-gh-config.* or the Bun
+    # route's loki-gh-config-*) is likewise not the operator's real original.
+    # TMPDIR is normalized first: on macOS it ends in "/", so bash's own
+    # mktemp path has "//" while Node's tmpdir() (Bun route) strips the slash.
+    # Without accepting both, Bun's scoped dir was mistaken for the operator's.
+    local _tmp_root="${TMPDIR:-/tmp}"
+    _tmp_root="${_tmp_root%/}"
+    case "${GH_CONFIG_DIR:-}" in
+        "$_tmp_root"/loki-gh-config.* | "$_tmp_root"//loki-gh-config.* \
+        | "$_tmp_root"/loki-gh-config-* | "$_tmp_root"//loki-gh-config-*) ;;
+        *)
+            if [ -n "${GH_CONFIG_DIR+x}" ]; then
+                _LOKI_GH_CONFIG_DIR_HAD=1
+                _LOKI_GH_CONFIG_DIR_OLD="$GH_CONFIG_DIR"
+            fi
+            ;;
+    esac
+    # An inherited credential.helper reset: if the sentinel was inherited AND
+    # the LAST GIT_CONFIG_KEY/VALUE pair is exactly this fix's reset
+    # (credential.helper=""), treat the count as if that pair were never
+    # added -- i.e. capture the state BENEATH it as the real original, so
+    # restore correctly removes only the inherited pair rather than an
+    # operator-configured one at the same index.
+    if [ -n "${GIT_CONFIG_COUNT:-}" ] && [ "${GIT_CONFIG_COUNT}" -eq "${GIT_CONFIG_COUNT}" ] 2>/dev/null; then
+        local _n=$((GIT_CONFIG_COUNT - 1)) _last_key_var _last_val_var
+        _last_key_var="GIT_CONFIG_KEY_${_n}"
+        _last_val_var="GIT_CONFIG_VALUE_${_n}"
+        if [ -n "$_inherited_sentinel" ] && [ "$_n" -ge 0 ] \
+            && [ "${!_last_key_var:-}" = "credential.helper" ] && [ -z "${!_last_val_var:-}" ]; then
+            if [ "$_n" -gt 0 ]; then
+                _LOKI_GIT_CONFIG_COUNT_HAD=1
+                _LOKI_GIT_CONFIG_COUNT_OLD="$_n"
+            fi
+            _LOKI_GIT_CRED_INDEX="$_n"
+        else
+            _LOKI_GIT_CONFIG_COUNT_HAD=1
+            _LOKI_GIT_CONFIG_COUNT_OLD="$GIT_CONFIG_COUNT"
+            _LOKI_GIT_CRED_INDEX="$GIT_CONFIG_COUNT"
+        fi
+    else
+        _LOKI_GIT_CRED_INDEX=0
+    fi
+    # Fixed for the process lifetime once captured, so restore-then-reapply
+    # (the trusted-call cycle) always re-exports the SAME sentinel rather than
+    # minting a new one that a caller mid-command could not have seen.
+    # Alphanumeric-only after the ghp_ prefix (no underscores): matches the
+    # real gh token shape and the existing token-redaction regex in
+    # autonomy/lib/proof_redact.py (gh[pousr]_[A-Za-z0-9]{20,}), so if this
+    # sentinel ever leaked into a proof/receipt artifact it would still be
+    # caught by the existing redaction filter rather than passing it by shape.
+    _LOKI_GH_SENTINEL="ghp""_LOKIWITHHELDsentinel$$${RANDOM}${RANDOM}INVALID" # split so a secret scanner never reads a token shape
+}
+
+# Unconditionally (re-)export the withheld/scoped state. Never captures --
+# _loki_gh_capture must run first. Silent: callers that want the one-time
+# operator-facing log line print it themselves.
+_loki_gh_apply() {
+    export GH_TOKEN="$_LOKI_GH_SENTINEL" GITHUB_TOKEN="$_LOKI_GH_SENTINEL" \
+        GH_ENTERPRISE_TOKEN="$_LOKI_GH_SENTINEL" GITHUB_ENTERPRISE_TOKEN="$_LOKI_GH_SENTINEL"
+    if [ -z "$_LOKI_GH_CONFIG_SCOPED" ]; then
+        local _empty_cfg
+        _empty_cfg="$(mktemp -d "${TMPDIR:-/tmp}/loki-gh-config.XXXXXX" 2>/dev/null)" || _empty_cfg=""
+        [ -n "$_empty_cfg" ] && _LOKI_GH_CONFIG_SCOPED="$_empty_cfg"
+    fi
+    [ -n "$_LOKI_GH_CONFIG_SCOPED" ] && export GH_CONFIG_DIR="$_LOKI_GH_CONFIG_SCOPED"
+    export "GIT_CONFIG_KEY_${_LOKI_GIT_CRED_INDEX}=credential.helper"
+    export "GIT_CONFIG_VALUE_${_LOKI_GIT_CRED_INDEX}="
+    export GIT_CONFIG_COUNT=$((_LOKI_GIT_CRED_INDEX + 1))
+    _LOKI_GIT_CRED_SCOPED=1
+    # SSH sentinel (BACKLOG 149 round 3): no reachable SSH agent, and any
+    # ssh-transport git operation fails closed via GIT_SSH_COMMAND=false
+    # (env var, so it overrides any core.sshCommand -- see the header comment
+    # above _LOKI_WITHHELD_TOKENS for the git-docs citation).
+    unset SSH_AUTH_SOCK
+    export GIT_SSH_COMMAND=false
+    _LOKI_SSH_WITHHELD=1
+    if command -v gh >/dev/null 2>&1; then
+        # Repo read as data BEFORE the credentials come back; gh then runs
+        # from / (round 5: gh's own git calls must not load the agent's repo
+        # config while holding the real credentials).
+        gh() {
+            local _gh_repo
+            _gh_repo="$(_loki_trusted_repo)"
+            _loki_with_github_tokens _loki_run_neutral "$_gh_repo" command gh "$@"
+        }
+    fi
+}
+
+# Put back the REAL pre-withhold state around one trusted command. A no-op in
+# a run that inherited the sentinel: there is no real state to put back, and
+# the nested-run rule in _loki_gh_capture is to fail closed on every channel.
+_loki_gh_restore() {
+    [ -z "$_LOKI_GH_INHERITED" ] || return 0
+    _loki_restore_one_token GH_TOKEN "$_LOKI_GH_TOKEN_REAL_HAD" "$_LOKI_GH_TOKEN_REAL_VAL"
+    _loki_restore_one_token GITHUB_TOKEN "$_LOKI_GITHUB_TOKEN_REAL_HAD" "$_LOKI_GITHUB_TOKEN_REAL_VAL"
+    _loki_restore_one_token GH_ENTERPRISE_TOKEN "$_LOKI_GH_ENT_TOKEN_REAL_HAD" "$_LOKI_GH_ENT_TOKEN_REAL_VAL"
+    _loki_restore_one_token GITHUB_ENTERPRISE_TOKEN "$_LOKI_GITHUB_ENT_TOKEN_REAL_HAD" "$_LOKI_GITHUB_ENT_TOKEN_REAL_VAL"
+    if [ -n "$_LOKI_GH_CONFIG_DIR_HAD" ]; then
+        export GH_CONFIG_DIR="$_LOKI_GH_CONFIG_DIR_OLD"
+    else
+        unset GH_CONFIG_DIR
+    fi
+    if [ -n "$_LOKI_GIT_CONFIG_COUNT_HAD" ]; then
+        export GIT_CONFIG_COUNT="$_LOKI_GIT_CONFIG_COUNT_OLD"
+    else
+        unset GIT_CONFIG_COUNT
+    fi
+    unset "GIT_CONFIG_KEY_${_LOKI_GIT_CRED_INDEX}" "GIT_CONFIG_VALUE_${_LOKI_GIT_CRED_INDEX}"
+    # SSH sentinel restore: give the trusted command back the real SSH agent
+    # and ssh command, so Loki's own push/PR still works over an SSH origin.
+    _loki_restore_one_token SSH_AUTH_SOCK "$_LOKI_SSH_AUTH_SOCK_HAD" "$_LOKI_SSH_AUTH_SOCK_OLD"
+    _loki_restore_one_token GIT_SSH_COMMAND "$_LOKI_GIT_SSH_COMMAND_HAD" "$_LOKI_GIT_SSH_COMMAND_OLD"
+}
+
+_LOKI_GH_TRUSTED_DEPTH=0
+
+# Reentrancy: a trusted function (create_session_pr) calls `gh` directly one
+# or more times; since the gh() wrapper (_loki_gh_apply) IS
+# _loki_with_github_tokens, each of those calls re-enters this function while
+# the OUTER call is still in progress. Without depth tracking, the FIRST
+# nested `gh` call's own apply-on-exit would re-scope the environment before
+# the outer caller's second `gh` call (or any bare `git` call) runs, breaking
+# it silently -- caught in this session before landing: create_session_pr
+# calls `gh pr list` then `gh pr create`, and the nested apply between them
+# would have handed the second call sentineled/scoped state instead of real
+# credentials. Only the OUTERMOST call restores on entry and re-applies on
+# exit; a nested call finds the depth already > 0 and is a pure passthrough
+# (real credentials are already in place from the outer restore).
+_loki_with_github_tokens() {
+    local _rc=0 _outermost=0
+    if [ "$_LOKI_GH_TRUSTED_DEPTH" -eq 0 ]; then
+        _outermost=1
+        if [ -n "$_LOKI_WITHHELD_TOKENS" ]; then
+            _loki_gh_restore
+        fi
+    fi
+    _LOKI_GH_TRUSTED_DEPTH=$((_LOKI_GH_TRUSTED_DEPTH + 1))
+    "$@" || _rc=$?
+    _LOKI_GH_TRUSTED_DEPTH=$((_LOKI_GH_TRUSTED_DEPTH - 1))
+    if [ "$_outermost" -eq 1 ] && [ -n "$_LOKI_WITHHELD_TOKENS" ]; then
+        _loki_gh_apply
+    fi
+    return "$_rc"
+}
+
+#-------------------------------------------------------------------------------
+# BACKLOG 149 round 5: a credentialed git or gh process never loads the agent's
+# repo config.
+#
+# _loki_with_github_tokens hands the real credentials back for one command. If
+# that command is `git push` run inside the agent's working tree, git loads the
+# agent-writable repo config first: .git/hooks/pre-push, core.hooksPath,
+# core.sshCommand, a repo-local credential.helper, core.fsmonitor,
+# url.insteadOf/pushInsteadOf, include/includeIf. Two reviewers reproduced a
+# planted pre-push hook reading the real GH_TOKEN and SSH_AUTH_SOCK, and
+# `git credential fill` returning the operator's password. `-c
+# core.hooksPath=/dev/null` alone does not stop core.sshCommand, and a list of
+# per-key overrides would have to stay complete forever.
+#
+# So the credentialed step never runs with that config loaded:
+#   - push: read remote.origin.url as DATA (no credentials), accept only a
+#     github.com https/ssh URL, fetch the branch into a fresh Loki-owned repo
+#     (the fetch runs upload-pack in the agent repo WITHOUT credentials), then
+#     push from that repo with the credentials restored.
+#   - gh: run from / with GH_REPO set to the validated origin, so gh's own git
+#     calls find no repository. An explicit --repo/-R still overrides GH_REPO.
+# The operator's global/system git config still loads (it holds the real
+# credential helper); an agent that can write ~/.gitconfig is a same-user
+# filesystem residual, disclosed in the header above.
+#-------------------------------------------------------------------------------
+
+# Echo OWNER/REPO for a github.com origin URL, else fail. Accepted forms:
+# https://github.com/O/R[.git][/], git@github.com:O/R[.git][/],
+# ssh://git@github.com/O/R[.git][/], host matched case-insensitively. Anything
+# else (other hosts, SSH host aliases such as github.com-work, embedded
+# credentials, extra path segments, odd characters) is rejected;
+# _loki_origin_refusal says why.
+_loki_github_repo_from_url() {
+    local _u="${1:-}" _lc _pre _p
+    _lc="$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')"
+    case "$_lc" in
+        https://github.com/*) _pre="https://github.com/" ;;
+        git@github.com:*) _pre="git@github.com:" ;;
+        ssh://git@github.com/*) _pre="ssh://git@github.com/" ;;
+        *) return 1 ;;
+    esac
+    _p="${_u:${#_pre}}"
+    _p="${_p%/}"
+    _p="${_p%.git}"
+    case "$_p" in
+        */*/* | /* | */ | */.* | .* | *..* | *[!A-Za-z0-9._/-]*) return 1 ;;
+        ?*/?*) printf '%s\n' "$_p" ;;
+        *) return 1 ;;
+    esac
+}
+
+# One line saying why an origin is refused. Never echoes the URL itself (it
+# may carry embedded credentials).
+_loki_origin_refusal() {
+    local _lc
+    _lc="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+    case "$_lc" in
+        '') echo "this repository has no origin remote" ;;
+        *@github.com[!:/]*|*://github.com[!/]*|*@github.com[!:/]*:*)
+            echo "origin uses an SSH host alias or look-alike of github.com (for example github.com-work from ~/.ssh/config); Loki pushes only to a literal github.com origin, so the push never depends on agent-editable ssh config" ;;
+        *github.com*)
+            echo "origin names github.com but is not a plain https or ssh OWNER/REPO URL (embedded credentials, extra path segments or unusual characters are refused)" ;;
+        *)
+            echo "origin is not on github.com; Loki currently pushes only to github.com (GitHub Enterprise and GitLab are planned)" ;;
+    esac
+}
+
+# Origin pin (round 6, reviewer F1): the agent could otherwise repoint origin
+# at another github.com repository and have Loki push its branch there with
+# the operator's credentials. Loki never changes origin itself, so the value
+# recorded before the first iteration (possibly "no origin") is the only one
+# a trusted push accepts. Recorded once per process.
+_LOKI_ORIGIN_PINNED=""
+_LOKI_PINNED_ORIGIN=""
+_loki_pin_origin() {
+    [ -z "$_LOKI_ORIGIN_PINNED" ] || return 0
+    _LOKI_PINNED_ORIGIN="$(git -C "${TARGET_DIR:-.}" config --get remote.origin.url 2>/dev/null || true)"
+    _LOKI_ORIGIN_PINNED=1
+}
+
+# OWNER/REPO of TARGET_DIR's origin, read as data, or nothing.
+_loki_trusted_repo() {
+    _loki_github_repo_from_url "$(git -C "${TARGET_DIR:-.}" config --get remote.origin.url 2>/dev/null)" 2>/dev/null || true
+}
+
+# _loki_run_neutral <owner/repo|""> <cmd...>: run cmd from / so no repository
+# (and so no repo config) is discovered, with GH_REPO naming the repo for gh.
+# A subshell, so functions stay callable; callers pass `command gh` to reach
+# the binary.
+_loki_run_neutral() {
+    local _repo="$1"
+    shift
+    (
+        cd / || exit 1
+        unset GIT_DIR GIT_WORK_TREE
+        if [ -n "$_repo" ] && [ -z "${GH_REPO:-}" ]; then
+            export GH_REPO="$_repo"
+        fi
+        "$@"
+    )
+}
+
+# PUSH-REASON: the last few stderr lines of a failed git step, for the die
+# message and the receipt note (the last 4 lines, the "To <url>" line left
+# out, so a remote's own "remote:" reason is kept). Credentials never pass: URL userinfo is cut,
+# GitHub token shapes and authorization values are masked, control characters
+# are dropped. Reads stdin; prints one line, at most 400 characters.
+_loki_push_err_clean() {
+    local _t
+    _t="$(LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed -E \
+        -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]*@#\1#g' \
+        -e 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[redacted]/g' \
+        -e 's/((x-access-token|[Aa]uthorization|[Tt]oken|[Pp]assword)[\"]?[:=] ?|([Bb]earer|[Bb]asic) )[^[:space:]\"]+/\1[redacted]/g' \
+        | awk 'NF && !/^To / { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); l[++n] = $0 } END { s = n > 4 ? n - 3 : 1; for (i = s; i <= n; i++) printf "%s%s", (i > s ? " | " : ""), l[i] }')"
+    [ -n "$_t" ] || _t="git gave no error text"
+    printf '%s' "${_t:0:400}"
+}
+_LOKI_PUSH_ERR=""
+_loki_push_refused() { _LOKI_PUSH_ERR="$1"; log_warn "$1"; }
+
+# _loki_trusted_push <runner> <repo-dir> <branch>: push <branch> of the agent
+# repo to its github.com origin without loading the agent repo's config in
+# the credentialed process. <runner> is the credential re-grant wrapper
+# (_loki_with_github_tokens, or on_run_complete's timed _loki_net). The agent
+# repo's branch gets no upstream set (it did with `push -u`); nothing reads it.
+# Optional <dest> OWNER/REPO (engine10-push.sh fork mode): the pinned origin is
+# still validated, then the push goes to https://github.com/<dest>.git, a fork
+# the push child resolved from gh and checked, never a value from the tree.
+# CLAIM-FENCE (ADR-0007 item 1, engine10-push.sh claim and push-pr --lease):
+# optional <lease> "create" pushes only when the remote branch does not exist;
+# a 40 or 64 hex <lease> pushes only when the remote branch is at that commit
+# AND the pushed commit descends from it (a fast-forward: --force-with-lease
+# alone would allow a rewrite, so the ancestry is checked first; refused rc 7).
+# A refused leased push is not retried here: the caller re-reads the ref.
+# Optional <src> is the local ref pushed as <branch> (default refs/heads/<branch>).
+# Callers that pass neither get exactly the earlier push.
+_loki_trusted_push() {
+    local _runner="$1" _dir="$2" _branch="$3" _dest="${4:-}" _lease="${5:-}" _src="${6:-}" _url _tmp _rc=1 _errf _lopt=()
+    _LOKI_PUSH_ERR=""
+    _dir="$(cd "$_dir" 2>/dev/null && pwd -P)" || { _LOKI_PUSH_ERR="the repository directory could not be opened"; return 1; }
+    git check-ref-format --branch "$_branch" >/dev/null 2>&1 || { _LOKI_PUSH_ERR="'$_branch' is not a valid branch name"; return 1; }
+    [ -n "$_src" ] || _src="refs/heads/$_branch"
+    case "$_src" in refs/heads/* | refs/loki-claim/*) git check-ref-format "$_src" >/dev/null 2>&1 || { _LOKI_PUSH_ERR="'$_src' is not a valid source ref"; return 1; } ;; *) _LOKI_PUSH_ERR="'$_src' is not a branch or claim ref"; return 1 ;; esac
+    case "$_lease" in
+        '') ;;
+        create) _lopt=("--force-with-lease=refs/heads/$_branch:") ;;
+        *) [[ "$_lease" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { _LOKI_PUSH_ERR="lease '$_lease' is neither create nor a commit id"; return 1; }
+           _lopt=("--force-with-lease=refs/heads/$_branch:$_lease") ;;
+    esac
+    _url="$(git -C "$_dir" config --get remote.origin.url 2>/dev/null)" || _url=""
+    if ! _loki_github_repo_from_url "$_url" >/dev/null; then
+        _loki_push_refused "Not pushing branch '$_branch': $(_loki_origin_refusal "$_url")."
+        return 2
+    fi
+    if [ -n "$_LOKI_ORIGIN_PINNED" ] && [ "$_url" != "$_LOKI_PINNED_ORIGIN" ]; then
+        _loki_push_refused "Not pushing branch '$_branch': origin changed during the run (it was $(_loki_github_repo_from_url "$_LOKI_PINNED_ORIGIN" 2>/dev/null || echo "not a GitHub repository") when the run started). Loki does not push to a destination the agent could have chosen."
+        return 2
+    fi
+    # never push a default branch, for every caller (on_run_complete,
+    # create_session_pr): the branch name can come from agent-writable state.
+    # The default branch is resolved for the origin just validated (the pinned
+    # one when pinned), gh run from / with an explicit OWNER/REPO. An
+    # unresolvable default branch refuses: fail closed.
+    local _repo _def=""
+    case "$_branch" in
+        main|master|HEAD)
+            _loki_push_refused "Not pushing branch '$_branch': Loki never pushes directly to a default branch."
+            return 2 ;;
+    esac
+    _repo="$(_loki_github_repo_from_url "$_url")"
+    local _origin_url="$_url"
+    if [ -n "$_dest" ]; then
+        if ! _loki_github_repo_from_url "https://github.com/${_dest}.git" >/dev/null; then
+            _loki_push_refused "Not pushing branch '$_branch': fork destination '$_dest' is not a plain OWNER/REPO."
+            return 2
+        fi
+        _repo="$_dest" _url="https://github.com/${_dest}.git"
+    fi
+    _def="$(_loki_run_neutral "$_repo" "$_runner" gh repo view "$_repo" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)" || _def=""
+    if [ -z "$_def" ]; then
+        _loki_push_refused "Not pushing branch '$_branch': could not resolve the default branch of $_repo, and Loki never risks a direct push to it."
+        return 2
+    fi
+    if [ "$_branch" = "$_def" ]; then
+        _loki_push_refused "Not pushing branch '$_branch': it is the default branch of $_repo, and Loki never pushes directly to the default branch."
+        return 2
+    fi
+    # FC-TRUSTED-PUSH-PARTIAL-CLONE: a partial agent clone (extensions.partialclone,
+    # or a remote.<n>.promisor true/yes/on/1 on newer git; both read as data)
+    # holds objects it never downloaded, and upload-pack does not lazy-fetch
+    # them, so the branch fetch below dies. Seed the temp repo with the
+    # validated origin (_origin_url, captured before a fork _dest overwrites
+    # _url) as a promisor remote and fetch its refs first. The agent pack is
+    # thin (deltas against blobs the temp repo only knows by id), so the client
+    # lazy-fetches those delta bases from loki-base during the agent fetch: that
+    # fetch therefore runs under "$_runner" too. The credentials stay on the
+    # client side only: the agent-dir upload-pack, the one process that reads
+    # agent config, is started through `env -i` with no credentials, no helper
+    # config, no HOME and no lazy fetch. GIT_TERMINAL_PROMPT=0 so a refused
+    # token never waits on a username. Non-partial repos skip all of this.
+    local _partial="" _up=""
+    if [ -n "$(git -C "$_dir" config --get extensions.partialclone 2>/dev/null)" ] \
+        || git -C "$_dir" config --get-regexp '^remote\..*\.promisor$' 2>/dev/null | grep -Eqi ' (true|yes|on|1)$'; then
+        _partial=1
+        _up="/usr/bin/env -i PATH=/usr/bin:/bin GIT_NO_LAZY_FETCH=1 $(printf '%q' "$(command -v git)") upload-pack"
+    fi
+    # PUSH-RETRY: a failed fetch or push (a network or server error; every
+    # refusal above returned 2 before this point) is made once more, from a
+    # fresh temporary repository, after a pause. A failed mktemp or init, or a
+    # branch the local fetch did not bring, is not retried: a second try meets
+    # the same thing. PUSH-REASON: _LOKI_PUSH_ERR names the step that failed
+    # (mktemp, init, origin fetch, local fetch, branch missing after fetch,
+    # push) with git's own words, cleaned of credentials.
+    local _try _step _wait="${LOKI_PUSH_RETRY_S:-5}"
+    case "$_wait" in '' | *[!0-9]*) _wait=5 ;; esac
+    [ "$_wait" -le 60 ] || _wait=60
+    for _try in 1 2; do
+        _rc=1 _step=""
+        _tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-push.XXXXXX")" || { _LOKI_PUSH_ERR="mktemp failed: could not create a temporary directory for the push"; log_warn "Not pushing branch '$_branch': $_LOKI_PUSH_ERR"; return 1; }
+        # every git step writes its stderr here (a file in the fresh repo's
+        # work tree, never committed or pushed)
+        _errf="$_tmp/.loki-push-stderr"
+        : >"$_errf"
+        # --update-shallow: a shallow agent repo's history ends in shallow roots,
+        # which a plain fetch rejects while still exiting 0. The rev-parse makes a
+        # silently empty fetch fail here instead of at the push.
+        if ! git init -q --template= "$_tmp" >/dev/null 2>>"$_errf"; then
+            _step=init
+        elif [ -n "$_partial" ] && ! {
+                git -C "$_tmp" config core.repositoryformatversion 1 \
+                && git -C "$_tmp" config extensions.partialclone loki-base \
+                && git -C "$_tmp" config remote.loki-base.url "$_origin_url" \
+                && git -C "$_tmp" config remote.loki-base.promisor true \
+                && git -C "$_tmp" config remote.loki-base.partialclonefilter blob:none \
+                && GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --filter=blob:none loki-base "+refs/heads/*:refs/remotes/loki-base/*" >/dev/null 2>>"$_errf"; }; then
+            _step="origin fetch"
+        elif ! { if [ -n "$_partial" ]; then
+                GIT_TERMINAL_PROMPT=0 "$_runner" git -C "$_tmp" fetch -q --no-tags --update-shallow --upload-pack "$_up" "$_dir" "+$_src:refs/heads/$_branch" >/dev/null 2>>"$_errf"
+            else
+                git -C "$_tmp" fetch -q --no-tags --update-shallow "$_dir" "+$_src:refs/heads/$_branch" >/dev/null 2>>"$_errf"
+            fi; }; then
+            _step="local fetch"
+        elif ! git -C "$_tmp" rev-parse -q --verify "refs/heads/$_branch" >/dev/null 2>&1; then
+            _step="branch missing after fetch"
+        elif [ "${#_lopt[@]}" -gt 0 ] && [ "$_lease" != create ] && ! git -C "$_tmp" merge-base --is-ancestor "$_lease" "refs/heads/$_branch" >/dev/null 2>&1; then
+            rm -rf "$_tmp"
+            _loki_push_refused "Not pushing branch '$_branch': it is not a fast-forward of this run's last pushed tip ${_lease:0:12}; Loki never rewrites a claimed branch."
+            return 7
+        else
+            _rc=0
+            # `-C "$_tmp"`: git starts repository discovery in the fresh repo, so
+            # the agent repo is never found, whatever the caller's cwd.
+            "$_runner" git -C "$_tmp" push -q ${_lopt[@]+"${_lopt[@]}"} "$_url" "refs/heads/$_branch:refs/heads/$_branch" 2>>"$_errf" || { _rc=$?; _step=push; }
+        fi
+        [ -z "$_step" ] || _LOKI_PUSH_ERR="$_step failed: $(_loki_push_err_clean <"$_errf")"
+        rm -rf "$_tmp"
+        if [ -z "$_step" ]; then _LOKI_PUSH_ERR=""; return 0; fi
+        [ "$_step" != push ] || [ "${#_lopt[@]}" -eq 0 ] || break # a leased push is never retried blindly: the caller re-reads the ref
+        case "$_step" in "origin fetch" | "local fetch" | push) ;; *) break ;; esac
+        if [ "$_try" = 1 ]; then
+            log_warn "Push of branch '$_branch' failed ($_LOKI_PUSH_ERR). Trying once more in ${_wait}s."
+            sleep "$_wait"
+        fi
+    done
+    log_warn "Push of branch '$_branch' failed: $_LOKI_PUSH_ERR"
+    return "$_rc"
+}
+
+_loki_withhold_github_tokens() {
+    local _v _held=""
+    # Before any provider runs, so the pin is the operator's origin, not one
+    # an agent set. Also under the opt-out: it guards the push destination.
+    _loki_pin_origin
+    # Operator opt-out (exact value 1): keep the earlier behavior, where the
+    # agent inherits the token and the real gh config. That is a Rule of Two
+    # exposure, so say so. No GH_CONFIG_DIR/credential.helper scoping under
+    # the opt-out either -- the point of this knob is the old, fully-inherited
+    # behavior.
+    if [ "${LOKI_ALLOW_AGENT_GITHUB_TOKEN:-}" = "1" ]; then
+        for _v in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do
+            [ -n "${!_v:-}" ] && _held="${_held:+$_held }$_v"
+        done
+        [ -z "$_held" ] || printf '%s\n' "WARNING: LOKI_ALLOW_AGENT_GITHUB_TOKEN=1: the agent session holds the GitHub token ($_held); an injected prompt can push with it (Rule of Two exposure)." >&2
+        return 0
+    fi
+    local _first_time=""
+    [ -n "$_LOKI_WITHHELD_TOKENS" ] || _first_time=1
+    # gh documents (`gh help environment`) that an env token "takes precedence
+    # over previously stored credentials", so a garbage-but-present value
+    # makes gh's own resolution (both `gh auth token` and `gh auth
+    # git-credential`, the latter reachable directly by git's
+    # credential.helper) return the garbage value instead of falling through
+    # to a keyring/hosts.yml lookup. GH_CONFIG_DIR stays scoped to a fresh
+    # empty dir (the plaintext-hosts.yml-read case). credential.helper is
+    # additionally reset to empty (gitcredentials(7)): this is git-invoked,
+    # not gh-mediated, so the sentinel does not reach a plain
+    # osxkeychain/libsecret helper on its own.
+    _loki_gh_capture
+    _loki_gh_apply
+    if [ -n "$_first_time" ]; then
+        if [ -n "$_LOKI_GH_INHERITED" ]; then
+            printf '%s\n' "WARNING: this run was started from inside an already-withheld Loki session (inherited Rule of Two sentinel). It has no real GitHub or SSH credentials to restore, so its own push and PR steps will fail closed. Start builds that need to push from a normal shell." >&2
+        else
+            log_info "Withheld from agent sessions (Rule of Two): $_LOKI_WITHHELD_TOKENS (sentineled, not merely unset), gh config store, git credential.helper, SSH agent (SSH_AUTH_SOCK unset, GIT_SSH_COMMAND=false). Loki's own push and PR steps still use the real credentials."
+        fi
+        if [ -n "$_LOKI_GIT_CONFIG_COUNT_UNSUPPORTED" ]; then
+            printf '%s\n' "WARNING: git < 2.31 detected -- GIT_CONFIG_COUNT/GIT_CONFIG_KEY/GIT_CONFIG_VALUE (used to reset credential.helper) are silently ignored on this git version. The git-invoked credential-helper bypass (BACKLOG 149 round 2) is NOT closed on this host; upgrade git to 2.31+ to close it. The GH_TOKEN-family sentinel, GH_CONFIG_DIR scoping, and the SSH_AUTH_SOCK/GIT_SSH_COMMAND withhold above are unaffected and still apply (GIT_SSH_COMMAND is a plain env var, not a GIT_CONFIG_* mechanism, so it needs no version floor)." >&2
+        fi
+    fi
+}
+# ---- end of the trusted push helpers ----
 _LOKI_ORIGIN_PINNED="$_e10_pinned"
 _LOKI_PINNED_ORIGIN="$_e10_origin"
 

@@ -33,8 +33,7 @@ answered by `loki address <owner/repo#N> --post`, where each fix lands only with
 its own VERIFIED receipt; `loki issues watch` runs that by itself for a whole repository, and
 `loki address <owner/repo#N> --watch --post` does it for one pull request from your laptop (fresh clones,
 never your checkout; it ends when the pull request is merged or closed, or after 7 days).
-`loki start --ship --engine legacy` calls this after it opens the PR; `/merge watch <pr>` runs it
-from `loki chat`.
+`/merge watch <pr>` runs it from `loki chat`.
 
 ## Review queue
 

@@ -247,7 +247,7 @@ export function parseStartArgs(
       if (!accepted.has(name)) {
         if (attemptsMode || specMode) {
           err(`start: flag ${name} is not supported by loki start ${attemptsMode ? "--attempts" : "--spec"} (attempts run only the Loki 10 engine).\n`);
-          err("Runner and orchestration flags were only honored by the legacy loop; remove them or drop --attempts.\n");
+          err("Runner and orchestration flags were only honored by the removed legacy loop; remove them or drop --attempts.\n");
           return 2;
         }
         const near = suggestWord(name, [...accepted].filter((f) => f.startsWith("--")));

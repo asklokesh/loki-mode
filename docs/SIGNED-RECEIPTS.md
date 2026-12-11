@@ -219,7 +219,7 @@ witnessed this build."
 
 ## Source
 
-- Signing: `autonomy/lib/proof-generator.py` (attestation block) and
+- Signing: the Loki 10 seal stage (`loki-ts/src/engine10/stages/seal.ts`) and
   `autonomy/receipt_jwt.py` (`load_signing_key`)
 - Verification: `autonomy/lib/proof-verify.py`
 - Attestation: `autonomy/receipt_jwt.py`; served by `autonomy/trigger-server.py`

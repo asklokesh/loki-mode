@@ -455,12 +455,6 @@ if [[ "$remote_url" == *"github.com"* ]]; then
     fi
 fi
 
-echo "[pre-push] bash -n autonomy/run.sh"
-if ! bash -n autonomy/run.sh; then
-    echo "[pre-push] FAIL: autonomy/run.sh has syntax errors" >&2
-    failures=$((failures + 1))
-fi
-
 echo "[pre-push] bash -n autonomy/loki"
 if ! bash -n autonomy/loki; then
     echo "[pre-push] FAIL: autonomy/loki has syntax errors" >&2

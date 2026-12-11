@@ -21,7 +21,7 @@
 #              invoker with every brief and argument under 128 KiB, and, with LOKI_SDK_MODE=full and no claude CLI, on the
 #              SDK); a bigger one also runs engine10, handed over as its file (--prd PATH) under every provider and
 #              SDK mode, and --dry-run previews it (no spec is refused for its size); --engine legacy and
-#              LOKI_ENGINE=legacy under SDK mode with claude are refused in one line.
+#              LOKI_ENGINE=legacy are refused in one line (the legacy engine was removed).
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. skills/fixtures/demo-receipt/pubkey.jwk replaced with {}: the tour stops printing VERIFIED.
@@ -43,17 +43,16 @@
 #       --bmad-project and --issue checks fail (they reach the legacy loop).
 #   14. bin/loki: plan back in the data-command arm: the plan --spec provider checks fail.
 #   15. autonomy/loki cmd_demo: no refusal for a --dir inside a repo: the outer-repo checks fail.
-#   16. autonomy/route.sh: `start --engine legacy` with no task left undecided: the printed resume command checks fail
-#       (Unknown option: --engine, exit 64).
+#   16. retired with the legacy engine (#777).
 #   17. bin/loki: skip route.sh for --attempts again: the four --attempts 1 route checks and its receipt check fail.
 #   18. autonomy/route.sh: _route_task_first returns at once: the start/quick "<task>" --help and quick --workspace checks fail.
 #   19. bin/loki: drop the LOKI_SDK_LOOP notice: the three notice route checks and the notice-count check fail.
-#   20. bin/loki: no refusal for --attempts 1 on a legacy route: the --engine legacy route check fails.
+#   20. retired with the legacy engine (#777): --engine legacy is refused by route.sh before --attempts is read.
 #   21. bin/loki: send LOKI_SDK_LOOP=1 start to the Bun start command before route.sh: three route checks and the
 #       LOKI_SDK_LOOP receipt check fail.
 #   22. autonomy/route.sh: a PRD over 100000 bytes inlined again (no --prd PATH): the four 100001-byte route checks fail.
-#   23. autonomy/route.sh: no SDK-mode refusal for --engine legacy: the two refusal route checks fail.
-#   24. autonomy/route.sh: SDK-mode refusal for every provider: the three opencode route checks fail.
+#   23. autonomy/route.sh: accept --engine legacy again: the --engine legacy and LOKI_ENGINE=legacy refusal route checks fail.
+#   24. retired with the legacy engine (#777).
 #   25. loki-ts/src/commands/start.ts: the PRD_MAX refusal put back: the two over-100000-byte --dry-run checks fail.
 #   First screen: in an empty folder with no git and a fresh HOME, `loki --help` exits 0, lists exactly the 11 core
 #              commands (start chat status verify receipt stop undo deploy doctor config control), points a new user at
@@ -303,21 +302,11 @@ for fl in "--openspec $NR/spec --yes" "--bmad-project $NR/spec" "--issue 5"; do
     has "L009 start ${fl%% *} outside a repo is refused" "$out" "is not supported by the Loki 10 engine"
     no_legacy "$NR" "start ${fl%% *} outside a repo"
 done
-# An interrupted run of the previous loop is named, with how to resume it.
+# An interrupted run of the removed previous loop is named, with how to start the task again on the Loki 10 engine.
 fixture_repo l009-oldrun
 mkdir -p "$REPO/.loki" "$REPO/sub"; printf '{"status": "interrupted", "iteration": 3, "prdPath": ""}\n' > "$REPO/.loki/autonomy-state.json"
 out="$(cd "$REPO/sub" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start </dev/null 2>&1)"; rc=$?
-has "L009 bare start (from a subfolder) names the previous-loop run and its resume command" "$out" "continue it with: loki start --engine legacy"
-out="$(cd "$REPO" && "${l009_env[@]}" PATH="$E2E/bin:$PATH" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" resume </dev/null 2>&1)"; rc=$?
-has "L009 loki resume gives the previous loop's resume command" "$out" "loki start --engine legacy"
-# The printed command itself works: it reaches the previous loop's start (which here stops at its provider check,
-# since BARE has no provider CLI), never "Unknown option: --engine" (exit 64).
-note="$(cd "$REPO" && "${l009_env[@]}" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start </dev/null 2>&1)"
-rcmd="$(printf '%s\n' "$note" | sed -n 's/.*continue it with: //p' | head -1)"
-[ "$rcmd" = "loki start --engine legacy" ] && ok "L009 printed resume command: $rcmd" || bad "L009 printed resume command is '$rcmd'"
-out="$(cd "$REPO" && env PATH="$BARE" ${TO[@]+"${TO[@]}"} bash -c "${rcmd/#loki/bash $ROOT/bin/loki}" </dev/null 2>&1)"; rc=$?
-case "$out" in *"Unknown option"*) bad "L009 printed resume command is refused: Unknown option (exit $rc)" ;; *) [ "$rc" -ne 64 ] && ok "L009 printed resume command reaches the previous loop's start (exit $rc)" || bad "L009 printed resume command exited 64" ;; esac
-has "L009 printed resume command stops at the legacy provider check here" "$out" "No AI provider CLI found"
+has "L009 bare start (from a subfolder) names the removed loop's run and how to start again" "$out" "cannot be continued; start the task again with: loki start"
 # A demo --dir inside someone else's repo is refused with one line; the enclosing checkout is never touched.
 OUTER="$T/l009-outer"; mkdir -p "$OUTER"
 git -C "$OUTER" init -q -b main; printf 'x\n' > "$OUTER/a.txt"; git -C "$OUTER" add a.txt
@@ -408,8 +397,8 @@ dsm_pv="$(env -u LOKI_SESSION_MODEL -u LOKI_MODEL_OVERRIDE -u LOKI_PROVIDER LOKI
 route_is "FR01 a plain one-word stays on the legacy CLI" "BASH: fixit~" -- fixit
 route_is "start --attempts 1 <prd> runs engine10 like a plain start" "BUN: engine10 -- Add x.~" -- start --attempts 1 prd.md
 route_is "start --attempts 1 flag-first brief runs engine10" "BUN: engine10 fix x --no-pr~" -- start --attempts 1 --no-pr "fix x"
-route_is "start --attempts 1 with --parallel is refused by route.sh" "loki: flag --parallel is not supported by the Loki 10 engine; --parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K); pass --engine legacy for the previous engine's --parallel~" -- start --attempts 1 "fix x" --parallel
-route_is "start --attempts 1 --engine legacy is refused, never the legacy loop" "loki: --attempts runs only the Loki 10 engine, but this call routes to the legacy engine (explicit: --engine legacy or LOKI_ENGINE=legacy); drop --attempts or the legacy request.~" -- start --attempts 1 --engine legacy prd.md
+route_is "start --attempts 1 with --parallel is refused by route.sh" "loki: flag --parallel is not supported by the Loki 10 engine; --parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K)~" -- start --attempts 1 "fix x" --parallel
+route_is "start --attempts 1 --engine legacy is refused: the legacy engine was removed" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" -- start --attempts 1 --engine legacy prd.md
 route_is "start --attempts 3 goes to the Bun attempts command" "BUN: start --attempts 3 fix x~" -- start --attempts 3 "fix x"
 route_is "start <prd> runs engine10" "BUN: engine10 -- Add x.~" -- start prd.md
 route_is "start \"<task>\" --help shows the engine10 help" "BUN: engine10 fix the login bug --help~" -- start "fix the login bug" --help
@@ -435,12 +424,9 @@ route_is "start <100001-byte PRD> runs engine10 with the file, not its text" "$B
 route_is "LOKI_SDK_MODE=full start <100001-byte PRD> runs engine10 with the file" "$BIGN" LOKI_SDK_MODE=full -- start big.md
 route_is "LOKI_SDK_MODE=full LOKI_PROVIDER=opencode start <100001-byte PRD> runs engine10 with the file" "$BIGN" LOKI_SDK_MODE=full LOKI_PROVIDER=opencode -- start big.md
 route_is "start <100001-byte PRD> --engine engine10 runs engine10 with the file" "$BIGN" -- start big.md --engine engine10
-SDKL="loki: the legacy engine has no Agent SDK path; drop --engine legacy (and LOKI_ENGINE=legacy) to run Loki 10 on the SDK, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI~"
-route_is "LOKI_SDK=full start --engine legacy is refused in one line" "$SDKL" LOKI_SDK=full -- start --engine legacy prd.md
-route_is "LOKI_SDK_MODE=full LOKI_ENGINE=legacy start is refused in one line" "$SDKL" LOKI_SDK_MODE=full LOKI_ENGINE=legacy -- start prd.md
-route_is "LOKI_SDK_MODE=judges start --engine legacy still runs the legacy engine" "BASH: start prd.md~" LOKI_SDK_MODE=judges -- start --engine legacy prd.md
-route_is "LOKI_SDK_MODE=full LOKI_PROVIDER=opencode start --engine legacy still runs the legacy engine" "BASH: start prd.md~" LOKI_SDK_MODE=full LOKI_PROVIDER=opencode -- start --engine legacy prd.md
-route_is "LOKI_SDK_MODE=full start --provider opencode --engine legacy still runs the legacy engine" "BASH: start --provider opencode prd.md~" LOKI_SDK_MODE=full -- start --provider opencode --engine legacy prd.md
+route_is "start --engine legacy is refused in one line (the legacy engine was removed)" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" -- start --engine legacy prd.md
+route_is "LOKI_ENGINE=legacy start is refused in one line" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" LOKI_ENGINE=legacy -- start prd.md
+route_is "LOKI_SDK_MODE=full start --provider opencode --engine legacy is refused in one line" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" LOKI_SDK_MODE=full -- start --provider opencode --engine legacy prd.md
 [ ! -e "loki-ts/src/runner/""autonomous.ts" ] && ! grep -q "runAutonomous" loki-ts/dist/loki.js && ok "the separate Bun loop (runAutonomous) is gone from src and the bundle" || bad "runAutonomous still ships"
 # The real engine: `start --attempts 1` and LOKI_SDK_LOOP=1 each seal an engine10 receipt and never write legacy state.
 fixture_repo l009-att1
@@ -452,10 +438,10 @@ printf '# PRD\n\nAdd a multiply(a, b) function to calc.ts.\n' > "$REPO/prd.md"
 out="$(cd "$REPO" && "${l009_env[@]}" LOKI_SDK_LOOP=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/l009i.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start ./prd.md --no-pr </dev/null 2>&1)"; rc=$?
 [ "$(printf '%s\n' "$out" | grep -c 'LOKI_SDK_LOOP')" = 1 ] && ok "LOKI_SDK_LOOP=1 start prints the notice once" || bad "LOKI_SDK_LOOP=1 start notice count is $(printf '%s\n' "$out" | grep -c 'LOKI_SDK_LOOP')"
 e10_receipt "$REPO" "LOKI_SDK_LOOP=1 start ./prd.md"; no_legacy "$REPO" "LOKI_SDK_LOOP=1 start ./prd.md"
-# A PRD just under the 100000-byte limit runs engine10 to a receipt with --session-model small (which adds a context pack to
+# A PRD just under 100000 bytes (the largest carried word for word) runs engine10 to a receipt with --session-model small (which adds a context pack to
 # the brief) on the claude CLI invoker, where the prompt reaches the CLI as one argument: the largest LOKI_E10_BRIEF and the
 # largest CLI argument stay under Linux's 131072-byte per-string limit. It also seals on the SDK under LOKI_SDK_MODE=full with
-# only a key and no claude CLI. --dry-run on a PRD over the limit says how a run takes it.
+# only a key and no claude CLI. --dry-run on a bigger PRD previews it with no size refusal.
 bigprd() { { printf '# PRD\n\nAdd a multiply(a, b) function to calc.ts.\n\n<!-- '; head -c "$2" /dev/zero | tr '\0' 'x'; printf ' -->\n'; } > "$1"; }
 SIZER="$T/size-claude"
 printf '#!/usr/bin/env bash\nm=0; for a in "$@"; do [ "${#a}" -gt "$m" ] && m=${#a}; done\nb=${LOKI_E10_BRIEF:-}; echo "${#b} $m" >> "$E2E_SIZE_LOG"\nexec "%s" "$@"\n' "$E2E/bin/claude" > "$SIZER"; chmod +x "$SIZER"

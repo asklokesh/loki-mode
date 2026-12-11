@@ -68,27 +68,15 @@ An API-key run prints: "no cost limit is set: the run stops when it is done or m
 one)". A limit you set (`--max-cost`, `LOKI_BUDGET_LIMIT`, `budgets.per_run`) is enforced exactly as before, and an
 unusable value fails closed.
 
-**Previous loop (`autonomy/run.sh`): 100 USD per run.**
-
-The number lives in one file, `loki-ts/data/model-pricing.json`
-(`default_max_cost_usd`). Only the previous loop applies it:
-
-- Bash: `autonomy/run.sh` (`BUDGET_LIMIT`) and the `--engine legacy` part of the
-  help text through `loki_budget_default_usd` in `autonomy/loki`.
-- TypeScript: `loki-ts/src/e10ext/budget_cap.ts` reads it into
-  `DEFAULT_MAX_COST_USD`; `resolveCap` returns no cap when none is set, and
-  `runnerBudget` uses the number only as the fail-closed fallback for a limit
-  that is set but unusable.
-
-This document, the JSON file, the bash default and the legacy half of the CLI
-help all state the same number. Change the JSON file and the document together.
+`loki-ts/data/model-pricing.json` (`default_max_cost_usd`) holds 100 USD: `loki-ts/src/e10ext/budget_cap.ts` reads it into
+`DEFAULT_MAX_COST_USD`; `resolveCap` returns no cap when none is set, and `runnerBudget` uses the number only as the
+fail-closed fallback for a limit that is set but unusable. (The previous bash loop, which applied it as a default cap, was removed.)
 
 Where the default applies:
 
 | Route | Default applies | What the cap does |
 | --- | --- | --- |
 | engine10 (`loki "<task>"`, the Loki 10 engine) | Never: no default dollar cap, with or without an API key. A cap you set stops starting stages and seals what exists. | Stops starting stages and seals what exists (see "What you keep at the cap"). |
-| Bash loop (`loki start --engine legacy`, `autonomy/run.sh`) | Always, key or not. | Pauses the run (writes `.loki/PAUSE` and `.loki/signals/BUDGET_EXCEEDED`); remove both to resume. |
 
 The README and the engine guide have shown different figures in the past (100 and
 20). The figure above is the code's, and the two guides follow it.
@@ -97,12 +85,9 @@ The README and the engine guide have shown different figures in the past (100 an
 
 Highest first. The first one set wins.
 
-1. `--max-cost USD` (engine10) or `--budget USD` (bash route). `loki start --budget`
-   is forwarded to engine10 as `--max-cost`.
-2. The environment variable `LOKI_BUDGET_LIMIT`. On the bash route an empty value
-   (`LOKI_BUDGET_LIMIT=`) means unlimited.
-3. Config file: `budgets.per_run` in `loki.yaml` (engine10), or the budget setting in
-   the settings file loaded by `autonomy/run.sh` (bash route).
+1. `--max-cost USD`. `loki start --budget` is forwarded to engine10 as `--max-cost`.
+2. The environment variable `LOKI_BUDGET_LIMIT`.
+3. Config file: `budgets.per_run` in `loki.yaml`.
 4. The default above (subject to the API-key rule for engine10).
 
 ### Run-start line
@@ -113,10 +98,6 @@ Every start prints the active cap and where it came from.
   is `--max-cost`, `env`, `loki.yaml` or `default`, or `no dollar cap (subscription)`.
   The same line carries the cost and time quote (see "Preview the cost before
   spending anything"). The default output stays within its 8-line limit.
-- bash route: `Budget limit set: $X.XX (source: flag|env|config|default)`.
-
-A cap set through the bash settings file is reported as `config`; the `--config`
-file loader exports the variable, so it reports as `env`.
 
 ### Scope
 
@@ -142,9 +123,6 @@ bounded per session. The plan and wall stages can run together, so up to two ses
 be in flight when the cap is crossed. Time caps and the per-session time limit still apply
 inside a stage. A provider that reports no cost (opencode) has no dollar enforcement; the
 start line warns about it.
-
-The bash route checks after each iteration (`check_budget_limit`), so the overshoot is
-up to one iteration.
 
 ### What you keep at the cap
 

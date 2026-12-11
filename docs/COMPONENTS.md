@@ -40,27 +40,16 @@ management.
 
 **Key files:**
 - `loki` - Main CLI (~23K lines, 100+ `cmd_` functions, dispatch in `main()`).
-- `run.sh` - Orchestration engine (~12K lines). Hosts the RARV iteration loop
-  (`run_autonomous()`), prompt construction (`build_prompt()`), state
-  persistence (`save_state()`), code review (`run_code_review()`), checkpoints,
-  and budget/rate-limit circuit breakers.
-- `completion-council.sh` - Completion detection via council voting
-  (`council_should_stop()`).
-- `council-v2.sh` - Reviewer council pipeline.
+- `route.sh` - The one route decision for `loki start`, `loki quick` and `loki "<task>"` (the Loki 10 engine; the previous bash loop, `run.sh`, was removed).
 - `app-runner.sh` - Manages the generated app's run/healthcheck lifecycle.
-- `checklist-verify.py`, `prd-checklist.sh`, `prd-analyzer.py` - PRD parsing
-  and checklist verification.
-- `context-tracker.py`, `notification-checker.py` - Context window tracking and
-  notification triggers.
-- `crash.sh`, `grill.sh`, `docker-run.sh`, `playwright-verify.sh` - Crash
-  capture, spec interrogation, containerized runs, and smoke testing.
+- `crash.sh`, `grill.sh`, `docker-run.sh` - Crash capture, spec interrogation
+  and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
   `quality-gate.sh`, `session-init.sh`, `store-episode.sh`, `track-metrics.sh`,
   `validate-bash.sh`.
-- `lib/` - Helper library: proof/evidence generation (`proof-generator.py`,
-  `proof-verify.py`, `proof-pr.sh`, `proof_redact.py`), crash redaction
-  (`crash_capture.py`, `crash_redact.py`), claude flags, MCP config, locks,
-  launch kit, project graph, PRD enrichment.
+- `lib/` - Helper library: proof verification (`proof-verify.py`, `proof-pr.sh`,
+  `proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
+  claude flags, MCP config and launch kit.
 - `issue-parser.sh`, `issue-providers.sh` - GitHub issue import.
 - `CONSTITUTION.md` - Behavioral constitution for the autonomous agent.
 

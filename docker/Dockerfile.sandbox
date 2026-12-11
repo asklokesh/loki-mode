@@ -244,7 +244,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     -r mcp/requirements.txt
 
 # Make scripts executable
-RUN chmod +x autonomy/run.sh autonomy/loki autonomy/sandbox.sh autonomy/serve.sh autonomy/app-runner.sh autonomy/prd-checklist.sh autonomy/playwright-verify.sh autonomy/completion-council.sh autonomy/queue-consumer.sh bin/loki 2>/dev/null || true \
+RUN chmod +x autonomy/loki autonomy/sandbox.sh autonomy/serve.sh autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki 2>/dev/null || true \
     && chmod +x providers/*.sh 2>/dev/null || true
 
 # Create necessary directories with proper permissions

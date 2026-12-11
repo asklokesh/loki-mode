@@ -96,7 +96,7 @@ In all other cases, the maintainer either merges the PR directly or rolls the ch
 SKILL.md              # Core skill definition
 bin/loki              # CLI entry point (routes to loki-ts or autonomy/)
 loki-ts/              # Bun runtime and the Loki 10 engine
-autonomy/             # Bash runtime and CLI (run.sh, loki)
+autonomy/             # Bash CLI (loki) and its helpers
 providers/            # Provider adapters (Claude, opencode)
 skills/               # On-demand skill modules
 references/           # Detailed documentation

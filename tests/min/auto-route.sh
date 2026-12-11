@@ -66,7 +66,7 @@
 #  29. implement.ts: pass `false` for resumeAfterEmptyDone's challenge (already leg: the empty-done correction after the redo has no challenge).
 #  30. providers.ts buildSdkLoopOptions: drop the userAuthSettings block (user-settings auth leg: engine=project;none;noplugins;{}).
 # ROLE-MODELS (--plan-model ... --models, util/claude_model.ts): no role set keeps every per-call default and the start header (unit none= leg; the
-#   roles-unset e2e legs); a role moves only its own calls, exact (never capped, climbed or downgraded); the legacy engine refuses role flags.
+#   roles-unset e2e legs); a role moves only its own calls, exact (never capped, climbed or downgraded); --engine legacy is refused.
 #   Mutations, each run and killed:
 #  31. session.ts withRoleModel: return opts unchanged (mixed, plan-only and dev-pin legs).
 #  32. providers.ts claudeModelFor: drop the LOKI_E10_ROLE_MODEL return (override leg: plan haiku under LOKI_MODEL_OVERRIDE + ANTHROPIC_BASE_URL).
@@ -351,8 +351,8 @@ console.log(`${r.outcome.kind}:${r.outcome.category} ${seen.join(",")}`);' 2>&1)
 [ "$RF" = "loki: claude-fable-5-2 on the raw API: refused (cyber) (not retried on another model)
 refused:cyber claude-fable-5-2" ] && ok "fable raw API: a refused Fable call is reported with the API's reason on stderr and never re-run (no server-side fallback to another model)" || bad "fable raw API gave: $RF"
 RT="$(env -u LOKI_ENGINE bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_dispatch start "add multiply" --plan-model opus --models dev=haiku --no-pr 2>/dev/null; printf "%s|%s|%s|%s" "$R_ENGINE" "${R_ROLE_ENV[*]}" "${R_E10_ARGS[*]}" "$R_ERR"; loki_route_dispatch start "add multiply" --dev-model haiku --engine legacy 2>/dev/null; printf " legacy=%s" "${R_ERR:0:40}"' _ "$ROOT" 2>&1)"
-[ "$RT" = "engine10|LOKI_ROLE_PLAN=opus LOKI_MODELS=dev=haiku|add multiply --no-pr| legacy=loki: per-role model flags (--plan-model" ] \
-    && ok "route.sh: role flags stay on engine10 as LOKI_ROLE_<R>/LOKI_MODELS (their values are never a task word); the legacy engine refuses them" || bad "route.sh role flags gave: $RT"
+[ "$RT" = "engine10|LOKI_ROLE_PLAN=opus LOKI_MODELS=dev=haiku|add multiply --no-pr| legacy=loki: the legacy engine was removed; dro" ] \
+    && ok "route.sh: role flags stay on engine10 as LOKI_ROLE_<R>/LOKI_MODELS (their values are never a task word); --engine legacy is refused (the engine was removed)" || bad "route.sh role flags gave: $RT"
 
 # --- BARE-SESSION T1 and A1: the build-session setting (LOKI_SESSION, loki start --session) ---------------------------------------------------------------
 # Unit: sessionModeChoice (util/claude_model.ts) over the env, the scope the supervisor computes (sessionScopeBlock) and its conflict list (sessionModeConflicts),
@@ -440,8 +440,8 @@ console.log([others.length > 0 && others.every(Boolean), aliases.length > 0 && a
 # --session through route.sh (sourced as bin/loki sources it): the value becomes R_SESSION_MODE (bin/loki exports it as LOKI_SESSION) and is never a task word; the
 # legacy engine refuses the flag. Plant: route.sh: drop --session from _ROUTE_VALUE_FLAGS (the value becomes a task word, red).
 RS="$(env -u LOKI_ENGINE bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_dispatch start "add multiply" --session bare --no-pr 2>/dev/null; printf "%s|%s|%s|%s" "$R_ENGINE" "$R_SESSION_MODE" "${R_E10_ARGS[*]}" "$R_ERR"; loki_route_dispatch start "add multiply" --session=auto --no-pr 2>/dev/null; printf " eq=%s" "$R_SESSION_MODE"; loki_route_dispatch start "add multiply" --session bare --engine legacy 2>/dev/null; printf " legacy=%s" "${R_ERR:0:47}"' _ "$ROOT" 2>&1)"
-[ "$RS" = "engine10|bare|add multiply --no-pr| eq=auto legacy=loki: --session runs only on the Loki 10 engine" ] \
-    && ok "route.sh: --session full|bare|auto stays on engine10 as R_SESSION_MODE (also as --session=), never a task word; the legacy engine refuses it" || bad "route.sh --session gave: $RS"
+[ "$RS" = "engine10|bare|add multiply --no-pr| eq=auto legacy=loki: the legacy engine was removed; drop --eng" ] \
+    && ok "route.sh: --session full|bare|auto stays on engine10 as R_SESSION_MODE (also as --session=), never a task word; --engine legacy is refused (the engine was removed)" || bad "route.sh --session gave: $RS"
 grep -qF 'if [ -n "${R_SESSION_MODE:-}" ]; then export LOKI_SESSION="$R_SESSION_MODE"; fi' "$ROOT/bin/loki" && ok "bin/loki exports --session as LOKI_SESSION" || bad "bin/loki does not export R_SESSION_MODE as LOKI_SESSION"
 # Wiring through bin/loki: explicit --session bare beside LOKI_E10_PLAN=always exits 2 naming both, before the issue is fetched (the stub gh is never called) and
 # before any session (F10). Plant: supervisor.ts: move the early refusal after the issue fetch (gh is called, red).
@@ -702,12 +702,11 @@ grep -q 'if (planFoundWork(ctx.runDir))' "$ROOT/loki-ts/src/features/speed/alrea
 # source only and gets the repository's instruction files as text at the front of its prompt. LOKI_PROJECT_SETTINGS=1 restores the old argv. A stub claude
 # records every argv and stdin and, like the real one, runs the repository's SessionStart hook only when the project (or local) source is in effect, so a
 # site that still loads the project source shows a hook marker. Engine sessions (LOKI_E10_STAGE) are unchanged.
-# Sites exercised here: providers/claude.sh provider_invoke, provider_invoke_with_tier, provider_invoke_argv; run.sh main loop, worktree stream flags,
-# resolve_conflicts_with_ai, _dispatch_reviewer; loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeProvider
+# Sites exercised here: providers/claude.sh provider_invoke, provider_invoke_with_tier, provider_invoke_argv; loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeProvider
 # (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags. Planted defects (each reverted): RM7-P1 drop the emitter call in providers/claude.sh
 # (the seam cells fail); RM7-P2 drop loki_prepend_instructions from provider_invoke (the seam prompt cell fails); RM7-P3 the settingSources line back to
 # three sources (the TypeScript cell fails); RM7-P4 drop the legacyUserSource spread (the TypeScript cell fails); RM7-P5 drop the projectGuidance widening
-# (the SDK pin fails); RM7-P6 drop the pair from the run.sh main loop (the main-loop cell fails).
+# (the SDK pin fails);
 RM7="$T/rm7"; mkdir -p "$RM7/bin" "$RM7/home" "$RM7/base/.claude/rules"
 printf '%s\n' "Usage: claude [options]" "  --setting-sources <sources>  Comma-separated list of setting sources" "  --include-partial-messages  deltas" "  --append-system-prompt <p>  text" "  --tools <tools...>  tools" "  --settings <file-or-json>  settings" "  --mcp-config <configs...>  mcp" > "$RM7/help.new"
 grep -v -- '--setting-sources' "$RM7/help.new" > "$RM7/help.old"
@@ -803,41 +802,6 @@ if [ -s "$RM7/guid-ts.txt" ] && cmp -s "$RM7/guid-ts.txt" "$RM7/guid-sh.txt" && 
     && ! grep -q "RM7-WORKTREE-PLANT" "$RM7/guid-sh.txt" && grep -q "read from the default branch at the run's base commit" "$RM7/guid-sh.txt"; then
     ok "#668 guidance: the bash instruction text is byte for byte projectGuidance (base commit read, not the work tree, and said so; rules in order, cut at the cap and said so, closing tag escaped, symlink not read)"
 else bad "#668 guidance: bash and TypeScript texts differ ($(wc -c < "$RM7/guid-ts.txt" 2>/dev/null) vs $(wc -c < "$RM7/guid-sh.txt" 2>/dev/null) bytes)"; fi
-
-# --- run.sh: worktree stream flags, resolve_conflicts_with_ai and _dispatch_reviewer (sourced, run against the stub) ----------------------------------------
-cat > "$RM7/runsh.sh" <<'RSEOF'
-. "$1/autonomy/run.sh" >/dev/null 2>&1
-PROVIDER_NAME=claude
-_loki_build_worktree_claude_flags; case " ${_LOKI_WT_AUTO_FLAGS[*]} " in *" --setting-sources user "*) echo "wt=user" ;; *" --setting-sources user,project,local "*) echo "wt=old" ;; *) echo "wt=none" ;; esac
-git checkout -q -b a; printf 'one\n' > f.txt; git add f.txt; git commit -qm a; git checkout -q -; git checkout -q -b b; printf 'two\n' > f.txt; git add f.txt; git commit -qm b
-git merge -q a >/dev/null 2>&1 || true
-resolve_conflicts_with_ai feat >/dev/null 2>&1
-_dispatch_reviewer "REVIEW PROMPT BODY" "$2/rv.out" "code-quality" >/dev/null 2>&1
-RSEOF
-runsh() { # label help knob
-    local l="$1" h="$2" k="$3" r wt; r="$(rm7_repo "rs-$l")"; RM7_L="rs-$l"; mkdir -p "$RM7/rs-$l-out"
-    wt="$( cd "$r" && rm7_env RM7_HELP="$RM7/$h" LOKI_PROJECT_SETTINGS="$k" LOKI_CONTROL=0 bash "$RM7/runsh.sh" "$ROOT" "$RM7/rs-$l-out" 2>/dev/null | tr '\n' ' ' )"
-    printf '%s%s %s' "$wt" "$(rm7_sum "rs-$l")" "$(rm7_hook "$r")"
-}
-RS_NEW="$(runsh new help.new 0)"; RS_KNOB="$(runsh knob help.new 1)"
-[ "$RS_NEW" = "wt=user call:ss=user:instr=1 call:ss=user:instr=1 nohook" ] \
-    && ok "#668 run.sh: the worktree stream flags, the conflict resolver and the reviewer calls hold the user source only; the conflict prompt and the reviewer's stdin carry CLAUDE.md; no hook ran" || bad "#668 run.sh sites gave: $RS_NEW"
-[ "$RS_KNOB" = "wt=none call:ss=none:instr=0 call:ss=none:instr=0 hook" ] && ok "#668 run.sh: LOKI_PROJECT_SETTINGS=1 restores the old worktree, conflict and reviewer argv (no pair at these sites before; the hook runs)" || bad "#668 run.sh knob gave: $RS_KNOB"
-
-# --- run.sh main loop against the stub (one real legacy iteration in a fixture repository) -----------------------------------------------------------------
-mainloop() { # label knob small-lean(0|1): the small profile (a tiny PRD) takes the lean main flags; LOKI_SMALL_LEAN_MAIN=0 takes the pinned pair
-    local l="$1" k="$2" sm="$3" r; r="$(rm7_repo "main-$l")"
-    mkdir -p "$RM7/home-$l" # a run of its own (the legacy loop takes a lock under HOME; four in parallel on one HOME wait on each other)
-    ( cd "$r" && RM7_L="main-$l" rm7_env HOME="$RM7/home-$l" RM7_HELP="$RM7/help.new" RM7_LOG="$RM7/log-main-$l" LOKI_PROJECT_SETTINGS="$k" LOKI_SMALL_LEAN_MAIN="$sm" LOKI_CONTROL=0 LOKI_DASHBOARD=false LOKI_MAX_ITERATIONS=1 LOKI_SKIP_AUTH_PREFLIGHT=1 LOKI_AUTO_BRANCH=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/autonomy/run.sh" prd.md >/dev/null 2>&1 )
-    printf '%s %s' "$(rm7_sum "main-$l" | tr ' ' '\n' | grep '^main:' | head -1)" "$(rm7_hook "$r")" > "$RM7/main-$l.res"
-}
-mainloop smallnew 0 1 & ML1=$!; mainloop smallknob 1 1 & ML2=$!; mainloop pinnew 0 0 & ML3=$!; mainloop pinknob 1 0 & ML4=$!
-wait "$ML1" "$ML2" "$ML3" "$ML4"
-M_SN="$(cat "$RM7/main-smallnew.res" 2>/dev/null)"; M_SK="$(cat "$RM7/main-smallknob.res" 2>/dev/null)"; M_PN="$(cat "$RM7/main-pinnew.res" 2>/dev/null)"; M_PK="$(cat "$RM7/main-pinknob.res" 2>/dev/null)"
-[ "$M_SN" = "main:ss=user:instr=1 nohook" ] && [ "$M_PN" = "main:ss=user:instr=1 nohook" ] \
-    && ok "#668 run.sh main loop: the iteration call (small profile and the pinned pair) passes the user source only, leads with the repository's CLAUDE.md, and no hook ran" || bad "#668 run.sh main loop gave: $M_SN / $M_PN"
-[ "$M_SK" = "main:ss=project,local:instr=0 hook" ] && [ "$M_PK" = "main:ss=user,project,local:instr=0 hook" ] \
-    && ok "#668 run.sh main loop: LOKI_PROJECT_SETTINGS=1 restores the old argv (project,local on the small profile, user,project,local pinned) and the hook runs" || bad "#668 run.sh main loop knob gave: $M_SK / $M_PK"
 
 # --- autonomy/loki: loki agent review (loki ultracode was removed) ---------------------------------------------------------------------------------------------
 lokicmd() { # label knob args...

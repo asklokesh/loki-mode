@@ -36,9 +36,9 @@ The system is built around a few load-bearing principles:
 - **Progressive disclosure.** A slim core skill loads on-demand modules and
   detailed references only when a task needs them, keeping the working context
   small.
-- **Dual runtime, single behavior.** A modern Bun/TypeScript runner is the
-  default path; a legacy Bash route remains as a verified-parity fallback. Both
-  routes must produce byte-identical behavior, enforced by a parity matrix.
+- **One engine.** The Bun/TypeScript engine (Loki 10) runs every task; the
+  previous Bash loop was removed. The Bash CLI (`autonomy/loki`) keeps the
+  commands that have not moved to TypeScript.
 
 ## High-Level Design
 
@@ -66,10 +66,9 @@ A build proceeds through these stages:
 7. **Deliver.** The output is a Git repository with source, tests, configs,
    audit logs, and a re-checkable Evidence Receipt.
 
-The orchestration logic lives in two parallel implementations. The TypeScript
-runner (`loki-ts/src/runner/`) is the default; the Bash engine
-(`autonomy/run.sh`) is the legacy fallback. Both are driven by the CLI
-(`autonomy/loki`).
+The orchestration logic lives in one implementation, the Loki 10 engine
+(`loki-ts/src/engine10/`), reached through `bin/loki` and `autonomy/route.sh`.
+The previous Bash loop (`autonomy/run.sh`) was removed.
 
 ## Component Diagram
 
@@ -90,8 +89,8 @@ runner (`loki-ts/src/runner/`) is the default; the Bash engine
                    +---------------------------+   +-------------------+
                    |     Orchestration Engine  |   |    Dashboard      |
                    |                           |   | (dashboard/       |
-                   |  default: loki-ts/runner  |   |  server.py +      |
-                   |  legacy:  autonomy/run.sh |   |  API only)         |
+                   |  loki-ts/src/engine10     |   |  server.py +      |
+                   |                           |   |  API only)         |
                    |                           |   +---------+---------+
                    |  RARV-C loop:             |             |
                    |   build_prompt -> provider|             |
@@ -128,40 +127,20 @@ same state, which is what makes runs resumable and independently verifiable.
 A representative end-to-end flow:
 
 1. **Entry.** `loki start ./prd.md` (`bin/loki`, which asks `autonomy/route.sh`
-   for the engine) runs the Loki 10 engine (`loki-ts/src/engine10`). The previous
-   bash loop (`autonomy/run.sh`) runs only on `--engine legacy` or
-   `LOKI_LEGACY_BASH=1`.
-2. **Complexity and tier.** The engine detects complexity and maps the iteration
-   to a model tier (`run.sh:get_rarv_tier`).
-3. **Prompt construction.** `run.sh:build_prompt` assembles
-   the iteration prompt: RARV instructions, SDLC phase, retrieved memory context
-   (`memory/retrieval.py` via the RAG injector), queued tasks, and checklist
-   status.
-4. **Provider invocation.** The prompt is dispatched to the selected provider
-   (`providers.ts`). Claude Code runs with full features (subagents, parallel
-   worktrees, Task tool, MCP); opencode runs sequentially. Failures trigger failover to the next available provider.
-5. **Reflect and verify.** Post-iteration, the engine runs checklist
-   verification (`autonomy/checklist-verify.py`), manages the app runner
-   (`autonomy/app-runner.sh`), and runs Playwright smoke tests.
-6. **Review.** `run.sh:run_code_review` runs the 8 gates and the blind
-   3-reviewer council (`autonomy/lib/voter-agents.sh`). Findings
-   are scored; Critical/High block. An override council can lift a BLOCK only
-   when a non-empty evidence artifact backs a trusted proof type.
-7. **Close.** Structured findings are persisted
-   (`.loki/state/findings-<iter>.json`) and injected into the next iteration
-   (`findings_injector.ts`); learnings are written (`learnings_writer.ts`); a
-   handoff doc is emitted (`escalation_handoff.ts`).
-8. **Completion decision.** The completion council
-   (`autonomy/completion-council.sh:council_should_stop`) votes. Independently,
-   the verified-completion evidence gate computes the Evidence Receipt from
-   deterministic facts (diff SHAs and counts, test/build commands and exit
-   codes, per-gate verdicts) and assessments (council judgment), and derives the
-   headline from facts alone.
-9. **Persistence and events.** State is checkpointed throughout
-   (`checkpoint.ts`); episodes are stored to memory (`episode_bridge.ts`); the
-   event bus (`events/bus.{py,ts}`, `events/emit.sh`) broadcasts progress to the
-   dashboard and any subscribers. The dashboard reads `.loki/` and the event
-   stream over WebSocket.
+   for the route) runs the Loki 10 engine (`loki-ts/src/engine10/supervisor.ts`).
+   `--engine legacy` is refused with one line; a PRD of any size runs, one over
+   100000 bytes handed over as its file.
+2. **Intake and plan.** The engine reads the task (a goal, a PRD or an issue),
+   writes its acceptance lines and sizes the work.
+3. **Implement.** A provider session (`loki-ts/src/runner/providers.ts`) makes
+   the change: Claude Code with subagents and MCP, or opencode.
+4. **Verify and prove.** The repository's own checks run, and the change's own
+   proof is run against the old and the new code.
+5. **Review.** Reviewer sessions read the diff; open findings hold the label.
+6. **Seal and deliver.** The run seals a signed receipt and opens a pull
+   request (`--no-pr` keeps it local).
+7. **Persistence and events.** Every stage writes `.loki/runs/<run id>/events.jsonl`;
+   the Hub (`loki control`) reads those runs.
 
 Crash recovery and resume work because every meaningful step lands in `.loki/`.
 A killed run can be resumed from its last checkpoint; durable-state mode
@@ -171,14 +150,9 @@ crash-resume and an exit-code contract.
 ## Directory Structure
 
 ```
-autonomy/                  Runtime and orchestration (legacy + shared shell)
+autonomy/                  Bash CLI and shared shell helpers
   loki                     CLI: command dispatch, ~100 cmd_ functions
-  run.sh                   Legacy Bash orchestration engine (RARV loop)
-  completion-council.sh    Completion detection via council voting
-  council-v2.sh            Reviewer council (v2)
   app-runner.sh            Builds, runs, and health-checks the generated app
-  checklist-verify.py      Per-iteration checklist verification
-  context-tracker.py       Context-window usage tracking
   hooks/                   Lifecycle hooks (quality gate, healing, episode store)
   lib/                     Shared helpers: proof generation/verify, crash
                            capture/redact, launch-kit, secure-scan, trust metrics,
@@ -302,9 +276,7 @@ docker/                            Container distribution (Dockerfiles, compose)
 
 - **Bun + TypeScript** for the default runtime (`loki-ts/`). Fast startup, a
   single bundled binary path, and strong typing for the orchestration core.
-- **Bash** for the legacy engine (`autonomy/run.sh`, `autonomy/loki`) and shared
-  shell helpers. Retained as a verified-parity fallback and for the broadest
-  host portability.
+- **Bash** for the CLI (`autonomy/loki`, `bin/loki`) and shared shell helpers.
 - **Python** for the memory system, the MCP server, the dashboard backend, and
   numerous lib helpers (proof generation/verification, crash capture/redaction,
   secure scanning, wiki generation). Chosen for its data and ML ecosystem

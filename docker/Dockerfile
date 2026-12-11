@@ -158,7 +158,7 @@ COPY --chown=loki:loki completions/ ./completions/
 COPY --chown=loki:loki bin/ ./bin/
 COPY --chown=loki:loki scripts/vpr-pytest-boot/ ./scripts/vpr-pytest-boot/
 COPY --chown=loki:loki scripts/verify-pr-sandbox.sh ./scripts/verify-pr-sandbox.sh
-# run.sh's quality gates execute tests/detect-*.sh; without them the image skipped those gates
+# the quality gates execute tests/detect-*.sh; without them the image skips those gates
 COPY --chown=loki:loki tests/detect-*.sh ./tests/
 COPY --chown=loki:loki loki-ts/dist/ ./loki-ts/dist/
 COPY --chown=loki:loki loki-ts/data/ ./loki-ts/data/
@@ -204,7 +204,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     boto3
 
 # Make scripts executable
-RUN chmod +x autonomy/run.sh autonomy/loki autonomy/app-runner.sh autonomy/prd-checklist.sh autonomy/playwright-verify.sh autonomy/completion-council.sh autonomy/queue-consumer.sh bin/loki
+RUN chmod +x autonomy/loki autonomy/app-runner.sh autonomy/queue-consumer.sh bin/loki
 
 # Set up symlinks for loki user. /usr/local/bin/loki points at the bin/loki
 # shim so ported commands route through Bun while unported commands fall

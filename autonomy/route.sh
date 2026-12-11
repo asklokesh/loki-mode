@@ -4,8 +4,8 @@
 # order and input form never change the engine:
 #   engine10 is the default for a PRD file, an issue ref, a multi-word task and a
 #   one-word brief, whether the flags come first or last.
-#   The legacy engine runs only on --engine legacy / LOKI_ENGINE=legacy, and is refused under SDK mode with claude.
-#   A PRD of any size runs on engine10. A flag never changes the engine.
+#   The legacy engine was removed: --engine legacy and LOKI_ENGINE=legacy are refused with one line saying what to
+#   do instead. A PRD of any size runs on engine10. A flag never changes the engine.
 # Pure functions: no exec, no side effects except R_* globals and the printers.
 # Bash 3.2 compatible (no associative arrays, no ${var,,}).
 
@@ -31,11 +31,11 @@ _ROUTE_NOOP_FLAGS=" --yes -y --no-plan --no-mirofish --no-dashboard --pr "
 # _route_refusal_hint FLAG: the engine10 replacement for a legacy-only flag (no engine10 equivalent exists).
 _route_refusal_hint() {
     case "$1" in
-        --ship) echo "engine10 opens the PR itself and does not auto-merge; merge it with 'loki merge-queue', or pass --engine legacy to keep --ship" ;;
-        --isolation) echo "the Loki 10 engine isolates a run in its own git worktree (--isolation worktree), not in docker; pass --engine legacy for a docker sandbox" ;;
-        --parallel) echo "--parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K); pass --engine legacy for the previous engine's --parallel" ;;
+        --ship) echo "engine10 opens the PR itself and does not auto-merge; merge it with 'loki merge-queue'" ;;
+        --isolation) echo "the Loki 10 engine isolates a run in its own git worktree (--isolation worktree), not in docker" ;;
+        --parallel) echo "--parallel takes a number and runs several issues at once: loki start owner/repo --label L --parallel K (also loki issues run --parallel K)" ;;
         --issue) echo "give the issue as the task instead: loki start owner/repo#N (or the issue URL)" ;;
-        *) echo "drop it, or pass --engine legacy to run the legacy loop with it" ;;
+        *) echo "drop it; it belonged to the legacy engine, which was removed" ;;
     esac
 }
 
@@ -49,13 +49,6 @@ _route_provider() {
     printf '%s' "${p:-claude}"
 }
 
-# _route_sdk_claude PROVIDER: true under SDK mode (LOKI_SDK_LOOP set, directly or by LOKI_SDK_MODE=full / LOKI_SDK=full)
-# for the claude provider, where the legacy bash loop has no Agent SDK path to run on.
-_route_sdk_claude() {
-    [ "$1" = "claude" ] || return 1
-    case "${LOKI_SDK_LOOP:-}" in 1|true) return 0 ;; esac
-    return 1
-}
 
 # _route_optval_consumes FLAG NEXT: whether an optional-value flag takes the next token as its value.
 _route_optval_consumes() {
@@ -296,14 +289,11 @@ loki_route_resolve() {
     if [ -z "$engine_req" ]; then engine_req="${LOKI_ENGINE:-}"; fi
     engine_req=$(printf '%s' "$engine_req" | tr '[:upper:]' '[:lower:]')
     case "$engine_req" in
-        ""|legacy) ;;
+        "") ;;
         engine10|e10|v10|10) engine_req=engine10 ;;
-        *) R_ERR="loki: unknown engine '$engine_req' (use --engine legacy or --engine engine10)"; R_DECIDED=1; return 0 ;;
+        legacy) R_ERR="loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine"; R_DECIDED=1; return 0 ;;
+        *) R_ERR="loki: unknown engine '$engine_req' (there is one engine: leave --engine out, or use --engine engine10)"; R_DECIDED=1; return 0 ;;
     esac
-    # The legacy bash loop has no Agent SDK path: under SDK mode with claude it would fail without a claude CLI or switch to it.
-    if [ "$engine_req" = "legacy" ] && _route_sdk_claude "$(_route_provider "$provider_flag")"; then
-        R_ERR="loki: the legacy engine has no Agent SDK path; drop --engine legacy (and LOKI_ENGINE=legacy) to run Loki 10 on the SDK, or unset LOKI_SDK_MODE, LOKI_SDK and LOKI_SDK_LOOP to run the legacy engine on a provider CLI"; R_DECIDED=1; return 0
-    fi
 
     # Input. A bare `loki start` takes LOKI_PRD_FILE as its PRD (documented in `loki start --help`).
     if [ "${#positionals[@]}" -eq 0 ] && [ "$verb" = "start" ] && [ -n "${LOKI_PRD_FILE:-}" ]; then
@@ -323,11 +313,6 @@ loki_route_resolve() {
         elif [ "$verb" = "bare" ] || [ -n "$front_flag" ]; then
             # Flag-first bare calls and the front end (--workspace, --deploy) keep their own handlers.
             R_INPUT_TYPE=""; return 0
-        elif [ "$engine_req" = "legacy" ]; then
-            # `loki start --engine legacy` (the previous loop's resume command): decided, so bin/loki hands the legacy
-            # CLI the args without --engine, which it does not know.
-            R_DECIDED=1; R_ENGINE=legacy; R_REASON="explicit: --engine legacy or LOKI_ENGINE=legacy"; R_INPUT_TYPE=none; R_INPUT="(no task)"
-            return 0
         elif [ "$verb" = "start" ] && [ -z "$provider_flag" ] && [ -z "${LOKI_PROVIDER:-}" ] && [ -z "$legacy_flag" ] \
              && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             # No repo, no task, no provider and no legacy-only flag: cmd_start shows the offline sample receipt
@@ -343,8 +328,8 @@ loki_route_resolve() {
             st="$top/.loki/autonomy-state.json"
             if [ -f "$st" ] && grep -Eq '"status"[[:space:]]*:[[:space:]]*"(running|paused|interrupted)"' "$st" 2>/dev/null; then
                 prd="$(sed -n 's/.*"prdPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$st" | head -1)"
-                if [ -n "$prd" ] && [ -f "$prd" ]; then prd=" \"$prd\""; else prd=""; fi
-                R_NOTICE="loki: .loki/autonomy-state.json holds an interrupted run of the previous loop; continue it with: loki start --engine legacy$prd"
+                if [ -n "$prd" ] && [ -f "$prd" ]; then prd=" \"$prd\""; else prd=" \"<task>\""; fi
+                R_NOTICE="loki: .loki/autonomy-state.json holds an interrupted run of the removed legacy loop, which cannot be continued; start the task again with: loki start$prd"
             fi
         fi
     elif [ "$npos" -eq 1 ]; then
@@ -462,29 +447,27 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         R_ERR="loki: flag $front_flag is run by the loki front end, not the Loki 10 engine; drop --engine engine10"
         return 0
     fi
-    if [ -n "$front_flag" ] && [ "$engine_req" != "legacy" ]; then R_FRONT=1; fi
+    if [ -n "$front_flag" ]; then R_FRONT=1; fi
     # A flag never changes the engine (#236): an unmapped one is refused, not routed to legacy.
     # A front-end call validates its own flags (cmd_start), so an unmapped one is not refused here.
-    if [ -n "$legacy_flag" ] && [ "$engine_req" != "legacy" ] && [ "$R_FRONT" != "1" ]; then
+    if [ -n "$legacy_flag" ] && [ "$R_FRONT" != "1" ]; then
         R_ERR="loki: flag $legacy_flag is not supported by the Loki 10 engine; $(_route_refusal_hint "$legacy_flag")"
         return 0
     fi
     # Wall-clock cap: LOKI_E10_CAP_S seconds, exactly as the user set it (NO-DEFAULT-BUDGET: Loki never caps a user's own limit).
-    if [ -n "$max_duration" ] && [ "$engine_req" != "legacy" ]; then
+    if [ -n "$max_duration" ]; then
         R_E10_CAP_S="$max_duration"
     fi
-    if [ -n "$max_time" ] && [ "$engine_req" != "legacy" ]; then R_DEADLINE_S="$max_time"; fi
-    if [ -n "$provider_flag" ] && [ "$engine_req" != "legacy" ]; then
+    if [ -n "$max_time" ]; then R_DEADLINE_S="$max_time"; fi
+    if [ -n "$provider_flag" ]; then
         if ! validate_provider "$provider_flag"; then
-            R_ERR="loki: --provider $provider_flag has no Loki 10 engine invoker (use $(loki_supported_providers_joined " or "), or pass --engine legacy)"
+            R_ERR="loki: --provider $provider_flag has no Loki 10 engine invoker (use $(loki_supported_providers_joined " or "))"
             return 0
         fi
     fi
     # --dry-run (engine10 has no preview of its own for these inputs): print the route, then exit 0 without a run.
-    if [ "$dry" = "1" ] && [ "$engine_req" != "legacy" ]; then R_DRY=1; fi
-    if [ "$engine_req" = "legacy" ]; then
-        R_ENGINE=legacy; R_REASON="explicit: --engine legacy or LOKI_ENGINE=legacy"
-    elif [ "$engine_req" = "engine10" ]; then
+    if [ "$dry" = "1" ]; then R_DRY=1; fi
+    if [ "$engine_req" = "engine10" ]; then
         R_ENGINE=engine10; R_E10=1; R_HARD=1; R_REASON="explicit: --engine engine10"
     else
         # L009: a provider with no engine10 invoker is refused, never sent to the legacy loop.
@@ -496,14 +479,6 @@ loki: this project saved provider '$R_PROVIDER' in .loki/state/provider; switch 
         fi
         R_ENGINE=engine10; R_E10=1
         R_REASON="default: $R_INPUT_TYPE input runs on engine10 regardless of flag order"
-    fi
-    if [ "$R_ENGINE" = "legacy" ] && [ "${#R_ROLE_ENV[@]}" -gt 0 ]; then
-        R_ERR="loki: per-role model flags (--plan-model, --dev-model, --models, ...) run only on the Loki 10 engine; drop them or the legacy request"
-        return 0
-    fi
-    if [ "$R_ENGINE" = "legacy" ] && [ -n "$R_SESSION_MODE" ]; then
-        R_ERR="loki: --session runs only on the Loki 10 engine; drop it or the legacy request"
-        return 0
     fi
     _route_adapter_and_diffs "$legacy_flag"
     return 0
@@ -521,17 +496,8 @@ _route_role_key() {
 # full Claude Code path on the Loki 10 engine. Statements mirror providers/*.sh
 # (PROVIDER_HAS_TASK_TOOL=false for every non-claude provider).
 _route_adapter_and_diffs() {
-    local legacy_flag="$1"
     R_CAPDIFF=()
-    if [ "$R_ENGINE" = "legacy" ]; then
-        R_ADAPTER="legacy-bash:$R_PROVIDER"
-        R_CAPDIFF+=("runs the previous bash loop (autonomy/run.sh) instead of the Loki 10 supervisor")
-        if [ -n "$legacy_flag" ]; then
-            R_CAPDIFF+=("honors $legacy_flag, which engine10 does not support")
-        fi
-    else
-        R_ADAPTER="engine10:$R_PROVIDER"
-    fi
+    R_ADAPTER="engine10:$R_PROVIDER"
     case "$R_PROVIDER" in
         claude) ;;
         opencode)

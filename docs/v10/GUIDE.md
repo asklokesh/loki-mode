@@ -1,6 +1,6 @@
 # Loki 10 engine guide
 
-Default: Loki 10 engine for `loki start`, `loki "<task>"`, `loki owner/repo#N` and `loki quick "<task>"`. `loki legacy` was removed in 11.0.0; the previous loop runs only on an explicit `--engine legacy` or `LOKI_ENGINE=legacy` (see Routing). <!-- loki10-default -->
+Default: Loki 10 engine for `loki start`, `loki "<task>"`, `loki owner/repo#N` and `loki quick "<task>"`. `loki legacy` was removed in 11.0.0 and the previous loop itself later; `--engine legacy` and `LOKI_ENGINE=legacy` are refused with one line (see Routing). <!-- loki10-default -->
 
 Loki 10 is the rewritten engine. Since the D48 flip it
 runs `loki "<task>"`, `loki owner/repo#N` (issue mode) and `loki quick
@@ -12,9 +12,9 @@ newest entry in .loki/runs/ is a v10 run newer than the newest legacy proof
 it runs the v10 verify, otherwise the legacy verify. If bun is missing or
 LOKI_PROVIDER is unsupported, the default mode falls back to the bash path
 and prints one stderr line saying why. In 11.0.0 (LEGACY-ZERO W1-01) `loki
-legacy` was removed (it exits 2 with a removal message). From 11.4.0
-`--engine legacy|engine10` and LOKI_ENGINE select the engine explicitly (see
-Routing below).
+legacy` was removed (it exits 2 with a removal message), and later the
+previous loop itself: `--engine legacy` and `LOKI_ENGINE=legacy` are refused
+(see Routing below).
 
 ## Routing
 
@@ -52,9 +52,10 @@ machine with no working bun, also exits 2 with the fix. The removed providers
 loki: provider 'codex' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
 ```
 
-The previous loop (autonomy/run.sh) runs only when you pass `--engine legacy`
-or set `LOKI_ENGINE=legacy` (the flag wins over the variable). A PRD of any size
-runs Loki 10: one larger than 100000 bytes is handed over as its file.
+The previous loop (autonomy/run.sh) was removed. `--engine legacy` and
+`LOKI_ENGINE=legacy` are refused with one stderr line saying what to do
+instead. A PRD of any size runs Loki 10: one larger than 100000 bytes is
+handed over as its file.
 
 `loki <word>` with a single bare word stays the command namespace (`loki doctor`),
 so use `loki start <word>` for a one-word brief. A first argument starting with
@@ -659,9 +660,8 @@ fallback reason are also printed on the start line.
 
 D48 made v10 the default for `loki start`, `loki "<task>"`,
 `loki owner/repo#N` and `loki quick "<task>"`. 11.0.0 removed `loki legacy`
-(it exits 2 with a removal message). From 11.4.0, `--engine legacy|engine10`
-and `LOKI_ENGINE` select the engine explicitly, and PRD-file starts, flag-first
+(it exits 2 with a removal message). From 11.4.0 PRD-file starts, flag-first
 calls, one-word briefs and the opencode provider run on Loki 10 (see Routing).
-The previous bash loop runs only in the cases listed under Routing. The marked
+The previous bash loop was removed; there is one engine. The marked
 line near the top of this file and of README.md's Loki 10 section records the
 current state.
