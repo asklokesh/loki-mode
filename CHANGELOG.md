@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.230.0 - verify repeats less on the original code; an unloadable base is "not measured"
+
+Verify repeats less work on the original code, and a base run that could not load its modules no longer makes failures read as introduced.
+
+### Changed
+- The type check on the original code is stored per base commit. When a type check is red, verify reads the stored result instead of running the type check on the original code again in every verify of the run (#823).
+- A full suite run on the original code that was cut short by its time limit is not run again by the same run. Its failures stay "not proven on base", as before (#823).
+- A run on the original code that could not load a module the change's run loaded is reported as not measured. Its ids are no longer used as a baseline, so the receipt's baseline line no longer says "N introduced (blocking)" for failures nobody measured on the original code (#803). The label was already held at PARTIAL in this case; this corrects the stated reason.
+
+### Removed
+- Two dead leftovers of the deleted system edit: the seal read of its record and the "completed by rule" disclosure pattern.
+
+### Evidence
+- Calibration replay on this release's code: 32 runs, 0 false VERIFIED, verifier right on 30 (same as 11.227.0). File: benchmarks/h2h/results/calibration-11.230.0.json.
+- Engine code: 21 lines added, 8 deleted.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818).
+- No real issue run on this release. The time saved by the stored base results is not measured.
+- A comment-only change still reads VERIFIED on the old road (LOKI_E10_ONE_ROAD=0) (#820). With real models on the default road it was held and then fixed inside the run in one measured row.
+
+### Truth meter
+- Truth meter: not measured on this candidate (5fe8a7ebb); no score exists on this machine.
+
 ## v11.229.0 (2026-12-10)
 
 A free-text task now gets a short, clean title written by the model, instead of the whole request used as the title.
