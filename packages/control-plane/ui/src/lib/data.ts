@@ -60,7 +60,7 @@ export function useWork(q: WorkQuery, refresh: unknown, enabled = true): WorkSta
   const [again, setAgain] = useState(0);
   const seq = useRef(0);
   // A new list (bucket, repository, hidden rows) clears the rows on screen; a new search text keeps them until its answer comes.
-  const list = `${q.bucket ?? ""}|${q.repo ?? ""}|${q.include_hidden ? 1 : 0}`, key = `${list}|${q.q ?? ""}`;
+  const list = `${q.bucket ?? ""}|${q.repo ?? ""}|${q.include_hidden ? 1 : 0}|${q.runner ?? ""}|${q.actor ?? ""}|${q.model ?? ""}|${q.since ?? ""}`, key = `${list}|${q.q ?? ""}`; // RELEASE C: a new filter is a new list
   const lastList = useRef(list);
   useEffect(() => {
     if (!enabled || !served) return;
