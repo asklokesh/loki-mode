@@ -20,7 +20,6 @@ help_core_commands() {
     echo "Check:"
     echo "  status [--json]            What is running, how it ended, what to do next"
     echo "  verify [base] [--fast]     Deterministic verification with CI exit codes (--json)"
-    echo "  receipt [run]              The signed proof of a run (share, badge, bundle)"
     echo ""
     echo "Control and setup:"
     echo "  stop                       Stop the running build"
@@ -29,11 +28,12 @@ help_core_commands() {
     echo ""
     echo "Experimental (not yet proven on a real run):"
     echo "  chat [--attach]            Talk it through instead; --attach joins the running build"
+    echo "  receipt [run]              The signed proof of a run (share, badge, bundle)"
     echo "  undo <run>                 Plan (--plan) or apply an undo of a run"
     echo "  deploy                     Deploy a VERIFIED run"
     echo "  config list|get|set        Show or change settings (config list --json)"
     echo ""
-    echo "Evidence: start was shown working on real runs; status, verify, receipt, stop, doctor and control passed test suites only."
+    echo "Evidence: start was shown working on real runs; status, verify, stop, doctor and control passed test suites only."
 }
 
 help_core_screen() {

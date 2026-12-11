@@ -31,8 +31,8 @@ Evidence (#777): real run, suite (a passing leg in a finished suite log on a rel
 | rollback | bun route, bash fallthrough | FOLD | code only | Checkpoint restore is engine-neutral | loki undo <run> |
 | backup | autonomy/loki | HIDE | code only | Enterprise retention and backup (D99 item 7) |  |
 | restore | autonomy/loki | HIDE | code only | Enterprise retention and backup (D99 item 7) |  |
-| receipt | bun route, bash fallthrough | KEEP | suite | The Evidence Receipt |  |
-| proof | bun route, bash fallthrough | KEEP | suite | Alias of receipt |  |
+| receipt | bun route, bash fallthrough | KEEP | code only | The Evidence Receipt |  |
+| proof | bun route, bash fallthrough | KEEP | code only | Alias of receipt |  |
 | wiki | bun route, bash fallthrough | FOLD | code only | Bun-native knowledge feature | loki chat |
 | control | bun route, bash fallthrough | KEEP | suite | D56 control plane, on by default |  |
 | runs | loki-ts/src/cli.ts | FOLD | code only | R100-008: one list over the loki projects registry | loki status |
