@@ -1,27 +1,51 @@
-// What is real today (#real): which parts of the Hub are released and on, which are released but off until a switch is set (the switch name the
-// code reads), and which are not built. The list is lib/pages.ts REAL. Static: no fetch, no controls.
-import { REAL, REAL_WORD } from "../lib/pages";
+// What is real today (#real): which parts of the Hub and which documented features are released, what shows each one works (a real run,
+// a test suite, or code only), and which are not built. The rows come from the CLI's evidence registry (lib/pages.ts REAL and
+// REAL_FEATURES, read from loki-ts/src/cli/registry.ts FEATURES, #777). Code-only rows sit under the Experimental heading. Static.
+import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, REAL, REAL_FEATURES, REAL_WORD, realGroups, type RealRow } from "../lib/pages";
 
 const cls = { live: "wire live", prev: "wire prev", none: "wire" } as const;
+const evCls = { "real-run": "wire live", suite: "wire prev", "code-only": "wire" } as const;
+
+function RealTable({ rows, evidence }: { rows: readonly RealRow[]; evidence: boolean }) {
+  if (!rows.length) return <p className="lede">None.</p>;
+  return (
+    <div className="card flush">
+      <div className="tw"><table>
+        <thead><tr><th>Part</th><th>State</th>{evidence ? <th>Evidence</th> : null}<th>Behind it</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.part}>
+            <td>{r.part}</td>
+            <td><span className={cls[r.state]}>{REAL_WORD[r.state]}</span></td>
+            {evidence ? <td><span className={evCls[r.evidence]}>{EVIDENCE_WORD[r.evidence]}</span><div style={{ color: "var(--fg2)" }}>{r.basis}</div></td> : null}
+            <td className="mono" style={{ color: "var(--fg2)" }}>{r.behind}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </div>
+  );
+}
 
 export function Real() {
+  const hub = realGroups(REAL), features = realGroups(REAL_FEATURES);
   return (
     <section className="page">
       <div className="dwrap narrow">
-        <p className="lede">Three states, and nothing is claimed beyond them. Every page in this Hub reads the runs this control service holds; none shows example data.</p>
+        <p className="lede">Every page in this Hub reads the runs this control service holds; none shows example data. Each part says what shows it works: a real run on a real repository, a test suite (on the release tree named), or only the code. Code-only parts still work when used; they are listed apart.</p>
         <div className="legend">
           <span><span className="wire live">live</span> released and on</span>
           <span><span className="wire prev">preview</span> released, off until you set its switch</span>
           <span><span className="wire">not built</span> not in this release</span>
         </div>
-        <div className="card flush">
-          <div className="tw"><table>
-            <thead><tr><th>Part</th><th>State</th><th>Behind it</th></tr></thead>
-            <tbody>{REAL.map(([part, st, behind]) => (
-              <tr key={part}><td>{part}</td><td><span className={cls[st]}>{REAL_WORD[st]}</span></td><td className="mono" style={{ color: "var(--fg2)" }}>{behind}</td></tr>
-            ))}</tbody>
-          </table></div>
-        </div>
+        <h3>Hub parts</h3>
+        <RealTable rows={hub.proven} evidence />
+        <h3>{EXPERIMENTAL_HEADING}</h3>
+        <RealTable rows={hub.experimental} evidence />
+        <h3>Not built</h3>
+        <RealTable rows={hub.notBuilt} evidence={false} />
+        <h3>Features in the release notes</h3>
+        <RealTable rows={features.proven} evidence />
+        <h3>{EXPERIMENTAL_HEADING}</h3>
+        <RealTable rows={features.experimental} evidence />
       </div>
     </section>
   );

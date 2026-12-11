@@ -31,6 +31,7 @@ export interface FlagSpec {
   placeholder?: string; // string/int hint, e.g. "<usd>"
   desc: string;
   excludes?: readonly string[]; // mutually exclusive flag names
+  evidence?: Evidence; // unset: code only (see evidenceOf)
 }
 
 export interface PositionalSpec {
@@ -53,6 +54,26 @@ export interface CmdSpec {
   flags?: readonly FlagSpec[];
   positionals?: readonly PositionalSpec[];
   subcommands?: readonly CmdSpec[];
+  evidence?: Evidence; // unset: code only (see evidenceOf)
+}
+
+// Evidence (#777): what shows that a command, flag, Hub part or documented feature works.
+//   real-run   seen working on a real run on a real repository.
+//   suite      a passing leg in a finished test-suite log on a release tree (the tree is in the basis).
+//   code-only  neither: the code exists, nothing has shown it working. Unknown is code-only, never more.
+// `loki --help` puts code-only core commands under EXPERIMENTAL_HEADING (autonomy/lib/help-core.sh, compared
+// to this file by tests/min/cli-entrypoints.sh); the Hub page "What is real today" reads FEATURES below.
+export type EvidenceClass = "real-run" | "suite" | "code-only";
+export interface Evidence { cls: EvidenceClass; basis: string }
+export const EVIDENCE_WORD: Record<EvidenceClass, string> = { "real-run": "real run", suite: "suite", "code-only": "code only" };
+export const EXPERIMENTAL_HEADING = "Experimental (not yet proven on a real run)";
+const NO_EVIDENCE: Evidence = { cls: "code-only", basis: "no real run and no finished suite log shows it" };
+const realRun = (basis: string): Evidence => ({ cls: "real-run", basis });
+const suite = (basis: string): Evidence => ({ cls: "suite", basis });
+const codeOnly = (basis: string): Evidence => ({ cls: "code-only", basis });
+/** The evidence for a command or flag; code-only when none is recorded. */
+export function evidenceOf(x: Pick<CmdSpec, "evidence"> | Pick<FlagSpec, "evidence">): Evidence {
+  return x.evidence ?? NO_EVIDENCE;
 }
 
 export const GLOBAL_FLAGS: readonly FlagSpec[] = [
@@ -72,11 +93,12 @@ function cmd(name: string, cls: CmdClass, where: "bash" | "bun" | "both", desc: 
   return { name, cls, where, desc, reason, ...extra };
 }
 
+const ISSUES_RUN_SUITE = suite("cli-entrypoints, stub provider, 11.216.1 tree: N issues listed, K in flight");
 const startFlags: FlagSpec[] = [
   dyn("--provider", "providers", "AI provider"),
-  { name: "--label", type: "string", placeholder: "<label>", desc: "With owner/repo: run every open issue carrying the label" },
-  { name: "--limit", type: "int", placeholder: "<n>", desc: "With --label: at most N issues" },
-  { name: "--parallel", type: "int", placeholder: "<k>", desc: "With --label or several issue refs: K issues at once" },
+  { name: "--label", type: "string", placeholder: "<label>", desc: "With owner/repo: run every open issue carrying the label", evidence: ISSUES_RUN_SUITE },
+  { name: "--limit", type: "int", placeholder: "<n>", desc: "With --label: at most N issues", evidence: ISSUES_RUN_SUITE },
+  { name: "--parallel", type: "int", placeholder: "<k>", desc: "With --label or several issue refs: K issues at once", evidence: ISSUES_RUN_SUITE },
   str("--answer", "<text>", "Answer a BLOCKED run; it continues under the same run id"),
   str("--workspace", "<name>", "Run a loki.yaml workspace (multi-repo) for the brief"),
   bool("--deploy", "After a VERIFIED run, deploy through the gated loki deploy --execute"),
@@ -90,7 +112,7 @@ const startFlags: FlagSpec[] = [
   bool("--sandbox", "Run in a Docker sandbox"),
   bool("--skip-memory", "Skip loading memory context at startup"),
   bool("--fresh-prd", "Regenerate the PRD from the codebase"),
-  bool("--fresh", "Skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); on an issue with an open Loki draft, start over instead of continuing it"),
+  { ...bool("--fresh", "Skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); on an issue with an open Loki draft, start over instead of continuing it"), evidence: realRun("11.216.1: a fresh start on an issue with an open draft opened a new pull request that names the one it replaces") },
   { name: "--compliance", type: "enum", values: ["default", "healthcare", "fintech", "government"], desc: "Compliance preset" },
   str("--budget", "<usd>", "Cost budget limit in USD"),
   { name: "--cost", type: "enum", values: ["lean", "off"], desc: "Cost profile (also LOKI_COST_PROFILE)" },
@@ -102,9 +124,9 @@ const startFlags: FlagSpec[] = [
 export const REGISTRY: readonly CmdSpec[] = [
   // ---- Bun-native (loki-ts dispatcher) ----
   cmd("version", "HIDE", "bun", "Show version", "Bun-native, no legacy dependency", { aliases: ["--version", "-v"] }),
-  cmd("status", "KEEP", "both", "Show current run status, and what the next loki start will do with an interrupted run", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json" }),
+  cmd("status", "KEEP", "both", "Show current run status, and what the next loki start will do with an interrupted run", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, 11.213.0 tree: status in one folder names the live run in another") }),
   cmd("stats", "HIDE", "bun", "Session statistics (alias of report session)", "Deprecated alias; use report session", { flags: [json, bool("--efficiency", "Token and cost efficiency")] }),
-  cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path")], example: "loki doctor --json" }),
+  cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path")], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, 11.213.0 tree: valid --json, prints the repository record") }),
   cmd("provider", "FOLD", "both", "Show, list or set the AI provider", "Provider-agnostic core", { migrate: "loki config set provider NAME",
     subcommands: [
       sub("show", "Show current provider", { positionals: [{ name: "name", type: "dynamic", dynamic: "providers" }] }),
@@ -152,6 +174,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("backup", "HIDE", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Enterprise retention and backup (D99 item 7)", { flags: [str("--dir", "<path>", "State directory (default ~/.loki/dashboard)"), str("--out", "<archive>", "Archive path (default ./loki-backup-<timestamp>.tar.gz)")] }),
   cmd("restore", "HIDE", "bash", "Restore dashboard state from a verified backup archive", "Enterprise retention and backup (D99 item 7)", { flags: [str("--dir", "<path>", "State directory (default ~/.loki/dashboard)"), bool("--force", "Replace a non-empty state directory (old one is kept aside)"), str("--sha256", "<hex>", "Expected archive digest when no .sha256 sidecar exists")], positionals: [{ name: "archive", type: "path" }] }),
   cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
+    evidence: suite("cli-entrypoints and receipt-roundtrip, 11.216.1 tree: receipt key and the exported signed envelope verify"),
     aliases: ["proof"],
     subcommands: [
       sub("key", "Print the public key that signs receipts (same as loki keys export)"),
@@ -172,6 +195,7 @@ export const REGISTRY: readonly CmdSpec[] = [
     ],
   }),
   cmd("control", "KEEP", "both", "Dashboard and Control Plane (open, serve, backfill, prune, stop, status)", "D56 control plane, on by default", {
+    evidence: suite("control-ui, 11.213.0 tree: 312 legs passed"),
     subcommands: [
       sub("open", "Open the dashboard in your browser (starts it when needed)", { flags: [bool("--no-open", "Print the URL only")] }),
       sub("serve", "Run the control plane and UI", { flags: [port, dbFlag] }),
@@ -185,6 +209,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("intent", "FOLD", "bun", "Show a past run's intent card", "Read-only intent view", { migrate: "loki status <run>", subcommands: [sub("show", "Print the intent card and answer", { positionals: [runId] })] }),
   cmd("kpis", "HIDE", "bun", "KPI snapshot (alias of report kpis)", "Bun-native KPI report", { flags: [json, str("--since", "<Nd|YYYY-MM-DD>", "Limit iteration totals to a window")] }),
   cmd("improve", "HIDE", "bun", "Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export)", "New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons", {
+    evidence: suite("outcome-metrics, 11.216.1 tree: loki improve --json prints the causes schema"),
     flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|12h|YYYY-MM-DD>", "Only runs since then")],
     subcommands: [
       sub("causes", "The ranked causes for this repository (the default)", { flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|12h|YYYY-MM-DD>", "Only runs since then")] }),
@@ -214,11 +239,11 @@ export const REGISTRY: readonly CmdSpec[] = [
     subcommands: [sub("list", "List stored crash reports"), sub("show", "Show one scrubbed crash report"), sub("submit", "Submit a scrubbed crash report"),sub("help", "Show crash usage")],
   }),
   cmd("contract", "HIDE", "bun", "Print the spec delivery contract", "v10 delivery contract", { positionals: [{ name: "spec", type: "path" }] }),
-  cmd("start", "KEEP", "both", "Run the autonomous build (a `jira:KEY` or `linear:KEY` ref also writes the outcome back to that ticket, see docs/trackers.md); an interrupted or cancelled run is offered for resume or a fresh start, and --fresh skips the offer", "One engine (engine10); flags still legacy-shaped", { flags: startFlags, positionals: [{ name: "spec", type: "path" }], example: "loki start ./prd.md --provider claude" }),
+  cmd("start", "KEEP", "both", "Run the autonomous build (a `jira:KEY` or `linear:KEY` ref also writes the outcome back to that ticket, see docs/trackers.md); an interrupted or cancelled run is offered for resume or a fresh start, and --fresh skips the offer", "One engine (engine10); flags still legacy-shaped", { flags: startFlags, positionals: [{ name: "spec", type: "path" }], example: "loki start ./prd.md --provider claude", evidence: realRun("11.213.0 to 11.216.1: issues on a public repository, each a pull request with a signed receipt") }),
   cmd("slack", "HIDE", "bun", "Slack inbound handler", "Bun-native integration", { subcommands: [sub("serve", "Serve the Slack handler", { flags: [port, str("--host", "<host>", "Bind host")] })] }),
   cmd("queue", "FOLD", "bun", "Overnight issue queue with a morning digest", "Governor-aware batch of issue-mode runs", { migrate: "loki start owner/repo#1 owner/repo#2", subcommands: [sub("add", "Queue issue refs", { positionals: [{ name: "issue", type: "string" }] }), sub("list", "Show the queue", { flags: [bool("--json", "Print the queued refs as a JSON array")] }), sub("remove", "Take issue refs out of the queue", { positionals: [{ name: "issue", type: "string" }] }), sub("clear", "Empty the queue"), sub("run", "Process the queue", { flags: [bool("--no-pr", "Do not open pull requests"), str("--max-total-cost", "<usd>", "Stop before the next item once cumulative spend reaches this cap")] })] }),
   cmd("outbox", "HIDE", "bun", "Inspect and drain the outbound spool (LOKI_OUTBOX=1)", "Operator view of ticket and change-record deliveries", { subcommands: [sub("list", "Show spooled deliveries: key, target, ticket, state, attempts, age, last error", { flags: [bool("--json", "Print the entries as a JSON array")] }), sub("drain", "Deliver what is due now with the current settings"), sub("clear", "Delete one dead entry (a pending one with --pending)", { flags: [bool("--pending", "Also remove a pending entry, without delivering it")], positionals: [{ name: "key", type: "string" }] })] }),
-  cmd("issues", "FOLD", "bun", "Run every open issue in a repo and open PRs", "Mass issue pickup on the T7 queue", { migrate: "loki start owner/repo --label L --limit N --parallel K",
+  cmd("issues", "FOLD", "bun", "Run every open issue in a repo and open PRs", "Mass issue pickup on the T7 queue", { migrate: "loki start owner/repo --label L --limit N --parallel K", evidence: ISSUES_RUN_SUITE,
     subcommands: [sub("run", "Triage and run open issues; split too-large ones into stacked PRs", {
       example: "loki issues run owner/repo --label bug --limit 10",
       positionals: [{ name: "repo", type: "string" }],
@@ -248,14 +273,14 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("quickstart", "FOLD", "bash", "Guided first build", "Onboarding path", { migrate: "loki \"<idea>\" in an empty folder", positionals: [{ name: "idea", type: "string" }] }),
   cmd("init", "REMOVED", "bash", "Scaffold from a template", "Templates predate v10", { migrate: "Use: loki \"<idea>\" in an empty folder", flags: [str("-t", "<template>", "Template name")] }),
   cmd("template", "REMOVED", "bash", "Manage PRD templates", "Engine-neutral", { migrate: "Use: loki start \"<one-line goal>\"" }),
-  cmd("verify", "KEEP", "bash", "Deterministic PR verification", "Legacy proof vs v10 verify split", { flags: [bool("--fast", "PR-scoped fast verify"), bool("--pr", "PR mode"), json, dyn("--base", "branches", "Base branch")], positionals: [{ name: "base", type: "dynamic", dynamic: "branches" }] }),
+  cmd("verify", "KEEP", "bash", "Deterministic PR verification", "Legacy proof vs v10 verify split", { flags: [bool("--fast", "PR-scoped fast verify"), bool("--pr", "PR mode"), json, dyn("--base", "branches", "Base branch")], positionals: [{ name: "base", type: "dynamic", dynamic: "branches" }], evidence: suite("receipt-roundtrip, 11.216.1 tree: VERIFIED, TAMPERED, UNSIGNED and UNCHECKED through the real CLI") }),
   cmd("keys", "FOLD", "bash", "Receipt-signing keys", "Receipt signing", { migrate: "loki receipt key", subcommands: [sub("export", "Print the public signing key (JWK)")] }),
   cmd("review", "HIDE", "bash", "Standalone code review with quality gates", "Gates are legacy-shaped", { subcommands: [sub("queue", "Open Loki PRs ranked by risk; low-risk passport-verified PRs marked ready", { flags: [json, str("--repo", "<owner/repo>", "Repository"), { name: "--pubkey", type: "path", desc: "Trusted receipt public key" }, bool("--mark", "Apply the loki-ready label")] })] }),
   cmd("dashboard", "FOLD", "bash", "Operations UI server", "Overlaps Control Plane", { migrate: "loki control open", subcommands: [sub("start", "Start"), sub("stop", "Stop"), sub("status", "Status"), sub("url", "Print URL"), sub("open", "Open in browser")] }),
   cmd("config", "KEEP", "bash", "Manage configuration", "Mixed legacy keys", { subcommands: [sub("show", "Show config"), sub("list", "List config (alias of show)"), sub("init", "Create config"), sub("edit", "Edit config"), sub("path", "Print config path"), sub("set", "Set a value"), sub("get", "Get a value")] }),
   cmd("mcp", "HIDE", "bash", "Launch the MCP server (stdio)", "Engine-neutral", { subcommands: [sub("install", "Register loki-mode in an MCP client config", { flags: [str("--client", "<name>", "claude, cursor, vscode or windsurf"), bool("--project", "Project-level config"), bool("--global", "User-level config"), bool("--print", "Print, write nothing")] })] }),
   cmd("acp", "HIDE", "bash", "Run Loki as an ACP agent", "Engine-neutral"),
-  cmd("stop", "KEEP", "bash", "Stop execution immediately, or at the next stage boundary with --graceful", "Session control", { flags: [bool("--graceful", "Stop at the next stage boundary (what loki cancel does; loki pause still pauses for loki resume)"), bool("--all", "Stop every loki runner on this machine")] }),
+  cmd("stop", "KEEP", "bash", "Stop execution immediately, or at the next stage boundary with --graceful", "Session control", { flags: [bool("--graceful", "Stop at the next stage boundary (what loki cancel does; loki pause still pauses for loki resume)"), bool("--all", "Stop every loki runner on this machine")], evidence: suite("cli-entrypoints, 11.216.1 tree: stop --graceful writes the stage-boundary cancel request") }),
   cmd("pause", "FOLD", "both", "Pause after the current session", "Session control; Bun writes the Loki 10 run request, bash keeps the legacy PAUSE file", { migrate: "loki stop --graceful" }),
   cmd("resume", "FOLD", "both", "Resume a paused or interrupted run", "Session control; Bun clears a Loki 10 pause, bash keeps the legacy resume", { migrate: "loki start" }),
   cmd("cancel", "FOLD", "both", "Cancel the active Loki 10 run at the next stage boundary", "Session control; Loki 10 only", { migrate: "loki stop --graceful" }),
@@ -350,6 +375,84 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("open", "REMOVED", "bash", "Deprecated alias of dashboard open", "Alias; use dashboard open", { migrate: "Use: loki control serve" }),
 ];
 
+/** Hub parts and documented features with their evidence (#777). The Hub page "What is real today" reads this list (hub rows in
+ *  ui/src/lib/pages.ts); state is the release state: live (released and on), prev (released, off until the switch in `behind` is
+ *  set), none (not built). A suite basis names the tree its log ran on. Preview switch names are the ones the code reads
+ *  (queue.ts queueOn, tenancy.ts tenancyOn, serve.ts LOKI_CP_ACCURACY, ask.ts askEnabled, outbox.ts outboxOn). */
+export type FeatureState = "live" | "prev" | "none";
+export interface FeatureSpec { part: string; surface: "hub" | "feature"; state: FeatureState; behind: string; evidence: Evidence }
+const CONTROL_UI = suite("control-ui, 11.213.0 tree");
+const NOT_BUILT = codeOnly("not built");
+const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
+const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
+export const FEATURES: readonly FeatureSpec[] = [
+  // ---- Hub parts ----
+  hub("Runs, labels, acceptance lines, proof, cost and signed receipts", "live", "GET /v1/runs, /v1/runs/:source/:run", CONTROL_UI),
+  hub("Live progress of a run", "live", "GET /v1/runs/:source/:run/events, /v1/runs/:source/:run/stream", CONTROL_UI),
+  hub("Stop, retry and answer a question from a run's page", "live", "POST /v1/runs/:source/:run/stop, /retry, /answer", CONTROL_UI),
+  hub("Start new work", "live", "POST /v1/start", CONTROL_UI),
+  hub("Start several open issues of a repository from its page", "live", "GET /v1/repos/issues, POST /v1/repos/start-issues", CONTROL_UI),
+  hub("See the contract before spending, then start with it", "live", "POST /v1/contract, /v1/contract/:id/start (loki start --dry-run --json; loopback bind)", CONTROL_UI),
+  hub("One row per piece of work, earlier attempts folded in", "live", "GET /v1/work", CONTROL_UI),
+  hub("Loki commands recorded as runs kept out of the work list", "live", "GET /v1/work (hidden)", CONTROL_UI),
+  hub("What holds a label, with each named file's change", "live", "GET /v1/runs/:source/:run/checks", CONTROL_UI),
+  hub("Whether a run's branch merges into its target", "live", "merge in GET /v1/runs/:source/:run", CONTROL_UI),
+  hub("Runner registry: kind, version and version behind, running and capacity, last heard, live, quiet or gone", "live", "GET /v1/runners, POST /v1/runners/report, DELETE /v1/runners/:id", CONTROL_UI),
+  hub("Decide each item that holds Ready for review, then mark the pull request ready", "live", "GET and POST /v1/runs/:source/:run/decisions, POST /v1/runs/:source/:run/ready (ready: loopback bind)", CONTROL_UI),
+  hub("Tell a running run something, or stop it after its current step", "live", "POST /v1/runs/:source/:run/steer, /stop-after-step (loopback bind)", CONTROL_UI),
+  hub("Spend, cost per verified change and cost per repository", "live", "GET /v1/stats, /v1/stats/outcomes, /v1/cost/repos", CONTROL_UI),
+  hub("Why runs fail", "live", "GET /v1/improve/causes", CONTROL_UI),
+  hub("Checking this machine", "live", "GET /v1/doctor (loki doctor --json)", NO_EVIDENCE),
+  hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
+  hub("Changes and the leader overview", "live", "GET /v1/changes, /v1/changes/:id, /v1/stats", CONTROL_UI),
+  hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("cli-entrypoints, 11.216.1 tree")),
+  hub("Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub", CONTROL_UI),
+  hub("Organisations, roles, scoped tokens and the audit list", "prev", "LOKI_TENANCY=1 on the Hub", CONTROL_UI),
+  hub("Did merged changes last", "prev", "LOKI_CP_ACCURACY=1 on the Hub", NO_EVIDENCE),
+  hub("Ask Loki about the record", "prev", "LOKI_CP_ASK=1 on the Hub", NO_EVIDENCE),
+  hub("Tracker and pull request updates survive an outage", "prev", "LOKI_OUTBOX=1 on the runner", NO_EVIDENCE),
+  hub("A container image of the Hub", "prev", "deploy/hub/Dockerfile and deploy/hub/compose.yaml; built from this repository, not published", NO_EVIDENCE),
+  hub("Helm chart for the Hub, and worker pods that take work from its queue", "prev", "deploy/helm/control-plane; not exercised on a real cluster", NO_EVIDENCE),
+  hub("Editing a contract's acceptance lines in the Hub", "none", "not built; the engine reads them from the issue or task, so edit the issue and preview again", NOT_BUILT),
+  hub("A note carried by Send back", "none", "not built; the retry route starts the same issue or task and reads no note", NOT_BUILT),
+  hub("Repository rules edited from the Hub", "none", "not built", NOT_BUILT),
+  hub("Single sign-on", "none", "not built", NOT_BUILT),
+  hub("A database other than the local file", "none", "not built", NOT_BUILT),
+  // ---- Documented features (release notes 11.213.0 to 11.216.1) ----
+  feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
+  feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
+  feat("The worktree is removed at the end once the pull request holds the work", "loki start owner/repo#N", realRun("removed at the end of three real runs")),
+  feat("Otherwise the worktree is kept with a printed reason", "loki start owner/repo#N", NO_EVIDENCE),
+  feat("A second start of an issue a live run holds names the holder; a dead holder's lease is taken over", "~/.loki/repos/.../issues", suite("one-line-goal, 11.213.0 tree")),
+  feat("With no git identity and no GitHub sign-in a run stops before any spend", "loki start", suite("one-line-goal, 11.213.0 tree")),
+  feat("A cost quote sized from the issue text, with no model call", "loki start, loki issues run", realRun("printed on real runs; the range missed the actual cost on all three")),
+  feat("The issue is claimed as the remote branch loki/issue-N", "loki start owner/repo#N", realRun("11.216.0: branch created, first commit claims the issue")),
+  feat("A second person or machine starting a claimed issue is stopped and shown the holder", "loki start owner/repo#N", NO_EVIDENCE),
+  feat("List claims and take a stopped holder's issue over", "loki claim list, loki claim --takeover N", NO_EVIDENCE),
+  feat("A failed or interrupted run frees its claim; a bare claim is taken over after a day", "LOKI_CLAIM_STALE_MIN", NO_EVIDENCE),
+  feat("The draft pull request opens as soon as the issue is claimed", "loki start owner/repo#N", realRun("11.216.0: the draft opened at the claim")),
+  feat("A run with nothing to deliver closes its early draft", "loki start owner/repo#N", NO_EVIDENCE),
+  feat("A rerun of an issue with an open Loki draft continues its open items", "loki start owner/repo#N", codeOnly("a real rerun was refused while the draft listed open items; use --fresh")),
+  feat("A reviewer finding still held becomes one question with choices; a fixable one gets one more builder turn", "loki start, loki answer --accept or --text", NO_EVIDENCE),
+  feat("The next step for each open item is written by a model and never says to rerun when that cannot help", "end of run, the Hub", codeOnly("a real run advised a rerun that was then refused")),
+  feat("Task size judged by a model", "loki start", realRun("intake size judged by a model on two real runs")),
+  feat("Example text in quotes inside an acceptance line is not read as something the change must add", "loki start", realRun("11.216.1: the lines a 11.216.0 run held were met")),
+  feat("The receipt is posted as one comment on the pull request for every outcome; cost left out on public repositories", "loki start owner/repo#N", realRun("comments on three pull requests, none with a cost line")),
+  feat("The receipt comment carries the signed envelope that verifies offline", "loki verify", codeOnly("on real runs the comment said the envelope was not issued; the local receipt is signed")),
+  feat("The receipt comment is edited in place on later pushes", "loki start owner/repo#N", NO_EVIDENCE),
+  feat("Trusted receipt keys decide verified, unchecked or unverified", "loki.yaml receipts.trusted_keys", suite("receipt-roundtrip, 11.216.1 tree")),
+  feat("Turn the receipt comment off", "loki.yaml receipts.pr_comment: false", NO_EVIDENCE),
+  feat("List this repository's Loki pull requests and receipts from any machine", "loki runs --remote", NO_EVIDENCE),
+  feat("One onboarding pull request with loki.yaml and a CODEOWNERS line", "loki onboard pr", NO_EVIDENCE),
+  feat("Instruction files read from the default branch at the base commit; hidden Unicode stripped", "AGENTS.md, CLAUDE.md", NO_EVIDENCE),
+  feat("Knowledge written into the run's pull request with a pointer in AGENTS.md and CLAUDE.md", ".loki-knowledge/", realRun("two pull requests carried the pages and the pointer")),
+  feat("The first knowledge page lists the setup and test commands that worked", ".loki-knowledge/KNOWLEDGE.md", codeOnly("the first real page had no test command and a whole script as the setup line")),
+  feat("Later runs read merged knowledge back; a fact is dropped when its symbol is gone", ".loki-knowledge/", NO_EVIDENCE),
+  feat("Show knowledge, turn it on or off", "loki knowledge show, on, off; LOKI_KNOWLEDGE=off", NO_EVIDENCE),
+  feat("Knowledge in its own pull request", "loki.yaml knowledge.delivery: separate-pr", NO_EVIDENCE, "prev"),
+  feat("Accept a held review question, or answer it in words", "loki answer <run> --accept, --text", NO_EVIDENCE),
+];
+
 export function classOf(c: CmdSpec): CmdClass {
   return c.cls ?? "HIDE";
 }
@@ -361,6 +464,16 @@ export const CORE_ORDER = ["start", "chat", "status", "verify", "receipt", "stop
 export function visibleCommands(): CmdSpec[] {
   const rank = (c: CmdSpec): number => { const i = (CORE_ORDER as readonly string[]).indexOf(c.name); return i < 0 ? CORE_ORDER.length : i; };
   return REGISTRY.filter((c) => c.cls === "KEEP").sort((a, b) => rank(a) - rank(b));
+}
+
+/** The core commands `loki --help` lists under EXPERIMENTAL_HEADING: visible and code-only, in CORE_ORDER. */
+export function experimentalCoreCommands(): CmdSpec[] {
+  return visibleCommands().filter((c) => evidenceOf(c).cls === "code-only");
+}
+
+/** Commands (any class but REMOVED) with evidence beyond code, by class; `loki help all` names them. */
+export function provenCommands(cls: Exclude<EvidenceClass, "code-only">): CmdSpec[] {
+  return REGISTRY.filter((c) => c.cls !== "REMOVED" && evidenceOf(c).cls === cls);
 }
 
 export function allNames(c: CmdSpec): string[] {

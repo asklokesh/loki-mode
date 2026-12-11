@@ -3,7 +3,7 @@
 // Guard: scripts/generate-stale-zero.sh --check fails when the committed file differs from this output.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { REGISTRY, classOf, registryPaths, type CmdClass } from "./registry.ts";
+import { EVIDENCE_WORD, REGISTRY, classOf, evidenceOf, registryPaths, type CmdClass } from "./registry.ts";
 
 export interface Row {
   command: string;
@@ -11,16 +11,18 @@ export interface Row {
   cls: CmdClass;
   reason: string;
   migrate: string;
+  evidence: string;
 }
 
 export function inventoryRows(): Row[] {
   const rows: Row[] = [];
   for (const c of REGISTRY) {
     const where = c.where === "both" ? "bun route, bash fallthrough" : c.where === "bun" ? "loki-ts/src/cli.ts" : "autonomy/loki";
-    rows.push({ command: c.name, where, cls: classOf(c), reason: c.reason ?? c.desc, migrate: c.migrate ?? "" });
+    const evidence = classOf(c) === "REMOVED" ? "" : EVIDENCE_WORD[evidenceOf(c).cls];
+    rows.push({ command: c.name, where, cls: classOf(c), reason: c.reason ?? c.desc, migrate: c.migrate ?? "", evidence });
     for (const a of c.aliases ?? []) {
       if (a.startsWith("-")) continue;
-      rows.push({ command: a, where, cls: classOf(c), reason: `Alias of ${c.name}`, migrate: "" });
+      rows.push({ command: a, where, cls: classOf(c), reason: `Alias of ${c.name}`, migrate: "", evidence });
     }
   }
   return rows;
@@ -51,8 +53,9 @@ export function renderDoc(repoRoot: string): string {
   out.push("## Counts", "");
   for (const k of ["KEEP", "HIDE", "FOLD", "REMOVED"]) out.push(`- ${k}: ${counts[k]}`);
   out.push(`- Total rows: ${rows.length}`, `- Registry paths (commands and nested subcommands): ${registryPaths().length}`, "");
-  out.push("## Commands", "", "| Command | Where dispatched | Class | Reason | Replacement |", "| --- | --- | --- | --- | --- |");
-  for (const r of rows) out.push(`| ${r.command} | ${r.where} | ${r.cls} | ${r.reason} | ${r.migrate.replace(/\|/g, "\\|")} |`);
+  out.push("## Commands", "", "Evidence (#777): real run, suite (a passing leg in a finished suite log on a release tree) or code only (nothing has shown it working; it still runs). `loki --help` lists code-only core commands under Experimental.", "");
+  out.push("| Command | Where dispatched | Class | Evidence | Reason | Replacement |", "| --- | --- | --- | --- | --- | --- |");
+  for (const r of rows) out.push(`| ${r.command} | ${r.where} | ${r.cls} | ${r.evidence} | ${r.reason} | ${r.migrate.replace(/\|/g, "\\|")} |`);
   out.push("", "## Registry gaps (nested paths dispatched but not yet in the registry)", "");
   if (!gaps.length) out.push("None.");
   else for (const [top, n] of [...byTop.entries()].sort()) out.push(`- ${top}: ${n}`);
