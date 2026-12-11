@@ -28,11 +28,13 @@ type SchemaTransform = (schema: Record<string, unknown>) => Record<string, unkno
 let _toApiSchema: SchemaTransform | null = null; // #250: the SDK's own transformJSONSchema (the one its zod/json-schema helpers use)
 async function loadSdk(): Promise<typeof Anthropic | null> {
   if (_sdk) return _sdk;
-  try {
-    _sdk = (await import("@anthropic-ai/sdk")).default;
-    _toApiSchema = (await import("@anthropic-ai/sdk/lib/transform-json-schema")).transformJSONSchema;
-  } catch { _sdk = null; _toApiSchema = null; }
+  try { _sdk = (await import("@anthropic-ai/sdk")).default; } catch { _sdk = null; }
   return _sdk;
+}
+async function loadSchemaTransform(): Promise<SchemaTransform | null> {
+  if (_toApiSchema) return _toApiSchema;
+  try { _toApiSchema = (await import("@anthropic-ai/sdk/lib/transform-json-schema")).transformJSONSchema; } catch { _toApiSchema = null; }
+  return _toApiSchema;
 }
 void loadSdk(); // eager, as the static import was: sync callers (sdkJudgeAvailable) see a client once the module settles
 import { estimateTokens } from "../providers/price_table.ts";
@@ -446,10 +448,10 @@ export async function judgeJsonOutcome(params: JudgeParams): Promise<JudgeOutcom
   // #295: a schema carrying a literal the static schema files do not (run data, a secret) is refused before it reaches the API's 24h schema cache.
   try { assertStaticSchema(params.schema); } catch (e) { process.stderr.write(`[judge] ${(e as Error).message}\n`); return { kind: "malformed" }; }
   // #250: the API rejects keywords such as minLength, maximum and maxItems, so the request carries the SDK's strict form of the schema.
-  await loadSdk();
-  if (!_toApiSchema) return { kind: "transport" }; // no SDK: no client either, the same outcome runJudge would return
+  const toApiSchema = await loadSchemaTransform();
+  if (!toApiSchema) return { kind: "transport" }; // no SDK: no client either, the same outcome runJudge would return
   let apiSchema: Record<string, unknown>;
-  try { apiSchema = _toApiSchema(params.schema); } catch (e) { process.stderr.write(`[judge] schema: ${(e as Error).message}\n`); return { kind: "malformed" }; }
+  try { apiSchema = toApiSchema(params.schema); } catch (e) { process.stderr.write(`[judge] schema: ${(e as Error).message}\n`); return { kind: "malformed" }; }
   const o = await runJudge(params, apiSchema);
   if (o.kind !== "ok") return o;
   let obj: unknown;
