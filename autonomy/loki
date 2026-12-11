@@ -4457,14 +4457,14 @@ PYRUN
 _deploy_run_verdict() {
     local dir="$1" rp="$2" id rc=0 out f head tree base dsha got
     id="$(basename "$(dirname "$rp")")"
-    f="$(python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));print(*(str(r.get(k) or "-") for k in ("head_sha","tree","base_sha","diff_sha256")))' "$rp" 2>/dev/null)" || f="- - - -"
+    f="$(python3 -I -c 'import json,sys;r=json.load(open(sys.argv[1]));print(*(str(r.get(k) or "-") for k in ("head_sha","tree","base_sha","diff_sha256")))' "$rp" 2>/dev/null)" || f="- - - -"
     read -r head tree base dsha <<< "$f"
     got="$(git -C "$dir" rev-parse "${head}^{tree}" 2>/dev/null)" || got=""
     if [ "$tree" = "-" ] || [ "$got" != "$tree" ]; then
         printf '%s' "receipt ${id} records tree ${tree} but its head commit has tree ${got:-unknown}"
         return 0
     fi
-    got="$(git -C "$dir" diff-tree -r -z --raw --no-renames --no-abbrev -O/dev/null "$base" "$head" -- . ':(exclude).loki' 2>/dev/null | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" || got=""
+    got="$(git -C "$dir" diff-tree -r -z --raw --no-renames --no-abbrev -O/dev/null "$base" "$head" -- . ':(exclude).loki' 2>/dev/null | python3 -I -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)" || got=""
     if ! git -C "$dir" cat-file -e "${base}^{commit}" 2>/dev/null || [ "$got" != "$dsha" ]; then
         printf '%s' "receipt ${id}: the change from its base ${base:0:12} to ${head:0:12} does not re-derive to its diff_sha256 here, so it cannot be tied to this tree"
         return 0
@@ -5210,7 +5210,7 @@ _deploy_try_execute() {
     rp="$(_deploy_run_receipt "$dir")"
     run_id="$(basename "$(dirname "$rp")")"
     anchor="$(git -C "$dir" rev-parse HEAD 2>/dev/null || printf '')"
-    rsha="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("receipt_sha256") or "")' "$rp" 2>/dev/null || printf '')"
+    rsha="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("receipt_sha256") or "")' "$rp" 2>/dev/null || printf '')"
 
     echo ""
     echo -e "${GREEN}Evidence gate PASSED.${NC} Receipt ${run_id:-unknown} VERIFIED this tree (${anchor:0:12})."
