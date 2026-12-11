@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.232.0 - the legacy engine is removed; a spec of any size runs on the default engine
+
+About 63,000 lines deleted. One engine remains. Nothing here was run through the test suites or a real issue run yet; see Limits.
+
+### Changed
+- A spec file of any size runs on the default engine. A spec over 100,000 bytes reaches the run as its file: the task names the file, its size and hash, lists its headings and the file paths it names, carries its first 20,000 bytes, and tells the session to read all of it. Acceptance lines are read from the whole file. Before this, a spec over 128 KiB was handed to the legacy engine, because Loki passed the text as one command-line argument and one environment variable, which Linux caps per string.
+- `loki start --deploy` builds on the default engine, then runs the gated deploy.
+- `loki edit`, `loki chat`, `loki quickstart`, `loki grill`, `loki docs`, `loki wiki` and `loki magic` no longer load the repository's own Claude Code settings; they load the user's (#668). `loki review --ultra` is the one command left that does, because the Claude CLI gives that subcommand no switch for it.
+
+### Removed
+- The legacy engine (`autonomy/run.sh`) and the 30 scripts only it reached (#777). `--engine legacy` and `LOKI_ENGINE=legacy` are refused with one line saying the same task runs on the default engine. No size refusal remains.
+- The bash bodies of the 29 commands the CLI has refused since 11.130.0, their helpers and dispatch arms (#777). The one-line refusals are unchanged. Sub-routes that still reached three of them now refuse too: `loki analyze code`, `loki analyze context`, `loki memory compound`, `loki report dogfood`, `loki github sync`, `loki github export`, `loki github pr`.
+- `loki internal phase1-hooks`, `loki internal skill-checks` and the five modules only the legacy loop loaded.
+- The trusted push code every pull request push used was being read out of the legacy engine's file; it now lives in the push script itself, unchanged.
+
+### Size
+- 121 files, 1,106 lines added, 62,975 deleted. 420 `LOKI_` names no longer appear anywhere in the repository.
+
+### Evidence
+- Type check clean; shell syntax clean on every touched file; the release syntax gate passes.
+- Each remaining refusal in the router was called directly once.
+
+### Limits
+- No test suite was run on this release. One full pass over all releases since 11.216.1 is owed (#818). The new legs (a 200 KB spec reaching the plan stage; the routed helper commands) have not run.
+- No real run: `loki start --deploy` on the default engine and the sandbox launch have not been run.
+- The 128 KiB limit only exists on Linux, so the large-spec fix cannot be shown on macOS.
+- One-turn judge calls have no tools, so for a large spec they see its head, headings and path, not the whole file. Acceptance lines read from a spec are still cut at 50.
+- On the Claude CLI route the prompt still travels as one command-line argument, so a very large issue body or brief can hit the same operating-system limit on Linux. The fix (prompt on standard input) is in the next release.
+- Settings that only the legacy engine read are still documented in places; they are removed in a later batch.
+
+### Truth meter
+- Truth meter: not measured on this candidate (2f5c646a6); no score exists on this machine.
+
 ## v11.231.0 - run tokens for queue workers, masked proof output, the test suites move to user defaults
 
 Twenty open issues built or deleted in one batch. Nothing here was run through the test suites or a real issue run yet; see Limits.
