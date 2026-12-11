@@ -615,6 +615,39 @@ L8 null"
 [ "$CLU" = "$CLU_WANT" ] && ok "continue-latest: a continue reads the newest attempt on the draft (trailer, else chain and head), the body when that attempt ran elsewhere; a draft with every line met and only findings open is a fix run whose brief, size and proof follow the findings" \
     || bad "continue-latest gave: $(printf '%s' "$CLU" | tr '\n' '|')"
 
+# --- SEAL-FIX-CARRY (#816): the seal judge's "fixable" instruction reaches the next run's builder, as an implement-stage one does ----------------------------
+# The seal judge records fixable verdicts with their findings on its "judge" event (xreview.ts sealFixableOf); a continue maps them onto the receipt's
+# "cross-review block|flag" holds (issues_run.ts uncutFinding) with the implement suffix " (Loki's judge: ...)". With no event, a decision verdict or a
+# finding that does not match, the hold is unchanged. A draft read without its run folder says the advice is not available. Written, not run in the suite.
+# Plants (each shown red, then restored, in direct runs from source): sealFixableOf keeps a decision verdict (SF1 reads 2 entries); the seal-line mapping removed (SF2 has no suffix); the match on the whole text, not the first 120 characters
+# (SF3 loses its suffix); ADVICE_MISSING added whatever the source (SF4 run-folder line carries it); the fix-run note dropped (SF5 reads false).
+SFD="$T/sf-run"; mkdir -p "$SFD"
+SFC="$(ROOT="$ROOT" D="$SFD" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts"), x = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), fs = await import("node:fs"), D = process.env.D, r = {};
+const F1 = "the retry loop in src/queue.ts never stops when the broker refuses the connection", F2 = "the cache key ignores the tenant id, so two tenants share one entry";
+const vs = [{ n: 1, kind: "fixable", confidence: 0.9, evidence: [], reason: "r", instruction: "stop after five attempts and log the last error" }, { n: 2, kind: "decision", confidence: 0.9, evidence: [], reason: "r", question: "q" }, { n: 3, kind: "fixable", confidence: 0.5, evidence: [], reason: "r", instruction: "low" }];
+r.sf1 = x.sealFixableOf([F1, F2, "third"], vs);
+const ev = (o) => JSON.stringify({ type: "judge", stage: "seal", data: { key: "seal-review-adjudicate", ...o } });
+const LONG = "the handler in src/api/orders.ts accepts a negative quantity and writes it to the ledger " + "without any bound ".repeat(30);
+fs.writeFileSync(D + "/events.jsonl", [ev({ fixable: [{ finding: "an older finding from a closure round", instruction: "old" }] }), ev({ fixable: [...r.sf1.fixable, { finding: LONG.slice(0, 300), instruction: "reject a quantity below one" }] }), JSON.stringify({ type: "stage.completed", stage: "implement", data: { review_state: { still_open: ["CUT"], still_open_full: ["CUT whole"] } } })].join("\n") + "\n");
+const u = m.uncutFinding(D);
+r.sf2 = [u("cross-review block (claude): " + F1), u("cross-review flag (claude): " + F2), u("reviewer finding still open after the fix: CUT"), u("not run: e2e")];
+r.sf3 = [u("cross-review block (claude): " + LONG).endsWith("(Loki\x27s judge: reject a quantity below one)"), u("cross-review block (claude): an older finding from a closure round")];
+const none = process.env.D + "/none"; fs.mkdirSync(none); r.sf3b = m.uncutFinding(none)("cross-review block (claude): " + F1);
+const body = (l) => "## What is open\n- " + l;
+r.sf4 = [m.draftHolds(D, { runId: null, body: body("cross-review block (claude): " + F1) }).from, m.draftHolds(D, { runId: null, body: body("not addressed: a line") }).from];
+const rec = { pr_url: "u", branch: "loki/e10-x", head_sha: "a".repeat(40), base_sha: "a".repeat(40), holds: ["reviewer finding still open after the fix: F"], holds_from: "the signed receipt comment of e10-x on the pull request; " + m.ADVICE_MISSING, continues: { run_id: "e10-20261201T000000Z-aa01", lines_met: 1, lines_total: 1, findings: 1, fix_run: true } };
+r.sf5 = [m.continueTaskBlock(rec).includes("Note: " + m.ADVICE_MISSING), m.continueTaskBlock({ ...rec, holds_from: "the receipt of e10-x" }).includes(m.ADVICE_MISSING)];
+console.log(JSON.stringify(r));' 2>&1)"
+echo "    $SFC"
+SFQ() { python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv[3]) else 1)' "$SFC" "$1" "$2" 2>/dev/null; }
+SFQ sf1 '{"fixable": [{"finding": "the retry loop in src/queue.ts never stops when the broker refuses the connection", "instruction": "stop after five attempts and log the last error"}]}' && ok "SF1 sealFixableOf keeps only fixable verdicts at the confidence bar, each with its finding" || bad "SF1: $SFC"
+SFQ sf2 '["cross-review block (claude): the retry loop in src/queue.ts never stops when the broker refuses the connection (Loki'"'"'s judge: stop after five attempts and log the last error)", "cross-review flag (claude): the cache key ignores the tenant id, so two tenants share one entry", "reviewer finding still open after the fix: CUT whole", "not run: e2e"]' && ok "SF2 a seal-review hold the last seal judgment called fixable carries the instruction; a decision finding, the implement mapping and other holds are unchanged" || bad "SF2: $SFC"
+SFQ sf3 '[true, "cross-review block (claude): an older finding from a closure round"]' && SFQ sf3b '"cross-review block (claude): the retry loop in src/queue.ts never stops when the broker refuses the connection"' && ok "SF3 a receipt hold longer than the judged cut still matches on its first 120 characters; only the last seal judgment counts; a run with no events leaves the hold as it is" || bad "SF3: $SFC"
+SFQ sf4 '["the pull request body; the earlier run'"'"'s fix advice is not available on this machine", "the pull request body"]' && ok "SF4 holds read without the run folder say the earlier run's fix advice is not available on this machine, only when a review hold is carried" || bad "SF4: $SFC"
+SFQ sf5 '[true, false]' && ok "SF5 the fix-run brief repeats the missing-advice note only when the holds source carries it" || bad "SF5: $SFC"
+
 # --- whole-first on every model: an issue runs whole whatever model implements it; LOKI_ISSUE_WHOLE_FIRST=0 is the split, opt-in ----------------------
 # Re-pinned for c83ef2483 (2026-11-16, "Every model runs an issue whole"): issueWholeFirst used to keep the split for a run that implements on Haiku; measured
 # again with the proof loop (FireLater#24 on Haiku: whole met 10 of 10 lines at $0.26 to $0.33, the split FAILED at $1.94), it returns true for every model.
