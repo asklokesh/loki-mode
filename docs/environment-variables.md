@@ -308,26 +308,37 @@ registry credentials a build needs (`NPM_TOKEN` and the like) are kept. The
 `session.started` event records how many were withheld (`secrets_withheld`).
 
 If your tests need one of them inside the session (a database password, a
-cloud key), list it in your own Loki settings file,
-`~/.config/loki-mode/settings.json`:
+cloud key), list it in your own Loki settings file:
 
-```json
-{ "session": { "keep_env": ["SENTRY_AUTH_TOKEN", "MYCLOUD_*"] } }
+```bash
+loki config set --global session.keep_env 'PGPASSWORD,MYCLOUD_*'
 ```
+
+That writes `~/.config/loki-mode/settings.json`
+(`{ "session": { "keep_env": "PGPASSWORD,MYCLOUD_*" } }`; a JSON list works too).
+Without `--global` the command refuses: the list is yours, never the project's.
 
 Each entry is an exact name or a prefix ending in `*`; a comma-separated string
 works too. Listed names are kept in every session of the run, even when they
-look like secrets. The file is read once per run, so a session cannot widen
-the list for a later session. A listed name that is not set is
+look like secrets, container sessions included, and database connection
+settings too (a session given the run's own scratch folder otherwise gets none
+of them). Each `session.started` event records `secrets_kept_by_user` and the
+names in `secrets_kept_by_user_names` (never a value), so a reviewer can see
+what the agent could read. When something is withheld and your list is empty,
+the run prints one line on stderr saying how to keep a name (not with `--json`
+or `--quiet`; it is also on the first `session.started` as `secrets_hint`).
+The file is read once per run, and a session can neither read nor write it
+(it is on the same deny list as `~/.ssh` and `~/.aws`). A listed name that is not set is
 ignored. A malformed entry prints one line and is skipped; it never stops a
 run. The list is read only from that file in your home folder: a repository's
 `loki.yaml`, `.loki/config.yaml`, `.loki/config/settings.json` or `.env`
 cannot add to it, so a repository cannot ask for your cloud keys. The GitHub
 token names (`GH_TOKEN`, `GITHUB_TOKEN` and the enterprise pair) are governed by
 `LOKI_ALLOW_AGENT_GITHUB_TOKEN`, not by this list.
-Database connection settings (`PGPASSWORD`, `DATABASE_URL`, `DB_PASSWORD` and
-the like) are still removed, listed or not, from the sessions that get the
-run's own scratch folder (implement and prove).
+Model calls that are not agent sessions (one-turn judges, the patch
+protocol, the review agent) keep only the model provider's login and the
+package registry credentials: your list
+does not reach them.
 
 ## Steering the loop
 

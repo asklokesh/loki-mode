@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeF
 import { dirname, join, resolve } from "node:path"; import { tmpdir } from "node:os"; import { randomUUID } from "node:crypto";
 import { archivePriorCosts, writeProviderCost, stageMedianGapMs } from "../providers/provider_cost.ts";
 import { MODEL_ROUTES, modelRouteModel, routeSpecFromEnv } from "../providers/model_routes.ts";
-import { providerAuthName, withholdSessionSecrets } from "../util/credential_env.ts";
+import { providerAuthName, withholdSessionSecrets, sessionSecretsOf, takeKeepHint, userKeepsName, secretShapedName } from "../util/credential_env.ts";
 import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
 import { recordSessionCost, resultCostPath, tokensUnmeasured, UNMETERED } from "./cost.ts";
 import { hooks } from "./hooks.ts";
@@ -152,7 +152,8 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   delete env["LOKI_SCRATCH"]; delete env["LOKI_SCRATCH_SINCE"]; delete env["LOKI_E10_TASK_MEMORY_DIR"]; delete env["LOKI_E10_TASK_CARD"]; delete env["LOKI_E10_CARD_BASE"]; delete env["LOKI_E10_CARD_RUN_DIR"]; // Q1 RUN-SCRATCH: never inherited, so a user's own value can never relax the host guard; TASK MEMORY: only the implement stage's sessionEnv names a memory directory
   if (opts.sessionEnv) for (const [k, v] of Object.entries(opts.sessionEnv)) env[k] = v;
   if (ultracodeDecision(opts, cfg)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it
-  if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k)) delete env[k]; // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
+  let connWithheld = 0; // SESSION-KEEP: a connection setting the person listed (session.keep_env) is kept; a secret-shaped one removed here counts as withheld
+  if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k) && !userKeepsName(k)) { if (secretShapedName(k, env[k])) connWithheld++; delete env[k]; } // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
   if (opts.pathAppend?.length) env["PATH"] = [...(env["PATH"] ?? "").split(":").filter(Boolean), ...opts.pathAppend].join(":"); // candidate 1 env card: append only
   const gap = cfg.lokiRoot ? stageMedianGapMs(cfg.lokiRoot, opts.stage) : null; // #244: the persisted median call gap of this stage picks the cache TTL in engine10CacheTtlEnv
   if (gap !== null) env["LOKI_E10_CACHE_GAP_MS"] = String(gap); else delete env["LOKI_E10_CACHE_GAP_MS"];
@@ -191,11 +192,11 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const caps = cfg.provider === "claude" && env["LOKI_E10_FULL_SESSION"] !== "1" && !bare ? hooks.effort?.caps?.(opts.stage, opts.roleModel || process.env["LOKI_MODEL_OVERRIDE"] || sessionPinModel(process.env) || (pin && pin !== PROVIDER_DEFAULT_MODEL ? pin : "") || opts.model || cfg.model || resolveModel(cfg.provider)) : undefined; // A whole-issue session (LOKI_E10_FULL_SESSION, set above) has no turn or token cap on any model: the 45-turn Haiku cap was sized from small bench tasks and cut every Haiku issue run off mid-work. E5: the model the call really runs on (override, session pin, router pin, then the run model); Haiku implement and fix sessions stop at a turn and token cap, and a fix with no product edit
   if (caps) env["LOKI_E10_STOP_RULES"] = JSON.stringify(caps); else delete env["LOKI_E10_STOP_RULES"];
   // SESSION-SECRETS (#827, fleet lane 3): last, so nothing above re-adds one. Secret-shaped names leave the session's environment except the
-  // provider's own auth (and a configured model route's token); everything else, toolchain and proxy variables included, is kept. Count only.
+  // provider's own auth (and a configured model route's token); everything else, toolchain and proxy variables included, is kept. Counts, plus the names the person kept (session.keep_env), never a value.
   // Names Loki put in this call's sessionEnv are its own and kept; the Bedrock, Vertex and Foundry switches may live in ~/.claude/settings.json, so they are read there too.
   const routeVars = cfg.provider === "claude" && routeSpecFromEnv(env) !== "" ? [...Object.values(MODEL_ROUTES).flatMap((r) => (r.tokenVar ? [r.tokenVar] : [])), "LOKI_MODEL_API_KEY"] : [];
   const own = new Set(Object.keys(opts.sessionEnv ?? {})), authEnv = cfg.provider === "claude" ? { ...userAuthSettings(env).env, ...env } : env;
-  secretsWithheld.set(env, withholdSessionSecrets(env, (k) => own.has(k) || providerAuthName(k, cfg.provider, authEnv, routeVars)));
+  secretsWithheld.set(env, withholdSessionSecrets(env, (k) => own.has(k) || providerAuthName(k, cfg.provider, authEnv, routeVars), undefined, connWithheld));
   return env;
 }
 const secretsWithheld = new WeakMap<NodeJS.ProcessEnv, { withheld: number; registryKept: number }>();
@@ -274,7 +275,7 @@ export function containerRunArgv(o: { image: string; name: string; cwd: string; 
   const inMount = (v: string): boolean => o.mounts.some((m) => within(v, m.dst)), names: string[] = [], dropped: string[] = [];
   const auth = { ...userAuthSettings(o.env).env, ...o.env };
   for (const [k, v] of Object.entries(auth)) {
-    if (v === undefined || !(CONTAINER_ENV.test(k) || providerAuthName(k, "claude", auth))) continue;
+    if (v === undefined || !(CONTAINER_ENV.test(k) || providerAuthName(k, "claude", auth) || (userKeepsName(k) && k in o.env))) continue; // SESSION-KEEP: a name the person listed (and childEnv kept) reaches a container session too
     if (/^(LOKI_SDK_NODE_MODULES|LOKI_CLAUDE_CLI)$/.test(k) || (k.startsWith("LOKI_") && v.startsWith("/") && !v.includes(":") && !inMount(v))) { dropped.push(k); continue; } // a host path or host binary the container cannot see
     names.push(k);
   }
@@ -402,7 +403,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; let lastDone = 0, lastDoneMs: number | null = null; // ULTRACODE: the decision childEnv made; the watchdog credit below
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, isolation: sessionIsolationTier(cfg.provider), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT

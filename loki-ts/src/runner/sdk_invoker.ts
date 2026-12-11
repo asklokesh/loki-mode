@@ -17,6 +17,7 @@
 
 import { isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { redactSecrets } from "../util/redact.ts";
 import { inferenceGeoParam } from "../providers/model_routes.ts";
+import { claudeCallEnv } from "../util/credential_env.ts";
 import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
 import { tmpdir } from "node:os";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -582,7 +583,7 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
   try {
     const q = queryOverride ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ToolLessQuery);
     const { thinking, effort } = toolLessThinking(p.thinking);
-    const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+    const env: Record<string, string> = await claudeCallEnv(process.env); // SESSION-KEEP (#827): no secret the one-turn call has no use for (credential_env.ts)
     for (const k of Object.keys(env)) if (k.startsWith("LOKI_E10_")) delete env[k];
     env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(p.maxTokens); // the Agent SDK has no max-tokens option; the CLI reads this env
     if (p.noCache) env["DISABLE_PROMPT_CACHING"] = "1";

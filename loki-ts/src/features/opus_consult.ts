@@ -22,6 +22,7 @@ import { keptUnderLean } from "../util/cost_profile.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { withChildLedger } from "../util/child_ledger.ts";
 import { run } from "../util/shell.ts";
+import { claudeCallOverlay } from "../util/credential_env.ts";
 import { createHash } from "node:crypto";
 import { treeFingerprint } from "../util/anti_loop.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -60,7 +61,7 @@ export function consultCallFor(model: string, lokiDir: string, env: NodeJS.Proce
   if (env.LOKI_E10_INVOKER === "cli") return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model); // ROLE-MODELS: the receipt's models_by_role
     try {
-      const r = await withChildLedger(run, lokiDir, phase, model)([env.LOKI_CLAUDE_CLI || "claude", "-p", prompt, "--output-format", "json", "--tools", "", "--model", model, "--system-prompt", system, "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs, group: true });
+      const r = await withChildLedger(run, lokiDir, phase, model)([env.LOKI_CLAUDE_CLI || "claude", "-p", prompt, "--output-format", "json", "--tools", "", "--model", model, "--system-prompt", system, "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs, group: true, env: await claudeCallOverlay() }); // SESSION-KEEP (#827): the inherited environment (as before) minus every secret a tool-less call has no use for
       const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
       const ok = r.exitCode === 0 && !j.is_error && typeof j.result === "string" && j.result.trim() !== "";
       return { text: ok ? (j.result as string) : null, usd: typeof j.total_cost_usd === "number" ? j.total_cost_usd : null, outcome: ok ? "ok" : "failed" };

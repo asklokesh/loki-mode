@@ -219,8 +219,8 @@ export function takeKeepHint(env: NodeJS.ProcessEnv): string | undefined {
 /** Mutates env: deletes every secret-shaped name that keep() does not claim, that is not a package-registry credential and that the person did not
  *  list in session.keep_env (userKeep, read from their settings file by default). Returns counts, the NAMES the person's list kept (never a value),
  *  and, when something is withheld while the person's list is empty, hint: one sentence saying how to keep a name (takeKeepHint gives it once). */
-export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean, userKeep: readonly string[] = userSessionKeepList()): SessionSecretsResult {
-  let withheld = 0, registryKept = 0;
+export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: string) => boolean, userKeep: readonly string[] = userSessionKeepList(), alreadyWithheld = 0): SessionSecretsResult {
+  let withheld = alreadyWithheld, registryKept = 0; // alreadyWithheld: secret-shaped names the caller removed before calling (session.ts connection settings)
   const keptByUserNames: string[] = [];
   for (const [k, v] of Object.entries(env)) {
     if (!secretShapedName(k, v) || keep(k)) continue;
@@ -237,11 +237,34 @@ export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: stri
   return out;
 }
 
+/** The environment for a model call that is not an agent session (a tool-less judge or consult, the patch protocol, the review agent): every
+ *  secret-shaped name leaves except the provider's own login (authEnv: where the Bedrock, Vertex and Foundry switches are read) and the package-registry
+ *  class. The person's keep list does not apply: such a call has no use for their project secrets. A copy; env is not changed. */
+export function modelCallEnv(env: NodeJS.ProcessEnv, provider = "claude", authEnv: NodeJS.ProcessEnv = env): NodeJS.ProcessEnv {
+  const out = { ...env };
+  withholdSessionSecrets(out, (k) => providerAuthName(k, provider, authEnv), []);
+  return out;
+}
+/** modelCallEnv for a Claude call, with the Bedrock, Vertex and Foundry switches also read from the person's Claude settings (as childEnv does).
+ *  Loaded lazily: runner/providers.ts imports this module. */
+export async function claudeCallEnv(env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
+  const { userAuthSettings } = await import("../runner/providers.ts");
+  return modelCallEnv(env, "claude", { ...userAuthSettings(env).env, ...env }) as Record<string, string>;
+}
+/** claudeCallEnv(process.env) as an overlay for util/shell.ts run(), which lays opts.env over process.env: every withheld name is present with the
+ *  value undefined, which removes it from the child (Bun.spawn drops an undefined value). */
+export async function claudeCallOverlay(): Promise<Record<string, string>> {
+  const kept = await claudeCallEnv(process.env), out: Record<string, string | undefined> = { ...kept };
+  for (const k of Object.keys(process.env)) if (!(k in kept)) out[k] = undefined;
+  return out as Record<string, string>;
+}
+
 // SESSION-SECRETS item 2: the user's credential stores a session never reads, as absolute paths. One list, three readers: the Read deny rules of both
 // Claude routes and the OS sandbox's denyRead (runner/providers.ts), and the command guard's credential rule (validate-bash.sh, through the guard
 // config file runner/host_guard.ts writes). Home-anchored on purpose: a repository's own .npmrc or .docker folder stays readable.
 export const HOME_CREDENTIAL_STORES = [".ssh", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
-  ".docker/config.json", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".loki/keys", ".loki/credentials", ".loki/control"] as const;
+  ".docker/config.json", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".loki/keys", ".loki/credentials", ".loki/control",
+  ".config/loki-mode/settings.json"] as const; // the last: the person's session.keep_env list (SESSION-KEEP), so a session can neither read nor widen it
 /** The credential paths for this env (HOME, the receipt key file, the Claude config dir, the Hub database) plus the run's own Hub token file under cwd.
  *  Each path also by its real path when that differs, since a deny rule does not follow links. */
 export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?: string): string[] {

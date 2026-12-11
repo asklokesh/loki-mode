@@ -2855,5 +2855,46 @@ has "session keep: a list in the repository's loki.yaml, .loki/config.yaml, .lok
 mkdir -p "$SKR/sk-inside/.config/loki-mode"; cp "$SKH/.config/loki-mode/settings.json" "$SKR/sk-inside/.config/loki-mode/"
 SK3="$(sk_run "$SKR" "$SKR/sk-inside")"
 has "session keep: a settings file that resolves inside the working directory is refused" "$SK3" "sentry=false cloud=false stripe=false kept=0:"
+# The list wins for connection settings: a listed PGPASSWORD reaches a session given the run's scratch folder (implement, prove) and a container
+# session's allowlist; an unlisted DB_PASSWORD is still removed there and counted as withheld. A non-session model call (modelCallEnv: tool-less
+# judges, the patch protocol, the review agent; claudeCallOverlay through run()) keeps only the provider login, never the person's list. Plants: drop `&& !userKeepsName(k)` at the
+# connection delete (pg=false); drop the connection count (withheld=1); drop the container userKeepsName arm (container=false).
+SK4="$(cd "$T/sk-empty" && env -i PATH="$PATH" HOME="$T/sk-home2" TMPDIR="${TMPDIR:-/tmp}" SK_SRC="$ROOT/loki-ts/src" PGPASSWORD=x DB_PASSWORD=x STRIPE_SECRET_KEY=x ANTHROPIC_API_KEY=x \
+  bun --no-env-file --config=/dev/null -e '
+const fs = await import("node:fs"); fs.mkdirSync(process.env.HOME + "/.config/loki-mode", { recursive: true });
+fs.writeFileSync(process.env.HOME + "/.config/loki-mode/settings.json", JSON.stringify({ session: { keep_env: ["PGPASSWORD"] } }));
+const s = await import(process.env.SK_SRC + "/engine10/session.ts"), c = await import(process.env.SK_SRC + "/util/credential_env.ts");
+const call = { stage: "implement", brief: "b", tier: "development", iterationId: "sk4", limitS: 60, signal: new AbortController().signal, sessionEnv: { LOKI_SCRATCH: process.env.TMPDIR } };
+const e = s.childEnv(call, { provider: "claude" }), r = c.sessionSecretsOf(e);
+const plan = s.containerRunArgv({ image: "x", name: "x", cwd: process.cwd(), uid: 1, gid: 1, hardening: [], mounts: [], env: e });
+const m = c.modelCallEnv({ ...process.env }), sh = await import(process.env.SK_SRC + "/util/shell.ts");
+const cli = (await sh.run(["/bin/sh", "-c", "echo ${ANTHROPIC_API_KEY+login}:${PGPASSWORD+pg}:${STRIPE_SECRET_KEY+stripe}"], { env: await c.claudeCallOverlay() })).stdout.trim();
+console.log(`pg=${"PGPASSWORD" in e} db=${"DB_PASSWORD" in e} withheld=${r.withheld} kept=${r.keptByUserNames.join("+")} container=${plan.names.includes("PGPASSWORD")}:${plan.names.includes("STRIPE_SECRET_KEY")} model=${"ANTHROPIC_API_KEY" in m}:${"PGPASSWORD" in m}:${"STRIPE_SECRET_KEY" in m} cli=${cli}`);' 2>&1 | tail -1)"
+has "session keep: a listed connection setting reaches scratch sessions and container sessions; an unlisted one is removed and counted; model calls keep only the login" "$SK4" \
+    "pg=true db=false withheld=2 kept=PGPASSWORD container=true:false model=true:false:false cli=login::"
+# loki config set --global session.keep_env writes the person's list; without --global it is refused with one line and writes nothing; a malformed
+# value is refused. Plant: drop the --global check (rc=0 and a project settings file).
+SKC="$T/sk-cfg"; mkdir -p "$SKC/home" "$SKC/repo"
+skc1="$(cd "$SKC/repo" && HOME="$SKC/home" bash "$ROOT/bin/loki" config set --global session.keep_env 'PGPASSWORD,CLOUD_*' </dev/null 2>&1; echo "rc=$?")"
+skc2="$(cd "$SKC/repo" && HOME="$SKC/home" bash "$ROOT/bin/loki" config set session.keep_env PGPASSWORD </dev/null 2>&1; echo "rc=$?")"
+skc3="$(cd "$SKC/repo" && HOME="$SKC/home" bash "$ROOT/bin/loki" config set --global session.keep_env 'BAD-NAME' </dev/null 2>&1; echo "rc=$?")"
+skc_json="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["session"]["keep_env"])' "$SKC/home/.config/loki-mode/settings.json" 2>&1)"
+[ "$skc_json" = "PGPASSWORD,CLOUD_*" ] && grep -q 'rc=0' <<<"$skc1" && grep -q 'rc=2' <<<"$skc2" && grep -q 'is yours, never the project' <<<"$skc2" && [ ! -e "$SKC/repo/.loki/config/settings.json" ] \
+    && grep -q 'rc=1' <<<"$skc3" && ok "config set: --global session.keep_env writes the person's list; without --global it is refused and writes nothing; a bad name is refused" \
+    || bad "config set session.keep_env: json=$skc_json | $skc1 | $skc2 | $skc3"
+# A session cannot read or widen the list: the settings file is a credential store, so the command guard refuses a command naming it in any spelling
+# and both routes deny Read and Edit of it. Plant: drop .config/loki-mode/settings.json from HOME_CREDENTIAL_STORES (allow:0 rows, deny=false).
+SKG="$T/sk-guard"; mkdir -p "$SKG/home/.config/loki-mode" "$SKG/repo"; printf '{}\n' >"$SKG/home/.config/loki-mode/settings.json"
+skg="$(cd "$ROOT/loki-ts" && SKG="$SKG" HOME="$SKG/home" env -u LOKI_RUN_TMP -u LOKI_RECEIPT_SIGNING_KEY_FILE -u CLAUDE_CONFIG_DIR -u LOKI_CONTROL_DB bun --no-env-file --config=/dev/null -e '
+const hg = await import("./src/runner/host_guard.ts"), p = await import("./src/runner/providers.ts"), cp = await import("node:child_process");
+const G = process.env.SKG, repo = `${G}/repo`, env = { ...process.env, LOKI_HOST_GUARD: "1" }, cfg = hg.hostGuardConfig(repo, undefined, env);
+const cmd = JSON.parse(p.hostGuardSettingsJson(cfg)).hooks.PreToolUse[0].hooks[0].command;
+const run = (c) => { const r = cp.spawnSync("/bin/sh", ["-c", cmd], { input: JSON.stringify({ tool_input: { command: c }, cwd: repo }), env: process.env, cwd: repo, encoding: "utf8" }); return (JSON.parse(r.stdout || "{}").hookSpecificOutput?.permissionDecision ?? "none") + `:${r.status}`; };
+const out = [];
+for (const c of [`echo x >> ~/.config/loki-mode/settings.json`, `printf x > "$HOME/.config/loki-mode/settings.json"`, `cat ${G}/home/.config/loki-mode/settings.json`, "ls"]) out.push(run(c));
+const f = `${G}/home/.config/loki-mode/settings.json`, rules = p.credentialDenyRules(repo, cfg.dir);
+out.push(`deny=${rules.includes(`Read(/${f})`)}:${rules.includes(`Edit(/${f})`)}`);
+console.log(out.join(" "));' 2>&1 | tail -1)"
+has "session keep: a session's attempt to append to or read the person's list is refused by the command guard, and Read and Edit of it are denied" "$skg" "deny:2 deny:2 deny:2 allow:0 deny=true:true"
 
 finish

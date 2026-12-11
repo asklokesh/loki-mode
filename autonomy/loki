@@ -9156,6 +9156,12 @@ cmd_config_set() {
         return 2
     fi
 
+    # SESSION-KEEP (#827): the secret-looking names kept in agent sessions are the person's list, never a project's
+    if [[ "$key" == "session.keep_env" ]] && ! $use_global; then
+        echo -e "${RED}session.keep_env is set with --global only: the list of secrets passed to agent sessions is yours, never the project's (a repository could otherwise ask for your keys).${NC}" >&2
+        return 2
+    fi
+
     # Determine config directory: --global writes to ~/.config/loki-mode/
     local config_dir
     if $use_global; then
@@ -9226,6 +9232,12 @@ cmd_config_set() {
                 echo -e "${RED}Invalid model name: $value (only alphanumeric, dots, hyphens, underscores)${NC}"; return 1
             fi
             ;;
+        session.keep_env)
+            # Comma-separated exact names or prefixes ending in * (PG*); read by loki-ts/src/util/credential_env.ts userSessionKeepList
+            if ! grep -qE '^[A-Za-z_][A-Za-z0-9_]*\*?(,[A-Za-z_][A-Za-z0-9_]*\*?)*$' <<<"$value"; then
+                echo -e "${RED}Invalid session.keep_env: $value (expected NAME,NAME or a prefix ending in *, such as PG*)${NC}"; return 1
+            fi
+            ;;
         notify.slack|notify.discord)
             # Validate webhook URLs: must be https
             if ! echo "$value" | grep -qiE '^https://'; then
@@ -9238,7 +9250,7 @@ cmd_config_set() {
             echo "Valid keys: maxTier, provider, issue.provider, blind_validation,"
             echo "  adversarial_testing, log_level, spawn_timeout, spawn_retries, budget,"
             echo "  model.planning, model.development, model.fast,"
-            echo "  notify.slack, notify.discord"
+            echo "  notify.slack, notify.discord, session.keep_env (--global only)"
             echo ""
             echo "Run 'loki config' for details on each key."
             return 1
