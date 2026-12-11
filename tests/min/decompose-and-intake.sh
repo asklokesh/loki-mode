@@ -2979,6 +2979,26 @@ fs.mkdirSync(D + "/wk", { recursive: true });
     it.state, it.result.head === br, a.state, a.result.head_sha === br, a.merge.state, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), a.result.receipt.includes("/remote/" + a.run_id + "/"),
     /^Outcome: +VERIFIED$/m.test(r.out), g(R, "symbolic-ref", "--short", "HEAD"), h.a.db.$client.query("select result from actions where kind = 'queue.stage' and target = ? order by id").all(it.id).map((x) => x.result).join("+")].join(" ")); h.a.close(); }
 
+// RP4 a stale lease changes nothing: a zombie holder leases the part, its lease expires, and a live worker runs and completes it. The zombie's completion
+// (with a fabricated head) is refused 409 and its push, compared against the base it fetched, is "lost"; the driver lands the live worker's head.
+{ const R = repo("rp4"), goal = "a zombie holder", h = hub(), key = rg.programKey(goal).slice(0, 16), gi = await import(ROOT + "/loki-ts/src/util/group_integrate.ts");
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] }), DONE]), h);
+  await until(async () => (await items(h)).some((i) => i.state === "queued"));
+  const z = await h.call("POST", "/v1/queue/lease", { owner: "zombie", kinds: ["part"], lease_seconds: 1 }); await new Promise((r) => setTimeout(r, 1300));
+  const w = await work(h, partRunner()), r = await pd, q = rec(R, goal), a = part(q, "a"), names = gi.attemptNames(key, "a", 1);
+  const fake = g(R, "commit-tree", g(R, "rev-parse", "HEAD^{tree}"), "-p", a.base_sha, "-m", "zombie work");
+  const zc = await h.call("POST", "/v1/queue/items/" + z.body.item.id + "/complete", { lease_token: z.body.lease_token, result: { verdict: "VERIFIED", head: fake } });
+  const zp = await gi.pushAttemptResult(R, R + ".git", names, a.base_sha, fake, fake);
+  const it = (await items(h))[0], br = g(R + ".git", "rev-parse", "refs/heads/" + names.branch);
+  f.push("RP4 " + [!!z.body.lease_token, w.rc, r.rc, zc.status, zc.body.code, zp.ok, zp.lost, it.attempts, it.result.head === br, br !== fake, a.state, a.result.head_sha === br, gok(R, "merge-base", "--is-ancestor", br, "refs/heads/loki/prog-" + key)].join(" ")); h.a.close(); }
+
+// RP5 the driver trusts nothing in the completion for the label: a receipt that does not verify (here TAMPERED) is held with the reason, never merged,
+// although the worker's completion said VERIFIED.
+{ const R = repo("rp5"), goal = "a receipt that does not verify", h = hub(), key = rg.programKey(goal).slice(0, 16);
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] }), DONE, DONE, DONE]), h, { vr: async () => ({ verdict: "TAMPERED", reasons: ["receipt_sha256 mismatch"] }) });
+  await until(async () => (await items(h)).some((i) => i.state === "queued")); const w = await work(h, partRunner()), r = await pd, q = rec(R, goal), a = part(q, "a"), it = (await items(h))[0];
+  f.push("RP5 " + [w.rc, it.result.verdict, a.state, a.result.verdict, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.find((l) => l.id === "L1").state].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -2989,5 +3009,9 @@ grep -qxF 'RP2 130 started 1 true true part queued true true true true true true
     && ok "remote RP2: a part becomes one Hub item (intent on the record first, the base pushed as its attempt branch, its tagged lines word for word, the program's change id); a restart finds the item by its key and never enqueues it twice" || bad "RP2: $(grep '^RP2 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP3 0 0 1 true true 1 true true true 3 done true done true merged true L1:proven:tree,L2:proven:tree true true main pushing' <<< "$RP" \
     && ok "remote RP3: a worker leases the part, runs it in a worktree cut from the attempt branch with the driver's part env, pushes the work and an evidence commit holding only the run folder, reports its stage on the heartbeat (pushing) and completes; the driver fetches both, reads the receipt from the evidence, lands the work through the one integrator, proves the lines on the merged tree and closes VERIFIED, never running a part itself" || bad "RP3: $(grep '^RP3 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP4 true 0 0 409 lease_lost false true 1 true true done true true' <<< "$RP" \
+    && ok "remote RP4: a zombie whose lease expired cannot complete the part (409) or push over the live worker's work (compare-and-swap: lost); the driver lands the live worker's head" || bad "RP4: $(grep '^RP4 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP5 0 VERIFIED held VERIFIED (receipt TAMPERED: receipt_sha256 mismatch; not counted) false open' <<< "$RP" \
+    && ok "remote RP5: the label never comes from the worker's completion: a pushed receipt that does not verify holds the part with the reason, nothing is merged and its line stays open" || bad "RP5: $(grep '^RP5 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
 finish
