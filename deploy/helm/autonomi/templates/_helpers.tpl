@@ -317,37 +317,14 @@ multiple templates is harmless (the first failing one stops the render).
 {{- end }}
 
 {{/*
-Control-plane preflight. Fails the render on a control-plane topology that would
-silently break instead of erroring, so the misconfiguration surfaces at
-`helm template`/`helm install` time rather than as stuck-Pending pods or a
-silently-corrupt audit log. Included once by the control-plane Deployment.
-
-  H1: controlplane.replicas > 1 with the chart-created audit PVC at its default
-      ReadWriteOnce access mode. The audit volume is a single RWO claim; a RWO
-      volume attaches to exactly one node, so the 2nd/3rd replica (spread by the
-      HA pod-anti-affinity) is stuck Pending with a Multi-Attach error and the
-      documented HA path never comes up.
-
-      Sharing the volume RWM is NOT a safe fix: the hash chain in
-      dashboard/audit.py keeps the chain head in a per-PROCESS module global
-      (_last_hash). Each replica advances its own private head and appends to the
-      shared file, so the interleaved on-disk entries do not verify -- a silently
-      corrupt audit log. The hash-chain audit is single-writer by construction.
-
-      Resolve by one of: run a single audit writer (controlplane.replicas=1);
-      supply your own ReadWriteMany claim via persistence.auditLogs.existingClaim
-      ONLY if you also give each replica an independent chain (the chart does not
-      do this for you); or disable the shared audit volume
-      (persistence.auditLogs.enabled=false) and collect per-replica audit logs
-      out of band.
+Control-plane preflight, included once by the control-plane Deployment: more
+than one replica is refused in every configuration (see the comment inside).
 */}}
 {{- define "autonomi.controlplane.preflight" -}}
-{{- /* Checked first so this, not the audit message below, is what a persisted store with more than one replica prints. */}}
-{{- if and .Values.persistence.controlDb.enabled (gt (int .Values.controlplane.replicas) 1) }}
-{{- fail (printf "controlplane.replicas=%d with persistence.controlDb.enabled: the Control Plane store is one SQLite file with a single writer on a ReadWriteOnce volume, so it runs exactly one replica. Set controlplane.replicas=1. High availability is not built." (int .Values.controlplane.replicas)) }}
-{{- end }}
-{{- if and (gt (int .Values.controlplane.replicas) 1) .Values.persistence.auditLogs.enabled (not .Values.persistence.auditLogs.existingClaim) (eq .Values.persistence.auditLogs.accessMode "ReadWriteOnce") }}
-{{- fail (printf "controlplane.replicas=%d with the chart-created ReadWriteOnce audit volume cannot run HA: a RWO volume attaches to one node, so extra replicas hang Pending (Multi-Attach), and the hash-chain audit log is single-writer (sharing it RWM corrupts the chain). Set controlplane.replicas=1, or supply persistence.auditLogs.existingClaim with an independent per-replica chain, or set persistence.auditLogs.enabled=false." (int .Values.controlplane.replicas)) }}
+{{- /* #835: every Hub replica opens its own SQLite store (on the persisted volume, or in its own pod filesystem when persistence is off), so
+  two replicas are two Hubs with different data behind one Service. Refused whatever the profile or the volume settings. */}}
+{{- if gt (int .Values.controlplane.replicas) 1 }}
+{{- fail (printf "controlplane.replicas=%d: the Control Plane stores its data in one SQLite file with a single writer, so it runs exactly one replica; a second replica would be a second Hub with its own data. Set controlplane.replicas=1. High availability is not built." (int .Values.controlplane.replicas)) }}
 {{- end }}
 {{- end }}
 

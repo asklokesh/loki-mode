@@ -506,7 +506,7 @@ const legs = {
     want("podman, public URL", cp.containerPublishPlan({ LOKI_CONTROL_PUBLIC_URL: "http://localhost:47822/" }, { cwd: "/w", asked: true, exists: podman }), { host: "0.0.0.0", tokenFile: "/w/.loki/dashboard/control-token", publicUrl: "http://localhost:47822" });
     want("a public URL that is not plain http(s) is dropped", cp.containerPublishPlan({ LOKI_IN_CONTAINER: "1", LOKI_CONTROL_PUBLIC_URL: "javascript:alert(1)" }, { cwd: "/w", asked: true, exists: none })?.publicUrl, null);
     want("inContainer env 1", cp.inContainer({ LOKI_IN_CONTAINER: "1" }, none), true);
-    want("asked: --api", cp.dashboardAsked({ LOKI_START_API: "true" }), true);
+    want("asked: LOKI_START_API is not read", cp.dashboardAsked({ LOKI_START_API: "true" }), false);
     want("asked: LOKI_DASHBOARD=true", cp.dashboardAsked({ LOKI_DASHBOARD: "true" }), true);
     want("asked: unset or false", [cp.dashboardAsked({}), cp.dashboardAsked({ LOKI_DASHBOARD: "false" })], [false, false]);
     // compose and sandbox reach the server through loki start's keep call: a container run in its workspace must not be refused there

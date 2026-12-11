@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
-import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
+import { openDb, SERVER_DB_REFUSAL, serverDbRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -193,9 +193,9 @@ export function inContainer(env: NodeJS.ProcessEnv, exists: (p: string) => boole
   return exists("/.dockerenv") || exists("/run/.containerenv");
 }
 
-/** The person asked for the dashboard or its API: `loki start --api` (LOKI_START_API) or LOKI_DASHBOARD=true, which the container wrappers
- *  (`loki docker start --api`, `loki sandbox`, docker/docker-compose.yml) set. The default (unset) is not an ask. */
-export const dashboardAsked = (env: NodeJS.ProcessEnv): boolean => env.LOKI_START_API === "true" || env.LOKI_DASHBOARD === "true";
+/** The person asked for the dashboard or its API: LOKI_DASHBOARD=true, which the container wrappers (`loki docker start --api`,
+ *  `loki sandbox`, docker/docker-compose.yml) set. The default (unset) is not an ask. */
+export const dashboardAsked = (env: NodeJS.ProcessEnv): boolean => env.LOKI_DASHBOARD === "true";
 
 /** Where a generated container token lives: the run's own .loki, never the image and never stdout. */
 export const CONTAINER_TOKEN_REL = join(".loki", "dashboard", "control-token");
@@ -293,8 +293,15 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
   return staleReason(h, null, current, o) ? null : url;
 }
 
+/** --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db, as an absolute path; null, after one line on stderr, when the value is a
+ *  server database URL (never resolved into a file path named after it). */
+function dbPathOrRefuse(args: string[], env: NodeJS.ProcessEnv, who: string): string | null {
+  const raw = flag(args, "--db") ?? env.LOKI_CONTROL_DB;
+  if (serverDbRefusal(raw)) { process.stderr.write(`loki control ${who}: ${SERVER_DB_REFUSAL}\n`); return null; }
+  return resolve(raw ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+}
 /** The database a `loki control serve` here uses: --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db. */
-export const controlDb = (env: NodeJS.ProcessEnv, dbFlag?: string): string => resolve(dbFlag ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+export const controlDb = (env: NodeJS.ProcessEnv, dbFlag?: string): string => { const raw = dbFlag ?? env.LOKI_CONTROL_DB; return raw !== undefined && serverDbRefusal(raw) ? raw : resolve(raw ?? join(env.HOME || homedir(), ".loki", "control", "control.db")); }; // a URL stays as typed: openDb refuses it
 const realOf = (p: string): string => { try { return realpathSync(p); } catch { try { return join(realpathSync(dirname(p)), basename(p)); } catch { return resolve(p); } } };
 const installRootOf = (h: Health, rec: { install_path?: unknown } | null): string | null => {
   if (typeof rec?.install_path === "string" && rec.install_path) return rec.install_path;
@@ -666,7 +673,8 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const explicit = flag(args, "--port") ?? env.LOKI_CONTROL_PORT;
   const port = explicit ?? String(defaultPort(env));
   if (!/^\d+$/.test(port) || Number(port) > 65535) { process.stderr.write(`loki control: invalid --port ${port}\n`); return 2; }
-  const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+  const db = dbPathOrRefuse(args, env, "serve");
+  if (db === null) return 2;
   const cmd = serverCmd();
   if (!cmd) { process.stderr.write("loki control: server not found (packages/control-plane is missing from this install)\n"); return 1; }
   // #743: a serve typed by hand is an explicit start and ends a recorded stop; one started by ensureControlPlane (loki start, a tick) honours it
@@ -1259,7 +1267,8 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   }
   if (f.repo === undefined && f.before === undefined) return err("a filter is required: --repo OWNER/NAME and/or --before ISO_DATE");
   const dry = args.includes("--dry-run");
-  const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+  const db = dbPathOrRefuse(args, env, "prune");
+  if (db === null) return 2;
   if (!existsSync(db)) { process.stdout.write(`loki control: no control database at ${db}, nothing to ${dry ? "remove" : "prune"}\n`); return 0; }
   let sqlite: ReturnType<typeof openDb>["sqlite"] | undefined;
   try {
@@ -1282,7 +1291,8 @@ function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
   // dark by default: without the switch nothing writes the tenancy tables (the server would not read them either)
   if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: tenancy is off. Set LOKI_TENANCY=1 (on this command and on the Control Plane) to manage organisations, users and tokens.\n"); return 2; }
   if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
-  const db = resolve(flag(args, "--db") ?? env.LOKI_CONTROL_DB ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+  const db = dbPathOrRefuse(args, env, "tenancy");
+  if (db === null) return 2;
   mkdirSync(dirname(db), { recursive: true, mode: 0o700 });
   let opened: ReturnType<typeof openDb> | undefined;
   try {

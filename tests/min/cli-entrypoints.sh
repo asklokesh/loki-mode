@@ -312,6 +312,15 @@ du_out="$(dash dashboard url)"; dj_out="$(dash dashboard url --format json)"
 # The server's cwd has no .loki/, so /v1/metrics answers its fixed "# loki_up 0" line (routes/metrics.ts:14).
 mp_out="$(dash metrics prometheus)"; mp_rc=$?
 [ "$mp_rc" = 0 ] && grep -qxF '# loki_up 0' <<< "$mp_out" && ok "loki metrics prometheus reads the Control Plane's /v1/metrics" || bad "metrics prometheus: rc $mp_rc: $(head -c 300 <<< "$mp_out")"
+# #835: a server database URL in LOKI_CONTROL_DB (or --db) is refused by every opener, exit 2, with one line that never echoes the
+# value (it can hold a password); no file named after the URL is created.
+for c in "control serve" "control prune --repo a/b" "control tenancy org list"; do
+    # shellcheck disable=SC2086
+    pg_out="$(cd "$T/dash-cwd" && LOKI_TENANCY=1 LOKI_CONTROL_DB='postgres://u:pgsecret@db.invalid/loki' run bash "$ROOT/bin/loki" $c </dev/null)"; pg_rc=$?
+    [ "$pg_rc" = 2 ] && grep -qF "a server database is not supported yet" <<< "$pg_out" && ! grep -qF pgsecret <<< "$pg_out" \
+        && [ -z "$(find "$T/dash-cwd" "$HOME/.loki" -name 'postgres*' 2>/dev/null)" ] \
+        && ok "loki $c refuses a server database URL in LOKI_CONTROL_DB (exit 2, no password echoed, no file)" || bad "loki $c with a postgres URL: rc $pg_rc: $(head -c 300 <<< "$pg_out")"
+done
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done
 [ "$cs_rc" = 0 ] && [ -n "$co_pid" ] && ! kill -0 "$co_pid" 2>/dev/null && ok "loki control stop stops it" || { bad "loki control stop: rc $cs_rc, pid $co_pid still running"; [ -n "$co_pid" ] && kill "$co_pid" 2>/dev/null; }
@@ -448,7 +457,7 @@ print("\n".join(json.dumps({"v": 1, "seq": i, "ts": "2026-12-08T10:00:0%d.000Z" 
         *) bad "not a container: rc $l_rc, printed $(head -c 300 "$T/cp-loc.out")" ;;
     esac
     cpstop loc
-    cpd env LOKI_IN_CONTAINER=1 LOKI_START_API=true LOKI_CONTROL_TOKEN=cpint-user-token; e_rc=$?
+    cpd env LOKI_IN_CONTAINER=1 LOKI_DASHBOARD=true LOKI_CONTROL_TOKEN=cpint-user-token; e_rc=$?
     e_url="$(sed -n 1p "$T/cp-env.out")"; e_url="${e_url%/}"
     printf 'Authorization: Bearer cpint-user-token\n' > "$T/cp-env.hdr"
     [ ! -e "$T/cp-env/.loki/dashboard/control-token" ] && grep -q 'the token is the LOKI_CONTROL_TOKEN you set' "$T/cp-env.err" && [ "$(code_of -H @"$T/cp-env.hdr" "$e_url/v1/runs")" = 200 ] && [ "$(code_of "$e_url/v1/runs")" = 401 ] \

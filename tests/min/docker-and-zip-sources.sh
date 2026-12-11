@@ -600,6 +600,9 @@ ALLOW
     if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "enterprise with replicas=2 refuses to render with the single-writer message"; else bad "enterprise with replicas=2 rendered or gave another message (rc=$rc)"; fi
     t="$(helm template rel "$H" --set persistence.controlDb.enabled=true --set controlplane.replicas=2 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "default values with persistence on and replicas=2 refuse to render with the single-writer message"; else bad "persistence on with replicas=2 rendered or gave another message (rc=$rc)"; fi
+    # #835: no volume setting lets a second Hub replica render (each would open its own SQLite store behind one Service).
+    t="$(helm template rel "$H" --set persistence.controlDb.enabled=false --set persistence.auditLogs.enabled=false --set controlplane.replicas=2 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "persistence off and no audit volume with replicas=2 still refuses to render"; else bad "replicas=2 with persistence and the audit volume off rendered (rc=$rc)"; fi
     if helm template rel "$H" "${A[@]}" > "$T/air.yaml" 2>"$T/air.err"; then
         imgs="$(grep -E '^[[:space:]]+image:' "$T/air.yaml" | sed 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')"
         n="$(printf '%s\n' "$imgs" | grep -c .)"

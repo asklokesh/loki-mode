@@ -46,7 +46,7 @@ Environment variables:
 | --- | --- |
 | `LOKI_CONTROL_PORT` | listen port for `loki control serve`, and the port clients assume (default 47821) |
 | `LOKI_CONTROL_URL` | where clients and the shipper send runs (overrides discovery) |
-| `LOKI_CONTROL_DB` | SQLite path (default `~/.loki/control/control.db`) |
+| `LOKI_CONTROL_DB` | SQLite path (default `~/.loki/control/control.db`). A URL such as `postgres://...` is refused at start: a server database is not supported yet. |
 | `LOKI_CONTROL_HOST` | bind address (default 127.0.0.1) |
 | `LOKI_CONTROL_TOKEN` | bearer token for `/v1/*`; required for any non-loopback bind, otherwise the server exits 2 |
 | `LOKI_CONTROL_ALLOW_INSECURE_BIND` | `1` accepts a tokenless non-loopback bind (not recommended) |

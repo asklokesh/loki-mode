@@ -129,7 +129,7 @@ shipping off. The CI runner must reach the Hub's address.
 | `LOKI_CONTROL_HOST` | 0.0.0.0 | bind address (outside the image: 127.0.0.1) |
 | `LOKI_CONTROL_TOKEN` | none (required) | owner bearer token for `/v1/*`; required on a non-loopback bind |
 | `LOKI_CONTROL_ALLOW_INSECURE_BIND` | unset | `1` accepts a tokenless non-loopback bind (not recommended) |
-| `LOKI_CONTROL_DB` | /data/control.db | SQLite path |
+| `LOKI_CONTROL_DB` | /data/control.db | SQLite path; a server database URL is refused at start |
 | `LOKI_VERSION_FILE` | /app/VERSION | where `/health` reads the version |
 | `LOKI_TENANCY` | unset | `1` turns on organisations, roles and scoped API tokens |
 | `LOKI_QUEUE` | unset | `control` turns on the work queue (`/v1/queue`) |

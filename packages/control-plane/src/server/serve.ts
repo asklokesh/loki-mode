@@ -3,6 +3,7 @@
 // random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
 import { existsSync } from "node:fs";
 import { createApp } from "./app.ts";
+import { SERVER_DB_REFUSAL, serverDbRefusal } from "../db/migrate.ts";
 import { queueOn } from "./routes/queue.ts";
 import { bindRefusal, insecureBindWarning, isLoopbackHost, tenancyOn, tenancyWarning } from "./auth.ts";
 import { latestReader } from "../../../../loki-ts/src/util/update_check.ts";
@@ -38,6 +39,7 @@ if (keeper !== null) {
 const service = { keeperPid: keeper, stateFile: process.env.LOKI_CONTROL_STATE_FILE || undefined, startedAt: Date.now(), exit: (code: number): void => { if (leaving) return; leaving = true; setTimeout(() => process.exit(code), 250); }, leaving: () => leaving };
 const latestVersion = latestReader(); // E3: one cache read at boot, which starts the day's registry read when the cache is stale
 latestVersion();
+if (serverDbRefusal(process.env.LOKI_CONTROL_DB)) { process.stderr.write(`loki control: ${SERVER_DB_REFUSAL}\n`); process.exit(2); }
 const { app } = createApp({ latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token: process.env.LOKI_CONTROL_TOKEN || undefined, tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;

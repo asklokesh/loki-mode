@@ -93,8 +93,9 @@ runs without a bearer token:
   `helm.sh/resource-policy: keep` (survives `helm uninstall`) and
   `argocd.argoproj.io/sync-options: Prune=false` (survives an Argo CD prune);
   the provider-key Secret carries neither.
-- `controlplane.replicas` must be 1 when `persistence.controlDb.enabled=true`
-  (the render fails otherwise); that Deployment uses the Recreate strategy.
+- `controlplane.replicas` must be 1 (the render fails otherwise, whatever the
+  persistence settings); with `persistence.controlDb.enabled=true` that
+  Deployment uses the Recreate strategy.
 - Workers get `LOKI_CONTROL_URL` (the in-release controlplane Service) and the
   same token, so they ship runs to the Control Plane automatically. Workers do
   not inherit `LOKI_CONTROL_HOST`; it is set on the controlplane container only.
@@ -271,11 +272,10 @@ does today:
   blocks every voluntary eviction of the Control Plane pod, so a node drain
   waits until you delete the PDB or the pod yourself.
 
-Raising `controlplane.replicas` above 1 is refused at render time when
-`persistence.controlDb.enabled=true` (two pods would write one SQLite file), and
-by the audit-volume check while the audit volume is the default ReadWriteOnce.
-Without persistence each replica would hold its own empty store, so requests
-would see different data depending on the pod that answered.
+Raising `controlplane.replicas` above 1 is refused at render time in every
+configuration: with persistence two pods would write one SQLite file, and
+without it each replica would hold its own store, so requests would see
+different data depending on the pod that answered.
 
 The job-mode worker is not made "highly available" by replicas: it is a single
 run-to-completion Job over one ReadWriteOnce `/workspace` PVC (see "When a worker
@@ -508,7 +508,7 @@ them without a refusal.
 - (refused) Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
   directory of `config.controlDb`.
 - (refused) One replica with the Recreate strategy. SQLite is single-writer; a render
-  with `controlplane.replicas` above 1 and persistence on fails with a message
+  with `controlplane.replicas` above 1 fails with a message
   saying so (in every profile, not only this one). That is a render-time guard:
   scaling by hand (`kubectl scale`) is not prevented by the chart. The profile
   sets the store claim to `ReadWriteOncePod` as the runtime guard, so a second
