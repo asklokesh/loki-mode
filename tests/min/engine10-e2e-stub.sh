@@ -5289,4 +5289,12 @@ print("%s|%s|%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for
 case "$L801" in "0|gh is not signed in"*"|noted") ok "#801 rungs reason: gh not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
 # ---- #801 RUNGS REASON end ----
 
+# ---- #683 DEEP STATUS BESIDE THE RECEIPT: a green loki/deep-verify on a PARTIAL receipt says the receipt verdict first; VERIFIED and no verdict read as
+# before. Plant: drop a.facts?.verdict from the deepStatusDescription call in receipt_surface.ts postDeepResults, or the lead in deepStatusDescription.
+L683="$(bun -e 'const rs = await import(process.argv[1] + "/loki-ts/src/util/receipt_surface.ts"); const c = [{ name: "full suite: unit", result: "pass" }];
+const p = rs.deepStatusDescription(c, "success", "PARTIAL"), v = rs.deepStatusDescription(c, "success", "VERIFIED"), n = rs.deepStatusDescription(c, "success");
+console.log([p.startsWith("Receipt is PARTIAL, not ready to merge. Loki deep verify: no new failure") && p.length <= 140, v === n && v.startsWith("Loki deep verify: no new failure")].join(","));' "$ROOT" 2>&1)"
+[ "$L683" = "true,true" ] && ok "#683 deep status: a green deep verify beside a PARTIAL receipt leads with the receipt verdict; VERIFIED reads as before" || bad "#683 deep status gave '$L683'"
+# ---- #683 DEEP STATUS end ----
+
 finish

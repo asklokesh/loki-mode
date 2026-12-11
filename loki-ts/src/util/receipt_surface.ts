@@ -214,7 +214,7 @@ const unknownCause = (c: CommentCheck): boolean => c.result === "fail" && !blame
 export const DEEP_COMMENT_LEAD = "## Loki deep verify: ", DEEP_COMMENT_MARK = "<!-- loki-deep-verify -->";
 /** What the deep comment may say beyond its checks. base: how the base reads to a person ("main (d00e244)"), null when unknown. label: the display
  *  label the pull request body shows (pr-body.md), null when unknown; it is named only to say a new failure came after it, never to set the state. */
-export interface DeepCommentFacts { base?: string | null; label?: string | null }
+export interface DeepCommentFacts { base?: string | null; label?: string | null; verdict?: string | null } // verdict: the sealed receipt verdict (receipt.json)
 /** Text from checks and the repository goes into the comment as one quoted line: no HTML (a comment marker inside it could be found by the
  *  marker lookups), no mentions, no closing keywords, at most 300 characters. */
 const deepSafe = (t: string): string => {
@@ -274,13 +274,15 @@ export function buildDeepCommentBody(checks: CommentCheck[], notProven: string[]
   return `${lines.join("\n")}\n${DEEP_COMMENT_MARK}\n`;
 }
 
-/** The loki/deep-verify status description in plain words (GitHub keeps 140 characters). Checks already failing on the base are named as such, never as failures. */
-export function deepStatusDescription(checks: readonly CommentCheck[], statusState: "success" | "failure" | "error"): string {
+/** The loki/deep-verify status description in plain words (GitHub keeps 140 characters). Checks already failing on the base are named as such, never as failures.
+ *  #683: a sealed receipt that is not VERIFIED (or ALREADY_SATISFIED) leads the description, so a green deep verify never sits beside a PARTIAL receipt without saying so. */
+export function deepStatusDescription(checks: readonly CommentCheck[], statusState: "success" | "failure" | "error", receiptVerdict?: string | null): string {
+  const lead = receiptVerdict && receiptVerdict !== "VERIFIED" && receiptVerdict !== "ALREADY_SATISFIED" ? `Receipt is ${receiptVerdict}, not ready to merge. ` : "";
   const nf = checks.filter(blamed).length, unk = checks.filter(unknownCause).length, pre = checks.filter(preExisting).length;
   const d = nf ? `Loki deep verify: ${plural(nf, "check fails", "checks fail")} on this change` : unk ? `${plural(unk, "check", "checks")} not compared with the base; run ${unk === 1 ? "it" : "them"} on your default branch before you merge (Loki deep verify)`
     : statusState === "error" ? "Loki deep verify: no result recorded"
     : `Loki deep verify: no new failure from this change${pre ? ` (${pre} already failing on the base)` : ""}`;
-  return d.slice(0, 140);
+  return `${lead}${d}`.slice(0, 140);
 }
 
 /** Post the deep-verify comment and commit status through engine10-push.sh. headSha is "" when HEAD did not resolve to a full sha. Returns NOT PROVEN lines for each failed post. */
@@ -308,7 +310,7 @@ export async function postDeepResults(a: {
     out.push("deep comment not posted (no PR number)");
   }
   if (a.headSha) {
-    const statusResult = await run(["bash", a.scriptPath, ...pushArgv({ cmd: "status", sha: a.headSha, state: a.statusState, description: deepStatusDescription(a.checks, a.statusState) })], { cwd: a.repoDir, env, timeoutMs: 30_000 });
+    const statusResult = await run(["bash", a.scriptPath, ...pushArgv({ cmd: "status", sha: a.headSha, state: a.statusState, description: deepStatusDescription(a.checks, a.statusState, a.facts?.verdict) })], { cwd: a.repoDir, env, timeoutMs: 30_000 });
     if (statusResult.exitCode !== 0) out.push(`loki/deep-verify status not set (engine10-push.sh exit ${statusResult.exitCode})`);
   } else {
     out.push("loki/deep-verify status not set (HEAD sha not resolvable)");

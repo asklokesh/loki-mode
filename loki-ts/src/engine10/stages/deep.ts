@@ -253,7 +253,8 @@ export function deepCommentFacts(runDir: string, baseSha: string | null): DeepCo
   const sha0 = baseSha ?? receipt?.["base_sha"], sha = typeof sha0 === "string" && /^[0-9a-f]{7,40}$/.test(sha0) ? sha0.slice(0, 7) : null;
   let label: string | null = null;
   try { label = /^## Loki: ([A-Z][A-Z _]{2,30})$/m.exec(readFileSync(join(runDir, "pr-body.md"), "utf8").slice(0, 4000))?.[1] ?? null; } catch { /* no body: the label is not named */ }
-  return { base: target && sha ? `${target} (${sha})` : target ?? (sha ? `base ${sha}` : null), label };
+  const v = receipt?.["verdict"], verdict = typeof v === "string" && /^[A-Z_]{3,30}$/.test(v) ? v : null; // #683: the sealed verdict rides into the deep status description
+  return { base: target && sha ? `${target} (${sha})` : target ?? (sha ? `base ${sha}` : null), label, verdict };
 }
 /** DEEP-BASE (lead review of DEEP-BLAME): a red full suite whose base was never measured (verify scoped it out, so baseline.json kept it "deferred") is
  *  measured now: the same command once (plus the flaky probe baselineSuiteOnDemand runs) in a detached worktree of the run's base commit, with the head's
