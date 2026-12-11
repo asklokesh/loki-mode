@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeF
 import { dirname, join, resolve } from "node:path"; import { tmpdir } from "node:os"; import { randomUUID } from "node:crypto";
 import { archivePriorCosts, writeProviderCost, stageMedianGapMs } from "../providers/provider_cost.ts";
 import { modelRouteModel } from "../providers/model_routes.ts";
-import { noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
+import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
 import { recordSessionCost, resultCostPath, tokensUnmeasured, UNMETERED } from "./cost.ts";
 import { hooks } from "./hooks.ts";
 import { readSessionId } from "../runner/session_resume.ts";
@@ -18,7 +18,7 @@ import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
-import { sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, engine10StaticPrefix, sessionPinModel } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, engine10StaticPrefix, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOff, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -72,6 +72,18 @@ export function startedModelOf(opts: SessionRunOptions, provider: string, e: Nod
   if (forced) return forced;
   return e[`LOKI_CLAUDE_MODEL_${T}`] || e[`LOKI_MODEL_${T}`] || (opts.tier === "fast" ? (e["LOKI_ALLOW_HAIKU"] === "true" ? "haiku" : "sonnet") : resolveModel(provider));
 }
+/** ULTRACODE: whether this session runs with Claude Code's ultracode (runner/providers.ts ultracodeCall), decided once here. null: not asked for (the session is
+ *  unchanged). Asked for: LOKI_E10_ULTRACODE=1 on any stage, or with the switch unset the implement stage of a task the run judged large (implement.ts puts
+ *  ULTRACODE_SESSION_ENV in its sessionEnv); LOKI_E10_ULTRACODE=0 never. An ask the model or the Claude Code version cannot serve runs as before, with a note. */
+export function ultracodeDecision(opts: Pick<SessionRunOptions, "stage" | "sessionEnv" | "model" | "tier">, cfg: Pick<SessionRunnerConfig, "provider">, env: NodeJS.ProcessEnv = process.env): { on: true } | { on: false; note: string } | null {
+  if (cfg.provider !== "claude" || ultracodeOff(env)) return null;
+  if (!ultracodeOn(env) && !(opts.stage === "implement" && opts.sessionEnv?.[ULTRACODE_SESSION_ENV] === "1")) return null;
+  const model = startedModelOf(opts as SessionRunOptions, cfg.provider, env);
+  if (!(claudeEffortLevels(model) ?? []).includes("xhigh")) return { on: false, note: `ultracode not used: the model ${model} does not support it (no xhigh effort in its catalog entry)` };
+  const v = sessionBinaryVersion(env);
+  if (v && cmpVersion(v, ULTRACODE_MIN_CLAUDE_CODE) < 0) return { on: false, note: `ultracode not used: Claude Code ${v} is older than ${ULTRACODE_MIN_CLAUDE_CODE}` };
+  return { on: true };
+}
 // ER-05 / g09-47: effort is part of the cached prefix key, so a resumed session keeps the effort it was created with unless the stage
 // escalates. Per-message effort (mid-conversation output_config) is not exposed by the SDK; revisit when it is, instead of adding a new path.
 const EFFORT_RANK = ["low", "medium", "high", "xhigh", "max"];
@@ -122,6 +134,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   } else env["LOKI_E10_BRIEF"] = opts.brief;
   delete env["LOKI_SCRATCH"]; delete env["LOKI_SCRATCH_SINCE"]; delete env["LOKI_E10_TASK_MEMORY_DIR"]; delete env["LOKI_E10_TASK_CARD"]; delete env["LOKI_E10_CARD_BASE"]; delete env["LOKI_E10_CARD_RUN_DIR"]; // Q1 RUN-SCRATCH: never inherited, so a user's own value can never relax the host guard; TASK MEMORY: only the implement stage's sessionEnv names a memory directory
   if (opts.sessionEnv) for (const [k, v] of Object.entries(opts.sessionEnv)) env[k] = v;
+  if (ultracodeDecision(opts, cfg)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it
   if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k)) delete env[k]; // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
   if (opts.pathAppend?.length) env["PATH"] = [...(env["PATH"] ?? "").split(":").filter(Boolean), ...opts.pathAppend].join(":"); // candidate 1 env card: append only
   const gap = cfg.lokiRoot ? stageMedianGapMs(cfg.lokiRoot, opts.stage) : null; // #244: the persisted median call gap of this stage picks the cache TTL in engine10CacheTtlEnv
@@ -273,7 +286,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         killGroupWithGrace(pgid);
       };
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...(opts.roleModel ? { role: startedRole } : {}) });
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...(opts.roleModel ? { role: startedRole } : {}), ...((): Record<string, unknown> => { const uc = ultracodeDecision(opts, cfg); return uc ? { ultracode: uc.on, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}; })() }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT

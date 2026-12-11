@@ -63,13 +63,23 @@ import { cacheTtlFor } from "../util/cost_breakdown.ts";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { stripInvisible } from "../util/redact.ts";
 
 // Q18-04: the stage deny list (LOKI_E10_DISALLOWED_TOOLS) is added to the policy deny list, never replaces it.
-/** ULTRACODE (LOKI_E10_ULTRACODE=1, off by default): the main implement session asks Claude Code for `--effort ultracode`, which sets xhigh and lets
- *  the session plan its own dynamic workflows. Only where the model's catalog lists xhigh (ultracode is unavailable without it) and the CLI takes
- *  --effort; otherwise the tier's effort stays. Claude Code below v2.1.203 prints "Unknown --effort value" and starts at its default, never an error.
- *  Off by default until measured: nested workflows multiply sessions and their spend inside one Loki session. */
+/** ULTRACODE: a session asks Claude Code for ultracode (xhigh effort, and the session may plan its own dynamic workflows of nested agents). An engine10
+ *  session runs it only when engine10/session.ts set ULTRACODE_SESSION_ENV for that call: the implement stage of a task the run judged large, or every
+ *  stage with LOKI_E10_ULTRACODE=1; LOKI_E10_ULTRACODE=0 never (session.ts ultracodeDecision, recorded on session.started). Any other main-loop call runs
+ *  it only with LOKI_E10_ULTRACODE=1, as before. Never where the model's catalog lists no xhigh (ultracode is unavailable without it). The CLI route
+ *  sends `--effort ultracode`; the SDK route sets the SDK's Settings.ultracode with effort xhigh (sdk.d.ts: it needs Workflows enabled and a model that
+ *  supports it). Claude Code below ULTRACODE_MIN_CLAUDE_CODE prints "Unknown --effort value" and starts at its default. Its cost is not measured yet. */
+export const ULTRACODE_SESSION_ENV = "LOKI_E10_ULTRACODE_SESSION"; // internal: set and cleared by engine10/session.ts childEnv only, never inherited
+export const ULTRACODE_MIN_CLAUDE_CODE = "2.1.203";
 export function ultracodeOn(env: NodeJS.ProcessEnv = process.env): boolean { return /^(1|on|true|yes)$/i.test((env["LOKI_E10_ULTRACODE"] ?? "").trim()); }
+export function ultracodeOff(env: NodeJS.ProcessEnv = process.env): boolean { return /^(0|off|false|no)$/i.test((env["LOKI_E10_ULTRACODE"] ?? "").trim()); }
+/** True when this main-loop call runs with ultracode (see above). */
+export function ultracodeCall(mainLoop: boolean, model: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!mainLoop || !(env["LOKI_E10_STAGE"] ? env[ULTRACODE_SESSION_ENV] === "1" : ultracodeOn(env))) return false;
+  return (claudeEffortLevels(model) ?? []).includes("xhigh");
+}
 export function ultracodeArgv(flags: string[], mainLoop: boolean, model: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  if (!mainLoop || !ultracodeOn(env) || !(claudeEffortLevels(model) ?? []).includes("xhigh")) return flags;
+  if (!ultracodeCall(mainLoop, model, env)) return flags;
   const i = flags.indexOf("--effort");
   return i >= 0 ? [...flags.slice(0, i), "--effort", "ultracode", ...flags.slice(i + 2)] : flags;
 }
@@ -943,6 +953,7 @@ export function buildSdkLoopOptions(args: {
   } catch {
     // omit
   }
+  if (ultracodeCall(true, out.model ?? args.model)) { out.settings = { ...out.settings, ultracode: true }; out.effort = "xhigh"; } // ULTRACODE on the SDK route: the setting, at the effort `--effort ultracode` gives the CLI route
   // USD budget backstop: only when a limit is configured AND spend remains.
   try {
     const rem = remainingBudget(args.cwd);
