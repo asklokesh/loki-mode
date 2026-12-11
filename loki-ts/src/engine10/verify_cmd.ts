@@ -21,11 +21,12 @@ export interface VerifyDeps {
   pubkey?: KeyObject; // --pubkey: check against this key only, never the local JWKS
   now?: () => number; // --max-age clock in ms, for tests; default Date.now
   read?: (path: string) => string; // reads the receipt file (tests count reads); default readFileSync utf8
+  trustedKids?: ReadonlySet<string>; // `loki verify` only: the kids of loki.yaml receipts.trusted_keys in the checkout it runs in, when that list has any entry; a signature by any other key reads UNCHECKED. Unset: no list, today's behaviour.
   inFlight?: boolean; // the PR receipt comment only: the run is publishing, so its log ends at the signed checkpoint right after this receipt's receipt.sealed and has no run.completed yet; that state is VERIFIED with inFlight set on the result. Plain `loki verify` never sets it and keeps UNCHECKED.
 }
 interface AttestationOutcome { status: "verified" | "tampered" | "unchecked"; reason: string | null }
 /** Native EdDSA check against the local key's public half plus LOKI_RECEIPT_RETIRED_PUBKEYS (colon-separated PEM paths). Selection is by kid; an unknown kid is refused, never tried against every key. */
-export function checkAttestation(jwt: string, expectedHash: string, given?: KeyObject): AttestationOutcome {
+export function checkAttestation(jwt: string, expectedHash: string, given?: KeyObject, trusted?: ReadonlySet<string>): AttestationOutcome {
   const bad = (reason: string): AttestationOutcome => ({ status: "tampered", reason });
   const [h, p, s, ...rest] = jwt.split(".");
   if (!h || !p || !s || rest.length > 0) return bad("malformed token");
@@ -36,7 +37,10 @@ export function checkAttestation(jwt: string, expectedHash: string, given?: KeyO
   // An unknown kid (other machine, CI, after a rotation) cannot be checked here; that is not evidence of tampering.
   if (!pub) return { status: "unchecked", reason: `no key for kid ${String(header.kid)} on this machine (set LOKI_RECEIPT_SIGNING_KEY_FILE or LOKI_RECEIPT_RETIRED_PUBKEYS)` };
   if (!verify(null, Buffer.from(`${h}.${p}`), pub, Buffer.from(s, "base64url"))) return bad("signature does not verify");
-  return payload?.receipt_sha256 === expectedHash ? { status: "verified", reason: null } : bad("attestation binds a different receipt hash");
+  if (payload?.receipt_sha256 !== expectedHash) return bad("attestation binds a different receipt hash");
+  // A sound signature by a key the checkout has not registered is not proof here: work combined from several machines counts only under a listed key.
+  if (trusted && !trusted.has(String(header.kid))) return { status: "unchecked", reason: `signed by a key that is not registered here (kid ${String(header.kid)} is not in loki.yaml receipts.trusted_keys)` };
+  return { status: "verified", reason: null };
 }
 const isPlain = (v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v);
 /** A-117: the worker seals before the supervisor can detect a log tamper, so the receipt alone cannot say so. Bind it to events.jsonl: the log must exist, hold a  prefix hashing to receipt.events_sha256, contiguous seq from 0
@@ -119,8 +123,8 @@ function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: K
   return null;
 }
 /** A DSSE envelope held in memory (a PR comment, not a file): the same check `loki verify <envelope file>` runs. pubkey: that key only; absent: the local JWKS. */
-export function verifyEnvelopeWith(env: Parameters<typeof verifyDsseReceipt>[0], pubkey?: KeyObject): VerifyResult {
-  return verifyDsseReceipt(env, { pubFor: (kid) => pubFor(kid, pubkey), hash: computeReceiptHash, attest: (j, h) => checkAttestation(j, h, pubkey) });
+export function verifyEnvelopeWith(env: Parameters<typeof verifyDsseReceipt>[0], pubkey?: KeyObject, trusted?: ReadonlySet<string>): VerifyResult {
+  return verifyDsseReceipt(env, { pubFor: (kid) => pubFor(kid, pubkey), hash: computeReceiptHash, attest: (j, h) => checkAttestation(j, h, pubkey, trusted) });
 }
 export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}): Promise<VerifyResult> {
   if (!existsSync(receiptPath)) return { verdict: "UNCHECKED", reasons: [`receipt not found: ${receiptPath}`] };
@@ -129,7 +133,7 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   try { text = (deps.read ?? ((p) => readFileSync(p, "utf8")))(receiptPath); } catch (e) { return { verdict: "UNCHECKED", reasons: [`receipt.json cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // N2 (re-review): unreadable is not invalid JSON
   try { receipt = JSON.parse(text); } catch { return { verdict: "UNCHECKED", reasons: ["receipt.json is not valid JSON"] }; }
   const shape = receiptShapeProblem(receipt); if (shape) return { verdict: "UNCHECKED", reasons: [shape] }; // one gate before any kind dispatch (envelope, composite, plain, group)
-  if (isEnvelope(receipt)) return verifyEnvelopeWith(receipt, deps.pubkey); // INTEL-1: DSSE envelope
+  if (isEnvelope(receipt)) return verifyEnvelopeWith(receipt, deps.pubkey, deps.trustedKids); // INTEL-1: DSSE envelope
   if (isComposite(receipt)) return verifyCompositeFile(receiptPath, receipt, deps);
   const recorded = receipt["receipt_sha256"];
   let computed: string;
@@ -150,7 +154,7 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   if (jwt !== null && typeof jwt !== "string") return { verdict: "UNCHECKED", reasons: ["verification.jwt is not a string"] };
   if (!jwt && gp) return { verdict: gp.verdict, reasons: [gp.reason] };
   if (!jwt) return { verdict: "UNSIGNED", reasons: [], receiptSha256: computed };
-  const outcome = checkAttestation(jwt, computed, deps.pubkey);
+  const outcome = checkAttestation(jwt, computed, deps.pubkey, deps.trustedKids);
   if (outcome.status === "unchecked") return { verdict: "UNCHECKED", reasons: [outcome.reason ?? "attestation not checked"] };
   if (outcome.status === "tampered") return { verdict: "TAMPERED", reasons: [outcome.reason ?? "attestation invalid"] };
   // verification.kid is shown to readers but sits outside receipt_sha256; the signed JWT header kid is the truth, so a forged display kid is TAMPERED.
@@ -170,7 +174,7 @@ async function verifyCompositeFile(receiptPath: string, receipt: Record<string, 
   const jwt = ((receipt["verification"] ?? {}) as { jwt?: unknown }).jwt ?? null;
   if (jwt !== null && typeof jwt !== "string") return { verdict: "UNCHECKED", reasons: ["verification.jwt is not a string"] };
   if (!jwt) return c.problem ? { verdict: c.problem.verdict, reasons: [c.problem.reason] } : { verdict: "UNSIGNED", reasons: [], receiptSha256: computed };
-  const outcome = checkAttestation(jwt, computed, deps.pubkey);
+  const outcome = checkAttestation(jwt, computed, deps.pubkey, deps.trustedKids);
   if (outcome.status === "unchecked") return { verdict: "UNCHECKED", reasons: [outcome.reason ?? "attestation not checked"] };
   if (outcome.status === "tampered") return { verdict: "TAMPERED", reasons: [outcome.reason ?? "attestation invalid"] };
   const shown = (receipt["verification"] as { kid?: unknown }).kid, signed = (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid;
@@ -206,6 +210,16 @@ function checkoutOf(receiptPath: string): string | null {
   if (basename(runs) !== "runs" || basename(dirname(runs)) !== ".loki") return null;
   const repo = dirname(dirname(runs));
   return existsSync(join(repo, ".git")) ? repo : null;
+}
+/** The registered keys for `loki verify`: loki.yaml receipts.trusted_keys of the checkout it runs in (the list the forge receipt check already reads), so one
+ *  list says which machines' receipts count. No list, or `trusted_keys: []` as onboard writes it, leaves deps unchanged. A list whose every entry is
+ *  unusable registers nothing and is said so: it never falls back to trusting any key. Imported late: receipt_record.ts imports this module. */
+async function withRegisteredKeys(deps: VerifyDeps): Promise<VerifyDeps> {
+  if (deps.trustedKids) return deps;
+  const { trustedKeys } = await import("../util/receipt_record.ts");
+  const t = trustedKeys(process.cwd());
+  if (t.bad.length) process.stderr.write(`loki verify: skipped ${t.bad.length} loki.yaml receipts.trusted_keys item${t.bad.length === 1 ? "" : "s"} that ${t.bad.length === 1 ? "is" : "are"} not a public Ed25519 JWK\n`);
+  return t.keys.size === 0 && t.bad.length === 0 ? deps : { ...deps, trustedKids: new Set(t.keys.keys()) };
 }
 /** `loki verify --seal-composite <run_dir>`: writes a signed composite.json, refusing unless every child repo has a receipt. */
 function sealCompositeCmd(runDir: string): number {
@@ -249,7 +263,8 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   const sc = args.indexOf("--seal-composite");
   if (ma.raw !== null && (sc >= 0 || exportDsse)) return (process.stderr.write("loki verify: --max-age is not supported with --seal-composite or --export-dsse; freshness was not checked\n"), 2);
   if (sc >= 0) return args.length === 2 && sc === 0 ? sealCompositeCmd(args[1]!) : (process.stderr.write("loki verify: --seal-composite takes exactly one run directory\n"), 2);
-  const dep = await deployAttestCmd(args, { takePubkey, maxAge: ma.raw, now: deps.now, make: (pkey) => { const d = pkey ? { ...deps, pubkey: pkey } : deps; return { pubFor: (k) => pubFor(k, d.pubkey), verifyReceipt: (p) => verifyReceipt(p, d), attest: (j, h) => checkAttestation(j, h, d.pubkey) }; } }); if (dep !== null) return dep; // loki.deploy/1
+  deps = await withRegisteredKeys(deps);
+  const dep = await deployAttestCmd(args, { takePubkey, maxAge: ma.raw, now: deps.now, make: (pkey) => { const d = pkey ? { ...deps, pubkey: pkey } : deps; return { pubFor: (k) => pubFor(k, d.pubkey), verifyReceipt: (p) => verifyReceipt(p, d), attest: (j, h) => checkAttestation(j, h, d.pubkey, d.trustedKids) }; } }); if (dep !== null) return dep; // loki.deploy/1
   const pk = takePubkey(args); if (pk.error) return (process.stderr.write(`loki verify: ${pk.error}\n${/^(unknown option|expected at most one)/.test(pk.error) ? "Usage: loki verify [run-id] (see loki verify --help)\n" : ""}`), 2); // TEN-GATES-25
   args = pk.args;
   if (pk.pubkey) deps = { ...deps, pubkey: pk.pubkey };
@@ -290,7 +305,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
     process.stdout.write(allowUnsigned ? "attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)\n" : "attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)\n");
     return allowUnsigned ? 0 : EXIT_BY_VERDICT.UNSIGNED;
   } else if (result.verdict === "VERIFIED") {
-    process.stdout.write(deps.pubkey ? `attestation: VERIFIED against the supplied key (kid ${kidOf(deps.pubkey)})\n` : "attestation: VERIFIED against the local JWKS\n");
+    process.stdout.write(`${deps.pubkey ? `attestation: VERIFIED against the supplied key (kid ${kidOf(deps.pubkey)})` : "attestation: VERIFIED against the local JWKS"}${deps.trustedKids ? ", a key registered in loki.yaml receipts.trusted_keys" : ""}\n`);
     const ind = independentLine(receiptPath); process.stdout.write(`${ind.line}\n`); // TEN-GATES-03
     if (requireExo && ind.k === 0) return (process.stdout.write("require-exogenous: refused, no agent-independent passing check\n"), 4);
   }

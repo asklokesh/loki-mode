@@ -1056,4 +1056,27 @@ c1forge on cz "$A" "$(RD cz)/attestation.dsse.json" nodigest
 r="$(c1v --pubkey "$C1/k.jwk" "$(RD cz)/attestation.dsse.json")"
 case "$r" in "2 UNCHECKED|"*"its control mapping (no digest) is unknown to this verifier"*) ok "C1-29 a mapping with no digest: UNCHECKED, 'no digest'" ;; *) bad "C1-29 missing mapping digest gave: $r" ;; esac
 
+
+# F6 (#828): `loki verify` counts a signature only under a key registered in loki.yaml receipts.trusted_keys of the checkout it runs in.
+# Registered: VERIFIED and the line says so. Another key registered: UNCHECKED rc 2, "not registered here", never VERIFIED. No loki.yaml, or the
+# `trusted_keys: []` that loki onboard writes: exactly as before (VERIFIED against the local key, no registration wording).
+c1mk reg
+mkdir -p "$C1/tk-on" "$C1/tk-off" "$C1/tk-none" "$C1/tk-empty"
+printf "receipts:\n  trusted_keys:\n    - '%s'\n" "$(cat "$C1/k.jwk")" > "$C1/tk-on/loki.yaml"
+printf "receipts:\n  trusted_keys:\n    - '%s'\n" "$(cat "$C1/k2.jwk")" > "$C1/tk-off/loki.yaml"
+printf 'receipts:\n  trusted_keys: []   # public keys from `loki keys export` whose receipts count as verified; add them by reviewed pull request\n' > "$C1/tk-empty/loki.yaml" # the onboard line
+tkv() { (cd "$C1/$1" && env -u LOKI_ATTEST LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" bash "$ROOT/bin/loki" verify "$(RD reg)/receipt.json" 2>&1); }
+out="$(tkv tk-on)"; rc=$?
+[ "$rc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$out" && grep -qx 'attestation: VERIFIED against the local JWKS, a key registered in loki.yaml receipts.trusted_keys' <<< "$out" \
+    && ok "F6 a receipt signed by a key listed in receipts.trusted_keys: VERIFIED rc 0, registration named" || bad "F6 registered key gave rc $rc: $(tr '\n' '|' <<< "$out" | cut -c1-300)"
+out="$(tkv tk-off)"; rc=$?
+[ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -q '^  signed by a key that is not registered here (kid [A-Za-z0-9_-]* is not in loki.yaml receipts.trusted_keys)$' <<< "$out" \
+    && ! grep -qx 'verdict: VERIFIED' <<< "$out" && ! grep -q '^attestation: VERIFIED' <<< "$out" \
+    && ok "F6 the same receipt with only another key registered: UNCHECKED rc 2, 'not registered here'" || bad "F6 unregistered key gave rc $rc: $(tr '\n' '|' <<< "$out" | cut -c1-300)"
+for d in tk-none tk-empty; do
+    out="$(tkv "$d")"; rc=$?
+    [ "$rc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$out" && grep -qx 'attestation: VERIFIED against the local JWKS' <<< "$out" && ! grep -q 'registered' <<< "$out" \
+        && ok "F6 $d (no list configured): VERIFIED rc 0 as before, no registration wording" || bad "F6 $d gave rc $rc: $(tr '\n' '|' <<< "$out" | cut -c1-300)"
+done
+
 finish
