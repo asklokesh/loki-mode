@@ -349,12 +349,18 @@ export const ADJUDICATE_QUESTION = "An independent reviewer read a code change a
  *  on the review (judged) and its "decision" ones at ADJUDICATE_MIN_CONFIDENCE or more join the review's questions (the existing questions field), shown
  *  as receipt observations. Level, notes and kinds are never changed here: a finding the judge reads as a decision still holds the label as before. Never throws. */
 export const SEAL_JUDGE_S = 60;
+/** SEAL-FIX-CARRY (#816): the seal judge's "fixable" verdicts at ADJUDICATE_MIN_CONFIDENCE or more, each with its finding (first 300 characters), for the seal
+ *  "judge" event. A continue run maps them onto the receipt's "cross-review block|flag" holds (commands/issues_run.ts uncutFinding). {} when there is none. Pure. */
+export const sealFixableOf = (found: readonly string[], vs: readonly FindingVerdict[]): { fixable?: { finding: string; instruction: string }[] } => {
+  const fx = vs.flatMap((v) => v.kind === "fixable" && v.instruction && v.confidence >= ADJUDICATE_MIN_CONFIDENCE && found[v.n - 1] !== undefined ? [{ finding: found[v.n - 1]!.slice(0, 300), instruction: v.instruction }] : []);
+  return fx.length ? { fixable: fx } : {};
+};
 async function sealAdjudicate(ctx: RunContext, xr: CrossReview, signal?: AbortSignal): Promise<CrossReview> {
   try {
     const found = xr.level === "flag" || xr.level === "block" ? handBackReasons(xr) : [];
     if (!found.length || signal?.aborted || roomS(ctx) < SEAL_JUDGE_S) return xr;
     const { judge } = await import("../../features/opus_consult.ts");
-    const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as "judge", st as "seal" | null, d) }, { key: "seal-review-adjudicate", timeoutMs: SEAL_JUDGE_S * 1000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, found.length),
+    const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as "judge", st as "seal" | null, d) }, { key: "seal-review-adjudicate", timeoutMs: SEAL_JUDGE_S * 1000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, found.length), eventData: (vs) => sealFixableOf(found, vs), // SEAL-FIX-CARRY (#816): the fixable instructions with their findings, so a continue run's builder reads them
       evidence: [`Issue (untrusted):\n${reviewAcceptance(ctx).join("\n").slice(0, 6000) || "(no acceptance lines)"}`, `Open findings:\n${found.map((f, i) => `${i + 1}. ${f.slice(0, 800)}`).join("\n")}`] });
     if (!vs?.length) return xr;
     const qs: Record<string, string> = { ...(xr.questions ?? {}) };
