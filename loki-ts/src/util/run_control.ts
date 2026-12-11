@@ -3,7 +3,7 @@
 // cancel_effective. An unknown or malformed request is ignored. No existing module owns run-control requests (grepped src/).
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { defaultBudgetsOn } from "../engine10/types.ts";
+import { defaultBudgetsOn, hangSilenceS } from "../engine10/types.ts";
 
 export const RUN_CONTROL_FILE = "control-request.json";
 export type RunControlAction = "pause" | "resume" | "cancel";
@@ -37,7 +37,7 @@ function parentAlive(): boolean {
   if (process.ppid !== PARENT_PID) return false;
   try { process.kill(PARENT_PID, 0); return true; } catch { return false; }
 }
-export interface BoundaryOpts { sleep?: () => Promise<void>; alive?: () => boolean; timeoutMs?: number; now?: () => number }
+export interface BoundaryOpts { sleep?: () => Promise<void>; alive?: () => boolean; timeoutMs?: number; now?: () => number; beatMs?: number }
 /** Pause timeout in ms: LOKI_PAUSE_TIMEOUT_S (seconds, 0 = unlimited), default unlimited (one hour with LOKI_E10_DEFAULT_BUDGETS=1). */
 export function pauseTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.LOKI_PAUSE_TIMEOUT_S, n = Number(raw);
@@ -51,15 +51,20 @@ export function pauseTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 const pauseTimeoutWarned = new Set<string>();
 
-/** Called at a stage boundary. Blocks while paused; returns true when the run must stop (cancel, or a pause that outlived its timeout or its run), emitting the lifecycle events in order. */
+/** Called at a stage boundary. Blocks while paused; returns true when the run must stop (cancel, or a pause that outlived its timeout or its run), emitting the lifecycle events in order.
+ *  PAUSE-BEAT: while paused the worker runs no process and would send no event, so the supervisor's hang rule (worker_proc.ts, no backstop) would stop it after
+ *  hangSilenceS. A session.waiting event (reason "paused", heartbeat true, the shape the usage-limit wait uses) goes out when the pause starts and every beatMs
+ *  (under half the hang window, at most 5 minutes), so a pause lasts until the user resumes or cancels. heartbeat is true on every one: a pause is not a usage wait. */
 export async function runControlBoundary(runDir: string, emit: (type: string, data?: Record<string, unknown>) => void, o: BoundaryOpts | (() => Promise<void>) = {}): Promise<boolean> {
   const opts: BoundaryOpts = typeof o === "function" ? { sleep: o } : o;
   const sleep = opts.sleep ?? (() => wait(1000)), alive = opts.alive ?? parentAlive, now = opts.now ?? Date.now, limit = opts.timeoutMs ?? pauseTimeoutMs();
   const t0 = now();
-  let a = readRunControl(runDir), abandoned: "timeout_abandon" | "owner_gone" | null = null;
+  let a = readRunControl(runDir), abandoned: "timeout_abandon" | "owner_gone" | null = null, beatAt = -Infinity;
+  const beatMs = a === "pause" ? opts.beatMs ?? Math.min(300_000, hangSilenceS() * 500) : 0;
   while (a === "pause") {
     if (!alive()) { abandoned = "owner_gone"; break; }
     if (limit > 0 && now() - t0 >= limit) { abandoned = "timeout_abandon"; break; }
+    if (now() - beatAt >= beatMs) { beatAt = now(); emit("session.waiting", { reason: "paused", heartbeat: true, paused_s: Math.round((beatAt - t0) / 1000) }); }
     await sleep(); a = readRunControl(runDir);
   }
   if (a !== "cancel" && !abandoned) return false;
