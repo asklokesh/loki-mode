@@ -181,17 +181,19 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/workspace", "machine"],
   ["PUT", "/v1/workspace", "machine"],
   ["GET", "/v1/repo/knowledge", "machine"],
-  // lane B1 work queue (mounted only with LOKI_QUEUE=control on the server): owner only in this release; items are not filtered by organisation
+  // lane B1 work queue (mounted only with LOKI_QUEUE=control on the server). #828: a worker token (role worker) holds queue:work for the lease
+  // cycle, its lease limited to its organisation's repositories (routes/queue.ts), and queue:stats for depth; enqueue, cancel, settings and
+  // reading items stay the owner's.
   ["GET", "/v1/queue/items", "machine"],
   ["POST", "/v1/queue/items", "machine"],
   ["GET", "/v1/queue/items/:id", "machine"],
-  ["GET", "/v1/queue/stats", "machine"],
-  ["POST", "/v1/queue/lease", "machine"],
-  ["POST", "/v1/queue/items/:id/heartbeat", "machine"],
-  ["POST", "/v1/queue/items/:id/complete", "machine"],
-  ["POST", "/v1/queue/items/:id/fail", "machine"],
+  ["GET", "/v1/queue/stats", "queue:stats"],
+  ["POST", "/v1/queue/lease", "queue:work"],
+  ["POST", "/v1/queue/items/:id/heartbeat", "queue:work"],
+  ["POST", "/v1/queue/items/:id/complete", "queue:work"],
+  ["POST", "/v1/queue/items/:id/fail", "queue:work"],
   ["POST", "/v1/queue/items/:id/cancel", "machine"],
-  ["POST", "/v1/queue/items/:id/release", "machine"],
+  ["POST", "/v1/queue/items/:id/release", "queue:work"],
   ["GET", "/v1/queue/settings", "machine"], // F4 (#828): the Hub halt switch and open-item caps, owner only
   ["POST", "/v1/queue/settings", "machine"],
   // lane B2 campaigns (mounted only with LOKI_QUEUE=control on the server, behind the queue's guard): owner only in this release
@@ -229,7 +231,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];
-const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "runs:read": 2, "runs:ingest": 3, "runs:write": 4, "org:admin": 5, machine: 6 };
+const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "runs:write": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
 const COMPILED = ROUTE_SCOPES.map(([m, p, s]) => ({ m, re: toRe(p), s }));
 /** The scope a request needs, or null when no route declares it. Where several declarations match, the strictest wins. HEAD is GET. */

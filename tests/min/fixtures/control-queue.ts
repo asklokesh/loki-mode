@@ -322,8 +322,9 @@ await leg("R2 switch on: enqueue, lease, heartbeat, complete and cancel over HTT
   ok(au.includes("queue.enqueue") && au.includes("queue.lease") && au.includes("queue.complete"), `audit: ${au.slice(0, 300)}`);
   a.close();
 });
-await leg("R3 tenancy: every queue route is declared machine, and a scoped token (admin role, all its scopes) gets 403 on each; the owner passes", async () => {
-  for (const [m, p] of ROUTES) eq(auth.requiredScope(m, p), "machine", `${m} ${p}`);
+await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work) and stats (queue:stats) (#828), and a scoped token (admin role, all its scopes) gets 403 on each; the owner passes", async () => {
+  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : "machine";
+  for (const [m, p] of ROUTES) eq(auth.requiredScope(m, p), WORKER_ROUTE(m, p), `${m} ${p}`);
   const a = mk({ queue: true, tenancy: true, token: "own" });
   ten.createOrg(a.db, { id: "acme" }); ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
   const tok = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" }).token as string;
@@ -1384,6 +1385,34 @@ await leg("F4c the settings routes are the owner's: declared machine, a halted H
   eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "acme/api#1", repo: "acme/api" } })).status, 201, "enqueue works");
   eq((await call(a, "POST", "/v1/queue/lease", { tok: "own", body: { owner: "w" } })).body.reason, "halted", "lease answers halted");
   eq(((await call(a, "GET", "/v1/queue/settings", { tok: "own" })).body.settings as { reason: string }).reason, "stop now", "read back");
+  a.close();
+});
+await leg("F4d worker token (#828): role worker holds only queue:work and queue:stats; it leases and completes its organisation's items, never another's, and cannot enqueue, cancel or change settings; an admin token gains nothing", async () => {
+  eq(ten.ROLE_SCOPES.worker, ["queue:work", "queue:stats"], "the worker role");
+  for (const r of ["owner", "admin", "member", "viewer"]) ok(!(ten.ROLE_SCOPES[r] as string[]).some((s) => s.startsWith("queue:")), `${r} holds no queue scope`);
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  ten.createOrg(a.db, { id: "acme" }); ten.createOrg(a.db, { id: "beta" });
+  ten.addProjectRepos(a.db, { orgId: "acme", repos: ["acme/api"] }); ten.addProjectRepos(a.db, { orgId: "beta", repos: ["beta/web"] });
+  const w = ten.createToken(a.db, { orgId: "acme", name: "pool", role: "worker" });
+  eq(w.scopes, ["queue:work", "queue:stats"], "a worker token carries the two scopes by default");
+  ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
+  const adm = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" });
+  ok(!(adm.scopes as string[]).includes("queue:work"), "an admin token made without scopes does not gain queue:work");
+  ok(/more than the admin role allows/.test((() => { try { ten.createToken(a.db, { orgId: "acme", name: "ada2", userId: "ada", scopes: ["queue:work"] }); return ""; } catch (e) { return (e as Error).message; } })()), "an admin cannot ask for queue:work");
+  eq((await call(a, "POST", "/v1/queue/lease", { tok: adm.token, body: { owner: "x" } })).status, 403, "admin token cannot lease");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "beta/web#1", repo: "beta/web" } })).status, 201, "beta item");
+  eq((await call(a, "POST", "/v1/queue/lease", { tok: w.token, body: { owner: "pool-1" } })).body.item, null, "another organisation's item is not leased");
+  eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "acme/api#1", repo: "acme/api" } })).status, 201, "acme item");
+  const l = await call(a, "POST", "/v1/queue/lease", { tok: w.token, body: { owner: "pool-1" } });
+  const item = l.body.item as { id: string; repo: string };
+  eq(item?.repo, "acme/api", "its own organisation's item");
+  eq((await call(a, "POST", `/v1/queue/items/${item.id}/heartbeat`, { tok: w.token, body: { lease_token: l.body.lease_token } })).status, 200, "heartbeat");
+  eq(((await call(a, "POST", `/v1/queue/items/${item.id}/complete`, { tok: w.token, body: { lease_token: l.body.lease_token, result: { rc: 0 } } })).body.item as { state: string }).state, "done", "complete");
+  const st = await call(a, "GET", "/v1/queue/stats", { tok: w.token });
+  eq([st.status, st.body], [200, { queued: 1, leased: 0, halted: false }], "depth only for a scoped token");
+  ok("runners" in (await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body, "the owner gets the full body");
+  for (const [m, p, body] of [["POST", "/v1/queue/items", { kind: "start", ref: "acme/api#2", repo: "acme/api" }], ["POST", "/v1/queue/settings", { halt: true }], ["GET", "/v1/queue/settings", undefined], ["POST", `/v1/queue/items/${item.id}/cancel`, {}], ["GET", "/v1/queue/items", undefined]] as [string, string, unknown][])
+    eq((await call(a, m, p, { tok: w.token, body })).status, 403, `worker refused on ${m} ${p}`);
   a.close();
 });
 

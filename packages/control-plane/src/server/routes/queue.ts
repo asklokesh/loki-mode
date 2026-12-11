@@ -12,7 +12,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { actorLabel } from "../actor.ts";
+import { actorLabel, currentActor } from "../actor.ts";
+import { orgRepos } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
@@ -282,7 +283,8 @@ export type LeaseIn = { owner?: unknown; kinds?: unknown; repo?: unknown; lease_
 /** Lease the next item: highest priority, then oldest. One immediate transaction: expired leases are swept, the overall and per-repository caps are
  *  counted, and the item is taken, so no two callers can pass a cap together or take one item. `repo` present (a string or null) limits the lease
  *  to that repository's items (null: items with no repository); absent, any repository. Nothing to take is a 200 with item null and the reason. */
-export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: QueueLimits } = {}): QueueResult {
+// #828: orgRepos, when given, limits the pick to those repositories (a worker token's organisation's; an empty list leases nothing).
+export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: QueueLimits; orgRepos?: string[] } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
   if (typeof b.owner !== "string" || b.owner.trim() === "" || b.owner.length > 200) return bad("owner must be a non-empty string of at most 200 characters");
   const kinds = b.kinds === undefined ? [...DEFAULT_LEASE_KINDS] : Array.isArray(b.kinds) && b.kinds.length > 0 && b.kinds.every((k) => (KINDS as readonly string[]).includes(k as string)) ? (b.kinds as string[]) : null;
@@ -306,8 +308,9 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const full = (sqlite.query("select repo from queue_items where state = 'leased' and repo is not null group by repo having count(*) >= ?").all(lim.maxActivePerRepo) as { repo: string }[]).map((r) => r.repo);
     if (hasRepo && repo !== null && full.includes(repo)) { out = { status: 200, body: { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
     const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
-    const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : [])];
-    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : [])];
+    const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : []),
+      ...(o.orgRepos ? [o.orgRepos.length ? `repo in (${o.orgRepos.map(() => "?").join(", ")})` : "0"] : [])];
+    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...(o.orgRepos ?? [])];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
       const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []));
@@ -493,11 +496,18 @@ export function mount(ctx: RouteCtx): void {
     const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
     return r ? { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
   })));
-  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => { const s = queueStats(sqlite); return { status: s.status, body: { ...s.body, halted: queueSettings(sqlite).halted, runners: runnersHeard(sqlite) } }; })));
+  // #828: a scoped token (queue:stats, an autoscaler) gets depth only: queued, leased and the halt; the owner gets the full body
+  const scoped = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+  app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => {
+    const s = queueStats(sqlite), halted = queueSettings(sqlite).halted;
+    if (scoped() !== null) { const st = s.body.states as Record<string, number>; return { status: 200, body: { queued: st.queued ?? 0, leased: st.leased ?? 0, halted } }; }
+    return { status: s.status, body: { ...s.body, halted, runners: runnersHeard(sqlite) } };
+  })));
   // F4 (#828): the halt switch and the open-item caps (owner only, auth.ts ROUTE_SCOPES)
   app.get("/v1/queue/settings", async (c) => send(c, await guard(c, () => { const org = c.req.query("org"); return { status: 200, body: { settings: queueSettings(sqlite), ...(org ? { org: queueSettings(sqlite, org) } : {}) } }; })));
   app.post("/v1/queue/settings", async (c) => send(c, await guard(c, (b) => setQueueSettings(sqlite, b))));
-  app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => lease(sqlite, b))));
+  // #828: a worker token leases only items of its organisation's repositories; the owner leases any
+  app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => { const org = scoped(); return lease(sqlite, b, org === null ? {} : { orgRepos: orgRepos(ctx.db, org) }); })));
   app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
