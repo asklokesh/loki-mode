@@ -147,8 +147,5 @@
     "jest": "^29.7.0",
     "jsdom": "^24.0.0",
     "typescript": "^5.9.3"
-  },
-  "dependencies": {
-    "@resvg/resvg-wasm": "^2.6.2"
   }
 }
