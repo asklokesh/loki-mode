@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v11.226.1 (2026-12-10)
+
+`loki start --help` now lists every option it accepts.
+
+### Fixed
+- `loki start --help` did not list `--split` (added in 11.226.0) or `--workspace`. Both are now shown, under "Experimental (not yet proven on a real run)".
+
+### Tests
+- The stand-in model used by the test suites can now write a proof for its change, so the default road (promise lines proved, from 11.222.0) can be tested. Four test cases use it. The suites as a whole still run the older road until a full pass settles which cases move.
+
+### Limits
+- Checked by running the help command and comparing it with the list of options the command accepts. The test suites were not run.
+
+### Truth meter
+- Truth meter: not measured on this candidate (e94a825d7); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (e94a825d7).
+- False VERIFIED set: not run on this candidate (e94a825d7).
+- Blind score: not run on this candidate (e94a825d7).
+- Real runs: not run on this candidate (none recorded for v11.226.1).
+
 ## v11.226.0 (2026-12-10)
 
 Roadmap item 6: whether shared knowledge and the outcomes advice help is now measurable, and nothing is claimed until it is measured. Also: a large free-text task can be built as ordered parts, off by default.
