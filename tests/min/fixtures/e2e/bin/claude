@@ -530,5 +530,17 @@ if [ "$stage" = "implement" ]; then
     if [ -n "${E2E_STUB_DONE_CONFLICT:-}" ]; then echo "LOKI_SPEC_CONFLICT: $E2E_STUB_DONE_CONFLICT"; else echo "LOKI_DONE"; fi
   fi
 fi
+# E2E_STUB_PROOF=multiply (#819, opt-in): an implement session that was given a scratch directory (LOKI_SCRATCH, the proof road: a text run on the default
+# work road, or an issue run) and left a change in the tree writes $LOKI_SCRATCH/loki-proof.sh, as a real session on that road does, unless one is already
+# there (a leg's own wrapper put it). One check per acceptance line ($LOKI_SCRATCH/acceptance.txt, else one line), each the same real behaviour check: the
+# repository's multiply gives 6 for (2, 3) and -6 for (-2, 3). It prints what it got, so a failure without the change is a real one, not a silent one
+# (proof_rerun.ts failsWithoutChange). A right multiply() proves its lines; a wrong one (E2E_STUB_MODE=wrong) or none fails them. Unset: no proof script, as before.
+if [ "$stage" = "implement" ] && [ "${E2E_STUB_PROOF:-}" = multiply ] && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ] && [ ! -f "$LOKI_SCRATCH/loki-proof.sh" ] \
+   && { ! git diff --quiet HEAD -- 2>/dev/null || [ -n "$(git ls-files --others --exclude-standard 2>/dev/null)" ]; }; then
+  n_lines=1; [ -f "$LOKI_SCRATCH/acceptance.txt" ] && n_lines="$(grep -c . "$LOKI_SCRATCH/acceptance.txt" 2>/dev/null)"; case "${n_lines:-}" in '' | *[!0-9]* | 0) n_lines=1 ;; esac
+  if [ -f calc.py ]; then chk="python3 -c 'import calc; m = getattr(calc, \"multiply\", None); got = [m(2, 3), m(-2, 3)] if m else \"no multiply\"; print(\"multiply gives\", got); raise SystemExit(0 if got == [6, -6] else 1)'"
+  else chk="bun -e 'import * as c from \"./calc\"; const m = (c as Record<string, unknown>).multiply as ((a: number, b: number) => number) | undefined; const got = typeof m === \"function\" ? [m(2, 3), m(-2, 3)] : \"no multiply export\"; console.log(\"multiply gives \" + JSON.stringify(got)); process.exit(JSON.stringify(got) === \"[6,-6]\" ? 0 : 1)'"; fi
+  { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'; i=1; while [ "$i" -le "$n_lines" ]; do printf 'loki_cmd %s "multiply(2, 3) is 6 and multiply(-2, 3) is -6" %s\n' "$i" "$chk"; i=$((i + 1)); done; } > "$LOKI_SCRATCH/loki-proof.sh"
+fi
 if [ "$stage" = "implement" ] && [ -n "${E2E_STUB_SLEEP:-}" ]; then sleep "$E2E_STUB_SLEEP"; fi
 exit 0
