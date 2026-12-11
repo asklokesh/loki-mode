@@ -206,7 +206,6 @@ LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_DIR                 # the .loki directory (loki-ts/src/util/paths.ts, autonomy/loki)
     LOKI_BUDGET_LIMIT        # e10ext/budget_cap.ts (cost cap)
     LOKI_PROVIDER            # engine10/supervisor.ts (provider select)
-    LOKI_ISSUE_PROVIDER      # autonomy/loki config show (consumer was run.sh)
     LOKI_MAX_TIER            # util/claude_model.ts, providers/claude.sh (tier cap)
     LOKI_SLACK_WEBHOOK       # autonomy/notify.sh (notify)
     LOKI_DISCORD_WEBHOOK     # autonomy/notify.sh (notify)

@@ -103,6 +103,7 @@ interact and why hitting one is a failure rather than a success.
 | `LOKI_MODEL_API_KEY` | unset | Token for a `custom/<id>` route (optional). OpenRouter reads `OPENROUTER_API_KEY`. |
 | `LOKI_OPENCODE_MODEL` | unset | `provider/model` id passed to opencode (for example `openrouter/deepseek/deepseek-v3.2`). Also `LOKI_OPENCODE_FLAGS` and `LOKI_OPENCODE_CLI`. |
 | `LOKI_CLAUDE_CLI` | `claude` | The claude command Loki runs with `LOKI_E10_INVOKER=cli`: the sessions, the tool-less consult and patch calls, and the version check. The start preflight looks it up on PATH for every claude run; when it is not found, a run with an API key and the bundled Agent SDK binary still starts on the SDK. |
+| `LOKI_DOCS_MODEL` | `sonnet` | Model `loki docs generate` uses for each of its documentation calls. |
 | `LOKI_VERIFY_LLM_MODEL` | `sonnet` | Model of the advisory diff review in the bash `loki verify` (`--no-llm` skips it). |
 | `LOKI_VERIFY_LLM_DIFF_BYTES` | `200000` | Largest diff in bytes that review reads; a longer one is cut and the cut is recorded. |
 | `LOKI_SDK_GRILL_MODEL` | `sonnet` | Model `loki grill` uses with `LOKI_SDK_GRILL=1`. |
@@ -400,6 +401,11 @@ exports; a full-test failure that also fails on the base is not subtracted.
 |---|---|---|
 | `LOKI_PROVIDER_CALL_TIMEOUT` | `7200` (seconds); unset for an engine session unless `LOKI_E10_DEFAULT_BUDGETS` is on | Hard ceiling on a single claude CLI call, as a backstop against a process that streams forever without converging. An engine session with no time limit has no call ceiling by default; the session runner's silence and loop kills still end a hung one. `0` means no ceiling. |
 | `LOKI_GATE_TIMEOUT` | `300` | Seconds the bash `loki verify` (`autonomy/verify.sh`; see `LOKI_APP_COMMAND` for when it runs) gives its build gate (`npm run build`, `go build ./...` or `cargo build`) and its test gate. The test gate runs without a limit when neither `timeout` nor `gtimeout` is installed. |
+| `LOKI_POLICY_TIMEOUT_S` | `30` | Seconds the policy check may run during `loki merge pr`; past it the merge is refused. |
+| `LOKI_PLAN_FAST_TIMEOUT` | `120` | Seconds each of the two model calls of `loki plan --fast` may run. |
+| `LOKI_NEXT_ESTIMATE_TIMEOUT` | `20` | Seconds `loki next --suggest` waits for its cost estimate before it says the estimate is unavailable. |
+| `LOKI_USAGE_LIVE_TIMEOUT` | `20` | Seconds the usage governor (`loki queue`) waits for the live Claude usage reading. |
+| `LOKI_USAGE_MEASURE_TIMEOUT` | `40` | Seconds the usage governor waits for its measuring call to Claude. |
 | `LOKI_VERIFY_LLM_TIMEOUT_S` | `120` | Seconds the advisory diff review of the bash `loki verify` may take. |
 | `LOKI_RUNTIME_BOOT_TIMEOUT` | `45` | Seconds the bash `loki verify` waits for the app to boot and answer. |
 | `LOKI_APP_PORT_RECONCILE_SECS` | `12` | Seconds Loki watches a booted app's log for the port it really listens on. |
@@ -438,6 +444,7 @@ protective, so a timed-out call fails to the normal failure path instead.
 |---|---|---|
 | `LOKI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `LOKI_QUIET` | `0` | `1` is shorthand for `warn`. |
+| `LOKI_LANDING` | `0` | `1` makes a bare `loki` print the text landing screen instead of starting the local dashboard. |
 | `LOKI_MCP_MAX_RESULT_BYTES` | `24000` | Largest MCP tool result Loki returns before cutting it and marking it truncated; values under 1000 are ignored. |
 | `LOKI_SIGNIN_WARN` | on | `0` turns off the warning that a claude.ai sign-in is about to expire. |
 | `LOKI_FORECAST` | on | `0` turns off the usage forecast `loki queue` prints. |
@@ -469,6 +476,10 @@ banners you might expect. These variables control the remaining `[INFO]` and
 | `LOKI_RUNNER_ID` | unset (a stored random id) | A fixed runner id for this machine, for example a StatefulSet pod name; a value that is not an `rn_` id is hashed into one, the same every time. |
 | `LOKI_RUNNER_POOL` | unset (in CI: the repository and `:ci`) | A pool label shown on this runner in the Hub. |
 | `LOKI_RUNNER_WHERE` | detected | Where the runner runs, shown in the Hub: `machine`, `container`, `pod` or `ci`. |
+| `LOKI_USAGE_ROOT` | `~/.claude/projects` | Folder of Claude session transcripts the usage governor scans. |
+| `LOKI_MEMORY_HOOK_DISABLED` | unset | `true` makes `loki memory enable-hook` leave `~/.claude/settings.json` untouched. |
+| `LOKI_LOG_FILE` | `.loki/wrapper.log` | Where `scripts/loki-wrapper.sh` writes its log. |
+| `LOKI_STATE_FILE` | `.loki/wrapper-state.json` | Where `scripts/loki-wrapper.sh` keeps its retry state between restarts. |
 | `LOKI_E10_KEEP_USER_SHELL` | unset | `1` keeps your own `SHELL` for Claude sessions instead of `/bin/bash` (a shell alias such as `ls=eza` can hang agent commands). |
 | `LOKI_NO_SKILL_LINK_HEAL` | unset | `1` stops Loki repairing a provider skill link that points at a removed or different install. |
 | `LOKI_FAST_VERIFY_CACHE_DIR` | `~/.loki/cache/fast-verify` | Where `loki verify --fast` keeps its per-repository cache. |

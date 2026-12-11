@@ -2065,7 +2065,7 @@ cmd_start() {
     # No task and no git repo: do not ask for a provider and do not spend.
     # The offline receipt (same sample as loki tour) is the first thing they see.
     if [ -z "$positional_arg" ] && [ "$has_input" = 0 ] && [ -z "${LOKI_PROVIDER:-}" ] \
-       && [ -z "${LOKI_PRD_FILE:-}" ] && [ -z "${LOKI_REMOTE_URL:-}" ]; then
+       && [ -z "${LOKI_PRD_FILE:-}" ]; then
         if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             echo "No repo and no task. Showing a real receipt (no key, no spend)."
             echo ""
@@ -9483,7 +9483,6 @@ cmd_config_show() {
     echo "  adversarial_testing:  ${LOKI_ADVERSARIAL_TESTING:-true}"
     echo "  spawn_timeout:        (deprecated, no effect)"
     echo "  spawn_retries:        (deprecated, no effect)"
-    echo "  issue_provider:       ${LOKI_ISSUE_PROVIDER:-(auto-detect)}"
     echo "  budget:               ${LOKI_BUDGET_LIMIT:-(no limit)}"
     echo ""
     echo -e "Run ${CYAN}loki config path${NC} to see all config file locations"
@@ -10018,7 +10017,6 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
     "LOKI_QUEUE_URL|queue consumer broker (Redis)"
-    "LOKI_REMOTE_URL|remote build submission (loki start --remote)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_HOSTED_ENDPOINT|loki proof share --hosted"
     "LOKI_CONTROL_URL|control plane shipping"
@@ -14811,7 +14809,7 @@ PYEOF
                 mkdir -p "$loki_dir/state"
                 local current_provider
                 current_provider=$(cat "$loki_dir/state/provider" 2>/dev/null || echo "claude")
-                local chain="${LOKI_FAILOVER_CHAIN:-claude,opencode}"
+                local chain="claude,opencode"
 
                 cat > "$failover_file" << FEOF
 {
@@ -14966,7 +14964,6 @@ with open(failover_file, 'w') as f: json.dump(d, f, indent=2)
                 echo ""
                 echo "Environment:"
                 echo "  LOKI_FAILOVER=true         Enable failover at startup"
-                echo "  LOKI_FAILOVER_CHAIN=X,Y,Z  Set default chain"
                 echo ""
                 echo "When a rate limit (429/529) is detected, Loki automatically switches"
                 echo "to the next healthy provider in the chain. After each successful"
@@ -18016,7 +18013,6 @@ print(RigourIntegration().export_report(fmt="json"))
             echo -e "${BOLD}Running test coverage check...${NC}"
             echo ""
             local target="${2:-.}"
-            local min_coverage="${LOKI_MIN_COVERAGE:-80}"
             local test_failed=0
 
             # JavaScript/TypeScript (jest/vitest)
@@ -18059,7 +18055,7 @@ print(RigourIntegration().export_report(fmt="json"))
                 echo -e "${RED}Test coverage gate FAILED${NC}"
                 return 1
             else
-                echo -e "${GREEN}Tests passed (min coverage TARGET, not measured: ${min_coverage}%)${NC}"
+                echo -e "${GREEN}Tests passed (coverage not measured)${NC}"
                 return 0
             fi
             ;;
@@ -20496,7 +20492,7 @@ cmd_policy() {
 # <archive>.sha256 over the whole archive. Restore verifies both before
 # touching anything and refuses to overwrite existing state without --force.
 _backup_state_dir() {
-    printf '%s' "${LOKI_DASHBOARD_STATE_DIR:-${HOME}/.loki/dashboard}"
+    printf '%s' "${HOME}/.loki/dashboard"
 }
 
 _backup_sha256() {
@@ -25594,18 +25590,16 @@ MANIFEST_EOF
 # --- loki docs generate ---
 _docs_generate() {
     local target_path="."
-    local docs_requested=false
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --help|-h)
                 echo "Usage: loki docs generate [--docs] [path]"
                 echo "Generate full documentation suite in .loki/docs/"
-                echo "  --docs   Generate even when LOKI_DOCS_TIER is small (explicit request)"
+                echo "  --docs   Accepted for compatibility; the suite is always generated"
                 return 0
                 ;;
             --docs)
-                docs_requested=true
                 shift
                 ;;
             -*)
@@ -25624,17 +25618,6 @@ _docs_generate() {
         return 1
     fi
     target_path="$(cd "$target_path" && pwd)"
-
-    # a small-tier run (caller exports LOKI_DOCS_TIER) does not pay for the
-    # eight-doc suite unless docs were asked for explicitly.
-    case "${LOKI_DOCS_TIER:-}" in
-        small|simple)
-            if [ "$docs_requested" != true ]; then
-                log_info "Small tier: skipping the 8-doc suite (pass --docs to force)"
-                return 0
-            fi
-            ;;
-    esac
 
     local docs_dir="$target_path/.loki/docs"
     mkdir -p "$docs_dir"
@@ -29552,8 +29535,6 @@ if test_results:
     test_lines.append(f"Runner: {test_results.get('runner', 'unknown')}")
     test_lines.append(f"Passed: {test_results.get('pass', 'unknown')}")
     test_lines.append(f"Timestamp: {test_results.get('timestamp', 'unknown')}")
-    if test_results.get("min_coverage"):
-        test_lines.append(f"Min coverage TARGET (not measured): {test_results['min_coverage']}%")
 else:
     test_lines.append("No test result data recorded")
 sections.append(("Tests", test_lines))
