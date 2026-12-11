@@ -11,7 +11,7 @@ Classes: KEEP (the 11 commands in `loki --help` and completions), HIDE (keeps wo
 - FOLD: 58
 - REMOVED: 29
 - Total rows: 152
-- Registry paths (commands and nested subcommands): 251
+- Registry paths (commands and nested subcommands): 249
 
 ## Commands
 

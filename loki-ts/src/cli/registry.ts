@@ -149,7 +149,6 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("search", "Search learnings"),
       sub("stats", "Memory statistics"),
       sub("consolidate", "Episodic-to-semantic pipeline"),
-      sub("compound", "Compound learnings"),
     ],
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
@@ -232,7 +231,6 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("cost", "Cost report"),
       sub("export", "Export session", { positionals: [{ name: "format", type: "enum", values: ["json", "markdown", "csv", "timeline", "vibe-kanban"] }] }),
       sub("share", "Share a report"),
-      sub("dogfood", "Dogfood report"),
       sub("release-notes", "Changes in a <from>..<to> range", { flags: [str("--format", "<text|json>", "Output format")] }),
     ],
   }),

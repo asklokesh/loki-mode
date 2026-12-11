@@ -703,7 +703,7 @@ grep -q 'if (planFoundWork(ctx.runDir))' "$ROOT/loki-ts/src/features/speed/alrea
 # records every argv and stdin and, like the real one, runs the repository's SessionStart hook only when the project (or local) source is in effect, so a
 # site that still loads the project source shows a hook marker. Engine sessions (LOKI_E10_STAGE) are unchanged.
 # Sites exercised here: providers/claude.sh provider_invoke, provider_invoke_with_tier, provider_invoke_argv; run.sh main loop, worktree stream flags,
-# resolve_conflicts_with_ai, _dispatch_reviewer; loki ultracode, loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeProvider
+# resolve_conflicts_with_ai, _dispatch_reviewer; loki agent review; loki_lean_child_flags (user-source opt-in); providers.ts claudeProvider
 # (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags. Planted defects (each reverted): RM7-P1 drop the emitter call in providers/claude.sh
 # (the seam cells fail); RM7-P2 drop loki_prepend_instructions from provider_invoke (the seam prompt cell fails); RM7-P3 the settingSources line back to
 # three sources (the TypeScript cell fails); RM7-P4 drop the legacyUserSource spread (the TypeScript cell fails); RM7-P5 drop the projectGuidance widening
@@ -839,21 +839,14 @@ M_SN="$(cat "$RM7/main-smallnew.res" 2>/dev/null)"; M_SK="$(cat "$RM7/main-small
 [ "$M_SK" = "main:ss=project,local:instr=0 hook" ] && [ "$M_PK" = "main:ss=user,project,local:instr=0 hook" ] \
     && ok "#668 run.sh main loop: LOKI_PROJECT_SETTINGS=1 restores the old argv (project,local on the small profile, user,project,local pinned) and the hook runs" || bad "#668 run.sh main loop knob gave: $M_SK / $M_PK"
 
-# --- autonomy/loki: loki ultracode (keyword first, files after the task) and loki agent review ----------------------------------------------------------
+# --- autonomy/loki: loki agent review (loki ultracode was removed) ---------------------------------------------------------------------------------------------
 lokicmd() { # label knob args...
     local l="$1" k="$2" r; shift 2; r="$(rm7_repo "lk-$l")"; RM7_L="lk-$l"
     ( cd "$r" && git config user.email t@example.com && git config user.name t && echo x > new.txt && git add new.txt && rm7_env RM7_HELP="$RM7/help.new" LOKI_PROJECT_SETTINGS="$k" LOKI_CONTROL=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/autonomy/loki" "$@" >/dev/null 2>&1 )
     printf '%s %s' "$(rm7_sum "lk-$l")" "$(rm7_hook "$r")"
 }
-UC_NEW="$(lokicmd uc 0 ultracode "do a thing" --yes)"; UC_KNOB="$(lokicmd uck 1 ultracode "do a thing" --yes)"; AG_NEW="$(lokicmd ag 0 agent review ops-security)"
-[ "$UC_NEW" = "call:ss=user:instr=1 nohook" ] && [ "$UC_KNOB" = "call:ss=none:instr=0 hook" ] \
-    && ok "#668 loki ultracode: user source only with the instruction files after the task (the knob restores the old argv and the hook runs)" || bad "#668 loki ultracode gave: $UC_NEW / $UC_KNOB"
+AG_NEW="$(lokicmd ag 0 agent review ops-security)"
 [ "$AG_NEW" = "call:ss=user:instr=1 nohook" ] && ok "#668 loki agent review: user source only with the repository's CLAUDE.md in the prompt" || bad "#668 loki agent review gave: $AG_NEW"
-UCP="$(python3 -I -c 'import sys
-raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
-a = raw.split("\x01STDIN\x01")[0].split("\0")
-print(a[a.index("-p") + 1].startswith("ultracode: do a thing"))' "$RM7/log-lk-uc" 2>/dev/null)"
-[ "$UCP" = "True" ] && ok "#668 loki ultracode: the workflow keyword still starts the prompt" || bad "#668 loki ultracode prompt does not start with the keyword ($UCP)"
 
 # --- TypeScript: claudeProvider (legacy, text-only, engine10), buildSdkLoopOptions, leanReviewerFlags -------------------------------------------------------
 cat > "$RM7/ts.ts" <<'TSEOF'

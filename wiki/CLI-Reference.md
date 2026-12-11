@@ -725,7 +725,6 @@ loki memory [SUBCOMMAND] [OPTIONS]
 | `export [FILE]` | Export learnings to JSON |
 | `clear {patterns\|mistakes\|successes\|all}` | Clear learnings |
 | `dedupe` | Remove duplicate entries |
-| `compound [SUBCOMMAND]` | Knowledge compounding (see [`loki memory compound`](#loki-memory-compound)) |
 
 **Examples:**
 
@@ -759,56 +758,6 @@ loki memory clear mistakes
 
 ---
 
-### `loki memory compound`
-
-Knowledge compounding -- structured solutions extracted from session learnings (v5.30.0).
-Grouped under the `memory` noun in the Phase B CLI consolidation; the top-level
-`loki compound` still works as a deprecated alias (see [Deprecated Command
-Aliases](#deprecated-command-aliases)).
-
-```bash
-loki memory compound [SUBCOMMAND]
-```
-
-**Subcommands:**
-
-| Command | Description |
-|---------|-------------|
-| `list` | List solutions by category |
-| `show CATEGORY` | Show solutions in a category |
-| `search QUERY` | Search across all solutions |
-| `run` | Manually trigger compounding |
-| `stats` | Show solution statistics |
-
-**Examples:**
-
-```bash
-# List all solution categories
-loki memory compound list
-
-# Show security solutions
-loki memory compound show security
-
-# Show performance solutions
-loki memory compound show performance
-
-# Search for Docker-related solutions
-loki memory compound search "docker"
-
-# Manually trigger compounding
-loki memory compound run
-
-# View statistics
-loki memory compound stats
-
-# Deprecated alias (still works, prints a stderr pointer)
-loki compound list
-```
-
-**Categories:** security, performance, architecture, testing, debugging, deployment, general
-
----
-
 ## Knowledge Commands (grouped surface)
 
 The CLI consolidation (Phase B) groups the repo-intelligence commands under a
@@ -819,8 +768,6 @@ top-level command; the old names still work as deprecated aliases (see
 ```bash
 loki analyze explain [path]   # explain a codebase architecture in prose (was: loki explain)
 loki analyze onboard [path]   # analyze a repo and generate CLAUDE.md      (was: loki onboard)
-loki analyze code [query]     # codebase intelligence queries             (was: loki code)
-loki analyze context [cmd]    # context-window management                 (was: loki context)
 
 loki analyze --help           # lists all subcommands
 loki analyze <subcommand> --help
@@ -828,7 +775,7 @@ loki analyze <subcommand> --help
 
 `loki analyze` is a thin dispatcher: no handler logic moved during the
 consolidation, so each subcommand behaves exactly like its former top-level
-command. The short alias `ctx` maps to `loki analyze context`.
+command.
 
 ---
 
@@ -1479,7 +1426,6 @@ loki report metrics          # efficiency/reward metrics (was: loki metrics)
 loki report cost             # token cost breakdown     (was: loki cost)
 loki report export json      # export session data      (was: loki export)
 loki report share            # share session assets     (was: loki share)
-loki report dogfood          # self-development stats   (was: loki dogfood)
 
 loki report --help           # lists all subcommands
 loki report <subcommand> --help
@@ -1489,11 +1435,6 @@ loki report <subcommand> --help
 and `timeline`. For the machine-readable formats (`json`, `csv`, `timeline`),
 the deprecation pointer is suppressed so a combined `2>&1` capture stays a clean
 machine stream.
-
-`loki report dogfood` reads `scripts/dogfood-stats.sh`, a development-only
-helper that is NOT shipped in the published npm package. On a packaged install
-it degrades honestly: human output explains it is unavailable (to stderr),
-`--json` returns `{"available": false, ...}` on stdout, and the exit code is 0.
 
 ---
 
@@ -1534,22 +1475,13 @@ the live table.
 | `loki cost` | `loki report cost` |
 | `loki export` | `loki report export` |
 | `loki share` | `loki report share` |
-| `loki dogfood` | `loki report dogfood` |
 | `loki kpis` | `loki report kpis` |
-| `loki trust-metrics` | `loki trust detail` |
 | `loki run` | `loki start <issue-ref>` |
-| `loki open` | `loki preview` |
 | `loki serve` | `loki api start` |
 | `loki cp` | `loki checkpoint` |
-| `loki wt` | `loki worktree` |
 | `loki otel` | `loki telemetry` |
-| `loki rc` | `loki remote` |
-| `loki compound` | `loki memory compound` |
 | `loki explain` | `loki analyze explain` |
 | `loki onboard` | `loki analyze onboard` |
-| `loki code` | `loki analyze code` |
-| `loki context` | `loki analyze context` |
-| `loki ctx` | `loki analyze context` |
 | `loki heal` | `loki modernize heal` |
 | `loki migrate` | `loki modernize migrate` |
 
@@ -1888,21 +1820,6 @@ loki completions zsh >> ~/.zshrc
 # Or source directly
 source <(loki completions zsh)
 ```
-
-### `loki dogfood`
-
-Show self-development statistics (how Loki Mode was used to build itself). Now
-also available as `loki report dogfood` (see [Reporting Commands](#reporting-commands-grouped-surface-v731)).
-The underlying `scripts/dogfood-stats.sh` is a development-only helper not
-shipped in the published package; on a packaged install the command degrades
-honestly rather than erroring.
-
-```bash
-loki dogfood
-loki report dogfood
-```
-
----
 
 ## Common Workflows
 
