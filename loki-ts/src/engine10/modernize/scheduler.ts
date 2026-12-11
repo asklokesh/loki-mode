@@ -11,12 +11,12 @@ import type { ModernizeLog } from "./log.ts";
 import { safeGit } from "../../util/safe_git.ts";
 import { unitModel } from "../../runner/router/unit_model.ts";
 import { encodeUnitId, isModernizeId, isSafeUnitId, modernizeRoot } from "./types.ts";
+import { defaultBudgetsOn } from "../types.ts";
 import type { UnitRunResult } from "./unit.ts";
 
 export type Model = string; // NBR-G3: sonnet or opus by the cascade, or the run model when it ranks higher
-export const MAX_LOCAL_WORKERS = 32;
 export const DEFAULT_WORKERS = 4;
-/** Section 3.4: per-unit cost cap is the estimate x 3. */
+/** Section 3.4: per-unit cost cap is the estimate x 3. NO-DEFAULT-BUDGET: it applies only when the user set a budget (--budget) or LOKI_E10_DEFAULT_BUDGETS=1. */
 export const UNIT_COST_CAP_FACTOR = 3;
 
 // No "~" in the class: the variant suffix "~v<n>" can never be part of a unit id, so paths cannot collide.
@@ -173,8 +173,9 @@ export interface ScheduleReport {
   budgetHit: boolean;
 }
 
+/** The worker count: the user's value as given (at least 1), DEFAULT_WORKERS when none is usable. No maximum of Loki's own. */
 export function clampWorkers(n: number): number {
-  return Number.isFinite(n) ? Math.min(MAX_LOCAL_WORKERS, Math.max(1, Math.floor(n))) : DEFAULT_WORKERS;
+  return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : DEFAULT_WORKERS;
 }
 
 /** First attempt's model: top legacy-risk units go straight to opus, everything else sonnet. */
@@ -188,7 +189,7 @@ export async function schedule(plan: ClusterResult, opts: SchedulerOpts): Promis
   const workers = clampWorkers(opts.workers);
   const byId = new Map(plan.units.map((u) => [u.id, u]));
   const est = opts.unitEstimateUsd;
-  const cap = est == null ? null : est * UNIT_COST_CAP_FACTOR;
+  const cap = est == null || (opts.budgetUsd == null && !defaultBudgetsOn()) ? null : est * UNIT_COST_CAP_FACTOR;
   const outcomes: UnitOutcome[] = [];
   let spent = 0;
   let inFlight = 0;

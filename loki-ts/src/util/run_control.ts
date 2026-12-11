@@ -3,6 +3,7 @@
 // cancel_effective. An unknown or malformed request is ignored. No existing module owns run-control requests (grepped src/).
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { defaultBudgetsOn } from "../engine10/types.ts";
 
 export const RUN_CONTROL_FILE = "control-request.json";
 export type RunControlAction = "pause" | "resume" | "cancel";
@@ -27,7 +28,9 @@ export function readRunControl(runDir: string): RunControlAction | null {
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export const PAUSE_TIMEOUT_DEFAULT_S = 3600;
+export const PAUSE_TIMEOUT_DEFAULT_S = 3600; // NO-DEFAULT-BUDGET: the default only with LOKI_E10_DEFAULT_BUDGETS=1
+/** The pause limit when the user set none: unlimited (0), or PAUSE_TIMEOUT_DEFAULT_S with LOKI_E10_DEFAULT_BUDGETS=1. A paused worker whose supervisor died still ends (parentAlive). */
+const pauseDefaultS = (env: NodeJS.ProcessEnv): number => (defaultBudgetsOn(env) ? PAUSE_TIMEOUT_DEFAULT_S : 0);
 const PARENT_PID = process.ppid;
 /** True while the process that started this worker is still the parent and alive; a dead supervisor must not leave a paused worker polling forever. */
 function parentAlive(): boolean {
@@ -35,15 +38,16 @@ function parentAlive(): boolean {
   try { process.kill(PARENT_PID, 0); return true; } catch { return false; }
 }
 export interface BoundaryOpts { sleep?: () => Promise<void>; alive?: () => boolean; timeoutMs?: number; now?: () => number }
-/** Pause timeout in ms: LOKI_PAUSE_TIMEOUT_S (seconds, 0 = unlimited), default one hour. */
+/** Pause timeout in ms: LOKI_PAUSE_TIMEOUT_S (seconds, 0 = unlimited), default unlimited (one hour with LOKI_E10_DEFAULT_BUDGETS=1). */
 export function pauseTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.LOKI_PAUSE_TIMEOUT_S, n = Number(raw);
   const ok = raw !== undefined && raw !== "" && Number.isFinite(n) && n >= 0;
   if (!ok && raw !== undefined && raw !== "" && !pauseTimeoutWarned.has(raw)) {
     pauseTimeoutWarned.add(raw);
-    process.stderr.write(`loki: LOKI_PAUSE_TIMEOUT_S="${raw}" is not a non-negative number of seconds; using the default ${PAUSE_TIMEOUT_DEFAULT_S}s\n`);
+    const d = pauseDefaultS(env);
+    process.stderr.write(`loki: LOKI_PAUSE_TIMEOUT_S="${raw}" is not a non-negative number of seconds; using the default (${d > 0 ? `${d}s` : "no limit"})\n`);
   }
-  return (ok ? n : PAUSE_TIMEOUT_DEFAULT_S) * 1000;
+  return (ok ? n : pauseDefaultS(env)) * 1000;
 }
 const pauseTimeoutWarned = new Set<string>();
 

@@ -7,18 +7,31 @@ import { loadProjectApi } from "../project_model/resolve.ts";
 import { installOwned } from "../project_model/install.ts";
 import { guessRunner } from "../engine10/testmap.ts";
 import { harnessLoadReason } from "./load_owner.ts";
+import { sessionKillsS } from "./watchdog.ts";
 import { redactSecrets } from "../util/redact.ts";
-import type { TestMap, TestRef } from "../engine10/types.ts";
+import { cmdSilenceS, defaultBudgetsOn, type TestMap, type TestRef } from "../engine10/types.ts";
 
 export interface StopCheck { cwd: string; cmd: string; args: string[]; protect?: boolean; name?: string } // protect: a Wall test, never harness-owned (as in verify); name: the verify check name (runner:path), so a blocked stop and a failed verify check are one lesson class
 export interface StopChecksSpec { checks: StopCheck[]; rounds: number; budgetS: number; repoDir: string; baseSha: string; installCreated?: unknown }
 export const STOP_CHECK_ROUNDS = 2, STOP_CHECK_MAX = 4, STOP_CHECK_BUDGET_S = 120, STOP_HOOK_MARGIN_S = 30;
+/** NO-DEFAULT-BUDGET: the Stop hook's total seconds. With LOKI_E10_DEFAULT_BUDGETS=1, STOP_CHECK_BUDGET_S at most a quarter of the stage limit, as before.
+ *  Otherwise each check has no time limit of its own and stops after cmdSilenceS() with no output, and the hook as a whole gets what the session's silence
+ *  kill leaves (the session prints nothing while its hook runs, so a longer hook would get the session itself stopped as silent), less a minute and the hook
+ *  margin, never under STOP_CHECK_BUDGET_S. It stays a finite number: the spec travels as JSON (Infinity reads back as null and turns the checks off) and the
+ *  SDK hook timeout is built from it. */
+export function stopChecksBudgetS(stageLimitS: number, env: NodeJS.ProcessEnv = process.env): number {
+  if (defaultBudgetsOn(env)) return Math.min(STOP_CHECK_BUDGET_S, Math.floor(stageLimitS / 4));
+  const silenceS = sessionKillsS(Infinity, env).stallS;
+  return silenceS > 0 ? Math.max(STOP_CHECK_BUDGET_S, Math.floor(silenceS) - 60 - STOP_HOOK_MARGIN_S) : STOP_CHECK_MAX * cmdSilenceS(env);
+}
+/** One stop check's limit: STOP_CHECK_TIMEOUT_MS (within the time left) with budgets on; otherwise none (runOnce then arms its silence guard). */
+export const stopCheckTimeoutMs = (leftMs: number, env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? Math.min(STOP_CHECK_TIMEOUT_MS, leftMs) : Infinity);
 
 /** Test paths the intake baseline run recorded as failing on the untouched tree; a stop must never be blocked by a failure the code did not cause. Unreadable profile: none. */
 function redOnBase(repoDir: string): string[] {
   try { const b = (JSON.parse(readFileSync(join(repoDir, ".loki", "state", "repo-profile.json"), "utf8")) as { baseline?: { failing_ids?: unknown } }).baseline; return Array.isArray(b?.failing_ids) ? b.failing_ids.filter((x): x is string => typeof x === "string") : []; } catch { return []; }
 }
-/** The checks to run at Stop, returned as a SessionRunOptions fragment (empty when none): the sealed Wall tests first (runner resolved as verify resolves it), then the impacted tests, at most 4 that exist, run under the project interpreter and not red on base. Off with LOKI_E10_STOP_CHECKS=0. The budget is a quarter of the stage limit at most. */
+/** The checks to run at Stop, returned as a SessionRunOptions fragment (empty when none): the sealed Wall tests first (runner resolved as verify resolves it), then the impacted tests, at most 4 that exist, run under the project interpreter and not red on base. Off with LOKI_E10_STOP_CHECKS=0. The budget is stopChecksBudgetS. */
 export function planStopChecks(repoDir: string, outputs: Record<string, any> | undefined, impacted: ReadonlySet<string>, stageLimitS: number, baseSha: string, env: NodeJS.ProcessEnv = process.env): { stopChecks?: StopChecksSpec } {
   try {
     const map = outputs?.intake?.testmap as TestMap | undefined;
@@ -28,7 +41,7 @@ export function planStopChecks(repoDir: string, outputs: Record<string, any> | u
     const red = redOnBase(repoDir), api = loadProjectApi(repoDir), seen = new Set<string>();
     const refs = [...wall.map((t) => [t, true] as const), ...map.tests.filter((t) => impacted.has(t.path)).map((t) => [t, false] as const)].filter(([t]) => existsSync(join(repoDir, t.path)) && !seen.has(`${t.runner}:${t.path}`) && seen.add(`${t.runner}:${t.path}`) && !red.some((id) => id.includes(t.path)));
     const checks = refs.flatMap(([t, protect]) => { const c = commandFor(t, repoDir, api); return c.interpreter === "system" ? [] : [{ cwd: c.cwd, cmd: c.cmd, args: c.args, name: `${t.runner}:${t.path}`, ...(protect ? { protect } : {}) }]; }).slice(0, STOP_CHECK_MAX); // a system-interpreter result proves nothing (verify: not_run)
-    return checks.length ? { stopChecks: { checks, rounds: STOP_CHECK_ROUNDS, budgetS: Math.min(STOP_CHECK_BUDGET_S, Math.floor(stageLimitS / 4)), repoDir, baseSha, installCreated: outputs?.intake?.install_created } } : {};
+    return checks.length ? { stopChecks: { checks, rounds: STOP_CHECK_ROUNDS, budgetS: stopChecksBudgetS(stageLimitS, env), repoDir, baseSha, installCreated: outputs?.intake?.install_created } } : {};
   } catch { return {}; }
 }
 
@@ -68,7 +81,8 @@ export function createStopChecksHook(spec: StopChecksSpec): (input: unknown, too
     for (const c of spec.checks) {
       const left = deadline - Date.now();
       if (left < 1000 || signal.aborted) break;
-      const a = await runOnce(c.cmd, c.args, c.cwd, signal, { timeoutMs: Math.min(STOP_CHECK_TIMEOUT_MS, left), group: true });
+      const tmo = stopCheckTimeoutMs(left), within = Number.isFinite(tmo) ? signal : AbortSignal.any([signal, AbortSignal.timeout(left)]); // no per-check limit: the silence guard runs, and the hook's own total still ends a check that keeps printing
+      const a = await runOnce(c.cmd, c.args, c.cwd, within, { timeoutMs: tmo, group: true });
       if (a.ok || a.missing || a.cut) continue;
       const last = c.args[c.args.length - 1] ?? "", cl = classifyCheck({ kind: "test", ok: a.ok, cut: a.cut, missing: a.missing, out: a.out, ...goRunner(c.cmd, c.args), path: /\.[cm]?[jt]s$/.test(last) ? last : undefined });
       if (cl.result !== "fail") continue;

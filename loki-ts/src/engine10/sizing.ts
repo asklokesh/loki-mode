@@ -157,10 +157,10 @@ export const planMode = (env = process.env): "auto" | "always" | "never" =>
 export const wallMode = (env = process.env): "off" | "observe" | "enforce" => (env.LOKI_E10_WALL ?? "").trim().toLowerCase() === "observe" ? "observe" : wallEnabledEnforce(env) ? "enforce" : "off";
 const wallEnabledEnforce = (env = process.env): boolean => knob(env.LOKI_E10_WALL, ["1", "on", "true"]) || (cascadeV0On(env) && !knob(env.LOKI_E10_WALL, ["0", "off", "false"])); // CASCADE-V0: the oracle needs the Wall
 export const wallEnabled = (env = process.env): boolean => wallMode(env) !== "off";
-/** W1-S3: Wall session cap, 90s small / 180s normal; LOKI_E10_WALL_LIMIT_S overrides (clamped to 300; garbage, zero or negative falls back). */
+/** W1-S3: Wall session cap, 90s small / 180s normal; LOKI_E10_WALL_LIMIT_S overrides at any size (garbage, zero or negative falls back). */
 export const wallLimitS = (size: TaskSize, env = process.env): number => {
   const raw = env.LOKI_E10_WALL_LIMIT_S, n = Number(raw), dflt = size === "small" ? 90 : 180;
-  if (Number.isFinite(n) && n > 0) { if (n > 300) noteOnce("LOKI_E10_WALL_LIMIT_S", raw, "exceeds the 300s maximum; using 300"); return Math.min(300, n); }
+  if (Number.isFinite(n) && n > 0) return n; // NO-DEFAULT-BUDGET: a user value is never clamped (it was cut to 300)
   noteOnce("LOKI_E10_WALL_LIMIT_S", raw, `is not a positive number; using ${dflt}`); return dflt;
 };
 /** Engine Law L1 (supersedes D31's sonnet-first default; amended 2026-11-01: Haiku may execute when the user asks, LOKI_ROUTER=auto): the cascade is OFF unless LOKI_E10_CASCADE=1/on/true opts in. Off means implement and fix run on the run's own model, as a raw session would. Escalation only goes up. */

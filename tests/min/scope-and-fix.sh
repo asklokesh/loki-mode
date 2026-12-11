@@ -6820,4 +6820,59 @@ for nm in default off impl; do
 done
 # RM4 end
 
+# L4 NO-LIMITS (2026-12-11): helpers follow NO-DEFAULT-BUDGET. Each fixed timeout or count applies only with LOKI_E10_DEFAULT_BUDGETS=1 (B below) or a
+# user value; a guard on one command that can hang is the silence rule. Plants: install.ts installCapMs returns INSTALL_CAP_MS always (the install row goes
+# red); install.ts runDetached drops the lastByte touch in keep (the printing-install row goes red); discover.ts hung timer back on a raw setTimeout (the
+# discovery row goes red: the session is abandoned at once); sizing.ts wallLimitS clamps at 300 again (the Wall row goes red).
+cat > "$T/l4-nolimits.ts" <<'TS'
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = process.argv[2]!, work = join(process.argv[3]!, "l4-nolimits"); mkdirSync(work, { recursive: true });
+for (const k of Object.keys(process.env)) if (/^(LOKI_E10_|BASH_|LOKI_PAUSE_)/.test(k)) delete process.env[k];
+process.env.LOKI_E10_PM_STORE = join(work, "store");
+const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
+const B = { LOKI_E10_DEFAULT_BUDGETS: "1" };
+const ins = await import(root + "/loki-ts/src/project_model/install.ts"), sz = await import(root + "/loki-ts/src/engine10/sizing.ts"), wl = await import(root + "/loki-ts/src/engine10/stages/wall.ts");
+const sc = await import(root + "/loki-ts/src/runner/stop_checks.ts"), wp = await import(root + "/loki-ts/src/runner/worker_proc.ts"), rc = await import(root + "/loki-ts/src/util/run_control.ts");
+const sch = await import(root + "/loki-ts/src/engine10/modernize/scheduler.ts"), wv = await import(root + "/loki-ts/src/engine10/modernize/wave.ts"), fu = await import(root + "/loki-ts/src/features/speed/fix_units.ts"), mcli = await import(root + "/loki-ts/src/engine10/modernize/cli.ts");
+res("L4 install: no time limit by default, 300 s with budgets on", ins.installCapMs({}) === Infinity && ins.installCapMs(B) === 300_000);
+const env = { PATH: process.env.PATH ?? "" }, sig = new AbortController().signal;
+const talky = await ins.runDetached("for i in 1 2 3 4 5 6 7 8; do echo step $i; sleep 0.1; done", work, env, sig, Infinity, 400);
+const quiet = await ins.runDetached("sleep 3; echo late", work, env, sig, Infinity, 300);
+res("L4 install: with no limit an install that keeps printing for longer than the silence window finishes (exit 0)", talky.code === 0 && talky.cut === null);
+res("L4 install: with no limit a silent install stops on the silence window (cut silent), never at once", quiet.cut === "silent");
+res("L4 Wall: a user LOKI_E10_WALL_LIMIT_S of 900 is honoured, garbage falls back to the size default", sz.wallLimitS("normal", { LOKI_E10_WALL_LIMIT_S: "900" }) === 900 && sz.wallLimitS("small", { LOKI_E10_WALL_LIMIT_S: "x" }) === 90);
+res("L4 Wall: the base run has no per-file limit by default (silence guard), 60 s with budgets on", wl.baseRunTimeoutMs({}) === Infinity && wl.baseRunTimeoutMs(B) === 60_000);
+res("L4 Wall: the stage limit and the retry rung are sized from a user's larger Wall limit", wl.wallRungS({ LOKI_E10_WALL_LIMIT_S: "900" }) === 1140 && wl.wallStageLimitS({ LOKI_E10_WALL_LIMIT_S: "900" }) === 2280 && wl.wallRungS({}) === 540);
+const spec = { checks: [{ cwd: work, cmd: "true", args: [] }], rounds: 2, budgetS: sc.stopChecksBudgetS(480, {}), repoDir: work, baseSha: "x" };
+res("L4 stop checks: no budget of 120 s by default (what the session silence kill leaves, 1710 s), 120 s with budgets on, and the spec still parses", sc.stopChecksBudgetS(480, {}) === 1710 && sc.stopChecksBudgetS(480, B) === 120 && sc.parseStopChecks(JSON.stringify(spec))?.budgetS === 1710);
+res("L4 stop checks: one check has no time limit by default (runOnce's silence guard), 60 s within the time left with budgets on", sc.stopCheckTimeoutMs(5000, {}) === Infinity && sc.stopCheckTimeoutMs(90_000, B) === 60_000 && sc.stopCheckTimeoutMs(5000, B) === 5000);
+const e0: Record<string, string> = {}, e9: Record<string, string> = {}, eu: Record<string, string> = { BASH_MAX_TIMEOUT_MS: "7200000" }; wp.clampBashTimeoutEnv(e0, Infinity); wp.clampBashTimeoutEnv(e9, 900); wp.clampBashTimeoutEnv(eu, Infinity);
+res("L4 Bash max: with no stage limit the bare-session rule (1740000), not 600 s; a 900 s stage keeps 600 s; a user's larger value is kept", e0["BASH_MAX_TIMEOUT_MS"] === "1740000" && e0["BASH_DEFAULT_TIMEOUT_MS"] === "120000" && e9["BASH_MAX_TIMEOUT_MS"] === "600000" && eu["BASH_MAX_TIMEOUT_MS"] === "7200000");
+res("L4 pause: no limit by default, one hour with budgets on, the user's LOKI_PAUSE_TIMEOUT_S as given", rc.pauseTimeoutMs({}) === 0 && rc.pauseTimeoutMs(B) === 3_600_000 && rc.pauseTimeoutMs({ LOKI_PAUSE_TIMEOUT_S: "10" }) === 10_000);
+res("L4 modernize: a user's worker count passes at any size (no 32 clamp), the CLI takes --workers 64, a non-integer is still refused", sch.clampWorkers(64) === 64 && sch.clampWorkers(NaN) === 4 && (mcli.parseArgs(["r", "--to", "python3", "--workers", "64"]) as { ok: boolean; opts?: { workers: number } }).opts?.workers === 64 && !mcli.parseArgs(["r", "--to", "python3", "--workers", "2.5"]).ok);
+res("L4 modernize wave: a user step limit passes as given, the 600 s default stays when none is set", wv.stepTimeout(900_000) === 900_000 && wv.stepTimeout(undefined) === 600_000);
+res("L4 integration repair units: no count by default, 2 with budgets on", fu.maxFixUnits({}) === Infinity && fu.maxFixUnits(B) === 2);
+const plan = { units: [{ id: "a", nodes: [], lines: 1, highRisk: false }], waves: [["a"]] };
+const sched = async (budgetUsd: number | null) => { let attempts = 0; const r = await sch.schedule(plan as never, { repoDir: work, mid: "m", baseSha: "x", workers: 1, budgetUsd, unitEstimateUsd: 1, log: { append: () => {} } as never, worktrees: { create: () => {}, remove: () => {} }, run: async () => { attempts++; return { result: { unit: "a", verdict: "NOT_PROVEN", oracle: null, wall: null, equiv: null, not_proven: [], conformance: null }, costUsd: 10 }; } } as never); return { attempts, reason: r.outcomes[0]?.reason }; };
+const free = await sched(null); process.env.LOKI_E10_DEFAULT_BUDGETS = "1"; const capped = await sched(null); delete process.env.LOKI_E10_DEFAULT_BUDGETS; const userCap = await sched(1000);
+res("L4 modernize unit cost: no estimate x 3 cap the user never set (all 3 attempts run), the cap returns with budgets on or a user --budget", free.attempts === 3 && capped.attempts === 1 && capped.reason === "per-unit cost cap reached" && userCap.attempts === 1);
+const repo = join(work, "none"); mkdirSync(join(repo, "a"), { recursive: true }); writeFileSync(join(repo, "package.json"), '{"name":"n"}\n'); writeFileSync(join(repo, "a", "package.json"), '{"name":"a"}\n');
+execFileSync("git", ["init", "-q", repo]); execFileSync("git", ["-C", repo, "add", "-A"]); execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "init"]);
+const pm = await import(root + "/loki-ts/src/project_model/discover.ts");
+const disc = async (e: Record<string, string>) => { const calls: { limitS: number }[] = []; Object.assign(process.env, e); const ctx = { repoDir: repo, runDir: join(work, "run-" + calls.length + Object.keys(e).length), runId: "x", model: "claude-haiku-5-5", emit: () => {}, sessions: { run: async (o: { limitS: number }) => { calls.push(o); await Bun.sleep(30); return { exit: 0, markers: {}, durationS: 1, killed: false, summary: "" }; } } };
+  const r = await pm.discoverProjectModel(ctx as never, new AbortController().signal, { force: true }); for (const k of Object.keys(e)) delete process.env[k]; return { r, calls }; };
+const d0 = await disc({}), d1 = await disc(B);
+res("L4 discovery: no session limit by default and the session is not abandoned as hung at once; 60 s with budgets on", d0.calls.length > 0 && d0.calls[0]!.limitS === Infinity && d0.r.owner !== "provider" && d1.calls[0]!.limitS === 60);
+TS
+out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l4-nolimits.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
+grep -q '^EXIT 0$' <<< "$out" || bad "L4 no-limits unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+l4n="$(grep -c '^OK ' <<< "$out")"
+[ "$l4n" = 15 ] || bad "L4 no-limits unit script produced $l4n passing legs, want 15"
+# L4 NO-LIMITS end
+
 finish

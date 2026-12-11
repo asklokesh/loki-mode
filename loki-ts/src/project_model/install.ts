@@ -1,7 +1,8 @@
 // loki-ts/src/project_model/install.ts -- FC-22b: the install pre-step library, wired at intake by intakeDeps (FC-DEPS-NOT-INSTALLED).
 // Evidence-triggered: a package is installed only when a selected check in it came back as a harness-owned load error (FC-02),
 // or when absentDepRoots shows its dependencies were never installed (a fresh clone), before the baseline and the Wall base run.
-// Once per package per run (memo), timeout min(300s, cap left), recorded as check `install:<root>`. A failed install is
+// Once per package per run (memo), recorded as check `install:<root>`. NO-DEFAULT-BUDGET: with LOKI_E10_DEFAULT_BUDGETS=1 an install gets min(300s, cap left);
+// otherwise it has no time limit and stops only after cmdSilenceS() with no output byte (a slow install that keeps printing is never killed). A failed install is
 // not_run owned by the harness, never fail. No install command: nothing runs, NOT PROVEN names the package (never guess).
 // Opt-out: LOKI_E10_INSTALL=0 or loki.yaml `verify.install_deps: false`.
 // Locked install (founder 2026-10-19): lockedInstall maps (package root contents, model command) to the ecosystem's frozen form, which
@@ -18,7 +19,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
 import { LOCK_RULES, has, inWorkspace, isYarnBerry, type LockRule } from "../util/lock_ecosystems.ts";
-import type { RunContext, RunnerName } from "../engine10/types.ts";
+import { armTimer, cmdSilenceS, defaultBudgetsOn, type RunContext, type RunnerName } from "../engine10/types.ts";
 import { projectApi, type ProjectApi } from "./api.ts";
 import type { ProjectModel } from "./schema.ts";
 import { fullSuiteSpecs } from "./package_suite.ts";
@@ -26,6 +27,8 @@ import { loadProjectApi } from "./resolve.ts";
 import { guideNotes, guidesFor } from "./guides.ts";
 
 export const INSTALL_CAP_MS = 300_000;
+/** NO-DEFAULT-BUDGET: the install time limit, INSTALL_CAP_MS only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise none (the silence guard in runDetached ends a hung install). */
+export const installCapMs = (env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? INSTALL_CAP_MS : Infinity);
 const memo = new Set<string>(); // `${runId}\0${root}`: once per package per run, across fix rounds
 
 export interface FailedCheck { root: string; harnessOwned: boolean }
@@ -46,7 +49,7 @@ export interface PrepareInput {
   model: ProjectApi | null | undefined;
   failed: FailedCheck[];
   signal: AbortSignal;
-  timeoutMs: number; // the cap left; the install gets min(300s, this)
+  timeoutMs: number; // the cap left; the install gets min(installCapMs(), this): Infinity means no limit
   env?: Record<string, string | undefined> | undefined;
   opts: { runId: string };
   intake?: boolean; // G2 INTAKE-VENV: only intakeDeps sets it; a .venv is never created outside intake (never during verify)
@@ -127,7 +130,7 @@ function guardTree(repoDir: string, env: Record<string, string>, before: Snap | 
   return true;
 }
 
-interface RunOut { code: number | null; cut: "timeout" | "abort" | null; err?: string; tail: string }
+interface RunOut { code: number | null; cut: "timeout" | "silent" | "abort" | null; err?: string; tail: string }
 
 /** Signals only the group this call spawned; a pid that is not a real positive id is never used (no kill(-0), no kill(-1)). */
 function signalGroup(pid: number | undefined, sig: NodeJS.Signals | 0): boolean {
@@ -138,23 +141,26 @@ async function groupGone(pid: number | undefined): Promise<void> {
   for (let k = 0; k < 40 && signalGroup(pid, 0); k++) await new Promise((r) => setTimeout(r, 50));
 }
 
-function runDetached(cmd: string, cwd: string, env: Record<string, string>, signal: AbortSignal, timeoutMs: number): Promise<RunOut> {
+/** timeoutMs Infinity arms no timer; then the install stops only after `silenceMs` (default cmdSilenceS()) with no stdout or stderr byte. */
+export function runDetached(cmd: string, cwd: string, env: Record<string, string>, signal: AbortSignal, timeoutMs: number, silenceMs: number = cmdSilenceS() * 1000): Promise<RunOut> {
   return new Promise((resolve) => {
     let child;
     try { child = spawn("bash", ["-c", cmd], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { resolve({ code: null, cut: null, err: String(e), tail: "" }); return; }
     const pid = child.pid;
     let cut: RunOut["cut"] = null, done = false, tail = "";
-    const keep = (c: Buffer): void => { tail = (tail + c.toString("utf8")).slice(-TAIL_BYTES); };
+    let lastByte = Date.now();
+    const keep = (c: Buffer): void => { lastByte = Date.now(); tail = (tail + c.toString("utf8")).slice(-TAIL_BYTES); };
     child.stdout?.on("data", keep); child.stderr?.on("data", keep);
     const killGroup = (): void => { if (!signalGroup(pid, "SIGKILL")) { try { child.kill("SIGKILL"); } catch { /* gone */ } } };
     const finish = async (r: Omit<RunOut, "tail">): Promise<void> => {
-      if (done) return; done = true; clearTimeout(timer); signal.removeEventListener("abort", onAbort);
+      if (done) return; done = true; timer.clear(); if (quiet) clearInterval(quiet); signal.removeEventListener("abort", onAbort);
       killGroup(); await groupGone(pid); // a backgrounded orphan must not write after the tree guard looks
       child.stdout?.destroy(); child.stderr?.destroy();
       resolve({ ...r, tail });
     };
     const onAbort = (): void => { cut = "abort"; killGroup(); };
-    const timer = setTimeout(() => { cut = "timeout"; killGroup(); }, timeoutMs);
+    const timer = armTimer(() => { cut = "timeout"; killGroup(); }, timeoutMs); // Infinity arms nothing (a raw setTimeout would fire at once)
+    const quiet = Number.isFinite(timeoutMs) ? undefined : setInterval(() => { if (Date.now() - lastByte >= silenceMs) { cut = "silent"; killGroup(); } }, Math.min(30_000, Math.max(50, Math.floor(silenceMs / 4))));
     if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
     child.on("error", (e) => { void finish({ code: null, cut, err: String(e) }); });
     child.on("exit", (code) => { void finish({ code, cut }); });
@@ -340,7 +346,7 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
     let li: LockedInstall = { cmd: mc.cmd, locked: false, rewritten: false };
     const mk = (result: InstallCheck["result"], duration_s: number, reason?: string): InstallCheck => ({ name, cmd: li.cmd, cwd: mc.cwd, result, locked: li.locked, ...(li.note ? { lock_note: li.note } : {}), ...(li.rewritten ? { model_cmd: mc.cmd } : {}), duration_s, ...(reason ? { reason } : {}), ...(result === "not_run" ? { owner: "harness" as const } : {}) });
     const notRun = (reason: string): void => { res.checks.push(mk("not_run", 0, reason)); res.notProven.push(`${name} not run: ${reason}`); };
-    const budget = Math.min(INSTALL_CAP_MS, left);
+    const budget = Math.min(installCapMs(env), left);
     if (budget <= 0 || input.signal.aborted) { notRun(input.signal.aborted ? "aborted" : "no budget left for install"); continue; }
     let cwd: string;
     try { // resolved at run time: a link swapped in since discovery must not move the install out of the repo
@@ -378,7 +384,7 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
     left -= Date.now() - t0;
     if (!guardTree(input.repoDir, env, before, res)) res.notProven.push(`${name} tree guard not run (git status failed)`);
     if (r.code === 0 && !r.cut) { res.checks.push(mk("pass", dt)); continue; }
-    const why = r.cut === "timeout" ? `install timed out after ${(budget / 1000).toFixed(1)}s` : r.cut === "abort" ? "aborted" : r.err ? `install could not start: ${r.err}` : `install exited ${r.code}`;
+    const why = r.cut === "timeout" ? `install timed out after ${(budget / 1000).toFixed(1)}s` : r.cut === "silent" ? `install stopped after ${cmdSilenceS()}s with no output` : r.cut === "abort" ? "aborted" : r.err ? `install could not start: ${r.err}` : `install exited ${r.code}`;
     const ex = r.cut === "abort" ? "" : excerpt(r.tail), reason = ex ? `${why}: ${ex}` : why;
     res.checks.push(mk("not_run", dt, reason));
     res.notProven.push(`${reason} (${name}; harness-owned)`);
@@ -474,7 +480,7 @@ export type IntakeTiming = Partial<Record<"setup" | "repo_walk" | "exec_spec_pre
 export interface DepsTiming { install?: PhaseTiming; baseline_ms?: number }
 export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "emit"> & { capS?: number; baselineLeftS?: number }, signal: AbortSignal, runners: RunnerName[], timing?: DepsTiming): Promise<Record<string, unknown>> {
   const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)), roots = absentDepRoots(ctx.repoDir, model), before = untrackedTops(ctx.repoDir), t0 = Date.now();
-  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: INSTALL_CAP_MS, opts: { runId: ctx.runId }, intake: true });
+  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId: ctx.runId }, intake: true });
   for (const c of r.checks) ctx.emit("deps.install", "intake", { ...c });
   const created = withLokiVenvs(r.checks.some((c) => c.result === "pass") ? installCreatedSince(ctx.repoDir, before) : null, r.lokiVenvMade); // a failed install records nothing, so nothing is hidden, except a .venv Loki itself made
   const installMs = Date.now() - t0, tb = Date.now();
@@ -497,7 +503,7 @@ export async function patchDepsInstall(ctx: Pick<RunContext, "repoDir" | "runId"
   const dirOf = (f: string): string => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".");
   const roots = [...new Set(changed.filter((f) => DEP_FILE_RE.test(f.slice(f.lastIndexOf("/") + 1))).map(dirOf))].filter((r) => model.installFor(r) !== null);
   if (roots.length === 0) return [];
-  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: INSTALL_CAP_MS, opts: { runId: `${ctx.runId}-patch` } });
+  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId: `${ctx.runId}-patch` } });
   for (const c of r.checks) ctx.emit("deps.install", "implement", { ...c, patch: true });
   return r.checks;
 }

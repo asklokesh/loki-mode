@@ -22,7 +22,6 @@ import { unitMain } from "../../util/modernize_unit.ts";
 
 const TARGETS: readonly ModernizeTarget[] = ["python3", "java21"];
 const DEFAULT_WORKERS = 4;
-const MAX_LOCAL_WORKERS = 32; // section 2: "max 32 locally"; --remote's cap comes from the cluster instead
 
 export const USAGE = `Usage:
   loki modernize <repo> --to "<target>" [--budget USD] [--workers N] [--remote URL]
@@ -124,9 +123,7 @@ export function parseArgs(args: readonly string[]): ParseResult {
   if (!(TARGETS as readonly string[]).includes(target)) {
     return { ok: false, error: `unknown target ${JSON.stringify(target)}; supported: ${TARGETS.join(", ")}` };
   }
-  if (!remote && workers > MAX_LOCAL_WORKERS) {
-    return { ok: false, error: `--workers ${workers} exceeds the local max of ${MAX_LOCAL_WORKERS} (use --remote for more)` };
-  }
+  // NO-DEFAULT-BUDGET: a positive integer --workers is honoured at any size, local or remote (the old local max of 32 is gone; the machine is the user's).
 
   return {
     ok: true,

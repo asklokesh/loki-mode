@@ -56,15 +56,17 @@ export interface VerifyWaveOpts {
   optional?: readonly WaveStep[];
 }
 
-function clampTimeout(ms: number | undefined): number {
+/** A step's time limit: the user's cmd.timeoutMs as given (any size), else DEFAULT_STEP_TIMEOUT_MS. The default stays because spawnSync shows no output
+ *  while a step runs, so no silence guard can tell a slow build from a hung one; a user value is no longer cut down to it. */
+export function stepTimeout(ms: number | undefined): number {
   if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return DEFAULT_STEP_TIMEOUT_MS;
-  return Math.min(Math.floor(ms), DEFAULT_STEP_TIMEOUT_MS);
+  return Math.floor(ms);
 }
 
 export const spawnStepRunner: StepRunner = (_step, cmd, cwd) => {
   const [bin, ...args] = cmd.argv;
   const r = spawnSync(bin!, args, {
-    cwd, encoding: "utf8", timeout: clampTimeout(cmd.timeoutMs), maxBuffer: 64 * 1024 * 1024,
+    cwd, encoding: "utf8", timeout: stepTimeout(cmd.timeoutMs), maxBuffer: 64 * 1024 * 1024,
     env: { ...tokenFreeEnv(), CI: "1", LOKI_NO_BROWSER: "1" },
   });
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
@@ -107,7 +109,7 @@ export function verifyWave(opts: VerifyWaveOpts): WaveVerdict {
     const passed = r.status === 0 && !r.timedOut && r.error === null;
     steps.push({ step, ran: true, passed, exit: r.status, tail: r.tail });
     if (passed) continue;
-    if (r.timedOut) block(step, `timed out after ${clampTimeout(cmd.timeoutMs)}ms`);
+    if (r.timedOut) block(step, `timed out after ${stepTimeout(cmd.timeoutMs)}ms`);
     else if (r.error !== null) block(step, "could not run");
     else if (r.status === null) block(step, "was killed by a signal");
     else block(step, `failed (exit ${r.status})`);

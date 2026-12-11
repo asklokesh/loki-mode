@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { goPackagePath } from "../../runner/repo_profile.ts";
 import { wallRequiredCases } from "../../features/self_review.ts";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { type RunContext, type RunnerName, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
+import { defaultBudgetsOn, type RunContext, type RunnerName, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
 import { clauseDroppedNote, extractClauses, untaggedClauses, type ClauseSet } from "../../util/spec_file.ts";
 import { unitSpec } from "../../features/speed/unit_mode.ts";
 import type { ReadOnlyFile } from "./implement.ts";
@@ -31,6 +31,9 @@ export interface WallSealedFile { path: string; sha256: string; runner?: RunnerN
 export interface NotRunRow { file: string; reason: string; interpreter?: "system"; }
 export interface BaseTestRunner { run(repoDir: string, files: TestRef[]): { pass: number; fail: number; not_run?: number }; /** FC-69: why each not_run file of the LAST run was not executed */ lastNotRunFiles?: NotRunRow[]; /** TEN-SPEED-19: one result per file, input order, at most `jobs` processes at once */ runEach?(repoDir: string, files: TestRef[], jobs: number, corroborate?: boolean): Promise<BaseEachResult[]>; }
 export const BASE_RUN_TIMEOUT_MS = 60_000; // same per-check budget as verify.ts's CHECK_TIMEOUT_MS
+/** NO-DEFAULT-BUDGET: a base run's per-file limit, BASE_RUN_TIMEOUT_MS only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise none, and a file's run stops only
+ *  after cmdSilenceS() with no output (spawnGroupSync and spawnCollect arm the silence guard for a non-finite limit), as a verify check does. */
+export const baseRunTimeoutMs = (env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? BASE_RUN_TIMEOUT_MS : Infinity);
 export { sealedWallCopy, sealedWallDir } from "../../util/check_result.ts";
 export { classify, notRunReason, pytestCollectionIsRed } from "../../util/check_result.ts"; // moved to util/check_result.ts (core line budget)
 // One process per file, through verify's own interpreter resolution (E-98a) so a missing `python` is never misread as a failing test. env is explicit, matching verify.ts's runOnce (its default PATH lookup can otherwise resolve a
@@ -38,7 +41,7 @@ export { classify, notRunReason, pytestCollectionIsRed } from "../../util/check_
 export class RealBaseTestRunner implements BaseTestRunner {
   lastNotRunFiles: NotRunRow[] = []; lastFailLines: Record<string, string[]> = {}; // AWE-2: each failing file's own output lines (proofExcerpt), read by the proof card; never a verdict input
   lastAssertFrames: Record<string, number[][] | null> = {}; lastDnrCases: Record<string, string[] | null> = {}; // PROOF-DID-NOT-RAISE: per file whose base failure counted only through DID NOT RAISE, its failing test cases (pytestFailedCaseTexts); a verdict input (seal.ts failThenPass) // RELEVANCE-PER-CASE: unlike lastFailLines, a verdict input: per file whose base failure counted as an assertion, the frame lines of each assertion block in that file (baseAssertFrames), read by seal.ts proofRelevance
-  constructor(private readonly api?: ProjectApi | null, private readonly timeoutMs: number = BASE_RUN_TIMEOUT_MS, private readonly extraEnv: Record<string, string> = {}, private readonly trustSystem = false, private readonly reported: ReportedErrors = { observed: [], wanted: [] }) {} // trustSystem: the repo declares no Python environment, so the system interpreter IS its interpreter and its base result counts (seal.ts failThenPass; the Wall path never sets it). FC-01: undefined = load the repo's cached Project Model per run
+  constructor(private readonly api?: ProjectApi | null, private readonly timeoutMs: number = baseRunTimeoutMs(), private readonly extraEnv: Record<string, string> = {}, private readonly trustSystem = false, private readonly reported: ReportedErrors = { observed: [], wanted: [] }) {} // trustSystem: the repo declares no Python environment, so the system interpreter IS its interpreter and its base result counts (seal.ts failThenPass; the Wall path never sets it). FC-01: undefined = load the repo's cached Project Model per run
   /** The same runner with `env` added to its extra env (mutation_proof.ts editableBaseEnv). */
   withEnv(env: Record<string, string>): RealBaseTestRunner { return new RealBaseTestRunner(this.api, this.timeoutMs, { ...this.extraEnv, ...env }, this.trustSystem, this.reported); }
   run(repoDir: string, files: TestRef[]): { pass: number; fail: number; not_run: number; assertFail: number } {
@@ -277,9 +280,12 @@ function* installCore(ctx: RunContext, a: WallAuthored, baseDir: string, opts: W
 }
 
 const untaggedData = (set: ClauseSet, files: Map<string, string>): Record<string, string[]> => { const u = untaggedClauses(set, files); return { ...(u.untagged.length ? { untagged: u.untagged } : {}), ...(u.untagged_files.length ? { untagged_files: u.untagged_files } : {}) }; }; // listed, never silently counted as covered
-const WALL_SESSION_MAX_S = 300; // sizing.ts wallLimitS caps a session at 300
+const WALL_SESSION_MAX_S = 300; // the largest size default of sizing.ts wallLimitS is 180; 300 is the floor a rung is sized for
 export const WALL_BASE_FILES = 4; // files one rung's base run is sized for; RealBaseTestRunner spawns once per file at BASE_RUN_TIMEOUT_MS each
-export const WALL_RUNG_S = WALL_SESSION_MAX_S + WALL_BASE_FILES * (BASE_RUN_TIMEOUT_MS / 1000), WALL_STAGE_LIMIT_S = 2 * WALL_RUNG_S; // one rung at its worst: a max session plus a per-file base run; the stage holds two rungs
+/** One rung at its worst: a max session (the user's LOKI_E10_WALL_LIMIT_S when larger, it is no longer clamped) plus a per-file base run. The stage holds two rungs.
+ *  These only matter with LOKI_E10_DEFAULT_BUDGETS=1: otherwise the machine arms no Wall stage timer and the retry always has room. */
+export const wallRungS = (env: NodeJS.ProcessEnv = process.env): number => Math.max(WALL_SESSION_MAX_S, wallLimitS("normal", env)) + WALL_BASE_FILES * (BASE_RUN_TIMEOUT_MS / 1000);
+export const wallStageLimitS = (env: NodeJS.ProcessEnv = process.env): number => 2 * wallRungS(env);
 export const distrustGreenBase = (d: Record<string, unknown>): Record<string, unknown> => ({ ...d, already_satisfied: false, already_satisfied_distrusted: true, base_run: { ...((d.base_run ?? {}) as Record<string, unknown>), not_run: 1, unproven: true } }); // Fail closed for EVERY consumer (wall, discard.alreadySatisfied, seal wallGreenOnBase): an untrusted green base run is recorded as unproven (not_run), which all of them already refuse. Shared by machine.ts (concurrent Wall) and runWall (budget-blocked cheap rung).
 
 /** Brief note for the one re-author after an attempt left no Wall test that ran: the base-run counts and the per-file reasons, so the rewrite can run. Built only from harness-recorded fields. */
@@ -311,7 +317,7 @@ export async function runWall(ctx: RunContext, signal: AbortSignal, opts: WallOp
   const unusable = usable && ((first.data.files as unknown[] | undefined) ?? []).length === 0, green = usable && !unusable && (first.data.already_satisfied === true || first.data.reproduction_green_on_base === true || wallGreenOnBaseOf({ wall: first.data })); // same green test seal applies
   const nrf = (first.data.not_run_files as NotRunRow[] | undefined) ?? [], noInterp = nrf.length > 0 && nrf.every((x) => x.interpreter === "system"); // every not_run is "ran under the system interpreter": no rewrite can run without a project interpreter, so re-authoring only adds cost
   const dropped = unusable && ((Number(((first.data.base_run ?? {}) as Record<string, unknown>).not_run ?? 0) > 0 && !noInterp) || ((first.data.discarded as unknown[] | undefined) ?? []).length > 0); // a Wall test was written and then dropped (no real base result or did not compile), as opposed to nothing written
-  const budgetLeft = WALL_STAGE_LIMIT_S * 1000 - (Date.now() - t0) >= WALL_RUNG_S * 1000; // the retry must fit its own session plus base run inside the stage limit, from the same constants
+  const budgetLeft = !defaultBudgetsOn() || wallStageLimitS() * 1000 - (Date.now() - t0) >= wallRungS() * 1000; // with budgets the retry must fit its own session plus base run inside the stage limit, from the same sizes; without, there is no stage limit to fit
   if (!(unusable || green || killed) || !cheap || signal.aborted || (cheap === wallModel() && !dropped) || (noInterp && !dropped && !killed && !green)) return first; /* no project interpreter and nothing dropped: no second Wall can run either, so none is bought */ // a same-model rung re-authors only when a written Wall test was dropped and none ran (the rewrite gets the base-run results); a green or killed same-model result stands
   if (!budgetLeft) return green && first.data.reproduction_green_on_base !== true ? { ...first, data: distrustGreenBase(first.data) } : first; // fail closed: an unchecked cheap-rung green must not stand as already_satisfied
   if (a.kind === "authored") { for (const f of (first.data.files as { path: string }[] | undefined) ?? []) rmSync(f.path, { force: true }); rmSync(sealedWallDir(ctx.runDir), { recursive: true, force: true }); ctx.wallSealed = false; } // drop the abandoned attempt's installed copies, sealed copies and held-out tests so none leak into the retry
@@ -327,7 +333,7 @@ export async function runWall(ctx: RunContext, signal: AbortSignal, opts: WallOp
 export const wallStage: Stage = {
   name: "wall",
   targetS: 45,
-  limitS: WALL_STAGE_LIMIT_S, // B2: room for both rungs (each a session at the wallLimitS cap plus a base run), so the sonnet retry is never cut off by the stage ceiling
+  get limitS() { return wallStageLimitS(); }, // B2: room for both rungs (each a session at the wallLimitS cap plus a base run), so the sonnet retry is never cut off by the stage ceiling; read per run so a user's Wall limit sizes it
   run: async (ctx, signal) => observeWall(ctx, await runWall(ctx, signal)),
 };
 /** WC-01b: the split halves, read by the machine unless LOKI_E10_WALL_CONCURRENT=0. */

@@ -9,7 +9,7 @@ import { fastTierModel } from "../runner/model_downgrades.ts";
 import { MAX_TURNS_EXIT } from "../runner/worker_proc.ts";
 import { defaultCacheRoot, readJson, writeJson } from "../engine10/cache.ts";
 import { capToRunTier } from "../runner/model_rank.ts";
-import { STAGE_BUDGETS, type RunContext, type SessionResult } from "../engine10/types.ts";
+import { armTimer, defaultBudgetsOn, STAGE_BUDGETS, type RunContext, type SessionResult } from "../engine10/types.ts";
 import { MANIFESTS, manifestModel } from "../runner/repo_profile.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { recordRunShape } from "../util/run_shape.ts";
@@ -26,7 +26,9 @@ export const manifestModelEnabled = (env: NodeJS.ProcessEnv = process.env): bool
 export const fanOutSessionEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_E10_PM_FANOUT_SESSION"] === "1";
 export const PROJECT_FILE = ".loki/project.json";
 export const UNKNOWN_TTL_MS = 60 * 60 * 1000;
-const SESSION_LIMIT_S = 60; // ceiling for one discovery session; the remaining stage budget lowers it
+const SESSION_LIMIT_S = 60; // ceiling for one discovery session with LOKI_E10_DEFAULT_BUDGETS=1; the remaining stage budget lowers it
+/** NO-DEFAULT-BUDGET: one discovery session's ceiling, SESSION_LIMIT_S only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise none (the session's own silence and loop guards end a hang). */
+const sessionLimitS = (env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? SESSION_LIMIT_S : Infinity);
 const HARD_GRACE_MS = 5000; // FC-55: past the session limit plus this, a hung session is abandoned and recorded
 const MIN_SESSION_S = 8; // below this a session cannot finish: skip it (fail open)
 const KILL_GRACE_S = 2; // the session kill grace (session.ts, machine.ts)
@@ -193,7 +195,7 @@ export async function discoverProjectModel(ctx: RunContext, signal: AbortSignal,
   const MAX_ATTEMPTS = 2; // one answer, one retry with the validation errors (L0)
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (signal.aborted) return { model: unknownModel("", "aborted"), cached: false, attempts: attempt - 1, owner: "harness" };
-    const limitS = Math.min(SESSION_LIMIT_S, Math.floor((deadline - Date.now()) / 1000));
+    const limitS = Math.min(sessionLimitS(), Math.floor((deadline - Date.now()) / 1000));
     if (limitS < MIN_SESSION_S) return { model: unknownModel("", "no stage budget left for discovery"), cached: false, attempts: attempt - 1, owner: "harness" };
     rmSync(answerPath, { force: true });
     // TEN-COST-07: attempt 1 on the fast tier; the retry escalates to the run model (an explicit override stays).
@@ -203,8 +205,8 @@ export async function discoverProjectModel(ctx: RunContext, signal: AbortSignal,
     const abort = new AbortController();
     const onAbort = (): void => abort.abort();
     signal.addEventListener("abort", onAbort, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const hung = new Promise<"hung">((res) => { timer = setTimeout(() => res("hung"), hardMs); });
+    let timer: { clear: () => void } | undefined;
+    const hung = new Promise<"hung">((res) => { timer = armTimer(() => res("hung"), hardMs); }); // no limit (Infinity) arms nothing: a raw setTimeout would fire at once
     let raced: SessionResult | "hung";
     try {
       const run = ctx.sessions.run({
@@ -222,7 +224,7 @@ export async function discoverProjectModel(ctx: RunContext, signal: AbortSignal,
       run.catch(() => undefined);
       raced = await Promise.race([run, hung]);
     } finally {
-      clearTimeout(timer);
+      timer?.clear();
       signal.removeEventListener("abort", onAbort);
     }
     if (raced === "hung") {
@@ -253,11 +255,11 @@ export async function discoverProjectModel(ctx: RunContext, signal: AbortSignal,
 
 /** Intake's stage-data fragment. Default ON (FC-01: verify, Wall, deep and visual evidence consume it);
  *  LOKI_E10_PROJECT_MODEL=0 opts out. Work surface (L2): any failure yields {}.
- *  The sessions get what is left of the intake budget (STAGE_BUDGETS.intake, the one table). */
+ *  With LOKI_E10_DEFAULT_BUDGETS=1 the sessions get what is left of the intake budget (STAGE_BUDGETS.intake, the one table); otherwise discovery has no time limit. */
 export async function intakeProjectModel(ctx: RunContext, signal: AbortSignal, startedMs: number, testmap?: Parameters<typeof signalsResolve>[0]): Promise<Record<string, unknown>> {
   if (!projectModelEnabled()) return {};
   try {
-    const budgetS = STAGE_BUDGETS.intake.limitS - (Date.now() - startedMs) / 1000 - KILL_GRACE_S - MARGIN_S;
+    const budgetS = defaultBudgetsOn() ? STAGE_BUDGETS.intake.limitS - (Date.now() - startedMs) / 1000 - KILL_GRACE_S - MARGIN_S : Infinity; // NO-DEFAULT-BUDGET: the same gate as the machine's unbounded stages
     const { model, cached, attempts, owner, sessionModel, source } = await discoverProjectModel(ctx, signal, { budgetS, testmap });
     return { project_model: { status: model.status, key: model.key, cached, attempts, ...(source ? { source } : {}), ...(sessionModel ? { session_model: sessionModel } : {}), ref: PROJECT_FILE, ...(owner ? { owner } : {}), ...(model.reason ? { reason: model.reason } : {}) } };
   } catch {

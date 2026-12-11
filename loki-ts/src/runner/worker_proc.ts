@@ -42,11 +42,13 @@ export function maxTurnsFor(limitS: number, env: NodeJS.ProcessEnv): number {
   const user = Number(env["LOKI_E10_MAX_TURNS"]);
   return Number.isInteger(user) && user > 0 ? user : Math.max(MIN_TURNS, Math.ceil(limitS / SECONDS_PER_TURN));
 }
-/** Clamp Claude Code's Bash timeouts to the stage budget (minus a margin, floored) so one command cannot outlive the stage; a smaller user value wins. Also hands the session its maxTurns cap. */
+/** Clamp Claude Code's Bash timeouts to the stage budget (minus a margin, floored) so one command cannot outlive the stage; a smaller user value wins. Also hands the session its maxTurns cap.
+ *  NO-DEFAULT-BUDGET: with no stage limit the default Bash maximum is the bare-session rule (bareBashMaxMs: the silence threshold minus 60 s), not Claude's own 600 s, so
+ *  one rule covers both routes; a user's BASH_MAX_TIMEOUT_MS is kept as given. */
 export function clampBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): void {
   const turns = maxTurnsFor(limitS, env); if (Number.isFinite(turns)) env["LOKI_E10_MAX_TURNS"] = String(turns); else delete env["LOKI_E10_MAX_TURNS"]; // NO-DEFAULT-BUDGET: no stage limit, no derived turn cap (the session's silence and loop guards end it)
-  const budget = Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(limitS * 1000) - BASH_CLAMP_MARGIN_MS);
-  for (const [k, dflt] of [["BASH_DEFAULT_TIMEOUT_MS", 120_000], ["BASH_MAX_TIMEOUT_MS", 600_000]] as const) {
+  const budget = Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(limitS * 1000) - BASH_CLAMP_MARGIN_MS), maxDflt = Number.isFinite(limitS) ? 600_000 : bareBashMaxMs(limitS, env);
+  for (const [k, dflt] of [["BASH_DEFAULT_TIMEOUT_MS", Math.min(120_000, maxDflt)], ["BASH_MAX_TIMEOUT_MS", maxDflt]] as const) {
     const cur = Number(env[k]);
     env[k] = String(Math.min(Number.isFinite(cur) && cur > 0 ? cur : dflt, budget));
   }

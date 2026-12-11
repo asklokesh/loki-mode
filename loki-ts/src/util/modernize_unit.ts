@@ -84,6 +84,8 @@ export interface UnitRunnerOpts {
   sessionLimitS?: number;
 }
 
+/** One unit session's time limit. Kept as a default: the session child runs under spawnSync with stdout ignored, so no silence or loop guard watches it and
+ *  this limit is the only thing that ends a hung session. A caller's sessionLimitS is honoured at any size; a non-finite one arms no timeout. */
 const SESSION_LIMIT_S = 1800;
 const CASE_TIMEOUT_MS = 60_000;
 
@@ -125,7 +127,7 @@ export function makeUnitRunners(o: UnitRunnerOpts): { implement: Implementer; ru
 export function makeSessionRunner(o: Pick<UnitRunnerOpts, "session" | "sessionLimitS">): NonNullable<UnitRunnerOpts["session"]> {
   const limitS = o.sessionLimitS ?? SESSION_LIMIT_S;
   const cli = import.meta.path.endsWith("modernize_unit.ts") ? join(import.meta.dir, "..", "cli.ts") : import.meta.path;
-  return o.session ?? ((_brief, cwd, env) => spawnSync(process.execPath, [...SAFE_BUN_FLAGS, cli, "engine10", "session"], { cwd, env, stdio: ["ignore", "ignore", "pipe"], timeout: limitS * 1000 }));
+  return o.session ?? ((_brief, cwd, env) => spawnSync(process.execPath, [...SAFE_BUN_FLAGS, cli, "engine10", "session"], { cwd, env, stdio: ["ignore", "ignore", "pipe"], ...(Number.isFinite(limitS) && limitS > 0 ? { timeout: limitS * 1000 } : {}) }));
 }
 
 /** The unit id read as a repo-relative path. Null (so the caller reports "cannot locate") unless the id is safe and

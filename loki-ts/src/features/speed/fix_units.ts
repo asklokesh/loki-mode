@@ -1,11 +1,15 @@
 // GROUP-FIX-UNITS: one bounded repair when group integration stops on a merge conflict or failing suite, run through the same unit
-// launcher, then integration restarts. Max 1 per conflict, 2 per group; LOKI_GROUP_FIX_UNITS=0 restores stop-and-name. No check is relaxed.
+// launcher, then integration restarts. Max 1 per conflict (a target fixed once and stopping again ends the loop: that is the no-progress stop); 2 per group
+// only with LOKI_E10_DEFAULT_BUDGETS=1, otherwise no count of Loki's own. LOKI_GROUP_FIX_UNITS=0 restores stop-and-name. No check is relaxed.
 import { spawnSync } from "node:child_process";
 import type { Dag, Unit } from "../decompose.ts";
 import type { IntegrateResult } from "../../engine10/integrate.ts";
 import { safeGitSpawn } from "../../util/safe_git.ts";
+import { defaultBudgetsOn } from "../../engine10/types.ts";
 
 export const MAX_FIX_UNITS = 2;
+/** NO-DEFAULT-BUDGET: the repair-unit count per group, MAX_FIX_UNITS only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise none (each target is still fixed at most once). */
+export const maxFixUnits = (env: NodeJS.ProcessEnv): number => (defaultBudgetsOn(env) ? MAX_FIX_UNITS : Infinity);
 /** `fixFor` is the conflicting unit id or "suite"; `acceptance` goes to its frozen unit spec. */
 export type FixUnit = Unit & { fixFor: string; fixKind: "conflict" | "suite"; acceptance: string[]; done?: boolean; spec?: string; base?: string };
 export const fixEnabled = (env: NodeJS.ProcessEnv): boolean => (env["LOKI_GROUP_FIX_UNITS"] ?? "1") !== "0";
@@ -53,13 +57,14 @@ export interface FixIo {
   leave: () => string | null;
   say: (s: string) => void;
 }
-/** integrate, and on a conflict or failing suite try at most MAX_FIX_UNITS repair units (one per conflict), re-integrating after each.
+/** integrate, and on a conflict or failing suite try at most maxFixUnits() repair units (one per conflict), re-integrating after each.
  *  `fixes` holds the group's earlier fix units (resume) and receives new ones. A failed fix returns the result that stopped integration. */
 export async function integrateWithFixes(o: { repoDir: string; env: NodeJS.ProcessEnv; dag: Dag; fixes: FixUnit[]; branches: Record<string, string>; failed: string[]; testCmd: readonly string[]; io: FixIo }): Promise<IntegrateResult> {
   const { io } = o;
   const again = async (): Promise<IntegrateResult> => io.integrate(effectiveDag(o.dag, o.fixes), o.branches, o.failed);
   let r = await again();
-  while (!r.ok && o.failed.length === 0 && fixEnabled(o.env) && o.fixes.length < MAX_FIX_UNITS) {
+  const max = maxFixUnits(o.env);
+  while (!r.ok && o.failed.length === 0 && fixEnabled(o.env) && o.fixes.length < max) {
     const target = r.conflictUnit ?? (r.suiteExit !== null && r.suiteExit !== 0 ? "suite" : "");
     if (!target || o.fixes.some((f) => f.fixFor === target || f.id === target)) break;
     const id = `fixu-${o.fixes.length + 1}`, cmd = o.testCmd.join(" ");
@@ -70,7 +75,7 @@ export async function integrateWithFixes(o: { repoDir: string; env: NodeJS.Proce
         items: [`Fix the failing test suite on the integrated group tree. Make the smallest change that makes \`${cmd}\` exit 0; do not weaken or delete tests.\n${suiteTail(o.repoDir, o.testCmd, r.suiteOutput)}`] }
       : { ...base, fixKind: "conflict", writeSet: c.files.length ? c.files : o.dag.units.find((u) => u.id === target)?.writeSet ?? ["src/"], acceptance: [`merge of ${ub} is committed with no conflict markers left`],
         items: [`Resolve a merge conflict. Merge branch ${ub} (unit ${target}) into the current tree, keep the intent of both sides, remove every conflict marker, commit the merge.\nConflicted files: ${c.files.join(", ") || "unknown"}\n${c.hunks}`] };
-    io.say(`loki: integration stopped on ${target}; running fix unit ${id} (${o.fixes.length + 1} of ${MAX_FIX_UNITS})\n`);
+    io.say(`loki: integration stopped on ${target}; running fix unit ${id}${Number.isFinite(max) ? ` (${o.fixes.length + 1} of ${max})` : ""}\n`);
     const branch = await io.launch(fix);
     const merged = !branch || fix.fixKind !== "conflict" || safeGitSpawn(o.repoDir, ["merge-base", "--is-ancestor", ub, branch]).status === 0;
     if (!branch || !merged) { io.say(`loki: fix unit ${id} did not pass; stopping at ${target}\n`); return r; }
