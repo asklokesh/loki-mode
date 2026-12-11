@@ -355,6 +355,9 @@ These control how the engine decides what to do next.
 | `LOKI_RISK_OVERRIDE_REASON` | unset | Recorded reason that lets `LOKI_RISK_TIER` lower the computed tier. Stored in the risk record and shown in the run summary. |
 | `LOKI_E10_PUBLIC_GAP` | off | `1` caps a run at PARTIAL when an added public function is called by no agent-independent passing test (experimental: line numbers can shift in files with multi-line docstrings or template literals). |
 | `LOKI_E10_ALREADY_DONE_CHALLENGE` | on | `0` believes an implement session's first LOKI_ALREADY_DONE without the one challenge resume. |
+| `LOKI_EARNED_MERGE` | `0` | `1` lets `loki merge pr` merge on its own when every changed path has earned it (`loki trust --check`): at least `LOKI_EARNED_MERGE_MIN_VERIFIED` VERIFIED receipts whose run changed that path, zero reverts in git history, and no protected path. Anything else leaves the pull request open. |
+| `LOKI_EARNED_MERGE_MIN_VERIFIED` | `20` | VERIFIED receipts each changed path needs for an earned merge (at least 1). |
+| `LOKI_EARNED_MERGE_PROTECTED` | unset | Extra space-separated path globs that never merge on their own, on top of `.github/`, `.loki/`, `.env*`, `.envrc` and `CODEOWNERS`. |
 | `LOKI_E10_INTAKE_ASK` | asks only on a terminal | `1` makes intake stop and ask when a task is ambiguous; `0` carries on with recorded assumptions. |
 | `LOKI_E10_AMBIGUITY_THRESHOLD` | `5` | Ambiguity score at which triage sends a task to the spec route instead of building it; higher tolerates vaguer text. |
 | `LOKI_E10_PROOF_LOOP_MAX` | no limit (`3` with `LOKI_E10_DEFAULT_BUDGETS=1`) | How many times a failing re-run of the proof script goes back to the session before the run is sealed; `0` only reports. |
